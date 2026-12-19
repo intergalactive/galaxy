@@ -11,9 +11,8 @@ public class NdjsonCodec : IFrameCodec {
     private let reader PipeFrameReader
     private let line FrameBuffer = FrameBuffer()
     private let maxLineBytes int32
-    private let admission INdjsonAdmission?
+    private let admission IFrameScanAdmission?
     private var lineLength int64
-    private var draining bool
     private var lastCr bool
     private var blank bool = true
     private var bomPrefix int32
@@ -30,7 +29,7 @@ public class NdjsonCodec : IFrameCodec {
         init(input, nil, maxLineBytes)
     }
 
-    internal init(input PipeReader, admission INdjsonAdmission?, maxLineBytes int32) {
+    internal init(input PipeReader, admission IFrameScanAdmission?, maxLineBytes int32) {
         if maxLineBytes < 0 || maxLineBytes == int32.MaxValue {
             throw ArgumentOutOfRangeException(nameof(maxLineBytes))
         }
@@ -104,16 +103,12 @@ public class NdjsonCodec : IFrameCodec {
             let consumed = prologue + chunk.Length + 1L
             let isBlank = blank && IsBlank(kept)
             if isBlank {
-                admission?.SkipLine()
+                admission?.SkipFrame()
                 ResetLine()
                 return FrameProbe(consumed, nil)
             }
-            if !draining && admission != nil && !admission.TryBuffer(FrameEncoding.Json, length) {
-                DrainPrefix()
-            }
             var result FrameReadResult
-            if draining {
-                admission!!.OnDrainedChunk(kept, true)
+            if admission != nil && !admission.KeepChunk(kept, length, true) {
                 result = DrainedFrame{}
             } else {
                 line.Append(kept, maxLineBytes + 1)
@@ -135,12 +130,8 @@ public class NdjsonCodec : IFrameCodec {
         lastCr = EndsWithCr(remaining)
         lineLength = rawLength
         blank = blank && IsBlank(remaining)
-        if !draining && admission != nil && !admission.CanStage(rawLength - (lastCr ? 1L : 0L)) {
-            admission.StartDrain()
-            DrainPrefix()
-        }
-        if draining {
-            admission!!.OnDrainedChunk(remaining, false)
+        if admission != nil && !admission.KeepChunk(remaining, rawLength - (lastCr ? 1L : 0L), false) {
+            line.Reset()
         } else {
             line.Append(remaining, maxLineBytes + 1)
         }
@@ -155,6 +146,10 @@ public class NdjsonCodec : IFrameCodec {
                 if bytes[i] != bom[bomPrefix] {
                     atStart = false
                     for j in 0 ... bomPrefix { line.AppendByte(bom[j], Math.Max(2, maxLineBytes + 1)) }
+                    if bomPrefix != 0 {
+                        let prefix = ReadOnlySequence[uint8](ReadOnlyMemory[uint8](bom, 0, bomPrefix))
+                        let _ = admission?.KeepChunk(prefix, bomPrefix, false)
+                    }
                     lineLength = bomPrefix
                     blank = bomPrefix == 0
                     return consumed
@@ -195,13 +190,6 @@ public class NdjsonCodec : IFrameCodec {
         lineLength = 0L
         lastCr = false
         blank = true
-        draining = false
-    }
-
-    private func DrainPrefix() {
-        draining = true
-        let prefix = line.Take(line.Length)
-        admission!!.OnDrainedChunk(ReadOnlySequence[uint8](prefix), false)
     }
 
     private func TooLong() FrameProbe {

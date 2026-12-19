@@ -41,10 +41,10 @@ public class JsonRpcMessage : IDisposable {
     public prop RawIdUtf8 ReadOnlyMemory[uint8]
     public prop Parameters JsonElement?
 
-    internal init(document JsonDocument, rawUtf8 []uint8, idStart int32, idLength int32) {
+    internal init(document JsonDocument, rawUtf8 ReadOnlyMemory[uint8], idStart int32, idLength int32) {
         this.document = document
         Body = document.RootElement
-        RawUtf8 = ReadOnlyMemory[uint8](rawUtf8)
+        RawUtf8 = rawUtf8
         let _ = Body.TryGetProperty("id", out let id)
         Id = id
         RawIdUtf8 = RawUtf8.Slice(idStart, idLength)
@@ -88,7 +88,7 @@ public shared class JsonRpcClassifier {
     // message that the caller disposes after dispatch. The response hook only borrows its id.
     public func Classify(utf8 ReadOnlyMemory[uint8], tryAcceptResponse Func[JsonRpcIdToken, bool]? = nil) JsonRpcClassification {
         let inspection = Inspect(utf8)
-        return Classify(utf8, inspection, tryAcceptResponse)
+        return Classify(utf8, inspection, tryAcceptResponse, ownsInput: false)
     }
 
     internal func Inspect(utf8 ReadOnlyMemory[uint8]) RpcInspection {
@@ -103,7 +103,7 @@ public shared class JsonRpcClassifier {
     }
 
     internal func Classify(utf8 ReadOnlyMemory[uint8], inspection RpcInspection,
-                           tryAcceptResponse Func[JsonRpcIdToken, bool]?) JsonRpcClassification {
+                           tryAcceptResponse Func[JsonRpcIdToken, bool]?, ownsInput bool) JsonRpcClassification {
         let kind = inspection.Kind
         let idStart = inspection.IdStart
         let idLength = inspection.IdLength
@@ -117,10 +117,10 @@ public shared class JsonRpcClassifier {
             return Unknown{}
         }
 
-        let raw = utf8.ToArray()
+        let raw = ownsInput ? utf8 : ReadOnlyMemory[uint8](utf8.ToArray())
         var document JsonDocument
         try {
-            let parserInput = ReadOnlyMemory[uint8](SanitizeSurrogates(raw))
+            let parserInput = SanitizeSurrogates(raw)
             document = JsonDocument.Parse(parserInput, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
         } catch (JsonException) {
             return parseError
@@ -320,32 +320,34 @@ public shared class JsonRpcClassifier {
 
     // JSON syntax has already been checked. Only touch unpaired escapes, not literal
     // backslashes or valid pairs, and keep the original bytes for lossless forwarding.
-    private func SanitizeSurrogates(raw []uint8) []uint8 {
-        var copy = raw
+    private func SanitizeSurrogates(source ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] {
+        let raw = source.Span
+        var copy = Array.Empty[uint8]()
         var offset = 0
         while offset < raw.Length {
-            let slash = Array.IndexOf[uint8](raw, uint8('\\'), offset)
-            if slash < 0 { break }
+            let nextSlash = raw.Slice(offset).IndexOf(uint8('\\'))
+            if nextSlash < 0 { break }
+            let slash = offset + nextSlash
             offset = slash + 2
             if raw[slash + 1] != uint8('u') { continue }
             offset = slash + 6
-            let code = HexCodeUnit(ReadOnlySpan[uint8](raw), slash + 2)
+            let code = HexCodeUnit(raw, slash + 2)
             if code < 0xD800 || code > 0xDFFF { continue }
             if code <= 0xDBFF && offset <= raw.Length - 6 &&
                 raw[offset] == uint8('\\') && raw[offset + 1] == uint8('u') {
-                let nextCode = HexCodeUnit(ReadOnlySpan[uint8](raw), offset + 2)
+                let nextCode = HexCodeUnit(raw, offset + 2)
                 if nextCode >= 0xDC00 && nextCode <= 0xDFFF {
                     offset += 6
                     continue
                 }
             }
-            if Object.ReferenceEquals(copy, raw) { copy = raw.AsSpan().ToArray() }
+            if copy.Length == 0 { copy = raw.ToArray() }
             copy[slash + 2] = uint8('F')
             copy[slash + 3] = uint8('F')
             copy[slash + 4] = uint8('F')
             copy[slash + 5] = uint8('D')
         }
-        return copy
+        return copy.Length == 0 ? source : ReadOnlyMemory[uint8](copy)
     }
 
     private func HexCodeUnit(raw ReadOnlySpan[uint8], start int32) int32 {
@@ -383,6 +385,15 @@ public class RuntimeRequestIds {
 
     public func TryAcceptResponse(id JsonRpcIdToken) bool ->
         id.TryGetPositiveInt64(out let number) && TryRemove(number)
+
+    // Future IDs may be allocated while a frame arrives. Only a definitely
+    // unmatched ID can be discarded without attempting the final claim.
+    public func MayAcceptResponse(id JsonRpcIdToken) bool {
+        if !id.TryGetPositiveInt64(out let number) { return false }
+        lock gate {
+            return number > lastIssued || pending.Contains(number)
+        }
+    }
 }
 internal struct RpcInspection {
     internal let Kind EnvelopeKind
@@ -411,6 +422,9 @@ internal class RpcEnvelopeShape {
     private var hasError bool
     private var valid bool = true
     internal var ValidError bool
+    internal prop HasRequestShape bool -> method == JsonTokenType.String && id != JsonTokenType.None
+    internal func HasReplyShape(member RpcMember) bool ->
+        method == JsonTokenType.None && (hasResult || hasError || member == RpcMember.Result || member == RpcMember.Error)
 
     internal func Record(member RpcMember, token JsonTokenType, value ReadOnlySpan[uint8]) {
         switch member {

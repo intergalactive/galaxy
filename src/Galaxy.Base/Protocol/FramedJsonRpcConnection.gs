@@ -7,16 +7,17 @@ import System.Buffers
 import System.IO.Pipelines
 import System.Text.Json
 import System.Threading
+import System.Threading.Channels
 import System.Threading.Tasks
 
 public class InboundJsonRpcMessage : IDisposable {
     private var message JsonRpcMessage?
-    private let lease IDisposable
+    private let lease IDisposable?
     private let onFinished Action
 
     public prop Classification JsonRpcClassification
 
-    internal init(classification JsonRpcClassification, message JsonRpcMessage, lease IDisposable, onFinished Action) {
+    internal init(classification JsonRpcClassification, message JsonRpcMessage, lease IDisposable?, onFinished Action) {
         Classification = classification
         this.message = message
         this.lease = lease
@@ -27,7 +28,7 @@ public class InboundJsonRpcMessage : IDisposable {
         if let owned = Interlocked.Exchange[JsonRpcMessage?](ref message, nil) {
             try { owned.Dispose() }
             finally {
-                lease.Dispose()
+                lease?.Dispose()
                 onFinished()
             }
         }
@@ -84,29 +85,26 @@ public class FramedJsonRpcConnection {
     private let closeTransport Action
     private let admission ConnectionAdmission
     private let tryAcceptResponse Func[JsonRpcIdToken, bool]?
-    private let failUnbufferedResponse Action[JsonRpcIdToken]?
     private let drained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var activeHandlers int32 = 1 // The reader holds one slot until clean EOF.
     private var writer OutboundFrameWriter?
     private var refusalFlushed Task[bool]?
     private var started int32
 
-    // Both response hooks are nonblocking. If a valid reply could not be retained,
-    // failUnbufferedResponse must atomically match and fail its pending call, or
-    // ignore it if unmatched. It borrows the ID; tryAcceptResponse has not run.
+    // Both response hooks borrow the ID and are nonblocking. The optional
+    // probe may return false only when a final claim cannot succeed.
     public init(input PipeReader, framing FramingKind, sink IOutboundFrameSink, tasks OwnedTaskScope,
                 timeProvider TimeProvider, closeTransport Action, budget RetainedBytesBudget? = nil,
                 tryAcceptResponse Func[JsonRpcIdToken, bool]? = nil,
                 maxNdjsonLineBytes int32 = Limits.MaxNdjsonLineBytes,
-                failUnbufferedResponse Action[JsonRpcIdToken]? = nil,
-                retainedControlBytes int32 = Limits.MaxRetainedControlBytesPerConnection) {
+                mayAcceptResponse Func[JsonRpcIdToken, bool]? = nil) {
         ArgumentNullException.ThrowIfNull(input)
         ArgumentNullException.ThrowIfNull(sink)
         ArgumentNullException.ThrowIfNull(tasks)
         ArgumentNullException.ThrowIfNull(timeProvider)
         ArgumentNullException.ThrowIfNull(closeTransport)
-        if (tryAcceptResponse == nil) != (failUnbufferedResponse == nil) {
-            throw ArgumentException("Supply both response hooks or neither.", nameof(failUnbufferedResponse))
+        if tryAcceptResponse == nil && mayAcceptResponse != nil {
+            throw ArgumentException("A response probe requires a claim hook.", nameof(mayAcceptResponse))
         }
         this.input = input
         this.sink = sink
@@ -114,8 +112,8 @@ public class FramedJsonRpcConnection {
         this.timeProvider = timeProvider
         this.closeTransport = closeTransport
         this.tryAcceptResponse = tryAcceptResponse
-        this.failUnbufferedResponse = failUnbufferedResponse
-        admission = ConnectionAdmission(budget ?? RetainedBytesBudget(), RetainedBytesBudget(retainedControlBytes))
+        admission = ConnectionAdmission(budget ?? RetainedBytesBudget(),
+            tryAcceptResponse == nil ? _ -> false : mayAcceptResponse)
         codec = switch framing {
             case FramingKind.ContentLength: ContentLengthCodec(input, admission)
             case FramingKind.Ndjson: NdjsonCodec(input, admission, maxNdjsonLineBytes)
@@ -127,7 +125,8 @@ public class FramedJsonRpcConnection {
         Volatile.Read[OutboundFrameWriter?](in writer)?.TryEnqueue(body) ?? false
 
     // Dispatch admits or schedules work without waiting for a handler. It
-    // takes ownership of the message and disposes it when that work finishes.
+    // takes ownership, routes ordinary notifications to its serial worker,
+    // and disposes the message when its work finishes.
     public func RunAsync(dispatch Action[InboundJsonRpcMessage], cancellationToken CancellationToken) Task {
         ArgumentNullException.ThrowIfNull(dispatch)
         return RunCoreAsync((message, _) -> dispatch(message), cancellationToken)
@@ -136,10 +135,77 @@ public class FramedJsonRpcConnection {
     // Own asynchronous handlers and dispose their admission on every outcome.
     public func RunAsync(handler Func[InboundJsonRpcMessage, CancellationToken, Task], cancellationToken CancellationToken) Task {
         ArgumentNullException.ThrowIfNull(handler)
+        let notifications = NotificationWorker(tasks, handler)
         return RunCoreAsync((message, token) -> {
+            if let notification = message.Classification as Notification {
+                if notification.Method != "$/cancelRequest" {
+                    notifications.Enqueue(message, token)
+                    return
+                }
+            }
             let work Func[CancellationToken, Task] = handlerToken -> handler.Invoke(message, handlerToken)
             HandlerCompletion(message, tasks.Spawn(work, token)).ReleaseWhenComplete()
-        }, cancellationToken)
+        }, cancellationToken, notifications.Discard)
+    }
+
+    private class NotificationWorker {
+        private let queue Channel[InboundJsonRpcMessage] = Channel.CreateUnbounded[InboundJsonRpcMessage]()
+        private let tasks OwnedTaskScope
+        private let handler Func[InboundJsonRpcMessage, CancellationToken, Task]
+        private var work OwnedTaskHandle?
+        private var activeNotification OwnedTaskHandle?
+
+        internal init(tasks OwnedTaskScope, handler Func[InboundJsonRpcMessage, CancellationToken, Task]) {
+            this.tasks = tasks
+            this.handler = handler
+        }
+
+        internal func Enqueue(message InboundJsonRpcMessage, token CancellationToken) {
+            if work == nil { Start(token) }
+            if !queue.Writer.TryWrite(message) { message.Dispose() }
+        }
+
+        private func Start(token CancellationToken) {
+            let worker = tasks.Spawn(RunAsync, token)
+            work = worker
+            let completion = worker.Completion
+            if completion.IsCompleted {
+                Discard()
+            } else {
+                completion.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(Discard)
+            }
+        }
+
+        private async func RunAsync(token CancellationToken) Task {
+            while await queue.Reader.WaitToReadAsync(token).ConfigureAwait(false) {
+                if queue.Reader.TryRead(out let message) {
+                    await HandleNotificationAsync(message, token).ConfigureAwait(false)
+                }
+            }
+        }
+
+        private func StartNotification(message InboundJsonRpcMessage, token CancellationToken) {
+            let handleNotification Func[CancellationToken, Task] = handlerToken -> handler.Invoke(message, handlerToken)
+            activeNotification = tasks.Spawn(handleNotification, token)
+        }
+
+        private async func HandleNotificationAsync(next InboundJsonRpcMessage, token CancellationToken) Task {
+            using let message = next
+            token.ThrowIfCancellationRequested()
+            StartNotification(message, token)
+            try {
+                await activeNotification!!.Completion.ConfigureAwait(false)
+            } catch (Exception) {
+                // The scope records handler faults; the serial worker can continue.
+            } finally {
+                activeNotification = nil
+            }
+        }
+
+        internal func Discard() {
+            let _ = queue.Writer.TryComplete()
+            while queue.Reader.TryRead(out let message) { message.Dispose() }
+        }
     }
 
     private class HandlerCompletion {
@@ -161,18 +227,19 @@ public class FramedJsonRpcConnection {
         }
     }
 
-    private func RunCoreAsync(dispatch Action[InboundJsonRpcMessage, CancellationToken], cancellationToken CancellationToken) Task {
+    private func RunCoreAsync(dispatch Action[InboundJsonRpcMessage, CancellationToken], cancellationToken CancellationToken,
+                              stopDispatch Action? = nil) Task {
         if Interlocked.Exchange(ref started, 1) != 0 { throw InvalidOperationException("The connection has already run.") }
         let lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, tasks.Token)
         var output OutboundFrameWriter
         try {
             output = OutboundFrameWriter(tasks, codec, sink, OnWriterFault, lifetime.Token)
         } catch (Exception) {
-            CloseConnection(lifetime)
+            CloseConnection(lifetime, stopDispatch)
             rethrow
         }
         Volatile.Write[OutboundFrameWriter?](ref writer, output)
-        return CloseAfterAsync(ReadLoopAsync(output, dispatch, lifetime.Token), lifetime)
+        return CloseAfterAsync(ReadLoopAsync(output, dispatch, lifetime.Token), lifetime, stopDispatch)
     }
 
     private func OnWriterFault(failure Exception) {
@@ -217,6 +284,7 @@ public class FramedJsonRpcConnection {
                               cancellationToken CancellationToken) ReadAction {
         switch result {
             case frame is Frame {
+                admission.SkipFrame()
                 if let rejection = DispatchFrame(frame, dispatch, cancellationToken) { return Reject(rejection) }
                 return ContinueReading{}
             }
@@ -229,18 +297,19 @@ public class FramedJsonRpcConnection {
         }
     }
 
-    private async func CloseAfterAsync(read Task, lifetime CancellationTokenSource) Task {
+    private async func CloseAfterAsync(read Task, lifetime CancellationTokenSource, stopDispatch Action?) Task {
         try {
             await read.ConfigureAwait(false)
         } finally {
-            CloseConnection(lifetime)
+            CloseConnection(lifetime, stopDispatch)
         }
     }
 
-    private func CloseConnection(lifetime CancellationTokenSource) {
+    private func CloseConnection(lifetime CancellationTokenSource, stopDispatch Action?) {
         let output = Interlocked.Exchange[OutboundFrameWriter?](ref writer, nil)
         let _ = output?.Complete()
         admission.Dispose()
+        stopDispatch?.Invoke()
         try {
             closeTransport()
         } finally {
@@ -312,13 +381,13 @@ public class FramedJsonRpcConnection {
             case EnvelopeKind.Unknown { return nil }
             default { }
         }
-        var lease = admission.TryReserve(kind, frame.WireLength)
-        if lease == nil {
+        var lease = kind == EnvelopeKind.Request ? admission.TryReserve(frame.WireLength) : nil
+        if kind == EnvelopeKind.Request && lease == nil {
             let id = ReadOnlyMemory[uint8](frame.Body.Slice(inspection.IdStart, inspection.IdLength).ToArray())
             return DecodedRejection(kind, JsonRpcIdToken(inspection.IdType, id), nil)
         }
         try {
-            let classification = JsonRpcClassifier.Classify(frame.Body, inspection, tryAcceptResponse)
+            let classification = JsonRpcClassifier.Classify(frame.Body, inspection, tryAcceptResponse, ownsInput: true)
             let message JsonRpcMessage? = switch classification {
                 case request is Request: request.Message
                 case notification is Notification: notification.Message
@@ -356,9 +425,6 @@ public class FramedJsonRpcConnection {
                 let id = rejected.Id.RawUtf8
                 return SendRefusalAsync(output, () -> BufferedRefusal(id), cancellationToken)
             }
-            case EnvelopeKind.Response or EnvelopeKind.ErrorResponse {
-                failUnbufferedResponse?.Invoke(rejected.Id)
-            }
             case EnvelopeKind.Malformed {
                 return SendFailureAsync(output, JsonRpcClassifier.ParseErrorCode, cancellationToken)
             }
@@ -381,52 +447,63 @@ public class FramedJsonRpcConnection {
         return ReadOnlyMemory[uint8](bytes)
     }
 
-    private class ConnectionAdmission : INdjsonAdmission, IDisposable {
+    private class ConnectionAdmission : IFrameScanAdmission, IDisposable {
         private let requests RetainedBytesBudget
-        private let control RetainedBytesBudget
-        private var rejected RejectedRpcEnvelope?
+        private let mayAcceptResponse Func[JsonRpcIdToken, bool]?
+        private var scanner RejectedRpcEnvelope?
+        private var discarding bool
+        private var probeDone bool
         internal prop Unsupported bool
 
-        internal init(requests RetainedBytesBudget, control RetainedBytesBudget) {
+        internal init(requests RetainedBytesBudget, mayAcceptResponse Func[JsonRpcIdToken, bool]?) {
             this.requests = requests
-            this.control = control
+            this.mayAcceptResponse = mayAcceptResponse
         }
 
-        // The envelope can end with "method", "id" or "result". Stage only
-        // while one of the pools could fit it, then charge the classified kind.
-        public func CanStage(wireLength int64) bool ->
-            Fits(requests, wireLength) || Fits(control, wireLength)
-
-        private func Fits(pool RetainedBytesBudget, wireLength int64) bool ->
-            wireLength <= pool.Capacity - pool.RetainedBytes - Limits.RetainedRequestOverheadBytes
-
-        internal func TryReserve(kind EnvelopeKind, wireLength int64) IDisposable? ->
-            (kind == EnvelopeKind.Request ? requests : control).TryReserve(wireLength)
-
-        public func StartDrain() { rejected = RejectedRpcEnvelope() }
-
-        public func SkipLine() { rejected = nil }
+        internal func TryReserve(wireLength int64) IDisposable? -> requests.TryReserve(wireLength)
 
         public func TryBuffer(encoding FrameEncoding, wireLength int64) bool {
             Unsupported = encoding != FrameEncoding.Json
-            if Unsupported { return false }
-            if CanStage(wireLength) { return true }
-            StartDrain()
-            return false
+            return !Unsupported
         }
 
-        public func OnDrainedChunk(chunk ReadOnlySequence[uint8], isFinal bool) {
-            rejected?.Feed(chunk, isFinal)
+        public func OnDrainedChunk(chunk ReadOnlySequence[uint8], isFinal bool) {}
+
+        public func KeepChunk(chunk ReadOnlySequence[uint8], wireLength int64, isFinal bool) bool {
+            if Unsupported { return false }
+            let scan = scanner ?? RejectedRpcEnvelope()
+            scanner = scan
+            scan.Feed(chunk, isFinal)
+            if discarding { return false }
+            if scan.HasFailure || (scan.HasRequestShape &&
+                wireLength > requests.Capacity - requests.RetainedBytes - Limits.RetainedRequestOverheadBytes) {
+                discarding = true
+                return false
+            }
+            if scan.HasReplyShape && !probeDone {
+                probeDone = true
+                if let probe = mayAcceptResponse {
+                    discarding = !probe(scan.IdToken)
+                }
+            }
+            return !discarding
+        }
+
+        public func SkipFrame() {
+            scanner?.Reset()
+            discarding = false
+            probeDone = false
         }
 
         internal func TakeRejection() DecodedRejection {
-            let scanner = rejected!!
-            rejected = nil
-            return DecodedRejection(scanner.Kind, scanner.IdToken, scanner.Limit as FatalLimit)
+            let scan = scanner!!
+            let outcome = DecodedRejection(scan.Kind, scan.IdToken, scan.Limit as FatalLimit)
+            SkipFrame()
+            return outcome
         }
 
         public func Dispose() {
-            rejected = nil
+            scanner = nil
         }
     }
 

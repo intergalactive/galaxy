@@ -33,10 +33,10 @@ public interface IFrameAdmission {
     func OnDrainedChunk(chunk ReadOnlySequence[uint8], isFinal bool);
 }
 
-internal interface INdjsonAdmission : IFrameAdmission {
-    func CanStage(wireLength int64) bool;
-    func StartDrain();
-    func SkipLine();
+internal interface IFrameScanAdmission : IFrameAdmission {
+    // Scan the borrowed chunk before staging it. A false result drops the staged prefix.
+    func KeepChunk(chunk ReadOnlySequence[uint8], wireLength int64, isFinal bool) bool;
+    func SkipFrame();
 }
 
 public shared class FramingSelector {

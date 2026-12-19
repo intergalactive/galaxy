@@ -34,46 +34,44 @@ dependency. Both framings use the envelope rules, writer and limits from
   a successful flush or at most five seconds on the injected clock. Earlier
   messages are handed to dispatch before this seal. After clean EOF, admitted
   handlers and their queued replies share one five-second drain deadline.
-- The connection reserves 4 KiB plus wire length for each admitted request;
-  NDJSON counts bytes before the line terminator. Callback replies and
-  notifications, including cancellation, can still be dispatched while
-  requests exhaust their budget. They use the same accounting in a separate
-  1 MiB pool. If that pool cannot admit a callback reply, the connection can
-  fail the matching pending callback without retaining the reply body.
-  Disposing a dispatch lease returns its charge independently of the output
-  queue. Before classification, the codec stages only frames that could fit
-  in at least one pool. Larger frames use the bounded overflow scanner. Both
-  paths validate UTF-8 and enforce protocol limits in the same order: invalid
-  UTF-8 takes precedence over JSON errors; a completed JSON token that exceeds
-  a limit takes precedence over later JSON syntax errors. The overflow scanner
-  tracks the start and end of each token on the wire, independently of the
-  compact representation it passes to the JSON reader. A refused request
-  releases any staged body before writing `-32603` with only its bounded raw
-  ID. Refusal does not close the connection. The writer owns at most one
-  queued refusal from the reader through write and flush, so a peer can
-  backpressure subsequent refusals.
-
-### Open admission constraint
-
-The current control pool is not a protocol limit. In particular,
-it can deny valid callback payloads or let held notifications starve
-cancellation. Replacing it with admission after classification requires a
-replayable byte source or a change to the wire contract. A response may put
-`result` before `id`, and a later field can invalidate the envelope. On a
-non-seekable pipe, advancing to find those fields releases the earlier
-bytes. Leaving them unconsumed can instead block the producer at the pipe's
-pause threshold. Retaining them elsewhere makes classification possible,
-but would also stage the prefix of a response that has not been claimed, or
-of a request that may be refused. No replay storage or field-order restriction
-is introduced here.
+- Only requests are charged to the 256 MiB per-connection retained-bytes
+  budget. An admitted request costs 4 KiB plus its wire length; NDJSON counts
+  line bytes before the terminator. Disposing its dispatch lease returns the
+  charge independently of the output queue.
+- The reader scans one frame at a time and may tentatively buffer its bytes
+  within the decoder's frame or line bound. Retention means keeping a body
+  after classification; tentative bytes are either handed off or released
+  at classification. When the prefix identifies a request that cannot fit
+  or a reply whose ID cannot match, the reader drops its tentative prefix
+  and stops collecting body bytes. An `id` without a `method` is not enough
+  to distinguish a reply from an `id`-first request; the reply path also
+  needs a `result` or `error` field. The bounded scan always finishes
+  validation, even in discard mode. Invalid UTF-8 takes precedence over JSON
+  errors, and a completed JSON token that exceeds a limit takes precedence
+  over later JSON syntax errors. The scanner measures IDs by wire offsets,
+  independently of the compact representation it passes to the JSON reader.
+- A refused request releases its tentative body before writing `-32603`
+  with only its bounded raw ID. Refusal does not close the connection. The
+  writer owns at most one queued refusal through write and flush, so a peer
+  can backpressure subsequent refusals.
+- A validated reply is handed off only if its one-time pending-ID claim
+  succeeds; otherwise it is dropped. Replies and notifications have no
+  separate size budget beyond decoder and protocol limits. Cancellation
+  bypasses the serial worker for ordinary notifications, so it is not blocked
+  by either held notification handlers or an exhausted request budget.
 
 ## Alternatives considered
 
 - Separate SDK codecs: rejected because the implementations could diverge.
 - Retain unread frames in the pipe: rejected because the pipe can pause its
   producer before the full frame arrives.
-- Copy all incoming bodies before classifying them: rejected because the
-  connection cannot enforce a staging bound on oversized frames.
+- A separate control pool: rejected because it can deny a valid large reply
+  and let held messages starve cancellation.
+- Replay storage for the unread prefix: rejected because bounded staging for
+  the current frame already lets the reader release pipe segments without
+  adding a second storage mechanism.
+- Require a fixed envelope field order: rejected because peers may legally
+  put `result` or `params` before `id` and `method`.
 
 ## Consequences
 
@@ -81,6 +79,13 @@ The [language-neutral framing vectors](../../conformance/vectors/framing/README.
 can also be run by SDK suites. Launch and dynamically added listeners can
 choose a codec with the same selector without adding policy to either codec.
 The portable packages do not depend on the runtime or its scheduler.
+
+A late classification can use tentative memory up to one frame in addition
+to the retained request budget. Early discard avoids that cost for favorable
+field orders without changing what the reader accepts. Work downstream of
+the reader owns any handed-off replies and notifications. A slow notification
+handler can grow its serial queue; neither that queue nor an outstanding
+callback reply consumes the request budget or prevents dispatch of cancellation.
 
 Two wire details need clarification: whether duplicate framing headers
 should be tolerated (this decoder rejects duplicates of recognized headers),

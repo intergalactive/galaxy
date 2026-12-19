@@ -19,7 +19,7 @@ internal class RejectedRpcEnvelope {
     private var sourceOffset int64
     private var scalarStart int64
     private var idStart int64 = -1L
-    private let shape RpcEnvelopeShape = RpcEnvelopeShape()
+    private var shape RpcEnvelopeShape = RpcEnvelopeShape()
     private var state JsonReaderState = JsonReaderState(JsonReaderOptions{MaxDepth: Limits.MaxJsonNestingDepth + 1})
     private var used int32
     private var whitespace bool
@@ -35,6 +35,9 @@ internal class RejectedRpcEnvelope {
     internal prop Limit JsonRpcClassification?
     internal prop RawId ReadOnlyMemory[uint8] -> ReadOnlyMemory[uint8](id)
     internal prop IdToken JsonRpcIdToken -> JsonRpcIdToken(idType, RawId)
+    internal prop HasFailure bool -> failed || Limit != nil
+    internal prop HasRequestShape bool -> shape.HasRequestShape
+    internal prop HasReplyShape bool -> idSeen && shape.HasReplyShape(member)
     internal prop Kind EnvelopeKind ->
         failed || root == JsonTokenType.None ? EnvelopeKind.Malformed :
         root != JsonTokenType.StartObject ? EnvelopeKind.Invalid : shape.Kind
@@ -68,10 +71,34 @@ internal class RejectedRpcEnvelope {
                     EmitScalar()
                 }
                 if Limit == nil { Parse(true) }
+            } else {
+                Parse(false)
             }
         } catch (JsonException) {
             failed = true
         }
+    }
+
+    internal func Reset() {
+        scalar.Reset()
+        utf8.Reset()
+        sourceOffset = 0L
+        scalarStart = 0L
+        idStart = -1L
+        shape = RpcEnvelopeShape()
+        state = JsonReaderState(JsonReaderOptions{MaxDepth: Limits.MaxJsonNestingDepth + 1})
+        used = 0
+        whitespace = false
+        root = JsonTokenType.None
+        member = RpcMember.Other
+        error = nil
+        errorMember = RpcErrorMember.Other
+        id = Array.Empty[uint8]()
+        idType = JsonTokenType.None
+        idSeen = false
+        failed = false
+        invalidUtf8 = false
+        Limit = nil
     }
 
     private func ValidateUtf8(span ReadOnlySpan[uint8], final bool) {
@@ -288,6 +315,8 @@ internal class RejectedJsonScalar {
         IsComplete = false
         WasReduced = false
         quoted = false
+        escaping = false
+        hexRemaining = 0
         length = 0
         number = NumberPart.Start
         fractionDigits = 0L

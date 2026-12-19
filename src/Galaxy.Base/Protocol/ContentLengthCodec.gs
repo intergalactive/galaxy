@@ -96,22 +96,31 @@ public class ContentLengthCodec : IFrameCodec {
             if let message = error { return Fail(message) }
             remainingBody = bodyLength
             bufferBody = admission?.TryBuffer(bodyEncoding, int64(headerLength) + bodyLength) ?? true
-            if bufferBody && bodyLength > int32.MaxValue { return Fail("Content-Length exceeds the decoder's body limit.") }
+            if bufferBody && bodyLength > int32.MaxValue && !(admission is IFrameScanAdmission) {
+                return Fail("Content-Length exceeds the decoder's body limit.")
+            }
         }
 
         let unread = buffer.Length - scanned
         if completed && unread < remainingBody { return Fail("Unexpected end of stream in the Content-Length body.") }
+        let scan = admission as IFrameScanAdmission
         let available = Math.Min(Math.Min(remainingBody, unread),
-            bufferBody ? int64.MaxValue : int64(Limits.StdioReadChunkBytes))
+            bufferBody && scan == nil ? int64.MaxValue : int64(Limits.StdioReadChunkBytes))
         let chunk = buffer.Slice(scanned, available)
         remainingBody -= available
-        if bufferBody {
-            body.Append(chunk, int32(bodyLength))
-        } else {
+        let wireLength = int64(headerLength) + bodyLength
+        if scan != nil {
+            bufferBody = scan.KeepChunk(chunk, wireLength, remainingBody == 0)
+            if !bufferBody { body.Reset() }
+        } else if !bufferBody {
             admission!!.OnDrainedChunk(chunk, remainingBody == 0)
         }
+        if bufferBody {
+            let maximum = Math.Min(bodyLength, int64(int32.MaxValue))
+            if available > maximum - body.Length { return Fail("Content-Length exceeds the decoder's body limit.") }
+            body.Append(chunk, int32(maximum))
+        }
         if remainingBody == 0 {
-            let wireLength = int64(headerLength) + bodyLength
             let result FrameReadResult = bufferBody ?
                 Frame(body.Take(int32(bodyLength)), bodyEncoding, wireLength) : DrainedFrame{}
             bodyLength = -1

@@ -78,12 +78,15 @@ reflection.
      `//host/share` prefix as UNC only
      when the caller sets `ReplayNormalizationOptions.WindowsPathFlavor` from
      explicit recording metadata; otherwise it is Unix. The unqualified
-     “case-insensitive” in 19 §3 needs clarification. At a `/` workdir,
-     canonical spill and cleared-result paths and protocol closing tags are
-     not treated as absolute input paths. Cleared-result notices recognize a
+     “case-insensitive” in 19 §3 needs clarification. Workdir rewriting
+     leaves canonical spill and cleared-result paths unchanged for any workdir.
+     With a `/` workdir it also leaves protocol closing tags alone.
+     Cleared-result notices recognize a
      configured session directory whether or not its workdir prefix is
      already aliased. In a cleared-result path slot, prefer the configured
-     session match over the generic matcher so Unix backslashes stay literal.
+     session match over the generic matcher. Without that match, infer the
+     path flavor before rewriting separators so Unix backslashes stay literal.
+     Match complete cleared-result blocks without backtracking.
      For catalog-shaped spill and cleared-result notices,
      use the complete path slot, including spaces, before token scanning
      or substituting configured session directories in free text.
@@ -113,8 +116,8 @@ reflection.
      JSON boundaries still apply to notice stripping after flattening.
      Preserve unrelated message metadata and already-empty metadata objects.
      Drop a metadata object only when removing memory IDs makes it empty.
-     Notice stripping treats LF and CRLF as complete line breaks and does
-     not let a malformed opening consume a subsequent valid tag. Whole
+     Notice stripping treats LF and CRLF as complete line breaks and removes
+     only matched spans, leaving incomplete openings and surrounding text intact. Whole
      tool interruption forms require a scalar or one text part. Classify
      the original result, before rewriting. Comparison preserves that
      classification even when a rewrite produces identical text.

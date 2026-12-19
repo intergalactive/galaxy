@@ -100,9 +100,9 @@ internal shared class MessageBlockHelper {
                                 edits List[(int32, int32)]? = nil, offset int32 = 0) string {
         let opening = "<" + tagName
         let closing = "</" + tagName + ">"
-        var output StringBuilder? = nil
+        let pending = Stack[int32]()
+        let matched = List[(int32, int32)]()
         var search = 0
-        var retained = 0
         scannedPositions = 0
         while search < text.Length {
             let start = text.IndexOf('<', search)
@@ -112,6 +112,19 @@ internal shared class MessageBlockHelper {
             }
             scannedPositions += start + 1 - search
             search = start + 1
+            if pending.Count > 0 && text.Length - start >= closing.Length &&
+               string.CompareOrdinal(text, start, closing, 0, closing.Length) == 0 {
+                let openStart = pending.Pop()
+                let end = start + closing.Length
+                // A matched outer span subsumes its already-matched children.
+                while matched.Count > 0 && matched[matched.Count - 1].Item1 > openStart {
+                    matched.RemoveAt(matched.Count - 1)
+                }
+                matched.Add((openStart, end))
+                scannedPositions += end - search
+                search = end
+                continue
+            }
             let boundary = start + opening.Length
             if boundary >= text.Length || (text[boundary] != '>' && !char.IsWhiteSpace(text[boundary])) ||
                string.CompareOrdinal(text, start, opening, 0, opening.Length) != 0 {
@@ -141,22 +154,21 @@ internal shared class MessageBlockHelper {
                 search = tagEnd
                 continue
             }
-            let close = text.IndexOf(closing, tagEnd + 1, StringComparison.Ordinal)
-            if close < 0 {
-                scannedPositions += text.Length - search
-                break
-            }
-            let end = close + closing.Length
-            scannedPositions += end - search
-            if output == nil {
-                output = StringBuilder(text.Length)
-            }
+            pending.Push(start)
+            scannedPositions += tagEnd + 1 - search
+            search = tagEnd + 1
+        }
+        if matched.Count == 0 {
+            return text
+        }
+        let output = StringBuilder(text.Length)
+        var retained = 0
+        for (start, end) in matched {
             let _ = output.Append(text, retained, start - retained)
             retained = end
             if output.Length > 0 && output[output.Length - 1] == '\n' {
                 let firstBreak = LineBreakLength(text, retained)
                 retained += firstBreak
-                scannedPositions += firstBreak
                 var previous = output.Length - 2
                 if previous >= 0 && output[previous] == '\r' {
                     previous -= 1
@@ -164,16 +176,11 @@ internal shared class MessageBlockHelper {
                 if firstBreak > 0 && previous >= 0 && output[previous] == '\n' {
                     let secondBreak = LineBreakLength(text, retained)
                     retained += secondBreak
-                    scannedPositions += secondBreak
                 }
             }
             if edits != nil {
                 edits.Add((offset + start, offset + retained))
             }
-            search = retained
-        }
-        if output == nil {
-            return text
         }
         return output.Append(text, retained, text.Length - retained).ToString()
     }

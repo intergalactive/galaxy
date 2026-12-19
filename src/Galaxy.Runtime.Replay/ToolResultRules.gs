@@ -222,7 +222,7 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
 
     private let clearedBlock Regex = Regex(
         "<cleared_tool_result\\b[^>]*>[\\s\\S]*?</cleared_tool_result>",
-        RegexOptions.CultureInvariant
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking
     )
     private const clearedMarker string = "cleared-results"
 
@@ -241,7 +241,7 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
             let withSession = ReplayJson.ReplaceDirectoryInText(text, sessionPattern, canonicalSession, "/session-state",
                 state.WindowsSessionDirectory)
             let withAlias = ReplayJson.ReplaceDirectoryInText(withSession, aliasedPattern, aliasedSession, "/session-state", false)
-            return NormalizeClearedPathsLinear(withAlias)
+            return NormalizeClearedPathsLinear(withAlias, state.Options.WindowsPathFlavor, state.WindowsWorkingDirectory)
         }
         state.TransformToolTexts(nil, text -> {
             if !text.Contains("<cleared_tool_result", StringComparison.Ordinal) {
@@ -255,7 +255,7 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
                 }
                 let normalizedPath = TryReplaceSessionInPath(path.Value, sessionPattern, state.WindowsSessionDirectory) ??
                     TryReplaceSessionInPath(path.Value, aliasedPattern, state.WindowsSessionDirectory) ??
-                    NormalizeClearedPathsLinear(path.Value, knownPath: true)
+                    NormalizeClearedPathsLinear(path.Value, state.Options.WindowsPathFlavor, state.WindowsWorkingDirectory, knownPath: true)
                 return normalizeFreeText(inner.Substring(0, path.Index)) + normalizedPath +
                     normalizeFreeText(inner.Substring(path.Index + path.Length))
             })
@@ -283,7 +283,7 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
         return path.Substring(0, start) + "/session-state" + separator + normalizedTail + path.Substring(end)
     }
 
-    private func NormalizeClearedPathsLinear(text string, knownPath bool = false) string {
+    private func NormalizeClearedPathsLinear(text string, windowsPathFlavor bool, windowsWorkdir bool, knownPath bool = false) string {
         if !text.Contains(clearedMarker, StringComparison.Ordinal) {
             return text
         }
@@ -339,7 +339,19 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
                 cursor = afterMarker + 1
                 continue
             }
-            let fileName = text.Substring(afterMarker + 1, fileEnd - (afterMarker + 1)).Replace('\\', '/')
+            let prefix = text.Substring(pathStart, afterMarker + 1 - pathStart)
+            let hasBackslashSeparator = text[anchorIdx] == '\\' || text[idStart - 1] == '\\' ||
+                text[idEnd] == '\\' || text[afterMarker] == '\\'
+            let windows = if prefix.StartsWith(ReplayPlaceholders.Workdir, StringComparison.Ordinal) { windowsWorkdir }
+                else { ReplayJson.IsWindowsDirectory(prefix, windowsPathFlavor) ||
+                    (!prefix.StartsWith('/') && hasBackslashSeparator) }
+            if !windows && hasBackslashSeparator {
+                let _ = output.Append(text, cursor, afterMarker + 1 - cursor)
+                cursor = afterMarker + 1
+                continue
+            }
+            let rawFileName = text.Substring(afterMarker + 1, fileEnd - (afterMarker + 1))
+            let fileName = if windows { rawFileName.Replace('\\', '/') } else { rawFileName }
             let _ = output.Append(text, cursor, pathStart - cursor)
             let _ = output.Append(ReplayPlaceholders.ClearedResultsPath).Append(fileName)
             cursor = fileEnd

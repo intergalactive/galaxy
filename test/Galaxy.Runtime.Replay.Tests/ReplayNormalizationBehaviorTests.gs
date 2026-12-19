@@ -341,20 +341,31 @@ public class ReplayNormalizationBehaviorTests {
     }
 
     @Fact
-    public func ConfiguredUnixSessionPreservesLiteralBackslashesInClearedOutputPaths() {
+    public func UnixClearedOutputPathsPreserveLiteralBackslashesWithOrWithoutASessionDirectory() {
         let session = "/checkout/session-state/s1"
-        for workdir in []string{"", "/checkout"} {
-            let options = ReplayNormalizationOptions(workingDirectory: workdir, sessionDirectory: session)
-            for name in []string{"copy\\1.txt", "copy/1.txt"} {
-                let path = "$session/cleared-results/$name"
-                let raw = InterfaceStrings.Format(StringKeys.S18_061,
-                    []StringSlot{StringSlot("path", path)})
-                let input = "<cleared_tool_result>\n" + raw + "\n</cleared_tool_result>"
-                let json = "{\"messages\":[{\"role\":\"tool\",\"content\":" + JsonValue.Create(input).ToJsonString() + "}]}"
-                Assert.Equal(input.Replace(path, ReplayPlaceholders.ClearedResultsPath + name),
-                    ReplayRequestNormalizer.NormalizeJson(json, options).Messages[0]!!["content"]!!.GetValue[string]())
+        for configuredSession in []string{"", session} {
+            for workdir in []string{"", "/checkout"} {
+                let options = ReplayNormalizationOptions(workingDirectory: workdir, sessionDirectory: configuredSession)
+                for name in []string{"copy\\1.txt", "copy/1.txt"} {
+                    let path = "$session/cleared-results/$name"
+                    let raw = InterfaceStrings.Format(StringKeys.S18_061,
+                        []StringSlot{StringSlot("path", path)})
+                    let input = "<cleared_tool_result>\n" + raw + "\n</cleared_tool_result>"
+                    let json = "{\"messages\":[{\"role\":\"tool\",\"content\":" + JsonValue.Create(input).ToJsonString() + "}]}"
+                    Assert.Equal(input.Replace(path, ReplayPlaceholders.ClearedResultsPath + name),
+                        ReplayRequestNormalizer.NormalizeJson(json, options).Messages[0]!!["content"]!!.GetValue[string]())
+                }
             }
         }
+    }
+
+    @Fact
+    public func TruncatedClearedResultBlocksDoNotRewriteTheirContents() {
+        let text = string.Concat(System.Linq.Enumerable.Repeat("<cleared_tool_result>", 8192)) +
+            "Saved at /checkout/session-state/s1/cleared-results/copy.txt"
+        let encoded = JsonValue.Create(text).ToJsonString()
+        let normalized = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"tool\",\"content\":$encoded}]}")
+        Assert.Equal(text, normalized.Messages[0]!!["content"]!!.GetValue[string]())
     }
 
     @Fact
@@ -868,6 +879,13 @@ public class ReplayNormalizationBehaviorTests {
         let text = "Document <reminder syntax.\n<reminder label=\"literal < and >\"><!-- hidden --></reminder>\nKeep."
         let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(text))
         Assert.Equal("Document <reminder syntax.\nKeep.", normalized.Messages[0]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func UnclosedReminderKeepsItsTextWhenAFollowingNoticeCloses() {
+        let text = "<reminder>\nKeep the user's text.\n<reminder>drop this</reminder>\nKeep this too."
+        let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(text))
+        Assert.Equal("<reminder>\nKeep the user's text.\nKeep this too.", normalized.Messages[0]!!["content"]!!.GetValue[string]())
     }
 
     @Fact
@@ -1481,6 +1499,20 @@ public class ReplayNormalizationBehaviorTests {
         let differentCounter = req.Replace("0004-view.txt", "0005-view.txt")
         let diff = ReplayRequestComparer.CompareRaw(req, differentCounter, opts)
         Assert.False(diff.IsEqual)
+    }
+
+    @Fact
+    public func CanonicalToolResultPathsRemainStableUnderOverlappingWorkdirs() {
+        let req = "{\"messages\":[{\"role\":\"tool\",\"content\":\"Saved to: /repo/session-state/temp/1735999-galaxy-tool-output-deadbeef.txt\"}," +
+            "{\"role\":\"tool\",\"content\":\"<cleared_tool_result>Saved at /repo/session-state/s1/cleared-results/copy.txt</cleared_tool_result>\"}]}"
+        let baseline = ReplayRequestNormalizer.NormalizeJson(req, ReplayNormalizationOptions(workingDirectory: "/repo"))
+        for directory in []string{"/", "/session-state", "/session-state/temp", "/session-state/cleared-results"} {
+            let options = ReplayNormalizationOptions(workingDirectory: directory)
+            let normalized = ReplayRequestNormalizer.NormalizeJson(req, options)
+            let comparison = ReplayRequestComparer.Compare(baseline, normalized)
+            Assert.True(comparison.IsEqual, comparison.FormatReport())
+            ReplayRequestNormalizer.AssertFixedPoint(normalized, options, "Overlapping workdir")
+        }
     }
 
     @Fact

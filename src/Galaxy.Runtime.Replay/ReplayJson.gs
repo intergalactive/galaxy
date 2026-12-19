@@ -536,12 +536,14 @@ internal shared class ReplayJson {
         if canonical.Length == 0 {
             return nil
         }
+        let toolPathGuard = "(?!(?:" + Regex.Escape(ReplayPlaceholders.SpillFilePath) +
+            "(?=$|\\.(?:$|\\s)|[^" + ReplayPathTokens.nameCharacters + "./\\\\-])|" +
+            Regex.Escape(ReplayPlaceholders.ClearedResultsPath) + "))"
         if canonical == "/" {
-            // Root Unix workdir: skip canonical paths, closing tags, URLs, and math spaces.
+            // Root Unix workdir: also skip closing tags, URLs, and math spaces.
             return Regex("(?<!" + Regex.Escape(ReplayPlaceholders.Workdir) +
-                ")" + ReplayPathTokens.leftBoundary + "(?!(?:" + Regex.Escape(ReplayPlaceholders.SpillFilePath) +
-                "(?=$|\\.(?:$|\\s)|[^" + ReplayPathTokens.nameCharacters + "./\\\\-])|" + Regex.Escape(ReplayPlaceholders.ClearedResultsPath) +
-                "))(?:(?<=\")/(?=\")|(?<=')/(?=')|(?<=`)/(?=`)|/(?=" +
+                ")" + ReplayPathTokens.leftBoundary + toolPathGuard +
+                "(?:(?<=\")/(?=\")|(?<=')/(?=')|(?<=`)/(?=`)|/(?=" +
                 ReplayPathTokens.componentStart + "|\\z))", RegexOptions.CultureInvariant)
         }
         if IsRootDirectory(canonical) {
@@ -555,6 +557,9 @@ internal shared class ReplayJson {
             let _ = builder.Append("(?<!" + Regex.Escape(ReplayPlaceholders.Workdir) + ")")
         }
         let _ = builder.Append(ReplayPathTokens.leftBoundary)
+        if canonical.StartsWith('/') {
+            let _ = builder.Append(toolPathGuard)
+        }
         for i in 0 ... segments.Length {
             if i > 0 {
                 let _ = builder.Append(if windows { "[\\\\/]" } else { "/" })

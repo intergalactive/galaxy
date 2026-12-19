@@ -231,9 +231,13 @@ internal class RequestPipeline {
                 hooks.OnRejected?.Invoke(RequestRejection(rejection.Stage, rejection.Error.Code))
             } catch (failure Exception) {
                 if let cancel = failure as OperationCanceledException {
-                    if (cancel.CancellationToken == admissionToken && admissionToken.IsCancellationRequested) ||
-                        (!lifetime.IsAdmitting && ((cancel.CancellationToken == token && token.IsCancellationRequested) ||
-                            (cancel.CancellationToken == lifetime.PeerToken && lifetime.PeerToken.IsCancellationRequested))) {
+                    let cancelled = if lifetime.IsAdmitting {
+                        cancel.CancellationToken == admissionToken && admissionToken.IsCancellationRequested
+                    } else {
+                        token.IsCancellationRequested ||
+                            (cancel.CancellationToken == lifetime.PeerToken && lifetime.PeerToken.IsCancellationRequested)
+                    }
+                    if cancelled {
                         error = RequestErrorEnvelope(RequestErrorCode.RequestCancelled, InterfaceStrings.Format("SX-004", 2), nil)
                     }
                 }
@@ -246,7 +250,7 @@ internal class RequestPipeline {
                 }
             }
             await dispatch.CompleteAsync(request.Message, result, error, outbound,
-                body -> connection.FinishInbound(id, lifetime, outbound, body), token).ConfigureAwait(false)
+                body -> connection.FinishInbound(id, lifetime, outbound, body), connection.Tasks.Token).ConfigureAwait(false)
         } finally {
             connection.RemoveInbound(id, lifetime)
             Release(request, release)

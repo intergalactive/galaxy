@@ -24,17 +24,22 @@ arrive as soon as the writer hands off a frame.
   worker. Other notifications have no wire effect.
 - Admission uses the connection lifetime, not the peer cancellation
   signal. Deferred cancellation is applied before entering the handler.
-  A handler that observes its cancelled token ends with `-32800` and generic
-  SX-004; an unrelated admission cancellation exception is still a fault.
+  An `OperationCanceledException` after handler entry ends with `-32800` and
+  generic SX-004 if the request token was cancelled, even when the exception
+  carries a linked child token. An unrelated admission cancellation exception
+  is still a fault.
   A handler that has committed must return its normal result rather than
   rethrow cancellation. The pipeline does not replace a returned result
-  with a cancellation error.
+  with a cancellation error. Work staged after a successful response uses the
+  connection lifetime, not the peer's request token.
 - The connection issues callbacks through the same writer. It serializes
   issue order, then registers and enqueues under the close gate. Encoding,
   transport I/O and fallback code are outside the close gate. Reply,
   cancellation and close compete to remove the same entry. A writer
   refusal claims close if nothing else has, and settles pending calls
-  without retrying. Clean EOF settles callbacks before draining inbound
+  without retrying. A fatal close claims the same gate before sealing the
+  writer and keeps it alive until the bounded final-frame flush completes.
+  Clean EOF settles callbacks before draining inbound
   requests because no callback reply can arrive after EOF.
 - Outbound registration comes from the generated router. Session calls
   insert the authoritative `sessionId`; token-gated connections cannot

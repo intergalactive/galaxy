@@ -600,6 +600,7 @@ public class RequestPipelineTests {
 
     @Theory
     @InlineData("waiting")
+    @InlineData("linked")
     @InlineData("committed")
     @InlineData("admission")
     @InlineData("admission-fault")
@@ -610,6 +611,7 @@ public class RequestPipelineTests {
         let release = Signal()
         let observed = Signal()
         let dispatched = Signal()
+        let postResponse = TaskCompletionSource[CancellationToken](TaskCreationOptions.RunContinuationsAsynchronously)
         let cancelMethod = "$/cancelRequest"
         let method = "fixture.wait"
         let atAdmission = stage is "admission" or "admission-fault"
@@ -631,10 +633,18 @@ public class RequestPipelineTests {
         }
         await using let engine = Open([]NativeContractRoute{Route(method, "session")}, registry -> {
             registry.RegisterSession(method, async (_, _, token) -> {
+                using let child = stage == "linked" ? CancellationTokenSource.CreateLinkedTokenSource(token) : nil
+                if stage == "committed" {
+                    RuntimeContext.Dispatch.Current!!.RunAfterResponse(ownerToken -> {
+                        ownerToken.ThrowIfCancellationRequested()
+                        postResponse.SetResult(ownerToken)
+                        return Task.CompletedTask
+                    })
+                }
                 dispatched.SetResult()
                 entered.SetResult()
                 try {
-                    await release.Task.WaitAsync(token)
+                    await release.Task.WaitAsync(child?.Token ?? token)
                 } catch (OperationCanceledException) when (stage == "committed") {
                     // This test method committed before it began waiting.
                 }
@@ -656,6 +666,7 @@ public class RequestPipelineTests {
         let reply = await host.ReadAsync()
         if stage == "committed" {
             Assert.True(reply.GetProperty("result").GetBoolean())
+            Assert.Equal(connection.Tasks.Token, await postResponse.Task.WaitAsync(HangLimit))
         } else if stage == "admission-fault" {
             Error(reply, "\"req\"", -32603, "Request $method failed with message: Unrelated admission failure")
         } else {
@@ -902,6 +913,40 @@ public class RequestPipelineTests {
         }
     }
 
+    @Fact
+    public async func FatalFrameFlushKeepsItsCloseDecisionWhenCallbackIsIssued() Task {
+        let flushStarted = TaskCompletionSource[CancellationToken](TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseFlush = Signal()
+        let flushed = Signal()
+        let method = "fixture.callback"
+        await using let engine = OpenCallbacks(method)
+        using let connection = engine.OpenConnection()
+        let flushOnSignal Func[CancellationToken, Task] = async (token) -> {
+            flushStarted.SetResult(token)
+            await releaseFlush.Task.WaitAsync(token)
+            flushed.SetResult()
+        }
+        await using let host = WireHost(connection, flush: flushOnSignal)
+        let oversizedId = String('x', Limits.MaxRawRequestIdBytes)
+        await host.SendAsync(RequestBody("\"$oversizedId\"", "unused"))
+        try {
+            let writerToken = await flushStarted.Task.WaitAsync(HangLimit)
+            await CallbackError(Call(connection, method), -32096, "no live connection ${connection.ConnectionId}")
+            connection.Dispose()
+            Assert.Equal(ConnectionCloseReason.FatalFrame, connection.CloseReason.GetValueOrDefault())
+            Assert.Equal(0, connection.PendingCallbacks)
+            Assert.False(writerToken.IsCancellationRequested)
+            Assert.False(flushed.Task.IsCompleted)
+            Error(await host.ReadAsync(), "null", -32600, "Message id exceeds 4096 bytes",
+                "{\"limit\":\"id\",\"max\":4096}")
+        } finally {
+            releaseFlush.SetResult()
+        }
+        await flushed.Task.WaitAsync(HangLimit)
+        await host.FinishInputAsync()
+        Assert.False(host.HasFrame())
+    }
+
     private let HangLimit TimeSpan = TimeSpan.FromSeconds(15)
 
     private func Signal() TaskCompletionSource -> TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -933,13 +978,16 @@ public class RequestPipelineTests {
         private let frames Channel[JsonElement] = Channel.CreateUnbounded[JsonElement]()
         private let connection ConnectionScope
         private let reply Func[JsonElement, string?]?
+        private let flush Func[CancellationToken, Task]?
         private let running Task
         private let hangLimit TimeSpan = TimeSpan.FromSeconds(15)
         private var inputCompleted bool
 
-        internal init(connection ConnectionScope, reply Func[JsonElement, string?]? = nil, budget RetainedBytesBudget? = nil) {
+        internal init(connection ConnectionScope, reply Func[JsonElement, string?]? = nil, budget RetainedBytesBudget? = nil,
+            flush Func[CancellationToken, Task]? = nil) {
             this.connection = connection
             this.reply = reply
+            this.flush = flush
             running = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, this, ManualTimeProvider(), () -> {},
                 CancellationToken.None, budget)
         }
@@ -957,7 +1005,10 @@ public class RequestPipelineTests {
             else { Assert.True(frames.Writer.TryWrite(value)) }
         }
 
-        public func FlushAsync(token CancellationToken) ValueTask -> ValueTask.CompletedTask
+        public func FlushAsync(token CancellationToken) ValueTask {
+            if let run = flush { return ValueTask(run.Invoke(token)) }
+            return ValueTask.CompletedTask
+        }
 
         internal async func FinishInputAsync() Task {
             if !inputCompleted {

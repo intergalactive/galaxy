@@ -10,7 +10,7 @@ import System.Threading
 import System.Threading.Tasks
 
 internal enum ConnectionTransport { Tcp, WebSocket, Stdio, LocalSocket, InProcess }
-internal enum ConnectionCloseReason { Owner, WriterRefused }
+internal enum ConnectionCloseReason { Owner, WriterRefused, FatalFrame }
 
 internal data class ConnectedClient(ClientInfo JsonElement?, SupportsClientTasks bool) : IClientRequestContext
 
@@ -104,7 +104,7 @@ internal class ConnectionScope : IDisposable {
             transportStarted = true
         }
         let transport = FramedJsonRpcConnection(input, framing, sink, Tasks, clock, () -> {
-            try { Dispose() } finally { closeTransport() }
+            try { FinishTransportClose() } finally { closeTransport() }
         }, budget: budget, tryAcceptResponse: MayAcceptReply, mayAcceptResponse: MayAcceptReply,
             failOversizedResponse: FailOversizedReply)
         return transport.RunDispatchedAsync(message -> {
@@ -118,7 +118,7 @@ internal class ConnectionScope : IDisposable {
                 }
             }
         }, message -> Engine.Requests.PrepareNotification(this, message), Engine.Requests.NotifyAsync,
-            BindWriter, CloseCallbackInput, IsDuplicateInbound, token)
+            BindWriter, CloseCallbackInput, IsDuplicateInbound, BeginFatalClose, token)
     }
 
     private func BindWriter(output OutboundFrameWriter) {
@@ -385,6 +385,18 @@ internal class ConnectionScope : IDisposable {
     public func Dispose() {
         lock Engine.SessionGate {
             if !BeginCloseLocked(ConnectionCloseReason.Owner) { return }
+        }
+        FinishClose()
+    }
+
+    private func BeginFatalClose() {
+        // Claim close before the writer seals, but keep its lifetime alive for the final flush.
+        lock Engine.SessionGate { let _ = BeginCloseLocked(ConnectionCloseReason.FatalFrame) }
+    }
+
+    private func FinishTransportClose() {
+        lock Engine.SessionGate {
+            if closeReason != ConnectionCloseReason.FatalFrame && !BeginCloseLocked(ConnectionCloseReason.Owner) { return }
         }
         FinishClose()
     }

@@ -2,6 +2,7 @@ package Galaxy.Sdk.Tests
 
 import Galaxy.Base.Strings
 import Galaxy.Sdk
+import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
 import System.IO
@@ -73,13 +74,11 @@ public class SdkStdioLaunchTests {
         }
     }
 
-    @SkippableFact
+    @OsFact(TestOs.Unix, "Uses Unix directory search permissions.")
     public func NonEnterableUnixCwdFailsBeforeSpawn() {
-        if OperatingSystem.IsWindows() {
-            Skip.If(true, "Uses Unix directory search permissions.")
-            return
-        }
-        Skip.If(EffectiveUid() == 0, "Root can enter a directory with no execute permission.")
+        if OperatingSystem.IsWindows() { return }
+        // Root can enter directories without execute permission.
+        if EffectiveUid() == 0 { return }
         let cwd = Path.Combine(AppContext.BaseDirectory, "cwd-" + Guid.NewGuid().ToString("N"))
         let _ = Directory.CreateDirectory(cwd)
         try {

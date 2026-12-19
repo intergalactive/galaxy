@@ -9,12 +9,12 @@
     <ProjectReference Include="../../src/Galaxy.Sdk/Galaxy.Sdk.gsproj" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
-    <PackageReference Include="Xunit.SkippableFact" VersionOverride="1.5.85" />
     <PackageReference Include="xunit.runner.visualstudio" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="../Fixtures/SdkTrimProbe/SdkTrimProbe.csproj" />
+    <ProjectReference Include="../Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj" />
     <ProjectReference Include="../../conformance/peer/Galaxy.Conformance.Peer.gsproj" />
     <None Include="../../conformance/selftest/schema/bundle.json"
           Link="scripted-peer-bundle.json" CopyToOutputDirectory="PreserveNewest" />

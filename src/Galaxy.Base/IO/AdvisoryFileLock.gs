@@ -39,8 +39,9 @@ public shared class AdvisoryFileLock {
     private let retry TimeSpan = TimeSpan.FromMilliseconds(50)
 
     private sealed class Entry {
-        internal let Semaphore SemaphoreSlim = SemaphoreSlim(1, 1)
         internal var References int32 = 0
+        internal var Held bool = false
+        internal var Released TaskCompletionSource? = nil
     }
 
     internal func Resolve(path string) string {
@@ -60,25 +61,13 @@ public shared class AdvisoryFileLock {
     public async func AcquireAsync(path string, clock TimeProvider, cancellationToken CancellationToken,
                                    crossProcess bool = true) Task[AdvisoryFileLease] {
         cancellationToken.ThrowIfCancellationRequested()
-        var target string
-        try {
-            target = Resolve(path)
-        } catch (e Exception) when (crossProcess && IsUnusable(e) && !(e is FileNotFoundException)) {
-            throw CrossProcessLockException(path + ".lock", CrossProcessLockCause.Unsupported, e)
-        }
+        let target = ResolveForAcquisition(path, crossProcess)
         let entry = Retain(target)
         var entered = false
+        var transferred = false
         var handle SafeFileHandle? = nil
         try {
-            if !await entry.Semaphore.WaitAsync(0, cancellationToken).ConfigureAwait(false) {
-                using let expiry = CancellationTokenSource(timeout, clock)
-                using let linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, expiry.Token)
-                try {
-                    await entry.Semaphore.WaitAsync(linked.Token).ConfigureAwait(false)
-                } catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {
-                    throw TimeoutException("Timed out waiting for the in-process file lock for '$target'.")
-                }
-            }
+            await EnterAsync(target, entry, clock, cancellationToken).ConfigureAwait(false)
             entered = true
             cancellationToken.ThrowIfCancellationRequested()
             if crossProcess {
@@ -87,10 +76,43 @@ public shared class AdvisoryFileLock {
             cancellationToken.ThrowIfCancellationRequested()
             if !PathComparer.Equals(target, Resolve(path)) { throw AtomicFileWriter.DestinationChanged(path) }
             let owned = handle
-            return AdvisoryFileLease(target, () -> Release(target, entry, true, owned))
-        } catch (Exception) {
-            Release(target, entry, entered, handle)
-            rethrow
+            let lease = AdvisoryFileLease(target, () -> Release(target, entry, true, owned))
+            transferred = true
+            return lease
+        } finally {
+            if !transferred { Release(target, entry, entered, handle) }
+        }
+    }
+
+    private func ResolveForAcquisition(path string, crossProcess bool) string {
+        try {
+            return Resolve(path)
+        } catch (e Exception) when (crossProcess && IsUnusable(e) && !(e is FileNotFoundException)) {
+            throw CrossProcessLockException(path + ".lock", CrossProcessLockCause.Unsupported, e)
+        }
+    }
+
+    private async func EnterAsync(target string, entry Entry, clock TimeProvider, cancellationToken CancellationToken) Task {
+        let start = clock.GetTimestamp()
+        var remaining = timeout
+        while remaining > TimeSpan.Zero {
+            cancellationToken.ThrowIfCancellationRequested()
+            let released = TryEnter(entry)
+            if released == nil { return }
+            await released.WaitAsync(remaining, clock, cancellationToken).ConfigureAwait(false)
+            remaining = timeout - clock.GetElapsedTime(start)
+        }
+        throw TimeoutException("Timed out waiting for the in-process file lock for '$target'.")
+    }
+
+    private func TryEnter(entry Entry) Task? {
+        lock gate {
+            if !entry.Held {
+                entry.Held = true
+                return nil
+            }
+            entry.Released ??= TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            return entry.Released!!.Task
         }
     }
 
@@ -109,14 +131,17 @@ public shared class AdvisoryFileLock {
 
     private func Release(path string, entry Entry, entered bool, handle SafeFileHandle?) {
         handle?.Dispose()
-        if entered { let _ = entry.Semaphore.Release() }
+        var released TaskCompletionSource? = nil
         lock gate {
-            entry.References -= 1
-            if entry.References == 0 {
-                let _ = entries.Remove(path)
-                entry.Semaphore.Dispose()
+            if entered {
+                entry.Held = false
+                released = entry.Released
+                entry.Released = nil
             }
+            entry.References -= 1
+            if entry.References == 0 { let _ = entries.Remove(path) }
         }
+        let _ = released?.TrySetResult()
     }
 
     private async func AcquireCrossProcessAsync(path string, clock TimeProvider,
@@ -184,13 +209,15 @@ public shared class AdvisoryFileLock {
                     File.SetUnixFileMode(handle, UnixFileMode(0x180))
                 }
                 CheckLeaseFile(path, UnixFilePermissions.Read(handle), user)
-                if OperatingSystem.IsMacOS() { UnixFilePermissions.RejectTargetAcl(directory, name, path) }
-                if Flock(handle, 6) == 0 { // LOCK_EX | LOCK_NB
+                let darwin = OperatingSystem.IsMacOS()
+                if darwin { UnixFilePermissions.RejectTargetAcl(directory, name, path) }
+                let locked = if darwin { DarwinFlock(handle, 6) } else { LinuxFlock(handle, 6) } // LOCK_EX | LOCK_NB
+                if locked == 0 {
                     acquired = true
                     return handle
                 }
                 let error = Marshal.GetLastPInvokeError()
-                if error == (if OperatingSystem.IsMacOS() { 35 } else { 11 }) { return nil }
+                if error == (if darwin { 35 } else { 11 }) { return nil }
                 throw IOException("Cannot lock '$path' (errno $error).")
             } finally {
                 if !acquired { handle.Dispose() }
@@ -209,5 +236,7 @@ public shared class AdvisoryFileLock {
     @DllImport("System.Native", EntryPoint: "SystemNative_OpenAt", SetLastError: true)
     private func OpenAt(dir SafeFileHandle, path nint, flags int32, mode int32) nint;
     @DllImport("libc", EntryPoint: "flock", SetLastError: true)
-    private func Flock(file SafeFileHandle, operation int32) int32;
+    private func LinuxFlock(file SafeFileHandle, operation int32) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "flock", SetLastError: true)
+    private func DarwinFlock(file SafeFileHandle, operation int32) int32;
 }

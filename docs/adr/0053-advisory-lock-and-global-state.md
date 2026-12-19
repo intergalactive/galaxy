@@ -5,9 +5,9 @@
 
 ## Context
 
-P02.22 and configuration spec §§3.1–3.3, 3.8 and 8 require safe configuration
-read-modify-write without changing the launch roots or bringing settings
-layering forward. Publication uses the existing [atomic writer](0032-shared-atomic-file-writer.md).
+Configuration mutations must preserve concurrent edits without changing
+launch roots or loading settings layers. Publication uses the existing
+[atomic writer](0032-shared-atomic-file-writer.md).
 
 ## Decision
 
@@ -17,9 +17,10 @@ layering forward. Publication uses the existing [atomic writer](0032-shared-atom
   The key is a pathname, not an inode: atomic replacement changes the inode,
   and replacing one hard link does not replace the others. A waiter has a
   five-second budget, driven by the runtime clock.
-- Settings writers also hold an exclusive lease on the resolved target's
-  `.lock` sidecar from before the fresh read until after publication. An empty
-  regular file is sufficient: Unix holds `flock(LOCK_EX | LOCK_NB)` on the
+- Settings and GlobalState writers hold an exclusive lease on the resolved
+  target's `.lock` sidecar from before the fresh read through publication
+  and cache refresh. An empty regular file is sufficient: Unix holds
+  `flock(LOCK_EX | LOCK_NB)` on the
   open file; Windows opens it without sharing. The runtime leaves the sidecar
   in place so waiters cannot lock separate files across an unlink. OS handle
   lifetime releases the lease, including on process exit; there is no PID,
@@ -33,6 +34,13 @@ layering forward. Publication uses the existing [atomic writer](0032-shared-atom
   presence/value and a process-local mutation revision; even same-value local
   writes change the revision. An observed external byte change invalidates all
   guards on that file. No revision metadata is written.
+- The writer receives the original path, the resolved target under lease,
+  and the state read from that target: absence, or an identity and bytes
+  captured from the same open file. It refuses to follow a retargeted path and
+  rechecks the baseline and destination before publication, including on each
+  Windows rename retry. Reads share read, write, and delete access. The
+  transaction's fresh read retries Windows sharing and lock violations up
+  to three times after 50, 100, and 150 ms on the injected clock.
 - GlobalState lives at `<data-dir>/config.json`. It normalizes known keys,
   keeps unrecognized keys, and drops invalid known keys from the returned
   view. An ambiguous spelling collision is reported as invalid rather than
@@ -48,25 +56,11 @@ layering forward. Publication uses the existing [atomic writer](0032-shared-atom
   User-scope mutation targets the first named config source; no data-dir
   fallback is allowed.
 
-## Spec gaps and conservative choices
+## Open items
 
-- Configuration spec §3.8 does not define a lease encoding or stale-owner
-  policy. A kernel-held lease avoids clock skew, PID reuse and racing an
-  active writer to remove an apparently stale file. Cooperating processes
-  must not unlink or replace a sidecar.
-- Configuration spec §§3.8 and 8 do not define durable per-key revisions or
-  ask for a cross-process lease for GlobalState. A GlobalState read rechecks
-  disk for external changes, but simultaneous writes in different processes
-  are not serialized for that file. Byte-identical changes by an external
-  writer between reads cannot be distinguished without extra state.
-- Configuration spec §§3.3 and 3.4.2 do not define the winner when multiple
-  members map to the same known key. Neither wins; mutation is refused.
-  Configuration spec §3.3 does not prescribe nested plugin record validation:
-  the store validates the documented containers and common fields, not the
-  plugin-specific coupling or schema (Plugins spec §§6.2 and 6.4).
-- Configuration spec §3.2 describes socket ownership and temporary-directory
-  fallback. This change names the layout only; socket realization belongs
-  with the listener and is not part of configuration persistence.
+- Same-value revision tracking across processes, Windows 8.3 aliases, and
+  lone-surrogate property names are tracked in [#148](https://github.com/intergalactive/galaxy/issues/148).
+- Socket ownership and temporary-directory fallback belong with the listener.
 
 ## Alternatives considered
 
@@ -74,10 +68,14 @@ PID/timestamp sidecars need a stale-break protocol and can create overlapping
 owners. File identity is not stable across atomic rename. Persisting revision
 markers would change the file format and require interoperability with user
 editors. A cache without fresh read-before-mutate could erase unseen changes.
+Writing directly to the resolved path would miss a retargeted alias, and
+re-resolving without binding the result could overwrite an unread referent.
 
 ## Consequences
 
-The sidecars have no content to recover and survive normal shutdown. The
-transactions remain advisory; concurrent editors or processes that bypass
-the lease are not serialized. Settings schema and layering, secret backends,
-plugin behavior and model-selection ownership markers are not implemented here.
+The sidecars have no content to recover and survive normal shutdown.
+Cooperating processes must not unlink or replace them. The transactions
+remain advisory: an editor that bypasses the lease is not serialized, and the
+last check and rename are not one indivisible operation. Settings schema and
+layering, secret backends, plugin-specific validation and model-selection
+ownership markers are not implemented here.

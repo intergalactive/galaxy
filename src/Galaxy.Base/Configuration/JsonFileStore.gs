@@ -60,23 +60,27 @@ public sealed class JsonFileStore {
     private let path string
     private let clock TimeProvider
     private let global bool
+    private let afterRead Action?
 
     public init(path string, clock TimeProvider) {
         this.path = path
         this.clock = clock
         global = false
+        afterRead = nil
     }
 
-    internal init(path string, clock TimeProvider, global bool) {
+    internal init(path string, clock TimeProvider, global bool, afterRead Action? = nil) {
         this.path = path
         this.clock = clock
         this.global = global
+        this.afterRead = afterRead
     }
 
     public async func ReadAsync(cancellationToken CancellationToken) Task[JsonFileSnapshot] {
         using let lease = await AdvisoryFileLock.AcquireAsync(path, clock, cancellationToken, false).ConfigureAwait(false)
         let state = State(lease.TargetPath)
-        return Observe(lease.TargetPath, state)
+        let baseline = await AtomicFileRead.CaptureAsync(lease.TargetPath, clock, cancellationToken).ConfigureAwait(false)
+        return Observe(lease.TargetPath, state, baseline?.Bytes)
     }
 
     // A nil argument removes a key; a JsonElement of kind Null stores JSON null.
@@ -147,11 +151,13 @@ public sealed class JsonFileStore {
 
     private async func MutateAsync(apply Func[JsonFileSnapshot, OrderedDictionary[string, JsonElement], IEnumerable[string]],
                                    cancellationToken CancellationToken) Task[JsonFileSnapshot] {
-        using let lease = await AdvisoryFileLock.AcquireAsync(path, clock, cancellationToken, !global).ConfigureAwait(false)
+        using let lease = await AdvisoryFileLock.AcquireAsync(path, clock, cancellationToken).ConfigureAwait(false)
         let file = lease.TargetPath
         let state = State(file)
-        let current = Observe(file, state)
+        let baseline = await AtomicFileRead.CaptureAsync(file, clock, cancellationToken).ConfigureAwait(false)
+        let current = Observe(file, state, baseline?.Bytes)
         if !current.CanWrite { throw InvalidConfigurationException(file) }
+        afterRead?.Invoke()
         let values = OrderedDictionary[string, JsonElement](current.Values, StringComparer.Ordinal)
         let touched = apply(current, values)
         if global {
@@ -168,7 +174,7 @@ public sealed class JsonFileStore {
         let committed = Parse(file, state, bytes, current.BaselineRevision, revisions)
         if !committed.CanWrite { throw InvalidConfigurationException(file) }
         cancellationToken.ThrowIfCancellationRequested()
-        AtomicFileWriter.Write(file, bytes)
+        AtomicFileWriter.WriteObserved(path, file, baseline, bytes)
         // After publication there is no cancellation point before refreshing the cache.
         state.Bytes = bytes
         state.Revision = revision
@@ -176,9 +182,7 @@ public sealed class JsonFileStore {
         return committed
     }
 
-    private func Observe(file string, state FileState) JsonFileSnapshot {
-        var bytes ReadOnlyMemory[uint8]? = nil
-        try { bytes = ReadOnlyMemory[uint8](File.ReadAllBytes(file)) } catch (FileNotFoundException) {}
+    private func Observe(file string, state FileState, bytes ReadOnlyMemory[uint8]?) JsonFileSnapshot {
         let previous = state.Snapshot
         if previous != nil && SameBytes(bytes, state.Bytes) { return previous }
         let revision = state.Revision + 1L

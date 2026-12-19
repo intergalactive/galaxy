@@ -14,12 +14,13 @@ import System.Security.Principal
 internal shared class WindowsAtomicFile {
     internal func Write(path string, temporaryName string, durable bool,
                         write Action[FileStream], flush Action[FileStream, bool], delay Action[TimeSpan],
-                        inspectStage Action[SafeFileHandle]?) {
+                        inspectStage Action[SafeFileHandle]?, expectation AtomicFileExpectation?) {
         let (resolved, exists) = AtomicFileWriter.ResolveWindowsTarget(path)
         let parentPath = Path.GetDirectoryName(resolved)!!
         using let parent = PinDirectory(parentPath, false)
         let directory = FinalPath(parent, parentPath, true)
         let target = Path.Combine(directory, Path.GetFileName(resolved))
+        expectation?.CheckTarget(target)
         let temporary = Path.Combine(directory, temporaryName)
         if exists && !SupportsAcls(parent, parentPath) {
             throw IOException("Cannot atomically replace '$path': the volume does not support a private staging DACL.")
@@ -36,6 +37,7 @@ internal shared class WindowsAtomicFile {
             }
             ValidateTarget(path, resolved, target, parent, identity, access)
             let validate = () -> {
+                expectation?.CheckBaseline(target)
                 ValidateTarget(path, resolved, target, parent, identity, access)
                 // Legacy Windows replacement cannot overwrite an open target, even with delete sharing.
                 original?.Dispose()
@@ -345,7 +347,7 @@ internal shared class WindowsAtomicFile {
         }
     }
 
-    private func Identity(handle SafeFileHandle, path string) (int64, int64, int64) {
+    internal func Identity(handle SafeFileHandle, path string) (int64, int64, int64) {
         let buffer = Marshal.AllocHGlobal(52)
         try {
             if GetFileInfo(handle, 18, buffer, 24) != 0 {

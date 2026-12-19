@@ -11,8 +11,9 @@ internal shared class UnixAtomicFile {
     internal func Write(path string, callerPath string, temporary string, durable bool, write Action[FileStream],
                         flush Action[FileStream, bool], setGroup Action[SafeFileHandle, uint32]?,
                         syncDirectory Action[SafeFileHandle]?, setMode Action[SafeFileHandle, UnixFileMode]?,
-                        statStage Func[SafeFileHandle, UnixFileStatus]?) {
+                        statStage Func[SafeFileHandle, UnixFileStatus]?, expectation AtomicFileExpectation?) {
         let (target, exists) = AtomicFileWriter.ResolveUnixTarget(path, callerPath)
+        expectation?.CheckTarget(target)
         let parent = Path.GetDirectoryName(target)!!
         let name = Path.GetFileName(target)
         using let directory = UnixFilePermissions.OpenDirectory(parent)
@@ -66,6 +67,7 @@ internal shared class UnixAtomicFile {
             if entry == nil || !identity.SameIdentity(entry.Value) {
                 throw IOException("The staged file '$temporary' changed before commit.")
             }
+            expectation?.CheckBaseline(target)
             ValidateTarget(path, target, directory, directoryStatus, metadata, hasPermissions)
             if !exists && OperatingSystem.IsLinux() && TryLinkStage(directory, stage, name) {
                 published = true

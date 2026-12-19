@@ -3,6 +3,7 @@ package ContainmentFixture
 import Galaxy.Base.Configuration
 import Galaxy.Base.IO
 import Galaxy.Base.Processes
+import Galaxy.Base.Time
 import System
 import System.Collections.Generic
 import System.Diagnostics
@@ -29,21 +30,20 @@ async func Main(args []string) Task[int32] {
         return 42
     }
     if args[0] == "persistence-hold" {
-        using let lease = await AdvisoryFileLock.AcquireAsync(args[1], TimeProvider.System, CancellationToken.None)
+        using let lease = await AdvisoryFileLock.AcquireAsync(args[1], ManualTimeProvider(), CancellationToken.None)
         Console.WriteLine("ready")
         let _ = await Console.In.ReadLineAsync()
         return 0
     }
     if args[0] == "persistence-write" {
-        let store = JsonFileStore(args[1], TimeProvider.System)
+        let store = JsonFileStore(args[1], ManualTimeProvider(), true, () -> {
+            Console.WriteLine("after-read")
+            if Console.ReadLine() != "publish" { throw InvalidOperationException("The publication barrier was not released.") }
+        })
         let value = JsonElement.Parse("true")
-        Console.WriteLine("ready")
-        let _ = await Console.In.ReadLineAsync()
-        for batch in 0 ... 100 {
-            let edits = Dictionary[string, JsonElement?](StringComparer.Ordinal)
-            for offset in 0 ... 10 { edits.Add("child-${batch * 10 + offset}", value) }
-            let _ = await store.WriteKeysAsync(edits, CancellationToken.None)
-        }
+        let edits = Dictionary[string, JsonElement?](StringComparer.Ordinal)
+        for i in 0 ... 1000 { edits.Add("child-$i", value) }
+        let _ = await store.WriteKeysAsync(edits, CancellationToken.None)
         return 0
     }
     if args[0] == "orphan" {

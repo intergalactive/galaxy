@@ -19,23 +19,36 @@ public class PersistenceTests {
     public async func TwoProcessesDoNotLoseUpdates() Task {
         using let dir = TestTempDirectory()
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(45))
-        let path = dir.ChildPath("settings.json")
+        let path = dir.ChildPath("config.json")
+        let clock = ManualTimeProvider()
+        let token = watchdog.Token
         using let child = StartChild("persistence-write", path)
         try {
-            Assert.Equal("ready", await child.StandardOutput.ReadLineAsync(watchdog.Token))
-            child.StandardInput.WriteLine("go")
-            child.StandardInput.Close()
-            let store = JsonFileStore(path, TimeProvider.System)
+            Assert.Equal("after-read", await child.StandardOutput.ReadLineAsync(token))
+            var entered = false
+            let store = JsonFileStore(path, clock, true, () -> { entered = true })
             let value = JsonElement.Parse("true")
-            // Exercise many separate leases without spending CI time on 2,000 renames.
-            for batch in 0 ... 100 {
-                let edits = Dictionary[string, JsonElement?](StringComparer.Ordinal)
-                for offset in 0 ... 10 { edits.Add("parent-${batch * 10 + offset}", value) }
-                let _ = await store.WriteKeysAsync(edits, watchdog.Token)
-            }
-            await child.WaitForExitAsync(watchdog.Token)
+            let edits = Dictionary[string, JsonElement?](StringComparer.Ordinal)
+            for i in 0 ... 1000 { edits.Add("parent-$i", value) }
+            let blocked = store.WriteKeysAsync(edits, token)
+            Assert.False(blocked.IsCompleted)
+            clock.Advance(TimeSpan.FromSeconds(5))
+            let failure = await Assert.ThrowsAsync[CrossProcessLockException](() -> blocked.WaitAsync(token))
+            Assert.Equal(CrossProcessLockCause.Contended, failure.Cause)
+            Assert.EndsWith("config.json.lock", failure.LockPath)
+            Assert.False(entered)
+            Assert.False(File.Exists(path))
+
+            let pending = store.WriteKeysAsync(edits, token)
+            Assert.False(pending.IsCompleted)
+            child.StandardInput.WriteLine("publish")
+            child.StandardInput.Close()
+            await child.WaitForExitAsync(token)
             Assert.Equal(0, child.ExitCode)
-            let result = await store.ReadAsync(watchdog.Token)
+            Assert.False(entered)
+            clock.Advance(TimeSpan.FromMilliseconds(50))
+            let result = await pending.WaitAsync(token)
+            Assert.True(entered)
             Assert.Equal(2000, result.Values.Count)
             for i in 0 ... 1000 {
                 Assert.True(result.Values["parent-$i"].GetBoolean())
@@ -44,6 +57,63 @@ public class PersistenceTests {
         } finally {
             if !child.HasExited { child.Kill() }
         }
+    }
+
+    @SkippableFact
+    public async func RetargetingAfterTheReadDoesNotPublishToEitherReferent() Task {
+        using let dir = TestTempDirectory()
+        let source = dir.ChildPath("first.json")
+        let other = dir.ChildPath("second.json")
+        let link = dir.ChildPath("settings.json")
+        File.WriteAllText(source, "{}")
+        File.WriteAllText(other, "{\"other\":true}")
+        if OperatingSystem.IsWindows() { WindowsAtomicTestPaths.CreateSymlinkOrSkip(link, "first.json") }
+        else { let _ = File.CreateSymbolicLink(link, "first.json") }
+        let store = JsonFileStore(link, ManualTimeProvider(), false, () -> {
+            File.Delete(link)
+            let _ = File.CreateSymbolicLink(link, "second.json")
+        })
+        let _ = await Assert.ThrowsAsync[IOException](() ->
+            store.WriteKeyAsync("new", JsonElement.Parse("true"), CancellationToken.None))
+        Assert.Equal("{}", File.ReadAllText(source))
+        Assert.Equal("{\"other\":true}", File.ReadAllText(other))
+        Assert.Equal("second.json", FileInfo(link).LinkTarget)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func ChangedBaselineIsNotOverwritten(replace bool) Task {
+        using let dir = TestTempDirectory()
+        let path = dir.ChildPath("settings.json")
+        File.WriteAllText(path, "{}")
+        let newer = if replace { "{}" } else { "{\"edited\":true}" }
+        let store = JsonFileStore(path, ManualTimeProvider(), false, () -> {
+            if replace { AtomicFileWriter.Write(path, System.Text.Encoding.UTF8.GetBytes(newer)) }
+            else { File.WriteAllText(path, newer) }
+        })
+        let _ = await Assert.ThrowsAsync[IOException](() ->
+            store.WriteKeyAsync("new", JsonElement.Parse("true"), CancellationToken.None))
+        Assert.Equal(newer, File.ReadAllText(path))
+    }
+
+    @OsFact(TestOs.Windows, "Windows enforces read sharing modes.")
+    public async func SharingViolationRetriesOnInjectedClock() Task {
+        using let dir = TestTempDirectory()
+        let path = dir.ChildPath("settings.json")
+        File.WriteAllText(path, "{}")
+        let clock = ManualTimeProvider()
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(20))
+        using let exclusive = FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)
+        let pending = AtomicFileRead.CaptureAsync(path, clock, watchdog.Token)
+        Assert.False(pending.IsCompleted)
+        clock.Advance(TimeSpan.FromMilliseconds(49))
+        Assert.False(pending.IsCompleted)
+        exclusive.Dispose()
+        using let writer = FileStream(path, FileMode.Open, FileAccess.Write, FileShare.Read)
+        clock.Advance(TimeSpan.FromMilliseconds(1))
+        let observed = await pending.WaitAsync(watchdog.Token)
+        Assert.NotNull(observed)
     }
 
     @Fact
@@ -180,7 +250,7 @@ public class PersistenceTests {
         let _ = await Assert.ThrowsAsync[InvalidConfigurationException](() ->
             second.WriteKeyAsync("trustedFolders", JsonElement.Parse("[]"), token))
         Assert.Equal(original, File.ReadAllText(path))
-        Assert.False(File.Exists(path + ".lock"))
+        Assert.True(File.Exists(path + ".lock"))
     }
 
     @Fact

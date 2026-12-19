@@ -47,9 +47,13 @@ public class ProcessScope {
         for registrar in FeatureHooks.NativeHandlerRegistrars.Lookup() {
             registrar.RegisterNativeHandlers(registry)
         }
-        let router = NativeRouter(contract ?? NativeRouterTable.All, registry)
+        let routes = contract ?? NativeRouterTable.All
+        let engineClock = clock ?? TimeProvider.System
+        let queries = if Object.ReferenceEquals(routes, NativeRouterTable.All) { ServerQueries(engineClock) } else { nil }
+        queries?.Register(registry)
+        let router = NativeRouter(routes, registry)
         lock gate {
-            return EngineScope(this, launch, providerGates, router, servers, hosts, clock ?? TimeProvider.System, requestHooks)
+            return EngineScope(this, launch, providerGates, router, servers, hosts, engineClock, requestHooks, queries)
         }
     }
 

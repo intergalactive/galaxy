@@ -2,7 +2,74 @@
   "$schema": "https://json-schema.org/draft/2019-09/schema",
   "title": "Galaxy JSON-RPC API",
   "description": "Server and client RPC surfaces, grouped by scope. Method owners add leaves to the corresponding group.",
-  "server": {},
+  "server": {
+    "ping": {
+      "rpcMethod": "ping",
+      "description": "Check runtime liveness and optionally echo a message.",
+      "stability": "stable",
+      "feature": "core",
+      "params": {
+        "type": "object",
+        "properties": {
+          "message": { "type": "string" }
+        }
+      },
+      "result": {
+        "type": "object",
+        "required": ["message", "timestamp", "protocolVersion"],
+        "properties": {
+          "message": { "type": "string" },
+          "timestamp": { "type": "string", "format": "date-time" },
+          "protocolVersion": { "type": "integer" }
+        }
+      }
+    },
+    "status": {
+      "get": {
+        "rpcMethod": "status.get",
+        "description": "Get the runtime build version and protocol version.",
+        "stability": "stable",
+        "feature": "core",
+        "handling": "engine",
+        "params": { "type": "object" },
+        "result": {
+          "type": "object",
+          "required": ["version", "protocolVersion"],
+          "properties": {
+            "version": { "type": "string" },
+            "protocolVersion": { "type": "integer" }
+          }
+        }
+      }
+    },
+    "runtime": {
+      "getSchema": {
+        "rpcMethod": "runtime.getSchema",
+        "description": "Get a public embedded contract document and its SHA-256 digest.",
+        "stability": "stable",
+        "feature": "core",
+        "params": {
+          "type": "object",
+          "required": ["name"],
+          "properties": {
+            "name": {
+              "type": "string",
+              "enum": ["api", "session-events", "lifecycle-diagnostics", "bundle"]
+            }
+          }
+        },
+        "result": {
+          "type": "object",
+          "required": ["name", "digest", "schema"],
+          "properties": {
+            "name": { "type": "string" },
+            "digest": { "type": "string" },
+            "schema": { "type": "object", "x-raw-json": true }
+          }
+        }
+      }
+    }
+  },
   "session": {},
   "clientSession": {},
   "clientGlobal": {},

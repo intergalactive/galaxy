@@ -30,7 +30,12 @@ internal class RequestDispatch {
     private let gate object = Object()
     private let notifications List[ReadOnlyMemory[uint8]] = List[ReadOnlyMemory[uint8]]()
     private let postWork List[Func[CancellationToken, Task]] = List[Func[CancellationToken, Task]]()
+    private let preserveResultBytes bool
     private var sealedDispatch bool
+
+    internal init(preserveResultBytes bool = false) {
+        this.preserveResultBytes = preserveResultBytes
+    }
 
     internal func NotifyAfterResponse(method string, parameters JsonElement) {
         let buffer = ArrayBufferWriter[uint8]()
@@ -90,7 +95,9 @@ internal class RequestDispatch {
             writer.WriteEndObject()
         } else {
             writer.WritePropertyName("result")
-            if result.ValueKind == JsonValueKind.Undefined { writer.WriteNullValue() } else { result.WriteTo(writer) }
+            if result.ValueKind == JsonValueKind.Undefined { writer.WriteNullValue() }
+            else if preserveResultBytes { writer.WriteRawValue(result.GetRawText(), skipInputValidation: true) }
+            else { result.WriteTo(writer) }
         }
         writer.WriteEndObject()
         writer.Flush()
@@ -112,7 +119,7 @@ internal class RequestPipeline {
     // The classified message transfers to this task; the writer owns its encoded copies.
     internal func Start(connection ConnectionScope, request Request, outbound OutboundFrameWriter,
                         token CancellationToken = default(CancellationToken), retained InboundJsonRpcMessage? = nil) OwnedTaskHandle {
-        let dispatch = RequestDispatch()
+        let dispatch = RequestDispatch(engine.Queries != nil && request.Method == ServerQueries.SchemaMethod)
         let lifetime = InboundRequestLifetime()
         let id = InboundRequestId.Read(request.Message.Id) ?? throw InvalidOperationException("Request has no valid id.")
         let own = Object.ReferenceEquals(connection.Engine, engine)
@@ -281,6 +288,9 @@ internal class RequestPipeline {
         }
         if metadata?.EngineHandled == true {
             lifetime.EnterHandler(token)
+            if method == ServerQueries.StatusMethod && engine.Queries != nil {
+                return engine.Queries.GetStatus(parameters, token)
+            }
             if let result = hooks.DispatchLifecycle?.Invoke(connection, method, parameters, token) {
                 return result.Response
             }

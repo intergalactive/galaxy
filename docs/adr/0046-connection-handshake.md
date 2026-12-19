@@ -26,12 +26,12 @@ method names in the schema.
   experimental field follows generated declaration order; a present `null`
   is checked against inline and inherited annotations. The authoring profile
   ([ADR-0041](0041-contract-schema-authoring-profile.md)) requires an explicit
-  top-level `type` for an `anyOf` or `oneOf` branch with `x-stability` or
-  `x-feature`, including opaque branches. The type can appear on the arm or
-  its direct `#/$defs/…` target. These branches cannot contain an embedded
-  `$id` or use top-level negation, composition, or external references.
-  Annotate the property instead when the branch needs those constructs.
-  Admission skips a branch on `null` only if its explicit type excludes it.
+  non-null `type` on every `anyOf` or `oneOf` branch enclosing an
+  `x-stability` or `x-feature` annotation, including opaque branches and
+  annotations inherited through `$ref`, `allOf`, or nested unions. The type
+  can appear on the arm or its direct `#/$defs/…` target. Other assertions
+  do not satisfy this rule. Annotate the property instead if any enclosing
+  arm lacks a non-null type. Admission skips these branches on `null`.
   Nested fields use dotted names. The direct in-process door does not require
   the opt-in.
 - The engine computes complete and stable feature lists at registration.

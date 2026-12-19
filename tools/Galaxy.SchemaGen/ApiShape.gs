@@ -113,16 +113,6 @@ internal class ApiReferences {
 
     internal func SchemaSites() IEnumerable[JsonElement] -> schemas.Keys
 
-    internal func ContainsSchemaId(node JsonElement) bool {
-        if Field(node, "$$id").ValueKind != JsonValueKind.Undefined { return true }
-        if schemas.TryGetValue(node, out let position) {
-            for (_, child) in position.Children {
-                if ContainsSchemaId(child) { return true }
-            }
-        }
-        return false
-    }
-
     internal func AllowsUnavailableReference(node JsonElement, text string) bool ->
         !IsLocalReference(text) && schemas.TryGetValue(node, out let position) && position.InOpaqueSchema
 

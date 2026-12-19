@@ -86,18 +86,12 @@ internal class NativeRouterEmitter {
             if !experimental && feature == "" && children.Count == 0 { return nil }
             let nested = if children.Count == 0 { "" } else { ", []NativeParamRule{${String.Join(", ", children)}}" }
             let featureArg = if feature == "" { "nil" } else { Quote(feature) }
-            let selector = if choiceBranch { NullSelector(schema) } else { "" }
+            let selector = if choiceBranch && AdmissionBranch.ExcludesNull(schema, references) {
+                ", branchMatch: NativeParamBranchMatch.NonNull"
+            } else { "" }
             return "NativeParamRule(${Optional(member)}, ${Bool(each)}, ${Optional(tagKey)}, ${Optional(tagValue)}, ${Bool(experimental)}, $featureArg$nested$selector)"
         } finally {
             let _ = active.Remove(schema)
-        }
-    }
-
-    private func NullSelector(schema JsonElement) string {
-        return switch AdmissionBranch.Nullability(schema, references) {
-            case NullRule.Excluded: ", branchMatch: NativeParamBranchMatch.NonNull"
-            case NullRule.Only: ", branchMatch: NativeParamBranchMatch.NullOnly"
-            default: ""
         }
     }
 

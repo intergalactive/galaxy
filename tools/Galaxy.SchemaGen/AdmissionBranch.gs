@@ -12,41 +12,28 @@ internal shared class AdmissionBranch {
                 if branches.ValueKind != JsonValueKind.Array { continue }
                 for branch in branches.EnumerateArray() {
                     if HasAnnotation(branch, references, HashSet[JsonElement]()) &&
-                       Nullability(branch, references) == NullRule.Unspecified {
-                        errors.Add("SG028 ${references.PathOf(branch)}: annotate the property or give the branch an explicit type")
+                       !ExcludesNull(branch, references) {
+                        errors.Add("SG028 ${references.PathOf(branch)}: annotate the property, or give each enclosing union branch a non-null type")
                     }
                 }
             }
         }
     }
 
-    internal func Nullability(branch JsonElement, references ApiReferences) NullRule {
-        if HasComposition(branch) || references.ContainsSchemaId(branch) { return NullRule.Unspecified }
-        let own = FromType(Field(branch, "type"))
-        let reference = Field(branch, "$$ref")
-        if reference.ValueKind == JsonValueKind.Undefined { return own }
-        if !reference.GetString()!!.StartsWith("#/$$defs/", StringComparison.Ordinal) { return NullRule.Unspecified }
-        if let target = references.Resolve(branch, reference) {
-            if !HasComposition(target) && Field(target, "$$ref").ValueKind == JsonValueKind.Undefined &&
-               !references.ContainsSchemaId(target) {
-                return IntersectNull(own, FromType(Field(target, "type")))
-            }
-        }
-        return NullRule.Unspecified
-    }
-
-    private func FromType(type JsonElement) NullRule {
-        if type.ValueKind == JsonValueKind.String {
-            return if type.GetString() == "null" { NullRule.Only } else { NullRule.Excluded }
-        }
-        return if type.ValueKind == JsonValueKind.Array { NullChoices(type, true) } else { NullRule.Unspecified }
-    }
-
-    private func HasComposition(schema JsonElement) bool {
-        for keyword in []string{"not", "anyOf", "oneOf", "allOf", "$$recursiveRef", "$$dynamicRef"} {
-            if Field(schema, keyword).ValueKind != JsonValueKind.Undefined { return true }
+    internal func ExcludesNull(branch JsonElement, references ApiReferences) bool {
+        if IsNonNullType(Field(branch, "type")) { return true }
+        if !Text(branch, "$$ref").StartsWith("#/$$defs/", StringComparison.Ordinal) { return false }
+        if let target = references.Resolve(branch, Field(branch, "$$ref")) {
+            return IsNonNullType(Field(target, "type"))
         }
         return false
+    }
+
+    private func IsNonNullType(type JsonElement) bool {
+        if type.ValueKind == JsonValueKind.String {
+            return type.GetString() != "null"
+        }
+        return type.ValueKind == JsonValueKind.Array && NullChoices(type, true) == NullRule.Excluded
     }
 
     private func HasAnnotation(schema JsonElement, references ApiReferences, seen HashSet[JsonElement]) bool {
@@ -56,10 +43,12 @@ internal shared class AdmissionBranch {
         if let target = references.Resolve(schema, Field(schema, "$$ref")) {
             if HasAnnotation(target, references, seen) { return true }
         }
-        let bases = Field(schema, "allOf")
-        if bases.ValueKind == JsonValueKind.Array {
-            for part in bases.EnumerateArray() {
-                if HasAnnotation(part, references, seen) { return true }
+        for keyword in []string{"allOf", "anyOf", "oneOf"} {
+            let parts = Field(schema, keyword)
+            if parts.ValueKind == JsonValueKind.Array {
+                for part in parts.EnumerateArray() {
+                    if HasAnnotation(part, references, seen) { return true }
+                }
             }
         }
         return false

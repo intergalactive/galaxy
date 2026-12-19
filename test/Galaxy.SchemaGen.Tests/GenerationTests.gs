@@ -56,13 +56,12 @@ public class GenerationTests {
             router, StringComparison.Ordinal)
     }
 
-    @Theory
-    @InlineData("\"object\"", true)
-    @InlineData("[\"object\",\"null\"]", false)
-    public func NativeAdmissionMetadataUsesExplicitOpaqueBranchType(type string, excludesNull bool) {
+    @Fact
+    public func NativeAdmissionMetadataUsesExplicitOpaqueBranchTypeDespiteOtherAssertions() {
         using let schema = SchemaFixture()
         schema.Api["$$defs"] = JsonNode.Parse(
-            "{\"OpaquePreview\":{\"x-raw-json\":true,\"x-stability\":\"experimental\",\"type\":$type}}")
+            "{\"OpaquePreview\":{\"x-raw-json\":true,\"x-stability\":\"experimental\",\"type\":\"object\"," +
+            "\"allOf\":[{\"not\":{\"type\":\"null\"}}]}}")
         let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
         leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{" +
             "\"opaquePreview\":{\"anyOf\":[{\"$$ref\":\"#/$$defs/OpaquePreview\"},{\"type\":\"null\"}]}}}")
@@ -70,10 +69,9 @@ public class GenerationTests {
         let output = Path.Combine(schema.Dir, "generated")
         Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
         let router = File.ReadAllText(Path.Combine(output, "NativeRouter.g.gs"))
-        let selector = if excludesNull { ", branchMatch: NativeParamBranchMatch.NonNull" } else { "" }
         Assert.Contains("NativeParamRule(\"opaquePreview\", false, nil, nil, false, nil, []NativeParamRule{" +
             "NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{" +
-            "NativeParamRule(nil, false, nil, nil, true, nil)}$selector)})",
+            "NativeParamRule(nil, false, nil, nil, true, nil)}, branchMatch: NativeParamBranchMatch.NonNull)})",
             router, StringComparison.Ordinal)
         let dto = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
         Assert.Contains("public prop OpaquePreview JsonElement", dto, StringComparison.Ordinal)

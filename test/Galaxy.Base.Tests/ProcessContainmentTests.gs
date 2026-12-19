@@ -5,6 +5,7 @@ import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
 import System.IO
+import System.IO.Pipes
 import System.Text
 import System.Threading
 import System.Threading.Tasks
@@ -114,7 +115,10 @@ public class ProcessContainmentTests {
     @OsFact(TestOs.Linux | TestOs.Windows, "Linux subreaping and Windows jobs guarantee containment across early driver exit.")
     public async func OrphanRemainsOwnedAfterDriverExitAndUnrelatedProcessSurvives() Task {
         using let watchdog = Watchdog()
-        let start = Fixture("orphan", if OperatingSystem.IsLinux() { "detach" } else { "inherit" })
+        let signal = "gx-pc-orphan-${Guid.NewGuid():N}"
+        using let release = NamedPipeServerStream(signal, PipeDirection.Out, 1, PipeTransmissionMode.Byte,
+                                                 PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly)
+        let start = Fixture("orphan", if OperatingSystem.IsLinux() { "detach" } else { "inherit" }, signal)
         let unrelated = await StartAsync("child", watchdog.Token)
         try {
             using let unrelatedOut = StreamReader(unrelated.StandardOutput)
@@ -131,9 +135,11 @@ public class ProcessContainmentTests {
                 Assert.Contains(orphan, members)
                 Assert.DoesNotContain(run.RootPid, members)
                 Assert.DoesNotContain(unrelatedPid, members)
+                await release.WaitForConnectionAsync(watchdog.Token)
+                let marker = []byte{1}
+                await release.WriteAsync(marker.AsMemory(), watchdog.Token)
+                Assert.Equal("orphan stdout", await stdout.ReadLineAsync(watchdog.Token))
                 let output = stdout.ReadToEndAsync(watchdog.Token)
-                // The orphan retains stdout and stays parked until termination.
-                Assert.False(output.IsCompleted)
                 await run.TerminateAsync(TimeSpan.Zero)
                 await Task.WhenAll(output, error)
                 Assert.Empty(await run.GetLiveMembersAsync(watchdog.Token))
@@ -187,13 +193,16 @@ public class ProcessContainmentTests {
         // imposing a shorter cold-start limit than the production launcher.
         private func Watchdog() CancellationTokenSource -> CancellationTokenSource(TimeSpan.FromSeconds(75))
 
-        private func Fixture(mode string = "", detail string = "") ContainmentLaunch {
+        private func Fixture(mode string = "", detail string = "", signal string = "") ContainmentLaunch {
             let args = List[string]{Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll")}
             if mode.Length != 0 {
                 args.Add(mode)
             }
             if detail.Length != 0 {
                 args.Add(detail)
+            }
+            if signal.Length != 0 {
+                args.Add(signal)
             }
             return ContainmentLaunch(DotnetPath(), args)
         }

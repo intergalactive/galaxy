@@ -1,0 +1,10 @@
+<Project Sdk="Gsharp.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>galaxy-conformance-selftest-driver</AssemblyName>
+    <RootNamespace>Galaxy.Conformance.SelfTest</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../patterns/Galaxy.Conformance.Patterns.gsproj" />
+  </ItemGroup>
+</Project>

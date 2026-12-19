@@ -6,6 +6,12 @@ field Public, InitOnly Galaxy.Runtime.Core.Events.RecordReadResult::Envelope:[Ga
 field Public, InitOnly Galaxy.Runtime.Core.Events.RecordReadResult::Event:[Galaxy.Contracts]Galaxy.Contracts.SessionEvent
 field Public, InitOnly Galaxy.Runtime.Core.Events.RecordReadResult::ForwardCursor:[System.Runtime]System.Nullable`1<Int64>
 field Public, InitOnly Galaxy.Runtime.Core.Events.RecordReadResult::Reason:String
+field Public, InitOnly Galaxy.Runtime.Core.FeatureFlagDefinition::Aliases:[System.Collections.Immutable]System.Collections.Immutable.ImmutableArray`1<String>
+field Public, InitOnly Galaxy.Runtime.Core.FeatureFlagDefinition::Availability:Galaxy.Runtime.Core.FeatureFlagAvailability
+field Public, InitOnly Galaxy.Runtime.Core.FeatureFlagDefinition::ExperimentalDescription:String
+field Public, InitOnly Galaxy.Runtime.Core.FeatureFlagDefinition::Name:String
+field Public, InitOnly Galaxy.Runtime.Core.LocalSessionContext::PathStyle:Galaxy.Runtime.Core.SessionPathStyle
+field Public, InitOnly Galaxy.Runtime.Core.LocalSessionContext::StatePath:String
 field Public, InitOnly Galaxy.Runtime.Core.ProcessScope::FeatureHooks:Galaxy.Runtime.Core.SeamRegistry
 field Public, InitOnly Galaxy.Runtime.Core.SeamLookupResult`1::ErrorCode:[System.Runtime]System.Nullable`1<Int32>
 field Public, InitOnly Galaxy.Runtime.Core.SeamLookupResult`1::SeamName:String
@@ -39,11 +45,18 @@ field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::ToolHandlers:Galaxy.Run
 field Public, InitOnly Galaxy.Runtime.Core.SeamRegistry::Vcs:Galaxy.Runtime.Core.SingleOptional`1<Galaxy.Runtime.Core.IVcs>
 field Public, SpecialName, RTSpecialName Galaxy.Runtime.Core.Events.EnvelopeStatus::value__:Int32
 field Public, SpecialName, RTSpecialName Galaxy.Runtime.Core.Events.RecordClassification::value__:Int32
+field Public, SpecialName, RTSpecialName Galaxy.Runtime.Core.FeatureFlagAvailability::value__:Int32
+field Public, SpecialName, RTSpecialName Galaxy.Runtime.Core.SessionPathStyle::value__:Int32
 field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.Events.EnvelopeStatus::Invalid:Galaxy.Runtime.Core.Events.EnvelopeStatus
 field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.Events.EnvelopeStatus::Valid:Galaxy.Runtime.Core.Events.EnvelopeStatus
 field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.Events.RecordClassification::Invalid:Galaxy.Runtime.Core.Events.RecordClassification
 field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.Events.RecordClassification::Keep:Galaxy.Runtime.Core.Events.RecordClassification
 field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.Events.RecordClassification::Skip:Galaxy.Runtime.Core.Events.RecordClassification
+field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.FeatureFlagAvailability::Experimental:Galaxy.Runtime.Core.FeatureFlagAvailability
+field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.FeatureFlagAvailability::Off:Galaxy.Runtime.Core.FeatureFlagAvailability
+field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.FeatureFlagAvailability::On:Galaxy.Runtime.Core.FeatureFlagAvailability
+field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.SessionPathStyle::Posix:Galaxy.Runtime.Core.SessionPathStyle
+field Public, Static, Literal, HasDefault Galaxy.Runtime.Core.SessionPathStyle::Windows:Galaxy.Runtime.Core.SessionPathStyle
 method Public Galaxy.Runtime.Core.Events.EnvelopeReadResult::get_Status():Galaxy.Runtime.Core.Events.EnvelopeStatus
 method Public Galaxy.Runtime.Core.Events.EventEnvelopeReader::.ctor():Void
 method Public Galaxy.Runtime.Core.Events.EventEnvelopeReader::Classify([System.Text.Json]System.Text.Json.JsonElement, Int64):Galaxy.Runtime.Core.Events.RecordReadResult
@@ -57,15 +70,23 @@ method Public Galaxy.Runtime.Core.Events.EventEnvelopeWriter::CreateEvent([Galax
 method Public Galaxy.Runtime.Core.Events.EventEnvelopeWriter::CreateEvent([Galaxy.Contracts]Galaxy.Contracts.SessionEventBuilder, String, [System.Runtime]System.Nullable`1<Boolean>):[Galaxy.Contracts]Galaxy.Contracts.SessionEvent
 method Public Galaxy.Runtime.Core.Events.EventEnvelopeWriter::PrepareForPersistence([Galaxy.Contracts]Galaxy.Contracts.SessionEventEnvelope):[Galaxy.Contracts]Galaxy.Contracts.SessionEventEnvelope
 method Public Galaxy.Runtime.Core.IExecutionTarget::get_Kind():String
+method Public Galaxy.Runtime.Core.IFeatureFlagConsumer::get_ConsumedFlags():[System.Runtime]System.Collections.Generic.IEnumerable`1<String>
 method Public Galaxy.Runtime.Core.IFeatureHook::get_FeatureId():String
+method Public Galaxy.Runtime.Core.INativeHandlerRegistrar::RegisterNativeHandlers(Galaxy.Runtime.Core.NativeHandlerRegistry):Void
 method Public Galaxy.Runtime.Core.Many`1::Lookup():[System.Runtime]System.Collections.Generic.IReadOnlyList`1<!0>
 method Public Galaxy.Runtime.Core.Many`1::Register(!0):Void
+method Public Galaxy.Runtime.Core.NativeHandlerRegistry::DeclareLeafProvided(String, String):Void
+method Public Galaxy.Runtime.Core.NativeHandlerRegistry::RegisterOutbound(String, String):Void
+method Public Galaxy.Runtime.Core.NativeHandlerRegistry::RegisterServer(String, [System.Runtime]System.Func`3<[System.Text.Json]System.Text.Json.JsonElement, [System.Runtime]System.Threading.CancellationToken, [System.Runtime]System.Threading.Tasks.Task`1<[System.Text.Json]System.Text.Json.JsonElement>>):Void
+method Public Galaxy.Runtime.Core.NativeHandlerRegistry::RegisterSession(String, [System.Runtime]System.Func`4<[System.Text.Json]System.Text.Json.JsonElement, [System.Text.Json]System.Text.Json.JsonElement, [System.Runtime]System.Threading.CancellationToken, [System.Runtime]System.Threading.Tasks.Task`1<[System.Text.Json]System.Text.Json.JsonElement>>):Void
+method Public Galaxy.Runtime.Core.NativeHandlerRegistry::RegisterSessionWithContext(String, [System.Runtime]System.Func`5<[System.Text.Json]System.Text.Json.JsonElement, Galaxy.Runtime.Core.LocalSessionContext, [System.Text.Json]System.Text.Json.JsonElement, [System.Runtime]System.Threading.CancellationToken, [System.Runtime]System.Threading.Tasks.Task`1<[System.Text.Json]System.Text.Json.JsonElement>>):Void
 method Public Galaxy.Runtime.Core.ProcessScope::.ctor(Galaxy.Runtime.Core.SeamRegistry):Void
 method Public Galaxy.Runtime.Core.SeamLookupResult`1::get_IsCompiledOut():Boolean
 method Public Galaxy.Runtime.Core.SeamLookupResult`1::get_Provider():!0
 method Public Galaxy.Runtime.Core.SeamRegistry::.ctor():Void
 method Public Galaxy.Runtime.Core.SeamRegistry::Build():Void
 method Public Galaxy.Runtime.Core.SeamRegistry::LookupExecutionTarget(String):Galaxy.Runtime.Core.SeamLookupResult`1<Galaxy.Runtime.Core.IExecutionTarget>
+method Public Galaxy.Runtime.Core.SeamRegistry::MarkedFlags():[System.Collections.Immutable]System.Collections.Immutable.ImmutableArray`1<Galaxy.Runtime.Core.FeatureFlagDefinition>
 method Public Galaxy.Runtime.Core.SeamRegistry::Registrations():[System.Runtime]System.Collections.Generic.IReadOnlyList`1<String>
 method Public Galaxy.Runtime.Core.SingleOptional`1::Lookup():Galaxy.Runtime.Core.SeamLookupResult`1<!0>
 method Public Galaxy.Runtime.Core.SingleOptional`1::Register(!0):Void
@@ -75,6 +96,7 @@ method Public static Galaxy.Runtime.Core.RuntimeCore::CreateDefaultClock():[Syst
 property Galaxy.Runtime.Core.Events.EnvelopeReadResult::Status():Galaxy.Runtime.Core.Events.EnvelopeStatus
 property Galaxy.Runtime.Core.Events.EventEnvelopeReader::IdsUnique():Boolean
 property Galaxy.Runtime.Core.IExecutionTarget::Kind():String
+property Galaxy.Runtime.Core.IFeatureFlagConsumer::ConsumedFlags():[System.Runtime]System.Collections.Generic.IEnumerable`1<String>
 property Galaxy.Runtime.Core.IFeatureHook::FeatureId():String
 property Galaxy.Runtime.Core.SeamLookupResult`1::IsCompiledOut():Boolean
 property Galaxy.Runtime.Core.SeamLookupResult`1::Provider():!0
@@ -84,6 +106,8 @@ type Public Galaxy.Runtime.Core.Events.EventEnvelopeReader : [System.Runtime]Sys
 type Public Galaxy.Runtime.Core.Events.EventEnvelopeWriter : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.Events.RecordClassification : [System.Runtime]System.Enum
 type Public Galaxy.Runtime.Core.Events.RecordReadResult : [System.Runtime]System.Object
+type Public Galaxy.Runtime.Core.FeatureFlagAvailability : [System.Runtime]System.Enum
+type Public Galaxy.Runtime.Core.FeatureFlagDefinition : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.IAhpLauncher : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IAutopilot : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.ICatalogReader : Galaxy.Runtime.Core.IFeatureHook
@@ -91,6 +115,7 @@ type Public Galaxy.Runtime.Core.ICommandEngine : Galaxy.Runtime.Core.IFeatureHoo
 type Public Galaxy.Runtime.Core.ICompaction : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IDiscoveryManagedSettingsProvider : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IExecutionTarget : Galaxy.Runtime.Core.IFeatureHook
+type Public Galaxy.Runtime.Core.IFeatureFlagConsumer : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IHostProtocolEngine : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.ILifecycleProvider : Galaxy.Runtime.Core.IFeatureHook
@@ -113,11 +138,14 @@ type Public Galaxy.Runtime.Core.ISubagentOrchestration : Galaxy.Runtime.Core.IFe
 type Public Galaxy.Runtime.Core.ITelemetry : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IToolHandlers : Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.IVcs : Galaxy.Runtime.Core.IFeatureHook
+type Public Galaxy.Runtime.Core.LocalSessionContext : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.Many`1 : [System.Runtime]System.Object where !0: [None] Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.MissingRequiredSeamException : [System.Runtime]System.InvalidOperationException
+type Public Galaxy.Runtime.Core.NativeHandlerRegistry : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.ProcessScope : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.RuntimeCore : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.SeamLookupResult`1 : [System.Runtime]System.Object where !0: [None]
 type Public Galaxy.Runtime.Core.SeamRegistry : [System.Runtime]System.Object
+type Public Galaxy.Runtime.Core.SessionPathStyle : [System.Runtime]System.Enum
 type Public Galaxy.Runtime.Core.SingleOptional`1 : [System.Runtime]System.Object where !0: [None] Galaxy.Runtime.Core.IFeatureHook
 type Public Galaxy.Runtime.Core.SingleRequired`1 : [System.Runtime]System.Object where !0: [None] Galaxy.Runtime.Core.IFeatureHook

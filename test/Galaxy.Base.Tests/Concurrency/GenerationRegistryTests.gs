@@ -44,28 +44,32 @@ public class GenerationRegistryTests {
 
     @Fact
     public async func ConcurrentReplacementCannotSplitGenerationCheckFromCommit() Task {
-        await using let taskScope = OwnedTaskScope(ManualTimeProvider())
+        using let taskScope = OwnedTaskScope(ManualTimeProvider())
         let registry = GenerationRegistry[string]()
         for i in 0 ... 96 {
             let key = registry.Register("s", "old")
             let start = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
             var order = 0
-            let commit = taskScope.Spawn[bool](async (ct) -> {
-                await start.Task.WaitAsync(ct)
+            let commit = taskScope.Spawn[bool](async (_) -> {
+                await start.Task
                 return registry.TryCommit(key, (value) -> {
                     Assert.Equal("old", value)
                     Assert.Equal(key, registry.Capture("s"))
                     Assert.Equal(1, Interlocked.Increment(ref order))
                 })
             })
-            let replace = taskScope.Spawn[int32](async (ct) -> {
-                await start.Task.WaitAsync(ct)
-                let _ = registry.Register("s", "new")
-                return Interlocked.Increment(ref order)
-            })
-            start.SetResult()
-            let committed = await commit.Completion
-            let replaceOrder = await replace.Completion
+            var replace OwnedTaskHandle[int32]
+            try {
+                replace = taskScope.Spawn[int32](async (_) -> {
+                    await start.Task
+                    let _ = registry.Register("s", "new")
+                    return Interlocked.Increment(ref order)
+                })
+            } finally {
+                start.SetResult()
+            }
+            let committed = await commit.Completion.WaitAsync(TestLiveness.Watchdog)
+            let replaceOrder = await replace.Completion.WaitAsync(TestLiveness.Watchdog)
             Assert.Equal(committed, replaceOrder == 2)
             Assert.False(registry.TryRemove(key))
         }

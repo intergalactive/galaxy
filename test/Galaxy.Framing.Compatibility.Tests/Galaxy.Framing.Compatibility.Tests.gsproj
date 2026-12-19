@@ -1,0 +1,16 @@
+<Project Sdk="Gsharp.NET.Sdk">
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+    <Compile Include="..\Galaxy.Base.Tests\Protocol\FramingCodecTests.gs" Link="FramingCodecTests.gs" />
+    <None Include="..\..\conformance\vectors\framing\vectors.json" Link="framing-vectors.json" CopyToOutputDirectory="PreserveNewest" />
+    <ProjectReference Include="..\..\src\Galaxy.Base\Galaxy.Base.gsproj">
+      <SkipGetTargetFrameworkProperties>true</SkipGetTargetFrameworkProperties>
+      <SetTargetFramework>TargetFramework=netstandard2.0</SetTargetFramework>
+    </ProjectReference>
+  </ItemGroup>
+</Project>

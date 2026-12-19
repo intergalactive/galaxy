@@ -225,7 +225,7 @@
       "properties": {
         "expect": { "$ref": "#/$defs/request" },
         "anyOrder": {
-          "type": "array", "minItems": 1,
+          "type": "array", "minItems": 1, "maxItems": 256,
           "items": { "$ref": "#/$defs/entry", "required": ["expect"] }
         },
         "reply": { "$ref": "#/$defs/response" },
@@ -240,7 +240,10 @@
           "properties": { "ms": { "$ref": "#/$defs/ms" }, "step": { "$ref": "#/$defs/name" } }
         },
         "stderr": { "$ref": "#/$defs/line" },
-        "stdout": { "$ref": "#/$defs/line" },
+        "stdout": {
+          "$ref": "#/$defs/line",
+          "properties": { "text": { "not": { "pattern": "[\\r\\n]|^\\s*[Cc][Oo][Nn][Tt][Ee][Nn][Tt]-([Ll][Ee][Nn][Gg][Tt][Hh]|[Tt][Yy][Pp][Ee])\\s*:" } } }
+        },
         "closeTransport": { "type": "object", "maxProperties": 0 },
         "exit": {
           "type": "object", "required": ["code"], "additionalProperties": false,

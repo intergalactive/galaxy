@@ -64,7 +64,7 @@ public class IdleEpochsTests {
 
     @Fact
     public async func ConcurrentIdlePlansProduceOnlyOneClaim() Task {
-        await using let taskScope = OwnedTaskScope(ManualTimeProvider())
+        using let taskScope = OwnedTaskScope(ManualTimeProvider())
         let epochs = IdleEpochs()
         let plan = epochs.BeginActivity()
         let workers = List[Task]()

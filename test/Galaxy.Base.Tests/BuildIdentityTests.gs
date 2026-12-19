@@ -320,6 +320,7 @@ public class BuildIdentityTests {
         options.Arguments.Add(projectPath)
         options.Arguments.Add("-nr:false")
         options.Arguments.Add("--nologo")
+        options.Arguments.Add("-p:TargetFramework=net11.0")
         for arg in extraArgs {
             options.Arguments.Add(arg)
         }
@@ -349,6 +350,8 @@ public class BuildIdentityTests {
         options.Arguments.Add(projectPath)
         options.Arguments.Add("-c")
         options.Arguments.Add("Release")
+        options.Arguments.Add("-f")
+        options.Arguments.Add("net11.0")
         options.Arguments.Add("-nr:false")
         options.Arguments.Add("--nologo")
         options.Arguments.Add("-p:UseArtifactsOutput=true")

@@ -34,7 +34,11 @@ first commit so reflection-based patterns never take root.
    - Enforce LF line endings via `.gitattributes` and `.editorconfig`.
 
 3. **Strict One-Way Project Layering:**
-   - Tier 1 (`src/Galaxy.Base`, `src/Galaxy.Base.Strings`): zero project references.
+   - Tier 1 (`src/Galaxy.Base`, `src/Galaxy.Base.Strings`): `Galaxy.Base.Strings`
+     has zero project references. `Galaxy.Base` references only
+     `Galaxy.Base.Strings` (amended 2026-12-18 by
+     [ADR-0024](0024-content-length-and-ndjson-framing.md); bases may depend on
+     other bases under [ADR-0005](0005-layering-exposure-and-seam-registry.md)).
    - Tier 2 (`src/Galaxy.Runtime.Core`): references `Galaxy.Base` only.
    - Tier 3 (`src/Galaxy.Runtime`): references `Galaxy.Base` and
      `Galaxy.Runtime.Core` (and optional feature leaves added later).

@@ -1,0 +1,117 @@
+package Galaxy.Architecture.Tests
+
+import Galaxy.Architecture.Metadata
+import System.Collections.Generic
+import System.Reflection.Metadata
+
+internal shared class ExplicitConfigurationGuard {
+    private const Knobs string = "Galaxy.Base.Configuration.OperationalKnobEnvironment"
+    private const ProcessSource string = "Galaxy.Base.Configuration.EnvironmentKnobRegistry+ProcessEnvironmentSource"
+    private const Launch string = "Galaxy.Base.Processes.ContainmentLaunch"
+    private const Supervisor string = "Galaxy.Base.Processes.ContainmentSupervisor"
+    private const Host string = "Galaxy.Base.Processes.SupervisorHost"
+    private const Windows string = "Galaxy.Base.Processes.WindowsContainment"
+
+    internal func AppliesTo(name string) bool {
+        let tier = LayeringRules.Classify(name)
+        return tier == Tier.Base || tier == Tier.Core || tier == Tier.Leaf ||
+               tier == Tier.Assembly || tier == Tier.Host
+    }
+
+    internal func Check(assembly ManagedAssembly) []string {
+        let violations = List[string]()
+        let metadata = assembly.Metadata
+        let names = UninstantiatedTypeNames(assembly)
+        for handle in metadata.TypeDefinitions {
+            let type = metadata.GetTypeDefinition(handle)
+            let typeName = assembly.TypeName(type)
+            let baseType = if assembly.Name == "Galaxy.Base" { typeName } else { "" }
+            for methodHandle in type.GetMethods() {
+                let method = metadata.GetMethodDefinition(methodHandle)
+                CheckNativeImport(metadata, method, baseType, assembly.Name, typeName, violations)
+                let body = ILDecoder.Decode(assembly, method)
+                if body == nil {
+                    continue
+                }
+                let caller = metadata.GetString(method.Name)
+                let callerSignature = if baseType == Knobs || baseType == ProcessSource {
+                    names.FormatMethodSignature(method)
+                } else { "" }
+                for instruction in body.Instructions {
+                    if !instruction.IsCall && instruction.OpCode != ILOpCode.Ldftn &&
+                       instruction.OpCode != ILOpCode.Ldvirtftn && instruction.OpCode != ILOpCode.Ldtoken {
+                        continue
+                    }
+                    if let target = names.ResolveCallTarget(instruction.Token) {
+                        if IsForbidden(target, baseType, caller, callerSignature, instruction.OpCode) {
+                            violations.Add("${assembly.Name}: ${typeName}::$caller accesses ${target.FullKey()}")
+                        }
+                    }
+                }
+            }
+        }
+        return violations.ToArray()
+    }
+
+    private func CheckNativeImport(metadata MetadataReader, method MethodDefinition, baseType string,
+                                   assemblyName string, typeName string, violations List[string]) {
+        let nativeImport = method.GetImport()
+        if nativeImport.Name.IsNil {
+            return
+        }
+        let entry = metadata.GetString(nativeImport.Name)
+        if entry != "getenv" && entry != "unsetenv" {
+            return
+        }
+        let module = metadata.GetString(metadata.GetModuleReference(nativeImport.Module).Name)
+        let methodName = metadata.GetString(method.Name)
+        let suffix = if entry == "getenv" { "GetEnv" } else { "UnsetEnv" }
+        let approved = (module == "libc" && methodName == "Linux$suffix") ||
+                       (module == "/usr/lib/libSystem.B.dylib" && methodName == "Mac$suffix")
+        if baseType != Knobs || !approved {
+            violations.Add("$assemblyName: $typeName::$methodName imports $module::$entry")
+        }
+    }
+
+    private func IsForbidden(target CallTarget, baseType string, caller string, callerSignature string,
+                             opCode ILOpCode) bool {
+        let origin = "$caller$callerSignature"
+        if target.DeclaringType == "System.Environment" {
+            let directKnobCall = baseType == Knobs && opCode == ILOpCode.Call
+            return switch target.MethodName {
+                case "GetEnvironmentVariable":
+                    !(directKnobCall && target.Signature == "(String):String" &&
+                      (origin == "Read(String):String" || origin == "TakeConnectionToken():String" ||
+                       origin == "TriggerRedactionRefresh():Void"))
+                case "SetEnvironmentVariable":
+                    !(directKnobCall && origin == "TakeConnectionToken():String" && target.Signature == "(String, String):Void")
+                case "GetEnvironmentVariables", "ExpandEnvironmentVariables", "GetFolderPath": true
+                default: false
+            }
+        }
+        if target.DeclaringType == "System.Diagnostics.ProcessStartInfo" {
+            return target.MethodName == "get_EnvironmentVariables" ||
+                   (target.MethodName == "get_Environment" &&
+                    !((baseType == Launch && caller == ".ctor") ||
+                      (baseType == Host && caller == "Start")))
+        }
+        if target.DeclaringType == Launch && target.MethodName == "EnvironmentForSpawn" {
+            return !((baseType == Supervisor && (caller == "Encode" || caller == "StartTree")) ||
+                     (baseType == Host && caller == "Start") ||
+                     (baseType == Windows && caller == "Create"))
+        }
+        if target.DeclaringType == Knobs {
+            if target.MethodName == "Read" || target.MethodName == "TakeConnectionToken" {
+                return !(baseType == ProcessSource && origin == "${target.MethodName}${target.Signature}" &&
+                         opCode == ILOpCode.Call)
+            }
+            if target.MethodName == "LinuxGetEnv" || target.MethodName == "LinuxUnsetEnv" ||
+               target.MethodName == "MacGetEnv" || target.MethodName == "MacUnsetEnv" {
+                return !(baseType == Knobs && origin == "TakeConnectionToken():String" && opCode == ILOpCode.Call)
+            }
+            // When the redaction filter is wired, allow only its registration site.
+            return target.MethodName == "TryRegisterRedactionSink"
+        }
+        return false
+    }
+}

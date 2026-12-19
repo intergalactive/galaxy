@@ -1,8 +1,14 @@
 package Galaxy.Runtime.Core
 
+import System.Collections.Generic
+
 // Each feature owns a distinct contract, even before its operations land.
 public interface IFeatureHook {
     prop FeatureId string { get; }
+}
+
+public interface IFeatureFlagConsumer : IFeatureHook {
+    prop ConsumedFlags IEnumerable[string] { get; }
 }
 
 public interface ISessionConstruction : IFeatureHook { }
@@ -11,7 +17,9 @@ public interface INativeSessionExecution : IFeatureHook { }
 public interface IMethodInvocation : IFeatureHook { }
 public interface ILifecycleProvider : IFeatureHook { }
 
-public interface INativeHandlerRegistrar : IFeatureHook { }
+public interface INativeHandlerRegistrar : IFeatureHook {
+    func RegisterNativeHandlers(registry NativeHandlerRegistry);
+}
 public interface IExecutionTarget : IFeatureHook {
     prop Kind string { get; }
 }

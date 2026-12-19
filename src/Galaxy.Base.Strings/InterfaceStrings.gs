@@ -5,6 +5,8 @@ import System.Collections.Generic
 
 public shared class StringKeys {
     public let S01_001 string = "S01-001"
+    public let S02_008 string = "S02-008"
+    public let S02_021 string = "S02-021"
     public let S03_001 string = "S03-001"
     public let S05_001 string = "S05-001"
     public let S05_006 string = "S05-006"
@@ -36,6 +38,9 @@ public shared class InterfaceStrings {
             "Failed to flush native runtime process log: <error>"
         }, "", []SlotBinding{SlotBinding("error", "error")}),
         StringEntry.Alias("S02-007", StringKeys.S01_001),
+        StringEntry(StringKeys.S02_008, "Unsupported Content-Type '<value>'; expected application/json, application/vscode-jsonrpc; charset=utf-8 or application/msgpack",
+            "", []SlotBinding{SlotBinding("value", "value")}),
+        StringEntry(StringKeys.S02_021, []string{"Message nesting exceeds 1000 levels", "Message id exceeds 4096 bytes"}),
         StringEntry.Alias(StringKeys.S03_001, StringKeys.S18_019),
         StringEntry(StringKeys.S05_001, "Tool '<tool name>' does not exist.", "",
             []SlotBinding{SlotBinding("tool name", "tool name")}),

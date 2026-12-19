@@ -1,0 +1,242 @@
+package Galaxy.Base.Configuration
+
+import Galaxy.Base.Time
+import System
+import System.Collections.Generic
+import System.Collections.Immutable
+
+public enum EnvironmentVariableClass {
+    Knob
+}
+
+public enum EnvironmentKnobQualifier {
+    None,
+    LaunchSecret,
+    StandardNetwork,
+    TestHook
+}
+
+public class EnvironmentKnobDefinition {
+    public let Name string
+    public let FallbackName string?
+    public let Class EnvironmentVariableClass = EnvironmentVariableClass.Knob
+    public let Qualifier EnvironmentKnobQualifier
+    public let DefaultDescription string
+    public let Description string
+
+    internal init(
+        name string,
+        defaultDescription string,
+        description string,
+        qualifier EnvironmentKnobQualifier = EnvironmentKnobQualifier.None,
+        fallbackName string? = nil
+    ) {
+        Name = name
+        DefaultDescription = defaultDescription
+        Description = description
+        Qualifier = qualifier
+        FallbackName = fallbackName
+    }
+}
+
+public class EnvironmentKnobRead {
+    public let Name string
+    public let Present bool
+    public let Sequence int32
+    public let TimestampUtc DateTimeOffset
+    public let CallerTag string
+
+    internal init(name string, present bool, order int32, timestampUtc DateTimeOffset, callerTag string) {
+        Name = name
+        Present = present
+        Sequence = order
+        TimestampUtc = timestampUtc
+        CallerTag = callerTag
+    }
+}
+
+public class EnvironmentKnobAuditSnapshot {
+    public let Reads ImmutableArray[EnvironmentKnobRead]
+    public let DroppedCount int64
+    public prop Overflowed bool -> DroppedCount > 0L
+
+    internal init(reads ImmutableArray[EnvironmentKnobRead], droppedCount int64) {
+        Reads = reads
+        DroppedCount = droppedCount
+    }
+}
+
+internal interface IEnvironmentKnobSource {
+    func Read(name string) string?;
+    func TakeConnectionToken() string?;
+}
+
+public class EnvironmentKnobRegistry {
+    shared {
+        private let connectionToken EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            OperationalKnobEnvironment.ConnectionTokenName, "unset/empty = no gate", "TCP launch authentication token.",
+            EnvironmentKnobQualifier.LaunchSecret
+        )
+        private let fileLogging EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "GALAXY_RUNTIME_PROCESS_FILE_LOGGING", "unset", "Only the exact value '1' enables process file logging."
+        )
+        private let processLogFile EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "GALAXY_PROCESS_LOG_FILE", "unset", "Parent-selected canonical process log file."
+        )
+        private let debug EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "DEBUG", "off", "The values '1' and 'true' force debug in the file logger."
+        )
+        private let agentDebug EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "GALAXY_AGENT_DEBUG", "off", "The values '1' and 'true' force debug in the file logger."
+        )
+        private let httpsProxy EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "https_proxy", "unset", "HTTPS proxy URL; lowercase wins and missing schemes default to http://.",
+            EnvironmentKnobQualifier.StandardNetwork, "HTTPS_PROXY"
+        )
+        private let httpProxy EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "http_proxy", "unset", "HTTP proxy URL; lowercase wins and missing schemes default to http://.",
+            EnvironmentKnobQualifier.StandardNetwork, "HTTP_PROXY"
+        )
+        private let tmpDir EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "TMPDIR", "unset", "Sandbox-granted private temporary directory."
+        )
+        private let testClock EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            RuntimeClock.HookEnvironmentVariable, "unset = system clock",
+            "Child clock hook endpoint; rejected when test hooks are not compiled in.", EnvironmentKnobQualifier.TestHook
+        )
+
+        public let Entries ImmutableArray[EnvironmentKnobDefinition] = ImmutableArray.CreateRange(
+            []EnvironmentKnobDefinition{connectionToken, fileLogging, processLogFile, debug, agentDebug,
+                httpsProxy, httpProxy, tmpDir, testClock}
+        )
+        private let lookup Dictionary[string, EnvironmentKnobDefinition] = BuildLookup()
+
+        public let Process EnvironmentKnobRegistry = EnvironmentKnobRegistry(ProcessEnvironmentSource(), TimeProvider.System)
+
+        public func IsRegistered(name string) bool -> lookup.ContainsKey(name)
+
+        public func GetDefinition(name string) EnvironmentKnobDefinition {
+            ArgumentException.ThrowIfNullOrWhiteSpace(name, "name")
+            if lookup.TryGetValue(name, out let definition) {
+                return definition
+            }
+            throw InvalidOperationException("Environment knob '$name' is not registered.")
+        }
+
+        private func BuildLookup() Dictionary[string, EnvironmentKnobDefinition] {
+            let entries = Dictionary[string, EnvironmentKnobDefinition](StringComparer.Ordinal)
+            for entry in Entries {
+                entries.Add(entry.Name, entry)
+                if let fallback = entry.FallbackName {
+                    entries.Add(fallback, entry)
+                }
+            }
+            return entries
+        }
+    }
+
+    private let gate object = Object()
+    private let reads List[EnvironmentKnobRead] = List[EnvironmentKnobRead]()
+    private let source IEnvironmentKnobSource
+    private let clock TimeProvider
+    private let auditCapacity int32
+    private var droppedCount int64 = 0L
+
+    internal init(source IEnvironmentKnobSource, clock TimeProvider, auditCapacity int32 = 4096) {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(auditCapacity, "auditCapacity")
+        this.source = source
+        this.clock = clock
+        this.auditCapacity = auditCapacity
+    }
+
+    public func SnapshotReads() EnvironmentKnobAuditSnapshot {
+        lock gate {
+            return EnvironmentKnobAuditSnapshot(ImmutableArray.CreateRange(reads), droppedCount)
+        }
+    }
+
+    public func ReadConnectionToken() string? {
+        return TokenOrNone(ReadExact(connectionToken.Name, "ReadConnectionToken"))
+    }
+
+    // Executable startup only; an in-process host must not modify its caller's environment.
+    public func TakeConnectionToken() string? {
+        lock gate {
+            let value = source.TakeConnectionToken()
+            RecordReadLocked(connectionToken.Name, value != nil, "TakeConnectionToken")
+            return TokenOrNone(value)
+        }
+    }
+
+    public func ReadRuntimeProcessFileLogging() bool {
+        return ReadExact(fileLogging.Name, "ReadRuntimeProcessFileLogging") == "1"
+    }
+
+    public func ReadProcessLogFile() string? -> ReadExact(processLogFile.Name, "ReadProcessLogFile")
+
+    public func ReadDebug() bool -> IsDebugEnabled(ReadExact(debug.Name, "ReadDebug"))
+
+    public func ReadAgentDebug() bool -> IsDebugEnabled(ReadExact(agentDebug.Name, "ReadAgentDebug"))
+
+    public func ReadHttpsProxy() string? -> ReadProxy(httpsProxy, "ReadHttpsProxy")
+
+    public func ReadHttpProxy() string? -> ReadProxy(httpProxy, "ReadHttpProxy")
+
+    public func ReadTmpDir() string? -> ReadExact(tmpDir.Name, "ReadTmpDir")
+
+    internal func ReadTestClock() string? -> ReadExact(testClock.Name, "ReadTestClock")
+
+    internal func ReadExact(name string) string? -> ReadExact(name, "ReadExact")
+
+    private func ReadExact(name string, callerTag string) string? {
+        lock gate {
+            return ReadLocked(name, callerTag)
+        }
+    }
+
+    private func ReadLocked(name string, callerTag string) string? {
+        let _ = GetDefinition(name)
+        let value = source.Read(name)
+        RecordReadLocked(name, value != nil, callerTag)
+        return value
+    }
+
+    private func RecordReadLocked(name string, present bool, callerTag string) {
+        if reads.Count == auditCapacity {
+            droppedCount += 1L
+            return
+        }
+        reads.Add(EnvironmentKnobRead(name, present, reads.Count + 1, clock.GetUtcNow(), callerTag))
+    }
+
+    private func ReadProxy(definition EnvironmentKnobDefinition, callerTag string) string? {
+        lock gate {
+            var value = ReadLocked(definition.Name, callerTag)
+            if string.IsNullOrWhiteSpace(value) {
+                if let fallback = definition.FallbackName {
+                    value = ReadLocked(fallback, callerTag)
+                }
+            }
+            if value == nil || string.IsNullOrWhiteSpace(value) {
+                return nil
+            }
+            let proxy = value.Trim()
+            // A host:port is not a scheme, even if Uri parses its host as one.
+            let separator = proxy.IndexOf("://", StringComparison.Ordinal)
+            if separator > 0 && Uri.CheckSchemeName(proxy.Substring(0, separator)) {
+                return proxy
+            }
+            return "http://$proxy"
+        }
+    }
+
+    private func IsDebugEnabled(value string?) bool -> value == "1" || value == "true"
+
+    private func TokenOrNone(value string?) string? -> if string.IsNullOrEmpty(value) { nil } else { value }
+
+    private class ProcessEnvironmentSource : IEnvironmentKnobSource {
+        public func Read(name string) string? -> OperationalKnobEnvironment.Read(name)
+
+        public func TakeConnectionToken() string? -> OperationalKnobEnvironment.TakeConnectionToken()
+    }
+}

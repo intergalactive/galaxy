@@ -202,6 +202,47 @@ public class SessionHostTests {
     }
 
     @Fact
+    public async func ClosingNewerProviderCannotDeclareOrDisplaceTheLiveProvider() Task {
+        let method = "shellAuthentication.request"
+        let capability = "shell-authentication"
+        let host = StandaloneSessionHost(SessionHostEffectRouting.Standalone.WithShellAuthentication())
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host, CallbackRegistration([]string{method})))
+        await using let engine = process.OpenEngine(LaunchConfiguration(), contract: []NativeContractRoute{EngineRoute(method)},
+            clock: ManualTimeProvider())
+        using let older = engine.OpenConnection(authenticated: true)
+        using let newer = engine.OpenConnection(authenticated: true)
+        using let session = engine.OpenSession(CancellationToken.None, owner: older, publicId: "bound")
+        using let original = older.FindOwningAttachment(session)!!
+        using let latest = newer.AttachSession(session)
+        await using let livePeer = CallbackPeer(older)
+        let closing = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let allowCleanup = ManualResetEventSlim(false)
+        await using let closingPeer = CallbackPeer(newer, onInputEnd: () -> {
+            closing.SetResult()
+            Assert.True(allowCleanup.Wait(watchdog))
+        })
+        try {
+            host.DeclareCapability(original, capability)
+            host.DeclareCapability(latest, capability)
+            newer.Dispose()
+            await closing.Task.WaitAsync(watchdog)
+            Assert.Equal(ConnectionPhase.Closing, newer.Phase)
+            Assert.True(latest.IsAttached)
+            let _ = Assert.Throws[InvalidOperationException](() -> host.DeclareCapability(latest, capability))
+
+            let pending = session.InvokeHostEffectAsync("shell_authentication_request",
+                JsonElement.Parse("{\"requestId\":\"fallback\"}"), CancellationToken.None)
+            Assert.False(pending.IsCompleted)
+            let frame = await livePeer.ReadAsync(watchdog)
+            Assert.Equal(method, frame.GetProperty("method").GetString())
+            await livePeer.ReplyAsync(frame, watchdog)
+            let _ = Assert.IsType[CallbackResult](await pending.WaitAsync(watchdog))
+        } finally {
+            allowCleanup.Set()
+        }
+    }
+
+    @Fact
     public async func ShellPromptCanRetryAfterNoEnqueueButKeepsItsPinAfterReplyCancellation() Task {
         let request = "shellAuthentication.request"
         let cancel = "shellAuthentication.cancel"
@@ -344,11 +385,11 @@ public class SessionHostTests {
         private let connection ConnectionScope
         private let running Task
 
-        internal init(connection ConnectionScope) {
+        internal init(connection ConnectionScope, onInputEnd Action? = nil) {
             this.connection = connection
             let sink = InProcessFrameSink(frame -> { let _ = frames.Writer.TryWrite(frame) })
             running = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, sink, connection.Engine.Clock,
-                () -> {}, CancellationToken.None)
+                () -> {}, CancellationToken.None, onInputEnd: onInputEnd)
         }
 
         internal async func ReadAsync(limit TimeSpan) Task[JsonElement] {

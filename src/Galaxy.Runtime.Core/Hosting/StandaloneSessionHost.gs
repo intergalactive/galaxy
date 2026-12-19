@@ -11,6 +11,9 @@ internal sealed class StandaloneSessionHost : SessionHost, IHostProtocolEngine {
     shared {
         private let capabilityKey ScopeKey[CapabilityConnections] = ScopeKey[CapabilityConnections]()
         private let shellPromptsKey ScopeKey[ShellPrompts] = ScopeKey[ShellPrompts]()
+
+        private func IsCapabilityAttachmentLiveLocked(target SessionAttachment) bool ->
+            target.Connection.CanRouteHostCapabilityLocked && target.IsAttached
     }
 
     private let routes SessionHostEffectRouting
@@ -114,7 +117,7 @@ internal sealed class StandaloneSessionHost : SessionHost, IHostProtocolEngine {
         let session = target.Session
         lock session.Engine.SessionGate {
             if target.Borrowed || target.Connection.IsExtension || !target.Connection.Authenticated ||
-                !target.IsAttached || !session.Engine.IsSessionLiveLocked(session) {
+                !IsCapabilityAttachmentLiveLocked(target) || !session.Engine.IsSessionLiveLocked(session) {
                 throw InvalidOperationException("A session capability requires a live owning connection.")
             }
             let slot = session.State.Get(capabilityKey)
@@ -151,7 +154,7 @@ internal sealed class StandaloneSessionHost : SessionHost, IHostProtocolEngine {
                 connections = List[WeakReference[SessionAttachment]]()
                 entries.Add(capability, connections)
             }
-            let _ = connections.RemoveAll(entry -> !entry.TryGetTarget(out let prior) || !prior.IsAttached ||
+            let _ = connections.RemoveAll(entry -> !entry.TryGetTarget(out let prior) || !IsCapabilityAttachmentLiveLocked(prior) ||
                 object.ReferenceEquals(prior, target))
             connections.Add(WeakReference[SessionAttachment](target))
         }
@@ -160,7 +163,7 @@ internal sealed class StandaloneSessionHost : SessionHost, IHostProtocolEngine {
             if !entries.TryGetValue(capability, out let connections) { return nil }
             while connections.Count != 0 {
                 let index = connections.Count - 1
-                if connections[index].TryGetTarget(out let target) && target.IsAttached { return target }
+                if connections[index].TryGetTarget(out let target) && IsCapabilityAttachmentLiveLocked(target) { return target }
                 connections.RemoveAt(index)
             }
             let _ = entries.Remove(capability)

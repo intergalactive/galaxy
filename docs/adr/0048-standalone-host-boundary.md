@@ -24,8 +24,9 @@ boundary without exposing the effects owned by later features.
   session and the registered outbound callback path. Engine-owned requests are
   registered separately from engine notifications and use the same writer and
   reply correlation as other callbacks. If multiple clients
-  declare the same capability, choose the most recent live declaration and
-  never replay a request after a failed hand-off. A related request such as
+  declare the same capability, choose the most recent live declaration.
+  Reject declarations from closing connections and skip them during selection.
+  Never replay a request after a failed hand-off. A related request such as
   dismissal consumes the attachment generation pinned by the prompt's request
   ID, not the current provider. A prompt that never enters the writer queue
   releases its pin; cancellation or failure after enqueue preserves it. A

@@ -18,7 +18,7 @@ internal shared class WindowsAtomicFile {
         let (resolved, exists) = AtomicFileWriter.ResolveWindowsTarget(path)
         let parentPath = Path.GetDirectoryName(resolved)!!
         using let parent = PinDirectory(parentPath, false)
-        let directory = FinalDirectoryPath(parent, parentPath)
+        let directory = FinalPath(parent, parentPath, true)
         let target = Path.Combine(directory, Path.GetFileName(resolved))
         let temporary = Path.Combine(directory, temporaryName)
         if exists && !SupportsAcls(parent, parentPath) {
@@ -219,14 +219,34 @@ internal shared class WindowsAtomicFile {
         }
     }
 
-    private func FinalDirectoryPath(handle SafeFileHandle, path string) string {
+    internal func ResolveLinkReferent(path string) string {
+        let name = Marshal.StringToHGlobalUni(path)
+        try {
+            using let handle = CreateFile(name, 0x80, 7, IntPtr.Zero, 3, DirectoryFlags, IntPtr.Zero)
+            if handle.IsInvalid {
+                let error = Marshal.GetLastPInvokeError()
+                let failure = Win32Failure("Cannot open the symbolic link referent", path, error)
+                if error == 2 || error == 3 { throw FileNotFoundException(failure.Message, path, failure) }
+                throw failure
+            }
+            if (Attributes(handle, path) & 0x10) != 0 {
+                throw IOException("Atomic write requires a file destination: '$path'.")
+            }
+            // Retain the native \\?\UNC\ prefix: removing \\?\ makes UNC\... relative.
+            return FinalPath(handle, path, false)
+        } finally {
+            Marshal.FreeHGlobal(name)
+        }
+    }
+
+    private func FinalPath(handle SafeFileHandle, path string, preferVolumeGuid bool) string {
         let buffer = Marshal.AllocHGlobal(65536)
         try {
             // A volume GUID gives the move a local, canonical namespace independent of drive aliases.
-            var length = GetFinalPath(handle, buffer, 32768, 1)
+            var length = if preferVolumeGuid { GetFinalPath(handle, buffer, 32768, 1) } else { 0u }
             if length == 0 { length = GetFinalPath(handle, buffer, 32768, 0) }
             if length == 0 { throw Win32Failure("Cannot obtain a normalized destination path", path, Marshal.GetLastPInvokeError()) }
-            if length >= 32768 { throw IOException("Destination directory path is too long: '$path'.") }
+            if length >= 32768 { throw IOException("Destination path is too long: '$path'.") }
             return Marshal.PtrToStringUni(buffer, int32(length))
         } finally {
             Marshal.FreeHGlobal(buffer)
@@ -302,11 +322,19 @@ internal shared class WindowsAtomicFile {
     }
 
     private func SupportsAcls(handle SafeFileHandle, path string) bool {
-        if GetVolumeInformation(handle, IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero,
-                                out let flags, IntPtr.Zero, 0) == 0 {
-            throw Win32Failure("Cannot identify the staged file's volume capabilities", path, Marshal.GetLastPInvokeError())
+        // FileFsAttributeInformation is supported by SMB; GetVolumeInformationByHandleW isn't.
+        let buffer = Marshal.AllocHGlobal(65536)
+        try {
+            let status = NtQueryVolumeInformationFile(handle, out let io, buffer, 65536, 5)
+            if status < 0 {
+                throw Win32Failure("Cannot identify the staged file's volume capabilities", path, NtError(status))
+            }
+            // FILE_FS_ATTRIBUTE_INFORMATION: flags, component length, filesystem name length and name.
+            if io.Information < 12 { throw IOException("Incomplete volume capabilities for '$path'.") }
+            return (Marshal.ReadInt32(buffer) & 8) != 0 // FILE_PERSISTENT_ACLS
+        } finally {
+            Marshal.FreeHGlobal(buffer)
         }
-        return (flags & 8) != 0 // FILE_PERSISTENT_ACLS
     }
 
     private func PreserveDacl(handle SafeFileHandle, temporary string, expected RawSecurityDescriptor) {
@@ -456,6 +484,9 @@ internal shared class WindowsAtomicFile {
     private func NtError(status int32) int32;
     @DllImport("ntdll.dll")
     private func NtSetSecurityObject(handle SafeFileHandle, info uint32, descriptor nint) int32;
+    @DllImport("ntdll.dll")
+    private func NtQueryVolumeInformationFile(handle SafeFileHandle, out io WindowsIoStatus, buffer nint,
+                                              size uint32, kind int32) int32;
 
     @DllImport("kernel32.dll", EntryPoint: "CreateFileW", SetLastError: true)
     private func CreateFile(name nint, access uint32, sharing uint32, security nint, disposition uint32,
@@ -471,10 +502,6 @@ internal shared class WindowsAtomicFile {
     private func GetBasicInfo(handle SafeFileHandle, buffer nint) int32;
     @DllImport("kernel32.dll", EntryPoint: "FlushFileBuffers", SetLastError: true)
     private func FlushFile(handle SafeFileHandle) int32;
-
-    @DllImport("kernel32.dll", EntryPoint: "GetVolumeInformationByHandleW", SetLastError: true)
-    private func GetVolumeInformation(handle SafeFileHandle, label nint, labelSize uint32, serial nint,
-                                      maxComponent nint, out flags uint32, format nint, formatSize uint32) int32;
 
     @DllImport("advapi32.dll")
     private func GetSecurityInfo(handle SafeFileHandle, kind int32, info uint32, owner nint, group nint,

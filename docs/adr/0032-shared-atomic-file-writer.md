@@ -51,6 +51,8 @@ When the destination is a symbolic link, the writer preserves the link and
 replaces its existing referent. Unix resolves paths in filesystem order
 with `realpath` before using managed file APIs, so a `..` following a
 directory link is interpreted relative to its referent.
+Windows resolves the referent by handle and retains extended UNC paths
+through staging and commit-time revalidation.
 A missing referent fails with `FileNotFoundException` before creating a
 temporary file, leaving the link unchanged and the target absent
 ([#38](https://github.com/intergalactive/galaxy/issues/38)). The exception
@@ -66,8 +68,9 @@ replacement fails before any payload is written. Verification preserves
 meaningful ACE order but does not depend on the serialized ACL header,
 padding, or ordering within a run of ordinary allows or denies.
 New files keep default inheritance, including on volumes without persistent
-ACLs; Windows replacements on those volumes fail closed. The writer does
-not copy the destination owner or system audit ACL. The staging handle
+ACLs; Windows queries this capability with `FileFsAttributeInformation`
+on local and SMB volumes, and fails closed if it cannot establish support.
+The writer does not copy the destination owner or system audit ACL. The staging handle
 denies sharing for data reads, writes and deletion through publication and
 retains delete access for cleanup regardless of the final ACL.
 

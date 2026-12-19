@@ -5,6 +5,7 @@ import System
 import System.Collections.Generic
 import System.IO
 import System.Runtime.InteropServices
+import System.Runtime.Versioning
 import System.Text
 import System.Threading
 
@@ -34,6 +35,7 @@ public shared class AtomicFileWriter {
         }
     }
 
+    @SupportedOSPlatform("windows")
     internal func ResolveWindowsTarget(path string) (string, bool) {
         let destination = FileInfo(Path.GetFullPath(path))
         let linkTarget = destination.LinkTarget
@@ -52,12 +54,7 @@ public shared class AtomicFileWriter {
             }
         }
         try {
-            let resolved = destination.ResolveLinkTarget(true)
-            if resolved == nil {
-                throw IOException("Could not resolve symbolic link '${destination.FullName}'.")
-            }
-            RequireFile(resolved.FullName)
-            return (resolved.FullName, true)
+            return (WindowsAtomicFile.ResolveLinkReferent(destination.FullName), true)
         } catch (e FileNotFoundException) {
             throw MissingLinkTarget(path, FindFailingLinkTarget(destination.FullName, true) ?? linkTarget, e)
         } catch (e DirectoryNotFoundException) {

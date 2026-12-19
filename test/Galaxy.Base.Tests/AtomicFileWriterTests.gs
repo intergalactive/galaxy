@@ -4,6 +4,7 @@ import Galaxy.Base.IO
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
+import System.ComponentModel
 import System.Diagnostics
 import System.IO
 import System.Linq
@@ -422,6 +423,55 @@ public class AtomicFileWriterTests {
         Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
     }
 
+    @OsTheory(TestOs.Linux, "Requires Linux POSIX default ACLs and setfacl.")
+    @InlineData(false)
+    @InlineData(true)
+    public func ClearsInheritedLinuxAccessAclBeforeWritingAndPublishing(replace bool) {
+        using let dir = TestTempDirectory("atomic-linux-default-acl")
+        let path = dir.ChildPath("entry")
+        let privateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+        let groupReadable = privateMode | UnixFileMode.GroupRead
+        if replace {
+            File.WriteAllText(path, "old")
+            File.SetUnixFileMode(path, groupReadable)
+        }
+        let setfacl = ProcessStartInfo{FileName: "setfacl", UseShellExecute: false, RedirectStandardError: true}
+        setfacl.Environment["LC_ALL"] = "C"
+        setfacl.ArgumentList.Add("-m")
+        // A named entry survives a 0600 create, masked off until group bits are raised.
+        setfacl.ArgumentList.Add("d:u::rwx,d:u:65534:r--,d:g::r--,d:m::r--,d:o::---")
+        setfacl.ArgumentList.Add(dir.Path)
+        var tool Process?
+        try {
+            tool = Process.Start(setfacl)
+        } catch (e Win32Exception) when e.NativeErrorCode == 2 {
+            return
+        }
+        using let process = tool!!
+        Assert.True(process.WaitForExit(10000), "setfacl did not finish.")
+        let error = process.StandardError.ReadToEnd()
+        if process.ExitCode != 0 && error.Contains("Operation not supported", StringComparison.Ordinal) { return }
+        Assert.True(process.ExitCode == 0, error)
+        let probe = dir.ChildPath("inherited")
+        {
+            let options = FileStreamOptions{Mode: FileMode.CreateNew, Access: FileAccess.Write, UnixCreateMode: privateMode}
+            using let stream = FileStream(probe, options)
+            Assert.True(TestAtomicAcl.HasLinuxAccessAcl(stream.SafeFileHandle))
+        }
+        File.Delete(probe)
+
+        AtomicFileWriter.WriteCore(path, false, stream -> {
+            Assert.False(TestAtomicAcl.HasLinuxAccessAcl(stream.SafeFileHandle))
+            stream.WriteByte(42)
+        }, (stream, durable) -> stream.Flush(durable), _ -> Assert.Fail("Unexpected retry."))
+
+        using let published = File.OpenHandle(path)
+        Assert.False(TestAtomicAcl.HasLinuxAccessAcl(published))
+        Assert.Equal(if replace { groupReadable } else { privateMode }, File.GetUnixFileMode(published))
+        Assert.Equal[uint8]([]uint8{42}, File.ReadAllBytes(path))
+        Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
+    }
+
     @OsFact(TestOs.MacOS, "Checks for inheritable Darwin ACL entries before staging.")
     public func DarwinRejectsInheritableParentAclBeforeCreatingAStage() {
         using let dir = TestTempDirectory("atomic-darwin-acl")
@@ -491,6 +541,56 @@ public class AtomicFileWriterTests {
 
         Assert.Equal(1, delays)
         Assert.Equal[uint8]([]uint8{42}, File.ReadAllBytes(path))
+        Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
+    }
+
+    @OsFact(TestOs.Windows, "Creating a Windows file symlink requires privilege or Developer Mode.")
+    public func WindowsReplacementPreservesRelativeSymlink() {
+        using let dir = TestTempDirectory("atomic-windows-link")
+        let path = dir.ChildPath("entry")
+        File.WriteAllText(path, "old")
+        let link = dir.ChildPath("link")
+        if !WindowsAtomicTestPaths.TryCreateSymlink(link, "entry") { return }
+
+        AtomicFileWriter.Write(link, ReadOnlyMemory[uint8]([]uint8{42}))
+
+        Assert.Equal("entry", FileInfo(link).LinkTarget)
+        Assert.Equal[uint8]([]uint8{42}, File.ReadAllBytes(path))
+        Assert.Equal(2, Directory.GetFileSystemEntries(dir.Path).Length)
+    }
+
+    @OsFact(TestOs.Windows, "Creating a Windows file symlink requires privilege or Developer Mode.")
+    public func WindowsDanglingSymlinkFailsWithoutCreatingFiles() {
+        using let dir = TestTempDirectory("atomic-windows-dangling")
+        let link = dir.ChildPath("link")
+        if !WindowsAtomicTestPaths.TryCreateSymlink(link, "missing") { return }
+
+        let failure = Assert.Throws[FileNotFoundException](() -> AtomicFileWriter.WriteCore(link, false,
+            _ -> Assert.Fail("No file staged."), (_, _) -> Assert.Fail("No file staged."),
+            _ -> Assert.Fail("Unexpected retry.")))
+
+        Assert.Equal(link, failure.FileName)
+        Assert.Contains("target 'missing'", failure.Message)
+        Assert.Equal("missing", FileInfo(link).LinkTarget)
+        Assert.False(File.Exists(dir.ChildPath("missing")))
+        Assert.Equal(link, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
+    }
+
+    @OsFact(TestOs.Windows, "Requires the local drive's SMB admin share and suitable credentials.")
+    public func WindowsSmbReplacementPreservesDacl() {
+        using let dir = TestTempDirectory("atomic-windows-smb")
+        let path = dir.ChildPath("entry")
+        File.WriteAllText(path, "old")
+        let unc = WindowsAtomicTestPaths.AdminSharePath(path)
+        if unc == nil { return }
+        let expected = FileSystemAclExtensions.GetAccessControl(FileInfo(path), AccessControlSections.Access)
+            .GetSecurityDescriptorSddlForm(AccessControlSections.Access)
+
+        AtomicFileWriter.Write(unc, ReadOnlyMemory[uint8]([]uint8{42}))
+
+        Assert.Equal[uint8]([]uint8{42}, File.ReadAllBytes(path))
+        let actual = FileSystemAclExtensions.GetAccessControl(FileInfo(path), AccessControlSections.Access)
+        AssertDaclEntries(expected, actual)
         Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
     }
 
@@ -728,6 +828,59 @@ public class AtomicFileWriterTests {
     }
 }
 
+@CollectionDefinition("Process current directory", DisableParallelization: true)
+public class ProcessCurrentDirectoryCollection {}
+
+@Collection("Process current directory")
+public class AtomicFileWriterWindowsUncTests {
+    @OsFact(TestOs.Windows, "Requires a local SMB admin share and Windows symlink creation rights.")
+    public func WindowsUncSymlinkNeverResolvesAgainstTheCurrentDirectory() {
+        using let dir = TestTempDirectory("atomic-windows-unc-link")
+        let actual = dir.ChildPath("entry")
+        File.WriteAllText(actual, "old")
+        let unc = WindowsAtomicTestPaths.AdminSharePath(actual)
+        if unc == nil { return }
+        let link = dir.ChildPath("link")
+        if !WindowsAtomicTestPaths.TryCreateSymlink(link, unc) { return }
+        let spelling = FileInfo(link).LinkTarget
+        let decoy = dir.ChildPath("UNC" + unc.Substring(1))
+        let _ = Directory.CreateDirectory(Path.GetDirectoryName(decoy)!!)
+        File.WriteAllText(decoy, "unrelated")
+        let previous = Directory.GetCurrentDirectory()
+        try {
+            Directory.SetCurrentDirectory(dir.Path)
+            AtomicFileWriter.Write(link, ReadOnlyMemory[uint8]([]uint8{42}))
+        } finally {
+            Directory.SetCurrentDirectory(previous)
+        }
+
+        Assert.Equal(spelling, FileInfo(link).LinkTarget)
+        Assert.Equal[uint8]([]uint8{42}, File.ReadAllBytes(actual))
+        Assert.Equal("unrelated", File.ReadAllText(decoy))
+        Assert.Empty(Directory.GetFiles(dir.Path, ".galaxy-*"))
+    }
+}
+
+internal shared class WindowsAtomicTestPaths {
+    internal func TryCreateSymlink(link string, target string) bool {
+        try {
+            let _ = File.CreateSymbolicLink(link, target)
+            return true
+        } catch (e IOException) when (e.HResult & 0xFFFF) == 1314 {
+            return false // ERROR_PRIVILEGE_NOT_HELD
+        } catch (UnauthorizedAccessException) {
+            return false
+        }
+    }
+
+    internal func AdminSharePath(path string) string? {
+        if path.Length < 3 || path[1] != ':' { return nil }
+        let unc = "\\\\localhost\\" + path.Substring(0, 1) + "$" + path.Substring(2)
+        // File.Exists returns false if the admin share is disabled or this account cannot access it.
+        return if File.Exists(unc) { unc } else { nil }
+    }
+}
+
 @CollectionDefinition("Process umask", DisableParallelization: true)
 public class ProcessUmaskCollection {}
 
@@ -765,6 +918,17 @@ public class AtomicFileWriterUmaskTests {
 }
 
 internal shared class TestAtomicAcl {
+    internal func HasLinuxAccessAcl(handle Microsoft.Win32.SafeHandles.SafeFileHandle) bool {
+        let name = Marshal.StringToCoTaskMemUTF8("system.posix_acl_access")
+        try {
+            if GetXattr(handle, name, IntPtr.Zero, UIntPtr.Zero) != IntPtr(-1) { return true }
+            Assert.Equal(61, Marshal.GetLastPInvokeError()) // ENODATA
+            return false
+        } finally {
+            Marshal.FreeCoTaskMem(name)
+        }
+    }
+
     internal func InstallLinuxAcl(handle Microsoft.Win32.SafeHandles.SafeFileHandle) bool {
         // Linux POSIX ACL xattr v2: owner rw, named user r, owning group none, mask r, other none.
         let acl = []uint8{
@@ -791,6 +955,9 @@ internal shared class TestAtomicAcl {
 
     @DllImport("libc", EntryPoint: "fsetxattr", SetLastError: true)
     private func SetXattr(fd Microsoft.Win32.SafeHandles.SafeFileHandle, name nint, value nint, size nuint, flags int32) int32;
+
+    @DllImport("libc", EntryPoint: "fgetxattr", SetLastError: true)
+    private func GetXattr(fd Microsoft.Win32.SafeHandles.SafeFileHandle, name nint, value nint, size nuint) nint;
 }
 
 internal shared class TestUnixGroups {

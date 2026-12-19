@@ -1,0 +1,564 @@
+package Galaxy.Base.IO
+
+import Microsoft.Win32.SafeHandles
+import System
+import System.Collections.Generic
+import System.ComponentModel
+import System.IO
+import System.Runtime.InteropServices
+import System.Runtime.Versioning
+import System.Security.AccessControl
+import System.Security.Principal
+
+@SupportedOSPlatform("windows")
+internal shared class WindowsAtomicFile {
+    internal func Write(path string, temporaryName string, durable bool,
+                        write Action[FileStream], flush Action[FileStream, bool], delay Action[TimeSpan],
+                        inspectStage Action[SafeFileHandle]?) {
+        let (resolved, exists) = AtomicFileWriter.ResolveWindowsTarget(path)
+        let parentPath = Path.GetDirectoryName(resolved)!!
+        using let parent = PinDirectory(parentPath, false)
+        let directory = FinalPath(parent, parentPath, true)
+        let target = Path.Combine(directory, Path.GetFileName(resolved))
+        let temporary = Path.Combine(directory, temporaryName)
+        if exists && !SupportsAcls(parent, parentPath) {
+            throw IOException("Cannot atomically replace '$path': the volume does not support a private staging DACL.")
+        }
+        using let original = if exists { OpenFile(target, true) } else { nil }
+        if exists && original == nil { throw AtomicFileWriter.DestinationChanged(path) }
+        let identity (int64, int64, int64)? = if original != nil { Identity(original, target) } else { nil }
+        let access = if original != nil { GetDacl(original, target) } else { nil }
+        let directoryPins = List[SafeFileHandle]()
+        try {
+            PinCanonicalDirectories(directory, directoryPins)
+            if Identity(directoryPins[directoryPins.Count - 1], directory) != Identity(parent, parentPath) {
+                throw AtomicFileWriter.DestinationChanged(path)
+            }
+            ValidateTarget(path, resolved, target, parent, identity, access)
+            let validate = () -> {
+                ValidateTarget(path, resolved, target, parent, identity, access)
+                // Legacy Windows replacement cannot overwrite an open target, even with delete sharing.
+                original?.Dispose()
+            }
+            WriteStage(parent, target, exists, temporary, durable, access, write, flush, delay, validate, inspectStage)
+        } finally {
+            for pin in directoryPins { pin.Dispose() }
+        }
+    }
+
+    private func WriteStage(parent SafeFileHandle, target string, exists bool, temporary string, durable bool, access RawSecurityDescriptor?,
+                            write Action[FileStream], flush Action[FileStream, bool], delay Action[TimeSpan], validate Action,
+                            inspectStage Action[SafeFileHandle]?) {
+        let rights = FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.Synchronize |
+            (if access != nil { FileSystemRights.ChangePermissions | FileSystemRights.ReadPermissions } else { FileSystemRights(0) })
+        let privateAcl = if exists { PrivateStageDescriptor() } else { nil }
+        using let handle = CreateStage(parent, temporary, uint32(rights), durable, privateAcl)
+        var published = false
+        try {
+            if privateAcl != nil {
+                let initial = GetDacl(handle, temporary, true)
+                let owner = initial.Owner
+                let flags = ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclProtected
+                if owner == nil || !owner.Equals(privateAcl.Owner) || (initial.ControlFlags & flags) != flags ||
+                    !SameAces(initial.DiscretionaryAcl, privateAcl.DiscretionaryAcl) {
+                    throw IOException("Staged file '$temporary' was not created with its protected current-user DACL.")
+                }
+            }
+            inspectStage?.Invoke(handle)
+            {
+                using let borrowed = SafeFileHandle(handle.DangerousGetHandle(), false)
+                using let stream = FileStream(borrowed, FileAccess.Write)
+                if access != nil { PreserveDacl(handle, temporary, access) }
+                write(stream)
+                flush(stream, durable)
+            }
+            AtomicFileWriter.ReplaceWithRetry(true, () -> {
+                if access != nil && !SameDacl(GetDacl(handle, temporary), access) {
+                    throw IOException("The staged DACL changed before commit: '$temporary'.")
+                }
+                validate()
+                let error = RenameHandle(handle, target, exists)
+                if error != 0 {
+                    throw Win32Failure("Cannot commit the atomic write", target, error)
+                }
+                published = true
+            }, delay)
+            if durable && FlushFile(handle) == 0 {
+                let failure = Win32Failure("Cannot flush the published file", target, Marshal.GetLastPInvokeError())
+                throw IOException("Atomic write published '$target', but its durable commit is unconfirmed.", failure)
+            }
+        } catch (failure Exception) {
+            if published { rethrow }
+            try {
+                var remove = uint8(1)
+                if SetDisposition(handle, DeleteInfo, ref remove, 1) == 0 {
+                    throw Win32Failure("Cannot remove staged file", temporary, Marshal.GetLastPInvokeError())
+                }
+            } catch (cleanup Exception) {
+                throw AggregateException("Atomic write and temporary file cleanup both failed.", failure, cleanup)
+            }
+            rethrow
+        }
+    }
+
+    private func PrivateStageDescriptor() RawSecurityDescriptor {
+        using let identity = WindowsIdentity.GetCurrent()
+        let user = identity.User
+        if user == nil { throw IOException("Cannot identify the Windows user who will own the staging file.") }
+        let acl = RawAcl(2, 1)
+        acl.InsertAce(0, CommonAce(AceFlags.None, AceQualifier.AccessAllowed,
+            int32(FileSystemRights.FullControl), user, false, nil))
+        return RawSecurityDescriptor(ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclProtected,
+            user, nil, nil, acl)
+    }
+
+    private func CreateStage(parent SafeFileHandle, path string, access uint32, durable bool,
+                             privateAcl RawSecurityDescriptor?) SafeFileHandle {
+        let name = Path.GetFileName(path)
+        let characters = Marshal.StringToHGlobalUni(name)
+        let text = Marshal.AllocHGlobal(Marshal.SizeOf[WindowsUnicodeName]())
+        var descriptor = IntPtr.Zero
+        try {
+            if privateAcl != nil {
+                let bytes = [privateAcl.BinaryLength]uint8
+                privateAcl.GetBinaryForm(bytes, 0)
+                descriptor = Marshal.AllocHGlobal(bytes.Length)
+                Marshal.Copy(bytes, 0, descriptor, bytes.Length)
+            }
+            let length = uint16(name.Length * 2)
+            Marshal.StructureToPtr(WindowsUnicodeName{Length: length, Capacity: uint16(length + 2), Buffer: characters}, text, false)
+            let attributes = WindowsObjectAttributes{Length: uint32(Marshal.SizeOf[WindowsObjectAttributes]()),
+                Root: parent.DangerousGetHandle(), Name: text, Flags: 0x40, Security: descriptor}
+            let options = OpenReparsePoint | 0x60 | (if durable { 2u } else { 0u }) // FILE_WRITE_THROUGH
+            // Deny read, write, and delete sharing from creation until the handle-bound rename completes.
+            let status = NtCreateFile(out let handle, access, in attributes, out _, IntPtr.Zero,
+                                      0x80, 0, 2, options, IntPtr.Zero, 0)
+            if status < 0 {
+                let error = NtError(status)
+                // Some redirectors cannot open relative to a directory handle.
+                if error == 1 || error == 50 || error == 87 {
+                    let absolute = Marshal.StringToHGlobalUni(ExtendedPath(path))
+                    try {
+                        let flags = OpenReparsePoint | 0x80 | (if durable { 0x80000000u } else { 0u })
+                        let security = WindowsSecurityAttributes{Length: uint32(Marshal.SizeOf[WindowsSecurityAttributes]()),
+                            Descriptor: descriptor}
+                        let fallback = if descriptor == IntPtr.Zero {
+                            CreateFile(absolute, access, 0, IntPtr.Zero, 1, flags, IntPtr.Zero)
+                        } else {
+                            CreateFileWithSecurity(absolute, access, 0, in security, 1, flags, IntPtr.Zero)
+                        }
+                        if !fallback.IsInvalid { return fallback }
+                        let fallbackError = Marshal.GetLastPInvokeError()
+                        fallback.Dispose()
+                        throw Win32Failure("Cannot create the staging file", path, fallbackError)
+                    } finally {
+                        Marshal.FreeHGlobal(absolute)
+                    }
+                }
+                throw Win32Failure("Cannot create the staging file", path, error)
+            }
+            return SafeFileHandle(handle, true)
+        } finally {
+            GC.KeepAlive(parent)
+            Marshal.FreeHGlobal(descriptor)
+            Marshal.FreeHGlobal(text)
+            Marshal.FreeHGlobal(characters)
+        }
+    }
+
+    private func RenameHandle(stage SafeFileHandle, target string, replace bool) int32 {
+        // FILE_RENAME_INFO: BOOLEAN, aligned RootDirectory, DWORD, inline UTF-16.
+        let characters = ExtendedPath(target).ToCharArray()
+        let lengthOffset = 2 * IntPtr.Size
+        let nameOffset = lengthOffset + 4
+        let size = nameOffset + characters.Length * 2 + 2
+        let buffer = Marshal.AllocHGlobal(size)
+        try {
+            Marshal.WriteIntPtr(buffer, if replace { IntPtr(1) } else { IntPtr.Zero })
+            Marshal.WriteIntPtr(buffer, IntPtr.Size, IntPtr.Zero)
+            Marshal.WriteInt32(buffer, lengthOffset, characters.Length * 2)
+            Marshal.Copy(characters, 0, IntPtr.Add(buffer, nameOffset), characters.Length)
+            Marshal.WriteInt16(buffer, nameOffset + characters.Length * 2, 0)
+            return if SetRename(stage, 3, buffer, uint32(size)) != 0 { 0 } else { Marshal.GetLastPInvokeError() }
+        } finally {
+            Marshal.FreeHGlobal(buffer)
+        }
+    }
+
+    private func ValidateTarget(path string, resolved string, target string, parent SafeFileHandle,
+                                identity (int64, int64, int64)?, access RawSecurityDescriptor?) {
+        let (current, exists) = AtomicFileWriter.ResolveWindowsTarget(path)
+        if current != resolved || exists != (identity != nil) { throw AtomicFileWriter.DestinationChanged(path) }
+        let currentParent = Path.GetDirectoryName(current)!!
+        using let folder = PinDirectory(currentParent, false)
+        if Identity(folder, currentParent) != Identity(parent, currentParent) { throw AtomicFileWriter.DestinationChanged(path) }
+        using let entry = OpenFile(target, access != nil)
+        if entry == nil {
+            if identity != nil { throw AtomicFileWriter.DestinationChanged(path) }
+            return
+        }
+        if identity == nil || Identity(entry, target) != identity.Value ||
+            (access != nil && !SameDacl(GetDacl(entry, target), access)) {
+            throw AtomicFileWriter.DestinationChanged(path)
+        }
+    }
+
+    private func PinCanonicalDirectories(path string, pins List[SafeFileHandle]) {
+        let paths = Stack[string]()
+        var current string? = path
+        while current != nil && current.Length > 0 {
+            paths.Push(current)
+            current = Path.GetDirectoryName(current)
+        }
+        for directory in paths {
+            let handle = PinDirectory(directory, true)
+            pins.Add(handle)
+            if (Attributes(handle, directory) & 0x410) != 0x10 {
+                throw IOException("Cannot pin the destination's canonical directory '$directory'.")
+            }
+        }
+    }
+
+    private func ExtendedPath(fullPath string) string {
+        if fullPath.StartsWith("\\\\?\\", StringComparison.Ordinal) || fullPath.StartsWith("\\\\.\\", StringComparison.Ordinal) {
+            return fullPath
+        }
+        return if fullPath.StartsWith("\\\\", StringComparison.Ordinal) {
+            "\\\\?\\UNC\\" + fullPath.Substring(2)
+        } else { "\\\\?\\" + fullPath }
+    }
+
+    internal func ResolveLinkReferent(path string) string {
+        let name = Marshal.StringToHGlobalUni(ExtendedPath(path))
+        try {
+            using let handle = CreateFile(name, 0x80, 7, IntPtr.Zero, 3, DirectoryFlags, IntPtr.Zero)
+            if handle.IsInvalid {
+                let error = Marshal.GetLastPInvokeError()
+                let failure = Win32Failure("Cannot open the symbolic link referent", path, error)
+                if error == 2 || error == 3 { throw FileNotFoundException(failure.Message, path, failure) }
+                throw failure
+            }
+            if (Attributes(handle, path) & 0x10) != 0 {
+                throw IOException("Atomic write requires a file destination: '$path'.")
+            }
+            // Retain the native \\?\UNC\ prefix: removing \\?\ makes UNC\... relative.
+            return FinalPath(handle, path, false)
+        } finally {
+            Marshal.FreeHGlobal(name)
+        }
+    }
+
+    private func FinalPath(handle SafeFileHandle, path string, preferVolumeGuid bool) string {
+        let buffer = Marshal.AllocHGlobal(65536)
+        try {
+            // A volume GUID gives the move a local, canonical namespace independent of drive aliases.
+            var length = if preferVolumeGuid { GetFinalPath(handle, buffer, 32768, 1) } else { 0u }
+            if length == 0 { length = GetFinalPath(handle, buffer, 32768, 0) }
+            if length == 0 { throw Win32Failure("Cannot obtain a normalized destination path", path, Marshal.GetLastPInvokeError()) }
+            if length >= 32768 { throw IOException("Destination path is too long: '$path'.") }
+            return Marshal.PtrToStringUni(buffer, int32(length))
+        } finally {
+            Marshal.FreeHGlobal(buffer)
+        }
+    }
+
+    private func OpenFile(path string, readDacl bool) SafeFileHandle? {
+        let name = Marshal.StringToHGlobalUni(ExtendedPath(path))
+        try {
+            let access = 0x80u | (if readDacl { 0x20000u } else { 0u })
+            let handle = CreateFile(name, access, 7, IntPtr.Zero, 3,
+                                    OpenReparsePoint | DirectoryFlags, IntPtr.Zero)
+            if handle.IsInvalid {
+                let error = Marshal.GetLastPInvokeError()
+                handle.Dispose()
+                if error == 2 || error == 3 { return nil }
+                throw Win32Failure("Cannot inspect the atomic write entry", path, error)
+            }
+            try {
+                if (Attributes(handle, path) & 0x410) != 0 { throw AtomicFileWriter.DestinationChanged(path) }
+                return handle
+            } catch (Exception) {
+                handle.Dispose()
+                rethrow
+            }
+        } finally {
+            Marshal.FreeHGlobal(name)
+        }
+    }
+
+    private func PinDirectory(path string, noFollow bool) SafeFileHandle {
+        let name = Marshal.StringToHGlobalUni(ExtendedPath(path))
+        try {
+            let flags = DirectoryFlags | (if noFollow { OpenReparsePoint } else { 0u })
+            // FILE_LIST_DIRECTORY is data access and enforces the share mode; READ_ATTRIBUTES alone does not.
+            let handle = CreateFile(name, 0x81, 3, IntPtr.Zero, 3, flags, IntPtr.Zero)
+            if handle.IsInvalid {
+                let error = Marshal.GetLastPInvokeError()
+                handle.Dispose()
+                throw Win32Failure("Cannot pin the atomic write entry", path, error)
+            }
+            return handle
+        } finally {
+            Marshal.FreeHGlobal(name)
+        }
+    }
+
+    private func Attributes(handle SafeFileHandle, path string) int32 {
+        let buffer = Marshal.AllocHGlobal(52)
+        try {
+            if GetBasicInfo(handle, buffer) == 0 { throw Win32Failure("Cannot inspect file attributes", path, Marshal.GetLastPInvokeError()) }
+            return Marshal.ReadInt32(buffer)
+        } finally {
+            Marshal.FreeHGlobal(buffer)
+        }
+    }
+
+    private func Identity(handle SafeFileHandle, path string) (int64, int64, int64) {
+        let buffer = Marshal.AllocHGlobal(52)
+        try {
+            if GetFileInfo(handle, 18, buffer, 24) != 0 {
+                let low = Marshal.ReadInt64(buffer, 8)
+                let high = Marshal.ReadInt64(buffer, 16)
+                if low != 0 || high != 0 { return (Marshal.ReadInt64(buffer), low, high) }
+            }
+            if GetBasicInfo(handle, buffer) == 0 { throw Win32Failure("Cannot read the file identity", path, Marshal.GetLastPInvokeError()) }
+            let index = Marshal.ReadInt64(buffer, 44)
+            if index == 0 { throw IOException("The file system did not supply an identity for '$path'.") }
+            return (int64(Marshal.ReadInt32(buffer, 28)), index, 0)
+        } finally {
+            Marshal.FreeHGlobal(buffer)
+        }
+    }
+
+    private func SupportsAcls(handle SafeFileHandle, path string) bool {
+        // FileFsAttributeInformation is supported by SMB; GetVolumeInformationByHandleW isn't.
+        let buffer = Marshal.AllocHGlobal(65536)
+        try {
+            let status = NtQueryVolumeInformationFile(handle, out let io, buffer, 65536, 5)
+            if status < 0 {
+                throw Win32Failure("Cannot identify the staged file's volume capabilities", path, NtError(status))
+            }
+            // FILE_FS_ATTRIBUTE_INFORMATION: flags, component length, filesystem name length and name.
+            if io.Information < 12 { throw IOException("Incomplete volume capabilities for '$path'.") }
+            return (Marshal.ReadInt32(buffer) & 8) != 0 // FILE_PERSISTENT_ACLS
+        } finally {
+            Marshal.FreeHGlobal(buffer)
+        }
+    }
+
+    private func PreserveDacl(handle SafeFileHandle, temporary string, expected RawSecurityDescriptor) {
+        // Reapplying an already inherited DACL can change its inheritance state.
+        let inherited = GetDacl(handle, temporary)
+        if SameDacl(inherited, expected) { return }
+        // Supply the descriptor, not just its ACL, so the kernel receives the inheritance control bits.
+        let autoInherited = (expected.ControlFlags & ControlFlags.DiscretionaryAclAutoInherited) != ControlFlags.None
+        let requested = if autoInherited {
+            RawSecurityDescriptor(expected.ControlFlags | ControlFlags.DiscretionaryAclAutoInheritRequired,
+                nil, nil, nil, expected.DiscretionaryAcl)
+        } else { expected }
+        let descriptor = [requested.BinaryLength]uint8
+        requested.GetBinaryForm(descriptor, 0)
+        let buffer = Marshal.AllocHGlobal(descriptor.Length)
+        var status = 0
+        try {
+            Marshal.Copy(descriptor, 0, buffer, descriptor.Length)
+            status = NtSetSecurityObject(handle, DaclInformation, buffer)
+        } finally {
+            Marshal.FreeHGlobal(buffer)
+        }
+        let native = GetDacl(handle, temporary)
+        if status >= 0 && SameDacl(native, expected) { return }
+
+        let isProtected = (expected.ControlFlags & ControlFlags.DiscretionaryAclProtected) != ControlFlags.None
+        let protection = if isProtected { 0x80000000u } else { 0x20000000u }
+        let acl = expected.DiscretionaryAcl
+        let applied = ApplyAcl(handle, temporary, acl, protection)
+        if SameDacl(applied, expected) { return }
+        var actual = applied
+        if autoInherited && !isProtected && acl != nil {
+            // Ask the filesystem to derive inherited ACEs from the shared parent, not from copied entries.
+            let explicitAcl = RawAcl(acl.Revision, acl.Count)
+            var i = 0
+            while i < acl.Count {
+                let ace = acl[i]
+                if (ace.AceFlags & AceFlags.Inherited) == AceFlags.None { explicitAcl.InsertAce(explicitAcl.Count, ace) }
+                i++
+            }
+            actual = ApplyAcl(handle, temporary, explicitAcl, protection)
+            if SameDacl(actual, expected) { return }
+        }
+        throw IOException("Staged file '$temporary' does not have the target DACL and inheritance flags. " +
+            "Expected ${DaclSummary(expected)}; inherited ${DaclSummary(inherited)}; " +
+            "native ${DaclSummary(native)} (NTSTATUS 0x${status:X8}); applied ${DaclSummary(applied)}; " +
+            "final ${DaclSummary(actual)}. ACE match: native ${SameAces(native.DiscretionaryAcl, acl)}, " +
+            "applied ${SameAces(applied.DiscretionaryAcl, acl)}, final ${SameAces(actual.DiscretionaryAcl, acl)}.")
+    }
+
+    private func ApplyAcl(handle SafeFileHandle, temporary string, acl RawAcl?, protection uint32) RawSecurityDescriptor {
+        let bytes = AclBytes(acl)
+        let dacl = if bytes.Length != 0 { Marshal.AllocHGlobal(bytes.Length) } else { IntPtr.Zero }
+        try {
+            if dacl != IntPtr.Zero { Marshal.Copy(bytes, 0, dacl, bytes.Length) }
+            let applied = SetSecurityInfo(handle, FileObject, DaclInformation | protection,
+                                          IntPtr.Zero, IntPtr.Zero, dacl, IntPtr.Zero)
+            if applied != 0 { throw Win32Failure("Cannot preserve the target DACL", temporary, applied) }
+            return GetDacl(handle, temporary)
+        } finally {
+            Marshal.FreeHGlobal(dacl)
+        }
+    }
+
+    private func GetDacl(handle SafeFileHandle, path string, readOwner bool = false) RawSecurityDescriptor {
+        let info = DaclInformation | (if readOwner { 1u } else { 0u })
+        let result = GetSecurityInfo(handle, FileObject, info, IntPtr.Zero, IntPtr.Zero,
+                                    IntPtr.Zero, IntPtr.Zero, out let descriptor)
+        if result != 0 { throw Win32Failure("Cannot verify the staged DACL", path, result) }
+        try {
+            return ReadDacl(descriptor, path)
+        } finally {
+            let _ = LocalFree(descriptor)
+        }
+    }
+
+    private func SameDacl(actual RawSecurityDescriptor, expected RawSecurityDescriptor) bool {
+        if (expected.ControlFlags & DaclFlags) != (actual.ControlFlags & DaclFlags) { return false }
+        return SameAces(actual.DiscretionaryAcl, expected.DiscretionaryAcl)
+    }
+
+    private func SameAces(left RawAcl?, right RawAcl?) bool {
+        if left == nil || right == nil { return left == nil && right == nil }
+        if left.Count != right.Count { return false }
+        // Only consecutive ordinary allows or consecutive ordinary denies commute.
+        // Never reorder other ACE types or move a deny across an allow.
+        var i = 0
+        while i < left.Count {
+            if left[i].Equals(right[i]) {
+                i++
+                continue
+            }
+            let kind = left[i].AceType
+            if kind != AceType.AccessAllowed && kind != AceType.AccessDenied { return false }
+            var end = i
+            while end < left.Count && left[end].AceType == kind && right[end].AceType == kind { end++ }
+            if end == i { return false }
+            let used = [end - i]bool
+            var j = i
+            while j < end {
+                var k = i
+                while k < end && (used[k - i] || !left[j].Equals(right[k])) { k++ }
+                if k == end { return false }
+                used[k - i] = true
+                j++
+            }
+            i = end
+        }
+        return true
+    }
+
+    private func DaclSummary(descriptor RawSecurityDescriptor) string ->
+        "${descriptor.ControlFlags & DaclFlags}, ${descriptor.DiscretionaryAcl?.Count ?? -1} ACEs"
+
+    private func ReadDacl(descriptor nint, path string) RawSecurityDescriptor {
+        // GetSecurityInfo returns a self-relative descriptor, including the ACE inheritance bits.
+        let length = GetSecurityDescriptorLength(descriptor)
+        if length == 0 { throw IOException("Cannot read DACL descriptor for '$path'.") }
+        let bytes = [int32(length)]uint8
+        Marshal.Copy(descriptor, bytes, 0, int32(length))
+        return RawSecurityDescriptor(bytes, 0)
+    }
+
+    private func AclBytes(acl RawAcl?) []uint8 {
+        if acl == nil { return []uint8{} }
+        let bytes = [acl.BinaryLength]uint8
+        acl.GetBinaryForm(bytes, 0)
+        return bytes
+    }
+
+    private func Win32Failure(message string, path string, error int32) IOException ->
+        IOException("$message '$path': ${Win32Exception(error).Message}", -2147024896 | error)
+
+    private const DeleteInfo int32 = 4
+    private const FileObject int32 = 1
+    private const DaclInformation uint32 = 4
+    private const DaclFlags ControlFlags = ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclProtected |
+        ControlFlags.DiscretionaryAclAutoInherited | ControlFlags.DiscretionaryAclAutoInheritRequired
+    private const DirectoryFlags uint32 = 0x02000000
+    private const OpenReparsePoint uint32 = 0x00200000
+
+    @DllImport("ntdll.dll")
+    private func NtCreateFile(out handle nint, access uint32, in attributes WindowsObjectAttributes,
+                              out io WindowsIoStatus, allocation nint, fileAttributes uint32, sharing uint32,
+                              disposition uint32, options uint32, extendedAttributes nint, extendedSize uint32) int32;
+    @DllImport("ntdll.dll", EntryPoint: "RtlNtStatusToDosError")
+    private func NtError(status int32) int32;
+    @DllImport("ntdll.dll")
+    private func NtSetSecurityObject(handle SafeFileHandle, info uint32, descriptor nint) int32;
+    @DllImport("ntdll.dll")
+    private func NtQueryVolumeInformationFile(handle SafeFileHandle, out io WindowsIoStatus, buffer nint,
+                                              size uint32, kind int32) int32;
+
+    @DllImport("kernel32.dll", EntryPoint: "CreateFileW", SetLastError: true)
+    private func CreateFile(name nint, access uint32, sharing uint32, security nint, disposition uint32,
+                            flags uint32, template nint) SafeFileHandle;
+    @DllImport("kernel32.dll", EntryPoint: "CreateFileW", SetLastError: true)
+    private func CreateFileWithSecurity(name nint, access uint32, sharing uint32, in security WindowsSecurityAttributes,
+                                        disposition uint32, flags uint32, template nint) SafeFileHandle;
+    @DllImport("kernel32.dll", EntryPoint: "GetFinalPathNameByHandleW", SetLastError: true)
+    private func GetFinalPath(handle SafeFileHandle, buffer nint, size uint32, flags uint32) uint32;
+    @DllImport("kernel32.dll", EntryPoint: "GetFileInformationByHandleEx", SetLastError: true)
+    private func GetFileInfo(handle SafeFileHandle, kind int32, buffer nint, size uint32) int32;
+    @DllImport("kernel32.dll", EntryPoint: "GetFileInformationByHandle", SetLastError: true)
+    private func GetBasicInfo(handle SafeFileHandle, buffer nint) int32;
+    @DllImport("kernel32.dll", EntryPoint: "FlushFileBuffers", SetLastError: true)
+    private func FlushFile(handle SafeFileHandle) int32;
+
+    @DllImport("advapi32.dll")
+    private func GetSecurityInfo(handle SafeFileHandle, kind int32, info uint32, owner nint, group nint,
+                                 dacl nint, sacl nint, out descriptor nint) int32;
+
+    @DllImport("advapi32.dll")
+    private func SetSecurityInfo(handle SafeFileHandle, kind int32, info uint32, owner nint, group nint,
+                                 dacl nint, sacl nint) int32;
+
+    @DllImport("advapi32.dll")
+    private func GetSecurityDescriptorLength(descriptor nint) uint32;
+
+    @DllImport("kernel32.dll")
+    private func LocalFree(pointer nint) nint;
+
+    @DllImport("kernel32.dll", EntryPoint: "SetFileInformationByHandle", SetLastError: true)
+    private func SetDisposition(handle SafeFileHandle, kind int32, ref remove uint8, size uint32) int32;
+
+    @DllImport("kernel32.dll", EntryPoint: "SetFileInformationByHandle", SetLastError: true)
+    private func SetRename(handle SafeFileHandle, kind int32, buffer nint, size uint32) int32;
+}
+
+@StructLayout(LayoutKind.Sequential)
+internal struct WindowsSecurityAttributes {
+    public var Length uint32
+    public var Descriptor nint
+    public var Inherit int32
+}
+
+@StructLayout(LayoutKind.Sequential)
+internal struct WindowsUnicodeName {
+    public var Length uint16
+    public var Capacity uint16
+    public var Buffer nint
+}
+
+@StructLayout(LayoutKind.Sequential)
+internal struct WindowsObjectAttributes {
+    public var Length uint32
+    public var Root nint
+    public var Name nint
+    public var Flags uint32
+    public var Security nint
+    public var QualityOfService nint
+}
+
+@StructLayout(LayoutKind.Sequential)
+internal struct WindowsIoStatus {
+    public var Status nint
+    public var Information nuint
+}

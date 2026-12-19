@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base
+import Galaxy.Base.Configuration
 import Galaxy.Base.Ids
 import Galaxy.Base.Redaction
 import System
@@ -35,10 +36,11 @@ public class ProcessScope {
     }
 
     @ProcessGlobalMutator
-    internal func OpenEngine(launch ILaunchConfiguration) EngineScope {
+    internal func OpenEngine(launch LaunchConfiguration, flagSettings IReadOnlyDictionary[string, bool]? = nil) EngineScope {
         ArgumentNullException.ThrowIfNull(launch)
+        let providerGates = FeatureFlagResolver.ResolveProviderGates(flagSettings)
         lock gate {
-            return EngineScope(this, launch, servers, hosts)
+            return EngineScope(this, launch, providerGates, servers, hosts)
         }
     }
 

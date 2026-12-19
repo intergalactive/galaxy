@@ -101,12 +101,9 @@ internal shared class MessageBlockHelper {
         let opening = "<" + tagName
         let closingPrefix = "</" + tagName
         let closing = closingPrefix + ">"
-        let pending = Stack[int32]()
         let matched = List[(int32, int32)]()
         var search = 0
         scannedPositions = 0
-        var outerStart = 0
-        var malformed = false
         while search < text.Length {
             let start = text.IndexOf('<', search)
             if start < 0 {
@@ -115,46 +112,12 @@ internal shared class MessageBlockHelper {
             }
             scannedPositions += start + 1 - search
             search = start + 1
-            let comment = MatchesAt(text, start, "<!--")
-            if comment || MatchesAt(text, start, "<![CDATA[") {
-                let terminator = if comment { "--" } else { "]]>" }
-                let bodyStart = start + (if comment { 4 } else { 9 })
-                let end = text.IndexOf(terminator, bodyStart, StringComparison.Ordinal)
-                if end < 0 || (comment && (end + 2 == text.Length || text[end + 2] != '>')) {
-                    malformed = true
-                    break
-                }
-                scannedPositions += end + 3 - search
-                search = end + 3
+            let boundary = start + opening.Length
+            if boundary >= text.Length || (text[boundary] != '>' && !char.IsWhiteSpace(text[boundary])) ||
+               !MatchesAt(text, start, opening) {
                 continue
             }
-            if pending.Count > 0 && StartsNoticeTag(text, start, closingPrefix) {
-                if !MatchesAt(text, start, closing) {
-                    malformed = true
-                    break
-                }
-                let openStart = pending.Pop()
-                let end = start + closing.Length
-                // A matched outer span subsumes its already-matched children.
-                while matched.Count > 0 && matched[matched.Count - 1].Item1 > openStart {
-                    matched.RemoveAt(matched.Count - 1)
-                }
-                matched.Add((openStart, end))
-                scannedPositions += end - search
-                search = end
-                continue
-            }
-            if !StartsNoticeTag(text, start, opening) {
-                continue
-            }
-            var tagEnd = start + opening.Length
-            if tagEnd < text.Length && text[tagEnd] == '/' && !MatchesAt(text, tagEnd, "/>") {
-                if pending.Count > 0 {
-                    malformed = true
-                    break
-                }
-                continue
-            }
+            var tagEnd = boundary
             var quote = '\0'
             while tagEnd < text.Length {
                 let c = text[tagEnd]
@@ -171,31 +134,41 @@ internal shared class MessageBlockHelper {
             }
             if tagEnd == text.Length {
                 scannedPositions += text.Length - search
-                malformed = true
                 break
             }
             if text[tagEnd] == '<' {
-                if pending.Count > 0 {
-                    malformed = true
-                    break
-                }
                 scannedPositions += tagEnd - search
                 search = tagEnd
                 continue
             }
-            if text[tagEnd - 1] != '/' {
-                if pending.Count == 0 {
-                    outerStart = start
-                }
-                pending.Push(start)
-            }
             scannedPositions += tagEnd + 1 - search
             search = tagEnd + 1
-        }
-        if malformed && pending.Count > 0 {
-            // Keep the entire ambiguous notice, including any earlier matched children.
-            while matched.Count > 0 && matched[matched.Count - 1].Item1 > outerStart {
-                matched.RemoveAt(matched.Count - 1)
+            if text[tagEnd - 1] == '/' {
+                continue
+            }
+            // Scan the body only once. A tag-like prefix makes the whole span ineligible,
+            // including any apparent inner notice before the first exact closing tag.
+            var ambiguous = false
+            while search < text.Length {
+                let marker = text.IndexOf('<', search)
+                if marker < 0 {
+                    scannedPositions += text.Length - search
+                    search = text.Length
+                    break
+                }
+                if MatchesAt(text, marker, closing) {
+                    let end = marker + closing.Length
+                    if !ambiguous {
+                        matched.Add((start, end))
+                    }
+                    scannedPositions += end - search
+                    search = end
+                    break
+                }
+                ambiguous = ambiguous || StartsWithIgnoringCase(text, marker, opening) ||
+                    StartsWithIgnoringCase(text, marker, closingPrefix)
+                scannedPositions += marker + 1 - search
+                search = marker + 1
             }
         }
         if matched.Count == 0 {
@@ -228,11 +201,9 @@ internal shared class MessageBlockHelper {
     private func MatchesAt(text string, start int32, value string) bool ->
         text.Length - start >= value.Length && string.CompareOrdinal(text, start, value, 0, value.Length) == 0
 
-    private func StartsNoticeTag(text string, start int32, prefix string) bool {
-        let boundary = start + prefix.Length
-        return MatchesAt(text, start, prefix) && (boundary == text.Length ||
-            text[boundary] == '>' || text[boundary] == '/' || char.IsWhiteSpace(text[boundary]))
-    }
+    private func StartsWithIgnoringCase(text string, start int32, prefix string) bool ->
+        text.Length - start >= prefix.Length &&
+        string.Compare(text, start, prefix, 0, prefix.Length, StringComparison.OrdinalIgnoreCase) == 0
 
     private func LineBreakLength(text string, index int32) int32 {
         if index < text.Length && text[index] == '\n' {

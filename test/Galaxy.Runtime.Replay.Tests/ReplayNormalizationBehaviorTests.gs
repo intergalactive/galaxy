@@ -882,32 +882,44 @@ public class ReplayNormalizationBehaviorTests {
     }
 
     @Fact
-    public func UnclosedReminderKeepsItsTextWhenAFollowingNoticeCloses() {
-        let text = "<reminder>\nKeep the user's text.\n<reminder>drop this</reminder>\nKeep this too."
-        let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(text))
-        Assert.Equal("<reminder>\nKeep the user's text.\nKeep this too.", normalized.Messages[0]!!["content"]!!.GetValue[string]())
+    public func AmbiguousReminderIsPreservedWithoutHidingALaterFlatNotice() {
+        let text = "<reminder>\nKeep the user's text.\n<reminder>keep this too</reminder>\nFinal sentence."
+        let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(text + "\n<reminder>drop this</reminder>"))
+        Assert.Equal(text, normalized.Messages[0]!!["content"]!!.GetValue[string]())
     }
 
     @Fact
     public func LiteralTagsInNoticeCommentsAndCdataDoNotConsumeLaterProse() {
         let prose = "Keep the user's sentence and this literal </reminder>."
-        for literal in []string{"<!-- literal <reminder> -->", "<![CDATA[literal <reminder>]]>"} {
+        for literal in []string{"<!-- literal <REMINDER> -->", "<![CDATA[literal </Reminder>]]>"} {
             let text = "<reminder>$literal</reminder>\n$prose"
             let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(text))
-            Assert.Equal(prose, normalized.Messages[0]!!["content"]!!.GetValue[string]())
+            Assert.Equal(text, normalized.Messages[0]!!["content"]!!.GetValue[string]())
         }
     }
 
     @Fact
     public func MalformedNoticeCommentCannotBorrowALaterCommentTerminator() {
-        let prefix = "<reminder><reminder>Keep this nested notice too.</reminder><!-- unfinished</reminder>\n" +
-            "Keep this sentence.\n<!-- separate comment -->\n"
+        let notice = "<reminder><!-- unfinished</reminder>\n"
+        let prefix = "Keep this sentence.\n<!-- separate comment -->\n"
         let first = prefix + "The file contains apples. Literal </reminder>."
         let second = prefix + "The file contains pears. Literal </reminder>."
-        let expected = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(first))
-        let actual = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(second))
+        let expected = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(notice + first))
+        let actual = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(notice + second))
         Assert.Equal(first, expected.Messages[0]!!["content"]!!.GetValue[string]())
         Assert.Equal(second, actual.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.False(ReplayRequestComparer.Compare(expected, actual).IsEqual)
+    }
+
+    @Fact
+    public func MalformedSelfClosingReminderMakesTheCandidateAmbiguous() {
+        let suffix = "</reminder>\nLater prose."
+        let first = "<reminder //>\nFirst sentence."
+        let second = "<reminder //>\nDifferent sentence."
+        let expected = ReplayRequestNormalizer.NormalizeJson(UserTextFixture("<reminder>\n" + first + suffix))
+        let actual = ReplayRequestNormalizer.NormalizeJson(UserTextFixture("<reminder>\n" + second + suffix))
+        Assert.Equal("<reminder>\n" + first + suffix, expected.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.Equal("<reminder>\n" + second + suffix, actual.Messages[0]!!["content"]!!.GetValue[string]())
         Assert.False(ReplayRequestComparer.Compare(expected, actual).IsEqual)
     }
 

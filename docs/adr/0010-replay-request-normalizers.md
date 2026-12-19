@@ -116,11 +116,12 @@ reflection.
      JSON boundaries still apply to notice stripping after flattening.
      Preserve unrelated message metadata and already-empty metadata objects.
      Drop a metadata object only when removing memory IDs makes it empty.
-     Notice stripping treats LF and CRLF as complete line breaks and removes
-     only matched spans, ignoring tag-like text inside complete XML comments
-     and CDATA sections. A comment's first `--` must be followed by `>`;
-     CDATA ends at the first `]]>`. Malformed markup inside a notice makes
-     that notice ineligible for removal; do not search past it for a close. Whole
+     Notice stripping treats LF and CRLF as complete line breaks and matches
+     only flat spans from a valid opening tag to the first exact closing tag.
+     Any same-name opening or closing tag prefix in the body, even in comments
+     or CDATA and regardless of case, leaves the candidate as text. Nested
+     notices may therefore cause a mismatch; see
+     [intergalactive/galaxy#69](https://github.com/intergalactive/galaxy/issues/69). Whole
      tool interruption forms require a scalar or one text part. Classify
      the original result, before rewriting. Comparison preserves that
      classification even when a rewrite produces identical text.

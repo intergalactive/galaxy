@@ -4,6 +4,7 @@ import Galaxy.Base.Configuration
 import Galaxy.Base.IO
 import Galaxy.Base.Processes
 import System
+import System.Collections.Generic
 import System.Diagnostics
 import System.IO
 import System.IO.Pipes
@@ -38,8 +39,10 @@ async func Main(args []string) Task[int32] {
         let value = JsonElement.Parse("true")
         Console.WriteLine("ready")
         let _ = await Console.In.ReadLineAsync()
-        for i in 0 ... 1000 {
-            let _ = await store.WriteKeyAsync("child-$i", value, CancellationToken.None)
+        for batch in 0 ... 100 {
+            let edits = Dictionary[string, JsonElement?](StringComparer.Ordinal)
+            for offset in 0 ... 10 { edits.Add("child-${batch * 10 + offset}", value) }
+            let _ = await store.WriteKeysAsync(edits, CancellationToken.None)
         }
         return 0
     }

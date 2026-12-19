@@ -27,8 +27,11 @@ public class PersistenceTests {
             child.StandardInput.Close()
             let store = JsonFileStore(path, TimeProvider.System)
             let value = JsonElement.Parse("true")
-            for i in 0 ... 1000 {
-                let _ = await store.WriteKeyAsync("parent-$i", value, watchdog.Token)
+            // Exercise many separate leases without spending CI time on 2,000 renames.
+            for batch in 0 ... 100 {
+                let edits = Dictionary[string, JsonElement?](StringComparer.Ordinal)
+                for offset in 0 ... 10 { edits.Add("parent-${batch * 10 + offset}", value) }
+                let _ = await store.WriteKeysAsync(edits, watchdog.Token)
             }
             await child.WaitForExitAsync(watchdog.Token)
             Assert.Equal(0, child.ExitCode)

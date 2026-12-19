@@ -369,7 +369,7 @@ public class ContainmentDecisionsTests {
         Assert.Equal([]string{"assembly.dll"}, source.Arguments)
         Assert.Equal([]string{"assembly.dll", ProcessContainment.SupervisorArgument, "first"}, first.Arguments)
         Assert.Equal([]string{"assembly.dll", ProcessContainment.SupervisorArgument, "second"}, second.Arguments)
-        Assert.Equal("original", second.Environment["CONTAINMENT_TEST"])
-        Assert.Equal("original", source.Environment["CONTAINMENT_TEST"])
+        Assert.Equal("original", second.EnvironmentForSpawn()["CONTAINMENT_TEST"])
+        Assert.Equal("original", source.EnvironmentForSpawn()["CONTAINMENT_TEST"])
     }
 }

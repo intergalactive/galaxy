@@ -70,34 +70,55 @@ internal class ConnectionScope : IDisposable {
         lock Engine.SessionGate { return !closed }
     }
 
-    // Correlation predicates only read the request and captured state: the gate can recheck under SessionGate.
-    internal func RegisterSettlement(method string, matches Func[Request, bool]) IDisposable {
+    internal func RegisterSettlement(method string, sessionId string, requestId JsonElement) IDisposable {
+        let id = ReadSettlementId(requestId) ?? throw ArgumentException("Expected a string or number request ID.", "requestId")
         lock Engine.SessionGate {
             if closed { throw ObjectDisposedException("ConnectionScope") }
-            let registration = SettlementRegistration(this, method, matches)
+            let registration = SettlementRegistration(this, method, sessionId, requestId.ValueKind, id)
             let _ = settlements.Add(registration)
             return registration
         }
     }
 
     internal func MatchesSettlement(request Request) bool {
+        let parameters = request.Message.Parameters ?? default(JsonElement)
+        if parameters.ValueKind != JsonValueKind.Object ||
+           !parameters.TryGetProperty("sessionId", out let binding) || binding.ValueKind != JsonValueKind.String {
+            return false
+        }
+        let sessionId = binding.GetString()
+        let requestId = request.Message.Id
+        let id = ReadSettlementId(requestId)
+        if id == nil { return false }
         lock Engine.SessionGate {
             for entry in settlements {
-                if entry.Method == request.Method && entry.Matches.Invoke(request) { return true }
+                if entry.Method == request.Method && entry.SessionId == sessionId &&
+                   entry.IdKind == requestId.ValueKind && entry.Id == id { return true }
             }
             return false
         }
     }
 
+    private func ReadSettlementId(id JsonElement) string? ->
+        switch id.ValueKind {
+            case JsonValueKind.String: id.GetString()
+            case JsonValueKind.Number: id.GetRawText()
+            default: nil
+        }
+
     private class SettlementRegistration : IDisposable {
         private let connection ConnectionScope
         internal let Method string
-        internal let Matches Func[Request, bool]
+        internal let SessionId string
+        internal let IdKind JsonValueKind
+        internal let Id string
 
-        internal init(connection ConnectionScope, method string, matches Func[Request, bool]) {
+        internal init(connection ConnectionScope, method string, sessionId string, idKind JsonValueKind, id string) {
             this.connection = connection
             Method = method
-            Matches = matches
+            SessionId = sessionId
+            IdKind = idKind
+            Id = id
         }
 
         public func Dispose() {

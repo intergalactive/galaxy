@@ -175,28 +175,54 @@ public class RequestPipelineTests {
         engine.BeginShutdownPreparation()
         Error(Assert.Single[JsonElement](await PlayAsync(connection, matching)), "1", -32000, "SERVER_SHUTTING_DOWN")
 
-        using let registration = connection.RegisterSettlement(method, request -> {
-            let parameters = request.Message.Parameters ?? default(JsonElement)
-            return request.Message.Id.GetRawText() == "1" && parameters.ValueKind == JsonValueKind.Object &&
-                parameters.TryGetProperty("sessionId", out let binding) && binding.ValueKind == JsonValueKind.String &&
-                binding.GetString() == session.PublicId
-        })
+        using let registration = connection.RegisterSettlement(method, session.PublicId, JsonElement.Parse("1"))
         engine.FinishShutdownPreparation()
         let replies = await PlayAsync(connection, []string{
             RequestBody("1", "fixture.other", args),
             RequestBody("2", method, args),
             RequestBody("1", method, "{\"sessionId\":\"other\"}"),
+            RequestBody("\"1\"", method, args),
             matching[0]
         })
         Error(replies[0], "1", -32000, "SERVER_SHUTTING_DOWN")
         Error(replies[1], "2", -32000, "SERVER_SHUTTING_DOWN")
         Error(replies[2], "1", -32000, "SERVER_SHUTTING_DOWN")
-        Assert.True(replies[3].GetProperty("result").GetBoolean())
+        Error(replies[3], "\"1\"", -32000, "SERVER_SHUTTING_DOWN")
+        Assert.True(replies[4].GetProperty("result").GetBoolean())
         Error(Assert.Single[JsonElement](await PlayAsync(otherConnection, matching)), "1", -32000, "SERVER_SHUTTING_DOWN")
 
         registration.Dispose()
         Error(Assert.Single[JsonElement](await PlayAsync(connection, matching)), "1", -32000, "SERVER_SHUTTING_DOWN")
         Assert.Equal(1, calls)
+    }
+
+    @Fact
+    public async func SettlementAdmissionCanFinishWhileOwnerDisposesTheRegistration() Task {
+        await using let engine = Open([]NativeContractRoute{}, _ -> {})
+        using let connection = engine.OpenConnection()
+        engine.BeginShutdownPreparation()
+        let method = "fixture.settle"
+        let body = RequestBody("\"reply\\u002d1\"", method, "{\"sessionId\":\"public\"}")
+        let request = Assert.IsType[Request](JsonRpcClassifier.Classify(ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(body))))
+        using let message = request.Message
+        using let registration = connection.RegisterSettlement(method, "public", JsonElement.Parse("\"reply-1\""))
+        let ownerGate = Object()
+        let ownerLocked = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        var disposal Task
+        lock engine.SessionGate {
+            disposal = Task.Run(() -> {
+                lock ownerGate {
+                    ownerLocked.SetResult()
+                    registration.Dispose()
+                }
+            })
+            ownerLocked.Task.GetAwaiter().GetResult()
+            // The owner cannot finish disposal until admission releases SessionGate.
+            Assert.Null(RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, request))
+            Assert.False(disposal.IsCompleted)
+        }
+        await disposal
+        Assert.Equal(-32000, RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, request)!!.Code)
     }
 
     @Fact

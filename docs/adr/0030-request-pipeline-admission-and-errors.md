@@ -32,9 +32,9 @@ owns the rejection task. The dispatcher performs these steps:
    `status.get` during host preparation; supervised-host `session.detach`
    even after preparation; and session-close settlement callbacks for work
    already admitted. Pending [intergalactive/galaxy#101](https://github.com/intergalactive/galaxy/issues/101),
-   a settlement passes only if its method and correlation match an outstanding
-   registration on the requesting connection. The session barrier bypass list
-   does not grant shutdown exceptions.
+   a settlement passes only if its method, session ID, and request ID match
+   an outstanding registration on the requesting connection. The session
+   barrier bypass list does not grant shutdown exceptions.
 4. Strip `token` from `connect` parameters after admission and before dispatch.
 5. Dispatch generated engine-handled leaves first. Until a lifecycle owner
    supplies the body, these return an unhandled-method error; they do not
@@ -93,12 +93,15 @@ supplies an engine `status.get` body; no production lifecycle leaves are
 added here.
 
 The shutdown wording names session-close settlement callbacks as a category,
-not a list of wire methods. The interim internal hook lets the session-close
-owner register a method and a synchronous, side-effect-free session/request
-correlation predicate, and dispose the registration when that work is no longer
-outstanding. Closing the connection clears its registrations. This slice
-registers no production settlement methods; a match bypasses only the shutdown
-gate, not admission, routing, or session checks.
+not a list of wire methods. The interim internal hook stores immutable
+correlation keys, not predicates. Admission compares keys under the engine's
+session gate without taking an owner lock or running owner code. String request
+IDs compare by decoded value; numeric IDs compare by their exact JSON token
+without rounding, and never match a string ID. The owner disposes the
+registration when the work is no longer outstanding; closing the connection
+also clears its registrations. This slice registers no production settlement
+methods. A match bypasses only the shutdown gate, not admission, routing, or
+session checks.
 
 [intergalactive/galaxy#102](https://github.com/intergalactive/galaxy/issues/102)
 tracks invalid send-mode wording. Until it is specified, the dispatcher returns

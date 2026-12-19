@@ -33,6 +33,29 @@ public class GenerationTests {
         Assert.DoesNotContain("NativeParamRule(nil, false, \"kind\", \"normal\"", router, StringComparison.Ordinal)
     }
 
+    @Theory
+    @InlineData("preview", true)
+    @InlineData("normal", false)
+    public func NativeAdmissionDiscriminatorMustDistinguishAllArms(value string, succeeds bool) {
+        using let schema = SchemaFixture()
+        let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"options\":{\"x-raw-json\":true,\"anyOf\":[" +
+            "{\"type\":\"object\",\"required\":[\"category\",\"mode\"],\"properties\":{\"category\":{\"const\":\"shared\"},\"mode\":{\"const\":\"normal\"}}}," +
+            "{\"type\":\"object\",\"required\":[\"category\",\"mode\"],\"x-stability\":\"experimental\"," +
+            "\"properties\":{\"category\":{\"const\":\"shared\"}},\"allOf\":[{\"properties\":{\"mode\":{\"const\":\"$value\"}}}]}]}}}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        let errors = ContractGenerator.Generate(schema.Dir, output)
+        if succeeds {
+            Assert.Empty(errors)
+            let router = File.ReadAllText(Path.Combine(output, "NativeRouter.g.gs"))
+            Assert.Contains("NativeParamRule(nil, false, \"mode\", \"preview\", true", router, StringComparison.Ordinal)
+            Assert.DoesNotContain("NativeParamRule(nil, false, \"category\", \"shared\"", router, StringComparison.Ordinal)
+        } else {
+            Assert.Contains("parameter admission requires a unique required string discriminator", Assert.Single(errors), StringComparison.Ordinal)
+        }
+    }
+
     @Fact
     public func NativeAdmissionMetadataDistinguishesNullableReferencesFromSeparateNullArms() {
         using let schema = SchemaFixture()

@@ -48,8 +48,7 @@ internal class NativeRouterEmitter {
     }
 
     private func Rule(schema JsonElement, active HashSet[JsonElement],
-                      member string? = nil, each bool = false, tagKey string? = nil, tagValue string? = nil,
-                      choiceBranch bool = false) string? {
+                      member string? = nil, each bool = false, selectTag Func[(string?, string?)]? = nil) string? {
         if schema.ValueKind != JsonValueKind.Object || !active.Add(schema) { return nil }
         try {
             let children = List[string]()
@@ -73,9 +72,12 @@ internal class NativeRouterEmitter {
             for keyword in []string{"oneOf", "anyOf"} {
                 let choices = Field(schema, keyword)
                 if choices.ValueKind == JsonValueKind.Array {
+                    var tags Dictionary[JsonElement, (string?, string?)]? = nil
                     for part in choices.EnumerateArray() {
-                        let (key, value) = Tag(part, references, HashSet[JsonElement]())
-                        if let child = Rule(part, active, tagKey: key, tagValue: value, choiceBranch: true) {
+                        if let child = Rule(part, active, selectTag: () -> {
+                            tags ??= UnionTags(schema, keyword, choices)
+                            return tags.GetValueOrDefault(part)
+                        }) {
                             children.Add(child)
                         }
                     }
@@ -86,7 +88,8 @@ internal class NativeRouterEmitter {
             if !experimental && feature == "" && children.Count == 0 { return nil }
             let nested = if children.Count == 0 { "" } else { ", []NativeParamRule{${String.Join(", ", children)}}" }
             let featureArg = if feature == "" { "nil" } else { Quote(feature) }
-            let selector = if choiceBranch && AdmissionBranch.ExcludesNull(schema, references) {
+            let (tagKey, tagValue) = if let tag = selectTag { tag() } else { default((string?, string?)) }
+            let selector = if selectTag != nil && AdmissionBranch.ExcludesNull(schema, references) {
                 ", branchMatch: NativeParamBranchMatch.NonNull"
             } else { "" }
             return "NativeParamRule(${Optional(member)}, ${Bool(each)}, ${Optional(tagKey)}, ${Optional(tagValue)}, ${Bool(experimental)}, $featureArg$nested$selector)"
@@ -95,34 +98,47 @@ internal class NativeRouterEmitter {
         }
     }
 
-    private func Tag(schema JsonElement, references ApiReferences, seen HashSet[JsonElement]) (string?, string?) {
-        if schema.ValueKind != JsonValueKind.Object || !seen.Add(schema) { return (nil, nil) }
-        let literal = Literal(schema, references)
-        if literal != nil { return ("", literal) }
-        let fields = Field(schema, "properties")
-        let required = Field(schema, "required")
-        if fields.ValueKind == JsonValueKind.Object && required.ValueKind == JsonValueKind.Array {
-            for key in required.EnumerateArray() {
-                let name = key.GetString()!!
-                if let value = Literal(Field(fields, name), references) { return (name, value) }
+    private func UnionTags(schema JsonElement, keyword string, choices JsonElement) Dictionary[JsonElement, (string?, string?)] {
+        let arms = choices.EnumerateArray().Where(arm -> arm.ValueKind != JsonValueKind.False && !IsNullArm(arm)).ToArray()
+        let tags = Dictionary[JsonElement, (string?, string?)]()
+        if arms.Length == 1 && (choices.GetArrayLength() == 1 || AdmissionBranch.ExcludesNull(arms[0], references)) {
+            return tags
+        }
+        if arms.Length > 0 {
+            let literals = arms.Select(arm -> IntersectProtocolStringLiterals(
+                references, [](JsonElement, JsonElement?){(arm, nil)}).Value).ToArray()
+            if AddDistinctTags(arms, literals, "", tags) { return tags }
+        }
+        let unionTypes = DeclaredTypes.ForWire(references, schema, nil)
+        if arms.Length > 0 && arms.All(arm ->
+            (DeclaredTypes.ForWire(references, arm, nil) & unionTypes) == DeclaredTypes.Object) {
+            let common = ObjectShape(references, schema, unconditionalOnly: true, protocolAssertions: true)
+            let shapes = arms.Select(arm -> ObjectShape(references, arm, unconditionalOnly: true, protocolAssertions: true)).ToArray()
+            for name in common.Required.Concat(shapes[0].Required).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal) {
+                if !common.Required.Contains(name) && !shapes.All(shape -> shape.Required.Contains(name)) { continue }
+                let values = shapes.Select(shape -> ResolveDiscriminator(references, common, shape, name).Value).ToArray()
+                if AddDistinctTags(arms, values, name, tags) { return tags }
             }
         }
-        if let target = references.Resolve(schema, Field(schema, "$$ref")) {
-            let tag = Tag(target, references, seen)
-            if tag.Item2 != nil { return tag }
-        }
-        let bases = Field(schema, "allOf")
-        if bases.ValueKind == JsonValueKind.Array {
-            for part in bases.EnumerateArray() {
-                let tag = Tag(part, references, seen)
-                if tag.Item2 != nil { return tag }
-            }
-        }
-        return (nil, nil)
+        throw InvalidDataException("${references.PathOf(schema)}/$keyword: parameter admission requires a unique required string discriminator")
     }
 
-    private func Literal(schema JsonElement, references ApiReferences) string? ->
-        IntersectProtocolStringLiterals(references, [](JsonElement, JsonElement?){(schema, nil)}).Value
+    private func IsNullArm(arm JsonElement) bool {
+        let type = Field(arm, "type")
+        return Text(arm, "type") == "null" ||
+            (type.ValueKind == JsonValueKind.Array && NullChoices(type, true) == NullRule.Only)
+    }
+
+    private func AddDistinctTags(arms []JsonElement, values []string?, key string,
+                                 tags Dictionary[JsonElement, (string?, string?)]) bool {
+        if values.Any(value -> value == nil) || values.Distinct(StringComparer.Ordinal).Count() != arms.Length { return false }
+        var i = 0
+        while i < arms.Length {
+            tags.Add(arms[i], (key, values[i]))
+            i++
+        }
+        return true
+    }
 
     private func Optional(value string?) string -> if value != nil { Quote(value) } else { "nil" }
 

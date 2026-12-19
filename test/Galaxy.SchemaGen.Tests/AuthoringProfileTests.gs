@@ -103,6 +103,31 @@ public class AuthoringProfileTests {
             Assert.Single(SchemaLint.Check(fixture.Dir)))
     }
 
+    @Fact
+    public func RecursiveParamsCannotDropAnnotationsOnLaterIterations() {
+        using let fixture = SchemaFixture()
+        fixture.Api["definitions"]!!["PreviewNode"] = JsonNode.Parse(
+            "{\"type\":\"object\",\"properties\":{\"next\":{\"$$ref\":\"#/definitions/PreviewNode\"}," +
+            "\"preview\":{\"type\":\"boolean\",\"x-stability\":\"experimental\"}}}")
+        let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"$$ref\":\"#/definitions/PreviewNode\"}")
+        fixture.Save()
+        Assert.Equal("SG028 api.schema.json#/definitions/PreviewNode: admission annotations cannot be reached through a recursive parameter edge",
+            Assert.Single(SchemaLint.Check(fixture.Dir)))
+    }
+
+    @Fact
+    public func AdditionalPropertyValuesCannotHideReferencedAdmissionAnnotations() {
+        using let fixture = SchemaFixture()
+        fixture.Api["definitions"]!!["PreviewValue"] = JsonNode.Parse("{\"type\":\"string\",\"x-feature\":\"sessions\"}")
+        let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"entries\":{\"type\":\"object\"," +
+            "\"additionalProperties\":{\"$$ref\":\"#/definitions/PreviewValue\"}}}}")
+        fixture.Save()
+        Assert.Equal("SG028 api.schema.json#/server/session.choose/params/properties/entries/additionalProperties: " +
+            "admission annotations are not supported under additionalProperties", Assert.Single(SchemaLint.Check(fixture.Dir)))
+    }
+
     private func EnvelopeFixture(path string) JsonNode {
         let root = JsonNode.Parse(File.ReadAllText(path))!!
         let definitions = root["definitions"]!!.AsObject()

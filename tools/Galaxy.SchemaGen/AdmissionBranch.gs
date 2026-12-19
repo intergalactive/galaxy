@@ -22,7 +22,73 @@ internal shared class AdmissionBranch {
                 }
             }
         }
+        let active = HashSet[(JsonElement, JsonElement?)]()
+        let checked = HashSet[(JsonElement, JsonElement?)]()
+        let reportedCycles = HashSet[JsonElement]()
+        for (root, path) in references.ContractRoots {
+            if path.EndsWith("/params", StringComparison.Ordinal) {
+                CheckParamPaths(root, nil, references, active, checked, reportedCycles, checkedReferences, errors)
+            }
+        }
     }
+
+    private func CheckParamPaths(schema JsonElement, inheritedAnchor JsonElement?, references ApiReferences,
+                                active HashSet[(JsonElement, JsonElement?)], checked HashSet[(JsonElement, JsonElement?)],
+                                reportedCycles HashSet[JsonElement],
+                                checkedUnionReferences HashSet[JsonElement], errors List[string]) {
+        if schema.ValueKind != JsonValueKind.Object { return }
+        let anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
+        let site = (schema, anchor)
+        if active.Contains(site) {
+            if !reportedCycles.Contains(schema) && HasReachableAnnotation(schema, anchor, references, HashSet[(JsonElement, JsonElement?)]()) {
+                let _ = reportedCycles.Add(schema)
+                errors.Add("SG028 ${references.PathOf(schema)}: admission annotations cannot be reached through a recursive parameter edge")
+            }
+            return
+        }
+        if !checked.Add(site) { return }
+        let _ = active.Add(site)
+        if let target = references.Resolve(schema, Field(schema, "$$ref")) {
+            CheckParamPaths(target, anchor, references, active, checked, reportedCycles, checkedUnionReferences, errors)
+        }
+        if !checkedUnionReferences.Contains(schema) {
+            if let target = references.ResolveRecursive(schema, Field(schema, "$$recursiveRef"), anchor) {
+                if HasReachableAnnotation(target, anchor, references, HashSet[(JsonElement, JsonElement?)]()) {
+                    errors.Add("SG028 ${references.PathOf(schema)}/$$recursiveRef: admission annotations cannot be reached through a recursive parameter edge")
+                }
+            }
+        }
+        for (path, child) in references.SchemaChildren(schema) {
+            if path == "/additionalProperties" {
+                if HasReachableAnnotation(child, anchor, references, HashSet[(JsonElement, JsonElement?)]()) {
+                    errors.Add("SG028 ${references.PathOf(child)}: admission annotations are not supported under additionalProperties")
+                }
+            } else if IsAppliedChild(path) {
+                CheckParamPaths(child, anchor, references, active, checked, reportedCycles, checkedUnionReferences, errors)
+            }
+        }
+        let _ = active.Remove(site)
+    }
+
+    private func HasReachableAnnotation(schema JsonElement, inheritedAnchor JsonElement?, references ApiReferences,
+                                        seen HashSet[(JsonElement, JsonElement?)]) bool {
+        if schema.ValueKind != JsonValueKind.Object { return false }
+        let anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
+        if !seen.Add((schema, anchor)) { return false }
+        if IsAnnotated(schema) { return true }
+        for keyword in []string{"$$ref", "$$recursiveRef"} {
+            if let target = TryTarget(references, schema, keyword, anchor) {
+                if HasReachableAnnotation(target, anchor, references, seen) { return true }
+            }
+        }
+        for (path, child) in references.SchemaChildren(schema) {
+            if IsAppliedChild(path) && HasReachableAnnotation(child, anchor, references, seen) { return true }
+        }
+        return false
+    }
+
+    private func IsAppliedChild(path string) bool ->
+        !path.StartsWith("/$$defs/", StringComparison.Ordinal) && !path.StartsWith("/definitions/", StringComparison.Ordinal)
 
     private func CheckReferences(schema JsonElement, references ApiReferences, seen HashSet[JsonElement], errors List[string]) {
         if schema.ValueKind != JsonValueKind.Object || !seen.Add(schema) { return }
@@ -62,8 +128,7 @@ internal shared class AdmissionBranch {
 
     private func HasAnnotation(schema JsonElement, references ApiReferences, seen HashSet[JsonElement]) bool {
         if schema.ValueKind != JsonValueKind.Object || !seen.Add(schema) { return false }
-        if Field(schema, "x-stability").ValueKind != JsonValueKind.Undefined ||
-           Field(schema, "x-feature").ValueKind != JsonValueKind.Undefined { return true }
+        if IsAnnotated(schema) { return true }
         if let target = references.Resolve(schema, Field(schema, "$$ref")) {
             if HasAnnotation(target, references, seen) { return true }
         }
@@ -77,4 +142,8 @@ internal shared class AdmissionBranch {
         }
         return false
     }
+
+    private func IsAnnotated(schema JsonElement) bool ->
+        Field(schema, "x-stability").ValueKind != JsonValueKind.Undefined ||
+        Field(schema, "x-feature").ValueKind != JsonValueKind.Undefined
 }

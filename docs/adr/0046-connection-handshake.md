@@ -35,10 +35,15 @@ method names in the schema.
   `$dynamicRef`, `$recursiveAnchor`, and `$dynamicAnchor`. Other assertions
   do not satisfy the type rule. Annotate the property instead if any
   enclosing arm lacks a non-null type. Admission skips these branches on `null`.
-  Nested fields use dotted names. The direct in-process door does not require
-  the opt-in.
+  When multiple non-null arms need discrimination, generation requires
+  distinct string literals on the same required property (or distinct scalar
+  string literals); a shared constant is not a discriminator. Lint rejects
+  parameter annotations reachable through recursive edges or below
+  `additionalProperties` value schemas because the finite rules do not walk
+  those paths. Nested fields use dotted names. The direct in-process door does
+  not require the opt-in.
 - The engine computes complete and stable feature lists at registration.
-  This build advertises `secrets` only after opt-in. The filter RPC validates
+  This build advertises `host` and `secrets` only after opt-in. The filter RPC validates
   the entire batch before handing it to the process-owned filter once.
 - The response reuses the embedded bundle digest and build identity
   ([ADR-0044](0044-core-server-queries.md)). It reports the launch snapshot,

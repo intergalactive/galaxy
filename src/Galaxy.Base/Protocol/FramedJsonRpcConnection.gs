@@ -119,8 +119,11 @@ public class FramedJsonRpcConnection {
     private let tryAcceptResponse Func[JsonRpcIdToken, bool]?
     private let failOversizedResponse Action[JsonRpcIdToken, int32]?
     private let drained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-    private var activeHandlers int32 = 1 // The reader holds one slot until clean EOF.
+    private var activeHandlers int32 = 1 // The reader holds one slot until request cancellation.
     private var trackNonRequests bool
+    private let actionDispatchesDrained TaskCompletionSource =
+        TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private var activeActionDispatches int32 = 1 // The reader holds one slot until notification drain.
     private let repliesDrained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var activeReplies int32 = 1 // The reader holds one slot until a fatal drain.
     private var writer OutboundFrameWriter?
@@ -194,7 +197,7 @@ public class FramedJsonRpcConnection {
     }
 
     // The dispatcher owns each message and disposes it when its work finishes.
-    // Without a notification worker, this also settles non-request work for EOF.
+    // Without a notification worker, non-request disposal settles the notification drain.
     public func RunAsync(dispatch Action[InboundJsonRpcMessage], cancellationToken CancellationToken) Task {
         ArgumentNullException.ThrowIfNull(dispatch)
         return RunCoreAsync((message, _) -> dispatch(message), cancellationToken)
@@ -451,9 +454,14 @@ public class FramedJsonRpcConnection {
     private async func DrainNotificationsAsync(notifications NotificationWorker?, steps ConnectionTeardown) Task {
         steps.Emit("notification_worker")
         try {
-            if notifications != nil {
-                await notifications.Finish().WaitAsync(Limits.NotificationDrainTimeout, timeProvider).ConfigureAwait(false)
+            var completion Task
+            if let worker = notifications {
+                completion = worker.Finish()
+            } else {
+                ActionDispatchFinished()
+                completion = actionDispatchesDrained.Task
             }
+            await completion.WaitAsync(Limits.NotificationDrainTimeout, timeProvider).ConfigureAwait(false)
             if let failure = notifications?.Failure { steps.Emit("notification_worker_failed", true, failure) }
             else { steps.Emit("notification_worker_complete") }
         } catch (TimeoutException) {
@@ -585,6 +593,10 @@ public class FramedJsonRpcConnection {
         if Interlocked.Decrement(ref activeHandlers) == 0 { let _ = drained.TrySetResult() }
     }
 
+    private func ActionDispatchFinished() {
+        if Interlocked.Decrement(ref activeActionDispatches) == 0 { actionDispatchesDrained.SetResult() }
+    }
+
     private func ReleaseReplySlot() {
         if Interlocked.Decrement(ref activeReplies) == 0 { let _ = repliesDrained.TrySetResult() }
     }
@@ -667,15 +679,16 @@ public class FramedJsonRpcConnection {
             }
             if let accepted = message {
                 let isRequest = classification is Request
-                let trackCompletion = isRequest || trackNonRequests
+                var finished Action? = nil
                 if isRequest {
                     let _ = Interlocked.Increment(ref activeReplies)
-                }
-                if trackCompletion {
                     let _ = Interlocked.Increment(ref activeHandlers)
+                    finished = HandlerFinished
+                } else if trackNonRequests {
+                    let _ = Interlocked.Increment(ref activeActionDispatches)
+                    finished = ActionDispatchFinished
                 }
                 let releaseReply Action? = isRequest ? ReleaseReplySlot : nil
-                let finished Action? = trackCompletion ? HandlerFinished : nil
                 let owned = InboundJsonRpcMessage(classification, accepted, lease, finished,
                     isRequest ? output : nil, releaseReply)
                 lease = nil

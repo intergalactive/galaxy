@@ -164,27 +164,46 @@ public class FramedJsonRpcConnectionTests {
         Assert.Same(failure, Assert.Single(tasks.DrainFaults()))
     }
 
-    @Fact
-    public async func ActionDispatcherEofWaitsForRetainedNotificationDisposal() Task {
+    @Theory
+    @InlineData(true, false)
+    @InlineData(false, false)
+    @InlineData(false, true)
+    public async func ActionDispatcherDrainsRetainedNotificationsBeforeRequests(clean bool, timeOut bool) Task {
         let clock = EofClock()
         using let tasks = OwnedTaskScope(clock)
+        using let caller = CancellationTokenSource()
         let pipe = Pipe()
         let retained = TaskCompletionSource[InboundJsonRpcMessage](TaskCreationOptions.RunContinuationsAsynchronously)
+        let request = TaskCompletionSource[InboundJsonRpcMessage](TaskCreationOptions.RunContinuationsAsynchronously)
         let closed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.Ndjson, RecordingSink(false),
             tasks, clock, closed.SetResult)
         let hangLimit = TimeSpan.FromSeconds(10)
-        let running = connection.RunAsync(retained.SetResult, CancellationToken.None)
-        await WriteText(pipe, "{\"jsonrpc\":\"2.0\",\"method\":\"fixture.notice\"}\n")
+        let running = connection.RunAsync(message -> {
+            if message.Classification is Request { request.SetResult(message) }
+            else { retained.SetResult(message) }
+        }, caller.Token)
+        await WriteText(pipe, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n" +
+            "{\"jsonrpc\":\"2.0\",\"method\":\"fixture.notice\"}\n")
+        using let pending = await request.Task.WaitAsync(hangLimit)
         using let message = await retained.Task.WaitAsync(hangLimit)
-        pipe.Writer.Complete()
-        let first = await Task.WhenAny([]Task{clock.GraceArmed.Task, running}).WaitAsync(hangLimit)
-        Assert.Same(clock.GraceArmed.Task, first)
-        clock.Advance(Limits.RequestCloseGrace)
-        await clock.DrainArmed.Task.WaitAsync(hangLimit)
+        if clean { pipe.Writer.Complete() }
+        else { caller.Cancel() }
+        let first = await Task.WhenAny([]Task{clock.DrainArmed.Task, clock.GraceArmed.Task, running}).WaitAsync(hangLimit)
+        Assert.Same(clock.DrainArmed.Task, first)
+        clock.Advance(Limits.NotificationDrainTimeout - TimeSpan.FromTicks(1))
+        Assert.False(clock.GraceArmed.Task.IsCompleted)
         Assert.False(closed.Task.IsCompleted)
-        message.Dispose()
-        await running.WaitAsync(hangLimit)
+        if timeOut { clock.Advance(TimeSpan.FromTicks(1)) }
+        else { message.Dispose() }
+        if clean {
+            await clock.GraceArmed.Task.WaitAsync(hangLimit)
+            pending.Dispose()
+            await running.WaitAsync(hangLimit)
+        } else {
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> running.WaitAsync(hangLimit))
+            pipe.Writer.Complete()
+        }
         Assert.True(closed.Task.IsCompletedSuccessfully)
     }
 

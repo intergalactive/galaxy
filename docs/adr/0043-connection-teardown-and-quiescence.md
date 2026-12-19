@@ -25,7 +25,8 @@ callback state, even if the runtime already removed the protocol connection.
   serial dispatch. The bounded notification drain also joins cancellation
   handlers that bypass the serial worker in the public asynchronous API.
   The action-based dispatcher has no worker; disposing a retained non-request
-  message settles it in the bounded EOF handler drain.
+  message settles it in the same bounded notification drain, before request
+  cancellation on either clean or unclean shutdown.
 - The runtime claims one close reason. A fatal response still uses its existing
   bounded drain of decoded replies before it seals the writer with the final frame.
   At fatal input close, reject callback waiters and start owned cleanup before

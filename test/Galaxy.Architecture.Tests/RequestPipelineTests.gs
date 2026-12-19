@@ -86,6 +86,128 @@ public class RequestPipelineTests {
         }, diagnostics)
     }
 
+    @Theory
+    @InlineData("inactive", "", -32096)
+    @InlineData("token", "token", -32002)
+    @InlineData("access", "token", -32022)
+    @InlineData("experimental", "token,experimental", -32020)
+    @InlineData("shutdown", "token,experimental", -32000)
+    public async func AdmissionRejectsAtTheFirstFailingStage(first string, expectedHooks string, code int32) Task {
+        let method = "fixture.admitted"
+        let tokenError = RequestErrorEnvelope(-32002, "fixture token rejection", JsonElement.Parse("{\"proof\": [1, null]}"))
+        let experimentalError = RequestErrorEnvelope(-32020, "fixture experimental rejection", JsonElement.Parse("{\"field\": \"\\u0078\"}"))
+        let observed = List[string]()
+        let hooks = RequestPipelineHooks{
+            TokenGate: (_, _) -> {
+                observed.Add("token")
+                return if first == "inactive" || first == "token" { tokenError } else { nil }
+            },
+            ExperimentalGate: (_, _, _) -> {
+                observed.Add("experimental")
+                return if first == "shutdown" { nil } else { experimentalError }
+            }
+        }
+        let clock = ManualTimeProvider()
+        var calls = 0
+        await using let engine = Open([]NativeContractRoute{Route(method, "session", local: true)}, registry -> {
+            registry.RegisterSession(method, (_, _, _) -> {
+                calls++
+                return Task.FromResult(JsonElement.Parse("true"))
+            })
+        }, clock: clock, hooks: hooks)
+        let transport = if first is "experimental" or "shutdown" { ConnectionTransport.Stdio } else { ConnectionTransport.Tcp }
+        using let connection = engine.OpenConnection(transport: transport)
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "public")
+        let initialActivity = session.LastActivity
+        clock.Advance(TimeSpan.FromSeconds(1))
+        engine.BeginShutdownPreparation()
+        if first == "inactive" { connection.Dispose() }
+
+        let replies = await PlayAsync(connection, []string{RequestBody("1", method, "{\"sessionId\":\"public\"}")})
+        let reply = Assert.Single[JsonElement](replies)
+        let number = connection.ConnectionId.ToString(System.Globalization.CultureInfo.InvariantCulture)
+        switch first {
+            case "inactive":
+                Error(reply, "1", code, "no live connection $number")
+            case "token":
+                Error(reply, "1", code, tokenError.Message, "{\"proof\": [1, null]}")
+            case "access":
+                Error(reply, "1", code, "fixture.admitted needs a local connection: stdio, the user-only local socket, or the connection that started the runtime.",
+                    "{\"method\":\"fixture.admitted\"}")
+            case "experimental":
+                Error(reply, "1", code, experimentalError.Message, "{\"field\": \"\\u0078\"}")
+            default:
+                Error(reply, "1", code, "SERVER_SHUTTING_DOWN")
+        }
+        Assert.Equal(expectedHooks, string.Join(",", observed))
+        Assert.Equal(0, calls)
+        Assert.Equal(initialActivity, session.LastActivity)
+        Assert.Null(connection.Client)
+    }
+
+    @Fact
+    public async func ConnectStripsAllTokenMembersAndPublishesClientContextOnlyOnSuccess() Task {
+        let admitted = List[string]()
+        let invoked = List[string]()
+        let contexts = List[ConnectedClient]()
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let negotiate = TaskCompletionSource[JsonElement](TaskCreationOptions.RunContinuationsAsynchronously)
+        let info = "{\"name\":\"client\\u002d1\", \"version\":\"1\"}"
+        let replacement = "{\"name\":\"replacement\"}"
+        let extra = "\"tr\\u0061ce\" : {\"token\":\"nested\", \"n\":1.0e+02},\"duplicate\":1,\"duplicate\":2"
+        let hooks = RequestPipelineHooks{TokenGate: (_, request) -> {
+            if request.Method == "connect" { admitted.Add(request.Message.Parameters!!.GetRawText()) }
+            return nil
+        }}
+        await using let engine = Open([]NativeContractRoute{Route("connect", "server"), Route("fixture.context", "server")}, registry -> {
+            registry.RegisterServer("connect", (args, _) -> {
+                invoked.Add(args.GetRawText())
+                if args.GetProperty("clientInfo").GetProperty("name").GetString() == "replacement" {
+                    return Task.FromException[JsonElement](InvalidOperationException("fixture connect failed"))
+                }
+                entered.SetResult()
+                return negotiate.Task
+            })
+            registry.RegisterServer("fixture.context", (_, _) -> {
+                contexts.Add(Assert.IsType[ConnectedClient](RuntimeContext.CurrentClientRequest.Current))
+                return Task.FromResult(JsonElement.Parse("true"))
+            })
+        }, hooks: hooks)
+        using let connection = engine.OpenConnection()
+        await using let host = DuplexTestHost(connection)
+        let original = "{\"token\":\"first\",\"clientInfo\":$info,\"to\\u006ben\":\"escaped\",$extra,\"token\":\"last\"}"
+        let failed = "{\"clientInfo\":$replacement,\"token\":\"other\"}"
+        let pending = await host.StartRawAsync(RequestBody("1", "connect", original), CancellationToken.None)
+        try {
+            Assert.Same(entered.Task, await Task.WhenAny(entered.Task, pending.Completion))
+            Assert.Null(connection.Client)
+        } finally {
+            negotiate.SetResult(JsonElement.Parse("{\"taskKinds\":[\"server\",\"client\"]}"))
+        }
+        await pending.Completion
+        await host.CaptureAsync(CancellationToken.None)
+        Assert.True(host.TryReadQueuedFrame(out let connected))
+        Assert.Equal("client", connected.GetProperty("result").GetProperty("taskKinds")[1].GetString())
+
+        await host.SendRawAsync(RequestBody("2", "fixture.context"), CancellationToken.None)
+        Assert.True(host.TryReadQueuedFrame(out let firstContext))
+        Assert.True(firstContext.GetProperty("result").GetBoolean())
+        await host.SendRawAsync(RequestBody("3", "connect", failed), CancellationToken.None)
+        Assert.True(host.TryReadQueuedFrame(out let failure))
+        Error(failure, "3", -32603, "Request connect failed with message: fixture connect failed")
+        await host.SendRawAsync(RequestBody("4", "fixture.context"), CancellationToken.None)
+        Assert.True(host.TryReadQueuedFrame(out let secondContext))
+        Assert.True(secondContext.GetProperty("result").GetBoolean())
+
+        Assert.Equal[string]([]string{original, failed}, admitted)
+        Assert.Equal[string]([]string{"{\"clientInfo\":$info,$extra}", "{\"clientInfo\":$replacement}"}, invoked)
+        Assert.Equal(2, contexts.Count)
+        Assert.Equal(info, contexts[0].ClientInfo!!.GetRawText())
+        Assert.True(contexts[0].SupportsClientTasks)
+        Assert.Same(contexts[0], contexts[1])
+        Assert.Same(contexts[0], connection.Client)
+    }
+
     @Fact
     public async func HandlerFailuresUseCatalogTextAndOnlyOfflineCarriesData() Task {
         await using let engine = Open([]NativeContractRoute{

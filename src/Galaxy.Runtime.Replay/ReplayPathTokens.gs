@@ -24,6 +24,8 @@ internal shared class ReplayPathTokens {
     internal func QuoteBefore(text string, index int32) char ->
         if index > 0 && IsQuote(text[index - 1]) { text[index - 1] } else { '\0' }
 
+    internal func ContainsAbsolutePath(text string) bool -> absoluteStart.IsMatch(text)
+
     internal func TransformQuotedTokens(text string, quoted Func[string, string], unquoted Func[string, string]) string {
         let output = StringBuilder(text.Length)
         var cursor = 0

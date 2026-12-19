@@ -20,7 +20,7 @@ public class ReplayNormalizationState {
     internal let SourceBody JsonObject
     internal let Headers IReadOnlyDictionary[string, string]?
     internal let Endpoint string?
-    internal let IsNormalizedReplay bool
+    internal var IsNormalizedReplay bool = false
     internal let ReplayToolInterruptions IReadOnlySet[int32]?
     internal let OriginalToolInterruptions HashSet[JsonObject] = HashSet[JsonObject]()
     internal var CompleteMcpSkillAliases Action? = nil
@@ -221,8 +221,18 @@ public class ReplayNormalizationState {
             if OriginalToolInterruptions.Remove(original) {
                 let _ = OriginalToolInterruptions.Add(msg)
             }
+            if RawToolNameByMessage.Remove(original, out let rawToolName) {
+                RawToolNameByMessage[msg] = rawToolName
+            }
         }
         return clone
+    }
+
+    internal func BeginContentReplay() {
+        IsNormalizedReplay = true
+        // Recover user part boundaries from the same flattened content a replay input carries.
+        UserParts.Clear()
+        UserMessageHadRemovals.Clear()
     }
 
     internal func ResolveToolNames(toolMsg JsonObject) (string?, string?) {

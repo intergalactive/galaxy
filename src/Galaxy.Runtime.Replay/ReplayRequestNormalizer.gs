@@ -4,6 +4,8 @@ import System
 import System.Collections.Generic
 
 public shared class ReplayRequestNormalizer {
+    private const maxContentReplayPasses int32 = 4
+    private let extraNormalizers PerTestExtraNormalizersRule = PerTestExtraNormalizersRule()
     private let rules []IReplayNormalizationRule = []IReplayNormalizationRule{
         // §1 Request-level comparison and canonicalization
         MessagesComparisonRule(),
@@ -60,7 +62,7 @@ public shared class ReplayRequestNormalizer {
         ReadShellOversizedOutputRule(),
         ReadAgentStatusCanonicalizationRule(),
         TestFixtureToolOutputRule(),
-        PerTestExtraNormalizersRule()
+        extraNormalizers
     }
 
     public prop Rules IReadOnlyList[IReplayNormalizationRule] -> Array.AsReadOnly[IReplayNormalizationRule](rules)
@@ -72,13 +74,38 @@ public shared class ReplayRequestNormalizer {
         ArgumentNullException.ThrowIfNull(input)
         let effective = options ?? ReplayNormalizationOptions.Default
         let state = ReplayNormalizationState(input, effective)
+        ApplyBuiltIns(state, false)
+        StabilizeBuiltInContent(state)
+        state.CompleteMcpSkillAliases?.Invoke()
+        extraNormalizers.Apply(state)
+        return state.BuildNormalizedRequest()
+    }
+
+    private func ApplyBuiltIns(state ReplayNormalizationState, contentReplay bool) {
         for rule in rules {
             if rule is PerTestExtraNormalizersRule {
-                state.CompleteMcpSkillAliases?.Invoke()
+                break
+            }
+            if contentReplay && (rule.Section == ReplayRuleSection.RequestComparison ||
+                rule is ToolCallIdNormalizationRule || rule is McpSkillContextAliasRule) {
+                continue
             }
             rule.Apply(state)
         }
-        return state.BuildNormalizedRequest()
+    }
+
+    private func StabilizeBuiltInContent(state ReplayNormalizationState) {
+        var previous = ReplayJson.WriteCompact(state.Messages)
+        for _ in 0 ... maxContentReplayPasses {
+            state.BeginContentReplay()
+            ApplyBuiltIns(state, true)
+            let current = ReplayJson.WriteCompact(state.Messages)
+            if string.Equals(previous, current, StringComparison.Ordinal) {
+                return
+            }
+            previous = current
+        }
+        throw InvalidOperationException("Built-in replay content did not converge after $maxContentReplayPasses passes.")
     }
 
     public func NormalizeJson(

@@ -111,7 +111,8 @@ internal class RelativeWindowsPathRule : IReplayNormalizationRule {
     public prop Name string -> "relative-windows-paths"
     public prop Order int32 -> 32
     private const quotedComponentChars string = ReplayPathTokens.nameCharacters + ".()@~+\\[\\]\\-"
-    private const quotedComponent string = "[" + quotedComponentChars + "][" + quotedComponentChars + " ]*"
+    private const quotedComponentChar string = "[" + quotedComponentChars + "]"
+    private const quotedComponent string = quotedComponentChar + "(?:[" + quotedComponentChars + " ]*" + quotedComponentChar + ")?"
     private const quotedSeparator string = "[\\\\/]"
 
     private let multiSegmentPath Regex = Regex(
@@ -154,7 +155,9 @@ internal class RelativeWindowsPathRule : IReplayNormalizationRule {
             return text
         }
         return ReplayPathTokens.TransformQuotedTokens(text,
-            path -> if quotedRelativePath.IsMatch(path) { path.Replace('\\', '/') } else { path },
+            path -> if !ReplayPathTokens.ContainsAbsolutePath(path) && quotedRelativePath.IsMatch(path) {
+                path.Replace('\\', '/')
+            } else { path },
             unquoted -> ReplayPathTokens.OutsideAbsolutePaths(unquoted, relative -> {
                 var result = multiSegmentPath.Replace(relative, m -> m.Value.Replace('\\', '/'))
                 result = dotRelativePath.Replace(result, m -> m.Value.Replace('\\', '/'))

@@ -60,6 +60,15 @@ public class ReplayNormalizationBehaviorTests {
     }
 
     @Fact
+    public func QuotedProseDoesNotSupplyAComponentForAnAbsolutePath() {
+        let absolute = "\"say /mnt/data\\literal.txt\"; 'say C:\\mnt\\literal.txt'; `say \\\\host\\share\\literal.txt`; \"say \\mnt\\data\\literal.txt\""
+        let windows = "$absolute; open \"My Dir\\src\\App.gs\""
+        let expected = "$absolute; open \"My Dir/src/App.gs\""
+        let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(windows))
+        Assert.Equal(expected, normalized.Messages[0]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
     public func NestedToolJsonPreservesEscapesAndNormalizesOnlyDecodedPaths() {
         let nested = "{\"note\":\"src/My Dir/file\\nname.gs\", \"raw\\\\key\":\"Open \\\"My Dir\\\\src\\\\App.gs\\\"\", \"work\":\"/checkout/app.gs\"}"
         let expected = "{\"note\":\"src/My Dir/file\\nname.gs\", \"raw\\\\key\":\"Open \\\"My Dir/src/App.gs\\\"\", \"work\":\"${ReplayPlaceholders.Workdir}/app.gs\"}"
@@ -71,6 +80,24 @@ public class ReplayNormalizationBehaviorTests {
             let obj = if body is JsonObject { body } else { JsonNode.Parse(body.GetValue[string]())!! }
             Assert.Equal(expected, obj["nested"]!!.GetValue[string]())
         }
+    }
+
+    @Fact
+    public func RepairedNestedJsonReachesTheWorkdirFixedPointBeforeExtraCallbacks() {
+        let nested = "{\"path\":\"src\\My Dir\\App.gs\",\"work\":\"\\u002fcheckout/app.gs\"}"
+        let encoded = JsonValue.Create(nested).ToJsonString()
+        let json = "{\"messages\":[{\"role\":\"tool\",\"name\":\"powershell\",\"content\":{\"nested\":$encoded}}]}"
+        let expected = "{\"path\":\"src/My Dir/App.gs\",\"work\":\"${ReplayPlaceholders.Workdir}/app.gs\"}"
+        var invocations = 0
+        let observer = ReplayToolResultNormalizer.ForTool("observe", "powershell", text -> {
+            invocations += 1
+            return text
+        })
+        let options = ReplayNormalizationOptions(workingDirectory: "/checkout", extraToolNormalizers: []ReplayToolResultNormalizer{observer})
+        let normalized = ReplayRequestNormalizer.NormalizeJson(json, options)
+        Assert.Equal(expected, normalized.Messages[0]!!["content"]!!["nested"]!!.GetValue[string]())
+        Assert.Equal(1, invocations)
+        ReplayRequestNormalizer.AssertFixedPoint(normalized, ReplayNormalizationOptions(workingDirectory: "/checkout"), "Repaired nested JSON")
     }
 
     @Fact

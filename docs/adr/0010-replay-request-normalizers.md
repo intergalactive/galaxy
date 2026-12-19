@@ -37,10 +37,15 @@ reflection.
    (§3), and tool-result (§4) row as a dedicated `IReplayNormalizationRule`
    implementation with a stable rule ID (`S1.01`–`S4.13`), section, name, and
    ordinal position (1–49). `ReplayRequestNormalizer` executes these rules in
-   their exact table order. S2.16 schedules MCP alias allocation for the
-   retained messages after the built-in rewrites. Per-test extra tool-result normalizers
-   (`ReplayToolResultNormalizer`, scoped to one tool name or all tools) execute
-   in rule `S4.13`, strictly after all built-in normalizers.
+   their exact table order. Before allocating MCP aliases or invoking per-test
+   callbacks, repeat the replayable message and tool-content rules in that
+   order until the serialized messages stop changing. A later rule can expose
+   a valid JSON container to an earlier rule; the first result must already
+   include the earlier rule's effect. Use replay semantics on these passes:
+   do not unwrap transport envelopes, reclassify interruptions, or allocate
+   new tool-call IDs. Fail without producing a result if four replay passes
+   do not converge. S2.16 allocates aliases once from the retained content.
+   Rule `S4.13` invokes caller callbacks once, outside the fixed-point loop.
 3. **Catalog-backed recognizers and promoted tier-2 IDs.** Promote `S05-001`,
    `S05-006`, `S05-033`, `S07-001`, `S08-001`, `S08-012`, `S08-164`, `S11-006`,
    `S11-027`–`S11-030`, `S18-029`, and `SX-045` through the
@@ -79,6 +84,8 @@ reflection.
      already aliased. For catalog-shaped spill notices, use the complete
      `Saved to:` path slot, including spaces. Tool arguments are traversed
      through nested arrays while keeping free text and named path fields distinct.
+     Quoted relative-path matching requires a whole token and leaves quoted
+     text containing an absolute path to the absolute-path rules.
    - Message text rewrites operate on decoded JSON string values, not JSON
      keys, escapes, or structural syntax. Path rewrites also decode nested
      JSON containers inside those values, preserving untouched tokens.

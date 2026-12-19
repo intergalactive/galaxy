@@ -21,6 +21,7 @@ public class ProcessScope {
     internal let Redaction RedactionFilter = RedactionFilter(RuntimeCore.CreateDefaultClock())
     internal let Registries ScopeSlots = ScopeSlots()
     internal let HostEvents HostEventBus = HostEventBus()
+    internal let SessionHost SessionHost
     private let gate object = Object()
     private let servers IdTable[EngineScope] = IdTable[EngineScope]()
     private let hosts IdTable[EngineScope] = IdTable[EngineScope]()
@@ -39,6 +40,8 @@ public class ProcessScope {
         ArgumentNullException.ThrowIfNull(featureHooks)
         let _ = featureHooks.Registrations()
         FeatureHooks = featureHooks
+        let protocol = featureHooks.HostProtocolEngine.Lookup()
+        SessionHost = if protocol.IsCompiledOut { SessionHost() } else { protocol.Provider.CreateSessionHost() }
         this.beforeClosingConnections = beforeClosingConnections
     }
 

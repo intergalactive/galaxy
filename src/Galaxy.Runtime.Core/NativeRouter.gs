@@ -37,6 +37,7 @@ internal data class BoundRoute(Metadata NativeContractRoute?, Handler NativeHand
 internal sealed class NativeRouter {
     private let incoming Dictionary[string, NativeContractRoute] = Dictionary[string, NativeContractRoute](StringComparer.Ordinal)
     private let outbound Dictionary[string, NativeContractRoute] = Dictionary[string, NativeContractRoute](StringComparer.Ordinal)
+    private let outboundRequests Dictionary[string, NativeContractRoute] = Dictionary[string, NativeContractRoute](StringComparer.Ordinal)
     private let installed Dictionary[string, BoundRoute] = Dictionary[string, BoundRoute](StringComparer.Ordinal)
     private let direct Dictionary[string, BoundRoute] = Dictionary[string, BoundRoute](StringComparer.Ordinal)
     internal let Features IReadOnlyList[string]
@@ -99,6 +100,12 @@ internal sealed class NativeRouter {
                 installed.Add(route.WireName, BoundRoute(route, nil))
             }
         }
+        for key in registry.EngineRequests {
+            let route = byScope[key]
+            if route.IsInbound || IsEngineNotification(route.WireName) {
+                throw InvalidOperationException("Engine request registration is not an outbound request '$key'.")
+            }
+        }
         let complete = SortedSet[string](StringComparer.Ordinal)
         let incomplete = HashSet[string](StringComparer.Ordinal)
         let stable = HashSet[string](StringComparer.Ordinal)
@@ -112,6 +119,10 @@ internal sealed class NativeRouter {
                 if route.Stability == "stable" { let _ = stable.Add(route.Feature) }
                 if !route.IsInbound {
                     outbound.Add(route.WireName, route)
+                    if !IsEngineNotification(route.WireName) &&
+                        (!route.EngineHandled || registry.EngineRequests.Contains(key)) {
+                        outboundRequests.Add(route.WireName, route)
+                    }
                 }
                 if route.Feature == "core" &&
                    (route.IsInbound || route.EngineHandled || !RequiresEngineNotification(route.WireName)) {
@@ -142,6 +153,8 @@ internal sealed class NativeRouter {
 
     internal func FindOutbound(method string) NativeContractRoute? -> outbound.GetValueOrDefault(method)
 
+    internal func FindOutboundRequest(method string) NativeContractRoute? -> outboundRequests.GetValueOrDefault(method)
+
     internal func Resolve(connection ConnectionScope, method string, session SessionScope?) BoundRoute? {
         if session != nil && !object.ReferenceEquals(session.Engine, connection.Engine) {
             return nil
@@ -167,6 +180,9 @@ internal sealed class NativeRouter {
 
     private func RequiresEngineNotification(method string) bool ->
         method is "session.event" or "session.lifecycle" or "session.resyncRequired"
+
+    private func IsEngineNotification(method string) bool ->
+        RequiresEngineNotification(method) || method == HostEventWire.Method || method == "$$/cancelRequest"
 
     private func IsInProcessOnly(method string) bool -> NativeRouterTable.InProcessOnly.Contains(method, StringComparer.Ordinal)
 }

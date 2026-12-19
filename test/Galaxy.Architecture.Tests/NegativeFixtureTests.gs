@@ -41,6 +41,13 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
     }
 
     @Fact
+    public func RuntimeReferenceToAHostCallbackDelegateFailsTheGuard() {
+        using let assembly = graph.Open("Galaxy.Runtime")
+        Assert.Contains("Galaxy.Runtime references host type Galaxy.Sdk.Hosting.PromptCallback in Galaxy.Sdk",
+            HostCallbackGuard.Check(assembly))
+    }
+
+    @Fact
     public func ExplicitConfigurationRejectsAmbientReadsAndDelegateLoads() {
         using let assembly = graph.Open("Galaxy.Runtime")
         let violations = ExplicitConfigurationGuard.Check(assembly)

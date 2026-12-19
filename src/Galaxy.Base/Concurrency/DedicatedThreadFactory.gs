@@ -6,6 +6,7 @@ import System.Threading
 
 public shared class DedicatedThreadNames {
     public const CabiOutbound string = "cabi-outbound"
+    public const RuntimeHostStart string = "runtime-host-start"
     public const RuntimeStdio string = "runtime-stdio"
     public const RuntimeTcpPrefix string = "runtime-tcp-"
     public const ProcessLogHeartbeat string = "process-log-heartbeat"

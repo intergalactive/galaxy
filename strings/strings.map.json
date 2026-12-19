@@ -29,11 +29,17 @@
     "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
     "testMethod": "TransportConflictOrderIsIndependentOfScanOrder"
   },
+  "S01-026": {
+    "sliceId": "P02.14",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.EmbeddedHostStartTests",
+    "testMethod": "ValidationUsesExactDiagnosticsInOrderAndDoesNotWrite"
+  },
   "S01-027": {
     "sliceId": "P02.14",
-    "testAssembly": "Galaxy.StringCatalog.Tests",
-    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
-    "testMethod": "VariantSlotsAreIndependent"
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.EmbeddedHostStartTests",
+    "testMethod": "LoggingFailureIsReportedAndEngineStillPublishesIdsAndPaths"
   },
   "S01-033": {
     "sliceId": "P02.12",

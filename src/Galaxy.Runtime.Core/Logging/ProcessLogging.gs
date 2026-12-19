@@ -13,12 +13,22 @@ import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
 
+internal class StagedHostLogging(level RuntimeLogLevel? = nil) {
+    internal let Level RuntimeLogLevel? = level
+    internal let FileActivation TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+    internal var Stderr StderrLogSink? = nil
+    internal var File ProcessFileLogSink? = nil
+    internal var FileDebug bool = false
+}
+
 internal class ProcessLogging {
     private let gate object = Object()
     private let redaction RedactionFilter
     private let inSink AsyncLocal[bool] = AsyncLocal[bool]()
     private var stderr StderrLogSink? = nil
     private var file ProcessFileLogSink? = nil
+    private var pendingStderr StagedHostLogging? = nil
+    private var pendingFile StagedHostLogging? = nil
     private var fileDebug bool = false
     private var captureHost int32 = 0
     private var ceiling int32 = RuntimeLogLevels.Rank(RuntimeLogLevel.Info)
@@ -32,32 +42,114 @@ internal class ProcessLogging {
     internal func TryRegisterHostSink() bool -> Interlocked.CompareExchange(ref captureHost, 1, 0) == 0
 
     internal func TryRegisterStderr(writer TextWriter) bool {
-        lock gate {
-            if stderr != nil { return false }
-            Volatile.Write(ref stderr, StderrLogSink(writer, inSink, Drop))
-            return true
-        }
+        let staged = StagedHostLogging()
+        if !TryStageStderr(staged, writer) { return false }
+        PublishHostLogging(staged)
+        return true
     }
 
-    internal func TryConfigureFile(dataDirectory string, logDirectory string?, daemon bool,
+    internal func TryConfigureFile(dataDirectory string, logDirectory string?, requested bool,
                                   knobs EnvironmentKnobRegistry, clock TimeProvider,
                                   out sink ProcessFileLogSink?, pidAlive Func[int32, bool]? = nil) bool {
         sink = nil
-        if Volatile.Read(in ceiling) == 0 || (!knobs.ReadRuntimeProcessFileLogging() && !daemon) { return false }
-        lock gate {
-            if file != nil { return false }
-            fileDebug = knobs.ReadDebug() || knobs.ReadAgentDebug()
-            let files = ProcessLogFiles(dataDirectory, logDirectory, knobs.ReadProcessLogFile(), clock)
-            let created = ProcessFileLogSink(files, clock, Drop, pidAlive ?? (pid -> ProcessLogFiles.IsProcessAlive(pid)))
-            Volatile.Write(ref file, created)
-            sink = created
-            return true
-        }
+        if Volatile.Read(in ceiling) == 0 || (!requested && !knobs.ReadRuntimeProcessFileLogging()) { return false }
+        let staged = StagedHostLogging()
+        if !TryStageFile(staged, dataDirectory, logDirectory, knobs, clock, createDirectory: true, pidAlive: pidAlive) { return false }
+        PublishHostLogging(staged)
+        sink = staged.File
+        return true
     }
 
     internal func StopStderrAsync() Task {
         if let sink = Volatile.Read(in stderr) { return sink.StopAsync() }
         return Task.CompletedTask
+    }
+
+    internal func TryStageStderr(staged StagedHostLogging, writer TextWriter) bool {
+        lock gate {
+            if stderr != nil || pendingStderr != nil { return false }
+            pendingStderr = staged
+        }
+        try {
+            staged.Stderr = StderrLogSink(writer, inSink, Drop)
+            return true
+        } catch (Exception) {
+            lock gate { pendingStderr = nil }
+            rethrow
+        }
+    }
+
+    internal func EnqueueStartupWarning(staged StagedHostLogging, warning string) {
+        let sink = staged.Stderr ?? Volatile.Read(in stderr)
+        let text = redaction.RedactRegistered(warning + Environment.NewLine)
+        let line = if text.EndsWith('\n') { text } else { text + Environment.NewLine }
+        if sink == nil || !sink.TryOffer(line) { Drop() }
+    }
+
+    internal func TryStageFile(staged StagedHostLogging, dataDirectory string, logDirectory string?,
+                               knobs EnvironmentKnobRegistry, clock TimeProvider, createDirectory bool,
+                               pidAlive Func[int32, bool]? = nil) bool {
+        lock gate {
+            if file != nil || pendingFile != nil { return false }
+            pendingFile = staged
+        }
+        try {
+            staged.FileDebug = knobs.ReadDebug() || knobs.ReadAgentDebug()
+            let files = ProcessLogFiles(dataDirectory, logDirectory, knobs.ReadProcessLogFile(), clock, createDirectory: createDirectory)
+            staged.File = ProcessFileLogSink(files, clock, Drop, pidAlive ?? (pid -> ProcessLogFiles.IsProcessAlive(pid)),
+                staged.FileActivation.Task)
+            return true
+        } catch (Exception) {
+            lock gate { pendingFile = nil }
+            rethrow
+        }
+    }
+
+    internal func PublishHostLogging(staged StagedHostLogging) {
+        lock gate {
+            if Object.ReferenceEquals(pendingStderr, staged) {
+                Volatile.Write(ref stderr, staged.Stderr)
+                pendingStderr = nil
+            }
+            if Object.ReferenceEquals(pendingFile, staged) {
+                fileDebug = staged.FileDebug
+                Volatile.Write(ref file, staged.File)
+                pendingFile = nil
+            }
+            if let level = staged.Level { SetCeiling(level) }
+        }
+        let _ = staged.FileActivation.TrySetResult(true)
+    }
+
+    internal func AbortHostLoggingAsync(staged StagedHostLogging) Task {
+        // A retry can reserve immediately without waiting for the warning queue to drain.
+        lock gate {
+            if Object.ReferenceEquals(pendingStderr, staged) { pendingStderr = nil }
+            if Object.ReferenceEquals(pendingFile, staged) { pendingFile = nil }
+        }
+        let _ = staged.FileActivation.TrySetResult(false)
+        return StopStagedSinksAsync(staged)
+    }
+
+    internal func StopHostLoggingAsync(staged StagedHostLogging) Task {
+        let completion = StopStagedSinksAsync(staged)
+        return ReleaseHostSinksAsync(completion, staged)
+    }
+
+    private func StopStagedSinksAsync(staged StagedHostLogging) Task {
+        let stderrCompletion = if let sink = staged.Stderr { sink.StopAsync() } else { Task.CompletedTask }
+        return if let sink = staged.File { Task.WhenAll(stderrCompletion, sink.StopAsync()) } else { stderrCompletion }
+    }
+
+    private async func ReleaseHostSinksAsync(completion Task, staged StagedHostLogging) Task {
+        try {
+            await completion.ConfigureAwait(false)
+        } finally {
+            lock gate {
+                if Object.ReferenceEquals(staged.Stderr, stderr) { Volatile.Write(ref stderr, nil) }
+                if Object.ReferenceEquals(staged.File, file) { Volatile.Write(ref file, nil) }
+            }
+        }
     }
 
     internal func ReportDeliveryError(target string, error Exception, clock TimeProvider) {

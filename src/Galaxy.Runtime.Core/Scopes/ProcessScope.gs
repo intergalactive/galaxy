@@ -51,7 +51,9 @@ public class ProcessScope {
     @ProcessGlobalMutator
     internal func OpenEngine(launch LaunchConfiguration, flagSettings IReadOnlyDictionary[string, bool]? = nil,
                              contract IReadOnlyList[NativeContractRoute]? = nil, clock TimeProvider? = nil,
-                             requestHooks RequestPipelineHooks? = nil, captureHostLogs bool = false) EngineScope {
+                             requestHooks RequestPipelineHooks? = nil, captureHostLogs bool = false,
+                             environment EnvironmentSnapshot? = nil, runtimeInstanceId Guid? = nil,
+                             hostLogging StagedHostLogging? = nil) EngineScope {
         ArgumentNullException.ThrowIfNull(launch)
         let providerGates = FeatureFlagResolver.ResolveProviderGates(flagSettings)
         let registry = NativeHandlerRegistry()
@@ -72,15 +74,23 @@ public class ProcessScope {
             }
         }
         let router = NativeRouter(routes, registry)
+        var engine EngineScope
         lock gate {
-            return EngineScope(this, launch, providerGates, router, servers, hosts, engineClock,
-                captureHostLogs, requestHooks, queries)
+            engine = EngineScope(this, launch, providerGates, router, servers, hosts, engineClock,
+                captureHostLogs, requestHooks, queries, environment, runtimeInstanceId ?? Guid.NewGuid(), hostLogging)
+            if hostLogging == nil { engine.IsPublished = true }
         }
+        if hostLogging != nil {
+            // Reserve IDs during construction, but publish logging without the registry gate.
+            Logging.PublishHostLogging(hostLogging)
+            lock gate { engine.IsPublished = true }
+        }
+        return engine
     }
 
     internal func FindServer(id uint32) EngineScope? {
         lock gate {
-            if servers.TryGet(id, out let engine) {
+            if servers.TryGet(id, out let engine) && engine.IsPublished {
                 return engine
             }
             return nil
@@ -89,7 +99,7 @@ public class ProcessScope {
 
     internal func FindHost(id uint32) EngineScope? {
         lock gate {
-            if hosts.TryGet(id, out let engine) {
+            if hosts.TryGet(id, out let engine) && engine.IsPublished {
                 return engine
             }
             return nil
@@ -128,7 +138,7 @@ public class ProcessScope {
     internal func HostShutdownAsync(serverId uint32) Task[bool] {
         var engine EngineScope
         lock gate {
-            if !servers.TryGet(serverId, out engine) || !hosts.TryGet(engine.HostId, out let host) ||
+            if !servers.TryGet(serverId, out engine) || !engine.IsPublished || !hosts.TryGet(engine.HostId, out let host) ||
                 !Object.ReferenceEquals(engine, host) { return Task.FromResult(false) }
         }
         return ReportShutdownAsync(engine.CloseHostAsync())
@@ -146,7 +156,7 @@ public class ProcessScope {
     internal func OpenConnection(engine EngineScope, authenticated bool, extension bool, transport ConnectionTransport,
                                  supervisedHost bool, tokenRequired bool) ConnectionScope {
         lock gate {
-            if !servers.TryGet(engine.ServerId, out let live) || !Object.ReferenceEquals(live, engine) {
+            if !engine.IsPublished || !servers.TryGet(engine.ServerId, out let live) || !Object.ReferenceEquals(live, engine) {
                 throw ObjectDisposedException("EngineScope")
             }
             // Sweep unqueried keys only after the GC has had a chance to clear weak values.

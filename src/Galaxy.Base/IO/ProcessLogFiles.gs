@@ -7,6 +7,7 @@ import System.Globalization
 import System.IO
 import System.Text.RegularExpressions
 import System.Threading
+import System.Threading.Tasks
 
 internal class ProcessLogFiles {
     internal const SegmentBytes int32 = 10 * 1024 * 1024
@@ -15,25 +16,50 @@ internal class ProcessLogFiles {
     private let clock TimeProvider
     private let directory string
     private let lockDelay Action[TimeSpan]
-    internal let ActivePath string
+    private let inheritedPath string?
+    private let initialized TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private var activePath string? = nil
+    internal prop ActivePath string -> activePath ?? throw DirectoryNotFoundException()
+    internal prop Initialization Task -> initialized.Task
 
     internal init(dataDirectory string, logDirectory string?, inheritedPath string?, clock TimeProvider,
-                  lockDelay Action[TimeSpan]? = nil) {
+                  lockDelay Action[TimeSpan]? = nil, createDirectory bool = true) {
         if !Directory.Exists(dataDirectory) {
             throw DirectoryNotFoundException()
         }
         this.clock = clock
+        this.inheritedPath = inheritedPath
         this.lockDelay = lockDelay ?? WaitForDirectoryLock
         directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(
             if string.IsNullOrEmpty(logDirectory) { Path.Combine(dataDirectory, "logs") } else { logDirectory }))
-        if OperatingSystem.IsWindows() {
-            let _ = Directory.CreateDirectory(directory)
-        } else {
-            let _ = Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
+        if createDirectory {
+            if OperatingSystem.IsWindows() {
+                let _ = Directory.CreateDirectory(directory)
+            } else {
+                let _ = Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
+            }
         }
-        if (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0 {
+        if !TryInitialize() && createDirectory { throw DirectoryNotFoundException() }
+    }
+
+    private func ValidateDirectory() bool {
+        var current FileAttributes?
+        try {
+            current = Attributes(directory)
+        } catch (DirectoryNotFoundException) {
+            return false
+        }
+        guard let attributes = current else { return false }
+        if (attributes & FileAttributes.ReparsePoint) != 0 {
             throw IOException("The log directory must not be a link.")
         }
+        if (attributes & FileAttributes.Directory) == 0 { throw IOException("The log directory is not a directory.") }
+        return true
+    }
+
+    private func TryInitialize() bool {
+        if activePath != nil { return true }
+        if !ValidateDirectory() { return false }
         using let held = LockDirectoryWithRetry()
         let inherited = InheritedPath(inheritedPath)
         let now = clock.GetUtcNow()
@@ -47,14 +73,17 @@ internal class ProcessLogFiles {
         {
             using let stream = Open(path, if Attributes(path) == nil { FileMode.CreateNew } else { FileMode.Append }, FileShare.Read)
         }
-        ActivePath = path
         File.SetLastWriteTimeUtc(path, now.UtcDateTime)
+        activePath = path
+        initialized.SetResult()
+        return true
     }
 
     internal func Append(batch ReadOnlySpan[uint8]) {
         if batch.IsEmpty { return }
         if batch.Length > SegmentBytes { throw ArgumentOutOfRangeException(nameof(batch)) }
         lock gate {
+            if !TryInitialize() { throw DirectoryNotFoundException() }
             using let held = LockDirectoryWithRetry()
             let attributes = Attributes(ActivePath)
             if attributes != nil {
@@ -74,6 +103,7 @@ internal class ProcessLogFiles {
 
     internal func Heartbeat() {
         lock gate {
+            if activePath == nil { return }
             using let held = LockDirectory()
             if let attributes = Attributes(ActivePath) {
                 EnsureRegular(ActivePath, attributes)
@@ -85,6 +115,7 @@ internal class ProcessLogFiles {
     internal func Prune(pidAlive Func[int32, bool]) {
         lock gate {
             try {
+                if !ValidateDirectory() { return }
                 using let held = LockDirectory()
                 PruneLocked(pidAlive)
             } catch (Exception) {
@@ -98,6 +129,8 @@ internal class ProcessLogFiles {
         let files = List[LogEntry]()
         let protectedOwners = HashSet[string](StringComparer.Ordinal)
         let liveness = Dictionary[int32, bool]()
+        // Recheck before enumeration; #146 tracks directory-relative, no-follow pruning.
+        if !ValidateDirectory() { return }
         for path in Directory.EnumerateFiles(directory, "process-*.log") {
             let match = names.Match(Path.GetFileName(path))
             if !IsCanonical(match) { continue }

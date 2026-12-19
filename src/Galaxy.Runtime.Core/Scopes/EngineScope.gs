@@ -6,22 +6,12 @@ import Galaxy.Base.Ids
 import Galaxy.Base.Protocol
 import System
 import System.Collections.Generic
+import System.IO
 import System.Linq
 import System.Runtime.ExceptionServices
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
-
-internal class EnvironmentSnapshot {
-    private let entries Dictionary[string, string]
-
-    internal init(values IReadOnlyDictionary[string, string]) {
-        let comparer = if OperatingSystem.IsWindows() { StringComparer.OrdinalIgnoreCase } else { StringComparer.Ordinal }
-        entries = Dictionary[string, string](values, comparer)
-    }
-
-    internal func TryGet(name string, out value string) bool -> entries.TryGetValue(name, out value)
-}
 
 internal enum RequestShutdownPhase { Running, Preparing, Finalizing }
 
@@ -29,6 +19,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let Process ProcessScope
     internal let ServerId uint32
     internal let HostId uint32
+    internal let RuntimeInstanceId Guid
+    internal let SessionStateRoot string?
+    internal let CacheDirectory string?
     private let launchConfiguration SetOnce[LaunchConfiguration] = SetOnce[LaunchConfiguration]()
     internal prop LaunchConfiguration LaunchConfiguration -> launchConfiguration.Value
     internal let ProviderGates ProviderGates
@@ -42,6 +35,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal prop ShutdownPhase RequestShutdownPhase -> RequestShutdownPhase(Volatile.Read(in requestShutdown))
     internal prop Features IReadOnlyList[string] -> Router.Features
     internal let Environment SetOnce[EnvironmentSnapshot] = SetOnce[EnvironmentSnapshot]()
+    private let hostLogging StagedHostLogging?
+    // Guarded by the process registry gate.
+    internal var IsPublished bool = false
     internal let State ScopeSlots = ScopeSlots()
     internal let SessionGate object = Object()
     private let ownedWork OwnedTaskDomain = OwnedTaskDomain()
@@ -71,9 +67,20 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     // Called under the process gate; neither id is observable until both are ready.
     internal init(process ProcessScope, launch LaunchConfiguration, providerGates ProviderGates, router NativeRouter,
                   servers IdTable[EngineScope], hosts IdTable[EngineScope], clock TimeProvider,
-                  captureHostLogs bool, requestHooks RequestPipelineHooks?, queries ServerQueries?) {
+                  captureHostLogs bool, requestHooks RequestPipelineHooks?, queries ServerQueries?,
+                  environment EnvironmentSnapshot?, runtimeInstanceId Guid, hostLogging StagedHostLogging?) {
         Process = process
         SetLaunchConfiguration(launch)
+        RuntimeInstanceId = runtimeInstanceId
+        if let data = launch.DataDirectory {
+            SessionStateRoot = Path.Combine(data, "session-state")
+            CacheDirectory = Path.Combine(data, "cache")
+        } else {
+            SessionStateRoot = nil
+            CacheDirectory = nil
+        }
+        if environment != nil { Environment.SetOrThrow(environment) }
+        this.hostLogging = hostLogging
         ProviderGates = providerGates
         Clock = clock
         Router = router
@@ -292,6 +299,15 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         return closing
     }
 
+    private func StartLoggingClose() Task {
+        try {
+            if let registration = hostLogging { return Process.Logging.StopHostLoggingAsync(registration) }
+            return Task.CompletedTask
+        } catch (error Exception) {
+            return Task.FromException(error)
+        }
+    }
+
     public func Dispose() {
         if finalizerContext.Value { return }
         let _ = TryStartClose(flushHostEvents: false)
@@ -329,8 +345,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     private func StartFinalization(sessions List[SessionScope], flushHostEvents bool) Task {
-        if flushHostEvents { return FinishHostCloseAsync(FinalizeHostAsync(sessions)) }
-        return FinalizeHostAsync(sessions)
+        let finalizing = CaptureFinalizationFailureAsync(FinalizeHostAsync(sessions), flushHostEvents)
+        return FinishHostCloseAsync(finalizing)
     }
 
     private func CaptureClose(sessions List[SessionScope], finalization Task) CloseSnapshot {
@@ -356,11 +372,24 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         await Process.SessionHost.FinalizeServerShutdownAsync(this).ConfigureAwait(false)
     }
 
-    private async func FinishHostCloseAsync(finalizing Task) Task {
-        let finalizerFailure = await CaptureCloseFailureAsync(finalizing).ConfigureAwait(false)
+    private async func FinishHostCloseAsync(finalizing Task[ExceptionDispatchInfo?]) Task {
+        var failure ExceptionDispatchInfo?
+        var logging Task
+        try {
+            failure = await finalizing.ConfigureAwait(false)
+        } finally {
+            logging = StartLoggingClose()
+        }
+        let loggingFailure = await CaptureCloseFailureAsync(logging).ConfigureAwait(false)
+        failure?.Throw()
+        loggingFailure?.Throw()
+    }
+
+    private async func CaptureFinalizationFailureAsync(finalizing Task, flushHostEvents bool) Task[ExceptionDispatchInfo?] {
+        let failure = await CaptureCloseFailureAsync(finalizing).ConfigureAwait(false)
+        if !flushHostEvents { return failure }
         let flushFailure = await CaptureCloseFailureAsync(ReleaseHostEventsAsync(StartHostEventsFlush())).ConfigureAwait(false)
-        finalizerFailure?.Throw()
-        flushFailure?.Throw()
+        return failure ?? flushFailure
     }
 
     private func StartHostEventsFlush() Task {

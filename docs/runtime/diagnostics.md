@@ -18,3 +18,20 @@ is missing or empty. The active `process-<epochMs>-<pid>.log` has up to four
 numbered 10 MiB archives, newest first. Startup prunes unprotected logs older
 than seven days or outside the newest 50. Recent active files belonging to
 live or unknown PIDs are protected; numbered archives are not.
+
+## Launch validation
+
+The launcher must supply an existing, absolute `--data-dir` that it owns.
+On Unix, the directory must grant no permissions to group or others.
+The runtime never creates it and does not use a home directory to locate it.
+Each `--config-source` is an existing absolute directory; sources retain
+their launch order. This build supports `--secret-store memory` and the
+`environment` and `ambient` proxy modes.
+
+Use `--offline-allow-host HOST[:PORT]` only with `--offline`; IPv6 addresses
+with a port need brackets. `connect` reports the normalized offline
+configuration and the resolved absolute `runtimeConfiguration.logging.directory`,
+whether file logging is enabled or not. Reporting the path does not create it.
+Embedded startup never creates the log directory; supply it before launch if
+process logs must be written immediately. Embedded launch diagnostics go to
+stderr; when validation or engine construction fails, startup returns zero.

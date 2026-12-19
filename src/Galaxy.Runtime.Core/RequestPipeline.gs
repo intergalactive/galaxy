@@ -23,6 +23,7 @@ internal class RequestPipelineHooks {
     internal prop OnSessionPreparation Action? { get; init; }
     internal prop OnRejected Action[RequestRejection]? { get; init; }
     internal prop OnNotification Func[string, JsonElement?, CancellationToken, Task]? { get; init; }
+    internal prop OnConnectionClose Func[ConnectionScope, CancellationToken, Task]? { get; init; }
 }
 
 // Each request gets a distinct dispatch token, even when a caller reuses a wire ID.
@@ -144,6 +145,11 @@ internal class RequestPipeline {
 
     internal func Stop() Task -> tasks.RequestDisposal()
 
+    internal func HandleConnectionClose(connection ConnectionScope, token CancellationToken) Task {
+        if let close = hooks.OnConnectionClose { return close.Invoke(connection, token) }
+        return Task.CompletedTask
+    }
+
     internal func PrepareNotification(connection ConnectionScope, message Notification) Action? {
         let value = message.Message.Parameters.GetValueOrDefault()
         if message.Method == "$/cancelRequest" && value.ValueKind == JsonValueKind.Object &&
@@ -250,7 +256,7 @@ internal class RequestPipeline {
             }
             await dispatch.CompleteAsync(request.Message, result, error,
                 (body, notifications) -> connection.FinishInbound(id, lifetime, outbound, body, retained, notifications),
-                connection.Tasks.Token).ConfigureAwait(false)
+                connection.LifetimeToken).ConfigureAwait(false)
         } finally {
             connection.RemoveInbound(id, lifetime)
             Release(request, retained)

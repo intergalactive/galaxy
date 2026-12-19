@@ -15,14 +15,14 @@ import System.Threading.Tasks
 public class InboundJsonRpcMessage : IDisposable {
     private var message JsonRpcMessage?
     private let lease IDisposable?
-    private let onFinished Action
+    private let onFinished Action?
     private let replyWriter OutboundFrameWriter?
     private var releaseReply Action?
 
     public prop Classification JsonRpcClassification
 
     internal init(classification JsonRpcClassification, message JsonRpcMessage, lease IDisposable?,
-        onFinished Action, replyWriter OutboundFrameWriter?, releaseReply Action?) {
+        onFinished Action?, replyWriter OutboundFrameWriter?, releaseReply Action?) {
         Classification = classification
         this.message = message
         this.lease = lease
@@ -47,7 +47,7 @@ public class InboundJsonRpcMessage : IDisposable {
             finally {
                 lease?.Dispose()
                 SettleReply()
-                onFinished()
+                onFinished?.Invoke()
             }
         }
     }
@@ -97,6 +97,13 @@ public class FramedJsonRpcConnection {
             json.WriteEndObject()
             json.WriteEndObject()
         }
+
+        private func DisposeAfterCancellation(source CancellationTokenSource, cancellation Task) {
+            cancellation.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {
+                let _ = cancellation.Exception
+                source.Dispose()
+            })
+        }
     }
 
     private let input PipeReader
@@ -106,6 +113,9 @@ public class FramedJsonRpcConnection {
     private let timeProvider TimeProvider
     private let closeTransport Action
     private let admission ConnectionAdmission
+    private var requestCancellation Task?
+    private var fatalTeardown ConnectionTeardown?
+    private var fatalCleanup Task?
     private let tryAcceptResponse Func[JsonRpcIdToken, bool]?
     private let failOversizedResponse Action[JsonRpcIdToken, int32]?
     private let drained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -113,6 +123,7 @@ public class FramedJsonRpcConnection {
     private let repliesDrained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var activeReplies int32 = 1 // The reader holds one slot until a fatal drain.
     private var writer OutboundFrameWriter?
+    private var writerFailed int32
     private var started int32
 
     // The response hooks borrow the ID and are nonblocking. The failure hook
@@ -167,17 +178,18 @@ public class FramedJsonRpcConnection {
 
     // Reserve requests in the reader before processing any later cancellation.
     // Notifications, including cancellation, share the same serial worker.
-    internal func RunDispatchedAsync(dispatch Action[InboundJsonRpcMessage],
+    internal func RunDispatchedAsync(dispatch Action[InboundJsonRpcMessage, CancellationToken],
         prepare Func[Notification, Action?], notify Func[InboundJsonRpcMessage, CancellationToken, Task], onReady Action[OutboundFrameWriter],
-        onEof Action, isDuplicate Func[JsonRpcIdToken, bool], onFatalClose Action, cancellationToken CancellationToken) Task {
+        isDuplicate Func[JsonRpcIdToken, bool], onFatalClose Action, teardown ConnectionTeardown,
+        cancellationToken CancellationToken) Task {
         let notifications = NotificationWorker(tasks, notify)
         return RunCoreAsync((message, token) -> {
             if let notification = message.Classification as Notification {
-                notifications.Enqueue(message, token, prepare(notification))
+                notifications.Enqueue(message, prepare(notification))
             } else {
-                dispatch.Invoke(message)
+                dispatch.Invoke(message, token)
             }
-        }, cancellationToken, notifications.Discard, onReady, onEof, isDuplicate, onFatalClose)
+        }, cancellationToken, notifications, onReady, isDuplicate, onFatalClose, teardown)
     }
 
     // Dispatch admits or schedules work without waiting for a handler. It
@@ -195,13 +207,13 @@ public class FramedJsonRpcConnection {
         return RunCoreAsync((message, token) -> {
             if let notification = message.Classification as Notification {
                 if notification.Method != "$/cancelRequest" {
-                    notifications.Enqueue(message, token)
+                    notifications.Enqueue(message)
                     return
                 }
             }
             let work Func[CancellationToken, Task] = handlerToken -> handler.Invoke(message, handlerToken)
             HandlerCompletion(message, tasks.Spawn(work, token)).ReleaseWhenComplete()
-        }, cancellationToken, notifications.Discard)
+        }, cancellationToken, notifications)
     }
 
     private class NotificationWorker {
@@ -209,21 +221,22 @@ public class FramedJsonRpcConnection {
         private let queue Channel[Work] = Channel.CreateUnbounded[Work]()
         private let tasks OwnedTaskScope
         private let handler Func[InboundJsonRpcMessage, CancellationToken, Task]
+        private let stop CancellationTokenSource = CancellationTokenSource()
         private var work OwnedTaskHandle?
-        private var activeNotification OwnedTaskHandle?
+        internal prop Failure Exception? { get; private set; }
 
         internal init(tasks OwnedTaskScope, handler Func[InboundJsonRpcMessage, CancellationToken, Task]) {
             this.tasks = tasks
             this.handler = handler
         }
 
-        internal func Enqueue(message InboundJsonRpcMessage, token CancellationToken, before Action? = nil) {
-            if work == nil { Start(token) }
+        internal func Enqueue(message InboundJsonRpcMessage, before Action? = nil) {
+            if work == nil { Start() }
             if !queue.Writer.TryWrite(Work(message, before)) { message.Dispose() }
         }
 
-        private func Start(token CancellationToken) {
-            let worker = tasks.Spawn(RunAsync, token)
+        private func Start() {
+            let worker = tasks.Spawn(RunAsync, stop.Token)
             work = worker
             let completion = worker.Completion
             if completion.IsCompleted {
@@ -241,26 +254,25 @@ public class FramedJsonRpcConnection {
             }
         }
 
-        private func StartNotification(next Work, token CancellationToken) {
-            let handleNotification Func[CancellationToken, Task] = handlerToken -> {
-                handlerToken.ThrowIfCancellationRequested()
-                next.Before?.Invoke()
-                return handler.Invoke(next.Message, handlerToken)
-            }
-            activeNotification = tasks.Spawn(handleNotification, token)
-        }
-
         private async func HandleNotificationAsync(next Work, token CancellationToken) Task {
             using let message = next.Message
             token.ThrowIfCancellationRequested()
-            StartNotification(next, token)
             try {
-                await activeNotification!!.Completion.ConfigureAwait(false)
-            } catch (Exception) {
-                // The scope records handler faults; the serial worker can continue.
-            } finally {
-                activeNotification = nil
+                next.Before?.Invoke()
+                await handler.Invoke(message, token).ConfigureAwait(false)
+            } catch (ex Exception) {
+                Failure ??= ex
             }
+        }
+
+        internal func Finish() Task {
+            let _ = queue.Writer.TryComplete()
+            return work?.Completion ?? Task.CompletedTask
+        }
+
+        internal func Stop() {
+            Discard()
+            FramedJsonRpcConnection.DisposeAfterCancellation(stop, stop.CancelAsync())
         }
 
         internal func Discard() {
@@ -288,41 +300,51 @@ public class FramedJsonRpcConnection {
         }
     }
 
-    private func RunCoreAsync(dispatch Action[InboundJsonRpcMessage, CancellationToken], cancellationToken CancellationToken,
-                              stopDispatch Action? = nil, onReady Action[OutboundFrameWriter]? = nil,
-                              onEof Action? = nil, isDuplicate Func[JsonRpcIdToken, bool]? = nil, onFatalClose Action? = nil) Task {
+    private async func RunCoreAsync(dispatch Action[InboundJsonRpcMessage, CancellationToken], cancellationToken CancellationToken,
+                              notifications NotificationWorker? = nil, onReady Action[OutboundFrameWriter]? = nil,
+                              isDuplicate Func[JsonRpcIdToken, bool]? = nil, onFatalClose Action? = nil,
+                              teardown ConnectionTeardown? = nil) Task {
         if Interlocked.Exchange(ref started, 1) != 0 { throw InvalidOperationException("The connection has already run.") }
-        let lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, tasks.Token)
-        var output OutboundFrameWriter
+        fatalTeardown = teardown
+        using let readerStop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, tasks.Token)
+        let requests = CancellationTokenSource()
+        let writerStop = CancellationTokenSource()
+        var clean = false
+        var output OutboundFrameWriter? = nil
         try {
-            output = OutboundFrameWriter(tasks, codec, sink, OnWriterFault, lifetime.Token)
+            let ready = OutboundFrameWriter(tasks, codec, sink, _ -> {
+                teardown?.WriterFailed?.Invoke()
+                OnWriterFault()
+            }, writerStop.Token)
+            output = ready
             Volatile.Write[OutboundFrameWriter?](ref writer, output)
-            onReady?.Invoke(output)
-        } catch (Exception) {
-            CloseConnection(lifetime, stopDispatch)
-            rethrow
+            onReady?.Invoke(ready)
+            clean = await ReadLoopAsync(ready, dispatch, readerStop.Token, requests.Token, isDuplicate, onFatalClose).
+                ConfigureAwait(false)
+        } finally {
+            await TeardownAsync(clean, output, requests, writerStop, notifications, teardown ?? ConnectionTeardown(),
+                readerStop.Token).ConfigureAwait(false)
         }
-        return CloseAfterAsync(ReadLoopAsync(output, dispatch, lifetime.Token, onEof, isDuplicate, onFatalClose), lifetime, stopDispatch)
     }
 
-    private func OnWriterFault(failure Exception) {
-        let _ = drained.TrySetResult()
+    private func OnWriterFault() {
+        Interlocked.Exchange(ref writerFailed, 1)
         let _ = repliesDrained.TrySetResult()
         input.CancelPendingRead()
     }
 
     private async func ReadLoopAsync(output OutboundFrameWriter, dispatch Action[InboundJsonRpcMessage, CancellationToken],
-                                     cancellationToken CancellationToken, onEof Action?,
-                                     isDuplicate Func[JsonRpcIdToken, bool]?, onFatalClose Action?) Task {
+                                     cancellationToken CancellationToken, requestToken CancellationToken,
+                                     isDuplicate Func[JsonRpcIdToken, bool]?, onFatalClose Action?) Task[bool] {
         for {
             let action = DispatchRead(await codec.ReadNextAsync(cancellationToken).ConfigureAwait(false),
-                output, dispatch, cancellationToken)
+                output, dispatch, requestToken)
             switch action {
                 case _ is ContinueReading {}
                 case rejected is Reject {
                     if let limit = rejected.Rejection.Limit {
                         await FinishLimitAsync(output, limit, cancellationToken, onFatalClose).ConfigureAwait(false)
-                        return
+                        return false
                     }
                     FinishRejected(output, rejected.Rejection, isDuplicate)
                 }
@@ -332,14 +354,10 @@ public class FramedJsonRpcConnection {
                 case error is Fault {
                     await FinishFatalAsync(output, ErrorResponse(JsonRpcClassifier.ParseErrorCode, error.Message),
                         Limits.ParseErrorAndPostShutdownFlushTimeout, cancellationToken, onFatalClose).ConfigureAwait(false)
-                    return
+                    return false
                 }
-                case _ is Eof {
-                    onEof?.Invoke()
-                    await FinishEofAsync(output, cancellationToken).ConfigureAwait(false)
-                    return
-                }
-                case _ is Stop { return }
+                case _ is Eof { return Volatile.Read(in writerFailed) == 0 && !cancellationToken.IsCancellationRequested }
+                case _ is Stop { return false }
             }
         }
     }
@@ -363,38 +381,171 @@ public class FramedJsonRpcConnection {
         }
     }
 
-    private async func CloseAfterAsync(read Task, lifetime CancellationTokenSource, stopDispatch Action?) Task {
+    private async func TeardownAsync(clean bool, output OutboundFrameWriter?, requests CancellationTokenSource,
+        writerStop CancellationTokenSource, notifications NotificationWorker?, steps ConnectionTeardown,
+        readerToken CancellationToken) Task {
         try {
-            await read.ConfigureAwait(false)
+            await DrainConnectionAsync(clean, output, requests, notifications, steps, readerToken).ConfigureAwait(false)
         } finally {
-            CloseConnection(lifetime, stopDispatch)
+            try {
+                await StopWriterAsync(output, writerStop, steps).ConfigureAwait(false)
+            } finally {
+                DisposeAfterCancellation(requests, requestCancellation ?? requests.CancelAsync())
+                FinishTransport(steps)
+            }
         }
     }
 
-    private func CloseConnection(lifetime CancellationTokenSource, stopDispatch Action?) {
-        let output = Interlocked.Exchange[OutboundFrameWriter?](ref writer, nil)
-        let _ = output?.Complete()
-        admission.Dispose()
-        stopDispatch?.Invoke()
-        try {
-            closeTransport()
-        } finally {
-            try { input.Complete() }
-            finally { Cancel(lifetime) }
-        }
-    }
-
-    private func FinishEofAsync(output OutboundFrameWriter, cancellationToken CancellationToken) Task {
+    private async func DrainConnectionAsync(clean bool, output OutboundFrameWriter?, requests CancellationTokenSource,
+        notifications NotificationWorker?, steps ConnectionTeardown, readerToken CancellationToken) Task {
+        steps.Begin?.Invoke(clean)
+        if clean { steps.Emit("peer_eof") }
+        await DrainNotificationsAsync(notifications, steps).ConfigureAwait(false)
+        requestCancellation = requests.CancelAsync()
         HandlerFinished()
-        let deadline = CancellationTokenSource(Limits.RequestDrainTimeout, timeProvider)
-        let wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token)
-        return ObserveDeadlineAsync(DrainEofAsync(output, wait.Token), deadline, wait, cancellationToken)
+        if clean { await GiveRequestGraceAsync(steps).ConfigureAwait(false) }
+        await (fatalCleanup ?? CleanupAsync(steps)).ConfigureAwait(false)
+        steps.RejectCallbacks?.Invoke()
+        if clean { await DrainCleanConnectionAsync(output, steps, readerToken).ConfigureAwait(false) }
     }
 
-    private async func DrainEofAsync(output OutboundFrameWriter, cancellationToken CancellationToken) Task {
-        await drained.Task.WaitAsync(cancellationToken).ConfigureAwait(false)
+    private async func DrainCleanConnectionAsync(output OutboundFrameWriter?, steps ConnectionTeardown,
+        readerToken CancellationToken) Task {
+        await DrainRequestsAsync(steps).ConfigureAwait(false)
+        await FlushAsync(output, steps, readerToken).ConfigureAwait(false)
+    }
+
+    private async func DrainNotificationsAsync(notifications NotificationWorker?, steps ConnectionTeardown) Task {
+        steps.Emit("notification_worker")
+        try {
+            if notifications != nil {
+                await notifications.Finish().WaitAsync(Limits.NotificationDrainTimeout, timeProvider).ConfigureAwait(false)
+            }
+            if let failure = notifications?.Failure { steps.Emit("notification_worker_failed", true, failure) }
+            else { steps.Emit("notification_worker_complete") }
+        } catch (TimeoutException) {
+            steps.Emit("notification_worker_timed_out", true)
+        } catch (failure Exception) {
+            steps.Emit("notification_worker_failed", true, failure)
+        } finally {
+            notifications?.Stop()
+        }
+    }
+
+    private async func GiveRequestGraceAsync(steps ConnectionTeardown) Task {
+        steps.Emit("active_request_grace")
+        try { await drained.Task.WaitAsync(Limits.RequestCloseGrace, timeProvider).ConfigureAwait(false) }
+        catch (TimeoutException) {}
+    }
+
+    private async func DrainRequestsAsync(steps ConnectionTeardown) Task {
+        steps.Emit("active_requests")
+        try {
+            await drained.Task.WaitAsync(Limits.RequestDrainTimeout, timeProvider).ConfigureAwait(false)
+            steps.Emit("active_requests_complete")
+        } catch (TimeoutException) {
+            steps.Emit("active_requests_timed_out", true)
+        }
+    }
+
+    private async func StopWriterAsync(output OutboundFrameWriter?, writerStop CancellationTokenSource,
+        steps ConnectionTeardown) Task {
+        Volatile.Write[OutboundFrameWriter?](ref writer, nil)
+        steps.Emit("writer_join")
+        let completion = output?.Completion ?? Task.CompletedTask
+        let preserve = steps.PreserveWriterDrain?.Invoke() == true && !completion.IsCompleted
+        if preserve {
+            let _ = output?.Complete()
+            completion.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> steps.Emit("writer_join_complete"))
+            DisposeAfterCancellation(writerStop, completion)
+        } else {
+            DisposeAfterCancellation(writerStop, writerStop.CancelAsync())
+            output?.Stop()
+            try {
+                await completion.WaitAsync(Limits.WriterJoinTimeout, timeProvider).ConfigureAwait(false)
+                steps.Emit("writer_join_complete")
+            } catch (TimeoutException) {
+                // A non-cooperative sink remains owned by the task scope.
+            } catch (Exception) {
+                steps.Emit("writer_join_complete")
+            }
+        }
+        steps.Emit("writer_shutdown_complete")
+    }
+
+    private func FinishTransport(steps ConnectionTeardown) {
+        admission.Dispose()
+        try { closeTransport() }
+        finally {
+            try { input.Complete() }
+            finally {
+                steps.Complete?.Invoke()
+                steps.Emit("complete")
+            }
+        }
+    }
+
+    private func CleanupAsync(steps ConnectionTeardown) Task {
+        steps.Emit("handle_close")
+        if let cleanup = steps.Cleanup {
+            try {
+                let owner = steps.CreateCleanupOwner?.Invoke() ?? OwnedTaskScope(timeProvider)
+                let run Func[CancellationToken, Task] = _ -> cleanup.Invoke(CancellationToken.None)
+                let handle = owner.Spawn(run)
+                let release = ReleaseCleanupAsync(handle.Completion, owner)
+                if let own = steps.OwnCleanup { own.Invoke(release) }
+                else {
+                    release.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> { let _ = release.Exception })
+                }
+                return ObserveCleanupAsync(handle, steps)
+            } catch (failure Exception) {
+                steps.Emit("handle_close_failed", true, failure)
+            }
+        } else { steps.Emit("handle_close_complete") }
+        return Task.CompletedTask
+    }
+
+    private async func ObserveCleanupAsync(handle OwnedTaskHandle, steps ConnectionTeardown) Task {
+        try {
+            await handle.Completion.WaitAsync(Limits.ConnectionCloseCleanupTimeout, timeProvider).ConfigureAwait(false)
+            steps.Emit("handle_close_complete")
+        } catch (failure TimeoutException) {
+            if Object.ReferenceEquals(failure, handle.Fault) {
+                steps.Emit("handle_close_failed", true, failure)
+            } else {
+                steps.Emit("handle_close_timed_out", true)
+                let late = handle.Completion
+                late.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {
+                    steps.Emit(late.IsCompletedSuccessfully ? "handle_close_complete" : "handle_close_failed",
+                        !late.IsCompletedSuccessfully, handle.Fault)
+                })
+            }
+        } catch (failure Exception) {
+            steps.Emit("handle_close_failed", true, failure)
+        }
+    }
+
+    private async func ReleaseCleanupAsync(completion Task, owner OwnedTaskScope) Task {
+        try { await completion.ConfigureAwait(false) }
+        catch (Exception) {
+            // Reported by the teardown observer.
+        }
+        await owner.RequestDisposal().ConfigureAwait(false)
+    }
+
+    private async func FlushAsync(output OutboundFrameWriter?, steps ConnectionTeardown, readerToken CancellationToken) Task {
+        steps.Emit("flush")
+        if output == nil {
+            steps.Emit("flush_unavailable")
+            return
+        }
         let _ = output.Complete()
-        await output.WaitForCompletionAsync(cancellationToken).ConfigureAwait(false)
+        try {
+            await output.Completion.WaitAsync(Limits.ConnectionFlushTimeout, timeProvider, readerToken).ConfigureAwait(false)
+            steps.Emit("flush_complete")
+        } catch (TimeoutException) { steps.Emit("flush_timed_out", true) }
+        catch (OperationCanceledException) { steps.Emit("flush_cancelled") }
+        catch (failure Exception) { steps.Emit("flush_unavailable", true, failure) }
     }
 
     private func HandlerFinished() {
@@ -416,10 +567,14 @@ public class FramedJsonRpcConnection {
     private func FinishFatalAsync(output OutboundFrameWriter, body ReadOnlyMemory[uint8],
                                   timeout TimeSpan, cancellationToken CancellationToken, onFatalClose Action?) Task {
         onFatalClose?.Invoke()
+        let steps = fatalTeardown
+        steps?.RejectCallbacks?.Invoke()
         let deadline = CancellationTokenSource(timeout, timeProvider)
         let wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token)
+        // Start cleanup without delaying a final reply that does not depend on it.
+        if steps != nil { fatalCleanup = CleanupAsync(steps) }
         ReleaseReplySlot()
-        return ObserveDeadlineAsync(DrainFatalAsync(output, body, wait.Token), deadline, wait, cancellationToken)
+        return ObserveDeadlineAsync(DrainFatalAsync(output, body, wait.Token), output, deadline, wait, cancellationToken)
     }
 
     private async func DrainFatalAsync(output OutboundFrameWriter, body ReadOnlyMemory[uint8],
@@ -431,12 +586,14 @@ public class FramedJsonRpcConnection {
         await output.WaitForCompletionAsync(cancellationToken).ConfigureAwait(false)
     }
 
-    private async func ObserveDeadlineAsync(operation Task, deadline CancellationTokenSource,
+    private async func ObserveDeadlineAsync(operation Task, output OutboundFrameWriter, deadline CancellationTokenSource,
                                             wait CancellationTokenSource, caller CancellationToken) Task {
         try {
             await operation.ConfigureAwait(false)
         } catch (OperationCanceledException) {
             if !deadline.IsCancellationRequested || caller.IsCancellationRequested { rethrow }
+            // Cancelled requests must not enqueue new frames after the fatal budget expires.
+            if fatalTeardown?.PreserveWriterDrain?.Invoke() != true { output.Stop() }
         } finally {
             wait.Dispose()
             deadline.Dispose()
@@ -477,11 +634,14 @@ public class FramedJsonRpcConnection {
             }
             if let accepted = message {
                 let isRequest = classification is Request
-                if isRequest { let _ = Interlocked.Increment(ref activeReplies) }
+                if isRequest {
+                    let _ = Interlocked.Increment(ref activeReplies)
+                    let _ = Interlocked.Increment(ref activeHandlers)
+                }
                 let releaseReply Action? = isRequest ? ReleaseReplySlot : nil
-                let owned = InboundJsonRpcMessage(classification, accepted, lease, HandlerFinished,
+                let finished Action? = isRequest ? HandlerFinished : nil
+                let owned = InboundJsonRpcMessage(classification, accepted, lease, finished,
                     isRequest ? output : nil, releaseReply)
-                let _ = Interlocked.Increment(ref activeHandlers)
                 lease = nil
                 try { dispatch.Invoke(owned, cancellationToken) }
                 catch (Exception) {
@@ -630,11 +790,4 @@ public class FramedJsonRpcConnection {
         return buffer.WrittenMemory
     }
 
-    private func Cancel(source CancellationTokenSource) {
-        let cancellation = source.CancelAsync()
-        cancellation.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {
-            let _ = cancellation.Exception
-            source.Dispose()
-        })
-    }
 }

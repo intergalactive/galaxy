@@ -256,51 +256,31 @@ public class FramedJsonRpcConnectionTests {
         Assert.False(sink.Frames.Reader.TryRead(out _))
     }
 
-    @Theory
-    @InlineData(false, false)
-    @InlineData(true, false)
-    @InlineData(false, true)
-    public async func CleanEofDrainsPendingHandlerAndFlushUntilSharedDeadline(stallHandler bool, stallFlush bool) Task {
+    @Fact
+    public async func CleanEofStopsAWriterThatCannotFlushWithinItsBudget() Task {
         let clock = EofClock()
         using let tasks = OwnedTaskScope(clock)
         let pipe = Pipe()
         let sink = RecordingSink(true)
-        let handlerStarted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        let releaseHandler = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let hangLimit = TimeSpan.FromSeconds(10)
         var closed = 0
         let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.ContentLength, sink, tasks, clock, () -> {
-            if !stallHandler && !stallFlush { Assert.True(sink.Flushed.Task.IsCompletedSuccessfully) }
             closed += 1
         })
-        let running = connection.RunAsync(async (message, token) -> {
-            handlerStarted.SetResult()
-            await releaseHandler.Task.WaitAsync(token)
-            Reply(connection, message)
-        }, CancellationToken.None)
+        let running = connection.RunAsync(message -> Reply(connection, message), CancellationToken.None)
         await WriteText(pipe, Request(FramingKind.ContentLength, 1))
-        await handlerStarted.Task
+        using let reply = await ReadReply(sink, FramingKind.ContentLength).WaitAsync(hangLimit)
+        AssertResult(reply, 1)
+        await sink.FlushStarted.Task.WaitAsync(hangLimit)
         pipe.Writer.Complete()
-        await clock.DrainArmed.Task
-        Assert.False(running.IsCompleted)
-        Assert.Equal(0, closed)
-
+        await clock.DrainArmed.Task.WaitAsync(hangLimit)
         clock.Advance(TimeSpan.FromMilliseconds(4999))
         Assert.False(running.IsCompleted)
-        if !stallHandler {
-            releaseHandler.SetResult()
-            using let reply = await ReadReply(sink, FramingKind.ContentLength)
-            AssertResult(reply, 1)
-            await sink.FlushStarted.Task
-            Assert.False(running.IsCompleted)
-            Assert.Equal(0, closed)
-        }
-        if stallHandler || stallFlush {
-            clock.Advance(TimeSpan.FromMilliseconds(1))
-        } else {
-            sink.ReleaseFlush()
-        }
-        await running
+        Assert.Equal(0, closed)
+        clock.Advance(TimeSpan.FromMilliseconds(1))
+        await running.WaitAsync(hangLimit)
         Assert.Equal(1, closed)
+        Assert.False(sink.Flushed.Task.IsCompleted)
         Assert.False(sink.Frames.Reader.TryRead(out _))
     }
 

@@ -10,18 +10,35 @@ import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
 
+@assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Runtime.Core")
+
 public class InboundJsonRpcMessage : IDisposable {
     private var message JsonRpcMessage?
     private let lease IDisposable?
     private let onFinished Action
+    private let replyWriter OutboundFrameWriter?
+    private var releaseReply Action?
 
     public prop Classification JsonRpcClassification
 
-    internal init(classification JsonRpcClassification, message JsonRpcMessage, lease IDisposable?, onFinished Action) {
+    internal init(classification JsonRpcClassification, message JsonRpcMessage, lease IDisposable?,
+        onFinished Action, replyWriter OutboundFrameWriter?, releaseReply Action?) {
         Classification = classification
         this.message = message
         this.lease = lease
         this.onFinished = onFinished
+        this.replyWriter = replyWriter
+        this.releaseReply = releaseReply
+    }
+
+    // Send an encoded response for this dispatch, not another request with the same ID.
+    public func TryReply(body ReadOnlyMemory[uint8]) bool ->
+        replyWriter?.TryEnqueueReply(body, this, nil) ?? false
+
+    internal prop HasPendingReply bool -> Volatile.Read[Action?](in releaseReply) != nil
+
+    internal func SettleReply() {
+        Interlocked.Exchange[Action?](ref releaseReply, nil)?.Invoke()
     }
 
     public func Dispose() {
@@ -29,6 +46,7 @@ public class InboundJsonRpcMessage : IDisposable {
             try { owned.Dispose() }
             finally {
                 lease?.Dispose()
+                SettleReply()
                 onFinished()
             }
         }
@@ -48,16 +66,20 @@ public class FramedJsonRpcConnection {
     }
 
     shared {
-        private let refusalEnvelope RefusalEnvelope = CreateRefusalEnvelope()
+        internal const DuplicateInFlightMessage string = "Duplicate in-flight request id"
+        private let refusalEnvelope RefusalEnvelope = CreateRefusalEnvelope(RetainedBytesBudget.RejectionCode,
+            RetainedBytesBudget.RejectionMessage)
+        private let duplicateEnvelope RefusalEnvelope = CreateRefusalEnvelope(JsonRpcClassifier.InvalidRequestCode,
+            DuplicateInFlightMessage)
 
-        private func CreateRefusalEnvelope() RefusalEnvelope {
+        private func CreateRefusalEnvelope(code int32, message string) RefusalEnvelope {
             let buffer = ArrayBufferWriter[uint8]()
             using let json = Utf8JsonWriter(buffer)
             WriteErrorStart(json)
             let start = int32(json.BytesCommitted) + json.BytesPending
             json.WriteNullValue()
             let end = int32(json.BytesCommitted) + json.BytesPending
-            WriteErrorEnd(json, RetainedBytesBudget.RejectionCode, RetainedBytesBudget.RejectionMessage)
+            WriteErrorEnd(json, code, message)
             json.Flush()
             return RefusalEnvelope(buffer.WrittenMemory.Slice(0, start), buffer.WrittenMemory.Slice(end))
         }
@@ -88,6 +110,8 @@ public class FramedJsonRpcConnection {
     private let failOversizedResponse Action[JsonRpcIdToken, int32]?
     private let drained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var activeHandlers int32 = 1 // The reader holds one slot until clean EOF.
+    private let repliesDrained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private var activeReplies int32 = 1 // The reader holds one slot until a fatal drain.
     private var writer OutboundFrameWriter?
     private var started int32
 
@@ -137,8 +161,25 @@ public class FramedJsonRpcConnection {
         }
     }
 
+    // Unassociated sends do not settle a dispatch. Use the message's TryReply for that.
     public func TrySend(body ReadOnlyMemory[uint8]) bool ->
         Volatile.Read[OutboundFrameWriter?](in writer)?.TryEnqueue(body) ?? false
+
+    // Reserve requests in the reader before processing any later cancellation.
+    // Notifications, including cancellation, share the same serial worker.
+    internal func RunDispatchedAsync(dispatch Action[InboundJsonRpcMessage],
+        prepare Func[Notification, Action?], notify Func[InboundJsonRpcMessage, CancellationToken, Task], onReady Action[OutboundFrameWriter],
+        onEof Action, isDuplicate Func[JsonRpcIdToken, bool], onFatalClose Action, cancellationToken CancellationToken,
+        enterWriterContext Func[IDisposable]? = nil) Task {
+        let notifications = NotificationWorker(tasks, notify)
+        return RunCoreAsync((message, token) -> {
+            if let notification = message.Classification as Notification {
+                notifications.Enqueue(message, token, prepare(notification))
+            } else {
+                dispatch.Invoke(message)
+            }
+        }, cancellationToken, notifications.Discard, onReady, onEof, isDuplicate, onFatalClose, enterWriterContext)
+    }
 
     // Dispatch admits or schedules work without waiting for a handler. It
     // takes ownership, routes ordinary notifications to its serial worker,
@@ -165,7 +206,8 @@ public class FramedJsonRpcConnection {
     }
 
     private class NotificationWorker {
-        private let queue Channel[InboundJsonRpcMessage] = Channel.CreateUnbounded[InboundJsonRpcMessage]()
+        private data class Work(Message InboundJsonRpcMessage, Before Action?)
+        private let queue Channel[Work] = Channel.CreateUnbounded[Work]()
         private let tasks OwnedTaskScope
         private let handler Func[InboundJsonRpcMessage, CancellationToken, Task]
         private var work OwnedTaskHandle?
@@ -176,9 +218,9 @@ public class FramedJsonRpcConnection {
             this.handler = handler
         }
 
-        internal func Enqueue(message InboundJsonRpcMessage, token CancellationToken) {
+        internal func Enqueue(message InboundJsonRpcMessage, token CancellationToken, before Action? = nil) {
             if work == nil { Start(token) }
-            if !queue.Writer.TryWrite(message) { message.Dispose() }
+            if !queue.Writer.TryWrite(Work(message, before)) { message.Dispose() }
         }
 
         private func Start(token CancellationToken) {
@@ -200,15 +242,19 @@ public class FramedJsonRpcConnection {
             }
         }
 
-        private func StartNotification(message InboundJsonRpcMessage, token CancellationToken) {
-            let handleNotification Func[CancellationToken, Task] = handlerToken -> handler.Invoke(message, handlerToken)
+        private func StartNotification(next Work, token CancellationToken) {
+            let handleNotification Func[CancellationToken, Task] = handlerToken -> {
+                handlerToken.ThrowIfCancellationRequested()
+                next.Before?.Invoke()
+                return handler.Invoke(next.Message, handlerToken)
+            }
             activeNotification = tasks.Spawn(handleNotification, token)
         }
 
-        private async func HandleNotificationAsync(next InboundJsonRpcMessage, token CancellationToken) Task {
-            using let message = next
+        private async func HandleNotificationAsync(next Work, token CancellationToken) Task {
+            using let message = next.Message
             token.ThrowIfCancellationRequested()
-            StartNotification(message, token)
+            StartNotification(next, token)
             try {
                 await activeNotification!!.Completion.ConfigureAwait(false)
             } catch (Exception) {
@@ -220,7 +266,7 @@ public class FramedJsonRpcConnection {
 
         internal func Discard() {
             let _ = queue.Writer.TryComplete()
-            while queue.Reader.TryRead(out let message) { message.Dispose() }
+            while queue.Reader.TryRead(out let next) { next.Message.Dispose() }
         }
     }
 
@@ -244,48 +290,54 @@ public class FramedJsonRpcConnection {
     }
 
     private func RunCoreAsync(dispatch Action[InboundJsonRpcMessage, CancellationToken], cancellationToken CancellationToken,
-                              stopDispatch Action? = nil) Task {
+                              stopDispatch Action? = nil, onReady Action[OutboundFrameWriter]? = nil,
+                              onEof Action? = nil, isDuplicate Func[JsonRpcIdToken, bool]? = nil, onFatalClose Action? = nil,
+                              enterWriterContext Func[IDisposable]? = nil) Task {
         if Interlocked.Exchange(ref started, 1) != 0 { throw InvalidOperationException("The connection has already run.") }
         let lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, tasks.Token)
         var output OutboundFrameWriter
         try {
-            output = OutboundFrameWriter(tasks, codec, sink, OnWriterFault, lifetime.Token)
+            output = OutboundFrameWriter(tasks, codec, sink, OnWriterFault, lifetime.Token, enterWriterContext)
+            Volatile.Write[OutboundFrameWriter?](ref writer, output)
+            onReady?.Invoke(output)
         } catch (Exception) {
             CloseConnection(lifetime, stopDispatch)
             rethrow
         }
-        Volatile.Write[OutboundFrameWriter?](ref writer, output)
-        return CloseAfterAsync(ReadLoopAsync(output, dispatch, lifetime.Token), lifetime, stopDispatch)
+        return CloseAfterAsync(ReadLoopAsync(output, dispatch, lifetime.Token, onEof, isDuplicate, onFatalClose), lifetime, stopDispatch)
     }
 
     private func OnWriterFault(failure Exception) {
         let _ = drained.TrySetResult()
+        let _ = repliesDrained.TrySetResult()
         input.CancelPendingRead()
     }
 
     private async func ReadLoopAsync(output OutboundFrameWriter, dispatch Action[InboundJsonRpcMessage, CancellationToken],
-                                     cancellationToken CancellationToken) Task {
+                                     cancellationToken CancellationToken, onEof Action?,
+                                     isDuplicate Func[JsonRpcIdToken, bool]?, onFatalClose Action?) Task {
         for {
             let action = DispatchRead(await codec.ReadNextAsync(cancellationToken).ConfigureAwait(false),
-                dispatch, cancellationToken)
+                output, dispatch, cancellationToken)
             switch action {
                 case _ is ContinueReading {}
                 case rejected is Reject {
                     if let limit = rejected.Rejection.Limit {
-                        await FinishLimitAsync(output, limit, cancellationToken).ConfigureAwait(false)
+                        await FinishLimitAsync(output, limit, cancellationToken, onFatalClose).ConfigureAwait(false)
                         return
                     }
-                    FinishRejected(output, rejected.Rejection)
+                    FinishRejected(output, rejected.Rejection, isDuplicate)
                 }
                 case _ is UnsupportedEncoding {
                     QueueFailure(output, JsonRpcClassifier.ParseErrorCode, "MessagePack bodies are not supported.")
                 }
                 case error is Fault {
                     await FinishFatalAsync(output, ErrorResponse(JsonRpcClassifier.ParseErrorCode, error.Message),
-                        Limits.ParseErrorAndPostShutdownFlushTimeout, cancellationToken).ConfigureAwait(false)
+                        Limits.ParseErrorAndPostShutdownFlushTimeout, cancellationToken, onFatalClose).ConfigureAwait(false)
                     return
                 }
                 case _ is Eof {
+                    onEof?.Invoke()
                     await FinishEofAsync(output, cancellationToken).ConfigureAwait(false)
                     return
                 }
@@ -295,12 +347,13 @@ public class FramedJsonRpcConnection {
     }
 
     // Keep the staging body out of asynchronous error writes, including refusals.
-    private func DispatchRead(result FrameReadResult, dispatch Action[InboundJsonRpcMessage, CancellationToken],
+    private func DispatchRead(result FrameReadResult, output OutboundFrameWriter,
+                              dispatch Action[InboundJsonRpcMessage, CancellationToken],
                               cancellationToken CancellationToken) ReadAction {
         switch result {
             case frame is Frame {
                 admission.SkipFrame()
-                if let rejection = DispatchFrame(frame, dispatch, cancellationToken) { return Reject(rejection) }
+                if let rejection = DispatchFrame(frame, output, dispatch, cancellationToken) { return Reject(rejection) }
                 return ContinueReading{}
             }
             case _ is DrainedFrame {
@@ -350,20 +403,34 @@ public class FramedJsonRpcConnection {
         if Interlocked.Decrement(ref activeHandlers) == 0 { let _ = drained.TrySetResult() }
     }
 
-    private func FinishLimitAsync(output OutboundFrameWriter, limit FatalLimit, cancellationToken CancellationToken) Task {
+    private func ReleaseReplySlot() {
+        if Interlocked.Decrement(ref activeReplies) == 0 { let _ = repliesDrained.TrySetResult() }
+    }
+
+    private func FinishLimitAsync(output OutboundFrameWriter, limit FatalLimit, cancellationToken CancellationToken,
+        onFatalClose Action?) Task {
         let variant = limit.LimitName == "nesting" ? 0 : 1
         let text = InterfaceStrings.Format(StringKeys.S02_021, variant)
         return FinishFatalAsync(output, ErrorResponse(limit.Failure.Code, text, limit),
-            Limits.FatalLimitFlushTimeout, cancellationToken)
+            Limits.FatalLimitFlushTimeout, cancellationToken, onFatalClose)
     }
 
     private func FinishFatalAsync(output OutboundFrameWriter, body ReadOnlyMemory[uint8],
-                                  timeout TimeSpan, cancellationToken CancellationToken) Task {
+                                  timeout TimeSpan, cancellationToken CancellationToken, onFatalClose Action?) Task {
+        onFatalClose?.Invoke()
         let deadline = CancellationTokenSource(timeout, timeProvider)
         let wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token)
+        ReleaseReplySlot()
+        return ObserveDeadlineAsync(DrainFatalAsync(output, body, wait.Token), deadline, wait, cancellationToken)
+    }
+
+    private async func DrainFatalAsync(output OutboundFrameWriter, body ReadOnlyMemory[uint8],
+        cancellationToken CancellationToken) Task {
+        await repliesDrained.Task.WaitAsync(cancellationToken).ConfigureAwait(false)
+        cancellationToken.ThrowIfCancellationRequested()
         Volatile.Write[OutboundFrameWriter?](ref writer, nil)
         let _ = output.CompleteWithFinalFrame(body)
-        return ObserveDeadlineAsync(output.WaitForCompletionAsync(wait.Token), deadline, wait, cancellationToken)
+        await output.WaitForCompletionAsync(cancellationToken).ConfigureAwait(false)
     }
 
     private async func ObserveDeadlineAsync(operation Task, deadline CancellationTokenSource,
@@ -378,7 +445,7 @@ public class FramedJsonRpcConnection {
         }
     }
 
-    private func DispatchFrame(frame Frame,
+    private func DispatchFrame(frame Frame, output OutboundFrameWriter,
                                dispatch Action[InboundJsonRpcMessage, CancellationToken],
                                cancellationToken CancellationToken) DecodedRejection? {
         let inspection = JsonRpcClassifier.Inspect(frame.Body)
@@ -411,7 +478,11 @@ public class FramedJsonRpcConnection {
                 default: nil
             }
             if let accepted = message {
-                let owned = InboundJsonRpcMessage(classification, accepted, lease, HandlerFinished)
+                let isRequest = classification is Request
+                if isRequest { let _ = Interlocked.Increment(ref activeReplies) }
+                let releaseReply Action? = isRequest ? ReleaseReplySlot : nil
+                let owned = InboundJsonRpcMessage(classification, accepted, lease, HandlerFinished,
+                    isRequest ? output : nil, releaseReply)
                 let _ = Interlocked.Increment(ref activeHandlers)
                 lease = nil
                 try { dispatch.Invoke(owned, cancellationToken) }
@@ -433,10 +504,11 @@ public class FramedJsonRpcConnection {
         }
     }
 
-    private func FinishRejected(output OutboundFrameWriter, rejected DecodedRejection) {
+    private func FinishRejected(output OutboundFrameWriter, rejected DecodedRejection, isDuplicate Func[JsonRpcIdToken, bool]?) {
         switch rejected.Kind {
             case EnvelopeKind.Request {
-                let _ = output.TryEnqueue(BufferedRefusal(rejected.Id.RawUtf8))
+                let envelope = isDuplicate?.Invoke(rejected.Id) == true ? duplicateEnvelope : refusalEnvelope
+                let _ = output.TryEnqueue(BufferedRefusal(rejected.Id.RawUtf8, envelope))
             }
             case EnvelopeKind.Response or EnvelopeKind.ErrorResponse {
                 if rejected.OverCap && (tryAcceptResponse?.Invoke(rejected.Id) ?? false) {
@@ -453,14 +525,14 @@ public class FramedJsonRpcConnection {
         }
     }
 
-    private func BufferedRefusal(validatedId ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] {
+    private func BufferedRefusal(validatedId ReadOnlyMemory[uint8], envelope RefusalEnvelope) ReadOnlyMemory[uint8] {
         // The scanner or classifier validated this token in the full envelope.
-        let start = refusalEnvelope.Prefix.Length
+        let start = envelope.Prefix.Length
         let end = start + validatedId.Length
-        let bytes = [end + refusalEnvelope.Suffix.Length]uint8
-        refusalEnvelope.Prefix.Span.CopyTo(bytes.AsSpan())
+        let bytes = [end + envelope.Suffix.Length]uint8
+        envelope.Prefix.Span.CopyTo(bytes.AsSpan())
         validatedId.Span.CopyTo(bytes.AsSpan(start))
-        refusalEnvelope.Suffix.Span.CopyTo(bytes.AsSpan(end))
+        envelope.Suffix.Span.CopyTo(bytes.AsSpan(end))
         return ReadOnlyMemory[uint8](bytes)
     }
 

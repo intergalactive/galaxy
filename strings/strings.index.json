@@ -807,6 +807,17 @@
       ]
     },
     {
+      "id": "S01-074",
+      "slots": {
+        "value": "value"
+      },
+      "parts": [
+        {
+          "text": "invalid --log-level '<value>'; expected none, error, warn, info, debug or trace"
+        }
+      ]
+    },
+    {
       "id": "S02-001",
       "slots": {},
       "parts": [

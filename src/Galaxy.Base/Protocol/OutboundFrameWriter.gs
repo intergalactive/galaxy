@@ -2,6 +2,7 @@ package Galaxy.Base.Protocol
 
 import Galaxy.Base.Concurrency
 import System
+import System.Collections.Generic
 import System.IO
 import System.Threading
 import System.Threading.Channels
@@ -67,7 +68,15 @@ public class OutboundFrameWriter {
         this.enterContext = enterContext
         ownerToken = tasks.Token
         this.connectionCancellation = connectionCancellation
-        writer = tasks.Spawn(RunAsync, connectionCancellation)
+        writer = if enterContext == nil { tasks.Spawn(RunAsync, connectionCancellation) } else {
+            StartWithoutInheritedContext(() -> tasks.Spawn(RunAsync, connectionCancellation))
+        }
+    }
+
+    private func StartWithoutInheritedContext[T](start Func[T]) T {
+        if ExecutionContext.IsFlowSuppressed() { return start() }
+        using let _ = ExecutionContext.SuppressFlow()
+        return start()
     }
 
     public prop Completion Task -> writer.Completion
@@ -106,6 +115,20 @@ public class OutboundFrameWriter {
             if expired { return OutboundEnqueueResult.Expired }
             if !IsAccepting { return OutboundEnqueueResult.Closed }
             return if queue.Writer.TryWrite(QueuedFrame(body, false, bestEffort)) { OutboundEnqueueResult.Queued } else { OutboundEnqueueResult.Closed }
+        }
+    }
+
+    // The request instance keeps a duplicate-ID refusal from settling the original.
+    internal func TryEnqueueReply(body ReadOnlyMemory[uint8], request InboundJsonRpcMessage?,
+        notifications IReadOnlyList[ReadOnlyMemory[uint8]]?) bool {
+        lock sendGate {
+            if !IsAccepting || (request != nil && !request.HasPendingReply) { return false }
+            if !queue.Writer.TryWrite(QueuedFrame(body, false, false)) { return false }
+            if notifications != nil {
+                for notification in notifications { let _ = queue.Writer.TryWrite(QueuedFrame(notification, false, false)) }
+            }
+            request?.SettleReply()
+            return true
         }
     }
 

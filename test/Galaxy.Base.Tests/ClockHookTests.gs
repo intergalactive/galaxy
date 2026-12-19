@@ -5,6 +5,8 @@ import Galaxy.Testing.Common
 import System
 import System.Diagnostics
 import System.IO
+import System.Net
+import System.Net.Sockets
 import System.Threading.Tasks
 import Xunit
 import Xunit.Abstractions
@@ -17,16 +19,33 @@ public class ClockHookTests {
     }
 
     @Fact
+    public async func DisposingClockServerClosesAHandshakeStillWaitingForReady() Task {
+        using let server = ClockHookServer(ManualTimeProvider(DateTimeOffset.UnixEpoch))
+        using let client = TcpClient()
+        await DisposeBeforeReady(server, client).WaitAsync(TestLiveness.Watchdog)
+    }
+
+    private async func DisposeBeforeReady(server ClockHookServer, client TcpClient) Task {
+        let endpoint = server.EndpointSpec.Split(';')
+        let port = int32.Parse(endpoint[0].Split(':')[1])
+        await client.ConnectAsync(IPAddress.Loopback, port)
+        let stream = client.GetStream()
+        using let reader = StreamReader(stream)
+        using let writer = StreamWriter(stream)
+        await writer.WriteLineAsync("HELLO " + endpoint[1])
+        await writer.FlushAsync()
+        Assert.StartsWith("INIT ", await reader.ReadLineAsync())
+        let ready = server.WaitForClientConnectedAsync()
+        Assert.False(ready.IsCompleted)
+        await TestLiveness.RunDedicated(() -> server.Dispose())
+        Assert.False(await ready)
+    }
+
+    @Fact
     public async func TestHooksBuild_ChildWaiting60s_CompletesWhenClockAdvances() Task {
         output.WriteLine("Environment.ProcessorCount=${Environment.ProcessorCount}")
         let root = RepoPaths.FindRepoRoot()
-        using let temp = TestTempDirectory("clock-hook-enabled")
-        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(
-            root,
-            temp.ChildPath("artifacts"),
-            "Debug",
-            true
-        )
+        let fixtureDll = FixtureDll("TestChildFixture")
 
         // Verify test hooks are compiled into the GalaxyTestHooks=true Debug build.
         let inspectOptions = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
@@ -67,7 +86,11 @@ public class ClockHookTests {
             Assert.Fail("Expected ClockServer to be initialized when EnableClockHook is true.")
         }
 
-        await TestLiveness.RunDedicated(() -> clock.Advance(TimeSpan.FromSeconds(60)))
+        await diagnostics.WaitAsync("clock advance and client ACK",
+            TestLiveness.RunDedicated[bool](() -> {
+                clock.Advance(TimeSpan.FromSeconds(60))
+                return true
+            }), TestLiveness.Watchdog)
 
         let result = await diagnostics.WaitAsync("child exit and pipe drain after clock advance",
             running.WaitForExitAsync(), TestLiveness.Watchdog)
@@ -80,13 +103,7 @@ public class ClockHookTests {
     @Fact
     public async func EarlierListenerReentrantAdvanceWithClientHandshake_NeverSendsBackwardSetAndCompletesCleanly() Task {
         let root = RepoPaths.FindRepoRoot()
-        using let temp = TestTempDirectory("clock-hook-reentrant-listener")
-        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(
-            root,
-            temp.ChildPath("artifacts"),
-            "Debug",
-            true
-        )
+        let fixtureDll = FixtureDll("TestChildFixture")
 
         let clock = ManualTimeProvider(DateTimeOffset(2026, 12, 16, 0, 0, 0, TimeSpan.Zero))
         let waitingReady = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -128,11 +145,11 @@ public class ClockHookTests {
 
         try {
             // Triggers activeEarlierSub (+10s -> re-entrant +5s -> child connects at +15s -> server receives +10s callback).
-            await TestLiveness.RunDedicated(() -> clock.Advance(TimeSpan.FromSeconds(10)))
+            await TestLiveness.RunDedicated(() -> clock.Advance(TimeSpan.FromSeconds(10))).WaitAsync(TestLiveness.Watchdog)
 
             Assert.True(childHandle != nil)
             // Advance 60s more; child must NOT have crashed from a backward SET and must complete cleanly!
-            await TestLiveness.RunDedicated(() -> clock.Advance(TimeSpan.FromSeconds(60)))
+            await TestLiveness.RunDedicated(() -> clock.Advance(TimeSpan.FromSeconds(60))).WaitAsync(TestLiveness.Watchdog)
 
             let result = await childHandle!!.WaitForExitAsync().WaitAsync(TestLiveness.Watchdog)
             Assert.Equal(0, result.ExitCode)
@@ -202,5 +219,13 @@ public class ClockHookTests {
         let buildOutput = buildResult.StdoutUtf8 + "\n" + buildResult.StderrUtf8
         Assert.NotEqual(0, buildResult.ExitCode)
         Assert.Contains("GalaxyTestHooks cannot be enabled in Release builds.", buildOutput, StringComparison.Ordinal)
+    }
+
+    shared {
+        internal func FixtureDll(name string) string {
+            let path = Path.Combine(AppContext.BaseDirectory, "clock-fixtures", name, name + ".dll")
+            Assert.True(File.Exists(path), "Clock fixture missing at '$path'; build Galaxy.Base.Tests before running it.")
+            return path
+        }
     }
 }

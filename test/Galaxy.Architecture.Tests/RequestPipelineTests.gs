@@ -1,0 +1,1261 @@
+package Galaxy.Architecture.Tests
+
+import Galaxy.Base.Concurrency
+import Galaxy.Base.Configuration
+import Galaxy.Base.Protocol
+import Galaxy.Base.Strings
+import Galaxy.Base.Time
+import Galaxy.Conformance.Peer
+import Galaxy.Contracts
+import Galaxy.Runtime.Core
+import System
+import System.Collections.Generic
+import System.IO.Pipelines
+import System.Text
+import System.Text.Json
+import System.Threading
+import System.Threading.Channels
+import System.Threading.Tasks
+import Xunit
+
+public class RequestPipelineTests {
+    @Fact
+    public async func SessionRequestsValidateAndStripTheirBindingBeforeInvocation() Task {
+        let clock = ManualTimeProvider()
+        var calls = 0
+        await using let engine = Open([]NativeContractRoute{Route("session.send", "session")}, registry -> {
+            registry.RegisterSession("session.send", (state, args, _) -> {
+                calls++
+                Assert.Equal("native-state", state.GetString())
+                Assert.False(args.TryGetProperty("sessionId", out _))
+                Assert.Equal(JsonValueKind.Null, args.GetProperty("mode").ValueKind)
+                return Task.FromResult(JsonElement.Parse("true"))
+            })
+        }, clock: clock)
+        using let connection = engine.OpenConnection()
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "public", nativeId: "native",
+            mirroredState: JsonElement.Parse("\"native-state\""))
+        clock.Advance(TimeSpan.FromSeconds(1))
+        let initialActivity = session.LastActivity
+
+        let replies = await PlayAsync(connection, []string{
+            RequestBody("1", "session.send", "{}"),
+            RequestBody("2", "session.send", "{\"sessionId\":\"absent\",\"mode\":\"x\"}"),
+            RequestBody("3", "session.send", "{\"sessionId\":\"absent\"}"),
+            RequestBody("4", "session.send", "{\"sessionId\":\"public\",\"mode\":\"x\"}")
+        })
+        let missing = InterfaceStrings.Format("SX-006", []StringSlot{StringSlot("method", "session.send")})
+        Assert.Equal("Missing sessionId in session.send request", missing)
+        Error(replies[0], "1", -32603, "Request session.send failed with message: $missing")
+        Error(replies[1], "2", -32602, "Invalid params")
+        let unknown = InterfaceStrings.Format("S02-004", []StringSlot{StringSlot("id", "absent")})
+        Assert.Equal("Session not found for sessionId: absent", unknown)
+        Error(replies[2], "3", -32603, "Request session.send failed with message: $unknown")
+        Error(replies[3], "4", -32602, "Invalid params")
+        Assert.Equal(0, calls)
+        Assert.Equal(initialActivity, session.LastActivity)
+
+        let success = await PlayAsync(connection, []string{
+            RequestBody("5", "session.send", "{\"sessionId\":\"ignored\",\"session\\u0049d\":\"public\",\"mode\":null}")
+        })
+        Assert.True(Assert.Single[JsonElement](success).GetProperty("result").GetBoolean())
+        Assert.Equal(1, calls)
+        Assert.True(session.LastActivity > initialActivity)
+    }
+
+    @Theory
+    @InlineData(true, "{\"sessionId\":\"public\",\"mode\":\"x\"}", -32602, "Invalid params")
+    @InlineData(false, "{\"sessionId\":\"public\",\"mode\":\"x\"}", -32601, "Unhandled method session.send")
+    @InlineData(true, "{\"mode\":\"x\"}", -32601, "Unhandled method session.send")
+    @InlineData(false, "{\"sessionId\":\"public\"}", -32601, "Unhandled method session.send")
+    @InlineData(false, "{\"sessionId\":\"absent\"}", -32601, "Unhandled method session.send")
+    public async func OwnerOnlyPreparationErrorsAreVisibleOnlyToTheSessionOwner(isOwner bool, args string, code int32, message string) Task {
+        var calls = 0
+        var preparations = 0
+        let hooks = RequestPipelineHooks{OnSessionPreparation: () -> { preparations++ }}
+        let clock = ManualTimeProvider()
+        await using let engine = Open([]NativeContractRoute{Route("session.send", "session", ownerOnly: true)}, registry -> {
+            registry.RegisterSession("session.send", (_, _, _) -> {
+                calls++
+                return Task.FromResult(JsonElement.Parse("true"))
+            })
+        }, clock: clock, hooks: hooks)
+        using let owner = engine.OpenConnection(authenticated: true)
+        using let other = engine.OpenConnection(authenticated: true)
+        using let session = engine.OpenSession(CancellationToken.None, owner: owner, publicId: "public")
+        using let borrowed = other.AttachSession(session, borrowed: true)
+        let initialActivity = session.LastActivity
+        clock.Advance(TimeSpan.FromSeconds(1))
+
+        let caller = if isOwner { owner } else { other }
+        let replies = await PlayAsync(caller, []string{RequestBody("1", "session.send", args)})
+        Error(Assert.Single[JsonElement](replies), "1", code, message)
+        Assert.Equal(if code == -32602 { 1 } else { 0 }, preparations)
+        Assert.Equal(0, calls)
+        Assert.Equal(initialActivity, session.LastActivity)
+    }
+
+    @Fact
+    public async func UnknownMethodAndRemovedConnectionPreserveTheWireId() Task {
+        let diagnostics = List[RequestRejection]()
+        let hooks = RequestPipelineHooks{OnRejected: diagnostics.Add}
+        await using let engine = Open([]NativeContractRoute{}, _ -> {}, hooks: hooks)
+        using let connection = engine.OpenConnection()
+        let escaped = "\"fixture\\u002did\""
+        let unknown = await PlayAsync(connection, []string{RequestBody(escaped, "fixture.unknown")})
+        let methodText = InterfaceStrings.Format("S02-003", []StringSlot{StringSlot("method", "fixture.unknown")})
+        Assert.Equal("Unhandled method fixture.unknown", methodText)
+        Error(Assert.Single[JsonElement](unknown), escaped, -32601, methodText)
+
+        connection.Dispose()
+        let numeric = "92233720368547758080e0"
+        let removed = await PlayAsync(connection, []string{RequestBody(numeric, "fixture.unknown")})
+        let number = connection.ConnectionId.ToString(System.Globalization.CultureInfo.InvariantCulture)
+        let connectionText = InterfaceStrings.Format("SX-002", []StringSlot{StringSlot("n", number)})
+        Assert.Equal("no live connection $number", connectionText)
+        Error(Assert.Single[JsonElement](removed), numeric, -32096, connectionText)
+        Assert.Equal[RequestRejection]([]RequestRejection{
+            RequestRejection(RequestStage.Routing, -32601), RequestRejection(RequestStage.Admission, -32096)
+        }, diagnostics)
+    }
+
+    @Theory
+    @InlineData("inactive", "", -32096)
+    @InlineData("token", "token", -32002)
+    @InlineData("access", "token", -32022)
+    @InlineData("experimental", "token,experimental", -32020)
+    @InlineData("shutdown", "token,experimental", -32000)
+    public async func AdmissionRejectsAtTheFirstFailingStage(first string, expectedHooks string, code int32) Task {
+        let method = "fixture.admitted"
+        let tokenError = RequestErrorEnvelope(-32002, "fixture token rejection", JsonElement.Parse("{\"proof\": [1, null]}"))
+        let experimentalError = RequestErrorEnvelope(-32020, "fixture experimental rejection", JsonElement.Parse("{\"field\": \"\\u0078\"}"))
+        let observed = List[string]()
+        let hooks = RequestPipelineHooks{
+            TokenGate: (_, _) -> {
+                observed.Add("token")
+                return if first == "inactive" || first == "token" { tokenError } else { nil }
+            },
+            ExperimentalGate: (_, _, _) -> {
+                observed.Add("experimental")
+                return if first == "shutdown" { nil } else { experimentalError }
+            }
+        }
+        let clock = ManualTimeProvider()
+        var calls = 0
+        await using let engine = Open([]NativeContractRoute{Route(method, "session", local: true)}, registry -> {
+            registry.RegisterSession(method, (_, _, _) -> {
+                calls++
+                return Task.FromResult(JsonElement.Parse("true"))
+            })
+        }, clock: clock, hooks: hooks)
+        let transport = if first is "experimental" or "shutdown" { ConnectionTransport.Stdio } else { ConnectionTransport.Tcp }
+        using let connection = engine.OpenConnection(transport: transport)
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "public")
+        let initialActivity = session.LastActivity
+        clock.Advance(TimeSpan.FromSeconds(1))
+        engine.BeginShutdownPreparation()
+        if first == "inactive" { connection.Dispose() }
+
+        let replies = await PlayAsync(connection, []string{RequestBody("1", method, "{\"sessionId\":\"public\"}")})
+        let reply = Assert.Single[JsonElement](replies)
+        let number = connection.ConnectionId.ToString(System.Globalization.CultureInfo.InvariantCulture)
+        switch first {
+            case "inactive":
+                Error(reply, "1", code, "no live connection $number")
+            case "token":
+                Error(reply, "1", code, tokenError.Message, "{\"proof\": [1, null]}")
+            case "access":
+                Error(reply, "1", code, "fixture.admitted needs a local connection: stdio, the user-only local socket, or the connection that started the runtime.",
+                    "{\"method\":\"fixture.admitted\"}")
+            case "experimental":
+                Error(reply, "1", code, experimentalError.Message, "{\"field\": \"\\u0078\"}")
+            default:
+                Error(reply, "1", code, "SERVER_SHUTTING_DOWN")
+        }
+        Assert.Equal(expectedHooks, string.Join(",", observed))
+        Assert.Equal(0, calls)
+        Assert.Equal(initialActivity, session.LastActivity)
+        Assert.Null(connection.Client)
+    }
+
+    @Fact
+    public async func ConnectStripsAllTokenMembersAndPublishesClientContextOnlyOnSuccess() Task {
+        let admitted = List[string]()
+        let invoked = List[string]()
+        let contexts = List[ConnectedClient]()
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let negotiate = TaskCompletionSource[JsonElement](TaskCreationOptions.RunContinuationsAsynchronously)
+        let info = "{\"name\":\"client\\u002d1\", \"version\":\"1\"}"
+        let replacement = "{\"name\":\"replacement\"}"
+        let extra = "\"tr\\u0061ce\" : {\"token\":\"nested\", \"n\":1.0e+02},\"duplicate\":1,\"duplicate\":2"
+        let hooks = RequestPipelineHooks{TokenGate: (_, request) -> {
+            if request.Method == "connect" { admitted.Add(request.Message.Parameters!!.GetRawText()) }
+            return nil
+        }}
+        await using let engine = Open([]NativeContractRoute{Route("connect", "server"), Route("fixture.context", "server")}, registry -> {
+            registry.RegisterServer("connect", (args, _) -> {
+                invoked.Add(args.GetRawText())
+                if args.GetProperty("clientInfo").GetProperty("name").GetString() == "replacement" {
+                    return Task.FromException[JsonElement](InvalidOperationException("fixture connect failed"))
+                }
+                entered.SetResult()
+                return negotiate.Task
+            })
+            registry.RegisterServer("fixture.context", (_, _) -> {
+                contexts.Add(Assert.IsType[ConnectedClient](RuntimeContext.CurrentClientRequest.Current))
+                return Task.FromResult(JsonElement.Parse("true"))
+            })
+        }, hooks: hooks)
+        using let connection = engine.OpenConnection()
+        await using let host = DuplexTestHost(connection)
+        let original = "{\"token\":\"first\",\"clientInfo\":$info,\"to\\u006ben\":\"escaped\",$extra,\"token\":\"last\"}"
+        let failed = "{\"clientInfo\":$replacement,\"token\":\"other\"}"
+        let pending = await host.StartRawAsync(RequestBody("1", "connect", original), CancellationToken.None)
+        try {
+            Assert.Same(entered.Task, await Task.WhenAny(entered.Task, pending.Completion))
+            Assert.Null(connection.Client)
+        } finally {
+            negotiate.SetResult(JsonElement.Parse("{\"taskKinds\":[\"server\",\"client\"]}"))
+        }
+        await pending.Completion
+        await host.CaptureAsync(CancellationToken.None)
+        Assert.True(host.TryReadQueuedFrame(out let connected))
+        Assert.Equal("client", connected.GetProperty("result").GetProperty("taskKinds")[1].GetString())
+
+        await host.SendRawAsync(RequestBody("2", "fixture.context"), CancellationToken.None)
+        Assert.True(host.TryReadQueuedFrame(out let firstContext))
+        Assert.True(firstContext.GetProperty("result").GetBoolean())
+        await host.SendRawAsync(RequestBody("3", "connect", failed), CancellationToken.None)
+        Assert.True(host.TryReadQueuedFrame(out let failure))
+        Error(failure, "3", -32603, "Request connect failed with message: fixture connect failed")
+        await host.SendRawAsync(RequestBody("4", "fixture.context"), CancellationToken.None)
+        Assert.True(host.TryReadQueuedFrame(out let secondContext))
+        Assert.True(secondContext.GetProperty("result").GetBoolean())
+
+        Assert.Equal[string]([]string{original, failed}, admitted)
+        Assert.Equal[string]([]string{"{\"clientInfo\":$info,$extra}", "{\"clientInfo\":$replacement}"}, invoked)
+        Assert.Equal(2, contexts.Count)
+        Assert.Equal(info, contexts[0].ClientInfo!!.GetRawText())
+        Assert.True(contexts[0].SupportsClientTasks)
+        Assert.Same(contexts[0], contexts[1])
+        Assert.Same(contexts[0], connection.Client)
+    }
+
+    @Fact
+    public async func HandlerFailuresUseCatalogTextAndOnlyOfflineCarriesData() Task {
+        await using let engine = Open([]NativeContractRoute{
+            Route("fixture.failure", "server"), Route("fixture.offline", "server")
+        }, registry -> {
+            registry.RegisterServer("fixture.failure", (args, _) -> {
+                throw InvalidOperationException(args.GetProperty("detail").GetString())
+            })
+            registry.RegisterServer("fixture.offline", (_, _) -> { throw NativeHandlerErrors.Offline("fixture.invalid") })
+        })
+        using let connection = engine.OpenConnection()
+        let replies = await PlayAsync(connection, []string{
+            RequestBody("1", "fixture.failure", "{\"detail\":\"boom\"}"),
+            RequestBody("2", "fixture.failure", "{\"detail\":\"\"}"),
+            RequestBody("3", "fixture.offline")
+        })
+        let method = StringSlot("method", "fixture.failure")
+        let boom = InterfaceStrings.Format("SX-001", []StringSlot{method, StringSlot("msg", "boom")})
+        Assert.Equal("Request fixture.failure failed with message: boom", boom)
+        Error(replies[0], "1", -32603, boom)
+        let empty = InterfaceStrings.Format("SX-009", []StringSlot{method})
+        Assert.Equal("Request fixture.failure failed unexpectedly without providing any details.", empty)
+        Error(replies[1], "2", -32603, empty)
+        let offline = InterfaceStrings.Format("S02-014")
+        Assert.Equal("OFFLINE", offline)
+        Error(replies[2], "3", -32021, offline, "{\"target\":\"fixture.invalid\"}")
+    }
+
+    @Fact
+    public async func ApplicationFailureIsReturnedAsAnUnsuccessfulResult() Task {
+        let method = "fixture.applicationFailure"
+        let detail = "Could not save \"draft\".\nTry again."
+        await using let engine = Open([]NativeContractRoute{Route(method, "server")}, registry -> {
+            registry.RegisterServer(method, (_, _) -> Task.FromResult(NativeHandlerErrors.ApplicationFailure(detail)))
+        })
+        using let connection = engine.OpenConnection()
+        let replies = await PlayAsync(connection, []string{RequestBody("1", method)})
+        let reply = Assert.Single[JsonElement](replies)
+        Assert.False(reply.TryGetProperty("error", out _))
+        let result = reply.GetProperty("result")
+        Assert.False(result.GetProperty("success").GetBoolean())
+        Assert.Equal(detail, result.GetProperty("error").GetString())
+    }
+
+    @Theory
+    @InlineData(nil)
+    @InlineData("null")
+    @InlineData("{\"detail\": [1, \"\\u0061\"]}")
+    public async func StructuredFailuresPreserveOptionalDataFromDisposedDocuments(data string?) Task {
+        let method = "fixture.structured"
+        await using let engine = Open([]NativeContractRoute{Route(method, "server")}, registry -> {
+            registry.RegisterServer(method, (_, _) -> {
+                if data == nil { throw NativeHandlerErrors.Structured(-32042, "fixture detail") }
+                using let document = JsonDocument.Parse(data)
+                throw NativeHandlerErrors.Structured(-32042, "fixture detail", document.RootElement)
+            })
+        })
+        using let connection = engine.OpenConnection()
+        let replies = await PlayAsync(connection, []string{RequestBody("1", method)})
+        Error(Assert.Single[JsonElement](replies), "1", -32042, "fixture detail", data)
+    }
+
+    @Theory
+    @InlineData("session.extensions.reload", "lifecycle", "shutdown")
+    @InlineData("session.extensions.reload", "lifecycle", "success")
+    @InlineData("fixture.guarded", "barrier", "detach")
+    @InlineData("fixture.guarded", "barrier", "failure")
+    @InlineData("session.eventLog.read", "", "success")
+    public async func SessionGuardsRecheckAdmissionAndDisposeLeases(method string, expectedGuard string, outcome string) Task {
+        let clock = ManualTimeProvider()
+        let entered = TaskCompletionSource[string](TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource[IDisposable?](TaskCreationOptions.RunContinuationsAsynchronously)
+        let enter Func[string, ValueTask[IDisposable?]] = kind -> {
+            entered.SetResult(kind)
+            return ValueTask[IDisposable?](release.Task)
+        }
+        let hooks = RequestPipelineHooks{
+            EnterLifecycleLock: (_, _) -> enter("lifecycle"),
+            EnterSessionBarrier: (_, _) -> enter("barrier")
+        }
+        let lease = FixtureLease()
+        var calls = 0
+        await using let engine = Open([]NativeContractRoute{Route(method, "session", ownerOnly: outcome == "detach")}, registry -> {
+            registry.RegisterSession(method, (_, _, _) -> {
+                calls++
+                Assert.Equal(0, lease.Disposals)
+                if outcome == "failure" { throw InvalidOperationException("fixture failure") }
+                return Task.FromResult(JsonElement.Parse("true"))
+            })
+        }, clock: clock, hooks: hooks)
+        using let connection = engine.OpenConnection(authenticated: true)
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "public")
+        using let attachment = connection.AttachSession(session)
+        let initialActivity = session.LastActivity
+        clock.Advance(TimeSpan.FromSeconds(1))
+
+        await using let host = DuplexTestHost(connection)
+        let pending = await host.StartRawAsync(RequestBody("1", method, "{\"sessionId\":\"public\",\"waitMs\":1}"), CancellationToken.None)
+        try {
+            if expectedGuard != "" {
+                let first = await Task.WhenAny(entered.Task, pending.Completion)
+                Assert.Same(entered.Task, first)
+                Assert.Equal(expectedGuard, await entered.Task)
+                Assert.Equal(0, calls)
+                Assert.Equal(initialActivity, session.LastActivity)
+                if outcome == "shutdown" { engine.BeginShutdownPreparation() }
+                if outcome == "detach" { attachment.Dispose() }
+            }
+        } finally {
+            release.SetResult(lease)
+        }
+        await pending.Completion
+        await host.CaptureAsync(CancellationToken.None)
+        Assert.True(host.TryReadQueuedFrame(out let reply))
+        Assert.Equal(expectedGuard != "", entered.Task.IsCompleted)
+        Assert.Equal(if expectedGuard == "" { 0 } else { 1 }, lease.Disposals)
+        if outcome == "shutdown" || outcome == "detach" {
+            if outcome == "shutdown" {
+                Error(reply, "1", -32000, "SERVER_SHUTTING_DOWN")
+            } else {
+                Error(reply, "1", -32601, "Unhandled method $method")
+            }
+            Assert.Equal(0, calls)
+            Assert.Equal(initialActivity, session.LastActivity)
+        } else {
+            if outcome == "failure" {
+                Error(reply, "1", -32603, "Request $method failed with message: fixture failure")
+            } else {
+                Assert.True(reply.GetProperty("result").GetBoolean())
+            }
+            Assert.Equal(1, calls)
+            Assert.True(session.LastActivity > initialActivity)
+        }
+    }
+
+    @Fact
+    public async func GeneratedLocalAuthorityDoesNotGrantNetworkCallersAccess() Task {
+        var calls = 0
+        await using let engine = Open([]NativeContractRoute{Route("fixture.local", "server", local: true)}, registry -> {
+            registry.RegisterServer("fixture.local", (_, _) -> {
+                calls++
+                return Task.FromResult(JsonElement.Parse("true"))
+            })
+        })
+        using let tcp = engine.OpenConnection(transport: ConnectionTransport.Tcp)
+        let request = []string{RequestBody("1", "fixture.local")}
+        let denied = await PlayAsync(tcp, request)
+        let text = InterfaceStrings.Format("S02-018", []StringSlot{StringSlot("method", "fixture.local")})
+        Assert.Equal("fixture.local needs a local connection: stdio, the user-only local socket, or the connection that started the runtime.", text)
+        Error(Assert.Single[JsonElement](denied), "1", -32022, text, "{\"method\":\"fixture.local\"}")
+        Assert.Equal(0, calls)
+
+        using let stdio = engine.OpenConnection(transport: ConnectionTransport.Stdio)
+        let allowed = await PlayAsync(stdio, request)
+        Assert.True(Assert.Single[JsonElement](allowed).GetProperty("result").GetBoolean())
+        Assert.Equal(1, calls)
+    }
+
+    @Fact
+    public async func ShutdownAllowsStatusDuringPreparationAndDetachOnlyForSupervisedHostsAfterward() Task {
+        let lifecycle = RequestPipelineHooks{DispatchLifecycle: (_, method, _, _) ->
+            if method == "status.get" { NativeResult(Task.FromResult(JsonElement.Parse("{}"))) } else { nil }}
+        await using let engine = Open([]NativeContractRoute{
+            Route("status.get", "server", engineHandled: true), Route("session.detach", "server", engineHandled: true)
+        }, _ -> {}, hooks: lifecycle)
+        using let standard = engine.OpenConnection()
+        using let supervised = engine.OpenConnection(transport: ConnectionTransport.InProcess, supervisedHost: true)
+        engine.BeginShutdownPreparation()
+        let preparing = await PlayAsync(standard, []string{RequestBody("1", "status.get"), RequestBody("2", "fixture.other")})
+        Assert.Equal(JsonValueKind.Object, preparing[0].GetProperty("result").ValueKind)
+        Error(preparing[1], "2", -32000, "SERVER_SHUTTING_DOWN")
+
+        engine.FinishShutdownPreparation()
+        let detach = []string{RequestBody("3", "session.detach")}
+        Error(Assert.Single[JsonElement](await PlayAsync(supervised, detach)), "3", -32601, "Unhandled method session.detach")
+        Error(Assert.Single[JsonElement](await PlayAsync(standard, detach)), "3", -32000, "SERVER_SHUTTING_DOWN")
+    }
+
+    @Fact
+    public async func ShutdownAllowsOnlyOutstandingCorrelatedSettlements() Task {
+        let method = "fixture.settle"
+        var calls = 0
+        await using let engine = Open([]NativeContractRoute{Route(method, "session")}, registry -> {
+            registry.RegisterSession(method, (_, _, _) -> {
+                calls++
+                return Task.FromResult(JsonElement.Parse("true"))
+            })
+        })
+        using let connection = engine.OpenConnection()
+        using let otherConnection = engine.OpenConnection()
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "public")
+        let args = "{\"sessionId\":\"public\"}"
+        let matching = []string{RequestBody("1", method, args)}
+        engine.BeginShutdownPreparation()
+        Error(Assert.Single[JsonElement](await PlayAsync(connection, matching)), "1", -32000, "SERVER_SHUTTING_DOWN")
+
+        using let registration = connection.RegisterSettlement(method, session.PublicId, JsonElement.Parse("1"))
+        engine.FinishShutdownPreparation()
+        let replies = await PlayAsync(connection, []string{
+            RequestBody("1", "fixture.other", args),
+            RequestBody("2", method, args),
+            RequestBody("1", method, "{\"sessionId\":\"other\"}"),
+            RequestBody("\"1\"", method, args),
+            matching[0]
+        })
+        Error(replies[0], "1", -32000, "SERVER_SHUTTING_DOWN")
+        Error(replies[1], "2", -32000, "SERVER_SHUTTING_DOWN")
+        Error(replies[2], "1", -32000, "SERVER_SHUTTING_DOWN")
+        Error(replies[3], "\"1\"", -32000, "SERVER_SHUTTING_DOWN")
+        Assert.True(replies[4].GetProperty("result").GetBoolean())
+        Error(Assert.Single[JsonElement](await PlayAsync(otherConnection, matching)), "1", -32000, "SERVER_SHUTTING_DOWN")
+
+        registration.Dispose()
+        Error(Assert.Single[JsonElement](await PlayAsync(connection, matching)), "1", -32000, "SERVER_SHUTTING_DOWN")
+        Assert.Equal(1, calls)
+    }
+
+    @Fact
+    public async func SettlementAdmissionCanFinishWhileOwnerDisposesTheRegistration() Task {
+        await using let engine = Open([]NativeContractRoute{}, _ -> {})
+        using let connection = engine.OpenConnection()
+        engine.BeginShutdownPreparation()
+        let method = "fixture.settle"
+        let body = RequestBody("\"reply\\u002d1\"", method, "{\"sessionId\":\"public\"}")
+        let request = Assert.IsType[Request](JsonRpcClassifier.Classify(ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(body))))
+        using let message = request.Message
+        using let registration = connection.RegisterSettlement(method, "public", JsonElement.Parse("\"reply-1\""))
+        let ownerGate = Object()
+        let ownerLocked = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        var disposal Task
+        lock engine.SessionGate {
+            disposal = Task.Run(() -> {
+                lock ownerGate {
+                    ownerLocked.SetResult()
+                    registration.Dispose()
+                }
+            })
+            ownerLocked.Task.GetAwaiter().GetResult()
+            // The owner cannot finish disposal until admission releases SessionGate.
+            Assert.Null(RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, request))
+            Assert.False(disposal.IsCompleted)
+        }
+        await disposal
+        Assert.Equal(-32000, RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, request)!!.Code)
+    }
+
+    @Fact
+    public async func PostResponseNotificationFollowsItsResponseOnTheSameWriter() Task {
+        await using let engine = Open([]NativeContractRoute{Route("fixture.notify", "server")}, registry -> {
+            registry.RegisterServer("fixture.notify", (args, _) -> {
+                RuntimeContext.Dispatch.Current!!.NotifyAfterResponse("fixture.notice", args)
+                return Task.FromResult(args)
+            })
+        })
+        using let connection = engine.OpenConnection()
+        await using let transport = DuplexTestHost(connection)
+        // The script's send direction is the runtime's inbound direction in this fixture.
+        let schema = ApiSchemaValidator(JsonElement.Parse("{" +
+            "\"server\":{\"fixture\":{\"notice\":{\"notification\":true,\"params\":{\"type\":\"object\"}}}}," +
+            "\"clientGlobal\":{\"fixture\":{\"notify\":{\"rpcMethod\":\"fixture.notify\"," +
+            "\"params\":{\"type\":\"object\"},\"result\":{\"type\":\"object\"}}}}}"))
+        let script = JsonElement.Parse("[" +
+            "{\"send\":{\"method\":\"fixture.notify\",\"as\":\"first\",\"params\":{\"origin\":\"one\"}}}," +
+            "{\"expectResponse\":{\"to\":\"first\",\"result\":{\"origin\":\"one\"}}}," +
+            "{\"expect\":{\"method\":\"fixture.notice\",\"params\":{\"origin\":\"one\"}}}," +
+            "{\"send\":{\"method\":\"fixture.notify\",\"as\":\"second\",\"params\":{\"origin\":\"two\"}}}," +
+            "{\"expectResponse\":{\"to\":\"second\",\"result\":{\"origin\":\"two\"}}}," +
+            "{\"expect\":{\"method\":\"fixture.notice\",\"params\":{\"origin\":\"two\"}}}," +
+            "{\"exit\":{\"code\":0}}" +
+            "]")
+        let peer = PeerEngine(schema, transport, nil, ManualTimeProvider(), waitForEof: false)
+        let outcome = await peer.RunAsync(script, CancellationToken.None)
+        Assert.Equal(0, outcome.ExitCode)
+        Assert.True(outcome.ExplicitExit)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func OverlappingRequestsKeepTheirStagedActionsSeparate(firstFails bool) Task {
+        let staged = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let postWork = List[string]()
+        let method = "fixture.notify"
+        await using let engine = Open([]NativeContractRoute{Route(method, "server")}, registry -> {
+            registry.RegisterServer(method, async (args, _) -> {
+                let origin = args.GetProperty("origin").GetString()!!
+                let dispatch = RuntimeContext.Dispatch.Current!!
+                dispatch.NotifyAfterResponse("fixture.notice", args)
+                dispatch.RunAfterResponse(_ -> {
+                    postWork.Add(origin)
+                    return Task.CompletedTask
+                })
+                if origin == "first" {
+                    staged.SetResult()
+                    await release.Task
+                    if firstFails { throw InvalidOperationException("fixture failure") }
+                }
+                return args
+            })
+        })
+        using let connection = engine.OpenConnection()
+        await using let host = DuplexTestHost(connection)
+        let first = await host.StartRawAsync(RequestBody("1", method, "{\"origin\":\"first\"}"), CancellationToken.None)
+        try {
+            let ready = await Task.WhenAny(staged.Task, first.Completion)
+            Assert.Same(staged.Task, ready)
+            await host.SendRawAsync(RequestBody("2", method, "{\"origin\":\"second\"}"), CancellationToken.None)
+            AssertCompletionPair(host, "second", 2)
+            Assert.Equal("second", Assert.Single[string](postWork))
+        } finally {
+            release.SetResult()
+        }
+        await first.Completion
+        await host.CaptureAsync(CancellationToken.None)
+        if firstFails {
+            Assert.True(host.TryReadQueuedFrame(out let error))
+            Error(error, "1", -32603, "Request $method failed with message: fixture failure")
+            Assert.False(host.TryReadQueuedFrame(out _))
+            Assert.Equal("second", Assert.Single[string](postWork))
+        } else {
+            AssertCompletionPair(host, "first")
+            Assert.Equal[string]([]string{"second", "first"}, postWork)
+        }
+    }
+
+    @Fact
+    public async func WireRejectsDuplicateAndRunsOtherRequestsBeforeFirstCompletes() Task {
+        let started = Signal()
+        let release = Signal()
+        let method = "fixture.wait"
+        await using let engine = Open([]NativeContractRoute{Route(method, "server")}, registry -> {
+            registry.RegisterServer(method, async (args, token) -> {
+                if args.GetProperty("hold").GetBoolean() {
+                    started.SetResult()
+                    await release.Task.WaitAsync(token)
+                }
+                return args
+            })
+        })
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection, budget: RetainedBytesBudget(9000L))
+        await host.SendAsync(RequestBody("10", method, "{\"hold\":true}"))
+        await started.Task.WaitAsync(HangLimit)
+        await host.SendAsync(RequestBody("1e1", method, "{\"hold\":false}"))
+        Error(await host.ReadAsync(), "1e1", -32600, "Duplicate in-flight request id")
+        let padding = String('x', 1000)
+        await host.SendAsync(RequestBody("10.0", method, "{\"padding\":\"$padding\"}"))
+        Error(await host.ReadAsync(), "10.0", -32600, "Duplicate in-flight request id")
+        await host.SendAsync(RequestBody("\"10\"", method, "{\"hold\":false}"))
+        Assert.Equal("10", (await host.ReadAsync()).GetProperty("id").GetString())
+        release.SetResult()
+        Assert.Equal(10, (await host.ReadAsync()).GetProperty("id").GetInt32())
+        await host.SendAsync(RequestBody("10", method, "{\"hold\":false}"))
+        Assert.False((await host.ReadAsync()).GetProperty("result").GetProperty("hold").GetBoolean())
+    }
+
+    @Theory
+    @InlineData("waiting")
+    @InlineData("linked")
+    @InlineData("committed")
+    @InlineData("admission")
+    @InlineData("admission-fault")
+    public async func WireCancellationRespectsAdmissionAndCommit(stage string) Task {
+        let cancelledText = InterfaceStrings.Format("SX-004", 2)
+        Assert.Equal("Request cancelled", cancelledText)
+        let entered = Signal()
+        let release = Signal()
+        let observed = Signal()
+        let dispatched = Signal()
+        let postResponse = TaskCompletionSource[CancellationToken](TaskCreationOptions.RunContinuationsAsynchronously)
+        let cancelMethod = "$/cancelRequest"
+        let method = "fixture.wait"
+        let atAdmission = stage is "admission" or "admission-fault"
+        let hooks = RequestPipelineHooks{
+            EnterSessionBarrier: async (_, token) -> {
+                if atAdmission {
+                    entered.SetResult()
+                    await release.Task.WaitAsync(token)
+                    if stage == "admission-fault" {
+                        throw OperationCanceledException("Unrelated admission failure")
+                    }
+                }
+                return nil
+            },
+            OnNotification: (name, _, _) -> {
+                if name == cancelMethod { observed.SetResult() }
+                return Task.CompletedTask
+            }
+        }
+        await using let engine = Open([]NativeContractRoute{Route(method, "session")}, registry -> {
+            registry.RegisterSession(method, async (_, _, token) -> {
+                using let child = stage == "linked" ? CancellationTokenSource.CreateLinkedTokenSource(token) : nil
+                if stage == "committed" {
+                    RuntimeContext.Dispatch.Current!!.RunAfterResponse(ownerToken -> {
+                        ownerToken.ThrowIfCancellationRequested()
+                        postResponse.SetResult(ownerToken)
+                        return Task.CompletedTask
+                    })
+                }
+                dispatched.SetResult()
+                entered.SetResult()
+                try {
+                    await release.Task.WaitAsync(child?.Token ?? token)
+                } catch (OperationCanceledException) when (stage == "committed") {
+                    // This test method committed before it began waiting.
+                }
+                return JsonElement.Parse("true")
+            })
+        }, hooks: hooks)
+        using let connection = engine.OpenConnection()
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "fixture")
+        await using let host = WireHost(connection)
+        await host.SendAsync(RequestBody("\"req\"", method, "{\"sessionId\":\"fixture\"}"))
+        await entered.Task.WaitAsync(HangLimit)
+        await host.SendAsync(Notice(cancelMethod, "{\"id\":\"re\\u0071\"}"))
+        await observed.Task.WaitAsync(HangLimit)
+        if atAdmission {
+            Assert.False(dispatched.Task.IsCompleted)
+            Assert.False(host.HasFrame())
+            release.SetResult()
+        }
+        let reply = await host.ReadAsync()
+        if stage == "committed" {
+            Assert.True(reply.GetProperty("result").GetBoolean())
+            Assert.Equal(connection.Tasks.Token, await postResponse.Task.WaitAsync(HangLimit))
+        } else if stage == "admission-fault" {
+            Error(reply, "\"req\"", -32603, "Request $method failed with message: Unrelated admission failure")
+        } else {
+            Error(reply, "\"req\"", -32800, cancelledText)
+        }
+        Assert.Equal(!atAdmission, dispatched.Task.IsCompleted)
+    }
+
+    @Fact
+    public async func DelayedCancellationCannotReachAReusedId() Task {
+        let blocked = Signal()
+        let unblock = Signal()
+        let cancelled = Signal()
+        let entered = Signal()
+        let finish = Signal()
+        let hooks = RequestPipelineHooks{OnNotification: (name, _, token) -> {
+            if name == "fixture.block" {
+                blocked.SetResult()
+                return unblock.Task.WaitAsync(token)
+            }
+            cancelled.SetResult()
+            return Task.CompletedTask
+        }}
+        let method = "fixture.wait"
+        await using let engine = Open([]NativeContractRoute{Route(method, "server")}, registry -> {
+            registry.RegisterServer(method, async (args, token) -> {
+                if args.GetProperty("hold").GetBoolean() {
+                    entered.SetResult()
+                    await finish.Task.WaitAsync(token)
+                }
+                return args
+            })
+        }, hooks: hooks)
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection)
+        await host.SendAsync(RequestBody("1", method, "{\"hold\":false}"))
+        let _ = await host.ReadAsync()
+        await host.SendAsync(Notice("fixture.block", "{}"))
+        await blocked.Task.WaitAsync(HangLimit)
+        await host.SendAsync(Notice("$/cancelRequest", "{\"id\":1}"))
+        await host.SendAsync(RequestBody("1", method, "{\"hold\":true}"))
+        await entered.Task.WaitAsync(HangLimit)
+        unblock.SetResult()
+        await cancelled.Task.WaitAsync(HangLimit)
+        finish.SetResult()
+        Assert.True((await host.ReadAsync()).GetProperty("result").GetProperty("hold").GetBoolean())
+        await host.FinishInputAsync()
+        Assert.False(host.HasFrame())
+    }
+
+    @Fact
+    public async func WireProcessesOneThousandNotificationsInOrderWhileRequestsInterleave() Task {
+        let first = Signal()
+        let release = Signal()
+        let seen = List[int32]()
+        let method = "fixture.wait"
+        let noticed = Signal()
+        let hooks = RequestPipelineHooks{OnNotification: (name, args, _) -> {
+            if name == "fixture.notice" {
+                seen.Add(args.GetValueOrDefault().GetProperty("index").GetInt32())
+                if seen.Count == 1000 { noticed.SetResult() }
+            }
+            return Task.CompletedTask
+        }}
+        await using let engine = Open([]NativeContractRoute{Route(method, "server")}, registry -> {
+            registry.RegisterServer(method, async (args, token) -> {
+                if args.GetProperty("hold").GetBoolean() {
+                    first.SetResult()
+                    await release.Task.WaitAsync(token)
+                }
+                return args
+            })
+        }, hooks: hooks)
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection)
+        await host.SendAsync(RequestBody("1", method, "{\"hold\":true}"))
+        await first.Task.WaitAsync(HangLimit)
+        for i in 0 ... 1000 {
+            if i == 500 { await host.SendAsync(RequestBody("2", method, "{\"hold\":false}")) }
+            await host.SendAsync(Notice("fixture.notice", "{\"index\":$i}"))
+        }
+        await noticed.Task.WaitAsync(HangLimit)
+        for i in 0 ... 1000 { Assert.Equal(i, seen[i]) }
+        Assert.Equal(2, (await host.ReadAsync()).GetProperty("id").GetInt32())
+        release.SetResult()
+        Assert.Equal(1, (await host.ReadAsync()).GetProperty("id").GetInt32())
+        await host.FinishInputAsync()
+        Assert.False(host.HasFrame())
+    }
+
+    @Fact
+    public async func WireMatchesTenThousandImmediateCallbackRepliesAndPreservesIssueOrder() Task {
+        var next = 1L
+        let method = "fixture.callback"
+        await using let engine = OpenCallbacks(method)
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection, frame -> {
+            let id = frame.GetProperty("id").GetInt64()
+            Assert.Equal(next, id)
+            next += 1L
+            Assert.Equal("session", frame.GetProperty("params").GetProperty("sessionId").GetString())
+            Assert.Equal(method, frame.GetProperty("method").GetString())
+            return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$id}"
+        })
+        // A loop with multiple outstanding calls exercises issue order; the
+        // sink replies from the write itself, without a test-side read step.
+        let pending = List[Task[int64]]()
+        for i in 0 ... 10000 {
+            pending.Add(Call(connection, method))
+            if pending.Count == 25 {
+                let results = await Task.WhenAll(pending).WaitAsync(HangLimit)
+                for j in 0 ... results.Length { Assert.Equal(int64(i - 23 + j), results[j]) }
+                pending.Clear()
+            }
+        }
+        Assert.Equal(10001L, next)
+        Assert.Equal(0, connection.PendingCallbacks)
+    }
+
+    @Fact
+    public async func CallbackFailuresUseFallbackAndCancellationSuppressesLateReplies() Task {
+        let method = "fixture.callback"
+        await using let engine = OpenCallbacks(method)
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection)
+        for id in 1 ... 3 {
+            let pending = engine.Requests.InvokeCallbackAsync(connection.ConnectionId, method, default(JsonElement), "s",
+                Decode, failure -> {
+                    Assert.Equal("callback failed", failure.Message)
+                    Assert.NotNull(failure.Error)
+                    let error = failure.Error.GetValueOrDefault()
+                    Assert.Equal(-42, error.GetProperty("code").GetInt32())
+                    Assert.Equal("remote", error.GetProperty("message").GetString())
+                    Assert.Equal(id == 2, error.TryGetProperty("data", out let data))
+                    if id == 2 { Assert.Equal(JsonValueKind.Null, data.ValueKind) }
+                    return 99L
+                }, CancellationToken.None)
+            Assert.Equal(id, (await host.ReadAsync()).GetProperty("id").GetInt32())
+            let dataText = id == 2 ? ",\"data\":null" : ""
+            await host.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-42,\"message\":\"remote\"$dataText}}")
+            Assert.Equal(99L, await pending.WaitAsync(HangLimit))
+        }
+        using let settledToken = CancellationTokenSource()
+        let invalid = engine.Requests.InvokeCallbackAsync(connection.ConnectionId, method, default(JsonElement), "s",
+            Decode, failure -> {
+                Assert.NotNull(failure.DecodeError)
+                return -1L
+            }, settledToken.Token)
+        Assert.Equal(3, (await host.ReadAsync()).GetProperty("id").GetInt32())
+        await host.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":false}")
+        Assert.Equal(-1L, await invalid.WaitAsync(HangLimit))
+        settledToken.Cancel()
+        using let stop = CancellationTokenSource()
+        let cancelled = Call(connection, method, stop.Token)
+        Assert.Equal(4, (await host.ReadAsync()).GetProperty("id").GetInt32())
+        stop.Cancel()
+        let cancel = await host.ReadAsync()
+        Assert.Equal("$/cancelRequest", cancel.GetProperty("method").GetString())
+        Assert.Equal(4, cancel.GetProperty("params").GetProperty("id").GetInt32())
+        Assert.False(cancel.TryGetProperty("id", out _))
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> cancelled.WaitAsync(HangLimit))
+        await host.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":99}")
+        let next = Call(connection, method)
+        Assert.Equal(5, (await host.ReadAsync()).GetProperty("id").GetInt32())
+        await host.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":5}")
+        Assert.Equal(5L, await next.WaitAsync(HangLimit))
+        Assert.Equal(0, connection.PendingCallbacks)
+    }
+
+    @Fact
+    public async func ClosingCancelsInboundAndCallbackAndRefusesFutureCalls() Task {
+        let started = Signal()
+        let stopped = Signal()
+        let method = "fixture.callback"
+        await using let engine = Open([]NativeContractRoute{Route(method, "clientSession"), Route("fixture.wait", "server")}, registry -> {
+            registry.RegisterOutbound("clientSession", method)
+            registry.RegisterServer("fixture.wait", async (_, token) -> {
+                started.SetResult()
+                try { await Signal().Task.WaitAsync(token) }
+                finally { stopped.SetResult() }
+                return default(JsonElement)
+            })
+        })
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection)
+        await host.SendAsync(RequestBody("1", "fixture.wait"))
+        await started.Task.WaitAsync(HangLimit)
+        let pending = Call(connection, method)
+        Assert.Equal(1, (await host.ReadAsync()).GetProperty("id").GetInt32())
+        connection.Dispose()
+        await stopped.Task.WaitAsync(HangLimit)
+        await CallbackError(pending, -32096, "connection closed")
+        await CallbackError(Call(connection, method), -32096, "no live connection ${connection.ConnectionId}")
+        Assert.Equal(0, connection.PendingCallbacks)
+
+        using let gated = engine.OpenConnection(tokenRequired: true)
+        await using let gatedHost = WireHost(gated)
+        await CallbackError(Call(gated, method), -32001, "AUTHENTICATION_REQUIRED")
+        Assert.False(gatedHost.HasFrame())
+    }
+
+    @Fact
+    public async func SealedWriterClosesOwnerAndRacesPreserveTheFirstDecision() Task {
+        let method = "fixture.callback"
+        await using let engine = OpenCallbacks(method)
+        let random = Random(2305)
+        for i in 0 ... 12 {
+            using let connection = engine.OpenConnection()
+            await using let host = WireHost(connection)
+            Assert.True(connection.RequestOutput.Complete())
+            let raceStart = Signal()
+            let issue Func[Task[int64]] = async () -> {
+                await raceStart.Task
+                return await Call(connection, method)
+            }
+            let close Func[Task] = async () -> {
+                await raceStart.Task
+                connection.Dispose()
+            }
+            let ownerFirst = random.Next(2) == 0
+            let concurrent = i > 0
+            var result Task[int64]
+            var closing = Task.CompletedTask
+            if concurrent && ownerFirst {
+                closing = close()
+                result = issue()
+            } else {
+                result = issue()
+                if concurrent { closing = close() }
+            }
+            raceStart.SetResult()
+            await closing.WaitAsync(HangLimit)
+            let error = await Assert.ThrowsAsync[StructuredRequestException](() -> result.WaitAsync(HangLimit))
+            let expected = connection.CloseReason == ConnectionCloseReason.WriterRefused ? "connection closed" :
+                "no live connection ${connection.ConnectionId}"
+            Assert.Equal(-32096, error.Error.Code)
+            Assert.Equal(expected, error.Error.Message)
+            if !concurrent { Assert.Equal(ConnectionCloseReason.WriterRefused, connection.CloseReason.GetValueOrDefault()) }
+            let decision = connection.CloseReason
+            connection.Dispose()
+            Assert.Equal(decision, connection.CloseReason)
+            Assert.Equal(0, connection.PendingCallbacks)
+            Assert.False(host.HasFrame())
+        }
+    }
+
+    @Fact
+    public async func FatalDrainWritesEarlierReplyBeforeFinalFrameAndRefusesCallbacks() Task {
+        let flushStarted = TaskCompletionSource[CancellationToken](TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseFlush = Signal()
+        let flushed = Signal()
+        let admissionStarted = Signal()
+        let releaseAdmission = Signal()
+        let releasePostWork = Signal()
+        let dispatched = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let clock = FatalDeadlineClock()
+        let callback = "fixture.callback"
+        let inbound = "fixture.inbound"
+        let hooks = RequestPipelineHooks{
+            EnterSessionBarrier: async (_, token) -> {
+                admissionStarted.SetResult()
+                await releaseAdmission.Task.WaitAsync(token)
+                return nil
+            },
+            OnRejected: _ -> { let _ = dispatched.TrySetResult(false) }
+        }
+        await using let engine = Open([]NativeContractRoute{Route(callback, "clientSession"), Route(inbound, "session")}, registry -> {
+            registry.RegisterOutbound("clientSession", callback)
+            registry.RegisterSession(inbound, (_, _, token) -> {
+                token.ThrowIfCancellationRequested()
+                RuntimeContext.Dispatch.Current!!.RunAfterResponse(stop -> releasePostWork.Task.WaitAsync(stop))
+                dispatched.SetResult(true)
+                return Task.FromResult(JsonElement.Parse("true"))
+            })
+        }, hooks: hooks)
+        using let connection = engine.OpenConnection()
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "fixture")
+        let flushOnSignal Func[CancellationToken, Task] = async (token) -> {
+            flushStarted.SetResult(token)
+            await releaseFlush.Task.WaitAsync(token)
+            flushed.SetResult()
+        }
+        await using let host = WireHost(connection, flush: flushOnSignal, flushAfterFrames: 2, clock: clock)
+        let oversizedId = String('x', Limits.MaxRawRequestIdBytes)
+        try {
+            await host.SendAsync(RequestBody("1", inbound, "{\"sessionId\":\"fixture\"}"))
+            await admissionStarted.Task.WaitAsync(HangLimit)
+            await host.SendAsync(RequestBody("\"$oversizedId\"", "unused"))
+            await clock.Armed.Task.WaitAsync(HangLimit)
+            await CallbackError(Call(connection, callback), -32096, "no live connection ${connection.ConnectionId}")
+            connection.Dispose()
+            Assert.Equal(ConnectionCloseReason.FatalFrame, connection.CloseReason.GetValueOrDefault())
+            Assert.Equal(0, connection.PendingCallbacks)
+            releaseAdmission.SetResult()
+            Assert.True(await dispatched.Task.WaitAsync(HangLimit))
+            Assert.Equal("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":true}", (await host.ReadAsync()).GetRawText())
+            Error(await host.ReadAsync(), "null", -32600, "Message id exceeds 4096 bytes",
+                "{\"limit\":\"id\",\"max\":4096}")
+            let writerToken = await flushStarted.Task.WaitAsync(HangLimit)
+            Assert.True(connection.IsOpen())
+            Assert.False(writerToken.IsCancellationRequested)
+            Assert.False(flushed.Task.IsCompleted)
+        } finally {
+            let _ = releaseAdmission.TrySetResult()
+            releasePostWork.SetResult()
+            releaseFlush.SetResult()
+        }
+        await flushed.Task.WaitAsync(HangLimit)
+        await host.FinishInputAsync()
+        Assert.False(connection.IsOpen())
+        Assert.False(host.HasFrame())
+    }
+
+    @Fact
+    public async func FatalDrainDeadlineClosesAndCancelsUnansweredRequest() Task {
+        let started = Signal()
+        let finished = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = Signal()
+        let clock = FatalDeadlineClock()
+        let inbound = "fixture.inbound"
+        await using let engine = Open([]NativeContractRoute{Route(inbound, "server")}, registry -> {
+            registry.RegisterServer(inbound, async (_, token) -> {
+                started.SetResult()
+                try { await release.Task.WaitAsync(token) }
+                finally { finished.SetResult(token.IsCancellationRequested) }
+                return JsonElement.Parse("true")
+            })
+        })
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection, clock: clock)
+        try {
+            await host.SendAsync(RequestBody("1", inbound))
+            await started.Task.WaitAsync(HangLimit)
+            let oversizedId = String('x', Limits.MaxRawRequestIdBytes)
+            await host.SendAsync(RequestBody("\"$oversizedId\"", "unused"))
+            await clock.Armed.Task.WaitAsync(HangLimit)
+            clock.Advance(Limits.FatalLimitFlushTimeout - TimeSpan.FromTicks(1))
+            Assert.True(connection.IsOpen())
+            Assert.False(finished.Task.IsCompleted)
+            Assert.False(host.HasFrame())
+
+            clock.Advance(TimeSpan.FromTicks(1))
+            await host.FinishInputAsync()
+            Assert.True(await finished.Task.WaitAsync(HangLimit))
+            Assert.False(connection.IsOpen())
+            Assert.False(host.HasFrame())
+        } finally {
+            release.SetResult()
+        }
+    }
+
+    private let HangLimit TimeSpan = TimeSpan.FromSeconds(15)
+
+    private func Signal() TaskCompletionSource -> TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+    private func Notice(method string, args string) string ->
+        "{\"jsonrpc\":\"2.0\",\"method\":\"$method\",\"params\":$args}"
+
+    private func OpenCallbacks(method string) EngineScope ->
+        Open([]NativeContractRoute{Route(method, "clientSession")}, registry -> registry.RegisterOutbound("clientSession", method))
+
+    private func Decode(result JsonElement) int64 {
+        if result.ValueKind == JsonValueKind.Number && result.TryGetInt64(out let value) { return value }
+        throw JsonException("Invalid fixture result.")
+    }
+
+    private func Call(connection ConnectionScope, method string, token CancellationToken = default(CancellationToken)) Task[int64] ->
+        connection.Engine.Requests.InvokeCallbackAsync(connection.ConnectionId, method,
+            JsonElement.Parse("{\"sessionId\":\"not-the-binding\"}"), "session", Decode,
+            _ -> throw InvalidOperationException("Unexpected fallback."), token)
+
+    private async func CallbackError(call Task[int64], code int32, message string) Task {
+        let error = await Assert.ThrowsAsync[StructuredRequestException](() -> call.WaitAsync(HangLimit))
+        Assert.Equal(code, error.Error.Code)
+        Assert.Equal(message, error.Error.Message)
+    }
+
+    private class FatalDeadlineClock : TimeProvider {
+        private let clock ManualTimeProvider = ManualTimeProvider()
+        internal let Armed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        internal func Advance(delta TimeSpan) -> clock.Advance(delta)
+        public override func GetUtcNow() DateTimeOffset -> clock.GetUtcNow()
+        public override func GetTimestamp() int64 -> clock.GetTimestamp()
+        public override prop TimestampFrequency int64 { get -> clock.TimestampFrequency }
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            let timer = clock.CreateTimer(callback, state, dueTime, period)
+            if dueTime == Limits.FatalLimitFlushTimeout { let _ = Armed.TrySetResult() }
+            return timer
+        }
+    }
+
+    private class WireHost : IOutboundFrameSink, IAsyncDisposable {
+        private let pipe Pipe = Pipe()
+        private let frames Channel[JsonElement] = Channel.CreateUnbounded[JsonElement]()
+        private let connection ConnectionScope
+        private let reply Func[JsonElement, string?]?
+        private let flush Func[CancellationToken, Task]?
+        private let flushAfterFrames int32
+        private var written int32
+        private let running Task
+        private let hangLimit TimeSpan = TimeSpan.FromSeconds(15)
+        private var inputCompleted bool
+
+        internal init(connection ConnectionScope, reply Func[JsonElement, string?]? = nil, budget RetainedBytesBudget? = nil,
+            flush Func[CancellationToken, Task]? = nil, flushAfterFrames int32 = 1, clock TimeProvider? = nil) {
+            this.connection = connection
+            this.reply = reply
+            this.flush = flush
+            this.flushAfterFrames = flushAfterFrames
+            running = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, this, clock ?? ManualTimeProvider(), () -> {},
+                CancellationToken.None, budget)
+        }
+
+        internal async func SendAsync(body string) Task {
+            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(body + "\n")).AsTask().WaitAsync(hangLimit)
+        }
+
+        internal func ReadAsync() Task[JsonElement] -> frames.Reader.ReadAsync().AsTask().WaitAsync(hangLimit)
+        internal func HasFrame() bool -> frames.Reader.TryPeek(out _)
+
+        public async func WriteFrameAsync(frame ReadOnlyMemory[uint8], token CancellationToken) ValueTask {
+            let value = JsonElement.Parse(frame.Span)
+            written += 1
+            if let answer = reply?.Invoke(value) { await SendAsync(answer) }
+            else { Assert.True(frames.Writer.TryWrite(value)) }
+        }
+
+        public func FlushAsync(token CancellationToken) ValueTask {
+            if written >= flushAfterFrames {
+                if let run = flush { return ValueTask(run.Invoke(token)) }
+            }
+            return ValueTask.CompletedTask
+        }
+
+        internal async func FinishInputAsync() Task {
+            if !inputCompleted {
+                inputCompleted = true
+                await pipe.Writer.CompleteAsync()
+            }
+            await running.WaitAsync(hangLimit)
+        }
+
+        public async func DisposeAsync() ValueTask {
+            connection.Dispose()
+            try { await FinishInputAsync() } catch (OperationCanceledException) {}
+        }
+    }
+
+    private func AssertCompletionPair(host DuplexTestHost, origin string, id int32 = 1) {
+        Assert.True(host.TryReadQueuedFrame(out let reply))
+        Assert.Equal(id, reply.GetProperty("id").GetInt32())
+        Assert.Equal(origin, reply.GetProperty("result").GetProperty("origin").GetString())
+        Assert.True(host.TryReadQueuedFrame(out let notice))
+        Assert.Equal("fixture.notice", notice.GetProperty("method").GetString())
+        Assert.Equal(origin, notice.GetProperty("params").GetProperty("origin").GetString())
+        Assert.False(host.TryReadQueuedFrame(out _))
+    }
+
+    private func Route(method string, methodScope string, local bool = false, engineHandled bool = false,
+                       ownerOnly bool = false) NativeContractRoute ->
+        NativeContractRoute(method, methodScope, method, true, nil, ContractAccess(local, false, ownerOnly),
+            "stable", "fixture", "public", engineHandled)
+
+    private func Open(routes []NativeContractRoute, register Action[NativeHandlerRegistry], clock TimeProvider? = nil,
+                      hooks RequestPipelineHooks? = nil) EngineScope {
+        let registry = SeamRegistry()
+        let fixture = Fixtures(register)
+        registry.SessionConstruction.Register(fixture)
+        registry.SessionControl.Register(fixture)
+        registry.NativeSessionExecution.Register(fixture)
+        registry.MethodInvocation.Register(fixture)
+        registry.LifecycleProvider.Register(fixture)
+        registry.NativeHandlerRegistrars.Register(fixture)
+        registry.Build()
+        return ProcessScope(registry).OpenEngine(LaunchConfiguration(), contract: routes, clock: clock, requestHooks: hooks)
+    }
+
+    private func RequestBody(id string, method string, args string = "{}") string ->
+        "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$args}"
+
+    private func Error(response JsonElement, id string, code int32, message string, data string? = nil) {
+        Assert.Equal("2.0", response.GetProperty("jsonrpc").GetString())
+        Assert.Equal(id, response.GetProperty("id").GetRawText())
+        Assert.False(response.TryGetProperty("result", out _))
+        let error = response.GetProperty("error")
+        Assert.Equal(code, error.GetProperty("code").GetInt32())
+        Assert.Equal(message, error.GetProperty("message").GetString())
+        Assert.Equal(data != nil, error.TryGetProperty("data", out let actual))
+        if data != nil { Assert.Equal(data, actual.GetRawText()) }
+    }
+
+    private async func PlayAsync(connection ConnectionScope, requests []string) Task[List[JsonElement]] {
+        await using let host = DuplexTestHost(connection)
+        for body in requests {
+            await host.SendRawAsync(body, CancellationToken.None)
+        }
+        let frames = List[JsonElement]()
+        while host.TryReadQueuedFrame(out let frame) { frames.Add(frame) }
+        return frames
+    }
+
+    private class DuplexTestHost : IPeerTransport {
+        private let connection ConnectionScope
+        private let tasks OwnedTaskScope = OwnedTaskScope()
+        private let toRuntime InProcessFrameSink
+        private let inbound Channel[ReadOnlyMemory[uint8]] = Channel.CreateUnbounded[ReadOnlyMemory[uint8]]()
+        private let outbound Channel[ReadOnlyMemory[uint8]] = Channel.CreateUnbounded[ReadOnlyMemory[uint8]]()
+        private let peerFrames Queue[JsonElement] = Queue[JsonElement]()
+        private let writer OutboundFrameWriter
+        private var closed bool
+
+        internal init(connection ConnectionScope) {
+            this.connection = connection
+            toRuntime = InProcessFrameSink(frame -> { Assert.True(inbound.Writer.TryWrite(frame)) })
+            let toPeer = InProcessFrameSink(frame -> { Assert.True(outbound.Writer.TryWrite(frame)) })
+            writer = OutboundFrameWriter(tasks, IdentityEncoder(), toPeer, error -> { let _ = outbound.Writer.TryComplete(error) })
+        }
+
+        internal async func StartRawAsync(body string, token CancellationToken) Task[OwnedTaskHandle] {
+            await toRuntime.WriteFrameAsync(ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(body)), token)
+            let bytes = await inbound.Reader.ReadAsync(token)
+            let request = Assert.IsType[Request](JsonRpcClassifier.Classify(bytes))
+            return connection.Engine.Requests.Start(connection, request, writer, token)
+        }
+
+        internal async func SendRawAsync(body string, token CancellationToken) Task {
+            let pending = await StartRawAsync(body, token)
+            await pending.Completion
+            await CaptureAsync(token)
+        }
+
+        internal async func CaptureAsync(token CancellationToken) Task {
+            // An empty body marks the writer reaching this fixture's read boundary.
+            // This makes a missing frame fail the script without waiting on a wall clock.
+            Assert.True(writer.TryEnqueue(default(ReadOnlyMemory[uint8])))
+            while true {
+                let frame = await outbound.Reader.ReadAsync(token)
+                if frame.IsEmpty { return }
+                peerFrames.Enqueue(JsonElement.Parse(frame.Span))
+            }
+        }
+
+        public func IsClosed() bool -> closed
+        public func GetDisconnectToken() CancellationToken -> tasks.Token
+        public func TryReadQueuedFrame(out frame JsonElement) bool -> peerFrames.TryDequeue(out frame)
+        public func WriteFrameAsync(frame JsonElement, token CancellationToken) Task -> SendRawAsync(frame.GetRawText(), token)
+
+        public func ReadFrameAsync(token CancellationToken) Task[JsonElement] {
+            token.ThrowIfCancellationRequested()
+            let _ = TryReadQueuedFrame(out let frame)
+            return Task.FromResult(frame)
+        }
+
+        public func CheckQuietAsync(duration TimeSpan, clock TimeProvider, token CancellationToken) Task { throw NotSupportedException() }
+        public func WriteStdoutLineAsync(text string, token CancellationToken) Task { throw NotSupportedException() }
+        public func WriteStderrLineAsync(text string, token CancellationToken) Task { throw NotSupportedException() }
+
+        public async func CloseTransportAsync(token CancellationToken) Task {
+            if closed { return }
+            closed = true
+            let _ = writer.Complete()
+            await writer.Completion.WaitAsync(token)
+        }
+
+        public async func DisposeAsync() ValueTask {
+            try {
+                await CloseTransportAsync(CancellationToken.None)
+            } finally {
+                await tasks.DisposeAsync()
+            }
+        }
+    }
+
+    private class Fixtures : ISessionConstruction, ISessionControl, INativeSessionExecution, IMethodInvocation,
+                             ILifecycleProvider, INativeHandlerRegistrar {
+        private let register Action[NativeHandlerRegistry]
+        internal init(register Action[NativeHandlerRegistry]) { this.register = register }
+        public prop FeatureId string -> "fixture"
+        public func RegisterNativeHandlers(registry NativeHandlerRegistry) -> register(registry)
+    }
+
+    private class IdentityEncoder : IFrameEncoder {
+        public func Encode(body ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] -> body
+    }
+
+    private class FixtureLease : IDisposable {
+        internal prop Disposals int32 { get; private set; }
+        public func Dispose() { Disposals++ }
+    }
+}

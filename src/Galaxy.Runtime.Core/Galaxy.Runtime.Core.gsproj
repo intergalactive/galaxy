@@ -9,6 +9,7 @@
   <ItemGroup>
     <EmbeddedResource Include="FeatureFlags/catalog.txt" LogicalName="Galaxy.FeatureFlags.catalog" />
     <ProjectReference Include="..\Galaxy.Base\Galaxy.Base.gsproj" />
+    <ProjectReference Include="..\Galaxy.Base.Strings\Galaxy.Base.Strings.gsproj" />
     <ProjectReference Include="..\Galaxy.Contracts\Galaxy.Contracts.gsproj" />
   </ItemGroup>
 

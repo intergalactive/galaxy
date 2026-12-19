@@ -13,6 +13,7 @@ import System.Buffers
 import System.Diagnostics
 import System.Diagnostics.CodeAnalysis
 import System.IO
+import System.IO.Pipelines
 import System.Runtime.CompilerServices
 import System.Text
 import System.Text.Json
@@ -423,6 +424,33 @@ public class HostEventTests {
         Assert.False(sent.GetProperty("payload").TryGetProperty("clientInfo", out _))
         Assert.Equal("file_watch", (await Next(frames)).GetProperty("kind").GetString())
         Assert.Equal("pairing_offer_closed", (await Next(frames)).GetProperty("kind").GetString())
+    }
+
+    @Fact
+    public async func FramedWriterDrainsBufferedHostEventsAndWakesAttachedSessions() Task {
+        let process = NewProcess()
+        await using let engine = process.OpenEngine(Launch())
+        using let connection = engine.OpenConnection()
+        using let session = engine.OpenSession(CancellationToken.None)
+        using let attachment = connection.AttachSession(session)
+        using let host = session.HostEvents.Register(false)
+        Assert.True(process.HostEvents.TryPublish(HostEvent("file_watch", JsonElement.Parse("1"), nil, connection)))
+        Assert.True(session.TryPublishHostEvent("task_transition", JsonElement.Parse("2")))
+        await PumpBarrier(engine)
+
+        let pipe = Pipe()
+        let frames = Channel.CreateUnbounded[ReadOnlyMemory[uint8]]()
+        let sink = InProcessFrameSink(frame -> { let _ = frames.Writer.TryWrite(frame) })
+        let run = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, sink, TimeProvider.System, () -> {}, CancellationToken.None)
+        try {
+            Assert.Throws[InvalidOperationException](() -> { let _ = connection.StartWriter(IdentityEncoder(), sink, UnexpectedFatal) })
+            Assert.Equal(1, (await Next(frames.Reader)).GetProperty("payload").GetInt32())
+            Assert.Equal(2, (await Next(frames.Reader)).GetProperty("payload").GetInt32())
+        } finally {
+            pipe.Writer.Complete()
+            await run.WaitAsync(watchdog)
+        }
+        Assert.False(frames.Reader.TryRead(out _))
     }
 
     @Fact

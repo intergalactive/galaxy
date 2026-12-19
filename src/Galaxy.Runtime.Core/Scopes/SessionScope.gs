@@ -9,7 +9,6 @@ import System.Threading.Tasks
 
 internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let Engine EngineScope
-    internal let PublicId string
     internal let CallerCancellation CancellationToken
     internal let HostEvents SessionHostEvents
     internal let Attachments WeakConnectionIndex = WeakConnectionIndex()
@@ -18,20 +17,26 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let Tasks OwnedTaskScope
     internal let MirroredState JsonElement
     internal let LocalContext LocalSessionContext?
+    internal let PublicId string
+    internal let NativeId string
+    internal prop LastActivity int64 -> Volatile.Read(in lastActivity)
+    private var lastActivity int64
     private let registration CancellationTokenRegistration
     private let drained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var closing int32 = 0
     internal prop IsClosing bool -> Volatile.Read(in closing) != 0
 
     internal init(engine EngineScope, featureFlags SessionFeatureFlags, caller CancellationToken,
-                  mirroredState JsonElement, localContext LocalSessionContext?, publicId string) {
+                  mirroredState JsonElement, localContext LocalSessionContext?, publicId string, nativeId string) {
         ValidatePublicId(publicId)
         Engine = engine
         FeatureFlags = featureFlags
         MirroredState = if mirroredState.ValueKind == JsonValueKind.Undefined { mirroredState } else { mirroredState.Clone() }
         LocalContext = localContext
-        Tasks = engine.CreateOwnedTaskScope()
         PublicId = publicId
+        NativeId = nativeId
+        lastActivity = engine.Clock.GetTimestamp()
+        Tasks = engine.CreateOwnedTaskScope()
         CallerCancellation = caller
         HostEvents = engine.HostEvents.CreateSessionQueue(this)
         // A linked CTS can wait for a running parent callback during disposal.
@@ -60,6 +65,10 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             Engine.HostEvents.CanPublishKind(kind) &&
             Engine.HostEvents.IsAddressed &&
             HostEvents.TryEnqueue(HostEvent(kind, payload, this))
+    }
+
+    internal func TouchActivityLocked() {
+        Volatile.Write(ref lastActivity, Engine.Clock.GetTimestamp())
     }
 
     public func Dispose() {

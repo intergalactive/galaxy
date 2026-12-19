@@ -76,7 +76,7 @@ internal class ProcessLogging {
             let global = Volatile.Read(in ceiling)
             if rank == 0 || global == 0 { return }
             let fileSink = Volatile.Read(in file)
-            let fileEnabled = fileSink != nil && rank <= (if fileDebug { int32(RuntimeLogLevel.Debug) } else { global })
+            let fileEnabled = fileSink != nil && rank <= (if fileDebug { RuntimeLogLevels.Rank(RuntimeLogLevel.Debug) } else { global })
             if !fileEnabled && rank > global { return }
             if inSink.Value {
                 Drop()

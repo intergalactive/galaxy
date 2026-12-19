@@ -21,6 +21,16 @@ public class ProcessLoggingTests {
     private let watchdog TimeSpan = TimeSpan.FromSeconds(15)
 
     @Fact
+    public func PublicLogLevelsKeepTheirOriginalNumericValues() {
+        Assert.Equal(0, int32(RuntimeLogLevel.Info))
+        Assert.Equal(1, int32(RuntimeLogLevel.None))
+        Assert.Equal(2, int32(RuntimeLogLevel.Error))
+        Assert.Equal(3, int32(RuntimeLogLevel.Warn))
+        Assert.Equal(4, int32(RuntimeLogLevel.Debug))
+        Assert.Equal(5, int32(RuntimeLogLevel.Trace))
+    }
+
+    @Fact
     public func ConfigurationResolvesAliasesAndHonorsBothEnablementGates() {
         let aliases = [](string, RuntimeLogLevel){
             ("none", RuntimeLogLevel.None), ("off", RuntimeLogLevel.None), ("silent", RuntimeLogLevel.None),

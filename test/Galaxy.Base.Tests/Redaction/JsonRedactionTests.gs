@@ -19,6 +19,17 @@ public class JsonRedactionTests {
     private func Wrap(text string) string -> "{\"text\":${Quote(text)}}"
 
     @Fact
+    public func RepeatedProxyAssignmentsScanTheUnhandledValueOnlyOnce() {
+        let value = StringBuilder()
+        for i in 0 ... 9999 { let _ = value.Append("HTTP_PROXY=") }
+        let unhandled = value.Append("none").ToString()
+        let prefix = "HTTP_PROXY=$unhandled "
+        let input = prefix + "https://user:password@proxy.example"
+        Assert.Equal(unhandled.Length, ProxyLogRedaction.Scan(input, RedactionPass(), 0))
+        Assert.Equal(prefix + "https://******@proxy.example", filter.RedactLogText(input))
+    }
+
+    @Fact
     public func RegisteredDocumentsAreNotMistakenForUnrelatedJsonLeaves() {
         let credential = "{\"field\":\"opaque-credential\"}"
         using let lease = filter.Register(credential)

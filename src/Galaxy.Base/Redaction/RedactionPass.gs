@@ -405,7 +405,7 @@ internal class RedactionPass {
             let _ = snapshot.ScanRegistered(text, this)
         }
         if scanTokens { PrefixIndex.ScanTokens(text, this) }
-        if let source = proxyText { ProxyLogRedaction.Scan(source, this, proxyOffset) }
+        if let source = proxyText { let _ = ProxyLogRedaction.Scan(source, this, proxyOffset) }
         if !finalWindow {
             cut = Math.Min(cut, heldArgument)
             for pair in adjacent {

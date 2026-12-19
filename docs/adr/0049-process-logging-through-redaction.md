@@ -29,7 +29,8 @@
   assignment's value is masked. `NO_PROXY` is not a proxy assignment.
   Honor matching quotes. Otherwise scan the whole token up to whitespace or
   a double quote, including apostrophes, semicolons, ampersands and commas.
-  Assignments without user info still go through URL scanning.
+  Scan each unhandled assignment value once for URL authorities, without
+  looking for nested assignments in that fallback pass.
   Union registered-secret and proxy spans before rewriting the text. Recheck
   escaped process text and diagnostic slots before writing them. Check the
   complete file and stderr lines for registered spellings that span parts of
@@ -65,9 +66,10 @@
   work; the current wrapper configures logging after validation and closes its
   file worker when it returns. There is no session-event bridge or C ABI sink.
 - Both debug and trace use the `DEBUG` file category; the structured record
-  distinguishes them. A sidecar follows its active owner's protection; an
-  archive is never protected. “Newest” uses mtime, with ordinal path ordering
-  to break ties. Retention and heartbeat are best-effort.
+  distinguishes them. Severity ranking is independent of the public
+  `RuntimeLogLevel` numeric values. A sidecar follows its active owner's
+  protection; an archive is never protected. “Newest” uses mtime, with ordinal
+  path ordering to break ties. Retention and heartbeat are best-effort.
 - Allow up to 200 ms of retry delays while acquiring the directory lock at
   startup or before a background append. Once acquired, rotation and append
   run only once, even after partial failure. Reserve truncation marker space

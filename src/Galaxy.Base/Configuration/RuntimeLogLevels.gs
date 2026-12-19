@@ -16,8 +16,13 @@ public shared class RuntimeLogLevels {
     public func Resolve(flag RuntimeLogLevel?, setting string? = nil) RuntimeLogLevel ->
         flag ?? Parse(setting) ?? RuntimeLogLevel.Info
 
-    public func Rank(level RuntimeLogLevel) int32 {
-        let rank = int32(level)
-        return if rank >= 0 && rank <= int32(RuntimeLogLevel.Trace) { rank } else { 0 }
-    }
+    public func Rank(level RuntimeLogLevel) int32 ->
+        switch level {
+            case RuntimeLogLevel.Error: 1
+            case RuntimeLogLevel.Warn: 2
+            case RuntimeLogLevel.Info: 3
+            case RuntimeLogLevel.Debug: 4
+            case RuntimeLogLevel.Trace: 5
+            default: 0
+        }
 }

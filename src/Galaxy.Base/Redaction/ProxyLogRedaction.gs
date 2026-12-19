@@ -10,10 +10,11 @@ internal shared class ProxyLogRedaction {
     private let assignmentPattern string = BuildAssignmentPattern()
     private let assignments Regex = Regex(assignmentPattern,
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
+    private const authorityPattern string = "(?<scheme>[A-Za-z][A-Za-z0-9+.-]*://)(?<authority>[^/\\s?#\"<>\\\\]*)"
     // Keep already-processed assignments intact in the authority pass.
-    private let urls Regex = Regex(
-        assignmentPattern + "|(?<scheme>[A-Za-z][A-Za-z0-9+.-]*://)(?<authority>[^/\\s?#\"<>\\\\]*)",
+    private let urls Regex = Regex(assignmentPattern + "|" + authorityPattern,
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
+    private let authorities Regex = Regex(authorityPattern, RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
     private let urlTail Regex = Regex("\\A[/#?][^\\s\"<>\\\\]*", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
     // Neither '=' nor apostrophes end userinfo. Treat an ambiguous bare
     // token as a whole; preserving an assignment prefix could leak a username.
@@ -21,11 +22,11 @@ internal shared class ProxyLogRedaction {
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
     private let port Regex = Regex(":[0-9]+[),;.!'\\]}]*\\z", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
 
-    internal func Scan(text string, pass RedactionPass, offset int32) {
-        if !text.Contains('@') { return }
+    internal func Scan(text string, pass RedactionPass, offset int32) int32 {
+        if !text.Contains('@') { return 0 }
         let handled = HashSet[int32]()
         ScanAssignments(text, pass, offset, handled)
-        ScanAuthorities(text, pass, offset, handled)
+        return ScanAuthorities(text, pass, offset, handled)
     }
 
     internal func IsProxyField(name string) bool ->
@@ -65,29 +66,50 @@ internal shared class ProxyLogRedaction {
         }
     }
 
-    private func ScanAuthorities(text string, pass RedactionPass, offset int32, handled HashSet[int32]) {
+    private func ScanAuthorities(text string, pass RedactionPass, offset int32, handled HashSet[int32]) int32 {
         var start = 0
         var search = 0
         var followsAuthority = false
+        var fallbackChars = 0
         while search < text.Length {
             let match = urls.Match(text, search)
             if !match.Success { break }
+            search = match.Index + match.Length
             let value = match.Groups["value"]
             if value.Success && !handled.Contains(match.Index) {
-                search = value.Index
+                // A closing apostrophe can be part of an unquoted authority.
+                if search > value.Index + value.Length && text[search - 1] == '\'' {
+                    while search < text.Length && !char.IsWhiteSpace(text[search]) && !"/?#\"<>\\".Contains(text[search]) {
+                        search++
+                    }
+                }
+                let length = search - value.Index
+                fallbackChars += length
+                var url = authorities.Match(text, value.Index, length)
+                while url.Success {
+                    ScanGap(text.Substring(start, url.Index - start), pass, offset + start, followsAuthority)
+                    MaskAuthority(url, pass, offset)
+                    followsAuthority = true
+                    start = url.Index + url.Length
+                    url = url.NextMatch()
+                }
                 continue
             }
             ScanGap(text.Substring(start, match.Index - start), pass, offset + start, followsAuthority)
             followsAuthority = match.Groups["scheme"].Success
-            let authority = match.Groups["authority"]
-            let at = authority.Value.LastIndexOf('@')
-            if at >= 0 {
-                pass.Mask(offset + authority.Index, offset + authority.Index + at)
-            }
-            start = match.Index + match.Length
-            search = start
+            if followsAuthority { MaskAuthority(match, pass, offset) }
+            start = search
         }
         ScanGap(text.Substring(start), pass, offset + start, followsAuthority)
+        return fallbackChars
+    }
+
+    private func MaskAuthority(match Match, pass RedactionPass, offset int32) {
+        let authority = match.Groups["authority"]
+        let at = authority.Value.LastIndexOf('@')
+        if at >= 0 {
+            pass.Mask(offset + authority.Index, offset + authority.Index + at)
+        }
     }
 
     private func ScanGap(text string, pass RedactionPass, offset int32, followsAuthority bool) {

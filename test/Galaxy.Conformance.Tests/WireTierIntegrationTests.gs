@@ -7,6 +7,7 @@ import Galaxy.Conformance.SelfTest
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
+import System.Diagnostics
 import System.IO
 import System.IO.Pipelines
 import System.Text
@@ -356,6 +357,50 @@ public class WireTierIntegrationTests {
         let cli = await ChildProcessRunner.RunAsync(options)
         Assert.Equal(1, cli.ExitCode)
         Assert.Contains("--peer", cli.StderrUtf8, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public async func SelfTestDriver_ClientStopJoinsTheSinglePeerExitObserver() Task {
+        using let dir = TestTempDirectory("selftest-stop-exit")
+        let script = dir.ChildPath("script.json")
+        let state = dir.ChildPath("state.ndjson")
+        File.WriteAllText(script, "[]")
+        File.WriteAllText(state, "")
+
+        let path = JsonSerializer.Serialize(PeerPath())
+        let args = JsonSerializer.Serialize([]string{"--script", script, "--state-file", state, "--schema-bundle", BundlePath()})
+        using let input = StringReader(
+            "{\"id\":\"new\",\"op\":\"client.new\",\"args\":{\"connection\":{\"path\":$path,\"args\":$args}}}\n" +
+            "{\"id\":\"start\",\"op\":\"client.start\",\"args\":{}}\n" +
+            "{\"id\":\"stop\",\"op\":\"client.stop\",\"args\":{}}\n"
+        )
+        using let output = StringWriter()
+        let observingExit = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let allowExitObservation = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        var waits = 0
+        let driver = SelfTestDriver(input, output, nil, async (process Process) -> {
+            let _ = Interlocked.Increment(ref waits)
+            let _ = observingExit.TrySetResult()
+            await allowExitObservation.Task
+            await process.WaitForExitAsync()
+        })
+        let run = driver.RunAsync()
+        let watchdog = TimeSpan.FromSeconds(30)
+        try {
+            await observingExit.Task.WaitAsync(watchdog)
+            Assert.False(run.IsCompleted)
+            Assert.Equal(0, driver.DisposedProcessCount)
+        } finally {
+            let _ = allowExitObservation.TrySetResult()
+            let _ = await run.WaitAsync(watchdog)
+        }
+
+        Assert.Equal(0, await run)
+        Assert.Equal(1, waits)
+        Assert.Equal(1, driver.DisposedProcessCount)
+        Assert.Contains("{\"kind\":\"result\",\"step\":\"stop\",\"value\":[]}", output.ToString(), StringComparison.Ordinal)
+        let verdict = PeerResultLog(PeerResultLog.DefaultVerdictsDir(state)).VerdictFilePath(0)
+        Assert.Equal("ok", SuiteJson.Text(SuiteJson.Parse(File.ReadAllText(verdict)), "status"))
     }
 
     @Fact

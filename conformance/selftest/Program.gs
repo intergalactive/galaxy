@@ -13,6 +13,8 @@ import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
+@assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Conformance.Tests")
+
 // Suite-only raw JSON-RPC client driver for wire-tier conformance self-tests.
 // Isolated under conformance/selftest/ and never counted as an SDK driver.
 async func Main(args []string) Task[int32] {
@@ -65,6 +67,7 @@ public class SelfTestDriver {
     private let input TextReader
     private let output TextWriter
     private let beforeRespawnPublish Func[Task]?
+    private let waitForExit Func[Process, Task]
     private let stdoutGate Object = Object()
     private let stateGate Object = Object()
     private let pendingByRpcId ConcurrentDictionary[int64, PendingCall] = ConcurrentDictionary[int64, PendingCall]()
@@ -90,16 +93,19 @@ public class SelfTestDriver {
     public prop SpawnedProcessCount int32 -> Interlocked.CompareExchange(ref spawnedCount, 0, 0)
     public prop DisposedProcessCount int32 -> Interlocked.CompareExchange(ref disposedCount, 0, 0)
 
-    public init() {
-        this.input = Console.In
-        this.output = Console.Out
-        this.beforeRespawnPublish = nil
+    public convenience init() {
+        init(Console.In, Console.Out, nil)
     }
 
-    public init(input TextReader, output TextWriter, beforeRespawnPublish Func[Task]?) {
+    public convenience init(input TextReader, output TextWriter, beforeRespawnPublish Func[Task]?) {
+        init(input, output, beforeRespawnPublish, (process Process) -> process.WaitForExitAsync())
+    }
+
+    internal init(input TextReader, output TextWriter, beforeRespawnPublish Func[Task]?, waitForExit Func[Process, Task]) {
         this.input = input
         this.output = output
         this.beforeRespawnPublish = beforeRespawnPublish
+        this.waitForExit = waitForExit
     }
 
     public async func RunAsync() Task[int32] {
@@ -320,7 +326,7 @@ public class SelfTestDriver {
     }
 
     private async func HandleClientStopAsync(stepId string) Task {
-        await ShutdownPeerAsync()
+        await ShutdownPeerAsync(false)
         EmitResult(stepId, JsonElement.Parse("[]"))
     }
 
@@ -485,7 +491,7 @@ public class SelfTestDriver {
 
     private async func ObserveExitAsync(connection PeerConnection) Task[int32?] {
         try {
-            await connection.Process.WaitForExitAsync().ConfigureAwait(false)
+            await waitForExit(connection.Process).ConfigureAwait(false)
             let code = connection.Process.ExitCode
             await ObserveStderrAsync(connection.StderrDrain).ConfigureAwait(false)
             return code
@@ -498,7 +504,7 @@ public class SelfTestDriver {
 
     private async func ObserveStderrAsync(drain Task) Task {
         try {
-            await drain.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false)
+            await drain.ConfigureAwait(false)
         } catch (Exception) {
         }
     }
@@ -540,7 +546,7 @@ public class SelfTestDriver {
         }
     }
 
-    private async func ShutdownPeerAsync(force bool = true) Task {
+    private async func ShutdownPeerAsync(force bool) Task {
         var conn PeerConnection? = nil
         var pendingRespawn TaskCompletionSource[bool]? = nil
         lock stateGate {
@@ -560,10 +566,6 @@ public class SelfTestDriver {
                 active.Process.StandardInput.Close()
             } catch (Exception) {
             }
-            try {
-                await WaitForShutdownExitAsync(active.Process, force)
-            } catch (Exception) {
-            }
             if force {
                 RequestKill(active)
             }
@@ -571,19 +573,12 @@ public class SelfTestDriver {
         if let waitRespawn = pendingRespawn {
             await waitRespawn.Task
         }
+        // The pump owns the exit wait. Concurrent WaitForExitAsync calls mutate
+        // the same Process.Exited delegate; a lost handler can strand a waiter.
         await Task.WhenAll(peerPumps)
         if let active = conn {
             DisposeConnection(active, force)
         }
-    }
-
-    private func WaitForShutdownExitAsync(process Process, force bool) Task {
-        return if force { WaitForProcessAsync(process) } else { process.WaitForExitAsync() }
-    }
-
-    private async func WaitForProcessAsync(process Process) Task {
-        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(5))
-        await process.WaitForExitAsync(deadline.Token)
     }
 
     private func RequestKill(connection PeerConnection) {

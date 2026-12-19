@@ -115,7 +115,7 @@ public shared class JsonRpcClassifier {
         let raw = utf8.ToArray()
         var document JsonDocument
         try {
-            let parserInput = ReadOnlyMemory[uint8](SanitizeSurrogates(raw))
+            let parserInput = ReadOnlyMemory[uint8](JsonSurrogateRepair.Repair(raw))
             document = JsonDocument.Parse(parserInput, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
         } catch (JsonException) {
             return parseError
@@ -272,7 +272,7 @@ public shared class JsonRpcClassifier {
             if offset == escaped.Length { return false }
             if escaped[offset] == uint8('\\') {
                 if escaped.Length - offset < 6 || escaped[offset + 1] != uint8('u') ||
-                    HexCodeUnit(escaped, offset + 2) != int32(c) { return false }
+                    JsonSurrogateRepair.HexCodeUnit(escaped, offset + 2) != int32(c) { return false }
                 offset += 6
             } else {
                 if escaped[offset] != uint8(c) { return false }
@@ -354,45 +354,6 @@ public shared class JsonRpcClassifier {
         return (significantEnd, significantDigits, exponent + shift, false)
     }
 
-    // JSON syntax has already been checked. Only touch unpaired escapes, not literal
-    // backslashes or valid pairs, and keep the original bytes for lossless forwarding.
-    private func SanitizeSurrogates(raw []uint8) []uint8 {
-        var copy = raw
-        var offset = 0
-        while offset < raw.Length {
-            let slash = Array.IndexOf[uint8](raw, uint8('\\'), offset)
-            if slash < 0 { break }
-            offset = slash + 2
-            if raw[slash + 1] != uint8('u') { continue }
-            offset = slash + 6
-            let code = HexCodeUnit(ReadOnlySpan[uint8](raw), slash + 2)
-            if code < 0xD800 || code > 0xDFFF { continue }
-            if code <= 0xDBFF && offset <= raw.Length - 6 &&
-                raw[offset] == uint8('\\') && raw[offset + 1] == uint8('u') {
-                let nextCode = HexCodeUnit(ReadOnlySpan[uint8](raw), offset + 2)
-                if nextCode >= 0xDC00 && nextCode <= 0xDFFF {
-                    offset += 6
-                    continue
-                }
-            }
-            if Object.ReferenceEquals(copy, raw) { copy = raw.AsSpan().ToArray() }
-            copy[slash + 2] = uint8('F')
-            copy[slash + 3] = uint8('F')
-            copy[slash + 4] = uint8('F')
-            copy[slash + 5] = uint8('D')
-        }
-        return copy
-    }
-
-    private func HexCodeUnit(raw ReadOnlySpan[uint8], start int32) int32 {
-        var code = 0
-        for i in start ... start + 4 {
-            let c = int32(raw[i])
-            let nibble = c <= int32('9') ? c - int32('0') : (c | 0x20) - int32('a') + 10
-            code = (code << 4) | nibble
-        }
-        return code
-    }
 }
 
 public class RuntimeRequestIds {

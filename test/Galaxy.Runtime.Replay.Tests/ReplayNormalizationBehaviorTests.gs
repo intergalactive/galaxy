@@ -92,6 +92,27 @@ public class ReplayNormalizationBehaviorTests {
     }
 
     @Fact
+    public func EditingExposedJsonCannotMisalignInterruptionProvenance() {
+        let interrupted = JsonValue.Create(InterfaceStrings.Format(StringKeys.S18_019)).ToJsonString()
+        let json = "{\"messages\":[{\"role\":\"tool\",\"content\":$interrupted}," +
+            "{\"role\":\"tool\",\"content\":\"ordinary\"}],\"response_format\":{\"type\":\"json_object\"}}"
+        let expected = ReplayRequestNormalizer.NormalizeJson(json)
+        let actual = ReplayRequestNormalizer.NormalizeJson(json)
+        let messages = actual.Messages
+        messages[1]!!["content"] = JsonValue.Create("edited")
+        messages.RemoveAt(0)
+        actual.ResponseFormat!!["type"] = JsonValue.Create("text")
+        Assert.True(ReplayRequestComparer.Compare(expected, actual).IsEqual)
+
+        let input = actual.ToReplayInput()
+        let body = input.Body
+        let replayMessages = body["messages"]!!.AsArray()
+        replayMessages[1]!!["content"] = JsonValue.Create("edited")
+        replayMessages.RemoveAt(0)
+        Assert.True(ReplayRequestComparer.Compare(expected, ReplayRequestNormalizer.Normalize(input)).IsEqual)
+    }
+
+    @Fact
     public func ASecondPlanMarkerIsLiteralOnBothPasses() {
         let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture("[[PLAN]] [[PLAN]] Instructions"))
         Assert.Equal("[[PLAN]] Instructions", normalized.Messages[0]!!["content"]!!.GetValue[string]())

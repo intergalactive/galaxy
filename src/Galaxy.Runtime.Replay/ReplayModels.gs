@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Replay
 
 import System
+import System.Collections.Frozen
 import System.Collections.Generic
 import System.Collections.ObjectModel
 import System.Linq
@@ -86,11 +87,13 @@ public class ReplayNormalizationOptions {
 }
 
 public class ReplayRequestInput {
-    public let Body JsonObject
+    private let body JsonObject
+    // Raw inputs remain editable; normalized inputs keep their body and provenance together.
+    public prop Body JsonObject -> if IsNormalizedReplay { CopyBody() } else { body }
     public let Headers IReadOnlyDictionary[string, string]?
     public let Endpoint string?
-    internal var IsNormalizedReplay bool = false
-    internal var ToolInterruptions IReadOnlySet[int32]? = nil
+    internal prop IsNormalizedReplay bool -> ToolInterruptions != nil
+    internal let ToolInterruptions FrozenSet[int32]? = nil
 
     public init(
         body JsonObject,
@@ -98,10 +101,17 @@ public class ReplayRequestInput {
         endpoint string? = nil
     ) {
         ArgumentNullException.ThrowIfNull(body)
-        Body = body
+        this.body = body
         Headers = headers
         Endpoint = endpoint
     }
+
+    internal init(request NormalizedReplayRequest) {
+        body = request.ToJsonObject()
+        ToolInterruptions = request.ToolInterruptions
+    }
+
+    internal func CopyBody() JsonObject -> body.DeepClone().AsObject()
 
     shared {
         public func Parse(
@@ -141,26 +151,28 @@ public class ReplayNormalizationMappings {
 }
 
 public class NormalizedReplayRequest {
-    public let Messages JsonArray
-    public let ResponseFormat JsonNode?
+    private let messages JsonArray
+    private let responseFormat JsonNode?
+    public prop Messages JsonArray -> messages.DeepClone().AsArray()
+    public prop ResponseFormat JsonNode? -> ReplayJson.Clone(responseFormat)
     public let HasResponseFormat bool
     public let Mappings ReplayNormalizationMappings
-    internal let ToolInterruptions IReadOnlySet[int32]
+    internal let ToolInterruptions FrozenSet[int32]
 
     internal init(messages JsonArray, responseFormat JsonNode?, hasResponseFormat bool, mappings ReplayNormalizationMappings,
                   toolInterruptions IReadOnlySet[int32]) {
-        Messages = messages
-        ResponseFormat = responseFormat
+        this.messages = messages.DeepClone().AsArray()
+        this.responseFormat = ReplayJson.Clone(responseFormat)
         HasResponseFormat = hasResponseFormat
         Mappings = mappings
-        ToolInterruptions = toolInterruptions
+        ToolInterruptions = toolInterruptions.ToFrozenSet()
     }
 
     public func ToJsonObject() JsonObject {
         let obj = JsonObject()
-        obj["messages"] = ReplayJson.Clone(Messages)
+        obj["messages"] = Messages
         if HasResponseFormat {
-            obj["response_format"] = ReplayJson.Clone(ResponseFormat)
+            obj["response_format"] = ResponseFormat
         }
         return obj
     }
@@ -168,10 +180,5 @@ public class NormalizedReplayRequest {
     public func ToJson() string -> ReplayJson.WriteCompact(ToJsonObject())
 
     // Raw JSON does not carry the provenance needed to distinguish recorded text from normalized output.
-    public func ToReplayInput() ReplayRequestInput {
-        let input = ReplayRequestInput(ToJsonObject())
-        input.IsNormalizedReplay = true
-        input.ToolInterruptions = ToolInterruptions
-        return input
-    }
+    public func ToReplayInput() ReplayRequestInput -> ReplayRequestInput(this)
 }

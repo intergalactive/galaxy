@@ -29,9 +29,9 @@ reflection.
 
 1. **Runtime leaf placement (`src/Galaxy.Runtime.Replay`).** Place replay
    normalization and comparison in the runtime leaf assembly
-   `Galaxy.Runtime.Replay`, referencing only `Galaxy.Base` and the BCL. This
-   preserves Core layering (`R1`/`R2`/`R7`) and requires no expansion of
-   `core-exposed.txt` (`R5`).
+   `Galaxy.Runtime.Replay`, referencing only `Galaxy.Base.Strings` and the
+   BCL. This preserves Core layering (`R1`/`R2`/`R7`) and requires no
+   expansion of `core-exposed.txt` (`R5`).
 2. **One explicit named rule object per table row, applied in fixed order.**
    Represent every request-level (19 §1), message-level (§2), environment-value
    (§3), and tool-result (§4) row as a dedicated `IReplayNormalizationRule`
@@ -88,7 +88,9 @@ reflection.
      the original result, before rewriting. Comparison preserves that
      classification even when a rewrite produces identical text.
      `ToReplayInput()` carries the original classification separately
-     from the wire JSON. Per
+     from the wire JSON. Normalized messages and replay-input bodies are
+     exposed as deep copies so edits cannot shift that classification to a
+     different message. Per
      [#53](https://github.com/intergalactive/galaxy/issues/53) and 19 §4, the
      exact set is `S18-019` (alias `S03-001`), `S05-033`, `S08-012` with a
      complete JSON argument and `S05-033` as its message, both `S05-006`

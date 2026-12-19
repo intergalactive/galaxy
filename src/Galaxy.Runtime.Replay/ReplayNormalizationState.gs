@@ -56,8 +56,7 @@ public class ReplayNormalizationState {
     private var nextMcpManifestIndex int32 = 0
 
     internal init(input ReplayRequestInput, options ReplayNormalizationOptions) {
-        let cloned = ReplayJson.Clone(input.Body)
-        SourceBody = if cloned is JsonObject obj { obj } else { JsonObject() }
+        SourceBody = input.CopyBody()
         Headers = input.Headers
         Endpoint = input.Endpoint
         IsNormalizedReplay = input.IsNormalizedReplay

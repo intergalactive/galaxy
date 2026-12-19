@@ -1412,6 +1412,18 @@ public class RequestPipelineTests {
 
     private let HangLimit TimeSpan = TimeSpan.FromSeconds(15)
 
+    shared {
+        private async func AwaitBarrier(pending Task, timeout TimeSpan, expected string) Task {
+            try { await pending.WaitAsync(timeout).ConfigureAwait(false) }
+            catch (ex TimeoutException) { throw TimeoutException("Timed out waiting for $expected.", ex) }
+        }
+
+        private async func AwaitBarrier[T](pending Task[T], timeout TimeSpan, expected string) Task[T] {
+            try { return await pending.WaitAsync(timeout).ConfigureAwait(false) }
+            catch (ex TimeoutException) { throw TimeoutException("Timed out waiting for $expected.", ex) }
+        }
+    }
+
     private func Signal() TaskCompletionSource -> TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
     private func Notice(method string, args string) string ->
@@ -1436,6 +1448,7 @@ public class RequestPipelineTests {
     @InlineData("failed", false)
     @InlineData("timed_out", false)
     public async func EofTeardownCleansUpBeforeDrainingRequests(cleanupOutcome string, slowRequest bool) Task {
+        let timeout = TimeSpan.FromSeconds(5)
         let started = TaskCompletionSource[CancellationToken](TaskCreationOptions.RunContinuationsAsynchronously)
         let cancelled = Signal()
         let releaseRequest = Signal()
@@ -1443,92 +1456,99 @@ public class RequestPipelineTests {
         let notificationStarted = Signal()
         let releaseNotification = Signal()
         let notificationFinished = Signal()
+        let cleanupStarted = Signal()
         let clock = TeardownClock()
         let diagnostics = Channel.CreateUnbounded[TeardownDiagnostic]()
+        let phases = List[string]()
+        let phase Func[string, Task[TeardownDiagnostic]] = expected -> Phase(diagnostics, phases, expected, timeout)
         var calls = 0
         let method = "fixture.callback"
         let inbound = "fixture.inbound"
         let hooks = RequestPipelineHooks{
-            OnNotification: async (_, _, token) -> {
+            OnNotification: async (_, _, _) -> {
                 notificationStarted.SetResult()
-                await releaseNotification.Task.WaitAsync(token)
+                await releaseNotification.Task.ConfigureAwait(false)
                 notificationFinished.SetResult()
             },
-            OnConnectionClose: async (closing, token) -> {
+            OnConnectionClose: async (closing, _) -> {
                 calls++
                 Assert.True(notificationFinished.Task.IsCompletedSuccessfully)
-                Assert.True((await started.Task).IsCancellationRequested)
+                Assert.True(started.Task.IsCompletedSuccessfully)
+                Assert.True((await started.Task.ConfigureAwait(false)).IsCancellationRequested)
                 Assert.True(closing.LifetimeToken.IsCancellationRequested)
-                if !slowRequest {
-                    if cleanupOutcome == "complete" { releaseRequest.SetResult() }
-                }
+                if !slowRequest && cleanupOutcome == "complete" { let _ = releaseRequest.TrySetResult() }
                 if cleanupOutcome == "failed" { throw InvalidOperationException("cleanup fixture") }
-                if cleanupOutcome == "timed_out" { await releaseCleanup.Task.WaitAsync(token) }
+                if cleanupOutcome == "timed_out" {
+                    cleanupStarted.SetResult()
+                    await releaseCleanup.Task.ConfigureAwait(false)
+                }
             }
         }
-        await using let engine = Open([]NativeContractRoute{Route(method, "clientSession"), Route(inbound, "server")},
+        using let engine = Open([]NativeContractRoute{Route(method, "clientSession"), Route(inbound, "server")},
             registry -> {
                 registry.RegisterOutbound("clientSession", method)
                 registry.RegisterServer(inbound, async (_, token) -> {
-                    using let registration = token.Register(() -> cancelled.SetResult())
+                    using let registration = NonblockingCancellationRegistration(token.UnsafeRegister(_ -> cancelled.SetResult(), nil))
                     started.SetResult(token)
-                    await releaseRequest.Task
+                    await releaseRequest.Task.ConfigureAwait(false)
                     token.ThrowIfCancellationRequested()
                     return JsonElement.Parse("true")
                 })
             }, clock: clock, hooks: hooks)
         using let connection = engine.OpenConnection()
-        await using let host = WireHost(connection, clock: clock,
-            report: diagnostic -> { let _ = diagnostics.Writer.TryWrite(diagnostic) })
+        let host = WireHost(connection, clock: clock,
+            report: diagnostic -> { let _ = diagnostics.Writer.TryWrite(diagnostic) }, timeout: timeout)
         let writer = connection.RequestOutput
-        let phases = List[string]()
+        var verified = false
         try {
-            await host.SendAsync("{\"jsonrpc\":\"2.0\",\"method\":\"fixture.notification\"}")
-            await notificationStarted.Task.WaitAsync(HangLimit)
-            await host.SendAsync(RequestBody("1", inbound))
-            let requestToken = await started.Task.WaitAsync(HangLimit)
+            await host.SendAsync("{\"jsonrpc\":\"2.0\",\"method\":\"fixture.notification\"}", "notification send")
+            await AwaitBarrier(notificationStarted.Task, timeout, "notification handler entry")
+            await host.SendAsync(RequestBody("1", inbound), "request send")
+            let requestToken = await AwaitBarrier(started.Task, timeout, "request handler entry")
             let pending = Call(connection, method, requestToken)
-            Assert.Equal(1, (await host.ReadAsync()).GetProperty("id").GetInt32())
-            let running = host.FinishInputAsync()
-            await Phase(diagnostics, phases, "peer_eof")
+            Assert.Equal(1, (await host.ReadAsync("outbound callback frame")).GetProperty("id").GetInt32())
+            await AwaitBarrier(host.CompleteInputAsync(), timeout, "EOF submission")
+            let running = host.Completion
+            await phase("peer_eof")
             Assert.Equal(ConnectionPhase.Closing, connection.Phase)
-            await Phase(diagnostics, phases, "notification_worker")
-            await clock.ExpectTimer(Limits.RequestDrainTimeout)
+            await phase("notification_worker")
+            await clock.ExpectTimer(Limits.NotificationDrainTimeout, timeout, "notification drain")
             Assert.False(requestToken.IsCancellationRequested)
             releaseNotification.SetResult()
-            await Phase(diagnostics, phases, "notification_worker_complete")
-            await Phase(diagnostics, phases, "active_request_grace")
-            await clock.ExpectTimer(TimeSpan.FromMilliseconds(25))
-            await cancelled.Task.WaitAsync(HangLimit)
+            await phase("notification_worker_complete")
+            await phase("active_request_grace")
+            await clock.ExpectTimer(Limits.RequestCloseGrace, timeout, "request grace")
+            await AwaitBarrier(cancelled.Task, timeout, "request cancellation")
             Assert.False(pending.IsCompleted)
-            clock.Advance(TimeSpan.FromMilliseconds(25))
-            await Phase(diagnostics, phases, "handle_close")
+            clock.Advance(Limits.RequestCloseGrace)
+            await phase("handle_close")
             if cleanupOutcome == "timed_out" {
-                await clock.ExpectTimer(Limits.RequestDrainTimeout)
-                clock.Advance(Limits.RequestDrainTimeout - TimeSpan.FromTicks(1))
+                await AwaitBarrier(cleanupStarted.Task, timeout, "cleanup hook entry")
+                await clock.ExpectTimer(Limits.ConnectionCloseCleanupTimeout, timeout, "cleanup")
+                clock.Advance(Limits.ConnectionCloseCleanupTimeout - TimeSpan.FromTicks(1))
                 Assert.False(pending.IsCompleted)
                 Assert.False(running.IsCompleted)
                 clock.Advance(TimeSpan.FromTicks(1))
             }
-            let cleanup = await Phase(diagnostics, phases, "handle_close_" + cleanupOutcome)
+            let cleanup = await phase("handle_close_" + cleanupOutcome)
             Assert.Equal(cleanupOutcome != "complete", cleanup.Warning)
             if cleanupOutcome == "failed" { Assert.Equal("cleanup fixture", cleanup.Failure?.Message) }
-            await CallbackError(pending, -32096, "connection closed")
-            await Phase(diagnostics, phases, "active_requests")
+            await AwaitBarrier(CallbackError(pending, -32096, "connection closed"), timeout, "pending callback rejection")
+            await phase("active_requests")
             if slowRequest {
-                await clock.ExpectTimer(Limits.RequestDrainTimeout)
+                await clock.ExpectTimer(Limits.RequestDrainTimeout, timeout, "request drain")
                 clock.Advance(Limits.RequestDrainTimeout - TimeSpan.FromTicks(1))
                 Assert.False(running.IsCompleted)
                 clock.Advance(TimeSpan.FromTicks(1))
-                Assert.True((await Phase(diagnostics, phases, "active_requests_timed_out")).Warning)
+                Assert.True((await phase("active_requests_timed_out")).Warning)
             } else {
                 if cleanupOutcome != "complete" { releaseRequest.SetResult() }
-                await Phase(diagnostics, phases, "active_requests_complete")
+                await phase("active_requests_complete")
             }
             for name in []string{"flush", "flush_complete", "writer_join", "writer_join_complete", "writer_shutdown_complete", "complete"} {
-                await Phase(diagnostics, phases, name)
+                await phase(name)
             }
-            await running.WaitAsync(HangLimit)
+            await AwaitBarrier(running, timeout, "transport completion")
             if cleanupOutcome == "complete" && !slowRequest {
                 Assert.Equal(Limits.RequestCloseGrace, clock.GetElapsedTime(0L, clock.GetTimestamp()))
             }
@@ -1537,17 +1557,26 @@ public class RequestPipelineTests {
             Assert.True(writer.Completion.IsCompletedSuccessfully)
             Assert.Equal(ConnectionPhase.Closed, connection.Phase)
             Assert.Null(engine.Process.FindConnection(connection.ConnectionId))
-            await CallbackError(Call(connection, method), -32096, "no live connection ${connection.ConnectionId}")
-            if !slowRequest { Assert.Equal(-32800, (await host.ReadAsync()).GetProperty("error").GetProperty("code").GetInt32()) }
+            await AwaitBarrier(CallbackError(Call(connection, method), -32096, "no live connection ${connection.ConnectionId}"),
+                timeout, "callback rejection after close")
+            if !slowRequest {
+                Assert.Equal(-32800, (await host.ReadAsync("cancelled request reply")).GetProperty("error").GetProperty("code").GetInt32())
+            }
             if cleanupOutcome == "timed_out" {
                 releaseCleanup.SetResult()
-                await Phase(diagnostics, phases, "handle_close_complete")
+                await phase("handle_close_complete")
             }
             Assert.False(diagnostics.Reader.TryPeek(out _))
+            verified = true
         } finally {
             let _ = releaseNotification.TrySetResult()
             let _ = releaseRequest.TrySetResult()
             let _ = releaseCleanup.TrySetResult()
+            // After a failed assertion the driver is no longer advancing the transport clock.
+            try {
+                try { await AwaitBarrier(host.DisposeAsync().AsTask(), timeout, "wire host disposal") }
+                finally { await AwaitBarrier(engine.DisposeAsync().AsTask(), timeout, "engine disposal") }
+            } catch (TimeoutException) when (!verified) { }
         }
     }
 
@@ -1586,8 +1615,9 @@ public class RequestPipelineTests {
         }
     }
 
-    private async func Phase(diagnostics Channel[TeardownDiagnostic], phases List[string], expected string) Task[TeardownDiagnostic] {
-        let seen = await diagnostics.Reader.ReadAsync().AsTask().WaitAsync(HangLimit)
+    private async func Phase(diagnostics Channel[TeardownDiagnostic], phases List[string], expected string,
+                             timeout TimeSpan? = nil) Task[TeardownDiagnostic] {
+        let seen = await AwaitBarrier(diagnostics.Reader.ReadAsync().AsTask(), timeout ?? HangLimit, "teardown phase '$expected'")
         phases.Add(seen.Phase)
         Assert.True(seen.Phase == expected, "Expected $expected; sequence: ${string.Join(", ", phases)}")
         return seen
@@ -1772,8 +1802,9 @@ public class RequestPipelineTests {
         public override func GetTimestamp() int64 -> clock.GetTimestamp()
         public override prop TimestampFrequency int64 { get -> clock.TimestampFrequency }
         public override func GetUtcNow() DateTimeOffset -> clock.GetUtcNow()
-        internal async func ExpectTimer(duration TimeSpan) Task {
-            Assert.Equal(duration, await armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10)))
+        internal async func ExpectTimer(duration TimeSpan, timeout TimeSpan? = nil, phase string = "teardown") Task {
+            Assert.Equal(duration, await AwaitBarrier(armed.Reader.ReadAsync().AsTask(), timeout ?? TimeSpan.FromSeconds(10),
+                "the $phase timer to arm"))
         }
         internal async func WaitForTimer(duration TimeSpan) Task {
             while await armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10)) != duration {}
@@ -1816,26 +1847,28 @@ public class RequestPipelineTests {
         private let flushAfterFrames int32
         private var written int32
         private let running Task
-        private let hangLimit TimeSpan = TimeSpan.FromSeconds(15)
+        private let hangLimit TimeSpan
         private var inputCompleted bool
 
         internal init(connection ConnectionScope, reply Func[JsonElement, string?]? = nil, budget RetainedBytesBudget? = nil,
             flush Func[CancellationToken, Task]? = nil, flushAfterFrames int32 = 1, clock TimeProvider? = nil,
-            report Action[TeardownDiagnostic]? = nil) {
+            report Action[TeardownDiagnostic]? = nil, timeout TimeSpan? = nil) {
             this.connection = connection
             this.reply = reply
             this.flush = flush
             this.flushAfterFrames = flushAfterFrames
+            hangLimit = timeout ?? TimeSpan.FromSeconds(15)
             running = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, this, clock ?? ManualTimeProvider(), () -> {},
                 CancellationToken.None, budget, report)
         }
 
-        internal async func SendAsync(body string) Task {
-            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(body + "\n")).AsTask().WaitAsync(hangLimit)
-        }
+        internal func SendAsync(body string, expected string = "input send") Task ->
+            AwaitBarrier(pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(body + "\n")).AsTask(), hangLimit, expected)
 
-        internal func ReadAsync() Task[JsonElement] -> frames.Reader.ReadAsync().AsTask().WaitAsync(hangLimit)
+        internal func ReadAsync(expected string = "outbound frame") Task[JsonElement] ->
+            AwaitBarrier(frames.Reader.ReadAsync().AsTask(), hangLimit, expected)
         internal func HasFrame() bool -> frames.Reader.TryPeek(out _)
+        internal prop Completion Task -> running
 
         public async func WriteFrameAsync(frame ReadOnlyMemory[uint8], token CancellationToken) ValueTask {
             let value = JsonElement.Parse(frame.Span)
@@ -1851,12 +1884,15 @@ public class RequestPipelineTests {
             return ValueTask.CompletedTask
         }
 
+        internal func CompleteInputAsync() Task {
+            if inputCompleted { return Task.CompletedTask }
+            inputCompleted = true
+            return pipe.Writer.CompleteAsync().AsTask()
+        }
+
         internal async func FinishInputAsync() Task {
-            if !inputCompleted {
-                inputCompleted = true
-                await pipe.Writer.CompleteAsync()
-            }
-            await running.WaitAsync(hangLimit)
+            await AwaitBarrier(CompleteInputAsync(), hangLimit, "EOF submission")
+            await AwaitBarrier(running, hangLimit, "transport completion")
         }
 
         public async func DisposeAsync() ValueTask {

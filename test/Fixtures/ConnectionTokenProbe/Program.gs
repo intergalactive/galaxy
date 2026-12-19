@@ -30,12 +30,23 @@ func Main(args []string) int32 {
        Environment.GetEnvironmentVariable(sentinel) != (if warm { original } else { before }) {
         return Fail("Unexpected managed cache state before token consumption.")
     }
-    if mode == "warm-managed-only" && (NativeEnvironment.Unset(name) != 0 ||
-       NativeEnvironment.Get(name) != IntPtr.Zero || Environment.GetEnvironmentVariable(name) != inherited) {
-        return Fail("The token was not retained exclusively in the managed cache.")
+    var expected = inherited
+    if mode == "warm" {
+        let replacement = "synthetic-native-replacement-token"
+        if NativeEnvironment.Set(name, replacement) != 0 ||
+           Marshal.PtrToStringUTF8(NativeEnvironment.Get(name)) != replacement ||
+           Environment.GetEnvironmentVariable(name) != inherited {
+            return Fail("The native and managed tokens did not differ before consumption.")
+        }
+        expected = replacement
+    } else if mode == "warm-managed-only" {
+        if NativeEnvironment.Unset(name) != 0 || NativeEnvironment.Get(name) != IntPtr.Zero ||
+           Environment.GetEnvironmentVariable(name) != inherited {
+            return Fail("The token was not retained exclusively in the managed cache.")
+        }
     }
-    if EnvironmentKnobRegistry.Process.TakeConnectionToken() != inherited {
-        return Fail("TakeConnectionToken did not return the injected token.")
+    if EnvironmentKnobRegistry.Process.TakeConnectionToken() != expected {
+        return Fail("TakeConnectionToken did not return the expected token.")
     }
     if Environment.GetEnvironmentVariable(name) != nil {
         return Fail("The managed environment still contains the token.")
@@ -56,8 +67,11 @@ func Main(args []string) int32 {
     let presence = "$" + "{" + name + "+x}"
     options.ArgumentList.Add("printf '%s' \"$" + name + "\"; test \"$presence\" != x")
     using let grandchild = Process.Start(options)!!
+    if !grandchild.WaitForExit(30000) {
+        grandchild.Kill(true)
+        return Fail("The shell probe did not exit.")
+    }
     let output = grandchild.StandardOutput.ReadToEnd()
-    grandchild.WaitForExit()
     if output.Length > 0 || grandchild.ExitCode != 0 {
         return Fail("A shell grandchild inherited the token variable.")
     }

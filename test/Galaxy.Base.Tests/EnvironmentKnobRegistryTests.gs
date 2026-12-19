@@ -240,7 +240,7 @@ public class EnvironmentKnobRegistryTests {
     }
 
     @OsFact(TestOs.Unix, "Native getenv and shell inheritance are Unix-specific.")
-    public async func UnixTokenTakeScrubsNativeManagedAndGrandchildEnvironments() Task {
+    public async func UnixJitTokenTakeScrubsNativeManagedAndGrandchildEnvironments() Task {
         let root = RepoPaths.FindRepoRoot()
         using let temp = TestTempDirectory("connection-token-probe")
         let artifacts = temp.ChildPath("artifacts")
@@ -256,19 +256,6 @@ public class EnvironmentKnobRegistryTests {
         let dll = Path.Combine(artifacts, "bin", "ConnectionTokenProbe", "release", "ConnectionTokenProbe.dll")
         for mode in []string{"jit-startup", "warm", "warm-managed-only"} {
             await RunTokenProbeAsync(dotnetPath, []string{dll, mode})
-        }
-
-        let output = temp.ChildPath("native")
-        let publish = ChildProcessOptions(dotnetPath)
-        publish.WorkingDirectory = root
-        publish.Arguments.AddRange([]string{"publish", project, "-c", "Release", "-r", RepoPaths.GetCurrentPortableRid(),
-            "-nr:false", "-p:PublishAot=true", "-p:TrimMode=full",
-            "-p:UseArtifactsOutput=true", "-p:ArtifactsPath=$artifacts", "-o", output})
-        let published = await ChildProcessRunner.RunAsync(publish)
-        Assert.True(published.ExitCode == 0, published.StdoutUtf8 + published.StderrUtf8)
-
-        for mode in []string{"cold", "warm", "warm-managed-only"} {
-            await RunTokenProbeAsync(Path.Combine(output, "ConnectionTokenProbe"), []string{mode})
         }
     }
 

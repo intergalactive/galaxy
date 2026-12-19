@@ -71,7 +71,9 @@ starting runtime work or spawning children. An in-process host does not consume
 the executable token or mutate the caller's environment. The registry lock
 does not coordinate independent native environment access. A hermetic probe
 uses only synthetic variables to verify cold and already-cached behavior and
-that a shell descendant cannot inherit the token.
+that a shell descendant cannot inherit the token. The Unix test matrix runs
+the JIT probe. Publish-enabled CI runs the full-trim NativeAOT probe on
+`linux-x64`, `linux-musl-x64`, and `osx-arm64`.
 
 ### Reconciliation with ADR-0019 and ADR-0002
 

@@ -8,14 +8,16 @@ import System.Collections.Generic
 import System.Threading
 import Xunit
 
+@CollectionDefinition("Process environment", DisableParallelization: true)
+public class ProcessEnvironmentCollection {}
+
+@Collection("Process environment")
 public class LaunchAndFeatureFlagTests {
     @Fact
     public func ConfigurationAndFlagsDoNotComeFromTheEnvironment() {
         let names = []string{"GALAXY_HOME", "GALAXY_RUNTIME_PATH", "GALAXY_ENABLED_FEATURE_FLAGS",
                              "GALAXY_NO_UPDATE_CHECK", "ANTHROPIC_API_KEY", "GALAXY_FEATURE_FLAGS", "TOOL_SEARCH"}
         let values = []string{"ignored-home", "ignored-runtime", "MCP_SKILLS", "1", "synthetic-key", "MCP_APPS", "true"}
-        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
-        let launch = LaunchConfiguration(dataDirectory: "explicit-data")
         let saved = List[string?]()
         for name in names {
             saved.Add(Environment.GetEnvironmentVariable(name))
@@ -24,34 +26,34 @@ public class LaunchAndFeatureFlagTests {
             for var i = 0; i < names.Length; i++ {
                 Environment.SetEnvironmentVariable(names[i], nil)
             }
-            using let clean = process.OpenEngine(launch)
-            using let defaultSession = clean.OpenSession(CancellationToken.None)
-            let defaults = defaultSession.FeatureFlags.Snapshot()
+            let before = EnvironmentKnobRegistry.Process.SnapshotReads()
+            let (defaultLaunch, defaultFlags) = BuildExplicitLaunch()
             for var i = 0; i < names.Length; i++ {
                 Environment.SetEnvironmentVariable(names[i], values[i])
             }
-            using let engine = process.OpenEngine(launch)
-            using let session = engine.OpenSession(CancellationToken.None)
-            Assert.Same(launch, engine.LaunchConfiguration)
-            Assert.Equal("explicit-data", engine.LaunchConfiguration.DataDirectory)
-            Assert.Empty(engine.LaunchConfiguration.ConfigSources)
-            Assert.Equal(SecretStoreKind.Memory, engine.LaunchConfiguration.SecretStore)
-            Assert.False(engine.LaunchConfiguration.Offline)
-            Assert.Null(engine.LaunchConfiguration.LogDirectory)
-            let flags = session.FeatureFlags.Snapshot()
-            for name in []string{"MCP_SKILLS", "MCP_APPS", "TOOL_SEARCH"} {
-                Assert.Equal(defaults.IsEnabled(name), flags.IsEnabled(name))
-            }
+            let (ambientLaunch, ambientFlags) = BuildExplicitLaunch()
             let audit = EnvironmentKnobRegistry.Process.SnapshotReads()
-            Assert.False(audit.Overflowed)
-            for read in audit.Reads {
-                Assert.DoesNotContain(read.Name, names)
+            Assert.Equal(before.Reads.Length, audit.Reads.Length)
+            Assert.Equal(before.DroppedCount, audit.DroppedCount)
+            Assert.NotSame(defaultLaunch, ambientLaunch)
+            Assert.Equivalent(defaultLaunch, ambientLaunch, true)
+            Assert.Equal("explicit-data", ambientLaunch.DataDirectory)
+            for entry in FeatureFlagCatalog.Entries {
+                Assert.Equal(defaultFlags.IsEnabled(entry.Name), ambientFlags.IsEnabled(entry.Name))
             }
         } finally {
             for var i = 0; i < names.Length; i++ {
                 Environment.SetEnvironmentVariable(names[i], saved[i])
             }
         }
+    }
+
+    private func BuildExplicitLaunch() (LaunchConfiguration, FeatureFlagSnapshot) {
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        let launch = LaunchConfiguration(dataDirectory: "explicit-data")
+        using let engine = process.OpenEngine(launch)
+        using let session = engine.OpenSession(CancellationToken.None)
+        return (engine.LaunchConfiguration, session.FeatureFlags.Snapshot())
     }
 
     @Fact

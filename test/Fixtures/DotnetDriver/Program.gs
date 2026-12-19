@@ -211,6 +211,8 @@ internal class PeerInstance {
                !(e is OperationCanceledException || e is IOException || e is ObjectDisposedException) {
                 rethrow
             }
+        } finally {
+            lock calls { cancelled.Clear() }
         }
     }
 
@@ -240,7 +242,6 @@ internal class PeerInstance {
                 let _ = call.Reply.TrySetException(error)
             }
             calls.Clear()
-            cancelled.Clear()
         }
     }
 
@@ -248,43 +249,65 @@ internal class PeerInstance {
         using let owned = process
         using let pumpLifetime = reading
         CloseCalls(IOException("client stopped"))
-        let pumps = Task.WhenAll(drain, pump)
+        let exited = process.WaitForExitAsync()
+        var failure Exception? = nil
         try {
             stdin.Dispose()
             // The runner owns both the explicit stop deadline and EOF grace.
             // A scripted exit can be nonzero; the runner verifies the recorded verdict.
-            await process.WaitForExitAsync(token)
-            await pumps.WaitAsync(token)
-        } catch (OperationCanceledException) {
-            if token.IsCancellationRequested {
-                await KillAndReapAsync()
+            await WaitForShutdownAsync(exited, token)
+        } catch (e Exception) {
+            failure = e
+            try {
+                await KillAndReapAsync(exited)
+            } catch (cleanup Exception) {
+                e.Data["peer process cleanup"] = cleanup
             }
             rethrow
         } finally {
-            reading.Cancel()
             try {
-                stdout.Dispose()
-            } finally {
-                stderr.Dispose()
+                await CloseReadPipesAsync()
+            } catch (cleanup Exception) {
+                if let original = failure {
+                    original.Data["peer read pipe cleanup"] = cleanup
+                } else {
+                    rethrow
+                }
             }
-            await ObserveClosedPumpsAsync(pumps)
         }
     }
 
-    private async func KillAndReapAsync() Task {
+    private async func WaitForShutdownAsync(exited Task, token CancellationToken) Task {
+        token.ThrowIfCancellationRequested()
+        // Waiting for exit alone can deadlock if a faulted pump leaves a full pipe.
+        let pending = List[Task]{pump, drain, exited}
+        while pending.Count != 0 {
+            let completed = await Task.WhenAny(pending).WaitAsync(token)
+            await completed
+            let _ = pending.Remove(completed)
+        }
+    }
+
+    private async func KillAndReapAsync(exited Task) Task {
         if !process.HasExited {
             try {
                 process.Kill(true)
             } catch (InvalidOperationException) {
                 if !process.HasExited { rethrow }
             }
-            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
         }
+        await exited.WaitAsync(TimeSpan.FromSeconds(5))
     }
 
-    private async func ObserveClosedPumpsAsync(pumps Task) Task {
+    private async func CloseReadPipesAsync() Task {
+        reading.Cancel()
         try {
-            await pumps.WaitAsync(TimeSpan.FromSeconds(5))
+            stdout.Dispose()
+        } finally {
+            stderr.Dispose()
+        }
+        try {
+            await Task.WhenAll(drain, pump).WaitAsync(TimeSpan.FromSeconds(5))
         } catch (TimeoutException) {
             throw IOException("peer read pumps did not stop after closing their streams")
         } catch (Exception) {

@@ -93,8 +93,10 @@ recorded peer verdict rather than the process exit code. Cancellation or
 driver failure forces cleanup and never returns a successful stop outcome.
 Each process owns its stderr drain, reply pump and request IDs. Cancellation queues
 `$/cancelRequest` without interrupting a frame; the pump discards a late
-reply only for a cancelled ID. Malformed frames and unsolicited replies
-fail shutdown even when no RPC is pending. Stop detaches the old instance
+reply only for a cancelled ID, including while shutdown drains replies.
+Malformed frames and unsolicited replies fail shutdown even when no RPC is
+pending. A read-pump fault interrupts the process-exit wait and triggers
+forced cleanup without hiding the fault. Stop detaches the old instance
 before waiting, so a restart cannot redirect its drain to a new process. The fixture exercises
 the [trivial wire scenario](../../conformance/selftest/scenarios/selftest-001.json)
 and interleavings without adding SDK coverage.

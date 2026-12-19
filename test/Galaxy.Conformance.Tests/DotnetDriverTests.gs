@@ -391,6 +391,41 @@ public class DotnetDriverTests {
         Assert.Contains("driver exited with code 1", result.Error!!.Message, StringComparison.Ordinal)
     }
 
+    private func StartEofReplyPeer(mode string) Process {
+        let info = ProcessStartInfo{
+            FileName: Exe("ConformanceDriver"), UseShellExecute: false, CreateNoWindow: true,
+            RedirectStandardInput: true, RedirectStandardOutput: true, RedirectStandardError: true
+        }
+        info.ArgumentList.Add("wire-after-eof")
+        info.ArgumentList.Add(mode)
+        return Process.Start(info)!!
+    }
+
+    @Fact
+    public async func ShutdownAcceptsLateReplyToCancelledCall() Task {
+        let peer = PeerInstance(StartEofReplyPeer("late"))
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        using let cancel = CancellationTokenSource()
+        try {
+            let rpc = peer.CallAsync(SuiteJson.Parse("{\"method\":\"ping\",\"params\":{}}"), cancel.Token)
+            cancel.Cancel()
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> rpc.WaitAsync(deadline.Token))
+        } finally {
+            await peer.StopAsync(deadline.Token)
+        }
+    }
+
+    @Fact
+    public async func ShutdownReapsPeerBlockedOnOutputAndPreservesPumpFault() Task {
+        let process = StartEofReplyPeer("unexpected")
+        using let exitObserver = Process.GetProcessById(process.Id)
+        let peer = PeerInstance(process)
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        let error = await Assert.ThrowsAsync[InvalidDataException](() -> peer.StopAsync(deadline.Token))
+        Assert.Equal("unexpected peer response ID", error.Message)
+        Assert.True(exitObserver.HasExited)
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)

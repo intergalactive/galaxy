@@ -14,7 +14,6 @@ internal class EmittedPropertyInfo {
     internal let Required bool
     internal let ExtensibleEnumType string?
     internal let AllowsNull bool
-    internal let IsNullableStringElement bool
     internal let IsValueType bool
 
     internal init(
@@ -25,7 +24,6 @@ internal class EmittedPropertyInfo {
         required bool,
         extensibleEnumType string?,
         allowsNull bool,
-        isNullableStringElement bool,
         isValueType bool
     ) {
         Wire = wire
@@ -35,7 +33,6 @@ internal class EmittedPropertyInfo {
         Required = required
         ExtensibleEnumType = extensibleEnumType
         AllowsNull = allowsNull
-        IsNullableStringElement = isNullableStringElement
         IsValueType = isValueType
     }
 }
@@ -281,7 +278,7 @@ internal partial class WireEmitter {
             let nullable = !raw && !optionalNull && (!required || allowsNull || !Primitive(kind))
             let typeName = if nullable { "$kind?" } else { kind }
             let isValueType = raw || optionalNull || (Primitive(kind) && kind != "string")
-            objectInfo.Properties.Add(EmittedPropertyInfo(wire, member, kind, typeName, required, enumType, allowsNull, false, isValueType))
+            objectInfo.Properties.Add(EmittedPropertyInfo(wire, member, kind, typeName, required, enumType, allowsNull, isValueType))
             let initial = if nullable { "nil" } else if kind == "string" { "\"\"" } else { "default($kind)" }
             let constant = literal.Value
             let value = if required && kind == "string" && constant != nil { Quote(constant) } else { initial }
@@ -650,13 +647,12 @@ func ValueBranch(references ApiReferences, node JsonElement, inheritedAnchor Jso
     let seen = HashSet[(JsonElement, JsonElement?)]()
     while true {
         let (resolved, resolvedAnchor) = FollowSchema(references, schema, anchor)
-        if IsRawJson(resolved) || Field(resolved, "anyOf").ValueKind != JsonValueKind.Array {
+        if IsRawJson(resolved) || !seen.Add((resolved, resolvedAnchor)) {
             return (branch, branchAnchor)
         }
-        if !seen.Add((resolved, resolvedAnchor)) {
-            throw InvalidDataException("Cyclic nullable schema aliases.")
-        }
-        branch = NullableReferenceArm(Field(resolved, "anyOf"))
+        let arm = NullableReferenceArm(Field(resolved, "anyOf"))
+        if arm == nil { return (branch, branchAnchor) }
+        branch = arm
         branchAnchor = resolvedAnchor
         schema = branch
         anchor = branchAnchor

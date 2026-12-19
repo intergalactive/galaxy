@@ -136,6 +136,7 @@ internal class EventValidationEmitter {
         pending.Push((schema, anchor))
         while pending.TryPop(out let node) {
             let (current, inheritedAnchor) = node
+            if IsRawJson(current) { continue }
             let active = references.UpdateDynamicAnchor(current, inheritedAnchor)
             if !visited.Add((current, active)) { continue }
             let required = Field(current, "required")
@@ -175,7 +176,7 @@ internal class EventValidationEmitter {
     private func EmitValidator(funcName string, schema JsonElement, anchor JsonElement?, representation string, required SortedSet[string]) {
         activeAnchor = references.UpdateDynamicAnchor(schema, anchor)
         source.Line("    private func $funcName(value JsonElement, path string) string? {")
-        if schema.ValueKind == JsonValueKind.True {
+        if schema.ValueKind == JsonValueKind.True || IsRawJson(schema) {
             source.Line("        return nil")
             source.Line("    }\n")
             return
@@ -355,7 +356,7 @@ internal class EventValidationEmitter {
 
         let hasRequired = requiredArr.ValueKind == JsonValueKind.Array && requiredArr.GetArrayLength() > 0
         let hasProps = propsObj.ValueKind == JsonValueKind.Object && propsObj.GetPropertyCount() > 0
-        let hasTypedAdd = addProps.ValueKind == JsonValueKind.Object
+        let hasTypedAdd = addProps.ValueKind == JsonValueKind.Object && !IsRawJson(addProps)
 
         if !hasRequired && !hasProps && !hasTypedAdd {
             return
@@ -377,7 +378,7 @@ internal class EventValidationEmitter {
         if hasProps {
             for prop in propsObj.EnumerateObject() {
                 propMap[prop.Name] = prop.Value
-                propOrder.Add(prop.Name)
+                if !IsRawJson(prop.Value) { propOrder.Add(prop.Name) }
             }
         }
 
@@ -430,7 +431,7 @@ internal class EventValidationEmitter {
     }
 
     private func EmitPropertyCheck(valueVar string, pathExpr string, wire string, propSchema JsonElement, indent string) {
-        if propSchema.ValueKind == JsonValueKind.Object && propSchema.GetPropertyCount() == 0 {
+        if IsRawJson(propSchema) || (propSchema.ValueKind == JsonValueKind.Object && propSchema.GetPropertyCount() == 0) {
             return
         }
         let representation = EffectiveNumericRepresentation(propSchema, activeAnchor, wire)
@@ -468,7 +469,7 @@ internal class EventValidationEmitter {
 
     private func EmitArrayChecks(schema JsonElement) {
         let items = Field(schema, "items")
-        if items.ValueKind != JsonValueKind.Object {
+        if items.ValueKind != JsonValueKind.Object || IsRawJson(items) {
             return
         }
         let sub = QueueNode(items)

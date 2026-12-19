@@ -35,7 +35,8 @@ Draft syntax, protocol-specific lint and compatibility checks still apply.
 
 G#/.NET is the only generator target today. Opaque members and the values in
 opaque definition wrappers use `JsonElement`, independent of their inner
-schema. The schema bundle retains those constraints for validation. For
+schema. Generated event validators also stop at the opaque boundary; the
+schema bundle retains inner constraints for schema validation. For
 example, the JSON-RPC request ID remains string, number or null on the wire,
 but is explicitly opaque to the generator. The validation-only event writer
 definition is opaque because its `propertyNames` constraint uses `not`.
@@ -53,6 +54,8 @@ Every event dispatch branch must use `SessionEventEnvelope` as its single
 the envelope's required fields plus the branch's own requirements. Merely
 listing a field as required does not define its wire type; each required field
 must have an inherited or own declaration.
+Variants cannot make an optional shared field required by listing it in
+`required`; the shared DTO would still write that field as optional.
 
 Branches add their own fields. Only the `type` discriminator, variant-specific
 `data`, and boolean `ephemeral` pins may refine inherited properties.

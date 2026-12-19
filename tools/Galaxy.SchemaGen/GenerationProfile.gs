@@ -228,6 +228,20 @@ internal shared class GenerationProfile {
                 let properties = Field(own, "properties")
                 if properties.ValueKind != JsonValueKind.Object { continue }
                 let variant = ObjectShape(references, arm, anchor, unconditionalOnly: true, opaqueRaw: true)
+                for site in (if own.Equals(declaration) { []JsonElement{own} } else { []JsonElement{declaration, own} }) {
+                    let required = Field(site, "required")
+                    if required.ValueKind != JsonValueKind.Array { continue }
+                    var i = 0
+                    for entry in required.EnumerateArray() {
+                        let wire = entry.GetString()!!
+                        if Field(properties, wire).ValueKind == JsonValueKind.Undefined &&
+                           common.Fields.ContainsKey(wire) && !common.Required.Contains(wire) && reported.Add(entry) {
+                            Error(errors, "${references.PathOf(site)}/required/$i",
+                                "event variant cannot require optional shared envelope field '$wire'")
+                        }
+                        i++
+                    }
+                }
                 let undeclared = variant.Required.Where(wire -> !variant.Fields.ContainsKey(wire)).Order(StringComparer.Ordinal).ToArray()
                 if undeclared.Length > 0 {
                     Error(errors, references.PathOf(declaration), "event variant requires fields with no inherited or own schema: ${string.Join(", ", undeclared)}")
@@ -446,8 +460,7 @@ internal shared class GenerationProfile {
                     }
                 }
                 case "anyOf" {
-                    if value.GetArrayLength() != 2 || !((RefArm(value[0]) && NullArm(value[1])) ||
-                       (NullArm(value[0]) && RefArm(value[1]))) {
+                    if NullableReferenceArm(value) == nil {
                         Error(errors, here, "expected one reference and one null arm")
                     } else {
                         Walk(value[0], "$here/0", false, sites, errors, arm: true)
@@ -490,13 +503,6 @@ internal shared class GenerationProfile {
         return (first == "null" || second == "null") && (primitive is "string" or "boolean" or "integer" or "number")
     }
 
-    private func RefArm(node JsonElement) bool ->
-        node.ValueKind == JsonValueKind.Object && node.GetPropertyCount() == 1 &&
-        Field(node, "$$ref").ValueKind == JsonValueKind.String
-
-    private func NullArm(node JsonElement) bool ->
-        node.ValueKind == JsonValueKind.Object && node.GetPropertyCount() == 1 && Text(node, "type") == "null"
-
     private func ReferenceCycle(references ApiReferences, node JsonElement) bool {
         let seen = HashSet[JsonElement]()
         var current = node
@@ -504,10 +510,8 @@ internal shared class GenerationProfile {
             if !seen.Add(current) {
                 return true
             }
-            let branches = Field(current, "anyOf")
-            if branches.ValueKind == JsonValueKind.Array && branches.GetArrayLength() == 2 &&
-               (RefArm(branches[0]) || RefArm(branches[1])) {
-                current = NullableReferenceArm(branches)
+            if let arm = NullableReferenceArm(Field(current, "anyOf")) {
+                current = arm
             } else if let next = references.Resolve(current, Field(current, "$$ref")) {
                 current = next
             } else {
@@ -758,5 +762,16 @@ internal shared class GenerationProfile {
 
 func IsRawJson(node JsonElement) bool -> Field(node, "x-raw-json").ValueKind == JsonValueKind.True
 
-func NullableReferenceArm(branches JsonElement) JsonElement ->
-    if Field(branches[0], "$$ref").ValueKind == JsonValueKind.String { branches[0] } else { branches[1] }
+func RefArm(node JsonElement) bool ->
+    node.ValueKind == JsonValueKind.Object && node.GetPropertyCount() == 1 &&
+    Field(node, "$$ref").ValueKind == JsonValueKind.String
+
+func NullArm(node JsonElement) bool ->
+    node.ValueKind == JsonValueKind.Object && node.GetPropertyCount() == 1 && Text(node, "type") == "null"
+
+func NullableReferenceArm(branches JsonElement) JsonElement? {
+    if branches.ValueKind != JsonValueKind.Array || branches.GetArrayLength() != 2 { return nil }
+    if RefArm(branches[0]) && NullArm(branches[1]) { return branches[0] }
+    if NullArm(branches[0]) && RefArm(branches[1]) { return branches[1] }
+    return nil
+}

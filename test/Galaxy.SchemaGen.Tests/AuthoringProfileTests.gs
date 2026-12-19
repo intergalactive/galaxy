@@ -130,6 +130,12 @@ public class AuthoringProfileTests {
         File.WriteAllText(path, root.ToJsonString())
         Assert.Contains("no inherited or own schema: undefined",
             Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+
+        definitions["SessionEventEnvelope"]!!["properties"]!!["agentId"] = JsonNode.Parse("{\"type\":\"string\"}")
+        variant["required"] = JsonNode.Parse("[\"agentId\"]")
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.StartsWith("SG028 session-events.schema.json#/definitions/Case/required/0: event variant cannot require optional shared envelope field 'agentId'",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
     }
 
     @Fact

@@ -286,18 +286,6 @@ public class SessionEventUnionTests {
         Assert.Equal(SessionEventPayloadStatus.Invalid, badContext.Status)
         Assert.Contains("cwd", badContext.Reason!!, StringComparison.Ordinal)
 
-        // Invalid closed enum on contextTier -> Invalid; null -> Valid
-        let badTier = SessionEventRecordValidator.ValidatePayload(
-            "session.start",
-            JsonElement.Parse("{\"sessionId\":\"$SessionId\",\"version\":1,\"producer\":\"galaxy\",\"galaxyVersion\":\"0.1.0\",\"startTime\":\"$Timestamp\",\"contextTier\":\"huge\"}")
-        )
-        Assert.Equal(SessionEventPayloadStatus.Invalid, badTier.Status)
-        let nullTier = SessionEventRecordValidator.ValidatePayload(
-            "session.start",
-            JsonElement.Parse("{\"sessionId\":\"$SessionId\",\"version\":1,\"producer\":\"galaxy\",\"galaxyVersion\":\"0.1.0\",\"startTime\":\"$Timestamp\",\"contextTier\":null}")
-        )
-        Assert.Equal(SessionEventPayloadStatus.Valid, nullTier.Status)
-
         // Nested map value wrong type in session.shutdown -> Invalid
         let badMetrics = SessionEventRecordValidator.ValidatePayload(
             "session.shutdown",
@@ -607,12 +595,10 @@ public class SessionEventUnionTests {
                 "      }\n" +
                 "    },\n" +
                 "    \"IntValue\": { \"type\": \"integer\" },\n" +
-                "    \"NumberValue\": { \"type\": \"number\" },\n" +
                 "    \"UnionCheckData\": {\n" +
                 "      \"type\": \"object\",\n" +
                 "      \"properties\": {\n" +
-                "        \"strict\": { \"x-raw-json\":true, \"oneOf\": [{ \"$$ref\": \"#/definitions/IntValue\" }, { \"$$ref\": \"#/definitions/NumberValue\" }] },\n" +
-                "        \"loose\": { \"x-raw-json\":true, \"anyOf\": [{ \"$$ref\": \"#/definitions/IntValue\" }, { \"$$ref\": \"#/definitions/NumberValue\" }] }\n" +
+                "        \"opaque\": { \"x-raw-json\":true, \"properties\":{\"nested\":{\"anyOf\":[{\"type\":\"string\"}]}} }\n" +
                 "      }\n" +
                 "    },\n" +
                 "    \"UnionCheckRecord\": {\n" +
@@ -640,7 +626,6 @@ public class SessionEventUnionTests {
                 "      \"unsignedRef\":{\"$$ref\":\"#/definitions/IntValue\",\"x-type\":\"uint64\"},\n" +
                 "      \"unsignedNumber\":{\"type\":\"number\",\"x-type\":\"uint64\"},\n" +
                 "      \"signedNumber\":{\"type\":\"number\",\"x-type\":\"int64\"},\n" +
-                "      \"itemsOnly\":{\"x-raw-json\":true,\"items\":{\"type\":\"string\"}},\n" +
                 "      \"optionalLabel\":{\"$$ref\":\"#/definitions/SharedLabel\"},\n" +
                 "      \"requiredLabel\":{\"$$ref\":\"#/definitions/RequiredLabel\"}\n" +
                 "    }},\n" +
@@ -715,20 +700,7 @@ public class SessionEventUnionTests {
                 "    let keywordEvent = TestKeywordEventBuilder(\"range\", \"unmanaged\", \"data\", \"dataValue\").Build(SessionEventEnvelope{Type: \"test.keyword\", AdditionalProperties: extensions})\n" +
                 "    let publicWire = JsonSerializer.SerializeToElement[SessionEvent](keywordEvent, SessionEventsJsonContext.Default.SessionEvent)\n" +
                 "    Check(!publicWire.GetRawText().Contains(\"__galaxy\", StringComparison.Ordinal) && !publicWire.TryGetProperty(\"galaxyArchive\", out _) && publicWire.GetProperty(\"keep\").GetInt32() == 3 && extensions.Count == 3, \"typed serialization filters private names without mutating extensions\")\n" +
-                "    // oneOf: [integer, number] -> integer 2 matches BOTH branches (2 != 1) -> Invalid!\n" +
-                "    let oneOfInt = SessionEventRecordValidator.ValidatePayload(\"test.union_check\", JsonElement.Parse(\"{\\\"strict\\\":2}\"))\n" +
-                "    Check(oneOfInt.Status == SessionEventPayloadStatus.Invalid, \"oneOf must reject overlapping integer\")\n" +
-                "    Check(oneOfInt.Reason!!.Contains(\"matched 2\", StringComparison.Ordinal), \"oneOf error reports match count\")\n" +
-                "    // oneOf: [integer, number] -> fractional 2.5 matches ONLY number (1 == 1) -> Valid!\n" +
-                "    let oneOfFloat = SessionEventRecordValidator.ValidatePayload(\"test.union_check\", JsonElement.Parse(\"{\\\"strict\\\":2.5}\"))\n" +
-                "    Check(oneOfFloat.IsValid, \"oneOf accepts single-matching float\")\n" +
-                "    // oneOf: [integer, number] -> string matches 0 branches -> Invalid!\n" +
-                "    let oneOfStr = SessionEventRecordValidator.ValidatePayload(\"test.union_check\", JsonElement.Parse(\"{\\\"strict\\\":\\\"x\\\"}\"))\n" +
-                "    Check(oneOfStr.Status == SessionEventPayloadStatus.Invalid, \"oneOf rejects zero matches\")\n" +
-                "    // anyOf: [integer, number] -> accepts BOTH integer 2 and float 2.5, rejects string!\n" +
-                "    Check(SessionEventRecordValidator.ValidatePayload(\"test.union_check\", JsonElement.Parse(\"{\\\"loose\\\":2}\")).IsValid, \"anyOf accepts integer\")\n" +
-                "    Check(SessionEventRecordValidator.ValidatePayload(\"test.union_check\", JsonElement.Parse(\"{\\\"loose\\\":2.5}\")).IsValid, \"anyOf accepts float\")\n" +
-                "    Check(SessionEventRecordValidator.ValidatePayload(\"test.union_check\", JsonElement.Parse(\"{\\\"loose\\\":\\\"x\\\"}\")).Status == SessionEventPayloadStatus.Invalid, \"anyOf rejects string\")\n" +
+                "    Check(SessionEventRecordValidator.ValidatePayload(\"test.union_check\", JsonElement.Parse(\"{\\\"opaque\\\":{\\\"nested\\\":42}}\")).IsValid, \"opaque subtrees are not validated\")\n" +
                 "    let raw = TestBuilderCheckEventBuilder(nil, nil).WithCategory(\"known\").BuildRawData()\n" +
                 "    Check(raw.GetProperty(\"count\").ValueKind == JsonValueKind.Null && raw.GetProperty(\"child\").ValueKind == JsonValueKind.Null, \"required explicit nulls\")\n" +
                 "    Check(raw.GetProperty(\"category\").GetString() == \"known\", \"wrapped enum value\")\n" +
@@ -746,8 +718,6 @@ public class SessionEventUnionTests {
                 "    let _ = TestBuilderCheckEventBuilder(nil, nil).WithGroups(groups).BuildRawData()\n" +
                 "    let tag = \"test.builder_check\"\n" +
                 "    let builderPrefix = \"{\\\"count\\\":null,\\\"child\\\":null,\"\n" +
-                "    Check(SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(builderPrefix + \"\\\"itemsOnly\\\":42}\")).IsValid, \"items does not require array type\")\n" +
-                "    Check(!SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(builderPrefix + \"\\\"itemsOnly\\\":[42]}\")).IsValid, \"items still validates arrays\")\n" +
                 "    Check(SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(builderPrefix + \"\\\"optionalLabel\\\":{\\\"label\\\":null},\\\"requiredLabel\\\":{\\\"label\\\":\\\"ok\\\"}}\")).IsValid, \"optional null in the same ref remains allowed\")\n" +
                 "    let nullLabel = SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(builderPrefix + \"\\\"requiredLabel\\\":{\\\"label\\\":null}}\"))\n" +
                 "    Check(!nullLabel.IsValid && nullLabel.Reason!!.Contains(\"data.requiredLabel.label\", StringComparison.Ordinal), \"sibling required validates null against the ref\")\n" +
@@ -966,8 +936,10 @@ public class SessionEventUnionTests {
                 "    Check(unknown is UnknownSessionEvent, \"unknown aot\")\n" +
                 "    let edited = unknown.TransformDataObject(o -> { o[\"k\"] = 2 })\n" +
                 "    Check(edited.RawData.GetProperty(\"k\").GetInt32() == 2, \"transform aot\")\n" +
-                "    let built = SessionStartEventBuilder().WithSessionId(\"$SessionId\").WithVersion(1).WithProducer(\"galaxy\").WithGalaxyVersion(\"0.1.0\").WithStartTime(\"$Timestamp\").BuildData()\n" +
-                "    Check(built.Producer == \"galaxy\", \"builder aot\")\n" +
+                "    let built = SessionStartEventBuilder().WithSessionId(\"$SessionId\").WithVersion(1).WithProducer(\"galaxy\").WithGalaxyVersion(\"0.1.0\").WithStartTime(\"$Timestamp\").WithContextTier(\"long_context\").BuildData()\n" +
+                "    Check(built.Producer == \"galaxy\" && built.ContextTier.GetString() == \"long_context\", \"start builder string tier\")\n" +
+                "    let resumed = SessionResumeEventBuilder().WithResumeTime(\"$Timestamp\").WithEventCount(1).WithContextTier(nil).BuildData()\n" +
+                "    Check(resumed.ContextTier.ValueKind == JsonValueKind.Null, \"resume builder null tier\")\n" +
                 "    Console.WriteLine(\"lifecycle-aot-ok\")\n" +
                 "}\n"
             File.WriteAllText(Path.Combine(probeDir, "Program.gs"), program)

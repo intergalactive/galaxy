@@ -44,6 +44,25 @@ public class LaunchAndFeatureFlagTests {
     }
 
     @Fact
+    public func OnlyRuntimeOwnedOperationalKnobsCanBeRead() {
+        for name in []string{
+            "GALAXY_CONNECTION_TOKEN", "GALAXY_RUNTIME_PROCESS_FILE_LOGGING",
+            "GALAXY_ASKPASS_ENDPOINT", "GALAXY_MCP_BRIDGE_ENDPOINT", "GALAXY_PROCESS_LOG_FILE",
+            "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "TMPDIR", "USE_TGREP_MANAGED",
+            "USE_BUILTIN_RIPGREP", "GALAXY_RUN_PROGRAM_MAX_SOURCE_BYTES", "GALAXY_RUN_PROGRAM_MAX_HEAP_BYTES",
+            "GALAXY_RUN_PROGRAM_MAX_EXECUTION_SECONDS", "GALAXY_RUN_PROGRAM_MAX_CALLS",
+            "GALAXY_RUN_PROGRAM_MAX_IN_FLIGHT", "GALAXY_BASH_PATH", "GALAXY_DISABLE_LOGIN_SHELL_ENV",
+            "GALAXY_LOGIN_SHELL_ENV_TIMEOUT_MS", "GALAXY_DETACHED_KEEP_ORPHANS", "GALAXY_INDEX_HELPER_PATH"
+        } {
+            let _ = OperationalKnobEnvironment.Read(name)
+        }
+        for name in []string{"DOTNET_GCHeapHardLimit", "GALAXY_TEST_CLOCK", "GALAXY_RUNTIME_PATH",
+                             "OPENAI_API_KEY", "GITHUB_TOKEN", "PATH"} {
+            let _ = Assert.Throws[ArgumentException](() -> { let _ = OperationalKnobEnvironment.Read(name) })
+        }
+    }
+
+    @Fact
     public func EngineKeepsItsOriginalConfigurationAndOrderedSources() {
         let sources = List[string]([]string{"first", "second"})
         let hosts = List[string]([]string{"example.invalid:443"})

@@ -9,5 +9,6 @@ public shared class OperationalKnobEnvironment {
     public func Capture() Func[string, string?] -> Environment.GetEnvironmentVariable
     public func Profile() string -> Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
     public func Flag() string? -> ProcessStartInfo().Environment["TOOL_SEARCH"]
+    public func LegacyFlag() string? -> ProcessStartInfo().EnvironmentVariables["TOOL_SEARCH"]
     public func Safe() int32 -> Environment.CurrentManagedThreadId
 }

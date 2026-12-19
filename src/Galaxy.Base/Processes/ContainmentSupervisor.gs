@@ -1,6 +1,5 @@
 package Galaxy.Base.Processes
 
-import Galaxy.Base.Configuration
 import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Generic
@@ -202,7 +201,7 @@ internal class ContainmentSupervisor : ContainmentBackend {
             let args = List[string](source.Arguments)
             args.Add(ProcessContainment.SupervisorArgument)
             args.Add(pipeName)
-            return ContainmentLaunch(source.FileName, args, source.WorkingDirectory, source.Environment)
+            return source.WithArguments(args)
         }
 
         private async func HandshakeAsync(driver ContainmentLaunch, host SupervisorHost, pipes SupervisorChannels,
@@ -353,7 +352,7 @@ internal class ContainmentSupervisor : ContainmentBackend {
             let fields = List[string]{driver.FileName, driver.WorkingDirectory,
                                      driver.Arguments.Count.ToString(CultureInfo.InvariantCulture)}
             fields.AddRange(driver.Arguments)
-            for entry in driver.Environment {
+            for entry in driver.EnvironmentForSpawn() {
                 if let value = entry.Value {
                     fields.Add(entry.Key)
                     fields.Add(value)
@@ -441,7 +440,7 @@ internal class ContainmentSupervisor : ContainmentBackend {
             let argv = List[string]{launch.FileName}
             argv.AddRange(launch.Arguments)
             let env = List[string]()
-            for entry in launch.Environment {
+            for entry in launch.EnvironmentForSpawn() {
                 env.Add("${entry.Key}=${entry.Value}")
             }
             return UnixTree.Start(argv, env, launch.WorkingDirectory, int32(input.SafePipeHandle.DangerousGetHandle()),
@@ -521,7 +520,11 @@ internal class SupervisorHost : IDisposable {
             }
             let start = ProcessStartInfo(launch.FileName)
             start.WorkingDirectory = launch.WorkingDirectory
-            OperationalKnobEnvironment.SetChildEnvironment(start, launch.Environment)
+            let environment = start.Environment
+            environment.Clear()
+            for entry in launch.EnvironmentForSpawn() {
+                environment[entry.Key] = entry.Value
+            }
             for arg in launch.Arguments {
                 start.ArgumentList.Add(arg)
             }

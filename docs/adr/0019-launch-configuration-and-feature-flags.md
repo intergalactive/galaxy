@@ -22,15 +22,19 @@ the flags used by a model run already in progress.
   and filesystem validation belong to startup; the model does not probe paths
   or derive a home or log directory.
 - [OperationalKnobEnvironment](../../src/Galaxy.Base/Configuration/OperationalKnobEnvironment.gs)
-  is the only direct environment accessor. Its knob names are allowlisted;
-  redaction can refresh known secret values for matching, never for provisioning
-  credentials. The existing [test-clock handshake](0002-deterministic-test-harness-and-clock-hook.md)
-  has a separate fixed-name read, including Release's rejection of the
-  test hook. Containment can copy an opaque child environment without using it
-  to configure the runtime. An [IL gate](../../test/Galaxy.Architecture.Tests/ExplicitConfigurationGuard.gs)
-  forbids runtime code from reading the environment or looking up special
-  folders elsewhere, including through delegates. The CLI remains responsible
-  for translating its home and feature-flag environment into explicit inputs.
+  reads only the allowlisted runtime-owned knobs; the .NET runtime reads its
+  own GC heap limit. A parameterless redaction trigger forwards known secret
+  values only to a set-once process-wide sink. Before the filter is wired,
+  the trigger does nothing, and no product code may register a sink. The
+  existing [test-clock handshake](0002-deterministic-test-harness-and-clock-hook.md)
+  has its own fixed-name read, including Release's rejection of the test hook.
+  Containment keeps its inherited environment snapshot private and permits
+  access only at the subprocess launch and supervisor handoff sites. An
+  [IL gate](../../test/Galaxy.Architecture.Tests/ExplicitConfigurationGuard.gs)
+  enforces those call sites and forbids runtime code from reading the
+  environment or looking up special folders elsewhere, including through
+  delegates. The CLI translates its home and feature-flag environment into
+  explicit inputs.
 - Core embeds the [flag catalog](../../src/Galaxy.Runtime.Core/FeatureFlags/catalog.txt) (configuration §4.5)
   and parses the four columns directly without reflection-based serialization,
   which preserves trimming and NativeAOT support. Each canonical name has its

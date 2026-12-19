@@ -1,9 +1,9 @@
 package Galaxy.Base.Processes
 
-import Galaxy.Base.Configuration
 import System
 import System.Collections.Generic
 import System.Collections.ObjectModel
+import System.Diagnostics
 import System.IO
 
 // An owned snapshot. Callers may reuse it for concurrent launches.
@@ -11,7 +11,7 @@ public class ContainmentLaunch {
     public let FileName string
     public let WorkingDirectory string
     public let Arguments IReadOnlyList[string]
-    public let Environment IReadOnlyDictionary[string, string?]
+    private let childEnvironment IReadOnlyDictionary[string, string?]
 
     public init(fileName string, arguments IEnumerable[string]? = nil, workingDirectory string? = nil,
                 environment IEnumerable[KeyValuePair[string, string?]]? = nil) {
@@ -31,12 +31,18 @@ public class ContainmentLaunch {
         Arguments = args.AsReadOnly()
         let variables = Dictionary[string, string?](if OperatingSystem.IsWindows() { StringComparer.OrdinalIgnoreCase }
                                                      else { StringComparer.Ordinal })
-        let source = environment ?? OperationalKnobEnvironment.InheritForChild(fileName)
+        let source = environment ?? ProcessStartInfo(fileName).Environment
         for entry in source {
             variables[WithoutNul(entry.Key)] = if let value = entry.Value { WithoutNul(value) } else { nil }
         }
-        Environment = ReadOnlyDictionary[string, string?](variables)
+        childEnvironment = ReadOnlyDictionary[string, string?](variables)
     }
+
+    internal func WithArguments(arguments IEnumerable[string]) ContainmentLaunch ->
+        ContainmentLaunch(FileName, arguments, WorkingDirectory, childEnvironment)
+
+    // The compiled architecture guard restricts this to the subprocess launch path.
+    internal func EnvironmentForSpawn() IReadOnlyDictionary[string, string?] -> childEnvironment
 
     shared {
         private func WithoutNul(value string) string {

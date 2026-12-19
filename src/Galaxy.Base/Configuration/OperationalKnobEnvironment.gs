@@ -1,15 +1,19 @@
 package Galaxy.Base.Configuration
 
-import Galaxy.Base.Time
+import Galaxy.Base.Concurrency
 import System
-import System.Collections.Generic
-import System.Diagnostics
+
+internal interface IRedactionEnvironmentSink {
+    func RegisterSecretValue(value string);
+}
 
 internal shared class OperationalKnobEnvironment {
+    private let redactionSink SetOnce[IRedactionEnvironmentSink] = SetOnce[IRedactionEnvironmentSink]()
+
     internal func Read(name string) string? {
         return switch name {
             case "GALAXY_CONNECTION_TOKEN", "GALAXY_RUNTIME_PROCESS_FILE_LOGGING",
-                 "DOTNET_GCHeapHardLimit", "GALAXY_ASKPASS_ENDPOINT", "GALAXY_MCP_BRIDGE_ENDPOINT",
+                 "GALAXY_ASKPASS_ENDPOINT", "GALAXY_MCP_BRIDGE_ENDPOINT",
                  "GALAXY_PROCESS_LOG_FILE", "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
                  "TMPDIR", "USE_TGREP_MANAGED", "USE_BUILTIN_RIPGREP",
                  "GALAXY_RUN_PROGRAM_MAX_SOURCE_BYTES", "GALAXY_RUN_PROGRAM_MAX_HEAP_BYTES",
@@ -22,11 +26,15 @@ internal shared class OperationalKnobEnvironment {
         }
     }
 
-    // Test harness only; Release still rejects a hook request without running it.
-    internal func ReadTestClockHook() string? -> Environment.GetEnvironmentVariable(RuntimeClock.HookEnvironmentVariable)
+    internal func TryRegisterRedactionSink(sink IRedactionEnvironmentSink) bool {
+        ArgumentNullException.ThrowIfNull(sink)
+        return redactionSink.TrySet(sink)
+    }
 
-    // The filter receives values, not configuration; no caller supplies names to this path.
-    internal func RefreshRedaction(accept Action[string]) {
+    internal func TriggerRedactionRefresh() {
+        if !redactionSink.TryGet(out let sink) {
+            return
+        }
         for name in []string{
             "GALAXY_PROVIDER_API_KEY", "GALAXY_PROVIDER_API_KEY_COMMAND", "GALAXY_PROVIDER_BEARER_TOKEN",
             "GALAXY_PROVIDER_HEADERS", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL",
@@ -36,21 +44,9 @@ internal shared class OperationalKnobEnvironment {
         } {
             if let value = Environment.GetEnvironmentVariable(name) {
                 if value.Length != 0 {
-                    accept(value)
+                    sink.RegisterSecretValue(value)
                 }
             }
-        }
-    }
-
-    // Containment passes a child environment through without interpreting it as runtime configuration.
-    internal func InheritForChild(fileName string) IEnumerable[KeyValuePair[string, string?]] ->
-        ProcessStartInfo(fileName).Environment
-
-    internal func SetChildEnvironment(start ProcessStartInfo, values IReadOnlyDictionary[string, string?]) {
-        let target = start.Environment
-        target.Clear()
-        for entry in values {
-            target[entry.Key] = entry.Value
         }
     }
 }

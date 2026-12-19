@@ -26,11 +26,27 @@ var client = new GalaxyClient(new GalaxyClientOptions
 explicitly when needed; an external listener must already use the selected
 framing. WebSocket and local-socket connections are not supported here.
 
+For an owned stdio runtime, specify the executable with
+`RuntimeConnection.ForStdio(path: runtimePath)`. Bundled discovery is not
+available yet. The SDK does not search `PATH` or read `GALAXY_RUNTIME_PATH`.
+Extra arguments are passed before the SDK-generated launch flags. The explicit
+SDK framing selection takes precedence over any extra `--framing` flag. Only the
+`memory` secret store is currently accepted by the standalone wrapper.
+
+The runtime uses three pipes and starts without sharing the application's
+terminal signals. `WorkingDirectory` defaults to the caller's current
+directory at launch; the SDK checks that it is an enterable directory before
+spawning. An explicit connection or client environment replaces inheritance
+entirely, even if the map is empty. The SDK removes `GALAXY_ASKPASS_ENDPOINT`
+and explicitly sets `GALAXY_RUNTIME_PROCESS_FILE_LOGGING` (`1` for
+`FileLogging: true`; otherwise `0`). If set, `RuntimeMemoryLimitBytes` becomes
+the child's `DOTNET_GCHeapHardLimit` in hexadecimal.
+
 | Options | Rules |
 | --- | --- |
 | `DataDirectory`, `ConfigSources` | Absolute paths. Configuration sources are checked in order and must exist at startup. |
 | `SecretStore` | Memory by default; may also be file, OS keychain, or encrypted file with a valid key source. DPAPI keys require Windows; file descriptor keys require a non-Windows platform. Key availability and unwrapping are checked at startup. |
-| `ProxyMode`, `LogLevel`, `FileLogging` | Optional launch settings. The runtime supplies the defaults when unset. |
+| `ProxyMode`, `LogLevel`, `FileLogging` | Optional launch settings. The runtime supplies proxy and log-level defaults; file logging defaults to off for SDK launches. |
 | `SessionIdleTimeoutSeconds`, `RuntimeMemoryLimitBytes` | Idle timeout is nonnegative; zero disables it. A supplied memory limit must be positive. |
 | `WorkingDirectory`, `Env` | Child process settings; do not set `Env` together with `RuntimeConnection`'s `env`. Windows keys must be ASCII, are compared case-insensitively, and are uppercased for launch. Unix keys are case-sensitive with no ASCII restriction. |
 | `ApplicationName`, `ApplicationVersion`, `IntegrationName`, `IntegrationVersion`, `Experimental` | Optional connection identity and experimental opt-in. |

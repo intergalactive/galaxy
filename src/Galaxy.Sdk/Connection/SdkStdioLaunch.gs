@@ -1,0 +1,91 @@
+package Galaxy.Sdk
+
+import Microsoft.Extensions.Logging
+import System
+import System.Collections
+import System.Collections.Generic
+import System.ComponentModel
+import System.Globalization
+import System.IO
+import System.Linq
+import System.Threading
+
+internal shared class SdkStdioLaunch {
+    private let collisionWarning Action[ILogger, string, Exception?] = LoggerMessage.Define[string](
+        LogLevel.Warning, EventId(3, "SdkInheritedEnvironmentCollision"),
+        "Duplicate inherited environment variable {Key}; using the ordinal-first name.")
+
+    internal func Prepare(configuration ClientConfiguration, logger ILogger? = nil,
+                          bundledRuntime string? = nil) SdkProcessLaunch {
+        let arguments = SdkLaunchArguments.BuildStdio(configuration)
+        let path = configuration.Connection.Path ?? bundledRuntime ??
+            throw GalaxyStartupException("No runtime executable is available. Set RuntimeConnection.ForStdio path.")
+        let options = configuration.Options
+        let windows = OptionCollections.WindowsEnvironment
+        let directory = SdkWorkingDirectory.Resolve(options.WorkingDirectory, windows)
+        let collisions = List[string]()
+        let environment = BuildEnvironment(configuration, windows, collisions.Add)
+        if let sink = logger {
+            if collisions.Count != 0 {
+                let _ = ThreadPool.UnsafeQueueUserWorkItem(_ -> {
+                    for key in collisions {
+                        try { collisionWarning.Invoke(sink, key, nil) }
+                        catch (Exception) { }
+                    }
+                }, nil)
+            }
+        }
+        // Resolve explicit relative executables against the caller's directory, not the child's.
+        return SdkProcessLaunch(Path.GetFullPath(path), arguments, true, environment, directory, nativeWindows: windows)
+    }
+
+    internal func BuildEnvironment(configuration ClientConfiguration, windows bool, onCollision Action[string],
+                                   inherited IEnumerable[KeyValuePair[string, string]]? = nil) Dictionary[string, string] {
+        let supplied = configuration.Connection.Env ?? configuration.Options.Env
+        var source IEnumerable[KeyValuePair[string, string]] = supplied ?? inherited ?? ReadParentEnvironment()
+        if windows && supplied == nil { source = source.OrderBy(entry -> entry.Key, StringComparer.Ordinal) }
+        let environment = Dictionary[string, string](StringComparer.Ordinal)
+        let warned = HashSet[string](StringComparer.Ordinal)
+        for entry in source {
+            let key = windows ? entry.Key.ToUpperInvariant() : entry.Key
+            if environment.ContainsKey(key) {
+                if warned.Add(key) { onCollision.Invoke(key) }
+            } else {
+                environment.Add(key, entry.Value)
+            }
+        }
+        let _ = environment.Remove("GALAXY_ASKPASS_ENDPOINT")
+        environment["GALAXY_RUNTIME_PROCESS_FILE_LOGGING"] = configuration.Options.FileLogging == true ? "1" : "0"
+        if let limit = configuration.Options.RuntimeMemoryLimitBytes {
+            let key = windows ? "DOTNET_GCHEAPHARDLIMIT" : "DOTNET_GCHeapHardLimit"
+            environment[key] = limit.ToString("X", CultureInfo.InvariantCulture)
+        }
+        return environment
+    }
+
+    private func ReadParentEnvironment() List[KeyValuePair[string, string]] {
+        let entries = List[KeyValuePair[string, string]]()
+        let variables IDictionary = Environment.GetEnvironmentVariables()
+        let enumerator = variables.GetEnumerator()
+        while enumerator.MoveNext() {
+            if let key = enumerator.Key as string, let value = enumerator.Value as string {
+                entries.Add(KeyValuePair[string, string](key, value))
+            }
+        }
+        return entries
+    }
+
+    internal func Spawn(configuration ClientConfiguration, logger ILogger?) SdkStdioChild {
+        try {
+            return SdkStdioChild.Start(Prepare(configuration, logger))
+        } catch (error Win32Exception) {
+            throw GalaxyStartupException("Could not start the runtime executable.", error)
+        } catch (error IOException) {
+            throw GalaxyStartupException("Could not start the runtime executable.", error)
+        } catch (error UnauthorizedAccessException) {
+            throw GalaxyStartupException("Could not start the runtime executable.", error)
+        } catch (error ArgumentException) {
+            throw GalaxyStartupException("Could not start the runtime executable.", error)
+        }
+    }
+}

@@ -15,14 +15,17 @@ method names in the schema.
 - The schema declares `connect` as engine-handled because it publishes
   state on a connection. After validating the request, it records identity,
   advertised task kinds, purpose and opt-in as one immutable snapshot.
-  Repeated handshakes cannot withdraw the opt-in or shrink the feature list.
+  Repeated handshakes cannot withdraw the opt-in. Feature selection and reply
+  enqueue are serialized together per connection so even overlapping replies
+  cannot shrink the feature list in wire order.
   The experimental `purpose` still requires an explicit opt-in on that
   particular request. The runtime advertises only `agent` and `shell`.
 - Generated route entries carry parameter admission rules for annotated
   members, array items and tagged alternatives. Admission uses that metadata
   after token and access checks and before shutdown or dispatch. The first
-  experimental field follows generated declaration order; nested fields
-  use dotted names. The direct in-process door does not require the opt-in.
+  experimental field follows generated declaration order; a present `null`
+  still counts as a field. Nested fields use dotted names. The direct
+  in-process door does not require the opt-in.
 - The engine computes complete and stable feature lists at registration.
   This build advertises `secrets` only after opt-in. The filter RPC validates
   the entire batch before handing it to the process-owned filter once.

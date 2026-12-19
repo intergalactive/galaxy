@@ -62,6 +62,8 @@ public class RequestPipelineTests {
         let exactMessage = InterfaceStrings.Format("S02-013")
         Assert.Equal("EXPERIMENTAL_NOT_ENABLED", exactMessage)
         Error(await host.ReadAsync(), "3", -32020, exactMessage, "{\"method\":\"connect\",\"field\":\"purpose\"}")
+        await host.SendAsync(RequestBody("9", "connect", "{\"purpose\":null}"))
+        Error(await host.ReadAsync(), "9", -32020, exactMessage, "{\"method\":\"connect\",\"field\":\"purpose\"}")
         await host.SendAsync(RequestBody("4", "connect", "{\"experimental\":true,\"purpose\":\"x\"}"))
         Error(await host.ReadAsync(), "4", -32602, "Invalid params")
         await host.SendAsync(RequestBody("5", "connect", "{\"clientInfo\":{\"editorName\":1}}"))
@@ -87,6 +89,35 @@ public class RequestPipelineTests {
         Error(await host.ReadAsync(), "7", -32020, "EXPERIMENTAL_NOT_ENABLED", "{\"method\":\"connect\",\"field\":\"purpose\"}")
         await host.SendAsync(RequestBody("8", "connect", "{\"experimental\":false}"))
         Assert.Equal("[\"secrets\"]", (await host.ReadAsync()).GetProperty("result").GetProperty("features").GetRawText())
+    }
+
+    @Fact
+    public async func OverlappingHandshakeRepliesNeverShrinkFeaturesInWireOrder() Task {
+        let staged = Signal()
+        let release = Signal()
+        let hooks = RequestPipelineHooks{BeforeHandshakeReply: (request, token) -> {
+            if request.Message.Id.GetInt32() != 1 { return Task.CompletedTask }
+            staged.SetResult()
+            return release.Task.WaitAsync(token)
+        }}
+        let launch = LaunchConfiguration(dataDirectory: AppContext.BaseDirectory)
+        await using let engine = RuntimeHost.Process.OpenEngine(launch, requestHooks: hooks)
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection)
+        try {
+            await host.SendAsync(RequestBody("1", "connect"))
+            await staged.Task.WaitAsync(TimeSpan.FromSeconds(15))
+            Assert.False(connection.HasExperimentalOptIn)
+            await host.SendAsync(RequestBody("2", "connect", "{\"experimental\":true}"))
+            let upgraded = await host.ReadAsync()
+            Assert.Equal(2, upgraded.GetProperty("id").GetInt32())
+            Assert.Equal("[\"secrets\"]", upgraded.GetProperty("result").GetProperty("features").GetRawText())
+        } finally {
+            release.SetResult()
+        }
+        let older = await host.ReadAsync()
+        Assert.Equal(1, older.GetProperty("id").GetInt32())
+        Assert.Equal("[\"secrets\"]", older.GetProperty("result").GetProperty("features").GetRawText())
     }
 
     @Fact
@@ -158,7 +189,7 @@ public class RequestPipelineTests {
         await using let host = WireHost(connection)
         await host.SendAsync(RequestBody("1", method, "{\"options\":{\"kind\":\"preview\",\"later\":true}}"))
         Error(await host.ReadAsync(), "1", -32020, "EXPERIMENTAL_NOT_ENABLED", "{\"method\":\"fixture.control\",\"field\":\"options.kind\"}")
-        await host.SendAsync(RequestBody("2", method, "{\"requiresFeature\":true}"))
+        await host.SendAsync(RequestBody("2", method, "{\"requiresFeature\":null}"))
         Error(await host.ReadAsync(), "2", -32602, "Invalid params: feature 'absent-test-feature' is unavailable.",
             "{\"feature\":\"absent-test-feature\"}")
         Assert.Equal(0, calls)

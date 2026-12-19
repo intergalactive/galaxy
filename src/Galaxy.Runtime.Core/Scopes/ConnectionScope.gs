@@ -58,6 +58,7 @@ internal class ConnectionScope : IDisposable {
     internal let Registry ConnectionRegistry = ConnectionRegistry()
     internal let State ScopeSlots = ScopeSlots()
     internal let Tasks OwnedTaskScope
+    internal let HandshakeReplyGate object = Object()
     private let attachments Dictionary[SessionScope, SessionAttachment] = Dictionary[SessionScope, SessionAttachment]()
     private let settlements HashSet[SettlementRegistration] = HashSet[SettlementRegistration]()
     private let inbound Dictionary[(JsonValueKind, string), InboundRequestLifetime] =
@@ -89,17 +90,16 @@ internal class ConnectionScope : IDisposable {
         closeDrain = drained.Task.Unwrap()
     }
 
-    internal func CompleteHandshake(info JsonElement?, kinds []string, purpose string?, optIn bool) bool {
-        return RecordClient(info, Array.IndexOf(kinds, "client") >= 0, optIn, purpose, Array.AsReadOnly(kinds))
+    internal func CompleteHandshake(info JsonElement?, kinds []string, purpose string?, optIn bool) {
+        RecordClient(info, Array.IndexOf(kinds, "client") >= 0, optIn, purpose, Array.AsReadOnly(kinds))
     }
 
     internal func RecordClient(info JsonElement?, supportsClientTasks bool, optIn bool, purpose string? = nil,
-                               kinds IReadOnlyList[string]? = nil) bool {
+                               kinds IReadOnlyList[string]? = nil) {
         lock Engine.SessionGate {
             if closed { throw StructuredRequestException(RequestAdmission.Inactive(ConnectionId)) }
             let experimental = optIn || HasExperimentalOptIn
             Volatile.Write(ref client, ConnectedClient(info?.Clone(), supportsClientTasks, purpose, experimental, kinds))
-            return experimental
         }
     }
 

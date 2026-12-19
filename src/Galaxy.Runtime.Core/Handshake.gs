@@ -25,7 +25,7 @@ internal shared class Handshake {
 
     internal func RequestsOptIn(args JsonElement) bool -> Member(args, "experimental").ValueKind == JsonValueKind.True
 
-    internal func Connect(connection ConnectionScope, args JsonElement, token CancellationToken) Task[JsonElement] {
+    internal func Connect(connection ConnectionScope, args JsonElement, token CancellationToken) ConnectResult {
         token.ThrowIfCancellationRequested()
         if !(args.ValueKind is JsonValueKind.Object or JsonValueKind.Undefined or JsonValueKind.Null) {
             throw InvalidParams()
@@ -46,19 +46,17 @@ internal shared class Handshake {
         let engine = connection.Engine
         let config = DescribeLaunch(engine.LaunchConfiguration)
         token.ThrowIfCancellationRequested()
-        let optedIn = connection.CompleteHandshake(identity, kinds, purpose, RequestsOptIn(args))
-        let reply = ConnectResult{
+        connection.CompleteHandshake(identity, kinds, purpose, RequestsOptIn(args))
+        return ConnectResult{
             Ok: true,
             ProtocolVersion: ContractInfo.ProtocolVersion,
             Version: BuildIdentity.Version,
             TaskKinds: List[ConnectTaskKind]{ConnectTaskKind(ConnectTaskKind.Agent), ConnectTaskKind(ConnectTaskKind.Shell)},
             Encoding: ConnectResultEncoding(ConnectResultEncoding.Json),
             Framing: ConnectFraming(connection.WireFraming),
-            Features: List[string](if optedIn { engine.Router.Features } else { engine.Router.StableFeatures }),
             ContractDigest: engine.Queries!!.BundleDigest,
             RuntimeConfiguration: config
         }
-        return Task.FromResult(JsonSerializer.SerializeToElement(reply, RpcJsonContext.Default.ConnectResult))
     }
 
     private func DescribeLaunch(launch LaunchConfiguration) RuntimeConfiguration {

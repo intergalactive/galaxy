@@ -109,10 +109,12 @@ public class ProcessLoggingTests {
             let value = JsonEncodedText.Encode(secret).ToString()
             let id = JsonEncodedText.Encode(session.PublicId).ToString()
             let fields = JsonElement.Parse("{\"session_id\":\"$id\",\"agent_id\":\"$value\"," +
-                "\"session_event\":false,\"session_message\":\"$value\",\"session_persist\":true,\"$value\":\"$value\"}")
+                "\"session_event\":false,\"session_message\":\"$value\",\"session_persist\":true,\"$value\":\"$value\"," +
+                "\"proxyUrl\":\"known-canary@known.example\"}")
             logger.Write(RuntimeLogLevel.Info, "test " + secret,
                 "value " + secret + " proxy https://user:pw-canary@proxy.example:123" +
-                " bare=user:bare-canary@proxy.example:123 quote https://u'ser:quote-canary@proxy.example:123", fields, engine)
+                " bare user:bare-canary@proxy.example:123 quote https://u'ser:quote-canary@proxy.example:123" +
+                " username user-canary@user.example:123 equals left-canary=right-canary:pw@extra@equals.example:123", fields, engine)
             var output string
             if file != nil {
                 Finish(file.StopAsync())
@@ -140,10 +142,17 @@ public class ProcessLoggingTests {
             }
             Assert.Contains("value ****** proxy https://******@proxy.example:123", output)
             Assert.DoesNotContain("pw-canary", output)
-            Assert.Contains("bare=http://******@proxy.example:123", output)
+            Assert.Contains("bare http://******@proxy.example:123", output)
             Assert.Contains("quote https://******@proxy.example:123", output)
+            Assert.Contains("username http://******@user.example:123", output)
+            Assert.Contains("equals http://******@equals.example:123", output)
+            Assert.Contains("\"proxyUrl\":\"http://******@known.example\"", output)
             Assert.DoesNotContain("bare-canary", output)
             Assert.DoesNotContain("quote-canary", output)
+            Assert.DoesNotContain("user-canary", output)
+            Assert.DoesNotContain("left-canary", output)
+            Assert.DoesNotContain("right-canary", output)
+            Assert.DoesNotContain("known-canary", output)
             Assert.Equal(0, logger.DroppedCount)
             return output
         })
@@ -313,6 +322,31 @@ public class ProcessLoggingTests {
         })
         Assert.True(waited)
         second.Append(Encoding.UTF8.GetBytes("second\n"))
+        Assert.Equal("first\nsecond\n", File.ReadAllText(first.ActivePath))
+    }
+
+    @Fact
+    public func BackgroundAppendSurvivesAnotherWriterHoldingTheDirectoryLock() {
+        using let dir = TestTempDirectory("logging-append-lock")
+        let clock = ManualTimeProvider()
+        let first = ProcessLogFiles(dir.Path, nil, nil, clock)
+        first.Append(Encoding.UTF8.GetBytes("first\n"))
+        let logDir = Path.GetDirectoryName(first.ActivePath)!!
+        var held FileStream? = nil
+        var waits = 0
+        let second = ProcessLogFiles(dir.Path, logDir, first.ActivePath, clock, _ -> {
+            waits++
+            held!!.Dispose()
+        })
+        var dropped = 0
+        let sink = ProcessFileLogSink(second, clock, () -> { dropped++ }, _ -> true)
+        Finish(sink.RetentionCompletion)
+        using let lockFile = FileStream(Path.Combine(logDir, ".galaxy-log.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None)
+        held = lockFile
+        Assert.True(sink.TryOffer("second\n"))
+        Finish(sink.StopAsync())
+        Assert.Equal(1, waits)
+        Assert.Equal(0, dropped)
         Assert.Equal("first\nsecond\n", File.ReadAllText(first.ActivePath))
     }
 

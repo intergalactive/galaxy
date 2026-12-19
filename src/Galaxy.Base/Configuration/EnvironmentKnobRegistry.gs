@@ -73,6 +73,16 @@ internal interface IEnvironmentKnobSource {
 
 public class EnvironmentKnobRegistry {
     shared {
+        internal func NormalizeProxyUrl(value string) string {
+            let proxy = value.Trim()
+            // A host:port is not a scheme, even if Uri parses its host as one.
+            let separator = proxy.IndexOf("://", StringComparison.Ordinal)
+            if separator > 0 && Uri.CheckSchemeName(proxy.Substring(0, separator)) {
+                return proxy
+            }
+            return "http://$proxy"
+        }
+
         private let connectionToken EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             OperationalKnobEnvironment.ConnectionTokenName, "unset/empty = no gate", "TCP launch authentication token.",
             EnvironmentKnobQualifier.LaunchSecret
@@ -220,13 +230,7 @@ public class EnvironmentKnobRegistry {
             if value == nil || string.IsNullOrWhiteSpace(value) {
                 return nil
             }
-            let proxy = value.Trim()
-            // A host:port is not a scheme, even if Uri parses its host as one.
-            let separator = proxy.IndexOf("://", StringComparison.Ordinal)
-            if separator > 0 && Uri.CheckSchemeName(proxy.Substring(0, separator)) {
-                return proxy
-            }
-            return "http://$proxy"
+            return NormalizeProxyUrl(value)
         }
     }
 

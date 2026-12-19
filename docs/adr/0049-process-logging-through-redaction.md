@@ -18,8 +18,10 @@
   The earlier raw host-event injection path cannot publish kind `log`.
 - Redact messages, identifiers, field names and values before structured log
   delivery. Replace URL user info as a whole; do not retain the user name.
-  Normalize bare proxy authorities with `user:password` to `http://` before
-  output; a bare email-like token alone does not identify a proxy.
+  Normalize known proxy fields to `http://` when scheme-less. In prose,
+  a password separator or numeric port identifies a bare proxy authority;
+  an email-like token alone does not. Mask through the last `@`, including
+  any `=` rather than assuming it separates a label from the username.
   Bootstrap diagnostics redact caller text before applying the wrapper's
   escaping rules. The redactor's existing boundary-aligned escape behavior
   ([intergalactive/galaxy#106](https://github.com/intergalactive/galaxy/issues/106))
@@ -51,9 +53,10 @@
   distinguishes them. A sidecar follows its active owner's protection; an
   archive is never protected. “Newest” uses mtime, with ordinal path ordering
   to break ties. Retention and heartbeat are best-effort.
-- Allow up to 200 ms of retry delays for lock contention during file startup.
-  Background writes remain single-attempt, including after partial failure, so
-  no batch is replayed. A truncated batch ends at a UTF-8 scalar boundary.
+- Allow up to 200 ms of retry delays while acquiring the directory lock at
+  startup or before a background append. Once acquired, rotation and append
+  run only once, even after partial failure. A truncated batch ends at a
+  UTF-8 scalar boundary.
 - The spec requires nonblocking, counted drops but does not choose host queue
   sizes. Reject records conservatively estimated above 64 KiB before
   serialization, check the actual serialized size, and cap queued payload and

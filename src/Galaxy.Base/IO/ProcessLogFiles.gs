@@ -14,14 +14,16 @@ internal class ProcessLogFiles {
     private let gate object = Object()
     private let clock TimeProvider
     private let directory string
+    private let lockDelay Action[TimeSpan]
     internal let ActivePath string
 
     internal init(dataDirectory string, logDirectory string?, inheritedPath string?, clock TimeProvider,
-                  startupDelay Action[TimeSpan]? = nil) {
+                  lockDelay Action[TimeSpan]? = nil) {
         if !Directory.Exists(dataDirectory) {
             throw DirectoryNotFoundException()
         }
         this.clock = clock
+        this.lockDelay = lockDelay ?? WaitForDirectoryLock
         directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(
             if string.IsNullOrEmpty(logDirectory) { Path.Combine(dataDirectory, "logs") } else { logDirectory }))
         if OperatingSystem.IsWindows() {
@@ -32,7 +34,7 @@ internal class ProcessLogFiles {
         if (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0 {
             throw IOException("The log directory must not be a link.")
         }
-        using let held = LockDirectoryAtStartup(startupDelay ?? WaitForStartupLock)
+        using let held = LockDirectoryWithRetry()
         let inherited = InheritedPath(inheritedPath)
         let now = clock.GetUtcNow()
         let suffix = ProcessIdText()
@@ -53,7 +55,7 @@ internal class ProcessLogFiles {
         if batch.IsEmpty { return }
         if batch.Length > SegmentBytes { throw ArgumentOutOfRangeException(nameof(batch)) }
         lock gate {
-            using let held = LockDirectory()
+            using let held = LockDirectoryWithRetry()
             let attributes = Attributes(ActivePath)
             if attributes != nil {
                 EnsureRegular(ActivePath, attributes.Value)
@@ -164,7 +166,7 @@ internal class ProcessLogFiles {
 
     private func LockDirectory() FileStream -> Open(Path.Combine(directory, ".galaxy-log.lock"), FileMode.OpenOrCreate, FileShare.None)
 
-    private func LockDirectoryAtStartup(delay Action[TimeSpan]) FileStream {
+    private func LockDirectoryWithRetry() FileStream {
         var retries = 0
         while true {
             try {
@@ -176,12 +178,12 @@ internal class ProcessLogFiles {
                 if !contended || retries == 20 { rethrow }
             }
             retries++
-            delay(TimeSpan.FromMilliseconds(10))
+            lockDelay(TimeSpan.FromMilliseconds(10))
         }
     }
 
     shared {
-        private func WaitForStartupLock(delay TimeSpan) { Thread.Sleep(delay) }
+        private func WaitForDirectoryLock(delay TimeSpan) { Thread.Sleep(delay) }
 
         private let names Regex = Regex(
             "\\A(?<owner>process-(?<stamp>0|[1-9][0-9]*)-(?<pid>unknown|[1-9][0-9]*))(?<sidecar>-ahp(?:-[0-9a-fA-F-]{36})?|-ext-[A-Za-z0-9_.-]+?)?(?:\\.(?<archive>[1-9][0-9]*))?\\.log\\z",

@@ -1,5 +1,6 @@
 package Galaxy.Base.Redaction
 
+import Galaxy.Base.Configuration
 import System
 import System.Collections.Generic
 import System.Globalization
@@ -70,7 +71,8 @@ internal class JsonRedactor {
         return Encoding.UTF8.GetString(bytes.ToArray())
     }
 
-    private func Write(writer Utf8JsonWriter, element JsonElement, depth int32, budget MatchBudget?, path string?) {
+    private func Write(writer Utf8JsonWriter, element JsonElement, depth int32, budget MatchBudget?, path string?,
+                       proxyValue bool = false) {
         switch element.ValueKind {
             case JsonValueKind.Object {
                 writer.WriteStartObject()
@@ -85,7 +87,8 @@ internal class JsonRedactor {
                     if let parent = path {
                         child = parent + "/" + field.Name.Replace("~", "~0").Replace("/", "~1")
                     }
-                    Write(writer, field.Value, depth, budget, child)
+                    let proxy = logFields && IsProxyField(field.Name)
+                    Write(writer, field.Value, depth, budget, child, proxy)
                 }
                 writer.WriteEndObject()
             }
@@ -106,12 +109,12 @@ internal class JsonRedactor {
                 if path != nil && binaryPaths.Contains(path) {
                     element.WriteTo(writer)
                 } else if let sharedBudget = budget {
-                    WriteString(writer, element, depth, sharedBudget)
+                    WriteString(writer, element, depth, sharedBudget, proxyValue)
                 } else {
                     // A nested failure invalidates the outer string that owns
                     // the buffer, not the surrounding record or its siblings.
                     try {
-                        WriteString(writer, element, depth, MatchBudget())
+                        WriteString(writer, element, depth, MatchBudget(), proxyValue)
                     } catch (RedactionLimitException) {
                         writer.WriteStringValue(RedactionFilter.Marker)
                     } catch (InvalidOperationException) {
@@ -145,9 +148,14 @@ internal class JsonRedactor {
         }
     }
 
-    private func WriteString(writer Utf8JsonWriter, element JsonElement, depth int32, budget MatchBudget) {
+    private func IsProxyField(name string) bool ->
+        name.Equals("proxyUrl", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("http_proxy", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("https_proxy", StringComparison.OrdinalIgnoreCase)
+
+    private func WriteString(writer Utf8JsonWriter, element JsonElement, depth int32, budget MatchBudget, proxyValue bool) {
         let decoded = element.GetString()!!
-        let safe = StringValue(decoded, depth, budget)
+        let safe = StringValue(decoded, depth, budget, proxyValue)
         if safe == decoded {
             let raw = element.GetRawText()
             if raw.Contains('\\') && HasMatch(raw.Substring(1, raw.Length - 2)) {
@@ -162,7 +170,7 @@ internal class JsonRedactor {
         writer.WriteStringValue(encoded)
     }
 
-    private func StringValue(text string, depth int32, budget MatchBudget) string {
+    private func StringValue(text string, depth int32, budget MatchBudget, proxyValue bool = false) string {
         var i = 0
         while i < text.Length && char.IsWhiteSpace(text[i]) {
             i++
@@ -196,7 +204,8 @@ internal class JsonRedactor {
                 }
             }
         }
-        return index.Redact(if logFields { ProxyLogRedaction.Mask(text, budget) } else { text }, budget)
+        let value = if proxyValue && !string.IsNullOrWhiteSpace(text) { EnvironmentKnobRegistry.NormalizeProxyUrl(text) } else { text }
+        return index.Redact(if logFields { ProxyLogRedaction.Mask(value, budget) } else { value }, budget)
     }
 
     private func HasMatch(text string) bool {

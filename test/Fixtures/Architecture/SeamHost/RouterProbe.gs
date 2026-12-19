@@ -70,7 +70,9 @@ internal shared class RouterProbe {
             "one direct connection uses the reserved id")
         Check(Empty(owner.Registry) && Empty(direct.Registry) && !object.ReferenceEquals(owner.Registry, other.Registry),
             "registration maps start empty and belong to one connection")
-        using let session = engine.OpenSession(CancellationToken.None, owner, JsonElement.Parse("41"))
+        using let caller = CancellationTokenSource()
+        using let session = engine.OpenSession(caller.Token, owner, JsonElement.Parse("41"))
+        using let cancelledSession = engine.OpenSession(CancellationToken(true), owner)
         using let anonymousSession = engine.OpenSession(CancellationToken.None, anonymous)
         using let extensionSession = engine.OpenSession(CancellationToken.None, extension)
         using let directSession = engine.OpenSession(CancellationToken.None, direct)
@@ -90,6 +92,7 @@ internal shared class RouterProbe {
         Missing(extension, OwnerMethod, extensionSession)
         Missing(direct, OwnerMethod, session)
         Missing(direct, OwnerMethod, directSession)
+        Missing(owner, OwnerMethod, cancelledSession)
         let ownerReply = await Reply(owner.Dispatch(OwnerMethod, args, session, CancellationToken.None)).ConfigureAwait(false)
         Check(ownerReply.GetInt32() == 7, "the authenticated owner reaches the internal owner-only handler")
         owner.DetachSession(session)
@@ -115,6 +118,8 @@ internal shared class RouterProbe {
         let cancel = owner.Dispatch("$/cancelRequest", args, nil, CancellationToken.None)
         Check(cancel is NativeEngine engineCall && engineCall.Route.WireName == "$/cancelRequest",
             "engine handling is distinct from native invocation")
+        caller.Cancel()
+        Missing(other, OwnerMethod, session)
         Console.WriteLine("native router passed")
     }
 

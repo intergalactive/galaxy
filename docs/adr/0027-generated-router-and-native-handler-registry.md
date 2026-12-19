@@ -34,13 +34,13 @@ build without reflection or dynamic dispatch by implementation name.
 - Separate metadata lookup, route resolution, and invocation let the request
   pipeline run admission before invoking application code. Only server and
   session routes are callable inbound. Internal visibility does not restrict
-  routing. Owner-only routes check for a current owning attachment under
-  the session gate. Detach or connection close removes that authority;
-  borrowed attachments, unauthenticated callers, extensions, and the direct
-  connection cannot use these routes and see `-32601`. This check does not
-  replace per-request callback ownership checks. The in-process-only catalog
-  is bound only on the direct connection, which uses reserved ID zero and
-  is never added to the process connection index.
+  routing. Owner-only routes require a current owning attachment to a live
+  session under the session gate. Cancellation, detach, or connection close
+  revokes that authority. Borrowed attachments, unauthenticated callers,
+  extensions, and the direct connection cannot use these routes and see `-32601`.
+  This check does not replace per-request callback ownership checks. The
+  in-process-only catalog is bound only on the direct connection, which uses
+  reserved ID zero and is never added to the process connection index.
 - Each connection owns an initially empty registry for external tools,
   commands, workflows, providers, callback flags and pending callback
   ownership. An engine's feature list is computed once, in ordinal order.

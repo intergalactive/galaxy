@@ -95,7 +95,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             connection?.RequireCanAttachLocked()
             let session = SessionScope(this, caller, mirroredState, localContext)
             let _ = sessions.Add(session)
-            let _ = connection?.AddAttachmentLocked(session, false)
+            if connection != nil && IsSessionLiveLocked(session) {
+                let _ = connection.AddAttachmentLocked(session, false)
+            }
             return session
         }
     }
@@ -105,10 +107,13 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         if !Object.ReferenceEquals(session.Engine, this) {
             throw ArgumentException("Session belongs to another engine.", "session")
         }
-        if closed || !sessions.Contains(session) || session.IsClosing || session.Tasks.IsShuttingDown {
+        if !IsSessionLiveLocked(session) {
             throw ObjectDisposedException("SessionScope")
         }
     }
+
+    internal func IsSessionLiveLocked(session SessionScope) bool ->
+        !closed && sessions.Contains(session) && !session.IsClosing && !session.Tasks.IsShuttingDown
 
     internal func RemoveSession(session SessionScope) {
         lock SessionGate {

@@ -83,8 +83,8 @@ internal class ConnectionScope : IDisposable {
 
     internal func HasOwningAttachment(session SessionScope) bool {
         lock Engine.SessionGate {
-            return Authenticated && !IsExtension && !IsDirect && !session.IsClosing &&
-                attachments.TryGetValue(session, out let current) && !current.Borrowed
+            return Authenticated && !IsExtension && !IsDirect &&
+                attachments.TryGetValue(session, out let current) && !current.Borrowed && Engine.IsSessionLiveLocked(session)
         }
     }
 

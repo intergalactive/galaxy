@@ -41,6 +41,8 @@ internal sealed class NativeRouter {
     private let installed Dictionary[string, BoundRoute] = Dictionary[string, BoundRoute](StringComparer.Ordinal)
     private let direct Dictionary[string, BoundRoute] = Dictionary[string, BoundRoute](StringComparer.Ordinal)
     internal let Features IReadOnlyList[string]
+    internal let StableFeatures IReadOnlyList[string]
+    private let implementedFeatures HashSet[string]
 
     internal init(contract IReadOnlyList[NativeContractRoute], registry NativeHandlerRegistry) {
         let outgoing = Dictionary[string, NativeContractRoute](StringComparer.Ordinal)
@@ -106,6 +108,7 @@ internal sealed class NativeRouter {
         }
         let complete = SortedSet[string](StringComparer.Ordinal)
         let incomplete = HashSet[string](StringComparer.Ordinal)
+        let stable = HashSet[string](StringComparer.Ordinal)
         let core = HashSet[(bool, string)]()
         for route in contract {
             let key = (route.Scope, route.WireName)
@@ -113,6 +116,7 @@ internal sealed class NativeRouter {
                 else { registry.EngineHandled.Contains(key) || registry.Outbound.Contains(key) }
             if implemented {
                 let _ = complete.Add(route.Feature)
+                if route.Stability == "stable" { let _ = stable.Add(route.Feature) }
                 if !route.IsInbound {
                     outbound.Add(route.WireName, route)
                     if !IsEngineNotification(route.WireName) &&
@@ -136,7 +140,11 @@ internal sealed class NativeRouter {
             let _ = complete.Remove("core")
         }
         Features = Array.AsReadOnly(complete.ToArray())
+        StableFeatures = Array.AsReadOnly(complete.Where(stable.Contains).ToArray())
+        implementedFeatures = HashSet[string](complete, StringComparer.Ordinal)
     }
+
+    internal func HasFeature(feature string) bool -> implementedFeatures.Contains(feature)
 
     // Admission may inspect direction-specific metadata before resolving the session.
     internal func FindInbound(method string) NativeContractRoute? -> incoming.GetValueOrDefault(method)

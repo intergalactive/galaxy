@@ -127,7 +127,7 @@ internal shared class ProtocolV1 {
     private let Lifecycle HashSet[string] = HashSet[string](StringComparer.Ordinal) {
         "session.create", "session.resume", "session.detach", "session.destroy", "session.delete",
         "session.list", "session.getMetadata", "session.getLastId", "session.getMessages",
-        "status.get", "session.setForeground"
+        "connect", "status.get", "session.setForeground"
     }
 
     private let Callbacks HashSet[string] = HashSet[string](StringComparer.Ordinal) {

@@ -68,6 +68,12 @@ internal class SchemaRules {
                 case "allOf" or "anyOf" or "oneOf" {
                     valid = CheckSchemaArray(value, here, position)
                 }
+                case "prefixItems" {
+                    // Index tuple subschemas even when this newer keyword is used inside opaque wire data.
+                    if kind == JsonValueKind.Array {
+                        valid = CheckSchemaArray(value, here, position)
+                    }
+                }
                 case "items" {
                     if kind == JsonValueKind.Array {
                         valid = CheckSchemaArray(value, here, position)

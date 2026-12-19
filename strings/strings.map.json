@@ -161,6 +161,12 @@
     "testType": "Galaxy.Base.Tests.Protocol.FramedJsonRpcConnectionTests",
     "testMethod": "EarlierFramesAreAnsweredBeforeTheExactContentTypeError"
   },
+  "S02-013": {
+    "sliceId": "P02.08",
+    "testAssembly": "Galaxy.Architecture.Tests",
+    "testType": "Galaxy.Architecture.Tests.RequestPipelineTests",
+    "testMethod": "FramedConnectReportsLaunchConfigurationAndNegotiatesConnectionState"
+  },
   "S02-014": {
     "sliceId": "P02.04",
     "testAssembly": "Galaxy.Architecture.Tests",

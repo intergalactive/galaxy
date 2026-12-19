@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core
 
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Protocol
+import Galaxy.Contracts
 import System
 import System.Collections.Generic
 import System.Diagnostics
@@ -13,7 +14,8 @@ import System.Threading.Tasks
 internal enum ConnectionTransport { Tcp, WebSocket, Stdio, LocalSocket, InProcess }
 internal enum ConnectionCloseReason { Owner, WriterRefused, FatalFrame, PeerEof, TransportError }
 
-internal data class ConnectedClient(ClientInfo JsonElement?, SupportsClientTasks bool) : IClientRequestContext
+internal data class ConnectedClient(ClientInfo JsonElement?, SupportsClientTasks bool, Purpose string? = nil,
+    Experimental bool = false, SupportedTaskKinds IReadOnlyList[string]? = nil) : IClientRequestContext
 
 internal class SessionAttachment : IDisposable {
     internal let Connection ConnectionScope
@@ -50,9 +52,20 @@ internal class ConnectionScope : IDisposable {
         (Transport is ConnectionTransport.Stdio or ConnectionTransport.LocalSocket or ConnectionTransport.InProcess)
     private var client ConnectedClient? = nil
     internal prop Client ConnectedClient? -> Volatile.Read(in client)
+    internal prop HasExperimentalOptIn bool -> Client?.Experimental == true
+    internal prop WireFraming string {
+        get {
+            lock Engine.SessionGate {
+                if Transport == ConnectionTransport.WebSocket { return ConnectFraming.Websocket }
+                if framedKind == FramingKind.Ndjson { return ConnectFraming.Ndjson }
+                return ConnectFraming.ContentLength
+            }
+        }
+    }
     internal let Registry ConnectionRegistry = ConnectionRegistry()
     internal let State ScopeSlots = ScopeSlots()
     internal let Tasks OwnedTaskScope
+    internal let HandshakeReplyGate object = Object()
     internal let LifetimeToken CancellationToken
     private let lifetime CancellationTokenSource = CancellationTokenSource()
     private var lifetimeStop Task = Task.CompletedTask
@@ -71,6 +84,7 @@ internal class ConnectionScope : IDisposable {
     private var writer OutboundFrameWriter?
     private var preserveWriterDrain Func[bool]?
     private var transportStarted bool
+    private var framedKind FramingKind
     private var framedWriterBound bool
     private let readStop CancellationTokenSource = CancellationTokenSource()
     private var callbackInputClosed bool
@@ -100,8 +114,17 @@ internal class ConnectionScope : IDisposable {
         closeDrain = drained.Task.Unwrap()
     }
 
-    internal func RecordClient(clientInfo JsonElement?, supportsClientTasks bool) {
-        Volatile.Write(ref client, ConnectedClient(clientInfo?.Clone(), supportsClientTasks))
+    internal func CompleteHandshake(info JsonElement?, kinds []string, purpose string?, optIn bool) {
+        RecordClient(info, Array.IndexOf(kinds, "client") >= 0, optIn, purpose, Array.AsReadOnly(kinds))
+    }
+
+    internal func RecordClient(info JsonElement?, supportsClientTasks bool, optIn bool, purpose string? = nil,
+                               kinds IReadOnlyList[string]? = nil) {
+        lock Engine.SessionGate {
+            if closed { throw StructuredRequestException(RequestAdmission.Inactive(ConnectionId)) }
+            let experimental = optIn || HasExperimentalOptIn
+            Volatile.Write(ref client, ConnectedClient(info?.Clone(), supportsClientTasks, purpose, experimental, kinds))
+        }
     }
 
     internal func IsOpen() bool {
@@ -149,6 +172,7 @@ internal class ConnectionScope : IDisposable {
             if closed { throw ObjectDisposedException("ConnectionScope") }
             if transportStarted || writer != nil { throw InvalidOperationException("The connection already has a writer or running transport.") }
             transportStarted = true
+            framedKind = framing
             transportClock = clock
             teardownReport = report
             this.preserveWriterDrain = preserveWriterDrain

@@ -64,6 +64,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0042](0042-spike-workflows-run-on-toolchain-changes.md) | Spike workflows run on toolchain changes, not product changes | Accepted | 2026-12-18 |
 | [0043](0043-connection-teardown-and-quiescence.md) | Connection teardown and callback quiescence | Accepted | 2026-12-19 |
 | [0044](0044-core-server-queries.md) | Core server queries | Accepted | 2026-12-19 |
+| [0046](0046-connection-handshake.md) | Connection handshake and experimental admission | Accepted | 2026-12-19 |
 | [0047](0047-sdk-stdio-launch.md) | Launch the .NET SDK stdio runtime from validated options | Accepted | 2026-12-19 |
 | [0048](0048-standalone-host-boundary.md) | Standalone host boundary | Accepted | 2026-12-19 |
 

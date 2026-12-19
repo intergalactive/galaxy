@@ -79,7 +79,7 @@ public class SessionHostTests {
         let process = ProcessScope(HostScopeFixture.CreateRegistry(
             registrar: CallbackRegistration([]string{"userInput.request"})))
         await using let engine = process.OpenEngine(LaunchConfiguration(), contract: []NativeContractRoute{
-            EngineRoute("userInput.request"),
+            EngineRoute("userInput.request", stability: "experimental"),
             EngineRoute("host.event", "clientGlobal")
         }, clock: ManualTimeProvider())
         using let connection = engine.OpenConnection(authenticated: true)
@@ -90,6 +90,10 @@ public class SessionHostTests {
         let rejected = await Assert.ThrowsAsync[StructuredRequestException](() ->
             process.SessionHost.SendRequestAsync(attachment, "host.event", args, CancellationToken.None))
         Assert.Equal(RequestErrorCode.MethodNotFound, rejected.Error.Code)
+        let notEnabled = await Assert.ThrowsAsync[StructuredRequestException](() ->
+            process.SessionHost.SendPromptAsync(attachment, HostRequestKind.UserInputCallback, args, CancellationToken.None))
+        Assert.Equal(RequestErrorCode.ExperimentalNotEnabled, notEnabled.Error.Code)
+        connection.CompleteHandshake(nil, Array.Empty[string](), nil, true)
         let pending = process.SessionHost.SendPromptAsync(attachment, HostRequestKind.UserInputCallback,
             args, CancellationToken.None)
         let frame = await peer.ReadAsync(watchdog)
@@ -294,9 +298,9 @@ public class SessionHostTests {
         Assert.Equal("Session host effect not implemented.", error.Error.Message)
     }
 
-    private func EngineRoute(method string, methodScope string = "clientSession") NativeContractRoute ->
+    private func EngineRoute(method string, methodScope string = "clientSession", stability string = "stable") NativeContractRoute ->
         NativeContractRoute(method, methodScope, method, true, nil,
-            ContractAccess(false, false, false), "stable", "fixture", "public", true)
+            ContractAccess(false, false, false), stability, "fixture", "public", true)
 
     private async func AssertNoPriorFrame(connection ConnectionScope, peer CallbackPeer) Task {
         Assert.True(connection.RequestOutput.TryEnqueue(Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"method\":\"fixture.barrier\"}")))

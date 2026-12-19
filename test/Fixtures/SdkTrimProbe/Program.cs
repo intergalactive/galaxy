@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.IO.Pipelines;
@@ -31,6 +32,16 @@ if (args is ["--sdk-low-stdio-fd"] && (OperatingSystem.IsLinux() || OperatingSys
 
 if (args is ["--sdk-stdio-launch"])
     return await ProbeStdioLaunchAsync();
+
+if (args is ["--sdk-dispose-live-child"])
+    return await ProbeDisposeLiveChildAsync();
+
+if (args is ["--sdk-block-on-stdin", "--stdio", ..])
+{
+    Console.WriteLine("ready");
+    Console.ReadLine();
+    return 0;
+}
 
 if (args is ["--sdk-inherit-all"] && OperatingSystem.IsWindows())
     return await WindowsInheritAllProbe.RunAsync();
@@ -204,6 +215,9 @@ static async Task<int> ProbeStdioLaunchAsync()
         await child.Input.FlushAsync(deadline.Token);
         Check("still running", await output.ReadLineAsync(deadline.Token));
         Check(null, await output.ReadLineAsync(deadline.Token));
+        child.Dispose();
+        if (child.StopFailure is { } failure)
+            throw new InvalidOperationException("Could not dispose the exiting runtime.", failure);
     }
     return 0;
 
@@ -212,6 +226,40 @@ static async Task<int> ProbeStdioLaunchAsync()
         if (!string.Equals(expected, actual, StringComparison.Ordinal))
             throw new InvalidOperationException($"Expected '{expected}', received '{actual}'.");
     }
+}
+
+static async Task<int> ProbeDisposeLiveChildAsync()
+{
+    var client = new GalaxyClient(new GalaxyClientOptions
+    {
+        DataDirectory = AppContext.BaseDirectory,
+        Connection = RuntimeConnection.ForStdio(Environment.ProcessPath!,
+            [Path.Combine(AppContext.BaseDirectory, "SdkTrimProbe.dll"), "--sdk-block-on-stdin"]),
+    });
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+    using var child = client.SpawnStdio();
+    using var output = new StreamReader(child.Output, leaveOpen: true);
+    if (await output.ReadLineAsync(deadline.Token).AsTask().WaitAsync(deadline.Token) != "ready")
+        throw new InvalidOperationException("The child did not reach its stdin read.");
+
+    // On Windows retain a separate process handle across SDK disposal. Do not let Process reap on Unix.
+    using var process = OperatingSystem.IsWindows() ? Process.GetProcessById(child.Id) : null;
+    if (process is not null)
+        _ = process.SafeHandle;
+    await Task.Run(child.Dispose).WaitAsync(deadline.Token);
+    if (child.StopFailure is { } failure)
+        throw new InvalidOperationException("Could not dispose the live runtime.", failure);
+    if (process is not null)
+    {
+        await process.WaitForExitAsync(deadline.Token);
+        if (process.ExitCode != 1)
+            throw new InvalidOperationException($"Expected Windows termination, got exit code {process.ExitCode}.");
+    }
+    else if (!UnixProbe.HasNoChild(child.Id))
+    {
+        throw new InvalidOperationException("The SDK did not terminate and reap the Unix child.");
+    }
+    return 0;
 }
 
 static async Task ProbeEngineAsync()
@@ -438,5 +486,17 @@ file static class UnixProbe
         do { result = mac ? MacWait(pid, out status, 0) : LinuxWait(pid, out status, 0); }
         while (result == -1 && Marshal.GetLastPInvokeError() == 4);
         return result == pid && status == 0;
+    }
+
+    internal static bool HasNoChild(int pid)
+    {
+        int result, error;
+        do
+        {
+            result = OperatingSystem.IsMacOS() ? MacWait(pid, out _, 1) : LinuxWait(pid, out _, 1);
+            error = Marshal.GetLastPInvokeError();
+        }
+        while (result == -1 && error == 4); // EINTR
+        return result == -1 && error == 10; // ECHILD
     }
 }

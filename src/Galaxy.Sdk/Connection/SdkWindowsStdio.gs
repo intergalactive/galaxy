@@ -10,6 +10,11 @@ import System.Runtime.InteropServices
 import System.Text
 
 internal shared class SdkWindowsStdio {
+    private const ProcessStopAccess uint32 = 0x00100001 // SYNCHRONIZE | PROCESS_TERMINATE
+    private const WaitSignaled uint32 = 0
+    private const WaitTimedOut uint32 = 258
+    private const AccessDenied int32 = 5
+
     internal func Spawn(launch SdkProcessLaunch, input SafePipeHandle, output SafePipeHandle,
                         error SafePipeHandle, beforeDuplicate Action?) (int32, SafeFileHandle) {
         var size nuint = 0
@@ -56,7 +61,15 @@ internal shared class SdkWindowsStdio {
             let (result, code, child) = SpawnWithDuplicates(info, args, block, ref startup, handles, input, output, error)
             if result == 0 { throw Win32Exception(code) }
             using let thread = SafeFileHandle(child.Thread, true)
-            return (int32(child.Pid), SafeFileHandle(child.Process, true))
+            using let process = SafeFileHandle(child.Process, true)
+            let owner = GetCurrentProcess()
+            if DuplicateProcessHandle(owner, process, owner, out let retained, ProcessStopAccess, 0, 0) == 0 {
+                let errorCode = Marshal.GetLastWin32Error()
+                try { Stop(process) }
+                catch (Exception) { }
+                throw Win32Exception(errorCode, "Could not retain the runtime process handle.")
+            }
+            return (int32(child.Pid), SafeFileHandle(retained, true))
         } finally {
             Marshal.FreeHGlobal(args)
             Marshal.FreeHGlobal(block)
@@ -90,11 +103,19 @@ internal shared class SdkWindowsStdio {
 
     internal func Stop(process SafeFileHandle) {
         let state = Wait(process, 0)
-        if state == 0 { return }
-        if state != 258 { Check(0) }
+        if state == WaitSignaled { return }
+        if state != WaitTimedOut { Check(0) }
         if Terminate(process, 1) == 0 {
             let code = Marshal.GetLastWin32Error()
-            if Wait(process, 0) != 0 { throw Win32Exception(code, "Could not stop the runtime process.") }
+            if code == AccessDenied {
+                let observed = Wait(process, 0)
+                if observed == WaitSignaled { return }
+                // Exit can already be in progress without the process handle being signaled yet.
+                if observed == WaitTimedOut && Wait(process, uint32(SdkTimeouts.KilledProcessExitMilliseconds)) == WaitSignaled {
+                    return
+                }
+            }
+            throw Win32Exception(code, "Could not stop the runtime process.")
         }
     }
 
@@ -107,6 +128,9 @@ internal shared class SdkWindowsStdio {
     @DllImport("kernel32.dll", SetLastError: true)
     private func DuplicateHandle(sourceProcess nint, source SafePipeHandle, targetProcess nint, out target nint,
                                  access uint32, inherit int32, options uint32) int32;
+    @DllImport("kernel32.dll", EntryPoint: "DuplicateHandle", SetLastError: true)
+    private func DuplicateProcessHandle(sourceProcess nint, source SafeFileHandle, targetProcess nint, out target nint,
+                                        access uint32, inherit int32, options uint32) int32;
     @DllImport("kernel32.dll", EntryPoint: "InitializeProcThreadAttributeList", SetLastError: true)
     private func InitAttributes(list nint, count uint32, flags uint32, ref size nuint) int32;
     @DllImport("kernel32.dll", EntryPoint: "UpdateProcThreadAttribute", SetLastError: true)

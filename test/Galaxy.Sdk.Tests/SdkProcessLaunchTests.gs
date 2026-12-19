@@ -60,6 +60,11 @@ public class SdkProcessLaunchTests {
         await RunSpawnProbeAsync("--sdk-stdio-launch")
     }
 
+    @Fact
+    public async func DisposingStdioTerminatesAndReapsTheLiveChild() Task {
+        await RunSpawnProbeAsync("--sdk-dispose-live-child")
+    }
+
     @OsFact(TestOs.Windows, "Needs Windows inherit-all process creation.")
     public async func WindowsInheritAllLaunchBeforeDuplicationDoesNotDelayEof() Task {
         await RunSpawnProbeAsync("--sdk-inherit-all")

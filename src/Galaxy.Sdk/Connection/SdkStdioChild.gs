@@ -6,15 +6,18 @@ import System.ComponentModel
 import System.IO
 import System.IO.Pipes
 import System.Runtime.InteropServices
+import System.Threading
 
 internal class SdkStdioChild : IDisposable {
     private let process SafeFileHandle?
-    private var disposed bool
+    private var disposing int32
+    private var stopFailure Exception?
 
     internal prop Id int32 { get; }
     internal prop Input Stream { get; }
     internal prop Output Stream { get; }
     internal prop Error Stream { get; }
+    internal prop StopFailure Exception? -> stopFailure
 
     private init(id int32, input Stream, output Stream, error Stream, process SafeFileHandle?) {
         Id = id
@@ -53,8 +56,7 @@ internal class SdkStdioChild : IDisposable {
                 return SdkStdioChild(pid, stdin, stdout, stderr, process)
             } catch (Exception) {
                 try {
-                    if let handle = process { SdkWindowsStdio.Stop(handle) }
-                    else if pid > 0 { StopUnix(pid) }
+                    let _ = TryStop(pid, process)
                 } finally {
                     process?.Dispose()
                     input?.Dispose()
@@ -67,6 +69,16 @@ internal class SdkStdioChild : IDisposable {
 
         private func ChildFd(pipe AnonymousPipeServerStream) int32 ->
             pipe.ClientSafePipeHandle.DangerousGetHandle().ToInt32()
+
+        private func TryStop(pid int32, process SafeFileHandle?) Exception? {
+            try {
+                if let handle = process { SdkWindowsStdio.Stop(handle) }
+                else if pid > 0 { StopUnix(pid) }
+                return nil
+            } catch (failure Exception) {
+                return failure
+            }
+        }
 
         private func StopUnix(pid int32) {
             if WaitUnix(pid, 1) != 0 { return }
@@ -101,14 +113,9 @@ internal class SdkStdioChild : IDisposable {
     }
 
     public func Dispose() {
-        if disposed { return }
-        disposed = true
+        if Interlocked.Exchange(ref disposing, 1) != 0 { return }
         try {
-            if let child = process {
-                SdkWindowsStdio.Stop(child)
-            } else {
-                StopUnix(Id)
-            }
+            stopFailure = TryStop(Id, process)
         } finally {
             Input.Dispose()
             Output.Dispose()

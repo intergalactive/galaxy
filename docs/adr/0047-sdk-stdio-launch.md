@@ -52,6 +52,12 @@ window from the first duplication to the last close. The SDK cannot use
 .NET's private process-start lock, and even that lock would not cover
 arbitrary native callers.
 
+The retained Windows process handle has terminate and synchronize access.
+If termination reports `ERROR_ACCESS_DENIED`, the SDK only treats it as an
+already-exited child when the handle signals within the exit budget.
+Disposal records a stop failure for the owner instead of throwing it from
+cleanup, and always releases the local pipes and process handle.
+
 The spec does not give a catalog string for an absent executable; the SDK
 reports a `GalaxyStartupException` explaining how to supply the path. Bundled
 discovery and the public start/handshake are not part of this slice.

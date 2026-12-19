@@ -24,8 +24,12 @@ public class ProcessContainment : IAsyncDisposable {
         this.backend = backend
     }
 
-    public async func GetLiveMembersAsync() Task[IReadOnlyList[int32]] {
-        return (await backend.SnapshotAsync()).Members
+    // An empty observation is not confirmation of cleanup; use TerminateAsync for that.
+    public func GetLiveMembersAsync() Task[IReadOnlyList[int32]] ->
+        GetLiveMembersAsync(CancellationToken.None)
+
+    public async func GetLiveMembersAsync(cancellationToken CancellationToken) Task[IReadOnlyList[int32]] {
+        return (await backend.SnapshotAsync(cancellationToken)).Members
     }
 
     // Snapshot once; null means the root has not been observed exiting.
@@ -36,7 +40,7 @@ public class ProcessContainment : IAsyncDisposable {
     public async func WaitForExitAsync(cancellationToken CancellationToken) Task[int32] {
         for {
             cancellationToken.ThrowIfCancellationRequested()
-            let snapshot = await backend.SnapshotAsync()
+            let snapshot = await backend.SnapshotAsync(cancellationToken)
             if let exitCode = snapshot.ExitCode {
                 return exitCode
             }

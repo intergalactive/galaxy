@@ -63,6 +63,12 @@ on a process-wide lock or writing into a suspended process.
 On control EOF the supervisor explicitly terminates its job and waits
 within the cleanup bound for its active-process count to reach zero.
 Kill-on-close remains a backstop, not confirmation.
+The job's PID list is a set of candidates, not a liveness check. The
+supervisor excludes a signaled root using its retained process handle. For
+other PIDs it opens a process handle, verifies that the handle belongs to
+the job, and checks whether it has signaled. Inaccessible candidates are
+unresolved, not confirmed dead. An empty live-members snapshot is not
+confirmation while job accounting still reports active processes.
 
 The supervisor uses current-user-only control and stdio channels. It starts
 the driver only after the owner acknowledges the stdio connections, so
@@ -72,8 +78,13 @@ earlier. Once the launch command may have reached the supervisor, a startup
 failure also reports any unconfirmed cleanup. EOF on the control channel
 triggers hard cleanup if the owner disconnects. The supervisor is not a
 security sandbox and must remain alive; Linux also needs visible procfs
-and permission to signal the tree. Hard termination has a separate bounded
-confirmation period. If cleanup cannot be confirmed (for example a task
+and permission to signal the tree. The dedicated supervisor uses synchronous
+control I/O; in particular Windows does not need a managed ThreadPool
+completion to unblock an overlapped operation on the supervisor side. A
+cancelable caller controls how long it waits for an observation; cancellation
+does not interrupt the wire exchange or transfer cleanup ownership. Calls
+without caller cancellation retain a bounded response wait. Hard termination
+has a separate bounded confirmation period. If cleanup cannot be confirmed (for example a task
 stuck in the kernel), the primitive raises an error rather than declaring
 success. Async disposal requests cleanup even after root exit and always
 releases resources. On Windows, post-launch command errors are reported on

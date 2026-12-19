@@ -10,4 +10,14 @@
     <ProjectReference Include="..\Galaxy.Runtime\Galaxy.Runtime.gsproj" />
   </ItemGroup>
 
+  <!-- NuGet records RIDs per project, not per framework. Give the runtime's
+       RID restore walk only its own framework without changing build references. -->
+  <Target Name="_GalaxyScopeRuntimeRidRestore"
+          BeforeTargets="_GetAllRestoreProjectPathItems"
+          Condition="'$(RuntimeIdentifier)' != '' or '$(RuntimeIdentifiers)' != ''">
+    <PropertyGroup>
+      <_GenerateRestoreGraphProjectEntryInputProperties>$(_GenerateRestoreGraphProjectEntryInputProperties);TargetFramework=$(TargetFramework)</_GenerateRestoreGraphProjectEntryInputProperties>
+    </PropertyGroup>
+  </Target>
+
 </Project>

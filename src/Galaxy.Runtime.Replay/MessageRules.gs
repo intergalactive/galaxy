@@ -118,7 +118,7 @@ internal shared class MessageBlockHelper {
                 continue
             }
             var next = boundary
-            let valid = ScanNoticeOpening(text, ref next)
+            let valid = ScanTagOpening(text, ref next)
             scannedPositions += next - search
             search = next
             if !valid {
@@ -176,7 +176,7 @@ internal shared class MessageBlockHelper {
         return output.Append(text, retained, text.Length - retained).ToString()
     }
 
-    private func ScanNoticeOpening(text string, ref cursor int32) bool {
+    internal func ScanTagOpening(text string, ref cursor int32) bool {
         while cursor < text.Length {
             if text[cursor] == '>' {
                 cursor += 1
@@ -217,10 +217,10 @@ internal shared class MessageBlockHelper {
 
     private func IsNoticeNameStart(c char) bool -> char.IsLetter(c) || c == '_' || c == ':'
 
-    private func MatchesAt(text string, start int32, value string) bool ->
+    internal func MatchesAt(text string, start int32, value string) bool ->
         text.Length - start >= value.Length && string.CompareOrdinal(text, start, value, 0, value.Length) == 0
 
-    private func StartsWithIgnoringCase(text string, start int32, prefix string) bool ->
+    internal func StartsWithIgnoringCase(text string, start int32, prefix string) bool ->
         text.Length - start >= prefix.Length &&
         string.Compare(text, start, prefix, 0, prefix.Length, StringComparison.OrdinalIgnoreCase) == 0
 
@@ -546,8 +546,47 @@ internal class BackgroundAgentNotificationRule : IReplayNormalizationRule {
 }
 
 internal shared class SkillContextBlocks {
-    internal let Complete Regex = Regex("<skill-context\\b[^>]*>[\\s\\S]*?</skill-context>",
-        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
+    private const opening string = "<skill-context"
+    private const closing string = "</skill-context>"
+
+    internal func Rewrite(text string, transform Func[string, string, string]) string {
+        var output StringBuilder? = nil
+        var retained = 0
+        var cursor = 0
+        var openingStart = -1
+        var bodyStart = 0
+        while cursor < text.Length {
+            let marker = text.IndexOf('<', cursor)
+            if marker < 0 {
+                break
+            }
+            cursor = marker + 1
+            if openingStart >= 0 && MessageBlockHelper.MatchesAt(text, marker, closing) {
+                if output == nil {
+                    output = StringBuilder(text.Length)
+                }
+                let updated = transform(text.Substring(openingStart, bodyStart - openingStart),
+                    text.Substring(bodyStart, marker - bodyStart))
+                let _ = output.Append(text, retained, openingStart - retained).Append(updated).Append(closing)
+                cursor = marker + closing.Length
+                retained = cursor
+                openingStart = -1
+            } else if MessageBlockHelper.StartsWithIgnoringCase(text, marker, opening) {
+                // A new opener invalidates the previous candidate; it can still start a flat block.
+                openingStart = -1
+                let boundary = marker + opening.Length
+                if boundary < text.Length && (text[boundary] == '>' || char.IsWhiteSpace(text[boundary])) &&
+                   MessageBlockHelper.MatchesAt(text, marker, opening) {
+                    cursor = boundary
+                    if MessageBlockHelper.ScanTagOpening(text, ref cursor) {
+                        openingStart = marker
+                        bodyStart = cursor
+                    }
+                }
+            }
+        }
+        return if output == nil { text } else { output.Append(text, retained, text.Length - retained).ToString() }
+    }
 }
 
 internal class SkillContextFrontmatterRule : IReplayNormalizationRule {
@@ -557,7 +596,7 @@ internal class SkillContextFrontmatterRule : IReplayNormalizationRule {
     public prop Order int32 -> 20
 
     private let frontmatter Regex = Regex(
-        "(\\A<skill-context\\b[^>]*>\\s*Base directory for this skill:[^\\r\\n]*\\r?\\n)(?:\\r?\\n)?---\\r?\\n[\\s\\S]*?(?<=\\n)---\\r?\\n",
+        "(\\A\\s*Base directory for this skill:[^\\r\\n]*\\r?\\n)(?:\\r?\\n)?---\\r?\\n[\\s\\S]*?(?<=\\n)---\\r?\\n",
         RegexOptions.CultureInvariant
     )
 
@@ -565,8 +604,8 @@ internal class SkillContextFrontmatterRule : IReplayNormalizationRule {
         if state.IsNormalizedReplay {
             return
         }
-        state.TransformUserTexts(text -> SkillContextBlocks.Complete.Replace(text, m ->
-            frontmatter.Replace(m.Value, fm -> fm.Groups[1].Value)), false, joinPlainParts: true)
+        state.TransformUserTexts(text -> SkillContextBlocks.Rewrite(text, (header, body) ->
+            header + frontmatter.Replace(body, fm -> fm.Groups[1].Value)), false, joinPlainParts: true)
     }
 }
 
@@ -577,12 +616,12 @@ internal class SkillContextAdditionalFilesSortRule : IReplayNormalizationRule {
     public prop Order int32 -> 21
 
     private let additionalFiles Regex = Regex(
-        "(Additional skill files[^\\r\\n]*:\\r?\\n)((?:[ \\t]*- [^\\r\\n]+(?:\\r?\\n|$))+)",
+        "(?<=\\n)(Additional skill files available if needed:\\r?\\n)((?:[ \\t]*- [^\\r\\n]+(?:\\r?\\n|\\z))+)",
         RegexOptions.CultureInvariant
     )
 
     public func Apply(state ReplayNormalizationState) {
-        state.TransformUserTexts(text -> SkillContextBlocks.Complete.Replace(text, block -> additionalFiles.Replace(block.Value, section -> {
+        state.TransformUserTexts(text -> SkillContextBlocks.Rewrite(text, (tag, body) -> tag + additionalFiles.Replace(body, section -> {
             let header = section.Groups[1].Value
             let rawLines = section.Groups[2].Value
             let hadTrailingNewline = rawLines.EndsWith('\n')
@@ -603,8 +642,6 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
     public prop Name string -> "mcp-skill-context-alias"
     public prop Order int32 -> 22
 
-    private const closingTag string = "</skill-context>"
-    private let openTag Regex = Regex("<skill-context(?:>|\\s[^>]*>)", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
     private let attributes Regex = Regex(
         "\\s+(?<key>[^\\s=<>/]+)\\s*=\\s*(?:\"(?<value>[^\"]*)\"|'(?<value>[^']*)')",
         RegexOptions.CultureInvariant
@@ -693,27 +730,7 @@ internal class McpSkillContextAliasRule : IReplayNormalizationRule {
     }
 
     private func NormalizeMcpBlocks(state ReplayNormalizationState, text string) string {
-        if !text.Contains("<skill-context", StringComparison.Ordinal) {
-            return text
-        }
-        let output = StringBuilder(text.Length)
-        var cursor = 0
-        while cursor < text.Length {
-            let tag = openTag.Match(text, cursor)
-            if !tag.Success {
-                break
-            }
-            let headerEnd = tag.Index + tag.Length
-            let closing = text.IndexOf(closingTag, headerEnd, StringComparison.Ordinal)
-            if closing < 0 {
-                break
-            }
-            let end = closing + closingTag.Length
-            let _ = output.Append(text, cursor, tag.Index - cursor).Append(NormalizeHeader(state, tag.Value))
-                .Append(text, headerEnd, end - headerEnd)
-            cursor = end
-        }
-        return output.Append(text, cursor, text.Length - cursor).ToString()
+        return SkillContextBlocks.Rewrite(text, (header, body) -> NormalizeHeader(state, header) + body)
     }
 
     private func NormalizeHeader(state ReplayNormalizationState, header string) string {

@@ -11,7 +11,7 @@ import Xunit
 public class ReplayNormalizationBehaviorTests {
     @Fact
     public func SkillFileSortBreaksSeparatorTiesByOriginalLine() {
-        let header = "<skill-context>\nAdditional skill files:\n"
+        let header = "<skill-context>\nAdditional skill files available if needed:\n"
         let slash = "- /skills/a/b.gs\n"
         let backslash = "- /skills/a\\b.gs\n"
         let footer = "</skill-context>"
@@ -565,7 +565,7 @@ public class ReplayNormalizationBehaviorTests {
     @Fact
     public func SplitSkillContextMatchesScalarAndKeepsStructuredBoundaries() {
         let opening = HashlessMcpBlock("srv").Split(">Instructions", StringSplitOptions.None)[0] + ">"
-        let body = "Base directory for this skill: /skill\n---\nname: local\n---\nAdditional skill files:\n- z.md\n- a.md"
+        let body = "Base directory for this skill: /skill\n---\nname: local\n---\nAdditional skill files available if needed:\n- z.md\n- a.md"
         let closing = "</skill-context>"
         let parts = JsonArray(JsonValue.Create(opening), JsonValue.Create(body), JsonValue.Create(closing))
         let request = "{\"messages\":[{\"role\":\"user\",\"content\":${parts.ToJsonString()}}]}"
@@ -574,7 +574,7 @@ public class ReplayNormalizationBehaviorTests {
         Assert.True(ReplayRequestComparer.Compare(normalized, ReplayRequestNormalizer.NormalizeJson(scalar)).IsEqual)
         let result = normalized.Messages[0]!!["content"]!!.GetValue[string]()
         Assert.Contains("server-id=\"mcp-server-0\"", result)
-        Assert.Contains("Additional skill files:\n- a.md\n- z.md", result)
+        Assert.Contains("Additional skill files available if needed:\n- a.md\n- z.md", result)
         Assert.DoesNotContain("name: local", result)
 
         let image = JsonNode.Parse("{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAAA\"}}")
@@ -942,6 +942,28 @@ public class ReplayNormalizationBehaviorTests {
         let text = openings + "\nBase directory for this skill: /guide\n---\nkeep: true\n---\nAdditional skill files:\n- z\n- a"
         let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(text))
         Assert.Equal(text, normalized.Messages[0]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func UnclosedSkillContextLeavesItsHeaderAndBodyBeforeTheNextValidBlock() {
+        let list = "Additional skill files available if needed:\n"
+        let unfinished = "<skill-context source=\"mcp\" server-id=\"unfinished\">\n" +
+            "Base directory for this skill: /old\n---\nkeep: true\n---\n" + list + "- z\n- a\n"
+        let header = "<skill-context source=\"mcp\" server-id=\"valid\" label='1 > 0'>\n"
+        let baseDir = "Base directory for this skill: /new\n"
+        let text = unfinished + header + baseDir + "---\ndrop: true\n---\n" + list + "- z\n- a\n</skill-context>"
+        let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(text))
+        let expected = unfinished + header.Replace("\"valid\"", "\"mcp-server-0\"") + baseDir + list + "- a\n- z\n</skill-context>"
+        Assert.Equal(expected, normalized.Messages[0]!!["content"]!!.GetValue[string]())
+        Assert.False(normalized.Mappings.McpServerIds.ContainsKey("unfinished"))
+    }
+
+    @Fact
+    public func SkillFileSortingDoesNotReorderInstructionsUnderAProseHeading() {
+        let header = "<skill-context>\nReview note: Additional skill files available if needed:\n"
+        let forward = header + "- z\n- a\n</skill-context>"
+        let reverse = header + "- a\n- z\n</skill-context>"
+        Assert.False(ReplayRequestComparer.CompareRaw(UserTextFixture(forward), UserTextFixture(reverse)).IsEqual)
     }
 
     @Fact
@@ -1698,7 +1720,7 @@ public class ReplayNormalizationBehaviorTests {
     public func SpillLikeShellOutputKeepsDifferencesWhenTheBasenameIsNotCanonical() {
         let canonical = ReplayPlaceholders.SpillFileName
         for path in []string{"/work/report.txt", "/work/$canonical.txt", "/work/report-$canonical",
-            "/work/$canonical/report.txt", "/work/report\\$canonical"} {
+            "/work/$canonical/report.txt", "/work/report\\$canonical", "/work/session-state/temp\\123-galaxy-tool-output-a.txt"} {
             let header = "Output too large to read at once (1 MB). Saved to: $path\n"
             let first = header + "First preview"
             let second = header + "Different preview"

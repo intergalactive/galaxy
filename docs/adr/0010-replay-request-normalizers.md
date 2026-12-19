@@ -55,6 +55,8 @@ reflection.
    `InterfaceStrings`, not duplicate product literals. Third-party `gh`
    output has its own replay patterns. Each promoted ID has a reachable key reference in its
    owning behavior test in `Galaxy.Runtime.Replay.Tests`.
+   The S08-001 tool-list slot accepts comma-space-separated tool names,
+   including dotted names, but not appended prose.
 4. **Canonical request shape, pure string path normalization, and deep JSON
    diagnostics.**
    - Require a `messages` array. Malformed requests do not compare equal to
@@ -91,8 +93,9 @@ reflection.
      use the complete path slot, including spaces, before token scanning
      or substituting configured session directories in free text.
      Discard an oversized-output preview only when the S18-027 path's final
-     segment is the exact canonical spill filename produced by S4.01. A
-     backslash separates that segment only on a Windows-flavored path.
+     segment is the exact canonical spill filename produced by S4.01. The
+     spill anchor and filename checks treat backslashes as separators only
+     on Windows-flavored paths.
      Tool arguments are traversed
      through nested arrays while keeping free text and named path fields distinct.
      S3.02 rewrites backslashes only in a whole, unquoted relative token
@@ -180,10 +183,13 @@ reflection.
      not allocate aliases. Parallel results allocate aliases in assistant
      tool-call order after notice-only messages have been dropped.
      Scan skill blocks across adjacent user text parts without crossing
-     memory, image, or structured JSON boundaries. Match complete skill blocks
-     without rescanning truncated openings. Remove frontmatter only
+     memory, image, or structured JSON boundaries. Frontmatter removal, file
+     sorting, and MCP header aliasing share a flat scan: a second opening
+     leaves the previous candidate literal and can start its own block.
+     Remove frontmatter only
      beneath the base-directory header at the start of the skill body.
-     Sort additional file lines by separator-normalized text, using the
+     Sort only under the exact standalone `Additional skill files available if needed:`
+     heading, by separator-normalized text, using the
      original line as an ordinal tie-breaker without changing its spelling.
      Strip the leading plan marker only on the first pass.
      Aliases only change identity attributes and

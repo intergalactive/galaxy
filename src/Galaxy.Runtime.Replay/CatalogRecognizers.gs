@@ -207,6 +207,7 @@ internal shared class CatalogRecognizers {
     }
 
     private func BuildUnknownToolWithListMatcher() Regex {
+        let toolName = "[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*"
         let pattern = InterfaceStrings.Resolve(StringKeys.S08_001).Pattern
         let builder = StringBuilder("\\A")
         var cursor = 0
@@ -216,12 +217,12 @@ internal shared class CatalogRecognizers {
             if name == "name" {
                 let _ = builder.Append("(?<tool>[^'\\r\\n]+)")
             } else {
-                let _ = builder.Append("(?<list>[^\\r\\n]+?)")
+                let _ = builder.Append(toolName).Append("(?:, ").Append(toolName).Append(")*")
             }
             cursor = match.Index + match.Length
         }
         let _ = builder.Append(Regex.Escape(pattern.Substring(cursor))).Append("\\z")
-        return Regex(builder.ToString(), RegexOptions.CultureInvariant)
+        return Regex(builder.ToString(), RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
     }
 
     private func BuildAgentNotificationMatcher(id string, variant int32) Regex {

@@ -21,15 +21,15 @@ internal class LargeOutputSpillPathRule : IReplayNormalizationRule {
             }
             let path = CatalogRecognizers.MatchLargeOutputPath(text)
             if !path.Success {
-                return NormalizeSpillText(text, false)
+                return NormalizeSpillText(text, false, state.Options.WindowsPathFlavor, state.WindowsWorkingDirectory)
             }
-            return NormalizeSpillText(text.Substring(0, path.Index), false) +
-                NormalizeSpillText(path.Value, true) +
-                NormalizeSpillText(text.Substring(path.Index + path.Length), false)
+            return NormalizeSpillText(text.Substring(0, path.Index), false, state.Options.WindowsPathFlavor, state.WindowsWorkingDirectory) +
+                NormalizeSpillText(path.Value, true, state.Options.WindowsPathFlavor, state.WindowsWorkingDirectory) +
+                NormalizeSpillText(text.Substring(path.Index + path.Length), false, state.Options.WindowsPathFlavor, state.WindowsWorkingDirectory)
         }, decodeNestedJson: true)
     }
 
-    private func NormalizeSpillText(text string, knownPath bool) string {
+    private func NormalizeSpillText(text string, knownPath bool, windowsPathFlavor bool, windowsWorkdir bool) string {
         if !text.Contains(spillMarker, StringComparison.Ordinal) {
             return text
         }
@@ -64,7 +64,7 @@ internal class LargeOutputSpillPathRule : IReplayNormalizationRule {
                 cursor = suffixStart
                 continue
             }
-            if TryMatchTempDirAnchor(text, digitsStart, out let anchorIdx) && anchorIdx >= cursor {
+            if TryMatchTempDirAnchor(text, digitsStart, out let anchorIdx, out let hasBackslashSeparator) && anchorIdx >= cursor {
                 let quote = ReplayPathTokens.QuoteBefore(text, 1)
                 var pathStart = if knownPath {
                     if quote != '\0' && text.EndsWith(quote) { 1 } else { 0 }
@@ -72,7 +72,9 @@ internal class LargeOutputSpillPathRule : IReplayNormalizationRule {
                 if pathStart < cursor {
                     pathStart = cursor
                 }
-                if pathStart > 0 && text[pathStart - 1] == '<' {
+                if (pathStart > 0 && text[pathStart - 1] == '<') ||
+                   (hasBackslashSeparator && !ReplayPathTokens.InferWindowsPathFlavor(
+                       text.Substring(pathStart, digitsStart - pathStart), windowsPathFlavor, windowsWorkdir, hasBackslashSeparator)) {
                     let _ = output.Append(text, cursor, endIdx - cursor)
                     cursor = endIdx
                     continue
@@ -91,8 +93,9 @@ internal class LargeOutputSpillPathRule : IReplayNormalizationRule {
 
     private func IsSuffixChar(c char) bool -> char.IsAsciiLetterOrDigit(c) || c == '_' || c == '-' || c == '.'
 
-    private func TryMatchTempDirAnchor(text string, digitsStart int32, out anchorIdx int32) bool {
+    private func TryMatchTempDirAnchor(text string, digitsStart int32, out anchorIdx int32, out hasBackslashSeparator bool) bool {
         // Check for "[\\/]session-state[\\/]temp[\\/]" directly preceding digitsStart.
+        hasBackslashSeparator = false
         if digitsStart < 20 {
             anchorIdx = -1
             return false
@@ -123,6 +126,7 @@ internal class LargeOutputSpillPathRule : IReplayNormalizationRule {
             return false
         }
         anchorIdx = ssStart - 1
+        hasBackslashSeparator = sep1 == '\\' || sep2 == '\\' || sep3 == '\\'
         return true
     }
 }

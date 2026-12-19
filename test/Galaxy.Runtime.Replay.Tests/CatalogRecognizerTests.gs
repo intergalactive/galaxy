@@ -132,13 +132,15 @@ public class CatalogRecognizerTests {
         })
         let quoted = "Log entry: " + dotted
         let incomplete = dotted.TrimEnd('.')
+        let appended = dotted + " Try again with different arguments."
         let normalized = ReplayRequestNormalizer.NormalizeJson(
             "{\"messages\":[{\"role\":\"tool\",\"content\":${JsonString(dotted)}},{\"role\":\"tool\",\"content\":${JsonString(quoted)}}," +
-            "{\"role\":\"tool\",\"content\":${JsonString(incomplete)}}]}"
+            "{\"role\":\"tool\",\"content\":${JsonString(incomplete)}},{\"role\":\"tool\",\"content\":${JsonString(appended)}}]}"
         )
         Assert.Equal(withoutList, normalized.Messages[0]!!["content"]!!.GetValue[string]())
         Assert.Equal(quoted, normalized.Messages[1]!!["content"]!!.GetValue[string]())
         Assert.Equal(incomplete, normalized.Messages[2]!!["content"]!!.GetValue[string]())
+        Assert.Equal(appended, normalized.Messages[3]!!["content"]!!.GetValue[string]())
     }
 
     @Fact

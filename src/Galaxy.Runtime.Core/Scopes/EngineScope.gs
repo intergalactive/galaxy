@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Concurrency
+import Galaxy.Base.Configuration
 import Galaxy.Base.Ids
 import System
 import System.Collections.Generic
@@ -8,10 +9,6 @@ import System.Linq
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
-
-internal interface ILaunchConfiguration {
-    prop DataDirectory string { get; }
-}
 
 internal class EnvironmentSnapshot {
     private let entries Dictionary[string, string]
@@ -28,7 +25,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let Process ProcessScope
     internal let ServerId uint32
     internal let HostId uint32
-    internal let LaunchConfiguration ILaunchConfiguration
+    private let launchConfiguration SetOnce[LaunchConfiguration] = SetOnce[LaunchConfiguration]()
+    internal prop LaunchConfiguration LaunchConfiguration -> launchConfiguration.Value
+    internal let ProviderGates ProviderGates
     internal let Router NativeRouter
     internal prop Features IReadOnlyList[string] -> Router.Features
     internal let Environment SetOnce[EnvironmentSnapshot] = SetOnce[EnvironmentSnapshot]()
@@ -43,10 +42,11 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     private var direct ConnectionScope? = nil
 
     // Called under the process gate; neither id is observable until both are ready.
-    internal init(process ProcessScope, launch ILaunchConfiguration, router NativeRouter,
+    internal init(process ProcessScope, launch LaunchConfiguration, providerGates ProviderGates, router NativeRouter,
                   servers IdTable[EngineScope], hosts IdTable[EngineScope]) {
         Process = process
-        LaunchConfiguration = launch
+        SetLaunchConfiguration(launch)
+        ProviderGates = providerGates
         Router = router
         HostId = hosts.Allocate(this)
         try {
@@ -55,6 +55,11 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             let _ = hosts.Release(HostId)
             rethrow
         }
+    }
+
+    internal func SetLaunchConfiguration(config LaunchConfiguration) {
+        ArgumentNullException.ThrowIfNull(config)
+        launchConfiguration.SetOrThrow(config)
     }
 
     internal func CreateOwnedTaskScope() OwnedTaskScope -> ownedWork.CreateScope()
@@ -82,8 +87,12 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         }
     }
 
-    internal func OpenSession(caller CancellationToken, owner ConnectionScope? = nil,
+    internal func OpenSession(caller CancellationToken, isExperimentalMode bool = false,
+                              hostBase IReadOnlyDictionary[string, bool]? = nil,
+                              settings IReadOnlyDictionary[string, bool]? = nil,
+                              overrides IReadOnlyDictionary[string, bool]? = nil, owner ConnectionScope? = nil,
                               mirroredState JsonElement = default(JsonElement), localContext LocalSessionContext? = nil) SessionScope {
+        let flags = FeatureFlagResolver.ResolveSession(ProviderGates, isExperimentalMode, hostBase, settings, overrides)
         lock SessionGate {
             if closed {
                 throw ObjectDisposedException("EngineScope")
@@ -93,7 +102,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             }
             let connection = if owner?.IsDirect == true { nil } else { owner }
             connection?.RequireCanAttachLocked()
-            let session = SessionScope(this, caller, mirroredState, localContext)
+            let session = SessionScope(this, flags, caller, mirroredState, localContext)
             let _ = sessions.Add(session)
             if connection != nil && IsSessionLiveLocked(session) {
                 let _ = connection.AddAttachmentLocked(session, false)

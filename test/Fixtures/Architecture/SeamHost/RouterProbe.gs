@@ -1,5 +1,6 @@
 package SeamHost
 
+import Galaxy.Base.Configuration
 import Galaxy.Base.Protocol
 import Galaxy.Contracts
 import Galaxy.Runtime
@@ -19,7 +20,7 @@ internal shared class RouterProbe {
 
     internal async func RunAsync() Task {
         let productionProcess = RuntimeHost.Process
-        using let production = productionProcess.OpenEngine(Launch())
+        using let production = productionProcess.OpenEngine(LaunchConfiguration())
         Check(object.ReferenceEquals(productionProcess.FindServer(production.ServerId), production),
             "production registrations validate against the generated router table")
         CheckCanonicalCore()
@@ -49,14 +50,15 @@ internal shared class RouterProbe {
             Register(registry, calls)
             registry.DeclareLeafProvided("server", "secrets.set")
         })
-        using let engine = process.OpenEngine(Launch(), contract)
+        let flags = Dictionary[string, bool]{["GITHUB_COPILOT_PROVIDER"] = true}
+        using let engine = process.OpenEngine(LaunchConfiguration(), flagSettings: flags, contract: contract)
         var registrations NativeHandlerRegistry? = nil
         let completeProcess = Process(registry -> {
             Register(registry, Counter())
             registry.RegisterServer("secrets.set", (_, _) -> Task.FromResult(JsonElement.Parse("null")))
             registrations = registry
         })
-        using let complete = completeProcess.OpenEngine(Launch(), contract)
+        using let complete = completeProcess.OpenEngine(LaunchConfiguration(), contract: contract)
         registrations!!.RegisterEngineHandled("server", "status.get")
         Check(!engine.Features.Contains("secrets") && complete.Features.Contains("secrets") &&
             !complete.Features.Contains("core"), "feature discovery must require all leaves and canonical core")
@@ -71,12 +73,15 @@ internal shared class RouterProbe {
         Check(Empty(owner.Registry) && Empty(direct.Registry) && !object.ReferenceEquals(owner.Registry, other.Registry),
             "registration maps start empty and belong to one connection")
         using let caller = CancellationTokenSource()
-        using let session = engine.OpenSession(caller.Token, owner, JsonElement.Parse("41"))
-        using let cancelledSession = engine.OpenSession(CancellationToken(true), owner)
-        using let anonymousSession = engine.OpenSession(CancellationToken.None, anonymous)
-        using let extensionSession = engine.OpenSession(CancellationToken.None, extension)
-        using let directSession = engine.OpenSession(CancellationToken.None, direct)
-        using let local = engine.OpenSession(CancellationToken.None, owner, JsonElement.Parse("41"), LocalSessionContext("/state", SessionPathStyle.Posix))
+        using let session = engine.OpenSession(caller.Token, owner: owner, mirroredState: JsonElement.Parse("41"))
+        Check(session.FeatureFlags.Snapshot().IsEnabled("GITHUB_COPILOT_PROVIDER"),
+            "a routed session inherits the engine provider gates")
+        using let cancelledSession = engine.OpenSession(CancellationToken(true), owner: owner)
+        using let anonymousSession = engine.OpenSession(CancellationToken.None, owner: anonymous)
+        using let extensionSession = engine.OpenSession(CancellationToken.None, owner: extension)
+        using let directSession = engine.OpenSession(CancellationToken.None, owner: direct)
+        using let local = engine.OpenSession(CancellationToken.None, owner: owner, mirroredState: JsonElement.Parse("41"),
+            localContext: LocalSessionContext("/state", SessionPathStyle.Posix))
         using let attached = other.AttachSession(session, borrowed: true)
         let args = JsonElement.Parse("7")
         let duplex = DuplexProbe(owner)
@@ -158,7 +163,7 @@ internal shared class RouterProbe {
                 }
             }
         })
-        using let engine = process.OpenEngine(Launch(), rows)
+        using let engine = process.OpenEngine(LaunchConfiguration(), contract: rows)
         return engine.Features
     }
 
@@ -194,7 +199,7 @@ internal shared class RouterProbe {
 
     private func Reject(contract []NativeContractRoute, register Action[NativeHandlerRegistry], message string) {
         try {
-            using let engine = Process(register).OpenEngine(Launch(), contract)
+            using let engine = Process(register).OpenEngine(LaunchConfiguration(), contract: contract)
         } catch (error InvalidOperationException) {
             Check(error.Message.Contains(message, StringComparison.Ordinal), error.Message)
             return
@@ -245,10 +250,6 @@ internal shared class RouterProbe {
             value += 1
             return Task.FromResult(JsonElement.Parse(value.ToString(System.Globalization.CultureInfo.InvariantCulture)))
         }
-    }
-
-    private class Launch : ILaunchConfiguration {
-        public prop DataDirectory string -> "/"
     }
 
     private class Hooks : ISessionConstruction, ISessionControl, INativeSessionExecution, IMethodInvocation,

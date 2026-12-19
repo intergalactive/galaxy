@@ -9,6 +9,7 @@ import System.Threading.Tasks
 
 internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let Engine EngineScope
+    internal let FeatureFlags SessionFeatureFlags
     internal let State ScopeSlots = ScopeSlots()
     internal let Tasks OwnedTaskScope
     internal let MirroredState JsonElement
@@ -18,8 +19,10 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private var closing int32 = 0
     internal prop IsClosing bool -> Volatile.Read(in closing) != 0
 
-    internal init(engine EngineScope, caller CancellationToken, mirroredState JsonElement, localContext LocalSessionContext?) {
+    internal init(engine EngineScope, featureFlags SessionFeatureFlags, caller CancellationToken,
+                  mirroredState JsonElement, localContext LocalSessionContext?) {
         Engine = engine
+        FeatureFlags = featureFlags
         MirroredState = if mirroredState.ValueKind == JsonValueKind.Undefined { mirroredState } else { mirroredState.Clone() }
         LocalContext = localContext
         Tasks = engine.CreateOwnedTaskScope()

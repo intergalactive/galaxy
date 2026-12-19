@@ -52,6 +52,11 @@ public class NativeCatalogTests {
         Assert.Equal("native router passed" + Environment.NewLine, routerJit)
         Assert.Equal(routerJit, routerNative)
 
+        let flagsJit = await FixtureTools.Run(sdk, []string{image, "--feature-flags"})
+        let flagsNative = await FixtureTools.Run(nativePath, []string{"--feature-flags"})
+        Assert.Equal("STABLE_MODE_TOOLS:Off:galaxy_stable_mode_tools" + Environment.NewLine, flagsJit)
+        Assert.Equal(flagsJit, flagsNative)
+
         await CompareDispatch(image, nativePath, sdk)
     }
 

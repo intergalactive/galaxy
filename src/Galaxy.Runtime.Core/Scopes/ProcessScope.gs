@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base
+import Galaxy.Base.Configuration
 import Galaxy.Base.Ids
 import Galaxy.Contracts
 import System
@@ -35,16 +36,17 @@ public class ProcessScope {
     }
 
     @ProcessGlobalMutator
-    internal func OpenEngine(launch ILaunchConfiguration,
+    internal func OpenEngine(launch LaunchConfiguration, flagSettings IReadOnlyDictionary[string, bool]? = nil,
                              contract IReadOnlyList[NativeContractRoute]? = nil) EngineScope {
         ArgumentNullException.ThrowIfNull(launch)
+        let providerGates = FeatureFlagResolver.ResolveProviderGates(flagSettings)
         let registry = NativeHandlerRegistry()
         for registrar in FeatureHooks.NativeHandlerRegistrars.Lookup() {
             registrar.RegisterNativeHandlers(registry)
         }
         let router = NativeRouter(contract ?? NativeRouterTable.All, registry)
         lock gate {
-            return EngineScope(this, launch, router, servers, hosts)
+            return EngineScope(this, launch, providerGates, router, servers, hosts)
         }
     }
 

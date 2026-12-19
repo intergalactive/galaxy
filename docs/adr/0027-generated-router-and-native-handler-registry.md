@@ -45,7 +45,9 @@ build without reflection or dynamic dispatch by implementation name.
   reserved ID zero and is never added to the process connection index.
 - Each connection owns an initially empty registry for external tools,
   commands, workflows, providers, callback flags and pending callback
-  ownership. An engine's feature list is computed once, in ordinal order.
+  ownership. An engine's advertised feature list is computed once, in ordinal
+  order, separately from the launch and session flags in
+  [ADR-0019](0019-launch-configuration-and-feature-flags.md).
   Unbound declarations do not count as implementations. The canonical
   `core` list comes from the protocol-v1 schema rules, so a partially authored
   schema cannot advertise `core`. `session.event`, `session.lifecycle`, and

@@ -1,6 +1,8 @@
 package Galaxy.Sdk.Tests
 
+import Galaxy.ProcessSupport
 import Galaxy.Sdk
+import Galaxy.Testing.Common
 import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Generic
@@ -13,6 +15,14 @@ import System.Threading.Tasks
 import Xunit
 
 public class SdkProcessLaunchTests {
+    @Fact
+    public func WindowsStartupInfoMatchesNativeSizeAndOffsets() {
+        let wide = IntPtr.Size == 8
+        Assert.Equal(wide ? 112 : 72, Marshal.SizeOf[WindowsStartupInfoEx]())
+        Assert.Equal(wide ? 80 : 56, Marshal.OffsetOf[WindowsStartupInfoEx]("Input").ToInt32())
+        Assert.Equal(wide ? 104 : 68, Marshal.OffsetOf[WindowsStartupInfoEx]("Attributes").ToInt32())
+    }
+
     @Theory
     @InlineData("", "\"\"")
     @InlineData("plain", "plain")
@@ -43,6 +53,26 @@ public class SdkProcessLaunchTests {
         let empty = SdkProcessLaunch("galaxy-runtime", Array.Empty[string](), true, Dictionary[string, string]())
         Assert.Empty(empty.StartInfo.Environment)
         Assert.True(empty.StartInfo.RedirectStandardInput)
+    }
+
+    @Fact
+    public async func StdioLaunchUsesTheSelectedEnvironmentAndPipes() Task {
+        await RunSpawnProbeAsync("--sdk-stdio-launch")
+    }
+
+    @Fact
+    public async func DisposingStdioTerminatesAndReapsTheLiveChild() Task {
+        await RunSpawnProbeAsync("--sdk-dispose-live-child")
+    }
+
+    @OsFact(TestOs.Windows, "Needs Windows inherit-all process creation.")
+    public async func WindowsInheritAllLaunchBeforeDuplicationDoesNotDelayEof() Task {
+        await RunSpawnProbeAsync("--sdk-inherit-all")
+    }
+
+    @OsFact(TestOs.Unix, "Uses a Unix pipe source at descriptor zero.")
+    public async func UnixSpawnPromotesAChildPipeAtDescriptorZero() Task {
+        await RunSpawnProbeAsync("--sdk-low-stdio-fd", keepStdinOpen: true)
     }
 
     @Fact

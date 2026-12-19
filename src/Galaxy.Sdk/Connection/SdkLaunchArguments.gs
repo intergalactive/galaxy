@@ -1,0 +1,59 @@
+package Galaxy.Sdk
+
+import System
+import System.Collections.Generic
+import System.Globalization
+
+internal shared class SdkLaunchArguments {
+    internal func BuildStdio(configuration ClientConfiguration) []string {
+        let connection = configuration.Connection
+        if connection.Kind != RuntimeConnectionKind.Stdio {
+            throw InvalidOperationException("Stdio arguments require a stdio connection.")
+        }
+        let options = configuration.Options
+        let tokens = List[string]()
+        if let extra = connection.Args { tokens.AddRange(extra) }
+        tokens.Add("--stdio")
+        tokens.Add("--framing")
+        tokens.Add(connection.Framing == RuntimeFraming.Ndjson ? "ndjson" : "content-length")
+        tokens.Add("--data-dir")
+        tokens.Add(options.DataDirectory!!)
+        if let sources = options.ConfigSources {
+            for source in sources {
+                tokens.Add("--config-source")
+                tokens.Add(source)
+            }
+        }
+        tokens.Add("--secret-store")
+        tokens.Add(switch options.SecretStore?.Kind ?? SecretStoreKind.Memory {
+            case SecretStoreKind.Memory: "memory"
+            case SecretStoreKind.File: "file"
+            case SecretStoreKind.OsKeychain: "os-keychain"
+            case SecretStoreKind.EncryptedFile: "encrypted-file"
+            default: throw InvalidOperationException("Invalid secret store.")
+        })
+        if let mode = options.ProxyMode {
+            tokens.Add("--proxy-mode")
+            tokens.Add(mode == ProxyMode.Ambient ? "ambient" : "environment")
+        }
+        if let level = options.LogLevel {
+            tokens.Add("--log-level")
+            tokens.Add(switch level {
+                case RuntimeLogLevel.None: "none"
+                case RuntimeLogLevel.Error: "error"
+                case RuntimeLogLevel.Warning: "warning"
+                case RuntimeLogLevel.Info: "info"
+                case RuntimeLogLevel.Debug: "debug"
+                case RuntimeLogLevel.All: "all"
+                default: throw InvalidOperationException("Invalid runtime log level.")
+            })
+        }
+        if let seconds = options.SessionIdleTimeoutSeconds {
+            if seconds > 0 {
+                tokens.Add("--session-idle-timeout")
+                tokens.Add(seconds.ToString(CultureInfo.InvariantCulture))
+            }
+        }
+        return tokens.ToArray()
+    }
+}

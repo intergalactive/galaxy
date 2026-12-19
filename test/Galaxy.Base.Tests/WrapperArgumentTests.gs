@@ -295,6 +295,28 @@ public class WrapperArgumentTests {
     }
 
     @Fact
+    public func AcceptsStdioSdkArgvGolden() {
+        using let temp = TestTempDirectory("wrapper-stdio-sdk")
+        let data = PrivateDataDirectory(temp)
+        let first = Directory.CreateDirectory(temp.ChildPath("first config")).FullName
+        let second = Directory.CreateDirectory(temp.ChildPath("second config")).FullName
+        let (plan, diagnostic) = WrapperArguments.Parse([]string{"--offline", "--stdio", "--framing", "ndjson",
+            "--data-dir", data, "--config-source", first, "--config-source", second, "--secret-store", "memory",
+            "--proxy-mode", "ambient", "--log-level", "warning", "--session-idle-timeout", "17"})
+        Assert.Null(diagnostic)
+        Assert.Equal(FramingKind.Ndjson, plan!!.Framing)
+        using let doc = JsonDocument.Parse(plan!!.ArgvJson)
+        Assert.Equal([]string{"--offline", "--data-dir=" + data, "--config-source=" + first, "--config-source=" + second,
+            "--secret-store=memory", "--proxy-mode=ambient", "--log-level=warning", "--session-idle-timeout=17"},
+            doc.RootElement.EnumerateArray().Select(e -> e.GetString()!!).ToArray())
+
+        let (overridden, overrideError) = WrapperArguments.Parse([]string{"--framing", "ndjson", "--stdio",
+            "--framing", "content-length", "--data-dir", data, "--secret-store", "memory"})
+        Assert.Null(overrideError)
+        Assert.Equal(FramingKind.ContentLength, overridden!!.Framing)
+    }
+
+    @Fact
     public func ValueSpellingsPreserveOnlyOrderedLaunchTokens() {
         using let temp = TestTempDirectory("wrapper-argv")
         let data = PrivateDataDirectory(temp)

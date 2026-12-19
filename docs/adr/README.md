@@ -63,6 +63,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0041](0041-contract-schema-authoring-profile.md) | Contract Schema Authoring Profile | Accepted | 2026-12-18 |
 | [0042](0042-spike-workflows-run-on-toolchain-changes.md) | Spike workflows run on toolchain changes, not product changes | Accepted | 2026-12-18 |
 | [0044](0044-core-server-queries.md) | Core server queries | Accepted | 2026-12-19 |
+| [0047](0047-sdk-stdio-launch.md) | Launch the .NET SDK stdio runtime from validated options | Accepted | 2026-12-19 |
 | [0049](0049-process-logging-through-redaction.md) | Process logging through redaction | Accepted | 2026-12-19 |
 
 ## Template

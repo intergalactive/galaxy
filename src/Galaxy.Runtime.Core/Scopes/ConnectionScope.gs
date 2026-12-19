@@ -58,6 +58,7 @@ internal class ConnectionScope : IDisposable {
         Dictionary[int64, TaskCompletionSource[CallbackReply]]()
     private var callbackId int64
     private var transportStarted bool
+    private var framedWriterBound bool
     private var callbackInputClosed bool
     private var closeReason ConnectionCloseReason?
     private let drained TaskCompletionSource[Task] =
@@ -129,6 +130,7 @@ internal class ConnectionScope : IDisposable {
         lock Engine.SessionGate {
             if closed || Engine.IsClosingLocked { throw ObjectDisposedException("ConnectionScope") }
             InstallWriterLocked(output)
+            framedWriterBound = true
         }
     }
 
@@ -138,7 +140,7 @@ internal class ConnectionScope : IDisposable {
         let waiter = TaskCompletionSource[CallbackReply](TaskCreationOptions.RunContinuationsAsynchronously)
         lock callbackIssueGate {
             lock Engine.SessionGate {
-                if closed || callbackInputClosed || writer == nil {
+                if closed || callbackInputClosed || !framedWriterBound {
                     throw StructuredRequestException(RequestAdmission.Inactive(ConnectionId))
                 }
                 if TokenRequired && !Authenticated {
@@ -156,7 +158,7 @@ internal class ConnectionScope : IDisposable {
                     throw StructuredRequestException(RequestAdmission.Inactive(ConnectionId))
                 }
                 callbacks.Add(id, waiter)
-                if !writer!!.TryEnqueue(body) { closeWriter = BeginCloseLocked(ConnectionCloseReason.WriterRefused) }
+                if !writer!!.TryEnqueue(body) { closeWriter = RefuseCallbackWriterLocked() }
             }
         }
         if closeWriter { FinishClose() }
@@ -174,10 +176,19 @@ internal class ConnectionScope : IDisposable {
         lock Engine.SessionGate {
             if callbacks.Remove(id, out let waiter) {
                 waiter.SetCanceled(token)
-                if !writer!!.TryEnqueue(frame) { closeWriter = BeginCloseLocked(ConnectionCloseReason.WriterRefused) }
+                if !writer!!.TryEnqueue(frame) { closeWriter = RefuseCallbackWriterLocked() }
             }
         }
         if closeWriter { FinishClose() }
+    }
+
+    private func RefuseCallbackWriterLocked() bool {
+        if writer!!.HasReliableEncodeFailure {
+            // Let the writer finish flushing earlier frames and report its encode failure.
+            CloseCallbackInputLocked()
+            return false
+        }
+        return BeginCloseLocked(ConnectionCloseReason.WriterRefused)
     }
 
     private func MayAcceptReply(id JsonRpcIdToken) bool {
@@ -491,8 +502,12 @@ internal class ConnectionScope : IDisposable {
         inbound.Clear()
         pendingHostEvents.Clear()
         for session in attachments.Keys {
-            session.Attachments.Remove(this)
-            session.HostEvents.RoutingChanged()
+            try {
+                session.Attachments.Remove(this)
+                session.HostEvents.RoutingChanged()
+            } catch (error Exception) {
+                Engine.HostEvents.ReportDeliveryFailure(error)
+            }
         }
         attachments.Clear()
         settlements.Clear()

@@ -59,7 +59,9 @@ and the outbound writer and limits in [ADR-0022](0022-protocol-classifier-outbou
   writer. Unexpected encoding or delivery exceptions fail only the affected
   host event. Failure to encode a reliable RPC frame or the final frame
   seals writer admission immediately and faults completion after flushing
-  earlier writes. Sink write and flush failures remain connection-fatal.
+  earlier writes. A callback refused during that flush is settled without
+  canceling the writer; the writer fault ends the framed transport. Sink write
+  and flush failures remain connection-fatal.
   Retire failed offers before posting diagnostics. A bounded diagnostic queue
   uses the shared `Trace` lock off the delivery path, isolates failures by
   listener, and counts dropped records on overflow without retaining payload
@@ -85,17 +87,19 @@ and the outbound writer and limits in [ADR-0022](0022-protocol-classifier-outbou
   only until first installation or connection close. Framed connections
   use the same writer for host events, request replies and runtime callbacks
   ([ADR-0034](0034-wire-request-cancellation-and-callbacks.md)). Host-only
-  connections install their own writer. Once an installed
-  writer permanently seals admission, the connection is no longer a host-event
-  transport recipient: addressed publications are rejected, and global and
-  session fan-out skip it. Already admitted frames can still drain; sealing
+  connections install their own writer and do not admit request/reply
+  callbacks. Once an installed writer permanently seals admission, the
+  connection is no longer a host-event transport recipient: addressed
+  publications are rejected, and global and session fan-out skip it.
+  Already admitted frames can still drain; sealing
   does not dispose the connection or cancel the drain. The engine retains
   connections with active writers until writer completion so shutdown can
   cancel and join them; idle connections remain weakly tracked. Direct calls
   have no outbound writer. Writer installation and attachment changes wake
-  automatic session delivery. A coalesced recheck also notices collected writerless
-  recipients without extending the deadline. The retry backs off early
-  timer callbacks on coarse clocks. If a recheck callback cannot rearm its
+  automatic session delivery. Close reports failed wakeups without interrupting
+  detachment or the connection drain. A coalesced recheck also notices
+  collected writerless recipients without extending the deadline. The retry
+  backs off early timer callbacks on coarse clocks. If a recheck callback cannot rearm its
   timer, it reports the error and leaves the head pending for the next
   routing change or registration. Partial fan-out remembers
   accepted writes by weak connection identity, so retry, live reattachment or

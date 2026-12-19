@@ -49,6 +49,7 @@ public class OutboundFrameWriter {
     private let connectionCancellation CancellationToken
     private let writer OwnedTaskHandle
     private var admissionSealed bool = false
+    private var reliableEncodeFailed bool = false
 
     public init(
         tasks OwnedTaskScope,
@@ -82,6 +83,7 @@ public class OutboundFrameWriter {
     public prop Completion Task -> writer.Completion
     public prop IsAccepting bool ->
         !Volatile.Read(in admissionSealed) && !connectionCancellation.IsCancellationRequested && !ownerToken.IsCancellationRequested
+    internal prop HasReliableEncodeFailure bool -> Volatile.Read(in reliableEncodeFailed)
 
     // Lifecycle callbacks must not throw and may run inline if the writer has already completed.
     public func OnCompleted(callback Action) {
@@ -154,6 +156,13 @@ public class OutboundFrameWriter {
         return queue.Writer.TryComplete(error)
     }
 
+    private func SealForReliableEncodeFailure(error Exception) {
+        lock sendGate {
+            Volatile.Write(ref reliableEncodeFailed, true)
+            let _ = CompleteQueueLocked(error)
+        }
+    }
+
     private func RunAsync(cancellationToken CancellationToken) Task {
         var context IDisposable?
         try {
@@ -207,7 +216,7 @@ public class OutboundFrameWriter {
                     if !frame.BestEffort {
                         let message = frame.IsFinal ? "The final frame could not be encoded." : "An outbound frame could not be encoded."
                         fatalEncodeFailure = IOException(message, failure)
-                        let _ = CompleteQueue(fatalEncodeFailure)
+                        SealForReliableEncodeFailure(fatalEncodeFailure)
                         break
                     }
                     DeliveryDiagnostics.Report("Galaxy.Base.Protocol.OutboundFrameWriter", failure)

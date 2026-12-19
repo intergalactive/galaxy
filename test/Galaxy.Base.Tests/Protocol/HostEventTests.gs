@@ -454,6 +454,87 @@ public class HostEventTests {
     }
 
     @Fact
+    public async func CallbackRefusalDoesNotCancelTheReliableEncodeFailureFlush() Task {
+        let process = NewProcess()
+        await using let engine = process.OpenEngine(Launch())
+        using let connection = engine.OpenConnection()
+        let pipe = Pipe()
+        let sink = GatedFailureFlushSink()
+        let run = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, sink, TimeProvider.System, () -> {}, CancellationToken.None)
+        let writer = connection.RequestOutput
+        let args = JsonElement.Parse("{}")
+        try {
+            let pending = connection.IssueCallback("fixture.callback", args, nil, CancellationToken.None)
+            await sink.WriteStarted.Task.WaitAsync(watchdog)
+            let rejected = RejectFrameMemory()
+            Assert.True(writer.TryEnqueue(rejected.Body))
+            sink.ReleaseWrite.SetResult()
+            let writerToken = await sink.FlushStarted.Task.WaitAsync(watchdog)
+            let refused = connection.IssueCallback("fixture.callback", args, nil, CancellationToken.None)
+            let _ = Assert.IsType[CallbackClosed](await refused.WaitAsync(watchdog))
+            let _ = Assert.IsType[CallbackClosed](await pending.WaitAsync(watchdog))
+            Assert.Equal(0, connection.PendingCallbacks)
+            Assert.True(connection.IsOpen())
+            Assert.False(writerToken.IsCancellationRequested)
+            sink.ReleaseFlush.SetResult()
+            let failure = await Assert.ThrowsAsync[IOException](() -> writer.Completion).WaitAsync(watchdog)
+            Assert.Same(rejected.Failure, failure.InnerException)
+            Assert.True(sink.Flushed)
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> run).WaitAsync(watchdog)
+            Assert.False(connection.IsOpen())
+        } finally {
+            let _ = sink.ReleaseWrite.TrySetResult()
+            let _ = sink.ReleaseFlush.TrySetResult()
+            pipe.Writer.Complete()
+        }
+    }
+
+    @Fact
+    public async func HostOnlyWriterRejectsCallbacksAndStillDeliversHostEvents() Task {
+        let process = NewProcess()
+        await using let engine = process.OpenEngine(Launch())
+        using let connection = engine.OpenConnection()
+        let frames = Capture(connection)
+        let args = JsonElement.Parse("{}")
+        let _ = Assert.Throws[StructuredRequestException](() -> {
+            let _ = connection.IssueCallback("fixture.callback", args, nil, CancellationToken.None)
+        })
+        Assert.Equal(0, connection.PendingCallbacks)
+        Assert.True(process.HostEvents.TryPublish(HostEvent("file_watch", JsonElement.Parse("1"), nil, connection)))
+        Assert.Equal(1, (await Next(frames)).GetProperty("payload").GetInt32())
+    }
+
+    @Fact
+    public async func FramedCloseSettlesItsDrainDespiteASessionWakeupFailure() Task {
+        let clock = DeferredTimerClock()
+        let engine = NewProcess().OpenEngine(Launch(), clock: clock)
+        try {
+            using let connection = engine.OpenConnection()
+            using let session = engine.OpenSession(CancellationToken.None)
+            using let attachment = connection.AttachSession(session)
+            using let host = session.HostEvents.Register(true, true)
+            Assert.True(session.TryPublishHostEvent("task_transition", JsonElement.Parse("1")))
+            let _ = await NextOffer(host)
+
+            let pipe = Pipe()
+            let run = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, InProcessFrameSink(_ -> {}),
+                TimeProvider.System, () -> {}, CancellationToken.None)
+            var rejected = false
+            clock.BeforeNextTimestampRead(() -> {
+                rejected = true
+                throw InvalidOperationException("Session routing wakeup failed.")
+            })
+            pipe.Writer.Complete()
+            await run.WaitAsync(watchdog)
+            Assert.True(rejected)
+            Assert.False(connection.IsOpen())
+            Assert.False(attachment.IsAttached)
+        } finally {
+            await engine.DisposeAsync().AsTask().WaitAsync(watchdog)
+        }
+    }
+
+    @Fact
     public async func ACompletedWriterRejectsAddressedEventsAndDoesNotHoldUpFanout() Task {
         let process = NewProcess()
         await using let engine = process.OpenEngine(Launch())
@@ -1113,6 +1194,35 @@ public class HostEventTests {
         public func Encode(body ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] -> body
     }
 
+    private class RejectFrameMemory : MemoryManager[uint8] {
+        internal let Failure InvalidDataException = InvalidDataException("Unable to read the frame body.")
+        internal prop Body ReadOnlyMemory[uint8] -> CreateMemory(1)
+        public override func GetSpan() Span[uint8] { throw Failure }
+        public override func Pin(elementIndex int32 = 0) MemoryHandle { throw NotSupportedException() }
+        public override func Unpin() {}
+        protected override func Dispose(disposing bool) {}
+    }
+
+    private class GatedFailureFlushSink : IOutboundFrameSink {
+        internal let WriteStarted TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let ReleaseWrite TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let FlushStarted TaskCompletionSource[CancellationToken] =
+            TaskCompletionSource[CancellationToken](TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let ReleaseFlush TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal var Flushed bool = false
+
+        public func WriteFrameAsync(frame ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask {
+            WriteStarted.SetResult()
+            return ValueTask(ReleaseWrite.Task.WaitAsync(cancellationToken))
+        }
+
+        public async func FlushAsync(cancellationToken CancellationToken) ValueTask {
+            FlushStarted.SetResult(cancellationToken)
+            await ReleaseFlush.Task.WaitAsync(cancellationToken)
+            Flushed = true
+        }
+    }
+
     private class DeferredTimerClock : TimeProvider {
         private class InterceptedTimer(inner ITimer, beforeChange Action) : ITimer {
             public func Change(dueTime TimeSpan, period TimeSpan) bool {
@@ -1149,7 +1259,8 @@ public class HostEventTests {
             return next.Task
         }
         internal func Advance(delta TimeSpan) -> time.Advance(delta)
-        internal func AdvanceAfterNextRead(delta TimeSpan) -> Volatile.Write(ref afterRead, () -> Advance(delta))
+        internal func BeforeNextTimestampRead(action Action) -> Volatile.Write(ref afterRead, action)
+        internal func AdvanceAfterNextRead(delta TimeSpan) -> BeforeNextTimestampRead(() -> Advance(delta))
         internal func BeforeNextTimerCreation(action Action) -> Volatile.Write(ref beforeTimerCreation, action)
         internal func BeforeNextTimerChange(action Action) -> Volatile.Write(ref beforeTimerChange, action)
         internal func AdvanceTimers(delta TimeSpan) -> timers.Advance(delta)

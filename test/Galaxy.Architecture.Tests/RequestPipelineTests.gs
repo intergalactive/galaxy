@@ -268,6 +268,22 @@ public class RequestPipelineTests {
         Error(replies[2], "3", -32021, offline, "{\"target\":\"fixture.invalid\"}")
     }
 
+    @Fact
+    public async func ApplicationFailureIsReturnedAsAnUnsuccessfulResult() Task {
+        let method = "fixture.applicationFailure"
+        let detail = "Could not save \"draft\".\nTry again."
+        await using let engine = Open([]NativeContractRoute{Route(method, "server")}, registry -> {
+            registry.RegisterServer(method, (_, _) -> Task.FromResult(NativeHandlerErrors.ApplicationFailure(detail)))
+        })
+        using let connection = engine.OpenConnection()
+        let replies = await PlayAsync(connection, []string{RequestBody("1", method)})
+        let reply = Assert.Single[JsonElement](replies)
+        Assert.False(reply.TryGetProperty("error", out _))
+        let result = reply.GetProperty("result")
+        Assert.False(result.GetProperty("success").GetBoolean())
+        Assert.Equal(detail, result.GetProperty("error").GetString())
+    }
+
     @Theory
     @InlineData(nil)
     @InlineData("null")

@@ -6,7 +6,9 @@ on:
       - "spikes/S2-json/**"
       - ".github/workflows/spike-s2.yml"
       - ".github/workflows/spike.yml"
-      - "src/Galaxy.Base/**"
+      - "global.json"
+      - "Directory.Build.*"
+      - "Directory.Packages.props"
   push:
     branches:
       - main
@@ -14,7 +16,6 @@ on:
       - "spikes/S2-json/**"
       - ".github/workflows/spike-s2.yml"
       - ".github/workflows/spike.yml"
-      - "src/Galaxy.Base/**"
   workflow_dispatch:
 
 permissions:

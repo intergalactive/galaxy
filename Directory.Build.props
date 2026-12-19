@@ -2,6 +2,13 @@
 
   <Import Project="$(MSBuildThisFileDirectory)version.props" />
 
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'Galaxy.Sdk' or '$(MSBuildProjectName)' == 'Galaxy.Base.Strings'">
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(PackageLicenseFile)' == 'LICENSE'">
+    <None Include="$(MSBuildThisFileDirectory)LICENSE" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
   <PropertyGroup>
     <TargetFramework Condition="'$(TargetFramework)' == '' and '$(TargetFrameworks)' == ''">net11.0</TargetFramework>
     <VersionSuffix Condition="'$(VersionSuffix)' == '' and '$(GalaxyVersionSuffix)' != ''">$(GalaxyVersionSuffix)</VersionSuffix>

@@ -14,18 +14,14 @@ public class StringSlot {
 
     public init(name string, value string) {
         ValidateName(name)
-        if value == nil { throw ArgumentNullException(nameof(value)) }
+        if value == nil { throw ArgumentNullException("value") }
         Name = name
         Value = value
     }
 
     shared {
         // Literal model-visible XML tags and markers must never become formatter variables.
-        private let reserved HashSet[string] = ReservedNames()
-
-        private func ReservedNames() HashSet[string] {
-            let names = HashSet[string](StringComparer.Ordinal)
-            for name in (
+        private let reserved HashSet[string] = BuildReserved(
             "system_reminder current_datetime ide_selection working_directory_changed additional_directories_changed " +
             "tools_changed_notice mode_changed_notice plan_mode autopilot_mode todo_status lsp_servers code_context " +
             "additional_tool_instructions available_skills skill name description location untrusted_mcp_metadata " +
@@ -41,8 +37,14 @@ public class StringSlot {
             "cleared_tool_result user_messages message fleet_mode_instructions completion_checks check_output " +
             "worktree delegated_instructions skill-result review-result galaxy_runtime conversation_checkpoint " +
             "memory_consolidation stored_memories session_transcript"
-            ).Split(' ') {
-                let _ = names.Add(name)
+        )
+
+        private func BuildReserved(words string) HashSet[string] {
+            let names = HashSet[string](StringComparer.Ordinal)
+            for name in words.Split(' ') {
+                if name != nil {
+                    let _ = names.Add(name)
+                }
             }
             return names
         }
@@ -50,7 +52,7 @@ public class StringSlot {
         private let slotName Regex = Regex("\\A[A-Za-z][A-Za-z0-9 _.-]*\\z", RegexOptions.CultureInvariant)
 
         private func ValidateAsciiName(name string) {
-            if name == nil { throw ArgumentNullException(nameof(name)) }
+            if name == nil { throw ArgumentNullException("name") }
             if !slotName.IsMatch(name) || name.EndsWith(" ", StringComparison.Ordinal) {
                 throw ArgumentException("Expected an ASCII slot name beginning with a letter.", "name")
             }
@@ -114,9 +116,9 @@ public class StringEntry {
     }
 
     private init(id string, target string, line int32) {
-        if target == nil { throw ArgumentNullException(nameof(target)) }
-        if string.IsNullOrWhiteSpace(target) { throw ArgumentException("Expected a nonblank target.", nameof(target)) }
-        if line < 0 { throw ArgumentOutOfRangeException(nameof(line)) }
+        if target == nil { throw ArgumentNullException("target") }
+        if string.IsNullOrWhiteSpace(target) { throw ArgumentException("Expected a nonblank alias target.", "target") }
+        if line < 0 { throw ArgumentOutOfRangeException("line", line, "Expected a nonnegative alias line.") }
         Id = id
         AliasOf = target
         AliasLine = line
@@ -142,7 +144,7 @@ public class StringEntry {
     }
 
     internal func SelectLine(id string, line int32) StringEntry {
-        if templates.Count != 1 || Contract.Contains('\n') {
+        if templates.Count != 1 || Contract.IndexOf('\n') >= 0 {
             throw ArgumentException("$id: a line alias requires one message with stable line boundaries.")
         }
         let template = templates.Single()
@@ -185,16 +187,24 @@ internal class StringTemplate {
     }
 
     shared {
-        private let tokens Regex = Regex("<([^<>\\r\\n]+)>", RegexOptions.CultureInvariant)
-
         private func Compile(text string, bindings IReadOnlyDictionary[string, string]) []TemplateSpan {
             if bindings.Count == 0 {
                 return Array.Empty[TemplateSpan]()
             }
             let spans = List[TemplateSpan]()
-            for token in tokens.Matches(text).Cast[Match]() {
-                if bindings.TryGetValue(token.Groups[1].Value, out let name) {
-                    spans.Add(TemplateSpan(token.Index, token.Length, name))
+            var start = -1
+            for var index = 0; index < text.Length; index += 1 {
+                let character = text[index]
+                if character == '<' {
+                    start = index
+                } else if character == '>' {
+                    if start >= 0 && index > start + 1 &&
+                        bindings.TryGetValue(text.Substring(start + 1, index - start - 1), out let name) {
+                        spans.Add(TemplateSpan(start, index - start + 1, name))
+                    }
+                    start = -1
+                } else if character == '\r' || character == '\n' {
+                    start = -1
                 }
             }
             return spans.ToArray()

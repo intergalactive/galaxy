@@ -132,11 +132,40 @@ public class EventLintTests {
         using let fixture = SchemaFixture()
         let schema = "\"events\":{\"permission.requested\":{\"stability\":\"stable\",\"properties\":{" +
             "\"permissionRequest\":{\"x-raw-json\":true,\"allOf\":[{\"properties\":{\"stdinFor\":{}}}," +
-            "{\"$keyword\":[{\"properties\":{\"kind\":{\"const\":\"shell\"}}}]}]}}}}"
+            "{\"$keyword\":[{\"properties\":{\"kind\":{\"const\":\"shell\",\"$$ref\":\"external.json\"}}}]}]}}}}"
         Write(fixture, schema)
         fixture.Reject("SG030", "shell/stdinFor")
         Write(fixture, schema.Replace("\"stdinFor\":{}", "\"stdinFor\":{\"x-stability\":\"experimental\"}"))
         Assert.Empty(fixture.ProtocolErrors())
+    }
+
+    @Fact
+    public func OpaqueExternalReferencesKeepLocalEventAssertions() {
+        using let fixture = SchemaFixture()
+        let file = Path.Combine(fixture.Dir, "session-events.schema.json")
+        let root = JsonNode.Parse(File.ReadAllText(file))!!
+        let definitions = root["definitions"]!!
+        definitions["SessionResumeRecord"]!!["properties"]!!["data"] =
+            JsonNode.Parse("{\"x-raw-json\":true,\"$$ref\":\"https://example.test/resume\"}")
+        definitions["SessionErrorRecord"]!!["properties"]!!["data"] = JsonNode.Parse(
+            "{\"x-raw-json\":true,\"anyOf\":[{\"allOf\":[{\"$$ref\":\"external.json\"}," +
+            "{\"properties\":{\"url\":{\"type\":\"string\"}}}]}]}")
+        File.WriteAllText(file, root.ToJsonString())
+        Assert.Contains("SG030", Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+
+        let url = definitions["SessionErrorRecord"]!!["properties"]!!["data"]!!["anyOf"]!![0]!!["allOf"]!![1]!!["properties"]!!["url"]!!
+        url["x-stability"] = JsonValue.Create("experimental")
+        File.WriteAllText(file, root.ToJsonString())
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        let bundle = Path.Combine(fixture.Dir, "bundle")
+        Assert.Empty(SchemaBundle.Generate(fixture.Dir, "0.1.0", bundle))
+        Assert.Contains("https://example.test/resume", File.ReadAllText(Path.Combine(bundle, "bundle.json")), StringComparison.Ordinal)
+        Assert.Empty(ContractGenerator.Generate(fixture.Dir, Path.Combine(fixture.Dir, "generated")))
+
+        let _ = definitions["SessionResumeRecord"]!!["properties"]!!["data"]!!.AsObject().Remove("x-raw-json")
+        File.WriteAllText(file, root.ToJsonString())
+        Assert.StartsWith("SG026 session-events.schema.json#/definitions/SessionResumeRecord/properties/data/$$ref:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
     }
 
     @Fact

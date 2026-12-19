@@ -37,8 +37,10 @@ Draft syntax, protocol-specific lint and compatibility checks still apply.
 G#/.NET is the only generator target today. Opaque members and the values in
 opaque definition wrappers use `JsonElement`, independent of their inner
 schema. Generated event validators also stop at the opaque boundary; the
-schema bundle retains inner constraints for schema validation. For
-example, the JSON-RPC request ID remains string, number or null on the wire,
+schema bundle retains inner constraints for schema validation. Protocol lint
+checks locally available assertions inside opaque schemas without requiring
+external references there to resolve. For example, the JSON-RPC request ID
+remains string, number or null on the wire,
 but is explicitly opaque to the generator. The validation-only event writer
 definition is opaque because its `propertyNames` constraint uses `not`.
 Its canonical writer constraints do not change.

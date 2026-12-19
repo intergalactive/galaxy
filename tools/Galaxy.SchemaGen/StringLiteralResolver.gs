@@ -13,7 +13,8 @@ func ResolveStringLiteral(references ApiReferences, node JsonElement, inheritedA
 }
 
 func IntersectStringLiterals(
-    references ApiReferences, sites IEnumerable[(JsonElement, JsonElement?)], requireLiteral bool = false
+    references ApiReferences, sites IEnumerable[(JsonElement, JsonElement?)], requireLiteral bool = false,
+    protocolAssertions bool = false
 ) StringLiteralResolution {
     // Intersect singleton constraints in unconditional refs and allOf only.
     // A literal in one oneOf/anyOf arm does not constrain the whole value or exclude null.
@@ -65,7 +66,9 @@ func IntersectStringLiterals(
             if keyword == "" {
                 break
             }
-            schema = Target(references, schema, keyword, anchor)
+            let target JsonElement? = if protocolAssertions { AssertionTarget(references, schema, keyword, anchor) }
+                                      else { Target(references, schema, keyword, anchor) }
+            if let resolved = target { schema = resolved } else { break }
             inherited = anchor
         }
     }

@@ -18,11 +18,13 @@ public class GenerationTests {
     public func ExplicitRawMembersIgnoreEvenRecognizableInnerTypes() {
         using let schema = SchemaFixture()
         schema.Api["definitions"] = JsonNode.Parse(
-            "{\"Opaque\":{\"x-raw-json\":true,\"type\":\"object\",\"properties\":{\"shadow\":{\"type\":\"string\"}}," +
+            "{\"Opaque\":{\"x-raw-json\":true,\"type\":\"object\",\"properties\":{\"shadow\":{\"$$ref\":\"external.json\"}}," +
             "\"if\":{\"properties\":{\"shadow\":{\"const\":\"tag\"}}},\"then\":{\"not\":{\"type\":\"number\"}}}," +
             "\"Holder\":{\"type\":\"object\",\"properties\":{\"direct\":{\"x-raw-json\":true,\"type\":\"string\",\"const\":\"before\"}," +
             "\"alias\":{\"$$ref\":\"#/definitions/Opaque\"},\"items\":{\"type\":\"array\",\"items\":{\"x-raw-json\":true}}}}}"
         )
+        let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["result"] = JsonNode.Parse("{\"$$ref\":\"#/definitions/Holder\"}")
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         Assert.Empty(ContractGenerator.Generate(schema.Dir, output))

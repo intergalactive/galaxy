@@ -207,6 +207,14 @@ func Target(references ApiReferences, site JsonElement, keyword string, anchor J
         throw InvalidDataException("Unresolved schema reference '${Field(site, keyword).GetString()}'.")
 }
 
+// Protocol lint inspects locally available assertions even inside opaque wire values.
+func AssertionTarget(references ApiReferences, site JsonElement, keyword string, anchor JsonElement?) JsonElement? {
+    if references.AllowsUnavailableReference(site, Text(site, keyword)) {
+        return TryTarget(references, site, keyword, anchor)
+    }
+    return Target(references, site, keyword, anchor)
+}
+
 func TryTarget(references ApiReferences, site JsonElement, keyword string, anchor JsonElement?) JsonElement? {
     let reference = Field(site, keyword)
     return if keyword == "$$recursiveRef" {
@@ -242,18 +250,20 @@ internal class ObjectShape {
     private let nullableChoice NullableChoice?
     private let unconditionalOnly bool
     private let opaqueRaw bool
+    private let protocolAssertions bool
     private let legacyCallbacks List[(JsonElement, JsonElement?)]?
 
     internal init(
         references ApiReferences, schema JsonElement, anchor JsonElement? = nil,
         selectedUnion JsonElement? = nil, nullableChoice NullableChoice? = nil, unconditionalOnly bool = false,
-        legacyCallbacks List[(JsonElement, JsonElement?)]? = nil, opaqueRaw bool = false
+        legacyCallbacks List[(JsonElement, JsonElement?)]? = nil, opaqueRaw bool = false, protocolAssertions bool = false
     ) {
         this.references = references
         this.selectedUnion = selectedUnion
         this.nullableChoice = nullableChoice
         this.unconditionalOnly = unconditionalOnly
         this.opaqueRaw = opaqueRaw
+        this.protocolAssertions = protocolAssertions
         this.legacyCallbacks = legacyCallbacks
         Include(schema, anchor)
     }
@@ -314,9 +324,13 @@ internal class ObjectShape {
         var mixed = false
         for keyword in []string{"$$ref", "$$recursiveRef"} {
             if Field(schema, keyword).ValueKind == JsonValueKind.String {
-                let (partOpen, partMixed) = Collect(Target(references, schema, keyword, anchor), anchor, required, alternative, conditional)
-                openExtras = openExtras && partOpen
-                mixed = mixed || partMixed
+                let target JsonElement? = if protocolAssertions { AssertionTarget(references, schema, keyword, anchor) }
+                                          else { Target(references, schema, keyword, anchor) }
+                if let resolved = target {
+                    let (partOpen, partMixed) = Collect(resolved, anchor, required, alternative, conditional)
+                    openExtras = openExtras && partOpen
+                    mixed = mixed || partMixed
+                }
             }
         }
         for key in []string{"allOf", "oneOf", "anyOf"} {

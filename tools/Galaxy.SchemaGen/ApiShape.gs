@@ -9,11 +9,13 @@ internal enum SessionDeclaration { Missing, Declared, Unresolved, Visiting }
 internal class ApiPosition {
     internal let Path string
     internal let Resource string
+    internal let InOpaqueSchema bool
     internal let Children List[(string, JsonElement)] = List[(string, JsonElement)]()
 
-    internal init(path string, resource string) {
+    internal init(path string, resource string, inOpaqueSchema bool = false) {
         Path = path
         Resource = resource
+        InOpaqueSchema = inOpaqueSchema
     }
 }
 
@@ -48,7 +50,7 @@ internal class ApiReferences {
         positions[path] = node
         let nested = node.ValueKind == JsonValueKind.Object && node.TryGetProperty("$$id", out _)
         let resource = if nested { path } else { parent.Resource }
-        let position = ApiPosition(path, resource)
+        let position = ApiPosition(path, resource, parent.InOpaqueSchema || IsRawJson(node))
         if node.ValueKind == JsonValueKind.Object {
             schemas[node] = position
             parent.Children.Add((path.Substring(parent.Path.Length), node))
@@ -103,6 +105,9 @@ internal class ApiReferences {
     }
 
     internal func PathOf(node JsonElement) string -> schemas[node].Path
+
+    internal func AllowsUnavailableReference(node JsonElement, text string) bool ->
+        !IsLocalReference(text) && schemas.TryGetValue(node, out let position) && position.InOpaqueSchema
 
     internal func AddContractRoot(path string) {
         if positions.TryGetValue(path, out let node) {
@@ -233,7 +238,8 @@ internal class ApiReferences {
                 CheckExperimental(resolved, "$path -> ${reference.GetString()}", errors, anchor, seen, reported)
             } else if reference.ValueKind == JsonValueKind.String {
                 let text = reference.GetString()!!
-                if UriReference.IsValid(text) && (!IsLocalReference(text) || Resolve(node, reference) != nil) &&
+                if !AllowsUnavailableReference(node, text) &&
+                   UriReference.IsValid(text) && (!IsLocalReference(text) || Resolve(node, reference) != nil) &&
                    reported.Add("$nodePath/$keyword") {
                     errors.Add("SG023 $path/$keyword: cannot resolve '$text' to check experimental leaf.")
                 }
@@ -419,6 +425,9 @@ internal class ApiShape {
             return Inspect(resolved, "$path -> ${reference.GetString()}", dynamicAnchor)
         }
         // CheckLocalTargets already reports missing fragments; SG003 covers invalid URIs.
+        if reference.ValueKind == JsonValueKind.String && api.AllowsUnavailableReference(schema, reference.GetString()!!) {
+            return SessionDeclaration.Missing
+        }
         if stableMembers != nil && reference.ValueKind == JsonValueKind.String {
             let text = reference.GetString()!!
             if UriReference.IsValid(text) && (!ApiReferences.IsLocalReference(text) || api.Resolve(schema, reference) != nil) {
@@ -555,6 +564,9 @@ internal class ApiShape {
         }
         if reference.ValueKind == JsonValueKind.String {
             let text = reference.GetString()!!
+            if api.AllowsUnavailableReference(schema, text) {
+                return MemberStability(false, false, false, false)
+            }
             if UriReference.IsValid(text) && (!ApiReferences.IsLocalReference(text) || api.Resolve(schema, reference) != nil) {
                 errors.Add("SG023 $path/$keyword: cannot resolve '$text' to check '$method' member.")
             }

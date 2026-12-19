@@ -622,6 +622,10 @@ public class SessionEventUnionTests {
                 "      }\n" +
                 "    },\n" +
                 "    \"IntValue\": { \"type\": \"integer\" },\n" +
+                "    \"ContextTier\": {\"x-raw-json\":true,\"enum\":[null,\"default\",\"long_context\"]},\n" +
+                "    \"ResumeRecord\":{\"type\":\"object\",\"stability\":\"stable\",$envelope,\"properties\":{\n" +
+                "      \"type\":{\"const\":\"session.resume\"},\"data\":{\"type\":\"object\",\"properties\":{\"contextTier\":{\"$$ref\":\"#/definitions/ContextTier\"}}}\n" +
+                "    }},\n" +
                 "    \"UnionCheckData\": {\n" +
                 "      \"type\": \"object\",\n" +
                 "      \"properties\": {\n" +
@@ -684,7 +688,7 @@ public class SessionEventUnionTests {
                 "    \"RecursiveMapRecord\":{\"type\":\"object\",\"stability\":\"experimental\",$envelope,\"properties\":{\n" +
                 "      \"type\":{\"type\":\"string\",\"const\":\"test.recursive_map\"},\"data\":{\"$$ref\":\"#/definitions/RecursiveMap\"}\n" +
                 "    }},\n" +
-                "    \"SessionEvent\": { \"type\": \"object\", \"oneOf\": [{ \"$$ref\": \"#/definitions/UnionCheckRecord\" }, { \"$$ref\": \"#/definitions/BuilderCheckRecord\" }, { \"$$ref\": \"#/definitions/RootMapRecord\" }, { \"$$ref\": \"#/definitions/UnsignedRootRecord\" }, { \"$$ref\": \"#/definitions/KeywordRecord\" }, { \"$$ref\": \"#/definitions/RecursiveListRecord\" }, { \"$$ref\": \"#/definitions/RecursiveMapRecord\" }] }\n" +
+                "    \"SessionEvent\": { \"type\": \"object\", \"oneOf\": [{ \"$$ref\": \"#/definitions/ResumeRecord\" }, { \"$$ref\": \"#/definitions/UnionCheckRecord\" }, { \"$$ref\": \"#/definitions/BuilderCheckRecord\" }, { \"$$ref\": \"#/definitions/RootMapRecord\" }, { \"$$ref\": \"#/definitions/UnsignedRootRecord\" }, { \"$$ref\": \"#/definitions/KeywordRecord\" }, { \"$$ref\": \"#/definitions/RecursiveListRecord\" }, { \"$$ref\": \"#/definitions/RecursiveMapRecord\" }] }\n" +
                 "  }\n" +
                 "}\n"
             File.WriteAllText(Path.Combine(schemaDir, "session-events.schema.json"), eventSchema)
@@ -728,6 +732,9 @@ public class SessionEventUnionTests {
                 "    let publicWire = JsonSerializer.SerializeToElement[SessionEvent](keywordEvent, SessionEventsJsonContext.Default.SessionEvent)\n" +
                 "    Check(!publicWire.GetRawText().Contains(\"__galaxy\", StringComparison.Ordinal) && !publicWire.TryGetProperty(\"galaxyArchive\", out _) && publicWire.GetProperty(\"keep\").GetInt32() == 3 && extensions.Count == 3, \"typed serialization filters private names without mutating extensions\")\n" +
                 "    Check(SessionEventRecordValidator.ValidatePayload(\"test.union_check\", JsonElement.Parse(\"{\\\"opaque\\\":{\\\"nested\\\":42}}\")).IsValid, \"opaque subtrees are not validated\")\n" +
+                "    Check(SessionEventRecordValidator.ValidatePayload(\"session.resume\", JsonElement.Parse(\"{\\\"contextTier\\\":\\\"long_context\\\"}\")).IsValid, \"referenced tier accepts known values\")\n" +
+                "    let invalidTier = SessionEventRecordValidator.ValidatePayload(\"session.resume\", JsonElement.Parse(\"{\\\"contextTier\\\":42}\"))\n" +
+                "    Check(!invalidTier.IsValid && invalidTier.Reason!!.Contains(\"data.contextTier\", StringComparison.Ordinal), \"referenced tier rejects invalid values\")\n" +
                 "    let raw = TestBuilderCheckEventBuilder(nil, nil).WithCategory(\"known\").BuildRawData()\n" +
                 "    Check(raw.GetProperty(\"count\").ValueKind == JsonValueKind.Null && raw.GetProperty(\"child\").ValueKind == JsonValueKind.Null, \"required explicit nulls\")\n" +
                 "    Check(raw.GetProperty(\"category\").GetString() == \"known\", \"wrapped enum value\")\n" +

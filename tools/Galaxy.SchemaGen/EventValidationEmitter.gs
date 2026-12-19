@@ -123,8 +123,11 @@ internal class EventValidationEmitter {
         for tag in []string{"session.start", "session.resume"} {
             if allCases.TryGetValue(tag, out let found) {
                 let shape = ObjectShape(references, found.Payload, found.Anchor, unconditionalOnly: true, opaqueRaw: true)
-                if shape.Fields.TryGetValue("contextTier", out let tier) && IsRawJson(tier) {
-                    tags.Add("tag == ${Quote(tag)}")
+                if shape.Fields.TryGetValue("contextTier", out let tier) {
+                    let (branch, anchor) = ValueBranch(references, tier, shape.Anchors.GetValueOrDefault("contextTier"))
+                    if IsRawJson(ResolveSchema(references, branch, anchor)) {
+                        tags.Add("tag == ${Quote(tag)}")
+                    }
                 }
             }
         }

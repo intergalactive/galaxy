@@ -136,7 +136,7 @@ public class OutboundFrameWriter {
         try {
             context = enterContext?.Invoke()
         } catch (error Exception) {
-            Fail(error)
+            HandleFailure(error, cancellationToken)
             rethrow
         }
         return FinishDrainAsync(DrainAsync(cancellationToken), cancellationToken, context)
@@ -147,17 +147,17 @@ public class OutboundFrameWriter {
         try {
             await drain.ConfigureAwait(false)
         } catch (ex Exception) {
-            if ex is OperationCanceledException && cancellationToken.IsCancellationRequested {
-                StopAndDiscard(nil)
-            } else {
-                Fail(ex)
-            }
+            HandleFailure(ex, cancellationToken)
             rethrow
         }
         StopAndDiscard(nil)
     }
 
-    private func Fail(error Exception) {
+    private func HandleFailure(error Exception, cancellationToken CancellationToken) {
+        if error is OperationCanceledException && cancellationToken.IsCancellationRequested {
+            StopAndDiscard(nil)
+            return
+        }
         StopAndDiscard(error)
         try {
             onFatal(error)

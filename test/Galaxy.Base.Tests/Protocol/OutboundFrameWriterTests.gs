@@ -28,9 +28,12 @@ public class OutboundFrameWriterTests {
         Assert.Equal([]uint8{2}, received.ToArray())
     }
 
-    @Fact
-    public async func ContextFactoryFailureSealsAdmissionAndInvokesFatalCallback() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func ContextFactoryFailureSealsAdmissionAndOnlyReportsFatalErrors(cancelWriter bool) Task {
         await using let tasks = OwnedTaskScope()
+        using let cancellation = CancellationTokenSource()
         let contextStarted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let fatal = TaskCompletionSource[Exception](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -38,22 +41,30 @@ public class OutboundFrameWriterTests {
         let enter Func[IDisposable] = () -> {
             contextStarted.SetResult()
             release.Task.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult()
+            cancellation.Token.ThrowIfCancellationRequested()
             throw error
         }
         let writer = OutboundFrameWriter(tasks, TaggedEncoder(), InProcessFrameSink(_ -> {
             throw InvalidOperationException("A frame reached the sink without a context.")
-        }), fatal.SetResult, enterContext: enter)
+        }), fatal.SetResult, cancellation.Token, enterContext: enter)
         try {
             await contextStarted.Task.WaitAsync(TimeSpan.FromSeconds(15))
             Assert.True(writer.TryEnqueue(Bytes([]uint8{1})))
+            if cancelWriter { cancellation.Cancel() }
         } finally {
             release.SetResult()
         }
-        let thrown = await Assert.ThrowsAsync[InvalidOperationException](() -> writer.Completion.WaitAsync(TimeSpan.FromSeconds(15)))
-        Assert.Same(error, thrown)
+        if cancelWriter {
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> writer.Completion.WaitAsync(TimeSpan.FromSeconds(15)))
+            Assert.True(writer.Completion.IsCanceled)
+            Assert.False(fatal.Task.IsCompleted)
+        } else {
+            let thrown = await Assert.ThrowsAsync[InvalidOperationException](() -> writer.Completion.WaitAsync(TimeSpan.FromSeconds(15)))
+            Assert.Same(error, thrown)
+            Assert.Same(error, await fatal.Task.WaitAsync(TimeSpan.FromSeconds(15)))
+        }
         Assert.False(writer.IsAccepting)
         Assert.False(writer.TryEnqueue(Bytes([]uint8{2})))
-        Assert.Same(error, await fatal.Task.WaitAsync(TimeSpan.FromSeconds(15)))
     }
 
     @Fact

@@ -40,6 +40,8 @@ public class ReplayNormalizationState {
     private let AgentIdMap Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     private var agentIdMatcher Regex? = nil
     private var agentIdMatcherDirty bool = false
+    private let readAgentFieldDelimiter Regex = Regex(",\\s+\\w+:|status:", RegexOptions.CultureInvariant |
+        RegexOptions.IgnoreCase | RegexOptions.NonBacktracking)
     private let allocatedAgentNames HashSet[string] = HashSet[string](StringComparer.Ordinal)
     internal let McpServerIdMap Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     internal let McpSkillHashMap Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
@@ -418,6 +420,14 @@ public class ReplayNormalizationState {
     internal func ResolveReadAgentId(id string) string {
         let rawId = id.Trim()
         if IsNormalizedReplay || !AgentIdMap.TryGetValue(rawId, out let alias) {
+            return id
+        }
+        for c in alias {
+            if char.IsControl(c) || c == '\u2028' || c == '\u2029' {
+                return id
+            }
+        }
+        if readAgentFieldDelimiter.IsMatch(alias) {
             return id
         }
         let leading = id.Length - id.TrimStart().Length

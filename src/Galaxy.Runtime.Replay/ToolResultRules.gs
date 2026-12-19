@@ -415,23 +415,39 @@ internal class ReadShellOversizedOutputRule : IReplayNormalizationRule {
 }
 
 internal shared class ReadAgentStatusHeader {
+    private const idPrefix string = "agent_id: "
+    private const typeDelimiter string = ", agent_type: "
     // The free-text description precedes the final ordered counter fields and may itself contain field-like text.
     private let statusFields Regex = Regex(
-        "\\Aagent_id: (?<id>[^\\r\\n]+?), agent_type: (?<type>[^,\\r\\n]+), status: (?<status>idle|completed|running|failed|cancelled)" +
+        "\\A(?<type>[^,\\r\\n]+), status: (?<status>idle|completed|running|failed|cancelled)" +
         "(?<description>, description: [^\\r\\n]*), elapsed: [0-9]+(?:\\.[0-9]+)?s, total_turns: [0-9]+" +
-        "(?:, model: [^,\\s\"']+?(?=[,\\s]|\\.\\z|\\z))?(?<running>(?:, current_intent: \"(?:[^\"\\\\]|\\\\.)*\")?(?:, tool_calls_completed: [0-9]+)?)" +
+        "(?:, model: (?<model>[^,\\s\"']+))?(?<running>(?:, current_intent: \"(?:[^\"\\\\]|\\\\.)*\")?(?:, tool_calls_completed: [0-9]+)?)" +
         "(?<duration>, duration: [0-9]+(?:\\.[0-9]+)?s)?" +
         "(?<suffix>(?:[ .(][^\"\\r\\n]*)?)\\z",
-        RegexOptions.CultureInvariant
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking
     )
 
-    internal func MatchFields(header string) (int32, int32, Match?) {
+    internal func MatchFields(header string, out fieldParses int32) (string, string, Match?) {
+        fieldParses = 0
         let start = if header.StartsWith('\ufeff') { 1 } else { 0 }
-        let heading = CatalogRecognizers.MatchReadAgentStatusHeading(header.Substring(start))
-        return if heading.Success {
-            let fieldsStart = start + heading.Length
-            (start, fieldsStart, statusFields.Match(header.Substring(fieldsStart)))
-        } else { (start, -1, nil) }
+        let line = header.Substring(start)
+        let heading = CatalogRecognizers.MatchReadAgentStatusHeading(line)
+        if !heading.Success || line.Length - heading.Length < idPrefix.Length ||
+           string.CompareOrdinal(line, heading.Length, idPrefix, 0, idPrefix.Length) != 0 {
+            return ("", "", nil)
+        }
+        let idStart = heading.Length + idPrefix.Length
+        let delimiter = line.IndexOf(typeDelimiter, idStart, StringComparison.Ordinal)
+        if delimiter <= idStart {
+            return ("", "", nil)
+        }
+        let id = line.Substring(idStart, delimiter - idStart)
+        if string.IsNullOrWhiteSpace(id) || id.Contains('\r') || id.Contains('\n') {
+            return ("", "", nil)
+        }
+        fieldParses = 1
+        let fields = statusFields.Match(line.Substring(delimiter + typeDelimiter.Length))
+        return (header.Substring(0, start + heading.Length), id, fields)
     }
 
     internal func FirstLineLength(text string) int32 {
@@ -442,11 +458,10 @@ internal shared class ReadAgentStatusHeader {
 
     internal func IdFromResult(text string) string? {
         let lineLength = FirstLineLength(text)
-        let (_, _, fields) = MatchFields(text.Substring(0, lineLength))
-        return if fields != nil && fields.Success && !string.IsNullOrWhiteSpace(fields.Groups["id"].Value) &&
-            !string.IsNullOrWhiteSpace(fields.Groups["type"].Value) &&
+        let (_, id, fields) = MatchFields(text.Substring(0, lineLength), out _)
+        return if fields != nil && fields.Success && !string.IsNullOrWhiteSpace(fields.Groups["type"].Value) &&
             !MessageBlockHelper.IntersectsMemory(MessageBlockHelper.MemoryRanges(text), 0, lineLength) {
-            fields.Groups["id"].Value.Trim()
+            id.Trim()
         } else { nil }
     }
 }
@@ -474,7 +489,7 @@ internal class ReadAgentStatusCanonicalizationRule : IReplayNormalizationRule {
         let lineLength = ReadAgentStatusHeader.FirstLineLength(text)
         let header = text.Substring(0, lineLength)
         let body = text.Substring(lineLength)
-        let (headingStart, fieldsStart, fields) = ReadAgentStatusHeader.MatchFields(header)
+        let (heading, id, fields) = ReadAgentStatusHeader.MatchFields(header, out _)
         if fields == nil || !fields.Success {
             return text
         }
@@ -483,14 +498,19 @@ internal class ReadAgentStatusCanonicalizationRule : IReplayNormalizationRule {
             return text
         }
         let status = fields.Groups["status"].Value
-        let normalizedHeader = header.Substring(0, headingStart) +
-            CatalogRecognizers.NormalizeReadAgentStatusHeading(header.Substring(headingStart, fieldsStart - headingStart)) +
-            "agent_id: " + state.ResolveReadAgentId(fields.Groups["id"].Value) +
+        let bom = if heading.StartsWith('\ufeff') { "\ufeff" } else { "" }
+        let model = fields.Groups["model"]
+        // A terminal period immediately after a model belongs to the catalog sentence, not the model name.
+        let suffix = if model.Success && model.Length > 1 && model.Index + model.Length == fields.Length && model.Value.EndsWith('.') {
+            "."
+        } else { fields.Groups["suffix"].Value }
+        let normalizedHeader = bom + CatalogRecognizers.NormalizeReadAgentStatusHeading(heading.Substring(bom.Length)) +
+            "agent_id: " + state.ResolveReadAgentId(id) +
             ", agent_type: " + fields.Groups["type"].Value + ", status: " +
             (if status == "idle" { "completed" } else { status }) +
             fields.Groups["description"].Value + ", elapsed: 0s, total_turns: 0" +
             fields.Groups["running"].Value + (if fields.Groups["duration"].Success { ", duration: 0s" } else { "" }) +
-            CatalogRecognizers.NormalizeReadAgentStatusSuffix(fields.Groups["suffix"].Value)
+            CatalogRecognizers.NormalizeReadAgentStatusSuffix(suffix)
         let normalizedBody = turnSeparator.Replace(body, match ->
             if MessageBlockHelper.IntersectsMemory(memories, lineLength + match.Index, lineLength + match.Index + match.Length) {
                 match.Value

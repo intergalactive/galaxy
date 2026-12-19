@@ -492,6 +492,36 @@ public class ReplayNormalizationBehaviorTests {
     }
 
     @Fact
+    public func ReadAgentRejectsALargeNearMissWithoutRetryingIdBoundaries() {
+        let line = System.Text.StringBuilder("Agent completed. agent_id: first, agent_type: explore, status: completed, description: ")
+        while line.Length < 256 * 1024 {
+            let _ = line.Append("text, agent_type: explore, status: completed, description: ")
+        }
+        let (_, _, fields) = ReadAgentStatusHeader.MatchFields(line.ToString(), out let fieldParses)
+        Assert.False(fields?.Success ?? false)
+        Assert.Equal(1, fieldParses)
+    }
+
+    @Fact
+    public func ReadAgentKeepsTheRawIdForAliasesThatWouldAlterTheHeader() {
+        let status = "Agent completed. agent_id: raw-agent, agent_type: explore, status: completed, description: Scan, elapsed: 9s, total_turns: 1"
+        let encodedStatus = JsonValue.Create(status).ToJsonString()
+        for alias in []string{"Build\ntest", "status: idle", "Build, agent_type: test"} {
+            let args = "{\"name\":" + JsonValue.Create(alias).ToJsonString() + "}"
+            let encodedArgs = JsonValue.Create(args).ToJsonString()
+            let request = "{\"messages\":[{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"task\",\"type\":\"function\"," +
+                "\"function\":{\"name\":\"task\",\"arguments\":$encodedArgs}}]}," +
+                "{\"role\":\"tool\",\"tool_call_id\":\"task\",\"content\":\"Started agent_id: raw-agent\"}," +
+                "{\"role\":\"tool\",\"name\":\"read_agent\",\"content\":$encodedStatus}]}"
+            let normalized = ReplayRequestNormalizer.NormalizeJson(request)
+            Assert.Equal(alias, normalized.Mappings.AgentIds["raw-agent"])
+            Assert.Equal(status.Replace("elapsed: 9s, total_turns: 1", "elapsed: 0s, total_turns: 0"),
+                normalized.Messages[2]!!["content"]!!.GetValue[string]())
+            ReplayRequestNormalizer.AssertFixedPoint(normalized, ReplayNormalizationOptions(), "Unsafe read-agent alias")
+        }
+    }
+
+    @Fact
     public func OnlyTaskOriginResultsDiscardRecognizedStartSentenceTails() {
         let start = AgentResultText("raw-first", true)
         let text = JsonNode.Parse(start)!!.GetValue[string]()

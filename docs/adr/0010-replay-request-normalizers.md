@@ -137,7 +137,9 @@ reflection.
      at the start of a top-level text part, after an optional BOM. Do not
      search embedded JSON or skip leading blank lines. Discover and replace
      the ID and normalize counters at the first matching header only.
-     Render the alias and counters from the same raw-header parse. Without
+     Parse the ordered fields without backtracking across ID boundaries.
+     Render the alias and counters from the same raw-header parse, but keep
+     the raw ID when its alias contains a control character or field delimiter. Without
      a header, skip read-agent status and ID normalization. Trim other tools
      normally, keep quoted intent text unchanged, and remove standalone turn
      separators only outside complete memory blocks.

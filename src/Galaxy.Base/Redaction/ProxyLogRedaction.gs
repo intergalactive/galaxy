@@ -31,7 +31,7 @@ internal shared class ProxyLogRedaction {
     private let queryProxyPrefix Regex = Regex("\\A" + schemePattern + "[^@/?#]+/[^@?#]*\\?(?:[^@#]*&)?"
         + keys + "=(?:" + schemePattern + ")?",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
-    private let hostPort Regex = Regex("\\A@(?:\\[[^\\]\\s]+\\]|[^\\s:/?&#,;@]+):[0-9]+",
+    private let hostPort Regex = Regex("@(?:\\[[^\\]\\s]+\\]|[^\\s:/?&#,;@]+):[0-9]+",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
 
     internal func Scan(text string, pass RedactionPass, offset int32) int32 {
@@ -72,7 +72,7 @@ internal shared class ProxyLogRedaction {
             let at = token.LastIndexOf('@')
             if at <= 0 { continue }
             if !token.Contains("://", StringComparison.Ordinal) &&
-                !ContainsProxyKey(token) && !hostPort.IsMatch(MemoryExtensions.AsSpan(token, at)) { continue }
+                !ContainsProxyKey(token) && !hostPort.IsMatch(token) { continue }
             let start = Math.Max(credentialPrefix.Match(token).Length, queryProxyPrefix.Match(token).Length)
             if start < at { pass.Mask(offset + match.Index + start, offset + match.Index + at) }
         }

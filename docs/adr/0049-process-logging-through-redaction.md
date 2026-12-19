@@ -33,7 +33,8 @@
   looking for nested assignments in that fallback pass. Advance beyond a
   closing apostrophe only to mask userinfo in an authority that began inside
   the value. Sweep whitespace- and quote-delimited tokens for missed userinfo
-  when a scheme delimiter, known proxy key or host port indicates a proxy.
+  when a scheme delimiter, known proxy key or `@host:port` anywhere in the
+  token indicates a proxy.
   Mask through the last `@`, even if an earlier match covered only part of the
   userinfo.
   Union registered-secret and proxy spans before rewriting the text. Recheck

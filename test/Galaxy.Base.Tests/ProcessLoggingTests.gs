@@ -143,6 +143,7 @@ public class ProcessLoggingTests {
                 " HTTP_PROXY='http://unset';https://after-authority-canary@proxy.example" +
                 " FTP_PROXY=http://u:amp&comma,canary@punctuation.example" +
                 " alice:HTTP_PROXY=opaque@proxy.example:123" +
+                " @example.test:3128/path@other.test" +
                 " overlap https://u:overlap-pass@overlap-host.message", fields, engine)
             var output string
             if file != nil {
@@ -190,6 +191,8 @@ public class ProcessLoggingTests {
             Assert.DoesNotContain("after-assignment-canary", message)
             Assert.DoesNotContain("after-authority-canary", message)
             Assert.Contains(" ******@proxy.example:123", message)
+            Assert.Contains("******@other.test", message)
+            Assert.DoesNotContain("example.test:3128/path", message)
             Assert.Contains("\"detail\":\"******@field-proxy.example:123\"", output)
             Assert.DoesNotContain("alice", output)
             Assert.DoesNotContain("opaque", output)

@@ -1,16 +1,154 @@
 package Galaxy.Runtime.Host
 
 import Galaxy.Base.Time
+import Galaxy.Base.Concurrency
+import Galaxy.Base.Protocol
+import Galaxy.Runtime.Core
 import System
+import System.Collections.Generic
 import System.Globalization
+import System.IO
+import System.Net
+import System.Net.Sockets
+import System.Runtime.InteropServices
+import System.Threading
 import System.Threading.Tasks
 
-async func Main(args []string) Task[int32] {
+func Main(args []string) int32 {
     if args.Length == 1 {
         if args[0] == "--test-wrapper-fault=framing" { return WrapperTestHooks.Report(true) }
         if args[0] == "--test-wrapper-fault=log-level" { return WrapperTestHooks.Report(false) }
     }
-    return await WrapperCommand.RunAsync(args, Console.Out).ConfigureAwait(false)
+    return WrapperCommand.Run(WrapperProbe.Configure(args), Console.Out)
+}
+
+internal shared class WrapperProbe {
+    private var fault string = ""
+    private var observer TcpClient?
+    private var events StreamWriter?
+    private var watchSignal bool
+    private let gate object = Object()
+
+    internal func Configure(args []string) []string {
+        let kept = List[string]()
+        for arg in args {
+            if arg.StartsWith("--test-wrapper-fault=", StringComparison.Ordinal) {
+                fault = arg.Substring("--test-wrapper-fault=".Length)
+            } else if arg.StartsWith("--test-wrapper-observe=", StringComparison.Ordinal) {
+                let port = int32.Parse(arg.Substring("--test-wrapper-observe=".Length), CultureInfo.InvariantCulture)
+                let client = TcpClient()
+                client.Connect(IPAddress.Loopback, port)
+                observer = client
+                let writer = StreamWriter(client.GetStream())
+                writer.AutoFlush = true
+                events = writer
+            } else if arg == "--test-wrapper-watch-signal" {
+                watchSignal = true
+                if OperatingSystem.IsWindows() { IsolateConsole() }
+            } else { kept.Add(arg) }
+        }
+        return kept.ToArray()
+    }
+
+    private func Fails(stage string) bool -> fault == stage
+
+    internal func CreateClock() RuntimeClockScope -> RuntimeClock.CreateForProcess()
+
+    internal func InstallSignals() ProcessSignals {
+        if Fails("signals") { throw InvalidOperationException() }
+        return ProcessSignals()
+    }
+
+    internal func StartHost(runtime StandaloneRuntime, argv ReadOnlyMemory[uint8], fileLogging bool) uint32 ->
+        if Fails("host-start") { 0U } else { runtime.HostStartWithOptions(argv, fileLogging) }
+
+    internal func OpenConnection(runtime StandaloneRuntime, serverId uint32, framing FramingKind,
+                                 deliver Action[ReadOnlyMemory[uint8]], replyFlushed Action[int64]) uint32 ->
+        if Fails("connection-open") { 0U } else { runtime.ConnectionOpenTracked(serverId, framing, deliver, replyFlushed) }
+
+    internal func BeforeRead() {
+        if Fails("worker") { throw InvalidOperationException() }
+    }
+
+    internal func BeforeWrite() {
+        if Fails("output") { throw IOException("injected write failure") }
+    }
+
+    internal func WriteInputAsync(runtime StandaloneRuntime, connectionId uint32, bytes ReadOnlyMemory[uint8]) Task[bool] ->
+        if Fails("connection-write") { Task.FromResult(false) } else { runtime.ConnectionWriteAsync(connectionId, bytes) }
+
+    internal async func CloseConnectionAsync(runtime StandaloneRuntime, connectionId uint32, interval uint32, clock TimeProvider) Task[bool] {
+        if !Fails("connection-close") { return await runtime.ConnectionCloseAndWaitAsync(connectionId, interval).ConfigureAwait(false) }
+        let delay = Task.Delay(TimeSpan.FromMilliseconds(interval), clock)
+        Stage("connection-close")
+        await delay.ConfigureAwait(false)
+        return false
+    }
+
+    internal func FinalizeHostAsync(runtime StandaloneRuntime, serverId uint32) Task[bool] {
+        if !Fails("hung-host") { return runtime.HostShutdownAsync(serverId) }
+        Stage("host-shutdown")
+        return TaskCompletionSource[bool]().Task
+    }
+
+    internal func Stage(stage string) {
+        lock gate { events?.WriteLine(stage) }
+    }
+
+    internal func HostStarted(process ProcessScope, serverId uint32) {
+        if events == nil { return }
+        let key = "GALAXY_CONNECTION_TOKEN"
+        let clean = Environment.GetEnvironmentVariable(key) == nil &&
+            (OperatingSystem.IsWindows() || (if OperatingSystem.IsMacOS() { MacGetEnv(key) } else { LinuxGetEnv(key) }) == nint(0))
+        Stage(if clean { "token-removed" } else { "token-present" })
+        if Fails("hung-session") || Fails("count-dispose") {
+            StandaloneRuntimeProbe.SeedSession(process, serverId, token -> {
+                Stage("dispose")
+                if !Fails("hung-session") { return Task.CompletedTask }
+                let completion = TaskCompletionSource()
+                let _ = token.UnsafeRegister((_) -> Stage("dispose-cancelled"), nil)
+                return completion.Task
+            })
+        }
+        if watchSignal {
+            let _ = DedicatedThreadFactory.Start("test-signal-observer", ThreadStart(ObserveSignal))
+        }
+    }
+
+    private func ObserveSignal() {
+        if OperatingSystem.IsWindows() {
+            let input = observer!!.GetStream()
+            if input.ReadByte() == 1 && GenerateConsoleCtrlEvent(1U, 0U) == 0 { Stage("ctrl-break-failed") }
+        }
+        while !ProcessSignals.Requested { let _ = Thread.Yield() }
+        Stage("signal")
+    }
+
+    private func IsolateConsole() {
+        let input = GetStdHandle(-10)
+        let output = GetStdHandle(-11)
+        let error = GetStdHandle(-12)
+        let _ = FreeConsole()
+        if AllocConsole() == 0 || SetStdHandle(-10, input) == 0 ||
+            SetStdHandle(-11, output) == 0 || SetStdHandle(-12, error) == 0 {
+            throw InvalidOperationException("Could not isolate the test console.")
+        }
+    }
+
+    @DllImport("kernel32.dll")
+    private func GetStdHandle(kind int32) nint;
+    @DllImport("kernel32.dll")
+    private func SetStdHandle(kind int32, handle nint) int32;
+    @DllImport("kernel32.dll")
+    private func FreeConsole() int32;
+    @DllImport("kernel32.dll")
+    private func AllocConsole() int32;
+    @DllImport("kernel32.dll")
+    private func GenerateConsoleCtrlEvent(kind uint32, group uint32) int32;
+    @DllImport("libc", EntryPoint: "getenv")
+    private func LinuxGetEnv(name string) nint;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "getenv")
+    private func MacGetEnv(name string) nint;
 }
 
 internal shared class WrapperTestHooks {

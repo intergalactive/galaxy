@@ -1,0 +1,70 @@
+# ADR-0052: Standalone stdio executable
+
+- **Status:** Accepted
+- **Date:** 2026-12-19
+
+## Context
+
+The executable owns the standard streams and process lifetime. The library
+owns launch validation, the engine, framing, request dispatch and shutdown
+work. An embedded host must not inherit the executable's exit policy.
+
+## Decision
+
+- A schema-only invocation copies the embedded bytes without starting a host.
+  Server startup validates arguments, removes the connection token from the
+  native and managed environments, applies `-C` and registers process signals
+  before starting the host. Stdio does not use a connection token. The host
+  owns the staged stderr and opt-in file sinks for the whole serving lifetime.
+- The main thread supervises a background `runtime-stdio` thread reading 64 KiB
+  chunks. The tracked connection uses the engine's existing ordered writer for
+  both Content-Length and NDJSON. The writer emits only frames and records I/O
+  failures for the supervisor; no readiness line or diagnostic goes to
+  stdout. Use a raw borrowed descriptor on Unix to observe broken pipes.
+  On Windows duplicate redirected stdout to an unbuffered binary file stream.
+- Unix `SIGINT`/`SIGTERM` handlers suppress the default action and set a flag.
+  A native Windows console handler handles Ctrl-C, Ctrl-Break and Close the
+  same way. The main thread polls at most every 250 ms and gives the reader
+  another 250 ms on a signal. A blocked reader does not own process lifetime.
+- Reuse tracked close-and-wait in one-second attempts up to 30 seconds; always
+  run server shutdown, latch on failure, and finalize the host. The server
+  worker owns its ordinary 30-second budget and five-second cancellation
+  drain. A successfully flushed `runtime.shutdown` reply instead stamps one
+  monotonic five-second deadline for all remaining steps and immediately
+  stops stdio input. Host finalization runs off the supervising thread, so
+  even a blocking disposer cannot change the exit deadline. The library's
+  in-process order has no process-exit deadline.
+- On Linux, both .NET 11 CoreCLR and NativeAOT raise an inherited 1,024 soft
+  limit to the hard limit (524,288 on the test host). Do not set it again.
+  On macOS, read the current limits and raise only if below the target;
+  binary search when Darwin rejects higher values. Use 2²⁰ for an unlimited
+  hard limit.
+
+## Alternatives considered
+
+Using `Console.CancelKeyPress` alone would miss Windows console Close.
+Running teardown in a signal handler would violate its flag-only contract
+and could deadlock against interrupted work. `Console.Out` is a text stream,
+and Unix's console byte stream suppresses broken-pipe errors. Implementing
+another writer or dispatch loop would split protocol ownership and ordering.
+Giving each shutdown phase a fresh deadline would violate the process-exit
+bound. Unconditionally setting the descriptor limit would duplicate the CLR's
+initialization and miss Darwin's per-process ceiling.
+
+## Spec gaps and conservative choices
+
+- Hosting §9.1 step 6 and §9.3 list Windows console Close as a flag-only exit
+  trigger. [Windows terminates the process when the console Close callback
+  returns](https://learn.microsoft.com/windows/console/handlerroutine#remarks).
+  Honor the flag-only rule; cleanup on console Close is best-effort. Ctrl-C
+  and Ctrl-Break do not have this constraint.
+- Hosting §9.3 and §12.1 list the S01-022 worker-failure diagnostic for
+  transport failures, but string S01-022 names TCP. Keep the exact catalog
+  text for an unexpected stdio reader failure rather than adding a variant.
+
+## Consequences
+
+Stdin EOF, an I/O failure, a process signal, or a flushed shutdown reply
+all release the host through the same ordered path. Test builds inject
+faults and advance the same clock used by the wrapper and engine; ordinary
+builds contain no fault switches or observer endpoint.

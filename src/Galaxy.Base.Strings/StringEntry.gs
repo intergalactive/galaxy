@@ -59,7 +59,8 @@ public class StringSlot {
         }
 
         internal func ValidateSpelling(id string, name string) {
-            if name != "m:ss" && !(id == StringKeys.S08_001 && name == "names joined by \", \"") {
+            if name != "m:ss" && !(id == StringKeys.S08_001 && name == "names joined by \", \"") &&
+                !(id == "S01-011" && name == "true|false") {
                 ValidateAsciiName(name)
             }
         }
@@ -73,7 +74,7 @@ public class StringSlot {
     }
 }
 
-public data class SlotBinding(Spelling string, Name string)
+public data class SlotBinding(Spelling string, Name string, SecondName string? = nil)
 
 public class StringEntry {
     public let Id string
@@ -101,12 +102,13 @@ public class StringEntry {
         AliasLine = 0
         Patterns = Array.AsReadOnly[string](patterns.ToArray())
         Contract = contract
-        let declared = Dictionary[string, string](StringComparer.Ordinal)
+        let declared = Dictionary[string, SlotBinding](StringComparer.Ordinal)
         Bindings = Array.AsReadOnly[SlotBinding](if bindings == nil { Array.Empty[SlotBinding]() } else { bindings.ToArray() })
         for binding in Bindings {
             StringSlot.ValidateSpelling(id, binding.Spelling)
             StringSlot.ValidateName(binding.Name)
-            declared.Add(binding.Spelling, binding.Name)
+            if let second = binding.SecondName { StringSlot.ValidateName(second) }
+            declared.Add(binding.Spelling, binding)
         }
         for pattern in Patterns {
             let text = if contract == "" { pattern } else { pattern.Replace("{contract}", contract) }
@@ -173,7 +175,7 @@ internal class StringTemplate {
     private let spans []TemplateSpan
     private let names HashSet[string] = HashSet[string](StringComparer.Ordinal)
 
-    internal convenience init(text string, bindings IReadOnlyDictionary[string, string]) {
+    internal convenience init(text string, bindings IReadOnlyDictionary[string, SlotBinding]) {
         init(text, Compile(text, bindings))
     }
 
@@ -186,7 +188,7 @@ internal class StringTemplate {
     }
 
     shared {
-        private func Compile(text string, bindings IReadOnlyDictionary[string, string]) []TemplateSpan {
+        private func Compile(text string, bindings IReadOnlyDictionary[string, SlotBinding]) []TemplateSpan {
             if bindings.Count == 0 {
                 return Array.Empty[TemplateSpan]()
             }
@@ -198,7 +200,10 @@ internal class StringTemplate {
                     start = index
                 } else if character == '>' {
                     if start >= 0 && index > start + 1 &&
-                        bindings.TryGetValue(text.Substring(start + 1, index - start - 1), out let name) {
+                        bindings.TryGetValue(text.Substring(start + 1, index - start - 1), out let binding) {
+                        let name = if let second = binding.SecondName {
+                            if spans.Any(s -> s.Name == binding.Name) { second } else { binding.Name }
+                        } else { binding.Name }
                         spans.Add(TemplateSpan(start, index - start + 1, name))
                     }
                     start = -1

@@ -93,6 +93,8 @@ exact exceptions, such as the `Autopilot` seam name in Core only.
   `<names joined by ", ">` token in `S08-001` (`joined names`). Other
   nonconforming source descriptors in pending rows retain their reviewed
   intent and require a supported spelling before promotion.
+- S01-011 binds the catalog's repeated `<true|false>` spelling to independent
+  server and host results. Its binding names the second slot separately.
 - Public slot names cannot use reserved model tags. To preserve exact source
   spellings such as `<name>` in non-model strings, map them to distinct public
   names, e.g. `SlotBinding("name", "suggestion")` for `S15-068`.

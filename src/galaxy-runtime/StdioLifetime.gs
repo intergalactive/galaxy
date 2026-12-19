@@ -1,0 +1,211 @@
+package Galaxy.Runtime.Host
+
+import Galaxy.Base.Concurrency
+import Galaxy.Base.Protocol
+import Galaxy.Runtime.Core
+import System
+import System.IO
+import System.Threading
+import System.Threading.Tasks
+
+internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvider) {
+    private let wake AutoResetEvent = AutoResetEvent(false)
+    private let reply ShutdownReply = ShutdownReply()
+    private var readerDone int32
+    private var readerError WrapperDiagnostic?
+    private var writeError WrapperDiagnostic?
+    private var stopped int32
+    private let poll TimeSpan = TimeSpan.FromMilliseconds(250)
+
+    internal func Run(serverId uint32, framing FramingKind) WrapperDiagnostic? {
+        var connectionId = 0U
+        var failure WrapperDiagnostic?
+        try {
+            let output = StandalonePlatform.OpenStdout()
+            connectionId = WrapperProbe.OpenConnection(runtime, serverId, framing, bytes -> Write(output, bytes), OnReplyFlushed)
+            if connectionId == 0U {
+                failure = WrapperDiagnostic("S01-017")
+            } else {
+                let input = Console.OpenStandardInput()
+                let _ = DedicatedThreadFactory.Start(DedicatedThreadNames.RuntimeStdio,
+                    ThreadStart(() -> Read(input, connectionId)))
+                failure = Supervise()
+            }
+        } catch (error IOException) {
+            failure = IoFailure(error)
+        } catch (error System.ComponentModel.Win32Exception) {
+            failure = IoFailure(error)
+        } catch (Exception) {
+            failure = WrapperDiagnostic("S01-022")
+        } finally {
+            Volatile.Write(ref stopped, 1)
+        }
+
+        let shutdown = StandaloneShutdown(runtime, clock, reply)
+        let (drained, serverStopped, hostStopped) = shutdown.RunAsync(serverId, connectionId).Result
+        if !reply.HasArrived {
+            failure ??= Volatile.Read(in writeError)
+            if failure == nil && !drained { failure = WrapperDiagnostic("S01-019") }
+            if failure != nil { return failure }
+        }
+        return if serverStopped && hostStopped { nil } else { WrapperDiagnostic.ShutdownFailure(serverStopped, hostStopped) }
+    }
+
+    private func Supervise() WrapperDiagnostic? {
+        var first = true
+        while !reply.HasArrived && Volatile.Read(in readerDone) == 0 && !ProcessSignals.Requested {
+            if let error = Volatile.Read(in writeError) { return error }
+            WaitForWake(if first { "supervising" } else { nil })
+            first = false
+        }
+        if reply.HasArrived { return nil }
+        if ProcessSignals.Requested && Volatile.Read(in readerDone) == 0 {
+            Volatile.Write(ref stopped, 1)
+            WaitForWake("reader-grace")
+        }
+        return if Volatile.Read(in readerDone) != 0 { readerError } else { nil }
+    }
+
+    private func WaitForWake(stage string?) {
+        using let timer = clock.CreateTimer((_) -> { let _ = wake.Set() }, nil, poll, Timeout.InfiniteTimeSpan)
+        if stage != nil { WrapperProbe.Stage(stage) }
+        let _ = wake.WaitOne()
+    }
+
+    private func OnReplyFlushed(timestamp int64) {
+        reply.Mark(timestamp)
+        let _ = wake.Set()
+    }
+
+    private func Read(input Stream, connectionId uint32) {
+        var failure WrapperDiagnostic?
+        try {
+            WrapperProbe.BeforeRead()
+            let buffer = [64 * 1024]uint8
+            while MayRead() {
+                let count = input.Read(buffer, 0, buffer.Length)
+                if count == 0 || !MayRead() { break }
+                if !WrapperProbe.WriteInputAsync(runtime, connectionId, ReadOnlyMemory[uint8](buffer, 0, count)).Result {
+                    if MayRead() { failure = WrapperDiagnostic("S01-018") }
+                    break
+                }
+            }
+        } catch (error IOException) {
+            failure = IoFailure(error)
+        } catch (Exception) {
+            failure = WrapperDiagnostic("S01-022")
+        } finally {
+            readerError = failure
+            Volatile.Write(ref readerDone, 1)
+            let _ = wake.Set()
+        }
+    }
+
+    private func MayRead() bool -> Volatile.Read(in stopped) == 0 && !ProcessSignals.Requested && !reply.HasArrived
+
+    private func Write(output Stream, bytes ReadOnlyMemory[uint8]) {
+        try {
+            WrapperProbe.BeforeWrite()
+            output.Write(bytes.Span)
+            output.Flush()
+        } catch (error IOException) {
+            let _ = Interlocked.CompareExchange(ref writeError, IoFailure(error), nil)
+            WrapperProbe.Stage("write-error")
+            rethrow
+        }
+    }
+
+    private func IoFailure(error Exception) WrapperDiagnostic -> WrapperDiagnostic("S01-020", "error", error.Message)
+}
+
+internal sealed class ShutdownReply {
+    private let arrived TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private var timestamp int64
+    private var published int32
+    internal prop HasArrived bool -> Volatile.Read(in published) != 0
+    internal prop Arrival Task -> arrived.Task
+    internal prop Timestamp int64 -> Volatile.Read(in timestamp)
+
+    internal func Mark(value int64) {
+        Volatile.Write(ref timestamp, value)
+        Volatile.Write(ref published, 1)
+        arrived.SetResult()
+    }
+}
+
+internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimeProvider, reply ShutdownReply) {
+    private let closeBudget TimeSpan = TimeSpan.FromSeconds(30)
+    private let replyBudget TimeSpan = TimeSpan.FromSeconds(5)
+
+    internal async func RunAsync(serverId uint32, connectionId uint32) Task[(bool, bool, bool)] {
+        let drained = connectionId == 0U || await DrainAsync(connectionId).ConfigureAwait(false)
+        // The core runs the shared server attempt on its worker and applies the ordinary 30 s + 5 s budget.
+        let stopped = await WaitAsync(runtime.ServerShutdownAsync(serverId)).ConfigureAwait(false)
+        if !stopped { let _ = runtime.ServerBeginShutdown(serverId) }
+        let finalized = await WaitAsync(StartFinalizer(serverId)).ConfigureAwait(false)
+        return (drained, stopped, finalized)
+    }
+
+    private async func DrainAsync(connectionId uint32) Task[bool] {
+        let started = clock.GetTimestamp()
+        for var attempt = 0; attempt < 30; attempt++ {
+            let available = closeBudget - clock.GetElapsedTime(started)
+            if available <= TimeSpan.Zero { break }
+            let interval = uint32(Math.Clamp(Math.Ceiling(available.TotalMilliseconds), 1.0, 1000.0))
+            let close = WrapperProbe.CloseConnectionAsync(runtime, connectionId, interval, clock)
+            if await WaitAsync(close).ConfigureAwait(false) { return true }
+            if reply.HasArrived && ReplyTimeLeft() <= TimeSpan.Zero { break }
+        }
+        return false
+    }
+
+    private func StartFinalizer(serverId uint32) Task[bool] {
+        let completion = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        // Never let a synchronous prefix in a host disposer hold the process past the reply deadline.
+        try {
+            let _ = DedicatedThreadFactory.Start("runtime-host-shutdown", ThreadStart(() -> FinalizeHost(serverId, completion)))
+        } catch (Exception) {
+            completion.SetResult(false)
+        }
+        return completion.Task
+    }
+
+    private func FinalizeHost(serverId uint32, completion TaskCompletionSource[bool]) {
+        try {
+            let stopped = WrapperProbe.FinalizeHostAsync(runtime, serverId).Result
+            completion.SetResult(stopped && (!reply.HasArrived || ReplyTimeLeft() >= TimeSpan.Zero))
+        } catch (Exception) { completion.SetResult(false) }
+    }
+
+    private async func WaitAsync(work Task[bool]) Task[bool] {
+        try {
+            if !reply.HasArrived && !work.IsCompleted {
+                let finished = await WorkWonAsync(work, reply.Arrival).ConfigureAwait(false)
+                if finished { return await work.ConfigureAwait(false) }
+            }
+            if work.IsCompleted {
+                return await work.ConfigureAwait(false)
+            }
+            return await WaitBeforeReplyDeadlineAsync(work).ConfigureAwait(false)
+        } catch (Exception) {
+            return false
+        }
+    }
+
+    private async func WaitBeforeReplyDeadlineAsync(work Task[bool]) Task[bool] {
+        let expired = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let cutoff = BudgetDeadline(clock, reply.Timestamp, replyBudget, () -> { let _ = expired.TrySetResult() })
+        cutoff.Arm()
+        let finished = await WorkWonAsync(work, expired.Task).ConfigureAwait(false)
+        if !finished { return false }
+        return await work.ConfigureAwait(false)
+    }
+
+    private async func WorkWonAsync(work Task, signal Task) Task[bool] {
+        let winner = await Task.WhenAny(work, signal).ConfigureAwait(false)
+        await winner.ConfigureAwait(false)
+        return Object.ReferenceEquals(winner, work)
+    }
+
+    private func ReplyTimeLeft() TimeSpan -> replyBudget - clock.GetElapsedTime(reply.Timestamp)
+}

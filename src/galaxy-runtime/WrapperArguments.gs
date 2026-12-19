@@ -15,8 +15,7 @@ internal enum WrapperTransport {
     None = 0, Stdio = 1, Port = 2, Host = 4, Socket = 8, WebSocket = 16, Acp = 32, Framing = 64, Daemon = 128
 }
 
-internal data class WrapperLaunch(Framing FramingKind, WorkingDirectory string?, Schema string?, ArgvJson string,
-    DataDirectory string? = nil, LogDirectory string? = nil, LogLevel RuntimeLogLevel? = nil)
+internal data class WrapperLaunch(Framing FramingKind, WorkingDirectory string?, Schema string?, ArgvJson string)
 
 internal shared class WrapperArguments {
     internal func Parse(args []string) (WrapperLaunch?, WrapperDiagnostic?) {
@@ -81,13 +80,11 @@ internal shared class WrapperArguments {
             if !FramingSelector.TryParse(value, out framing) { return (nil, InvalidFraming(value)) }
         }
 
-        let (config, failure, logLevel) = LaunchArguments.Parse(launch)
+        let (_, failure, _) = LaunchArguments.Parse(launch)
         if failure != nil {
             return (nil, WrapperDiagnostic(failure.Id, failure.SlotName, failure.SlotValue))
         }
-        let validated = config!!
-        return (WrapperLaunch(framing, workingDirectory, nil, ToArgvJson(launch),
-            validated.DataDirectory, validated.LogDirectory, logLevel), nil)
+        return (WrapperLaunch(framing, workingDirectory, nil, ToArgvJson(launch)), nil)
     }
 
     internal func InvalidFraming(value string) WrapperDiagnostic -> WrapperDiagnostic("S01-056", "value", value)

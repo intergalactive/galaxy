@@ -29,6 +29,60 @@
     "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
     "testMethod": "TransportConflictOrderIsIndependentOfScanOrder"
   },
+  "S01-008": {
+    "sliceId": "P02.16",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.StandaloneStdioTests",
+    "testMethod": "ExactDiagnosticsAndExitStatusForLaunchAndTransportFailures"
+  },
+  "S01-011": {
+    "sliceId": "P02.16",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.StandaloneStdioTests",
+    "testMethod": "HungHostGetsOnlyTimeLeftAfterTheFlushedReply"
+  },
+  "S01-012": {
+    "sliceId": "P02.16",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.StandaloneStdioTests",
+    "testMethod": "ExactDiagnosticsAndExitStatusForLaunchAndTransportFailures"
+  },
+  "S01-017": {
+    "sliceId": "P02.16",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.StandaloneStdioTests",
+    "testMethod": "ExactDiagnosticsAndExitStatusForLaunchAndTransportFailures"
+  },
+  "S01-018": {
+    "sliceId": "P02.16",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.StandaloneStdioTests",
+    "testMethod": "ExactDiagnosticsAndExitStatusForLaunchAndTransportFailures"
+  },
+  "S01-019": {
+    "sliceId": "P02.16",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.StandaloneStdioTests",
+    "testMethod": "ExactDiagnosticsAndExitStatusForLaunchAndTransportFailures"
+  },
+  "S01-020": {
+    "sliceId": "P02.16",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.StandaloneStdioTests",
+    "testMethod": "ExactDiagnosticsAndExitStatusForLaunchAndTransportFailures"
+  },
+  "S01-021": {
+    "sliceId": "P02.16",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.StandaloneStdioTests",
+    "testMethod": "ExactDiagnosticsAndExitStatusForLaunchAndTransportFailures"
+  },
+  "S01-022": {
+    "sliceId": "P02.16",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.StandaloneStdioTests",
+    "testMethod": "ExactDiagnosticsAndExitStatusForLaunchAndTransportFailures"
+  },
   "S01-026": {
     "sliceId": "P02.14",
     "testAssembly": "Galaxy.Base.Tests",

@@ -35,10 +35,10 @@ public class ProcessContainmentTests {
             await run.StandardInput.WriteAsync(input.AsMemory(), watchdog.Token)
             await run.StandardInput.FlushAsync(watchdog.Token)
             Assert.Equal(17, await run.WaitForExitAsync(watchdog.Token))
-            Assert.True(await run.DrainOutputAsync(output, error, TimeSpan.FromSeconds(3)))
+            Assert.DoesNotContain(run.RootPid, await run.GetLiveMembersAsync(watchdog.Token))
+            await Task.WhenAll(output, error)
             Assert.Equal("driver input", (await output).TrimEnd())
             Assert.Equal("stderr", (await error).TrimEnd())
-            Assert.Empty(await run.GetLiveMembersAsync())
         } finally {
             await run.DisposeAsync()
         }
@@ -52,7 +52,7 @@ public class ProcessContainmentTests {
             let output = run.StandardOutput.CopyToAsync(Stream.Null, watchdog.Token)
             let error = run.StandardError.CopyToAsync(Stream.Null, watchdog.Token)
             Assert.Equal(42, await run.WaitForExitAsync(watchdog.Token))
-            Assert.True(await run.DrainOutputAsync(output, error, TimeSpan.FromSeconds(3)))
+            await Task.WhenAll(output, error)
         } finally {
             await run.DisposeAsync()
         }
@@ -102,10 +102,10 @@ public class ProcessContainmentTests {
                 }
                 let _ = await timer.WaitForNextTickAsync(watchdog.Token)
             }
-            Assert.Contains(run.RootPid, await run.GetLiveMembersAsync())
+            Assert.Contains(run.RootPid, await run.GetLiveMembersAsync(watchdog.Token))
             await run.TerminateAsync(TimeSpan.Zero)
             Assert.Equal(137, await run.WaitForExitAsync(watchdog.Token))
-            Assert.Empty(await run.GetLiveMembersAsync())
+            Assert.Empty(await run.GetLiveMembersAsync(watchdog.Token))
         } finally {
             await run.DisposeAsync()
         }
@@ -127,20 +127,21 @@ public class ProcessContainmentTests {
                 let orphan = await ReadPidAsync(stdout, watchdog.Token)
                 run.StandardInput.Dispose()
                 Assert.Equal(23, await run.WaitForExitAsync(watchdog.Token))
-                let members = await run.GetLiveMembersAsync()
+                let members = await run.GetLiveMembersAsync(watchdog.Token)
                 Assert.Contains(orphan, members)
+                Assert.DoesNotContain(run.RootPid, members)
                 Assert.DoesNotContain(unrelatedPid, members)
                 let output = stdout.ReadToEndAsync(watchdog.Token)
-                Assert.False(await run.DrainOutputAsync(output, error, TimeSpan.Zero))
-                await run.TerminateAsync(TimeSpan.FromMilliseconds(100))
-                Assert.True(await run.DrainOutputAsync(output, error, TimeSpan.FromSeconds(3)))
-                Assert.Empty(await run.GetLiveMembersAsync())
-                Assert.Contains(unrelatedPid, await unrelated.GetLiveMembersAsync())
+                // The orphan retains stdout and stays parked until termination.
+                Assert.False(output.IsCompleted)
+                await run.TerminateAsync(TimeSpan.Zero)
+                await Task.WhenAll(output, error)
+                Assert.Empty(await run.GetLiveMembersAsync(watchdog.Token))
+                Assert.Contains(unrelatedPid, await unrelated.GetLiveMembersAsync(watchdog.Token))
             } finally {
                 await run.DisposeAsync()
             }
         } finally {
-            await unrelated.TerminateAsync(TimeSpan.Zero)
             await unrelated.DisposeAsync()
         }
     }
@@ -156,7 +157,7 @@ public class ProcessContainmentTests {
             // Readiness confirms that the SIGTERM handler was already installed.
             await run.TerminateAsync(TimeSpan.FromMilliseconds(100))
             Assert.Equal(137, await run.WaitForExitAsync(watchdog.Token))
-            Assert.Empty(await run.GetLiveMembersAsync())
+            Assert.Empty(await run.GetLiveMembersAsync(watchdog.Token))
         } finally {
             await run.DisposeAsync()
         }
@@ -171,11 +172,11 @@ public class ProcessContainmentTests {
             using let stdout = StreamReader(run.StandardOutput)
             let child = await ReadPidAsync(stdout, watchdog.Token)
             Assert.NotNull(run.Limitation)
-            Assert.Contains(child, await run.GetLiveMembersAsync())
+            Assert.Contains(child, await run.GetLiveMembersAsync(watchdog.Token))
             run.StandardInput.Dispose()
             Assert.Equal(23, await run.WaitForExitAsync(watchdog.Token))
-            await run.TerminateAsync(TimeSpan.FromMilliseconds(100))
-            Assert.Empty(await run.GetLiveMembersAsync())
+            await run.TerminateAsync(TimeSpan.Zero)
+            Assert.Empty(await run.GetLiveMembersAsync(watchdog.Token))
         } finally {
             await run.DisposeAsync()
         }

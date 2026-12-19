@@ -95,9 +95,9 @@ exempts the names and caller classes listed above. Invalid send mode specifies
 `-32602` but no dedicated wire wording, so the dispatcher uses `Invalid params`
 without data and does not echo the caller's value.
 
-The pinned base has the shared classifier, FIFO writer, and conformance
-pattern matcher, but not the standalone scripted peer or shared stream
-framing. The in-memory duplex test fixture runs request/response scripts with
-the existing conformance matcher over complete JSON-RPC bodies. It exercises
-the real pipeline and writer without a subprocess, a clock delay, or a second
-framer; the independent wire tier can reuse the dispatch seam once available.
+The in-memory duplex test fixture adapts the
+[scripted peer](0016-scripted-peer-and-wire-tier.md) to act as the caller
+over complete JSON-RPC bodies. It exercises the real classifier, dispatcher,
+and writer without a subprocess, a clock delay, or a second framer. Cases
+that intentionally send invalid parameters or noncanonical IDs can inject
+the raw body at the same seam.

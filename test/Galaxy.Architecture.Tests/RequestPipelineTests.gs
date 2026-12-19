@@ -5,7 +5,7 @@ import Galaxy.Base.Configuration
 import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Base.Time
-import Galaxy.Conformance.Patterns
+import Galaxy.Conformance.Peer
 import Galaxy.Contracts
 import Galaxy.Runtime.Core
 import System
@@ -164,22 +164,25 @@ public class RequestPipelineTests {
             })
         })
         using let connection = engine.OpenConnection()
-        let frames = await PlayAsync(connection, []string{
-            RequestBody("1", "fixture.notify", "{\"origin\":\"one\"}"),
-            RequestBody("2", "fixture.notify", "{\"origin\":\"two\"}")
-        })
+        await using let transport = DuplexTestHost(connection)
+        // The script's send direction is the runtime's inbound direction in this fixture.
+        let schema = ApiSchemaValidator(JsonElement.Parse("{" +
+            "\"server\":{\"fixture\":{\"notice\":{\"notification\":true,\"params\":{\"type\":\"object\"}}}}," +
+            "\"clientGlobal\":{\"fixture\":{\"notify\":{\"rpcMethod\":\"fixture.notify\"," +
+            "\"params\":{\"type\":\"object\"},\"result\":{\"type\":\"object\"}}}}}"))
         let script = JsonElement.Parse("[" +
-            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"origin\":\"$$capture:first\"}}," +
-            "{\"jsonrpc\":\"2.0\",\"method\":\"fixture.notice\",\"params\":{\"origin\":\"$$ref:first\"}}," +
-            "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"origin\":\"two\"}}," +
-            "{\"jsonrpc\":\"2.0\",\"method\":\"fixture.notice\",\"params\":{\"origin\":\"two\"}}" +
+            "{\"send\":{\"method\":\"fixture.notify\",\"as\":\"first\",\"params\":{\"origin\":\"one\"}}}," +
+            "{\"expectResponse\":{\"to\":\"first\",\"result\":{\"origin\":\"one\"}}}," +
+            "{\"expect\":{\"method\":\"fixture.notice\",\"params\":{\"origin\":\"one\"}}}," +
+            "{\"send\":{\"method\":\"fixture.notify\",\"as\":\"second\",\"params\":{\"origin\":\"two\"}}}," +
+            "{\"expectResponse\":{\"to\":\"second\",\"result\":{\"origin\":\"two\"}}}," +
+            "{\"expect\":{\"method\":\"fixture.notice\",\"params\":{\"origin\":\"two\"}}}," +
+            "{\"exit\":{\"code\":0}}" +
             "]")
-        Assert.Equal(script.GetArrayLength(), frames.Count)
-        let peer = PatternMatcher()
-        for i in 0 ... frames.Count {
-            peer.Match(script[i], frames[i])
-        }
-        Assert.Equal("one", peer.Resolve("first").GetString())
+        let peer = PeerEngine(schema, transport, nil, ManualTimeProvider(), waitForEof: false)
+        let outcome = await peer.RunAsync(script, CancellationToken.None)
+        Assert.Equal(0, outcome.ExitCode)
+        Assert.True(outcome.ExplicitExit)
     }
 
     private func Route(method string, methodScope string, local bool = false, engineHandled bool = false) NativeContractRoute ->
@@ -215,23 +218,77 @@ public class RequestPipelineTests {
     }
 
     private async func PlayAsync(connection ConnectionScope, requests []string) Task[List[JsonElement]] {
-        using let tasks = OwnedTaskScope()
-        let inbound = Channel.CreateUnbounded[ReadOnlyMemory[uint8]]()
-        let outbound = Channel.CreateUnbounded[ReadOnlyMemory[uint8]]()
-        let toRuntime = InProcessFrameSink(frame -> { Assert.True(inbound.Writer.TryWrite(frame)) })
-        let toPeer = InProcessFrameSink(frame -> { Assert.True(outbound.Writer.TryWrite(frame)) })
-        let writer = OutboundFrameWriter(tasks, IdentityEncoder(), toPeer, ex -> { let _ = outbound.Writer.TryComplete(ex) })
+        await using let host = DuplexTestHost(connection)
         for body in requests {
-            await toRuntime.WriteFrameAsync(ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(body)), CancellationToken.None)
-            let bytes = await inbound.Reader.ReadAsync()
-            let request = Assert.IsType[Request](JsonRpcClassifier.Classify(bytes))
-            await connection.Engine.Requests.Start(connection, request, writer).Completion
+            await host.SendRawAsync(body, CancellationToken.None)
         }
-        Assert.True(writer.Complete())
-        await writer.Completion
         let frames = List[JsonElement]()
-        while outbound.Reader.TryRead(out let frame) { frames.Add(JsonElement.Parse(frame.Span)) }
+        while host.TryReadQueuedFrame(out let frame) { frames.Add(frame) }
         return frames
+    }
+
+    private class DuplexTestHost : IPeerTransport {
+        private let connection ConnectionScope
+        private let tasks OwnedTaskScope = OwnedTaskScope()
+        private let toRuntime InProcessFrameSink
+        private let inbound Channel[ReadOnlyMemory[uint8]] = Channel.CreateUnbounded[ReadOnlyMemory[uint8]]()
+        private let outbound Channel[ReadOnlyMemory[uint8]] = Channel.CreateUnbounded[ReadOnlyMemory[uint8]]()
+        private let peerFrames Queue[JsonElement] = Queue[JsonElement]()
+        private let writer OutboundFrameWriter
+        private var closed bool
+
+        internal init(connection ConnectionScope) {
+            this.connection = connection
+            toRuntime = InProcessFrameSink(frame -> { Assert.True(inbound.Writer.TryWrite(frame)) })
+            let toPeer = InProcessFrameSink(frame -> { Assert.True(outbound.Writer.TryWrite(frame)) })
+            writer = OutboundFrameWriter(tasks, IdentityEncoder(), toPeer, error -> { let _ = outbound.Writer.TryComplete(error) })
+        }
+
+        internal async func SendRawAsync(body string, token CancellationToken) Task {
+            await toRuntime.WriteFrameAsync(ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(body)), token)
+            let bytes = await inbound.Reader.ReadAsync(token)
+            let request = Assert.IsType[Request](JsonRpcClassifier.Classify(bytes))
+            await connection.Engine.Requests.Start(connection, request, writer, token).Completion
+
+            // An empty body marks the writer reaching this fixture's read boundary.
+            // This makes a missing frame fail the script without waiting on a wall clock.
+            Assert.True(writer.TryEnqueue(default(ReadOnlyMemory[uint8])))
+            while true {
+                let frame = await outbound.Reader.ReadAsync(token)
+                if frame.IsEmpty { return }
+                peerFrames.Enqueue(JsonElement.Parse(frame.Span))
+            }
+        }
+
+        public func IsClosed() bool -> closed
+        public func GetDisconnectToken() CancellationToken -> tasks.Token
+        public func TryReadQueuedFrame(out frame JsonElement) bool -> peerFrames.TryDequeue(out frame)
+        public func WriteFrameAsync(frame JsonElement, token CancellationToken) Task -> SendRawAsync(frame.GetRawText(), token)
+
+        public func ReadFrameAsync(token CancellationToken) Task[JsonElement] {
+            token.ThrowIfCancellationRequested()
+            let _ = TryReadQueuedFrame(out let frame)
+            return Task.FromResult(frame)
+        }
+
+        public func CheckQuietAsync(duration TimeSpan, clock TimeProvider, token CancellationToken) Task { throw NotSupportedException() }
+        public func WriteStdoutLineAsync(text string, token CancellationToken) Task { throw NotSupportedException() }
+        public func WriteStderrLineAsync(text string, token CancellationToken) Task { throw NotSupportedException() }
+
+        public async func CloseTransportAsync(token CancellationToken) Task {
+            if closed { return }
+            closed = true
+            let _ = writer.Complete()
+            await writer.Completion.WaitAsync(token)
+        }
+
+        public async func DisposeAsync() ValueTask {
+            try {
+                await CloseTransportAsync(CancellationToken.None)
+            } finally {
+                await tasks.DisposeAsync()
+            }
+        }
     }
 
     private class Fixtures : ISessionConstruction, ISessionControl, INativeSessionExecution, IMethodInvocation,

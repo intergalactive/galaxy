@@ -91,7 +91,8 @@ reflection.
      use the complete path slot, including spaces, before token scanning
      or substituting configured session directories in free text.
      Discard an oversized-output preview only when the S18-027 path's final
-     segment is the exact canonical spill filename produced by S4.01.
+     segment is the exact canonical spill filename produced by S4.01. A
+     backslash separates that segment only on a Windows-flavored path.
      Tool arguments are traversed
      through nested arrays while keeping free text and named path fields distinct.
      S3.02 rewrites backslashes only in a whole, unquoted relative token

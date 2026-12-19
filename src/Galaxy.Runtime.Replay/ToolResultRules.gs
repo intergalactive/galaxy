@@ -342,9 +342,7 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
             let prefix = text.Substring(pathStart, afterMarker + 1 - pathStart)
             let hasBackslashSeparator = text[anchorIdx] == '\\' || text[idStart - 1] == '\\' ||
                 text[idEnd] == '\\' || text[afterMarker] == '\\'
-            let windows = if prefix.StartsWith(ReplayPlaceholders.Workdir, StringComparison.Ordinal) { windowsWorkdir }
-                else { ReplayJson.IsWindowsDirectory(prefix, windowsPathFlavor) ||
-                    (!prefix.StartsWith('/') && hasBackslashSeparator) }
+            let windows = ReplayPathTokens.InferWindowsPathFlavor(prefix, windowsPathFlavor, windowsWorkdir, hasBackslashSeparator)
             if !windows && hasBackslashSeparator {
                 let _ = output.Append(text, cursor, afterMarker + 1 - cursor)
                 cursor = afterMarker + 1
@@ -402,7 +400,7 @@ internal class ShellOversizedOutputRule : IReplayNormalizationRule {
 
     public func Apply(state ReplayNormalizationState) {
         state.TransformToolTexts(ReplayPlaceholders.Shell, text -> {
-            if CatalogRecognizers.IsLargeOutputSpill(text) {
+            if CatalogRecognizers.IsLargeOutputSpill(text, state.Options.WindowsPathFlavor, state.WindowsWorkingDirectory) {
                 return ReplayPlaceholders.ShellLargeOutputConfigResult
             }
             return text
@@ -418,7 +416,7 @@ internal class ReadShellOversizedOutputRule : IReplayNormalizationRule {
 
     public func Apply(state ReplayNormalizationState) {
         state.TransformToolTexts(ReplayPlaceholders.ReadShell, text -> {
-            if CatalogRecognizers.IsLargeOutputSpill(text) {
+            if CatalogRecognizers.IsLargeOutputSpill(text, state.Options.WindowsPathFlavor, state.WindowsWorkingDirectory) {
                 return ReplayPlaceholders.AsyncLargeShellResult
             }
             return text
@@ -553,7 +551,9 @@ internal class TestFixtureToolOutputRule : IReplayNormalizationRule {
                 let tool = normalizedTool ?? rawTool ?? ""
                 if largeOutputToolName.IsMatch(tool) {
                     state.TransformMessageTextParts(msg, text ->
-                        if CatalogRecognizers.IsLargeOutputSpill(text) { ReplayPlaceholders.LargeOutputConfigResult } else { text })
+                        if CatalogRecognizers.IsLargeOutputSpill(text, state.Options.WindowsPathFlavor, state.WindowsWorkingDirectory) {
+                            ReplayPlaceholders.LargeOutputConfigResult
+                        } else { text })
                 } else if invalidMcpImageToolName.IsMatch(tool) {
                     state.TransformMessageTextParts(msg, text ->
                         if text == "Invalid MCP image payload" { ReplayPlaceholders.InvalidMcpImageResult } else { text },

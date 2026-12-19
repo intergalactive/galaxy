@@ -111,7 +111,7 @@ internal shared class CatalogRecognizers {
         return result
     }
 
-    internal func IsLargeOutputSpill(text string) bool {
+    internal func IsLargeOutputSpill(text string, windowsPathFlavor bool, windowsWorkdir bool) bool {
         let captured = MatchLargeOutputPath(text)
         if !captured.Success {
             return false
@@ -126,8 +126,12 @@ internal shared class CatalogRecognizers {
         // Destructive output rules run after S4.01 has produced this exact basename.
         let name = ReplayPlaceholders.SpillFileName
         let nameStart = end - name.Length
-        return nameStart >= start && (nameStart == start || ReplayPathTokens.IsSeparator(path[nameStart - 1], true)) &&
-            string.CompareOrdinal(path, nameStart, name, 0, name.Length) == 0
+        if nameStart < start || string.CompareOrdinal(path, nameStart, name, 0, name.Length) != 0 {
+            return false
+        }
+        return nameStart == start || path[nameStart - 1] == '/' ||
+            (path[nameStart - 1] == '\\' && ReplayPathTokens.InferWindowsPathFlavor(
+                path.Substring(start, end - start), windowsPathFlavor, windowsWorkdir))
     }
 
     internal func MatchLargeOutputPath(text string) Group -> largeOutputHeader.Match(text).Groups["path"]

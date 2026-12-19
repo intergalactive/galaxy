@@ -1697,7 +1697,8 @@ public class ReplayNormalizationBehaviorTests {
     @Fact
     public func SpillLikeShellOutputKeepsDifferencesWhenTheBasenameIsNotCanonical() {
         let canonical = ReplayPlaceholders.SpillFileName
-        for path in []string{"/work/report.txt", "/work/$canonical.txt", "/work/report-$canonical", "/work/$canonical/report.txt"} {
+        for path in []string{"/work/report.txt", "/work/$canonical.txt", "/work/report-$canonical",
+            "/work/$canonical/report.txt", "/work/report\\$canonical"} {
             let header = "Output too large to read at once (1 MB). Saved to: $path\n"
             let first = header + "First preview"
             let second = header + "Different preview"

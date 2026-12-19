@@ -9,6 +9,13 @@ internal shared class ReplayPathTokens {
 
     internal func IsSeparator(c char, windows bool) bool -> c == '/' || (windows && c == '\\')
 
+    internal func InferWindowsPathFlavor(prefix string, windowsPathFlavor bool, windowsWorkdir bool,
+                                         hasBackslashSeparator bool = false) bool {
+        return if prefix.StartsWith(ReplayPlaceholders.Workdir, StringComparison.Ordinal) { windowsWorkdir }
+            else { ReplayJson.IsWindowsDirectory(prefix, windowsPathFlavor) ||
+                (!prefix.StartsWith('/') && hasBackslashSeparator) }
+    }
+
     internal func QuoteBefore(text string, index int32) char ->
         if index > 0 && IsQuote(text[index - 1]) { text[index - 1] } else { '\0' }
 

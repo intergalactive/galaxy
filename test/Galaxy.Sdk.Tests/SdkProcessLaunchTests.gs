@@ -1,0 +1,92 @@
+package Galaxy.Sdk.Tests
+
+import Galaxy.Sdk
+import System
+import System.Collections.Generic
+import System.IO
+import System.IO.Pipes
+import System.Runtime.InteropServices
+import System.Threading
+import System.Threading.Tasks
+import Xunit
+
+public class SdkProcessLaunchTests {
+    @Theory
+    @InlineData("", "\"\"")
+    @InlineData("plain", "plain")
+    @InlineData("two words", "\"two words\"")
+    @InlineData("a\"b", "\"a\\\"b\"")
+    @InlineData("a\\\"b", "\"a\\\\\\\"b\"")
+    @InlineData("plain\\", "plain\\")
+    @InlineData("two words\\", "\"two words\\\\\"")
+    public func BuildsEscapedProcessArguments(argument string, expected string) {
+        let launch = SdkProcessLaunch("galaxy-runtime", []string{"first", argument, "last"}, true)
+        Assert.Equal("first $expected last", launch.StartInfo.Arguments)
+    }
+
+    @Fact
+    public func SuppliedMapReplacesInheritedEnvironment() {
+        let supplied = Dictionary[string, string]()
+        supplied.Add("ONLY", "explicit")
+        let launch = SdkProcessLaunch("galaxy-runtime", Array.Empty[string](), false, supplied, memoryLimit: 268435456L)
+        let start = launch.StartInfo
+        Assert.False(start.UseShellExecute)
+        Assert.True(start.CreateNoWindow)
+        Assert.False(start.RedirectStandardInput)
+        Assert.True(start.RedirectStandardOutput && start.RedirectStandardError)
+        Assert.Equal(2, start.Environment.Count)
+        Assert.Equal("explicit", start.Environment["ONLY"])
+        Assert.Equal("10000000", start.Environment["DOTNET_GCHeapHardLimit"])
+        Assert.Single(supplied)
+        let empty = SdkProcessLaunch("galaxy-runtime", Array.Empty[string](), true, Dictionary[string, string]())
+        Assert.Empty(empty.StartInfo.Environment)
+        Assert.True(empty.StartInfo.RedirectStandardInput)
+    }
+
+    @Fact
+    public async func UnixChildOwnsItsProcessGroupAndUsesMappedPipes() Task {
+        let mac = OperatingSystem.IsMacOS()
+        if !mac && !OperatingSystem.IsLinux() { return }
+        using let input = AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.None)
+        using let output = AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None)
+        let launch = SdkProcessLaunch("/bin/cat", Array.Empty[string](), true, Dictionary[string, string]())
+        let inputFd = input.ClientSafePipeHandle.DangerousGetHandle().ToInt32()
+        let outputFd = output.ClientSafePipeHandle.DangerousGetHandle().ToInt32()
+        let pid = launch.SpawnUnix(outputFd, outputFd, inputFd)
+        let childGroup = mac ? DarwinGroup(pid) : LinuxGroup(pid)
+        input.DisposeLocalCopyOfClientHandle()
+        output.DisposeLocalCopyOfClientHandle()
+        try {
+            Assert.Equal(pid, childGroup)
+            input.WriteByte(42)
+            using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(15))
+            let bytes = [1]uint8
+            Assert.Equal(1, await output.ReadAsync(bytes, 0, bytes.Length, deadline.Token).WaitAsync(deadline.Token))
+            Assert.Equal(uint8(42), bytes[0])
+        } finally {
+            input.Dispose()
+            let status = await Task.Run(() -> Wait(pid, mac)).WaitAsync(TimeSpan.FromSeconds(15))
+            Assert.Equal(0, status)
+        }
+    }
+
+    private func Wait(pid int32, mac bool) int32 {
+        for {
+            var status int32
+            let result = mac ? DarwinWait(pid, out status, 0) : LinuxWait(pid, out status, 0)
+            if result == pid { return status }
+            if Marshal.GetLastPInvokeError() != 4 { throw InvalidOperationException("waitpid failed.") }
+        }
+    }
+
+    shared {
+        @DllImport("libc", EntryPoint: "getpgid")
+        private func LinuxGroup(pid int32) int32;
+        @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "getpgid")
+        private func DarwinGroup(pid int32) int32;
+        @DllImport("libc", EntryPoint: "waitpid", SetLastError: true)
+        private func LinuxWait(pid int32, out status int32, flags int32) int32;
+        @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "waitpid", SetLastError: true)
+        private func DarwinWait(pid int32, out status int32, flags int32) int32;
+    }
+}

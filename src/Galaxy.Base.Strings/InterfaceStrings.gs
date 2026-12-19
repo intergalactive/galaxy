@@ -52,7 +52,8 @@ public shared class InterfaceStrings {
             }),
         StringEntry("S18-035", "{contract}",
             "Tell the user you're waiting and end this turn without further tool calls. " +
-            "A completion notification starts a new turn, so avoid polling or duplicating the agent's work.")
+            "A completion notification starts a new turn, so avoid polling or duplicating the agent's work."),
+        StringEntry("SX-004", []string{"Completion wait cancelled", "Revision read cancelled", "Request cancelled"})
     }
     private let lineAliases Dictionary[string, StringEntry] = Dictionary[string, StringEntry](StringComparer.Ordinal)
     private let byId Dictionary[string, StringEntry] = Build()

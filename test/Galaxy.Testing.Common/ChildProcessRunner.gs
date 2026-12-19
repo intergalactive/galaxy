@@ -1,6 +1,7 @@
 package Galaxy.Testing.Common
 
 import Galaxy.Base.Time
+import Galaxy.ProcessSupport
 import Microsoft.Win32.SafeHandles
 import System
 import System.Collections
@@ -1423,10 +1424,10 @@ public shared class WindowsCommandLine {
         ArgumentNullException.ThrowIfNull(arguments)
 
         let sb = StringBuilder()
-        AppendQuotedArgument(sb, fileName)
+        WindowsArgumentEscaper.AppendQuotedArgument(sb, fileName)
         for arg in arguments {
             let _ = sb.Append(' ')
-            AppendQuotedArgument(sb, arg)
+            WindowsArgumentEscaper.AppendQuotedArgument(sb, arg)
         }
         return sb.ToString()
     }
@@ -1434,50 +1435,8 @@ public shared class WindowsCommandLine {
     public func QuoteArgument(argument string) string {
         ArgumentNullException.ThrowIfNull(argument)
         let sb = StringBuilder()
-        AppendQuotedArgument(sb, argument)
+        WindowsArgumentEscaper.AppendQuotedArgument(sb, argument)
         return sb.ToString()
-    }
-
-    private func AppendQuotedArgument(sb StringBuilder, arg string) {
-        if arg.Length == 0 {
-            let _ = sb.Append("\"\"")
-            return
-        }
-        var needsQuotes = false
-        for i in 0 ... arg.Length {
-            let ch = arg[i]
-            if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\v' || ch == '"' {
-                needsQuotes = true
-                break
-            }
-        }
-        if !needsQuotes {
-            let _ = sb.Append(arg)
-            return
-        }
-
-        let _ = sb.Append('"')
-        var backslashes = 0
-        for i in 0 ... arg.Length {
-            let ch = arg[i]
-            if ch == '\\' {
-                backslashes += 1
-            } else if ch == '"' {
-                let _ = sb.Append('\\', backslashes * 2 + 1)
-                let _ = sb.Append('"')
-                backslashes = 0
-            } else {
-                if backslashes > 0 {
-                    let _ = sb.Append('\\', backslashes)
-                    backslashes = 0
-                }
-                let _ = sb.Append(ch)
-            }
-        }
-        if backslashes > 0 {
-            let _ = sb.Append('\\', backslashes * 2)
-        }
-        let _ = sb.Append('"')
     }
 
     public func BuildUnicodeEnvironmentBlock(environment IDictionary[string, string]) string {

@@ -26,10 +26,13 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../Shared/WindowsArgumentEscaper.gs" Link="Connection/WindowsArgumentEscaper.gs" />
+    <ProjectReference Include="../Galaxy.Base/Galaxy.Base.gsproj" />
     <ProjectReference Include="../Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj" />
     <PackageReference Include="Microsoft.Extensions.AI.Abstractions" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
     <InternalsVisibleTo Include="Galaxy.Sdk.Tests" />
+    <InternalsVisibleTo Include="SdkTrimProbe" />
     <None Include="../../docs/sdk/connections.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 
@@ -40,5 +43,13 @@
   <ItemGroup Condition="'$(TargetFramework)' == 'net8.0' or '$(TargetFramework)' == 'netstandard2.0'">
     <PackageReference Include="System.Text.Json" />
   </ItemGroup>
+
+  <!-- gsgen resolves both generators on net8. Use the one matching the JSON package. -->
+  <Target Name="_UsePackageJsonGenerator" AfterTargets="_GsharpResolveAnalyzers" Condition="'$(TargetFramework)' == 'net8.0'">
+    <ItemGroup>
+      <GsharpAnalyzer Remove="@(GsharpAnalyzer)"
+                      Condition="'%(GsharpAnalyzer.Filename)' == 'System.Text.Json.SourceGeneration' and '%(GsharpAnalyzer.NuGetPackageId)' == 'Microsoft.NETCore.App.Ref'" />
+    </ItemGroup>
+  </Target>
 
 </Project>

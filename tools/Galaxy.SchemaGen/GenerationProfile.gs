@@ -172,9 +172,7 @@ internal shared class GenerationProfile {
                                 references ApiReferences, errors List[string]) {
         let root = ObjectShape(references, document, unconditionalOnly: true, opaqueRaw: true)
         let projections = List[(ObjectShape, bool)]()
-        // The generated shared envelope always has named fields, even in legacy bundles.
-        let sharedExtras = common.RequiresRawAdditional() ||
-                           (common.Additional.ValueKind is JsonValueKind.True or JsonValueKind.Object)
+        let sharedExtras = SharedEventPreservesExtras(common)
         for variant in variants {
             if EventMarkers(references, variant).Internal {
                 projections.Add((common, sharedExtras))
@@ -222,11 +220,16 @@ internal shared class GenerationProfile {
                 }
             }
             CheckProjectedDependencies(references, site, wire -> projections.All(projection ->
-                projection.Item1.Fields.ContainsKey(wire) || (projection.Item2 &&
-                    !wire.StartsWith("__galaxy", StringComparison.Ordinal) &&
-                    !(wire is "galaxyArchive" or "galaxyTranscript" or "galaxyTrajectory"))), errors)
+                ProjectsEventMember(projection.Item1, projection.Item2, wire)), errors)
         }
     }
+
+    // The generated shared envelope always has named fields, even in legacy bundles.
+    private func SharedEventPreservesExtras(common ObjectShape) bool ->
+        common.RequiresRawAdditional() || (common.Additional.ValueKind is JsonValueKind.True or JsonValueKind.Object)
+
+    private func ProjectsEventMember(shape ObjectShape, preservesExtras bool, wire string) bool ->
+        shape.Fields.ContainsKey(wire) || (preservesExtras && !IsPrivateEventMember(wire))
 
     private func CheckVariantEnvelopes(document JsonElement, dispatch JsonElement, envelope JsonElement,
                                        common ObjectShape, references ApiReferences, errors List[string]) {
@@ -260,10 +263,12 @@ internal shared class GenerationProfile {
                 if undeclared.Length > 0 {
                     Error(errors, references.PathOf(declaration), "event variant requires fields with no inherited or own schema: ${string.Join(", ", undeclared)}")
                 }
-                if !variant.HasExtensionData {
-                    for (site, _) in EventSites(references, declaration, anchor, opaqueRaw: true) {
-                        CheckProjectedDependencies(references, site, wire -> variant.Fields.ContainsKey(wire), errors)
-                    }
+                let internalEvent = EventMarkers(references, declaration).Internal
+                let projection = if internalEvent { common } else { variant }
+                let preservesExtras = SharedEventPreservesExtras(common) ||
+                    (!internalEvent && EventVariantPreservesExtras(references, declaration, envelope))
+                for (site, _) in EventSites(references, declaration, anchor, opaqueRaw: true) {
+                    CheckProjectedDependencies(references, site, wire -> ProjectsEventMember(projection, preservesExtras, wire), errors)
                 }
                 for property in properties.EnumerateObject() {
                     let wire = property.Name

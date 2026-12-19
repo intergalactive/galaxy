@@ -88,6 +88,29 @@ public class AuthoringProfileTests {
     }
 
     @Theory
+    @InlineData("SessionResumeRecord")
+    @InlineData("SessionEventEnvelope")
+    public func VariantDependenciesRequirePublicExtensionKeys(extensionOwner string) {
+        using let fixture = SchemaFixture()
+        let path = Path.Combine(fixture.Dir, "session-events.schema.json")
+        let root = JsonNode.Parse(File.ReadAllText(path))!!
+        let definitions = root["definitions"]!!
+        let variant = definitions["SessionResumeRecord"]!!
+        definitions[extensionOwner]!!["additionalProperties"] = JsonValue.Create(true)
+        variant["dependentRequired"] = JsonNode.Parse("{\"type\":[\"traceId\"]}")
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+
+        variant["dependentRequired"] = JsonNode.Parse("{\"type\":[\"galaxyArchive\"],\"__galaxyProbe\":[\"type\"]}")
+        File.WriteAllText(path, root.ToJsonString())
+        let errors = SchemaLint.Check(fixture.Dir)
+        Assert.Equal(2, errors.Length)
+        let pointer = "SG028 session-events.schema.json#/definitions/SessionResumeRecord/dependentRequired"
+        Assert.Contains(errors, error -> error.StartsWith("$pointer/type:", StringComparison.Ordinal))
+        Assert.Contains(errors, error -> error.StartsWith("$pointer/__galaxyProbe:", StringComparison.Ordinal))
+    }
+
+    @Theory
     @InlineData("server", "x-protocol-version")
     @InlineData("remoteGateway", "protocolVersion")
     public func RemoteRpcSchemasAreIndexedAndCheckedAtTheirPointers(group string, versionKey string) {

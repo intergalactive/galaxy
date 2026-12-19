@@ -54,9 +54,9 @@ the variants, not only at the document root. Lint rejects root members whose
 types, fields, or requiredness are not represented in every applicable
 generated event. The shared `data` marker belongs on `SessionEventEnvelope`;
 declare payload constraints on the variants themselves.
-Root `dependentRequired` may reference extension keys only if every
-applicable projection preserves them. Private event bookkeeping is never
-preserved as extension data.
+Event `dependentRequired` may reference extension keys only if every
+applicable projection preserves them, even on explicitly open variants.
+Private event bookkeeping is never preserved as extension data.
 
 Every event dispatch branch must use `SessionEventEnvelope` as its single
 `allOf` base reference. The envelope must declare and require `type` and

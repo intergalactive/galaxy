@@ -49,6 +49,10 @@ func EventVariantPreservesExtras(references ApiReferences, variant JsonElement, 
            (Field(own, "additionalProperties").ValueKind is JsonValueKind.True or JsonValueKind.Object)
 }
 
+func IsPrivateEventMember(name string) bool ->
+    name.StartsWith("__galaxy", StringComparison.Ordinal) ||
+    name is "galaxyArchive" or "galaxyTranscript" or "galaxyTrajectory"
+
 func EventTag(references ApiReferences, container JsonElement, branch JsonElement, name string) StringLiteralResolution {
     let anchor = references.UpdateDynamicAnchor(container, nil)
     if HasDiscriminatorMapConstraint(references, container, nil, name, skipChoice: true) ||
@@ -150,8 +154,7 @@ internal class EventCatalog {
     private func CheckNames(shape ObjectShape, path string, errors List[string]) {
         for name, field in shape.Fields {
             // A root $ref can expose the same declaration again.
-            if (name.StartsWith("__galaxy", StringComparison.Ordinal) ||
-                name == "galaxyArchive" || name == "galaxyTranscript" || name == "galaxyTrajectory") && reportedMembers.Add(field) {
+            if IsPrivateEventMember(name) && reportedMembers.Add(field) {
                 errors.Add("SG032 $path/properties/$name: reserved top-level event member.")
             }
         }

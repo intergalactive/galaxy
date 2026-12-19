@@ -24,9 +24,11 @@ The marker is exactly `******`.
   Registering the same value refreshes its position, with independent expiry
   and disposal for each lease. Evicting the oldest value retires all its leases.
 - `AddClientValues` ignores empty strings, checks 8,192 UTF-8 bytes per value,
-  and commits the entire batch under one lock only if it fits the 1,024-value
-  process quota. `false` means reject the call (`-32602` at the RPC boundary).
-  There is no connection-owned lease for these values.
+  and commits the entire batch under one lock only if it fits both process
+  quotas: 1,024 values and 1,048,576 potential non-root trie states. The latter counts
+  UTF-16 code units across each value's distinct raw, Base64 and JSON-escaped
+  forms, without relying on prefix sharing. `false` means reject the call
+  (`-32602` at the RPC boundary). There is no connection-owned lease.
 - Process-lifetime client registrations and disposable registrations (including
   provider rotations) use separate immutable [prefix indexes](../../src/Galaxy.Base/Redaction/PrefixIndex.gs).
   A scan captures both sets at one registry instant. On a cache miss the
@@ -42,8 +44,11 @@ The marker is exactly `******`.
   shared prefix; only branching trie nodes allocate a dictionary. States
   grow in pages rather than copying the full backing array. ASCII case
   folding is for routing; case-sensitive shapes are rechecked. Fixed token
-  boundaries can be confirmed by an immediately adjacent token. Quoted
-  passwords support backslash and doubled-quote escaping.
+  boundaries can be confirmed by an immediately adjacent valid token.
+  Streams hold unresolved chains back until the terminal boundary can be
+  checked. To bound buffering, text and streams fail closed on validated
+  bodies once an ambiguous fixed-token chain reaches 4,096 characters.
+  Quoted passwords support backslash and doubled-quote escaping.
   [Validators](../../src/Galaxy.Base/Redaction/TokenPatterns.gs)
   apply anchored, non-backtracking regexes to bounded candidate bodies, not
   to the whole input, and carry explicit lexical state for open arguments.
@@ -66,8 +71,8 @@ The marker is exactly `******`.
   shorter eligible suffixes. During migration, cached activation thresholds
   let different automaton states skip groups of the same ineligible terminal
   suffixes. The cache is dropped once every hit can start after activation.
-  Buffered text covers active literal prefixes
-  and 192 characters of fixed-format lookahead. Open variable-length
+  Buffered text covers active literal prefixes, unresolved fixed-token
+  chains, and at least 192 characters of lookahead. Open variable-length
   credentials carry lexical state and the already masked overlap, not an
   unbounded string. Equivalent lexical states at the same resume offset are
   coalesced, including JWT segment state, quote and escape state, and
@@ -81,8 +86,9 @@ The marker is exactly `******`.
   string with the marker without losing siblings. Ordinary object/array
   nesting is not encoded-string nesting. Both serialized text and decoded
   leaves are checked, independently of how a serializer spelled an escape.
-  An unrewritable raw match (including one spanning JSON syntax) or an
-  embedded document beyond the parser's nesting limit masks the owning
+  An unrewritable raw match (including one touching a delimiter or any
+  character of a JSON escape) or an embedded document beyond the parser's
+  nesting limit masks the owning
   string rather than falling back to literal scanning.
 - All strings are scanned by default. Only a trusted producer can authorize
   exact [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) paths through
@@ -132,7 +138,8 @@ memory cost. Treating all `data` or `content` as binary misses ordinary text.
 
 Each new sink adds a test using [RedactionCanary.AssertSink](../../test/Galaxy.Testing.Common/RedactionCanary.gs).
 Its callback receives a unique registered value and returns captured output
-after the sink runs. The helper rejects raw, Base64 and JSON-escaped leaks,
+after the sink runs. The helper rejects missing or empty captures, JSON
+that exceeds the inspection depth, and raw, Base64 and JSON-escaped leaks,
 including alternate escapes in decoded JSON and JSONL strings, without
 printing the value. It disposes its registration even on failure.
 Unknown formats still need explicit registration. The [benchmark](../../bench/README.md#hot-paths)

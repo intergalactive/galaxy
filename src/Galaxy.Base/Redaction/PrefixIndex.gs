@@ -237,21 +237,29 @@ internal class PrefixIndex {
 
     internal func Build() { literals.Build() }
 
-    // A nested JSON string is also text. A match spanning a delimiter
+    // A raw match touching syntax, including any part of an escape,
     // cannot safely be replaced by rewriting just the decoded leaves.
     internal func SpansJsonSyntax(text string) bool {
         var state = 0
-        var content = -1
-        var escaped = false
+        var syntax = -1
+        var quoted = false
+        var escapeEnd = 0
         for i in 0 ... text.Length {
             let c = text[i]
-            if c == '"' && !escaped {
-                content = if content < 0 { i + 1 } else { -1 }
+            if i < escapeEnd {
+                syntax = i
+            } else if c == '"' {
+                quoted = !quoted
+                syntax = i
+            } else if !quoted {
+                syntax = i
+            } else if c == '\\' {
+                escapeEnd = i + (if i + 1 < text.Length && text[i + 1] == 'u' { 6 } else { 2 })
+                syntax = i
             }
-            escaped = c == '\\' && !escaped
             state = literals.Step(state, c)
             let length = literals.Hit(state)
-            if length > 0 && (content < 0 || i + 1 - length < content) {
+            if length > 0 && i + 1 - length <= syntax {
                 return true
             }
         }
@@ -279,8 +287,8 @@ internal class PrefixIndex {
 
         internal func ScanTokens(text string, pass RedactionPass) {
             var tokenState = 0
-            let tokenStop = pass.Cut + Math.Min(text.Length - pass.Cut, 176)
-            for i in 0 ... tokenStop {
+            var i = 0
+            while i < pass.TokenStop {
                 let c = text[i]
                 let folded = if c >= 'A' && c <= 'Z' { char(int32(c) + 32) } else { c }
                 tokenState = signatures.Step(tokenState, folded)
@@ -290,6 +298,7 @@ internal class PrefixIndex {
                         TokenPatterns.Check(text, i + 1, TokenPatterns.Signatures[hit - 1], pass)
                     }
                 }
+                i++
             }
         }
     }

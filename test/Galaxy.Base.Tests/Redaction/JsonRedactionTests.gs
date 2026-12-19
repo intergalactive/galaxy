@@ -47,6 +47,17 @@ public class JsonRedactionTests {
     }
 
     @Fact
+    public func RawMatchesTouchingShortOrUnicodeEscapesMaskTheOwningString() {
+        using let shortEscape = filter.Register("nsecret")
+        using let unicodeEscape = filter.Register("fsecret")
+        using let other = filter.Register("drop")
+        Assert.Equal("******", Extract(filter.RedactJson(Wrap("{\"v\":\"\\nsecret\"}"))))
+        // Rewriting the other leaf also normalizes the lowercase Unicode
+        // escape away. It must not turn a syntax-spanning match into a rewrite.
+        Assert.Equal("******", Extract(filter.RedactJson(Wrap("{\"v\":\"\\u002fsecret\",\"other\":\"drop\"}"))))
+    }
+
+    @Fact
     public func EmbeddedJsonParserDepthLimitMasksOnlyTheOwningString() {
         using let lease = filter.Register("sensitive")
         let leaf = "\"\\u0073ensitive\""

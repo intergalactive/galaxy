@@ -204,8 +204,8 @@ public class StreamingRedactor : IDisposable {
 
     private func Drain(count int32) {
         let safe = pass.Run(nil, pending.ToString(), count, nil, hits, drained)
-        let _ = pending.Remove(0, count)
-        drained += count
+        let _ = pending.Remove(0, pass.Cut)
+        drained += pass.Cut
         var keep = 0
         for i in 0 ... hits.Count {
             let hit = hits[i]

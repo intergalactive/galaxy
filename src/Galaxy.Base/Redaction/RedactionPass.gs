@@ -105,27 +105,43 @@ internal class TokenRun {
 
 internal class RedactionPass {
     private data struct SpanMatch(Start int32, End int32)
+    private data struct Adjacency(Start int32, Root int32)
+    private data struct Continuation(Start int32, Run TokenRun)
+    private const TokenLookahead int32 = 176
+    private const AdjacencyLimit int32 = 4096
 
     private let matches List[SpanMatch] = List[SpanMatch]()
     private let counted HashSet[SpanMatch] = HashSet[SpanMatch]()
-    private let continuing List[TokenRun] = List[TokenRun]()
-    private let continuationStates HashSet[RunState] = HashSet[RunState]()
+    private let continuing List[Continuation] = List[Continuation]()
+    private let continuationStates Dictionary[RunState, int32] = Dictionary[RunState, int32]()
     private let scanned Dictionary[RunKind, int32] = Dictionary[RunKind, int32]()
     private let passwords Dictionary[char, int32] = Dictionary[char, int32]()
     private let jwtSegments List[SpanMatch] = List[SpanMatch](3)
     private var jwtHeaderEnd int32 = -1
-    private let adjacent Dictionary[int32, int32] = Dictionary[int32, int32]()
+    private let adjacent Dictionary[int32, Adjacency] = Dictionary[int32, Adjacency]()
+    private let sealedChains List[SpanMatch] = List[SpanMatch]()
     private var carry int32 = 0
     private var cut int32 = 0
+    private var inputLength int32 = 0
+    private var tokenStop int32 = 0
+    private var finalWindow bool = true
     private var budget MatchBudget? = nil
     internal prop Cut int32 -> cut
+    internal prop TokenStop int32 -> tokenStop
+    internal prop FinalWindow bool -> finalWindow
     internal prop ContinuationCount int32 -> continuing.Count
 
-    private func Remember(run TokenRun) {
+    private func Remember(start int32, run TokenRun) {
         // Every queued run resumes at the end of the same accepted buffer.
-        // Its start is already masked; identical lexer states have identical futures.
-        if continuationStates.Add(run.State) {
-            continuing.Add(run)
+        // Keep the earliest origin so a held-back token does not lose a
+        // continuation that is already covered by an emitted marker.
+        if continuationStates.TryGetValue(run.State, out let slot) {
+            if start < continuing[slot].Start {
+                continuing[slot] = Continuation(start, run)
+            }
+        } else {
+            continuationStates.Add(run.State, continuing.Count)
+            continuing.Add(Continuation(start, run))
         }
     }
 
@@ -134,20 +150,34 @@ internal class RedactionPass {
     internal func Fixed(start int32, end int32, boundary bool) {
         if boundary {
             Token(start, end)
-        } else if start < cut {
-            adjacent[end] = start
         } else {
-            // A chain continues into the retained tail. The validated body
-            // there is enough to protect preceding tokens before emission.
-            ResolveBoundary(start)
+            var root = start
+            if adjacent.TryGetValue(start, out let previous) {
+                root = previous.Root
+            } else if start >= cut {
+                return
+            }
+            if end - root >= AdjacencyLimit && (finalWindow || inputLength - end >= TokenLookahead) {
+                // An arbitrary chain cannot be buffered losslessly forever.
+                // Both text and streams seal the same bounded block of bodies.
+                Token(start, end)
+                if !finalWindow {
+                    sealedChains.Add(SpanMatch(root, end))
+                }
+            } else {
+                if !adjacent.TryGetValue(end, out let existing) || root < existing.Root {
+                    adjacent[end] = Adjacency(start, root)
+                }
+                tokenStop = Math.Max(tokenStop, end + Math.Min(inputLength - end, TokenLookahead))
+            }
         }
     }
 
     private func ResolveBoundary(start int32) {
         var next = start
         while adjacent.Remove(next, out let prior) {
-            Mask(prior, next)
-            next = prior
+            Mask(prior.Start, next)
+            next = prior.Start
         }
     }
 
@@ -194,14 +224,14 @@ internal class RedactionPass {
             return
         }
         let run = TokenRun(kind)
-        let end = Extend(text, value, run)
+        let end = Extend(text, start, value, run)
         if end > value {
             Token(start, end)
         }
     }
 
-    private func Extend(text string, value int32, run TokenRun) int32 {
-        let end = run.Consume(text, value, text.Length == cut)
+    private func Extend(text string, start int32, value int32, run TokenRun) int32 {
+        let end = run.Consume(text, value, finalWindow)
         if run.Kind == RunKind.Password {
             // A nested argument can start a different quote mode, or open
             // a new quoted value at the outer argument's closing quote.
@@ -210,8 +240,8 @@ internal class RedactionPass {
         } else if run.Kind != RunKind.Jwt {
             scanned[run.Kind] = Math.Max(scanned.GetValueOrDefault(run.Kind), end)
         }
-        if end == text.Length && cut < text.Length && run.Open {
-            Remember(run)
+        if end == text.Length && !finalWindow && run.Open {
+            Remember(start, run)
         }
         return end
     }
@@ -254,11 +284,11 @@ internal class RedactionPass {
             nonempty = end > next
             dots++
         }
-        let incomplete = end == text.Length && cut < text.Length
+        let incomplete = end == text.Length && !finalWindow
         if end > value && ((dots == 2 && nonempty) || incomplete) {
             Token(start, end)
             if incomplete && start < cut && !duplicate {
-                Remember(TokenRun(RunKind.Jwt, dots, nonempty))
+                Remember(start, TokenRun(RunKind.Jwt, dots, nonempty))
             }
         }
     }
@@ -266,6 +296,9 @@ internal class RedactionPass {
     internal func Run(index MatcherSnapshot?, text string, boundary int32, limit MatchBudget?,
             literalHits List[StreamMatch]? = nil, offset int64 = 0) string {
         cut = boundary
+        inputLength = text.Length
+        finalWindow = cut == inputLength
+        tokenStop = cut + Math.Min(inputLength - cut, TokenLookahead)
         budget = limit
         matches.Clear()
         counted.Clear()
@@ -274,13 +307,14 @@ internal class RedactionPass {
         jwtSegments.Clear()
         jwtHeaderEnd = -1
         adjacent.Clear()
+        sealedChains.Clear()
         continuationStates.Clear()
         var cursor = carry
         if continuing.Count > 0 {
             let previous = continuing.ToArray()
             continuing.Clear()
-            for run in previous {
-                cursor = Math.Max(cursor, Extend(text, carry, run))
+            for entry in previous {
+                cursor = Math.Max(cursor, Extend(text, -1, carry, entry.Run))
             }
         }
         if let hits = literalHits {
@@ -292,6 +326,24 @@ internal class RedactionPass {
             snapshot.Scan(text, this)
         }
         PrefixIndex.ScanTokens(text, this)
+        if !finalWindow {
+            for pair in adjacent {
+                // Farther from the end, enough lookahead was scanned to
+                // know that an unconfirmed chain has no terminal match.
+                if inputLength - pair.Key < TokenLookahead {
+                    cut = Math.Min(cut, pair.Value.Root)
+                }
+            }
+            sealedChains.Sort((a, b) -> b.Start.CompareTo(a.Start))
+            for block in sealedChains {
+                if block.Start < cut && cut < block.End {
+                    cut = block.Start
+                }
+            }
+            if cut < boundary {
+                let _ = continuing.RemoveAll(entry -> entry.Start >= cut)
+            }
+        }
         if cursor == 0 && matches.Count == 0 {
             return text.Substring(0, cut)
         }
@@ -301,6 +353,9 @@ internal class RedactionPass {
         matches.Sort((a, b) -> a.Start.CompareTo(b.Start))
         let output = StringBuilder()
         for hit in matches {
+            if hit.Start >= cut {
+                break
+            }
             if hit.Start >= cursor {
                 let _ = output.Append(text, cursor, hit.Start - cursor)
                 let _ = output.Append(RedactionFilter.Marker)

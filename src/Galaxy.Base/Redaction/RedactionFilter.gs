@@ -10,6 +10,8 @@ import System.Text.Json
 public class RedactionFilter {
     public const Marker string = "******"
     private const ClientLimit int32 = 1024
+    // One trie state per character is an upper bound even without prefix sharing.
+    private const ClientStateLimit int32 = 1024 * 1024
 
     private class Entry {
         private let value string
@@ -23,11 +25,30 @@ public class RedactionFilter {
 
         internal func Matches(candidate string) bool -> value == candidate
 
+        private func Forms() List[string] {
+            let forms = List[string](4){value}
+            for encoded in []string{Convert.ToBase64String(Encoding.UTF8.GetBytes(value)),
+                    JsonEncodedText.Encode(value).ToString(),
+                    JsonEncodedText.Encode(value, JavaScriptEncoder.UnsafeRelaxedJsonEscaping).ToString()} {
+                if !forms.Contains(encoded) {
+                    forms.Add(encoded)
+                }
+            }
+            return forms
+        }
+
+        internal func StateCost() int32 {
+            var cost = 0
+            for form in Forms() {
+                cost += form.Length
+            }
+            return cost
+        }
+
         internal func Compile(index PrefixIndex, owner int32 = -1) {
-            index.AddLiteral(value, owner)
-            index.AddLiteral(Convert.ToBase64String(Encoding.UTF8.GetBytes(value)), owner)
-            index.AddLiteral(JsonEncodedText.Encode(value).ToString(), owner)
-            index.AddLiteral(JsonEncodedText.Encode(value, JavaScriptEncoder.UnsafeRelaxedJsonEscaping).ToString(), owner)
+            for form in Forms() {
+                index.AddLiteral(form, owner)
+            }
         }
     }
 
@@ -55,6 +76,7 @@ public class RedactionFilter {
     private let entries Dictionary[Lease, Entry] = Dictionary[Lease, Entry]()
     private let providers Dictionary[string, List[Entry]] = Dictionary[string, List[Entry]](StringComparer.Ordinal)
     private let clients List[Entry] = List[Entry]()
+    private var clientCost int32 = 0
     private var nextExpiry DateTimeOffset? = nil
     private var clientIndex ClientMatcher = ClientMatcher([]ClientShard{}, 0)
     private var rotatingIndex PrefixIndex? = nil
@@ -77,6 +99,7 @@ public class RedactionFilter {
     public func AddClientValues(values IEnumerable[string]) bool {
         ArgumentNullException.ThrowIfNull(values)
         let pending = List[Entry]()
+        var cost = 0
         for value in values {
             if value == nil || value.Length > 8192 || Encoding.UTF8.GetByteCount(value) > 8192 {
                 return false
@@ -85,15 +108,21 @@ public class RedactionFilter {
                 if pending.Count == ClientLimit {
                     return false
                 }
-                pending.Add(Entry(value, nil))
+                let entry = Entry(value, nil)
+                cost += entry.StateCost()
+                if cost > ClientStateLimit {
+                    return false
+                }
+                pending.Add(entry)
             }
         }
         lock gate {
-            if clients.Count + pending.Count > ClientLimit {
+            if clients.Count + pending.Count > ClientLimit || clientCost + cost > ClientStateLimit {
                 return false
             }
             if pending.Count != 0 {
                 clients.AddRange(pending)
+                clientCost += cost
             }
             return true
         }

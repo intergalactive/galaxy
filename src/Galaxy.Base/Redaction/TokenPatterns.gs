@@ -137,7 +137,9 @@ internal shared class TokenPatterns {
 
     private func Fixed(text string, pass RedactionPass, start int32, end int32, count int32, alphabet Alphabet) {
         if Valid(text, end, count, alphabet) {
-            pass.Fixed(start, end + count, end + count == text.Length || !InSet(text[end + count], alphabet))
+            let stop = end + count
+            let boundary = if stop == text.Length { pass.FinalWindow } else { !InSet(text[stop], alphabet) }
+            pass.Fixed(start, stop, boundary)
         }
     }
 

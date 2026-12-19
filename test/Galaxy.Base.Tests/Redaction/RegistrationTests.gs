@@ -79,15 +79,42 @@ public class RegistrationTests {
     public func CanaryDecodesNonCanonicalJsonAndJsonLines() {
         let filter = RedactionFilter(clock)
         for prefix in []string{"", "{\"ok\":true}\n"} {
-            let _ = Assert.Throws[XunitException](() -> RedactionCanary.AssertSink(filter, value -> {
-                let escaped = StringBuilder()
-                for c in value {
-                    let _ = escaped.Append("\\u${int32(c):x4}")
-                }
-                return "$prefix{\"values\":[\"prefix $escaped suffix\"]}"
-            }))
+            for depth in []int32{0, 65} {
+                let _ = Assert.Throws[XunitException](() -> RedactionCanary.AssertSink(filter, value -> {
+                    let escaped = StringBuilder()
+                    for c in value {
+                        let _ = escaped.Append("\\u${int32(c):x4}")
+                    }
+                    return prefix + String('[', depth) + "\"prefix $escaped suffix\"" + String(']', depth)
+                }))
+            }
         }
         RedactionCanary.AssertSink(filter, value -> filter.RedactJson("{\"value\":\"${JsonEncodedText.Encode(value)}\"}"))
+    }
+
+    @Fact
+    public func CanaryRejectsEmptyCapture() {
+        let filter = RedactionFilter(clock)
+        let _ = Assert.Throws[XunitException](() -> RedactionCanary.AssertSink(filter, _ -> ""))
+    }
+
+    @Fact
+    public func ClientShardBudgetCountsEncodedFormsAcrossAtomicBatches() {
+        let filter = RedactionFilter(clock)
+        let first = List[string]()
+        let second = List[string](){"not-admitted"}
+        let controls = String(char(1), 8189)
+        for i in 0 ... 16 {
+            let value = "${i:D3}$controls"
+            if i < 8 {
+                first.Add(value)
+            } else {
+                second.Add(value)
+            }
+        }
+        Assert.True(filter.AddClientValues(first))
+        Assert.False(filter.AddClientValues(second))
+        Assert.Equal("****** not-admitted", filter.Redact(first[0] + " not-admitted"))
     }
 
     @Fact

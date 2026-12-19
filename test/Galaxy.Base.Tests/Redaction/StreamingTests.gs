@@ -73,6 +73,48 @@ public class StreamingTests {
     }
 
     @Fact
+    public func AdjacentTokensWaitForTheTerminalBoundaryAcrossDrains() {
+        let filter = RedactionFilter(TimeProvider.System)
+        let token = "github_pat_" + String('n', 82)
+        for prefixLength in []int32{7999, 8192 - 3 * token.Length} {
+            let prefix = String('.', prefixLength)
+            let chain = prefix + token + token + token
+            for boundary in []string{"z", "!"} {
+                using let output = StringWriter()
+                using let stream = filter.CreateStream(output)
+                stream.Write(chain)
+                Assert.StartsWith(prefix, output.ToString())
+                Assert.DoesNotContain(RedactionFilter.Marker, output.ToString())
+                let suffix = boundary + String('!', 512)
+                stream.Write(suffix)
+                stream.Complete()
+                Assert.Equal(filter.Redact(chain + suffix), output.ToString())
+            }
+        }
+    }
+
+    @Fact
+    public func VeryLongAmbiguousChainsSealTheSameBoundedBlockInTextAndStreams() {
+        let filter = RedactionFilter(TimeProvider.System)
+        let token = "github_pat_" + String('n', 82)
+        let prefix = String('.', 7999)
+        using let output = StringWriter()
+        using let stream = filter.CreateStream(output)
+        let raw = StringBuilder(prefix)
+        stream.Write(prefix)
+        for i in 0 ... 60 {
+            let _ = raw.Append(token)
+            stream.Write(token)
+        }
+        stream.Write("z!")
+        stream.Complete()
+        let safe = filter.Redact(raw.ToString() + "z!")
+        Assert.StartsWith(prefix + RedactionFilter.Marker, safe)
+        Assert.EndsWith(token + "z!", safe)
+        Assert.Equal(safe, output.ToString())
+    }
+
+    @Fact
     public func OverlappingJwtSegmentsExtendTheMaskAcrossADrain() {
         let filter = RedactionFilter(TimeProvider.System)
         let token = "eyJhbGciOiA.eyJraWQiOiB.payload.signature"

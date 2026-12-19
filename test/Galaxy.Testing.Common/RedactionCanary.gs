@@ -9,6 +9,8 @@ import System.Text.Json
 import Xunit.Sdk
 
 public shared class RedactionCanary {
+    private const JsonDepthLimit int32 = 64
+
     public func AssertSink(filter RedactionFilter, sink Func[string, string]) {
         ArgumentNullException.ThrowIfNull(filter)
         ArgumentNullException.ThrowIfNull(sink)
@@ -19,7 +21,7 @@ public shared class RedactionCanary {
         let escaped = JsonEncodedText.Encode(value).ToString()
         let relaxed = JsonEncodedText.Encode(value, JavaScriptEncoder.UnsafeRelaxedJsonEscaping).ToString()
         let forms = []string{value, encoded, escaped, relaxed}
-        if output == nil || Contains(output, forms) || JsonLeaks(output, forms, 0) {
+        if string.IsNullOrEmpty(output) || Contains(output, forms) || JsonLeaks(output, forms, 0) {
             throw XunitException("Sink failed the redaction canary (missing output or an unmasked value).")
         }
         using let lines = StringReader(output)
@@ -45,13 +47,39 @@ public shared class RedactionCanary {
             return false
         }
         try {
-            using let document = JsonDocument.Parse(text)
+            var options = JsonDocumentOptions()
+            options.MaxDepth = JsonDepthLimit
+            using let document = JsonDocument.Parse(text, options)
             return depth > 8 || DecodedLeaks(document.RootElement, forms, depth)
         } catch (JsonException) {
-            return false
+            return BeyondJsonDepth(trimmed)
         } catch (InvalidOperationException) {
             return true
         }
+    }
+
+    private func BeyondJsonDepth(text string) bool {
+        var depth = 0
+        var quoted = false
+        var escaped = false
+        for c in text {
+            if quoted {
+                if c == '"' && !escaped {
+                    quoted = false
+                }
+                escaped = c == '\\' && !escaped
+            } else if c == '"' {
+                quoted = true
+            } else if c == '[' || c == '{' {
+                depth++
+                if depth > JsonDepthLimit {
+                    return true
+                }
+            } else if c == ']' || c == '}' {
+                depth--
+            }
+        }
+        return false
     }
 
     private func DecodedLeaks(element JsonElement, forms []string, depth int32) bool {

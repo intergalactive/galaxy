@@ -90,7 +90,10 @@ internal shared class NativeRouterEmitter {
 
     private func NullSelector(schema JsonElement, references ApiReferences) string {
         let rule = AnalyzeNull(references, schema, nil, HashSet[(JsonElement, JsonElement?)]())
-        if rule == NullRule.Excluded { return ", branchMatch: NativeParamBranchMatch.NonNull" }
+        // Opaque DTOs still have to match any explicitly declared types for admission.
+        if rule == NullRule.Excluded || (DeclaredTypes.ForWire(references, schema, nil) & DeclaredTypes.Null) == 0 {
+            return ", branchMatch: NativeParamBranchMatch.NonNull"
+        }
         if rule == NullRule.Only { return ", branchMatch: NativeParamBranchMatch.NullOnly" }
         return ""
     }

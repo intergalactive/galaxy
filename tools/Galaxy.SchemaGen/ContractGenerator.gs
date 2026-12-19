@@ -38,7 +38,7 @@ public shared class ContractGenerator {
                 "ContractAccess", "ContractInfo", "ContractMetadata", "ContractOptionalMoneyConverter",
                 "ContractRawJsonConverter", "ContractRoute", "ContractSchemaBundle", "ContractWire", "ContractValidation",
                 "ContractInt64Converter", "ContractUInt64Converter", "EventDataTransform", "IContractRpcTransport",
-                "NativeContractRoute", "NativeParamRule", "NativeRouterTable",
+                "NativeContractRoute", "NativeParamBranchMatch", "NativeParamRule", "NativeRouterTable",
                 "OptionalMoney", "SessionEventBuilder", "SessionEventPayloadStatus", "SessionEventPersistence",
                 "SessionEventRecordValidator", "SessionEventValidationResult",
                 // Unqualified framework types referenced by ContractSupport.gs and emitted sources.

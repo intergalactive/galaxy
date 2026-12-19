@@ -58,6 +58,25 @@ public class GenerationTests {
     }
 
     @Fact
+    public func NativeAdmissionMetadataHonorsExplicitTypesOnOpaqueBranches() {
+        using let schema = SchemaFixture()
+        AddDefinitions(schema, "{\"OpaquePreview\":{\"x-raw-json\":true,\"type\":\"object\",\"x-stability\":\"experimental\"}}")
+        let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{" +
+            "\"opaquePreview\":{\"anyOf\":[{\"$$ref\":\"#/definitions/OpaquePreview\"},{\"type\":\"null\"}]}}}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let router = File.ReadAllText(Path.Combine(output, "NativeRouter.g.gs"))
+        Assert.Contains("NativeParamRule(\"opaquePreview\", false, nil, nil, false, nil, []NativeParamRule{" +
+            "NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{" +
+            "NativeParamRule(nil, false, nil, nil, true, nil)}, branchMatch: NativeParamBranchMatch.NonNull)})",
+            router, StringComparison.Ordinal)
+        let dto = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
+        Assert.Contains("public prop OpaquePreview JsonElement", dto, StringComparison.Ordinal)
+    }
+
+    @Fact
     public func ExplicitRawMembersIgnoreEvenRecognizableInnerTypes() {
         using let schema = SchemaFixture()
         AddDefinitions(schema,
@@ -194,6 +213,7 @@ public class GenerationTests {
     @InlineData("{\"Value\":{\"type\":\"string\"}}", "Value.Value")
     @InlineData("{\"OptionalMoney\":{\"type\":\"object\"}}", "OptionalMoney")
     @InlineData("{\"ContractRouterTable\":{\"type\":\"object\"}}", "ContractRouterTable")
+    @InlineData("{\"NativeParamBranchMatch\":{\"type\":\"object\"}}", "NativeParamBranchMatch")
     @InlineData("{\"NativeParamRule\":{\"type\":\"object\"}}", "NativeParamRule")
     @InlineData("{\"SessionEventBuilder\":{\"type\":\"object\"}}", "SessionEventBuilder")
     @InlineData("{\"SessionEventRecordValidator\":{\"type\":\"object\"}}", "SessionEventRecordValidator")

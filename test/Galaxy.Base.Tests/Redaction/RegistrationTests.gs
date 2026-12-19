@@ -94,6 +94,19 @@ public class RegistrationTests {
     }
 
     @Fact
+    public func CanaryRecursesIntoJsonInPropertyNames() {
+        let filter = RedactionFilter(clock)
+        let _ = Assert.Throws[XunitException](() -> RedactionCanary.AssertSink(filter, value -> {
+            let escaped = StringBuilder()
+            for c in value {
+                let _ = escaped.Append("\\u${int32(c):x4}")
+            }
+            let key = JsonEncodedText.Encode("{\"nested\":\"$escaped\"}").ToString()
+            return "{\"$key\":\"safe\"}"
+        }))
+    }
+
+    @Fact
     public func CanaryRejectsEmptyCapture() {
         let filter = RedactionFilter(clock)
         let _ = Assert.Throws[XunitException](() -> RedactionCanary.AssertSink(filter, _ -> ""))

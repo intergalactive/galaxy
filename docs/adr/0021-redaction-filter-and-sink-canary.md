@@ -26,7 +26,8 @@ The marker is exactly `******`.
 - `AddClientValues` ignores empty strings, checks 8,192 UTF-8 bytes per value,
   and commits the entire batch under one lock only if the total fits the
   1,024-value process quota. `false` means reject the call (`-32602` at the
-  RPC boundary). There is no connection-owned lease.
+  RPC boundary). There is no connection-owned lease. These caps apply
+  only to client-added values, not to disposable registrations.
 - Process-lifetime client registrations and disposable registrations (including
   provider rotations) use separate immutable indexes.
   A scan captures both sets at one registry instant. On a cache miss the
@@ -119,7 +120,9 @@ The marker is exactly `******`.
   credentials carry lexical state and the already masked overlap, not an
   unbounded string. Equivalent lexical states at the same resume offset are
   coalesced, including JWT segment state, quote and escape state, and
-  arguments waiting for their first character. `Flush`, `Complete` and
+  arguments waiting for their first character. SAS query checks use the
+  original character before the retained window and recognize input start
+  only at offset zero. `Flush`, `Complete` and
   `Dispose` are terminal and leave the destination open.
 - [JSON](../../src/Galaxy.Base/Redaction/JsonRedactor.gs) is traversed with
   `JsonDocument` and `Utf8JsonWriter`. Only string values are filtered, not
@@ -183,7 +186,7 @@ Each new sink adds a test using [RedactionCanary.AssertSink](../../test/Galaxy.T
 Its callback receives a unique registered value and returns captured output
 after the sink runs. The helper rejects missing or empty captures, JSON
 that exceeds the inspection depth, and raw, Base64 and JSON-escaped leaks,
-including alternate escapes in decoded JSON and JSONL strings, without
+including alternate escapes in decoded JSON and JSONL values or property names, without
 printing the value. It disposes its registration even on failure.
 Unknown formats still need explicit registration. The [benchmark](../../bench/README.md#hot-paths)
 records latency and throughput for 1 MiB against 100 registrations and

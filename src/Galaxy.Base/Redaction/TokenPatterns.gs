@@ -80,7 +80,7 @@ internal shared class TokenPatterns {
             case "Password=" or "Pwd=" { pass.Variable(text, pos, end, RunKind.Password) }
             case "x-ghcr-signature=" { pass.Variable(text, pos, end, RunKind.Signature) }
             case "sig=" or "dsas_secret=" {
-                if pos == 0 || "?;&".Contains(text[pos - 1]) {
+                if pass.AtQueryBoundary(text, pos) {
                     let stop = SasEnd(text, end)
                     if stop > end {
                         pass.Token(pos, stop)

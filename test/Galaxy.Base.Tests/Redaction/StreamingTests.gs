@@ -61,6 +61,26 @@ public class StreamingTests {
     }
 
     @Fact
+    public func SasSignaturesUseSourceQueryBoundariesAcrossDrains() {
+        let filter = RedactionFilter(TimeProvider.System)
+        for signature in []string{"sig=", "dsas_secret="} {
+            let token = signature + String('X', 43) + "="
+            let suffix = String('!', 192 - token.Length)
+            for prefix in []string{"", String('x', 8000), String('x', 7999) + "?"} {
+                let expected = prefix + (if prefix.EndsWith("x", StringComparison.Ordinal) { token } else { "******" }) + suffix
+                let input = prefix + token + suffix
+                Assert.Equal(expected, filter.Redact(input))
+                using let output = StringWriter()
+                using let stream = filter.CreateStream(output)
+                stream.Write(input)
+                Assert.Equal(prefix, output.ToString())
+                stream.Complete()
+                Assert.Equal(expected, output.ToString())
+            }
+        }
+    }
+
+    @Fact
     public func AdjacentTokensAreValidatedBeyondTheDrainBoundary() {
         let filter = RedactionFilter(TimeProvider.System)
         let token = "github_pat_" + String('n', 82)

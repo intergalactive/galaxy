@@ -131,11 +131,17 @@ internal class RedactionPass {
     private var tokenStop int32 = 0
     private var finalWindow bool = true
     private var heldArgument int32 = 0
+    private var atInputStart bool = true
+    private var beforeWindow char = char(0)
     private var budget MatchBudget? = nil
     internal prop Cut int32 -> cut
     internal prop TokenStop int32 -> tokenStop
     internal prop FinalWindow bool -> finalWindow
     internal prop ContinuationCount int32 -> continuing.Count
+
+    internal func AtQueryBoundary(text string, start int32) bool {
+        return (start == 0 && atInputStart) || "?;&".Contains(if start == 0 { beforeWindow } else { text[start - 1] })
+    }
 
     private func Remember(start int32, run TokenRun) {
         // Every queued run resumes at the end of the same accepted buffer.
@@ -341,8 +347,10 @@ internal class RedactionPass {
     }
 
     internal func Run(index MatcherSnapshot?, text string, boundary int32, limit MatchBudget?,
-            literalHits List[StreamMatch]? = nil, offset int64 = 0) string {
+            literalHits List[StreamMatch]? = nil, offset int64 = 0, preceding char = char(0)) string {
         cut = boundary
+        atInputStart = offset == 0
+        beforeWindow = preceding
         inputLength = text.Length
         finalWindow = cut == inputLength
         tokenStop = cut + Math.Min(inputLength - cut, TokenLookahead)

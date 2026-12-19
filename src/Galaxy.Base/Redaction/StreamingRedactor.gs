@@ -30,6 +30,7 @@ public class StreamingRedactor : IDisposable {
     private var rotating LiteralCursor? = nil
     private var accepted int64 = 0
     private var drained int64 = 0
+    private var preceding char = char(0)
     private var complete bool = false
     private var literalSteps int64 = 0
     internal prop LiteralSteps int64 -> literalSteps
@@ -125,7 +126,10 @@ public class StreamingRedactor : IDisposable {
     }
 
     private func Drain(count int32) {
-        let safe = pass.Run(nil, pending.ToString(), count, nil, hits, drained)
+        let safe = pass.Run(nil, pending.ToString(), count, nil, hits, drained, preceding)
+        if pass.Cut > 0 {
+            preceding = pending[pass.Cut - 1]
+        }
         let _ = pending.Remove(0, pass.Cut)
         drained += pass.Cut
         var keep = 0

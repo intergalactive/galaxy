@@ -82,15 +82,18 @@ public shared class RedactionCanary {
         return false
     }
 
+    private func StringLeaks(value string, forms []string, depth int32) bool {
+        return Contains(value, forms) || JsonLeaks(value, forms, depth + 1)
+    }
+
     private func DecodedLeaks(element JsonElement, forms []string, depth int32) bool {
         switch element.ValueKind {
             case JsonValueKind.String {
-                let value = element.GetString()!!
-                return Contains(value, forms) || JsonLeaks(value, forms, depth + 1)
+                return StringLeaks(element.GetString()!!, forms, depth)
             }
             case JsonValueKind.Object {
                 for field in element.EnumerateObject() {
-                    if Contains(field.Name, forms) || DecodedLeaks(field.Value, forms, depth) {
+                    if StringLeaks(field.Name, forms, depth) || DecodedLeaks(field.Value, forms, depth) {
                         return true
                     }
                 }

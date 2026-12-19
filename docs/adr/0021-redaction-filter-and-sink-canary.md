@@ -48,14 +48,22 @@ The marker is exactly `******`.
   two UTF-16 units. A decoded backslash never opens another escape.
   Malformed escapes break only the affected alignment.
 - This is an interim rule pending [intergalactive/galaxy#106](https://github.com/intergalactive/galaxy/issues/106).
-  There is no decoder restart inside Unicode hex digits: for example,
-  registering `41private` followed by a newline does not redact the
-  embedded spelling in `\u0041private\n`. If a later run needs a new
-  alternate, the previous alternate is discarded, so a match that still
-  depends on its history may also be missed. The filter does not mask a
-  speculative range. Keeping only two decoded alignments bounds transition
-  work by a constant per source character per shard (amortized), even
-  when many discarded starting offsets would have remained candidates.
+  An escaped spelling is matched exactly when its alignment agrees for its
+  whole span with either the canonical left-to-right JSON escape parse of
+  the source or the odd-parity alternate anchored at the most recent
+  backslash run. Raw and Base64 matching are unchanged. There are two
+  known gaps:
+  1. A spelling starts inside another escape's hex digits. For example,
+     registering `41private` followed by a newline does not redact the
+     embedded spelling in `\u0041private\n`.
+  2. A spelling starts on the odd alignment of an earlier backslash run,
+     and a later run within that spelling re-anchors the alternate before
+     it can finish matching.
+
+  The filter does not mask a speculative range. Keeping only two decoded
+  alignments bounds transition work by a constant per source character per
+  shard (amortized), even when many discarded starts would have remained
+  candidates.
 - Full blocks of 128 registrations are shared permanently. Only the unfinished
   block uses power-of-two shards that merge on additions; at most 14 shards
   are live in one snapshot. Provider changes do not rebuild them. At the

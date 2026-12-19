@@ -357,7 +357,28 @@ public class StreamingTests {
     }
 
     @Fact
-    public func DisplacedEscapeAlignmentDoesNotMaskUnrelatedOutput() {
+    public func CanonicallyAlignedClientSpellingMatchesAcrossBackslashRuns() {
+        let filter = RedactionFilter(TimeProvider.System)
+        let secret = "\nA\\u0042/end\tB\\\\tail\r"
+        Assert.True(filter.AddClientValues([]string{secret}))
+        let spelling = JsonEncodedText.Encode(secret).ToString()
+        let prefix = String('.', 8191)
+        let suffix = "!end"
+        let expected = prefix + "******" + suffix
+        Assert.Equal(expected, filter.Redact(prefix + spelling + suffix))
+        using let output = StringWriter()
+        using let stream = filter.CreateStream(output)
+        stream.Write(prefix)
+        for c in spelling {
+            stream.Write(String(c, 1))
+        }
+        stream.Write(suffix)
+        stream.Complete()
+        Assert.Equal(expected, output.ToString())
+    }
+
+    @Fact
+    public func OddAlignedMatchDisplacedByLaterBackslashRunIsARecordedGap() {
         let filter = RedactionFilter(TimeProvider.System)
         let body = String('p', 8192 - 12)
         Assert.True(filter.AddClientValues([]string{"\nA\\u0042/end" + body, "B/end"}))
@@ -365,15 +386,18 @@ public class StreamingTests {
         let collision = "\\\\nA\\\\"
         let unrelated = String('.', 8192)
         let trailing = "u0042/end" + body + unrelated
-        let safe = prefix + "\\\\nA\\******" + body + unrelated
-        Assert.Equal(safe, filter.Redact(prefix + collision + trailing))
+        // https://github.com/intergalactive/galaxy/issues/106: the second
+        // run re-anchors the alternate before the odd-aligned match finishes.
+        // Only the independently matched B/end spelling is masked.
+        let expected = prefix + "\\\\nA\\******" + body + unrelated
+        Assert.Equal(expected, filter.Redact(prefix + collision + trailing))
         using let output = StringWriter()
         using let stream = filter.CreateStream(output)
         stream.Write(prefix + collision)
         stream.Write(trailing)
         Assert.StartsWith(prefix + "\\\\nA\\******" + body + String('.', 1024), output.ToString())
         stream.Complete()
-        Assert.Equal(safe, output.ToString())
+        Assert.Equal(expected, output.ToString())
     }
 
     @Fact

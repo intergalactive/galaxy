@@ -60,7 +60,8 @@ callback state, even if the runtime already removed the protocol connection.
   undelivered frames. Tracked close seals the writer and delivers accepted frames
   before reporting quiescence. Neither can wait from its own callback. Protocol
   record removal and host acknowledgement are separate; an ID retains a
-  lightweight tombstone until a successful report.
+  lightweight tombstone until a successful report. Of concurrent waiters,
+  only the one that removes that record reports success.
 
 ## Alternatives considered
 

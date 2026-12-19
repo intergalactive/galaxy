@@ -152,8 +152,7 @@ public class ProcessScope {
     private async func ReportCloseAsync(id uint32, drain bool, budget TimeSpan) Task[bool] {
         if let entry = FindManaged(id) {
             if !(await entry.CloseAsync(drain, budget).ConfigureAwait(false)) { return false }
-            let _ = managed.TryRemove(KeyValuePair[uint32, ManagedConnection](id, entry))
-            return true
+            return managed.TryRemove(KeyValuePair[uint32, ManagedConnection](id, entry))
         }
         return false
     }

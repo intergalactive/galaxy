@@ -1485,6 +1485,30 @@ public class RequestPipelineTests {
     }
 
     @Fact
+    public async func OnlyOneConcurrentManagedCloseReportsQuiescence() Task {
+        await using let engine = Open([]NativeContractRoute{}, _ -> {}, clock: ManualTimeProvider())
+        let process = engine.Process
+        let entered = Signal()
+        let release = Signal()
+        let id = process.ConnectionOpenTracked(engine.ServerId, _ -> {
+            entered.SetResult()
+            release.Task.GetAwaiter().GetResult()
+        })
+        try {
+            Assert.True(process.FindConnection(id)!!.RequestOutput.TryEnqueue(Encoding.UTF8.GetBytes("{}")))
+            await entered.Task.WaitAsync(HangLimit)
+            let first = process.ConnectionCloseAndWaitAsync(id, 1_000U)
+            let second = process.ConnectionCloseAndWaitAsync(id, 1_000U)
+            Assert.False(first.IsCompleted)
+            Assert.False(second.IsCompleted)
+            release.SetResult()
+            Assert.NotEqual(await first.WaitAsync(HangLimit), await second.WaitAsync(HangLimit))
+        } finally {
+            let _ = release.TrySetResult()
+        }
+    }
+
+    @Fact
     public async func ManagedLateCloseReportsAfterRuntimeRemovesConnection() Task {
         let engine = Open([]NativeContractRoute{}, _ -> {}, clock: ManualTimeProvider())
         let process = engine.Process

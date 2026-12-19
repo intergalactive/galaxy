@@ -74,7 +74,7 @@ internal shared class RequestAdmission {
         }
         if experimental && rule.Experimental { return path }
         if !experimental && rule.Feature != nil && !router.HasFeature(rule.Feature) { return rule.Feature }
-        if value.ValueKind == JsonValueKind.Null { return nil }
+        // Composed rules still apply to this value. Child properties and items require an object or array.
         return FindRestricted(rule.Children, value, path, router, experimental)
     }
 

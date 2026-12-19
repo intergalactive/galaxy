@@ -35,6 +35,23 @@ public class GenerationTests {
     }
 
     @Fact
+    public func NativeAdmissionMetadataIncludesAnnotationsOnReferencedNullableValues() {
+        using let schema = SchemaFixture()
+        AddDefinitions(schema, "{\"NullablePreview\":{\"type\":[\"string\",\"null\"],\"x-stability\":\"experimental\"}," +
+            "\"PreviewAlias\":{\"$$ref\":\"#/definitions/NullablePreview\"}}")
+        let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse(
+            "{\"type\":\"object\",\"properties\":{\"nullablePreview\":{\"$$ref\":\"#/definitions/PreviewAlias\"}}}")
+        schema.Save()
+        let output = Path.Combine(schema.Dir, "generated")
+        Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
+        let router = File.ReadAllText(Path.Combine(output, "NativeRouter.g.gs"))
+        Assert.Contains("NativeParamRule(\"nullablePreview\", false, nil, nil, false, nil, []NativeParamRule{" +
+            "NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{" +
+            "NativeParamRule(nil, false, nil, nil, true, nil)", router, StringComparison.Ordinal)
+    }
+
+    @Fact
     public func ExplicitRawMembersIgnoreEvenRecognizableInnerTypes() {
         using let schema = SchemaFixture()
         AddDefinitions(schema,

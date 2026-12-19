@@ -168,7 +168,14 @@ public class RequestPipelineTests {
                 NativeParamRule("kind", false, "", "preview", true, nil),
                 NativeParamRule("later", false, nil, nil, true, nil)
             }),
-            NativeParamRule("requiresFeature", false, nil, nil, false, "absent-test-feature")
+            NativeParamRule("nullablePreview", false, nil, nil, false, nil, []NativeParamRule{
+                NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{
+                    NativeParamRule(nil, false, nil, nil, true, nil)
+                })
+            }),
+            NativeParamRule("requiresFeature", false, nil, nil, false, nil, []NativeParamRule{
+                NativeParamRule(nil, false, nil, nil, false, "absent-test-feature")
+            })
         }
         await using let engine = Open([]NativeContractRoute{
             NativeContractRoute(method, "server", method, true, nil, ContractAccess(false, false, false),
@@ -195,6 +202,9 @@ public class RequestPipelineTests {
         Assert.Equal(0, calls)
         await host.SendAsync(RequestBody("3", preview))
         Error(await host.ReadAsync(), "3", -32020, "EXPERIMENTAL_NOT_ENABLED", "{\"method\":\"fixture.preview\"}")
+        await host.SendAsync(RequestBody("8", method, "{\"nullablePreview\":null}"))
+        Error(await host.ReadAsync(), "8", -32020, "EXPERIMENTAL_NOT_ENABLED",
+            "{\"method\":\"fixture.control\",\"field\":\"nullablePreview\"}")
         Assert.Equal(0, calls)
         await host.SendAsync(RequestBody("4", method, "{\"options\":{\"kind\":\"normal\"},\"future\":true}"))
         Assert.True((await host.ReadAsync()).GetProperty("result").GetBoolean())
@@ -203,7 +213,7 @@ public class RequestPipelineTests {
         Assert.Equal("{}", (await host.ReadAsync()).GetProperty("result").GetRawText())
         await host.SendAsync(RequestBody("6", preview))
         Assert.True((await host.ReadAsync()).GetProperty("result").GetBoolean())
-        await host.SendAsync(RequestBody("7", method, "{\"options\":{\"kind\":\"preview\",\"later\":true}}"))
+        await host.SendAsync(RequestBody("7", method, "{\"options\":{\"kind\":\"preview\",\"later\":true},\"nullablePreview\":null}"))
         Assert.True((await host.ReadAsync()).GetProperty("result").GetBoolean())
         Assert.Equal(3, calls)
     }

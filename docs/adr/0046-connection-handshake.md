@@ -24,8 +24,8 @@ method names in the schema.
   members, array items and tagged alternatives. Admission uses that metadata
   after token and access checks and before shutdown or dispatch. The first
   experimental field follows generated declaration order; a present `null`
-  still counts as a field. Nested fields use dotted names. The direct
-  in-process door does not require the opt-in.
+  is checked against inline and inherited annotations. Nested fields use
+  dotted names. The direct in-process door does not require the opt-in.
 - The engine computes complete and stable feature lists at registration.
   This build advertises `secrets` only after opt-in. The filter RPC validates
   the entire batch before handing it to the process-owned filter once.

@@ -92,6 +92,31 @@ public class RuntimeScopeTests {
     }
 
     @Fact
+    public async func EngineShutdownJoinsTheUnindexedDirectConnection() Task {
+        let process = NewProcess()
+        let engine = process.OpenEngine(Launch("/a"))
+        let direct = engine.OpenDirectConnection()
+        Assert.Null(process.FindConnectionEngine(direct.ConnectionId))
+        let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let work = direct.Tasks.Spawn(async (token) -> {
+            started.SetResult()
+            await release.Task
+            token.ThrowIfCancellationRequested()
+        })
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
+        let closing = engine.DisposeAsync().AsTask()
+        try {
+            Assert.False(closing.IsCompleted)
+            Assert.True(direct.Tasks.Token.IsCancellationRequested)
+        } finally {
+            release.SetResult()
+        }
+        await closing.WaitAsync(TimeSpan.FromSeconds(5))
+        Assert.True(work.IsCanceled)
+    }
+
+    @Fact
     public async func SessionDisposalDrainsOwnedWorkAndRemovesAttachments() Task {
         let process = NewProcess()
         await using let engine = process.OpenEngine(Launch("/a"))

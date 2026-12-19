@@ -42,6 +42,13 @@ internal shared class ProtocolV1 {
 
     public let StableSurfaces Dictionary[(RpcDirection, string), StableSurface] = CreateStableSurfaces()
 
+    internal let InProcessOnly []string = []string{
+        "session.mcp.addAgentServer", "session.mcp.awaitPendingToolsChanges", "session.mcp.getAgentTools",
+        "session.mcp.getAgentToolsForTurn", "session.mcp.initializeForTurn", "session.mcp.invokeAgentTool",
+        "session.mcp.removeManagedServers", "session.mcp.replaceManagedServers", "session.mcp.startServerWithConfig",
+        "session.mcp.stopAgentServer", "session.mcp.stopPluginServers"
+    }
+
     private func CreateStableSurfaces() Dictionary[(RpcDirection, string), StableSurface] {
         let surfaces = Dictionary[(RpcDirection, string), StableSurface]()
         let core = StableSurface("core", nil, nil)

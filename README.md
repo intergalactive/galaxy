@@ -63,7 +63,9 @@ for schema lint and digest rules, [ADR-0007](docs/adr/0007-generated-contracts.m
 for wire types and SDK generation, and
 [ADR-0011](docs/adr/0011-schema-compat-and-golden-gates.md) for the gates.
 See [ADR-0014](docs/adr/0014-event-envelope-persistence-and-stability.md)
-for envelope validation, event markers and persistence.
+for envelope validation, event markers and persistence, and
+[ADR-0027](docs/adr/0027-generated-router-and-native-handler-registry.md)
+for the generated native routing table and engine startup validation.
 
 The schema tests publish and run a native fixture for the host RID, so they
 require the [NativeAOT prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites).

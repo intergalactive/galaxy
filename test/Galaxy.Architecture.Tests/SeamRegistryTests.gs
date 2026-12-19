@@ -16,6 +16,7 @@ public class SeamRegistryTests {
 
         public prop FeatureId string -> id
         public prop Kind string -> id
+        public func RegisterNativeHandlers(registry NativeHandlerRegistry) { }
     }
 
     private func RequiredExcept(omit string) SeamRegistry {

@@ -29,6 +29,12 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "ReadinessAliasesShareResource"
   },
+  "S02-008": {
+    "sliceId": "P02.02",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FramedJsonRpcConnectionTests",
+    "testMethod": "EarlierFramesAreAnsweredBeforeTheExactContentTypeError"
+  },
   "S02-014": {
     "sliceId": "P02.04",
     "testAssembly": "Galaxy.Architecture.Tests",
@@ -40,6 +46,12 @@
     "testAssembly": "Galaxy.Architecture.Tests",
     "testType": "Galaxy.Architecture.Tests.RequestPipelineTests",
     "testMethod": "GeneratedLocalAuthorityDoesNotGrantNetworkCallersAccess"
+  },
+  "S02-021": {
+    "sliceId": "P02.02",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.FramedJsonRpcConnectionTests",
+    "testMethod": "ProtocolLimitWinsOverBudgetAndClosesAfterOneFinalFrame"
   },
   "S03-001": {
     "sliceId": "P03.11",

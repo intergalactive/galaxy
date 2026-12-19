@@ -92,7 +92,10 @@ public class NoticeAndLayoutTests {
         let root = RepoPaths.FindRepoRoot()
 
         let baseRefs = ReadProjectReferences(Path.Combine(root, "src", "Galaxy.Base", "Galaxy.Base.gsproj"))
-        Assert.Empty(baseRefs)
+        Assert.Equal([]string{"Galaxy.Base.Strings"}, baseRefs)
+
+        let stringsRefs = ReadProjectReferences(Path.Combine(root, "src", "Galaxy.Base.Strings", "Galaxy.Base.Strings.gsproj"))
+        Assert.Empty(stringsRefs)
 
         let coreRefs = ReadProjectReferences(Path.Combine(root, "src", "Galaxy.Runtime.Core", "Galaxy.Runtime.Core.gsproj"))
         Assert.Equal([]string{"Galaxy.Base", "Galaxy.Base.Strings", "Galaxy.Contracts"}, coreRefs)

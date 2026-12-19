@@ -4,6 +4,7 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>galaxy</AssemblyName>
     <RootNamespace>Galaxy.Cli</RootNamespace>
+    <GalaxyNativeEntryPoint>true</GalaxyNativeEntryPoint>
   </PropertyGroup>
 
   <ItemGroup>

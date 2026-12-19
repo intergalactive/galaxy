@@ -190,6 +190,8 @@ public class ClockHookTests {
         buildOptions.Arguments.Add(Path.Combine(root, "src", "Galaxy.Base", "Galaxy.Base.gsproj"))
         buildOptions.Arguments.Add("-c")
         buildOptions.Arguments.Add("Release")
+        buildOptions.Arguments.Add("-f")
+        buildOptions.Arguments.Add("net11.0")
         buildOptions.Arguments.Add("-p:GalaxyTestHooks=true")
         buildOptions.Arguments.Add("--nologo")
         buildOptions.Arguments.Add("-nr:false")

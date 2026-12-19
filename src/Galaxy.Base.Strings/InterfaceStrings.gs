@@ -5,6 +5,8 @@ import System.Collections.Generic
 
 public shared class StringKeys {
     public let S01_001 string = "S01-001"
+    public let S02_008 string = "S02-008"
+    public let S02_021 string = "S02-021"
     public let S16_012 string = "S16-012"
     public let S16_021 string = "S16-021"
     public let S16_022 string = "S16-022"
@@ -23,9 +25,12 @@ public shared class InterfaceStrings {
         StringEntry("S02-003", "Unhandled method <method>", "", []SlotBinding{SlotBinding("method", "method")}),
         StringEntry("S02-004", "Session not found for sessionId: <id>", "", []SlotBinding{SlotBinding("id", "id")}),
         StringEntry.Alias("S02-007", StringKeys.S01_001),
+        StringEntry(StringKeys.S02_008, "Unsupported Content-Type '<value>'; expected application/json, application/vscode-jsonrpc; charset=utf-8 or application/msgpack",
+            "", []SlotBinding{SlotBinding("value", "value")}),
         StringEntry("S02-014", "OFFLINE"),
         StringEntry("S02-018", "<method> needs a local connection: stdio, the user-only local socket, or the connection that started the runtime.",
             "", []SlotBinding{SlotBinding("method", "method")}),
+        StringEntry(StringKeys.S02_021, []string{"Message nesting exceeds 1000 levels", "Message id exceeds 4096 bytes"}),
         StringEntry.Alias("S03-001", StringKeys.S18_019),
         StringEntry.Literal("S06-003", "<tool result has no content this model can read>"),
         StringEntry.Alias("S06-004", "S18-013"),

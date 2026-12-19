@@ -4,6 +4,7 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>galaxy-runtime</AssemblyName>
     <RootNamespace>Galaxy.Runtime.Host</RootNamespace>
+    <GalaxyNativeEntryPoint>true</GalaxyNativeEntryPoint>
   </PropertyGroup>
 
   <ItemGroup>

@@ -22,13 +22,13 @@ the flags used by a model run already in progress.
   and filesystem validation belong to startup; the model does not probe paths
   or derive a home or log directory.
 - [OperationalKnobEnvironment](../../src/Galaxy.Base/Configuration/OperationalKnobEnvironment.gs)
-  reads only the allowlisted runtime-owned knobs; the .NET runtime reads its
-  own GC heap limit. A parameterless redaction trigger forwards known secret
-  values only to a set-once process-wide sink. Before the filter is wired,
+  implements the process environment boundary. [ADR-0028](0028-environment-knob-registry.md)
+  supplies its allowlist and routes operational reads, including the test-clock
+  handshake and its Release rejection, through the typed registry. The .NET
+  runtime reads its own GC heap limit. A parameterless redaction trigger
+  forwards known secret values only to a set-once process-wide sink. Before the filter is wired,
   the trigger does nothing, and no product code may register a sink. The
-  existing [test-clock handshake](0002-deterministic-test-harness-and-clock-hook.md)
-  has its own fixed-name read, including Release's rejection of the test hook.
-  Containment keeps its inherited environment snapshot private and permits
+  containment layer keeps its inherited environment snapshot private and permits
   access only at the subprocess launch and supervisor handoff sites. An
   [IL gate](../../test/Galaxy.Architecture.Tests/ExplicitConfigurationGuard.gs)
   enforces those call sites and forbids runtime code from reading the

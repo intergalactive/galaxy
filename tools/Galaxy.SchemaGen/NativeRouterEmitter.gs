@@ -10,12 +10,15 @@ import System.Text.Json
 
 internal class NativeRouterEmitter {
     private let references ApiReferences
-    private let buildOptions BuildOptions = BuildOptions{SchemaRegistry: SchemaRegistry(), Dialect: Dialect.Draft201909}
-    private let schemaRoot Lazy[JsonSchema]
+    private let buildOptions BuildOptions = BuildOptions{
+        SchemaRegistry: SchemaRegistry{Fetch: (_, _) -> nil},
+        Dialect: Dialect.Draft201909
+    }
+    private let resourceUris Lazy[Dictionary[string, Uri]]
 
     internal init(api JsonElement, references ApiReferences) {
         this.references = references
-        schemaRoot = Lazy[JsonSchema](() -> JsonSchema.Build(api, buildOptions))
+        resourceUris = Lazy[Dictionary[string, Uri]](() -> RegisterResources(api))
     }
 
     internal func Emit(methods []RpcLeaf) string {
@@ -99,25 +102,42 @@ internal class NativeRouterEmitter {
     }
 
     private func NullSelector(schema JsonElement) string {
-        let path = references.PathOf(schema)
-        let pointer = string.Join("/", path.Substring(path.IndexOf('#') + 1).Split('/').Select(Uri.EscapeDataString))
-        if !MatchesNull(path, pointer) {
-            return ", branchMatch: NativeParamBranchMatch.NonNull"
-        }
-        // The wire-shape hint can still rule out non-null values; it never decides whether null matches.
-        if AnalyzeNull(references, schema, nil, HashSet[(JsonElement, JsonElement?)]()) == NullRule.Only {
-            return ", branchMatch: NativeParamBranchMatch.NullOnly"
+        try {
+            if (DeclaredTypes.ForWire(references, schema, nil) & DeclaredTypes.Null) == 0 || !MatchesNull(schema) {
+                return ", branchMatch: NativeParamBranchMatch.NonNull"
+            }
+            // The wire-shape hint can still rule out non-null values; it never decides whether null matches.
+            if AnalyzeNull(references, schema, nil, HashSet[(JsonElement, JsonElement?)]()) == NullRule.Only {
+                return ", branchMatch: NativeParamBranchMatch.NullOnly"
+            }
+        } catch (Exception) {
+            // An indeterminate branch keeps its restriction, including for null.
         }
         return ""
     }
 
-    private func MatchesNull(path string, pointer string) bool {
-        try {
-            let branch = JsonSchemaBuilder().Ref(Uri(schemaRoot.Value.BaseUri, "#$pointer")).Build(buildOptions)
-            return branch.Evaluate(JsonElement.Parse("null"), EvaluationOptions{OutputFormat: OutputFormat.Flag}).IsValid
-        } catch (e JsonSchemaException) {
-            throw InvalidDataException("$path: cannot evaluate null for admission: ${e.Message}", e)
+    private func RegisterResources(api JsonElement) Dictionary[string, Uri] {
+        let paths = Dictionary[string, Uri](StringComparer.Ordinal)
+        let rootPath = references.PathOf(api)
+        let retrievalUri = Uri("https://galaxy.invalid/api.schema.json")
+        let rootUri = Uri(retrievalUri, Text(api, "$$id"))
+        buildOptions.SchemaRegistry.Register(JsonElementBaseDocument(api, rootUri))
+        paths.Add(rootPath, rootUri)
+        for (resource, path, parent) in references.EmbeddedResources {
+            if paths.TryGetValue(parent, out let baseUri) && Uri.TryCreate(baseUri, Text(resource, "$$id"), out let uri) {
+                buildOptions.SchemaRegistry.Register(JsonElementBaseDocument(resource, uri))
+                paths.Add(path, uri)
+            }
         }
+        return paths
+    }
+
+    private func MatchesNull(schema JsonElement) bool {
+        let resource = references.ResourceOf(schema)
+        let path = references.PathOf(schema)
+        let pointer = string.Join("/", path.Substring(resource.Length).Split('/').Select(Uri.EscapeDataString))
+        let branch = JsonSchemaBuilder().Ref(Uri(resourceUris.Value[resource], "#$pointer")).Build(buildOptions)
+        return branch.Evaluate(JsonElement.Parse("null"), EvaluationOptions{OutputFormat: OutputFormat.Flag}).IsValid
     }
 
     private func Tag(schema JsonElement, references ApiReferences, seen HashSet[JsonElement]) (string?, string?) {

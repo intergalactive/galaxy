@@ -28,8 +28,9 @@ method names in the schema.
   the same JSON Schema validator used by the conformance peer checks whether
   `null` matches each annotated union branch, including opaque branches. A
   separate null arm does not inherit annotations from a branch that rejects
-  `null`. Nested fields use dotted names. The direct in-process door does not
-  require the opt-in.
+  `null`. Evaluation uses only local schema resources; when it cannot decide,
+  the branch's admission restrictions stay in force. Nested fields use dotted
+  names. The direct in-process door does not require the opt-in.
 - The engine computes complete and stable feature lists at registration.
   This build advertises `secrets` only after opt-in. The filter RPC validates
   the entire batch before handing it to the process-owned filter once.

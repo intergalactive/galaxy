@@ -58,9 +58,13 @@ public class GenerationTests {
     }
 
     @Theory
-    @InlineData("\"type\":\"object\"")
-    @InlineData("\"not\":{\"type\":\"null\"}")
-    public func NativeAdmissionMetadataHonorsNullExclusionsOnOpaqueBranches(assertion string) {
+    @InlineData("\"type\":\"object\"", true)
+    @InlineData("\"not\":{\"type\":\"null\"}", true)
+    @InlineData("\"$$ref\":\"urn:galaxy:test:unavailable\",\"type\":\"object\"", true)
+    @InlineData("\"$$ref\":\"urn:galaxy:test:unavailable\"", false)
+    @InlineData("\"$$id\":\"urn:galaxy:test:preview\",\"$$ref\":\"#/$$defs/NonNull\",\"$$defs\":{\"NonNull\":{\"not\":{\"type\":\"null\"}}}", true)
+    @InlineData("\"$$id\":\"preview/opaque.json\",\"$$ref\":\"#/$$defs/NonNull\",\"$$defs\":{\"NonNull\":{\"not\":{\"type\":\"null\"}}}", true)
+    public func NativeAdmissionMetadataHonorsNullExclusionsOnOpaqueBranches(assertion string, excludesNull bool) {
         using let schema = SchemaFixture()
         AddDefinitions(schema, "{\"OpaquePreview\":{\"x-raw-json\":true,\"x-stability\":\"experimental\"," + assertion + "}}")
         let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
@@ -70,9 +74,10 @@ public class GenerationTests {
         let output = Path.Combine(schema.Dir, "generated")
         Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
         let router = File.ReadAllText(Path.Combine(output, "NativeRouter.g.gs"))
+        let selector = if excludesNull { ", branchMatch: NativeParamBranchMatch.NonNull" } else { "" }
         Assert.Contains("NativeParamRule(\"opaquePreview\", false, nil, nil, false, nil, []NativeParamRule{" +
             "NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{" +
-            "NativeParamRule(nil, false, nil, nil, true, nil)}, branchMatch: NativeParamBranchMatch.NonNull)})",
+            "NativeParamRule(nil, false, nil, nil, true, nil)}$selector)})",
             router, StringComparison.Ordinal)
         let dto = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
         Assert.Contains("public prop OpaquePreview JsonElement", dto, StringComparison.Ordinal)

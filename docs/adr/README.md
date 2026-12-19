@@ -68,6 +68,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0047](0047-sdk-stdio-launch.md) | Launch the .NET SDK stdio runtime from validated options | Accepted | 2026-12-19 |
 | [0048](0048-standalone-host-boundary.md) | Standalone host boundary | Accepted | 2026-12-19 |
 | [0049](0049-process-logging-through-redaction.md) | Process logging through redaction | Accepted | 2026-12-19 |
+| [0050](0050-server-shutdown.md) | Engine server shutdown | Accepted | 2026-12-19 |
 | [0051](0051-embedded-host-start.md) | Embedded host start and launch validation | Accepted | 2026-12-19 |
 
 ## Template

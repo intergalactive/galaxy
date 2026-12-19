@@ -22,9 +22,9 @@ internal enum NativeHandlerKind { Server, Session, SessionWithContext }
 
 internal class NativeHandler {
     internal let Kind NativeHandlerKind
-    internal let Body Func[SessionScope?, JsonElement, CancellationToken, Task[JsonElement]]
+    internal let Body Func[ConnectionScope, SessionScope?, JsonElement, CancellationToken, Task[JsonElement]]
 
-    internal init(kind NativeHandlerKind, body Func[SessionScope?, JsonElement, CancellationToken, Task[JsonElement]]) {
+    internal init(kind NativeHandlerKind, body Func[ConnectionScope, SessionScope?, JsonElement, CancellationToken, Task[JsonElement]]) {
         Kind = kind
         Body = body
     }
@@ -41,19 +41,23 @@ public sealed class NativeHandlerRegistry {
 
     public func RegisterServer(method string, body Func[JsonElement, CancellationToken, Task[JsonElement]]) {
         ArgumentNullException.ThrowIfNull(body)
-        Add(method, NativeHandler(NativeHandlerKind.Server, (_, args, token) -> body.Invoke(args, token)))
+        RegisterServerWithConnection(method, (_, args, token) -> body.Invoke(args, token))
+    }
+
+    internal func RegisterServerWithConnection(method string, body Func[ConnectionScope, JsonElement, CancellationToken, Task[JsonElement]]) {
+        Add(method, NativeHandler(NativeHandlerKind.Server, (connection, _, args, token) -> body.Invoke(connection, args, token)))
     }
 
     public func RegisterSession(method string, body Func[JsonElement, JsonElement, CancellationToken, Task[JsonElement]]) {
         ArgumentNullException.ThrowIfNull(body)
-        Add(method, NativeHandler(NativeHandlerKind.Session, (session, args, token) -> body.Invoke(session!!.MirroredState, args, token)))
+        Add(method, NativeHandler(NativeHandlerKind.Session, (_, session, args, token) -> body.Invoke(session!!.MirroredState, args, token)))
     }
 
     public func RegisterSessionWithContext(method string,
             body Func[JsonElement, LocalSessionContext, JsonElement, CancellationToken, Task[JsonElement]]) {
         ArgumentNullException.ThrowIfNull(body)
         Add(method, NativeHandler(NativeHandlerKind.SessionWithContext,
-            (session, args, token) -> body.Invoke(session!!.MirroredState, session!!.LocalContext!!, args, token)))
+            (_, session, args, token) -> body.Invoke(session!!.MirroredState, session!!.LocalContext!!, args, token)))
     }
 
     public func DeclareLeafProvided(methodScope string, method string) {

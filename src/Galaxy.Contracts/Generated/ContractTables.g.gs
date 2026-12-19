@@ -17,6 +17,7 @@ public shared class ContractRouterTable {
         let result = Dictionary[(string, bool), ContractRoute]()
         result.Add(("ping", true), ContractRoute("server", "ping", 1, "public", ContractAccess(false, false, false)))
         result.Add(("runtime.getSchema", true), ContractRoute("server", "runtime.getSchema", 1, "public", ContractAccess(false, false, false)))
+        result.Add(("runtime.shutdown", true), ContractRoute("server", "runtime.shutdown", 1, "public", ContractAccess(false, true, false)))
         result.Add(("secrets.addFilterValues", true), ContractRoute("server", "secrets.addFilterValues", 1, "public", ContractAccess(false, false, false)))
         return result
     }
@@ -37,6 +38,7 @@ public shared class ContractMetadataTable {
         result.Add(("host.event", false), ContractMetadata("experimental", "host", "public", ContractAccess(false, false, false), "engine"))
         result.Add(("ping", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "router"))
         result.Add(("runtime.getSchema", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "router"))
+        result.Add(("runtime.shutdown", true), ContractMetadata("stable", "core", "public", ContractAccess(false, true, false), "router"))
         result.Add(("secrets.addFilterValues", true), ContractMetadata("experimental", "secrets", "public", ContractAccess(false, false, false), "router"))
         result.Add(("status.get", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "engine"))
         return result

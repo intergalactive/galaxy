@@ -324,6 +324,28 @@ public class EmbeddedHostStartTests {
         Assert.Contains("from embedded host", File.ReadAllText(log), StringComparison.Ordinal)
     }
 
+    @Fact
+    public async func HostShutdownDrainsAndReleasesEmbeddedLoggingAfterFinalization() Task {
+        using let temp = TestTempDirectory("embedded-shutdown-logging")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(LoggingFinalizer()))
+        using let stderr = StringWriter()
+        let id = await Start(process, []string{"--data-dir=$data"}, stderr)
+        Assert.NotEqual(0U, id)
+        let engine = process.FindServer(id)!!
+        try {
+            Assert.True(await process.HostShutdownAsync(id).WaitAsync(limit))
+            Assert.False(await process.HostShutdownAsync(id).WaitAsync(limit))
+            Assert.Null(process.FindServer(id))
+            Assert.Null(process.FindHost(engine.HostId))
+            Assert.Contains("embedded finalizer log", stderr.ToString(), StringComparison.Ordinal)
+            Assert.True(process.Logging.TryRegisterStderr(TextWriter.Null))
+            await process.Logging.StopStderrAsync().WaitAsync(limit)
+        } finally {
+            await engine.DisposeAsync().AsTask().WaitAsync(limit)
+        }
+    }
+
     @OsTheory(TestOs.Windows, "Exercises Windows environment key canonicalization.")
     @InlineData("info")
     @InlineData("error")
@@ -450,5 +472,15 @@ public class EmbeddedHostStartTests {
     private class StartRegistrar(onRegister Action) : INativeHandlerRegistrar {
         public prop FeatureId string -> "launch-test"
         public func RegisterNativeHandlers(registry NativeHandlerRegistry) -> onRegister()
+    }
+
+    private class LoggingFinalizer : SessionHost, IHostProtocolEngine {
+        public prop FeatureId string -> "launch-finalizer-test"
+        public func CreateSessionHost() SessionHost -> this
+
+        internal override func FinalizeServerShutdownAsync(engine EngineScope) Task {
+            engine.Process.Logging.Write(RuntimeLogLevel.Info, "embedded.test", "embedded finalizer log")
+            return Task.CompletedTask
+        }
     }
 }

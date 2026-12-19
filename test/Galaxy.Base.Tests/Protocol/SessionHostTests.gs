@@ -93,7 +93,7 @@ public class SessionHostTests {
         let notEnabled = await Assert.ThrowsAsync[StructuredRequestException](() ->
             process.SessionHost.SendPromptAsync(attachment, HostRequestKind.UserInputCallback, args, CancellationToken.None))
         Assert.Equal(RequestErrorCode.ExperimentalNotEnabled, notEnabled.Error.Code)
-        connection.CompleteHandshake(nil, Array.Empty[string](), nil, true)
+        connection.RecordHandshakeClient(nil, Array.Empty[string](), nil, true)
         let pending = process.SessionHost.SendPromptAsync(attachment, HostRequestKind.UserInputCallback,
             args, CancellationToken.None)
         let frame = await peer.ReadAsync(watchdog)

@@ -54,7 +54,8 @@ transport switches or process lifecycle.
   standalone log setup reserve sink slots before doing filesystem work
   outside the logging lock. Failed construction releases sink reservations
   before returning and leaves the previous logger unchanged. Embedded engine
-  cleanup drains the sinks that startup registered. The existing executable's
+  cleanup drains the sinks that startup registered. Explicit host shutdown
+  drains them after host finalization and the event flush. The existing executable's
   serving and shutdown integration remain separate.
 
 ## Spec gaps and conservative choices

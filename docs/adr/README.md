@@ -41,6 +41,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0019](0019-launch-configuration-and-feature-flags.md) | Explicit launch configuration and feature flags | Accepted | 2026-12-18 |
 | [0022](0022-protocol-classifier-outbound-writer-and-limits.md) | Shared JSON-RPC Classifier, Outbound Writer, and Limits | Accepted | 2026-12-17 |
 | [0023](0023-dotnet-sdk-options-validation-and-errors.md) | .NET SDK Package, Options Validation, and Errors | Accepted | 2026-12-18 |
+| [0024](0024-content-length-and-ndjson-framing.md) | Content-Length and NDJSON framing | Accepted | 2026-12-18 |
 | [0027](0027-generated-router-and-native-handler-registry.md) | Generated Router and Native Handler Registry | Accepted | 2026-12-18 |
 | [0032](0032-shared-atomic-file-writer.md) | Shared atomic file writer | Accepted | 2026-12-17 |
 | [0033](0033-macos-pty-cleanup-confirmation.md) | macOS PTY cleanup confirmation | Proposed | 2026-12-17 |

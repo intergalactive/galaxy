@@ -6,6 +6,7 @@ import Galaxy.Testing.Common
 import System
 import System.IO
 import System.Linq
+import System.Text.Json
 import System.Text.RegularExpressions
 import System.Threading.Tasks
 import Xunit
@@ -16,6 +17,31 @@ public class NativeCatalogTests {
 
     public init(output ITestOutputHelper) {
         this.output = output
+    }
+
+    @Theory
+    @InlineData("src", "galaxy-runtime", "linux-x64", "RuntimeIdentifiers")
+    @InlineData("src", "galaxy-runtime", "win-arm64", "RuntimeIdentifier")
+    @InlineData("src", "Galaxy.Cli", "linux-x64", "RuntimeIdentifiers")
+    @InlineData("src", "Galaxy.Cli", "win-arm64", "RuntimeIdentifier")
+    @InlineData("tools", "IdentityProbe", "linux-x64", "RuntimeIdentifiers")
+    @InlineData("tools", "IdentityProbe", "win-arm64", "RuntimeIdentifier")
+    public async func NativeEntryPointRidRestoreOnlyIncludesNet11BaseAssets(group string, name string, rid string, ridProperty string) Task {
+        using let directory = TestTempDirectory("native-restore-graph")
+        let projectFile = Path.Combine(RepoPaths.FindRepoRoot(), group, name, "$name.gsproj")
+        let graphPath = directory.ChildPath("restore.json")
+        let _ = await FixtureTools.Run(RepoPaths.ResolveDotnetPath(), []string{
+            "msbuild", projectFile, "-t:GenerateRestoreGraphFile", "-nr:false",
+            "-p:UseArtifactsOutput=true", "-p:ArtifactsPath=${directory.Path}",
+            "-p:RestoreGraphOutputPath=$graphPath", "-p:${ridProperty}=$rid", "-p:PublishAot=true"
+        })
+        using let graph = JsonDocument.Parse(File.ReadAllText(graphPath))
+        let projects = graph.RootElement.GetProperty("projects")
+        for library in []string{"Galaxy.Base", "Galaxy.Base.Strings"} {
+            let project = projects.EnumerateObject().Single(entry -> Path.GetFileNameWithoutExtension(entry.Name) == library).Value
+            Assert.Equal("net11.0", project.GetProperty("frameworks").EnumerateObject().Single().Name)
+            Assert.True(project.GetProperty("runtimes").TryGetProperty(rid, out _))
+        }
     }
 
     @Fact

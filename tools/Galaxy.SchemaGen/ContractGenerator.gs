@@ -149,7 +149,8 @@ func IsNonAssertingSchemaKeyword(schema JsonElement, name string) bool {
     return switch name {
         case "if" or "then" or "else": !HasApplicableConditional(schema)
         case "$$comment" or "title" or "description" or "examples" or "default" or "deprecated" or "readOnly" or "writeOnly" or
-             "contentEncoding" or "contentMediaType" or "contentSchema" or "x-secret" or "x-stability" or "x-feature": true
+             "contentEncoding" or "contentMediaType" or "contentSchema" or "x-secret" or "x-stability" or "x-feature" or
+             "x-raw-json": true
         default: false
     }
 }
@@ -296,6 +297,10 @@ internal class ObjectShape {
         }
     }
 
+    private func ShapeTarget(schema JsonElement, keyword string, anchor JsonElement?) JsonElement? ->
+        if protocolAssertions { AssertionTarget(references, schema, keyword, anchor) }
+        else { Target(references, schema, keyword, anchor) }
+
     private func Collect(
         schema JsonElement, inheritedAnchor JsonElement?, required bool, alternative bool, conditional bool = false
     ) (bool, bool) {
@@ -324,9 +329,7 @@ internal class ObjectShape {
         var mixed = false
         for keyword in []string{"$$ref", "$$recursiveRef"} {
             if Field(schema, keyword).ValueKind == JsonValueKind.String {
-                let target JsonElement? = if protocolAssertions { AssertionTarget(references, schema, keyword, anchor) }
-                                          else { Target(references, schema, keyword, anchor) }
-                if let resolved = target {
+                if let resolved = ShapeTarget(schema, keyword, anchor) {
                     let (partOpen, partMixed) = Collect(resolved, anchor, required, alternative, conditional)
                     openExtras = openExtras && partOpen
                     mixed = mixed || partMixed
@@ -518,7 +521,8 @@ internal class ObjectShape {
         schema JsonElement, inheritedAnchor JsonElement?, summary MapChoiceScope,
         path HashSet[(JsonElement, JsonElement?)], includeChoices bool = true
     ) {
-        if (DeclaredTypes.ForWire(references, schema, inheritedAnchor) & DeclaredTypes.Object) == 0 {
+        if opaqueRaw && IsRawJson(schema) { return }
+        if (DeclaredTypes.ForWire(references, schema, inheritedAnchor, opaqueRaw: opaqueRaw) & DeclaredTypes.Object) == 0 {
             summary.AllowsObject = false
             return
         }
@@ -541,7 +545,9 @@ internal class ObjectShape {
             }
             for keyword in []string{"$$ref", "$$recursiveRef"} {
                 if Field(schema, keyword).ValueKind == JsonValueKind.String {
-                    CollectMapChoice(Target(references, schema, keyword, anchor), anchor, summary, path, includeChoices)
+                    if let target = ShapeTarget(schema, keyword, anchor) {
+                        CollectMapChoice(target, anchor, summary, path, includeChoices)
+                    }
                 }
             }
             for key in []string{"allOf", "oneOf", "anyOf"} {

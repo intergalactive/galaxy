@@ -665,7 +665,7 @@ func TypeKey(references ApiReferences, site JsonElement, inheritedAnchor JsonEle
     var anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
     // Follow bare aliases, not the reference inside the effective shape.
     // FollowSchema has already checked for alias cycles at the caller.
-    while !HasShapeSiblings(schema) {
+    while !IsRawJson(schema) && !HasShapeSiblings(schema) {
         let keyword = ReferenceKeyword(schema)
         if keyword == "" {
             break
@@ -852,7 +852,7 @@ func NumericRepresentationAlongReferences(references ApiReferences, site JsonEle
     var schema = site
     var anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
     let seen = HashSet[(JsonElement, JsonElement?)]()
-    while seen.Add((schema, anchor)) {
+    while !IsRawJson(schema) && seen.Add((schema, anchor)) {
         let representation = ExplicitNumericRepresentation(schema)
         if representation != "" {
             return representation

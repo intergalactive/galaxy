@@ -55,9 +55,13 @@ func EventTag(references ApiReferences, container JsonElement, branch JsonElemen
        HasDiscriminatorMapConstraint(references, branch, anchor, name) {
         return StringLiteralResolution(StringLiteralState.Unsupported, nil)
     }
-    return ResolveDiscriminator(references, ObjectShape(references, container, unconditionalOnly: true),
-        ObjectShape(references, branch, anchor, unconditionalOnly: true), name)
+    return ResolveDiscriminator(references, ProtocolEventShape(references, container, unconditionalOnly: true),
+        ProtocolEventShape(references, branch, anchor, unconditionalOnly: true), name)
 }
+
+func ProtocolEventShape(references ApiReferences, schema JsonElement, anchor JsonElement? = nil,
+                        unconditionalOnly bool = false) ObjectShape ->
+    ObjectShape(references, schema, anchor, unconditionalOnly: unconditionalOnly, protocolAssertions: true)
 
 // Resolve the declarations once so lint and the SDK union see exactly the same cases.
 internal data class PublicEventCase(Payload JsonElement, Anchor JsonElement?, Envelope JsonElement,
@@ -97,13 +101,13 @@ internal class EventCatalog {
             CheckContainer(references, container, envelope, "$path$location", errors)
         }
         let (writer, writerLocation, _) = SpecialEventDefinition(root, "SessionEventWriterEnvelope")
-        CheckNames(ObjectShape(references, writer, protocolAssertions: true), "$path$writerLocation", errors)
+        CheckNames(ProtocolEventShape(references, writer), "$path$writerLocation", errors)
         CheckContainer(references, root, envelope, path, errors)
     }
 
     private func CheckContainer(references ApiReferences, container JsonElement, envelope JsonElement, path string, errors List[string]) {
         CheckBranches(references, container, envelope, path, errors)
-        CheckNames(ObjectShape(references, container, protocolAssertions: true), path, errors)
+        CheckNames(ProtocolEventShape(references, container), path, errors)
     }
 
     private func CheckBranches(references ApiReferences, container JsonElement, envelope JsonElement, path string, errors List[string]) {
@@ -116,9 +120,9 @@ internal class EventCatalog {
             index++
             let tag = EventTag(references, container, branch, "type").Value
             let anchor = references.UpdateDynamicAnchor(container, nil)
-            let shape = ObjectShape(references, container, unconditionalOnly: true)
+            let shape = ProtocolEventShape(references, container, unconditionalOnly: true)
             shape.Include(branch, anchor)
-            let branchShape = ObjectShape(references, branch, anchor)
+            let branchShape = ProtocolEventShape(references, branch, anchor)
             let payloadShape = if shape.Fields.ContainsKey("data") { shape } else { branchShape }
             if tag == nil || tag == "" || !payloadShape.Fields.TryGetValue("data", out let payload) {
                 errors.Add("SG031 $here: session event branches require an unambiguous type discriminator and data.")
@@ -219,7 +223,7 @@ internal class EventCatalog {
     private func CheckNarrowings(references ApiReferences, tag string, node JsonElement, anchor JsonElement?, path string,
                                 errors List[string], visited HashSet[(JsonElement, JsonElement?)]) {
         if !visited.Add((node, anchor)) { return }
-        let data = ObjectShape(references, node, anchor, unconditionalOnly: true, protocolAssertions: true)
+        let data = ProtocolEventShape(references, node, anchor, unconditionalOnly: true)
         if EventProtocolV1.Narrowings.TryGetValue(tag, out let fields) {
             CheckFields(references, tag, data, fields, path, errors)
         }
@@ -290,13 +294,12 @@ internal class EventCatalog {
             }
         }
         if !hasVariants {
-            let shape = ObjectShape(references, default(JsonElement), unconditionalOnly: true, protocolAssertions: true)
+            let shape = ProtocolEventShape(references, default(JsonElement), unconditionalOnly: true)
             for (schema, binding) in ancestors {
                 shape.Include(schema, binding)
             }
             let name = if tag == "user.message" { "type" } else { "kind" }
-            let value = IntersectStringLiterals(references, DiscriminatorSites(name, shape),
-                requireLiteral: true, protocolAssertions: true).Value ?? ""
+            let value = IntersectProtocolStringLiterals(references, DiscriminatorSites(name, shape)).Value ?? ""
             if tag == "user.message" {
                 if EventProtocolV1.ExperimentalAttachment(value) && !ExperimentalMarker(references, ancestors) {
                     errors.Add("SG030 $path/$value/x-stability: attachment requires x-stability: 'experimental'.")

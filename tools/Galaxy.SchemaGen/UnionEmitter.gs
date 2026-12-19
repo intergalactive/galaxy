@@ -460,12 +460,12 @@ internal data class KindUnionSite(Anchor JsonElement?, Cases SortedDictionary[st
 
 func ResolveDiscriminator(references ApiReferences, common ObjectShape, branch ObjectShape, name string) StringLiteralResolution {
     let sites = DiscriminatorSites(name, common).Concat(DiscriminatorSites(name, branch))
-    return IntersectStringLiterals(references, sites, requireLiteral: true)
+    return IntersectProtocolStringLiterals(references, sites)
 }
 
 func HasDiscriminatorMapConstraint(
     references ApiReferences, site JsonElement, inheritedAnchor JsonElement?, name string,
-    skipChoice bool = false, requireReferences bool = true
+    skipChoice bool = false
 ) bool {
     let visited = HashSet[(JsonElement, JsonElement?)]()
     let pending = Stack[(JsonElement, JsonElement?)]()
@@ -481,13 +481,8 @@ func HasDiscriminatorMapConstraint(
         }
         for keyword in []string{"$$ref", "$$recursiveRef"} {
             if Field(schema, keyword).ValueKind == JsonValueKind.String {
-                let target JsonElement? = if requireReferences { Target(references, schema, keyword, anchor) }
-                                          else { TryTarget(references, schema, keyword, anchor) }
-                if let resolved = target {
+                if let resolved = AssertionTarget(references, schema, keyword, anchor) {
                     pending.Push((resolved, anchor))
-                } else {
-                    // Without resolution, inference cannot prove the tag is unconstrained.
-                    return true
                 }
             }
         }

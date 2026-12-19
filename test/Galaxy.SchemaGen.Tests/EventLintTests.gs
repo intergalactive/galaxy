@@ -132,7 +132,7 @@ public class EventLintTests {
         using let fixture = SchemaFixture()
         let schema = "\"events\":{\"permission.requested\":{\"stability\":\"stable\",\"properties\":{" +
             "\"permissionRequest\":{\"x-raw-json\":true,\"allOf\":[{\"properties\":{\"stdinFor\":{}}}," +
-            "{\"$keyword\":[{\"properties\":{\"kind\":{\"const\":\"shell\",\"$$ref\":\"external.json\"}}}]}]}}}}"
+            "{\"$keyword\":[{\"properties\":{\"kind\":{\"x-raw-json\":true,\"const\":\"shell\",\"$$ref\":\"external.json\"}}}]}]}}}}"
         Write(fixture, schema)
         fixture.Reject("SG030", "shell/stdinFor")
         Write(fixture, schema.Replace("\"stdinFor\":{}", "\"stdinFor\":{\"x-stability\":\"experimental\"}"))
@@ -145,6 +145,9 @@ public class EventLintTests {
         let file = Path.Combine(fixture.Dir, "session-events.schema.json")
         let root = JsonNode.Parse(File.ReadAllText(file))!!
         let definitions = root["definitions"]!!
+        root["$$ref"] = JsonValue.Create("#/definitions/OpaqueRoot")
+        definitions["OpaqueRoot"] = JsonNode.Parse(
+            "{\"x-raw-json\":true,\"anyOf\":[{\"$$ref\":\"external.json\"},{\"type\":\"object\"}]}")
         definitions["SessionResumeRecord"]!!["properties"]!!["data"] =
             JsonNode.Parse("{\"x-raw-json\":true,\"$$ref\":\"https://example.test/resume\"}")
         definitions["SessionErrorRecord"]!!["properties"]!!["data"] = JsonNode.Parse(

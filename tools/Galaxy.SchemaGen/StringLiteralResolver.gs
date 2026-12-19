@@ -8,13 +8,8 @@ internal enum StringLiteralState { Absent, Literal, Conflict, Unsupported }
 
 internal data class StringLiteralResolution(State StringLiteralState, Value string?)
 
-func ResolveStringLiteral(references ApiReferences, node JsonElement, inheritedAnchor JsonElement?) StringLiteralResolution {
-    return IntersectStringLiterals(references, [](JsonElement, JsonElement?){(node, inheritedAnchor)})
-}
-
-func IntersectStringLiterals(
-    references ApiReferences, sites IEnumerable[(JsonElement, JsonElement?)], requireLiteral bool = false,
-    protocolAssertions bool = false
+func IntersectProtocolStringLiterals(
+    references ApiReferences, sites IEnumerable[(JsonElement, JsonElement?)]
 ) StringLiteralResolution {
     // Intersect singleton constraints in unconditional refs and allOf only.
     // A literal in one oneOf/anyOf arm does not constrain the whole value or exclude null.
@@ -23,7 +18,6 @@ func IntersectStringLiterals(
     var literal = default(JsonElement)
     var conflict = false
     var unsupported = false
-    var hasStringCandidate = false
     var dualReference = false
     while pending.TryPop(out let site) {
         var schema = site.Item1
@@ -49,7 +43,6 @@ func IntersectStringLiterals(
             } else { default(JsonElement) }
             for constraint in []JsonElement{constant, singleton} {
                 if constraint.ValueKind != JsonValueKind.Undefined {
-                    hasStringCandidate = hasStringCandidate || constraint.ValueKind == JsonValueKind.String
                     if literal.ValueKind == JsonValueKind.Undefined {
                         literal = constraint
                     } else if !JsonElement.DeepEquals(literal, constraint) {
@@ -66,8 +59,7 @@ func IntersectStringLiterals(
             if keyword == "" {
                 break
             }
-            let target JsonElement? = if protocolAssertions { AssertionTarget(references, schema, keyword, anchor) }
-                                      else { Target(references, schema, keyword, anchor) }
+            let target = AssertionTarget(references, schema, keyword, anchor)
             if let resolved = target { schema = resolved } else { break }
             inherited = anchor
         }
@@ -78,9 +70,7 @@ func IntersectStringLiterals(
     if conflict {
         return StringLiteralResolution(StringLiteralState.Conflict, nil)
     }
-    // Schema forms without a string candidate use ordinary DTO inference.
-    // A discriminator, unlike an ordinary field, must establish a candidate.
-    if unsupported && (requireLiteral || hasStringCandidate) {
+    if unsupported {
         return StringLiteralResolution(StringLiteralState.Unsupported, nil)
     }
     return if literal.ValueKind == JsonValueKind.String {

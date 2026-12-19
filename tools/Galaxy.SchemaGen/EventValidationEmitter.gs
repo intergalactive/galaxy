@@ -143,7 +143,7 @@ internal class EventValidationEmitter {
     private func EffectiveNumericRepresentation(schema JsonElement, anchor JsonElement?, wire string = "") string {
         if IsRawJson(schema) { return "" }
         let aliases = EventSites(references, schema, anchor, opaqueRaw: true, requireReferences: false)
-        if aliases.Any(site -> ReferenceKeyword(site.Item1) != "" &&
+        if aliases.Any(site -> !IsRawJson(site.Item1) && ReferenceKeyword(site.Item1) != "" &&
                               TryTarget(references, site.Item1, ReferenceKeyword(site.Item1), site.Item2) == nil) {
             return ""
         }

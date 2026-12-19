@@ -23,6 +23,22 @@
       "terminal": "eof"
     },
     {
+      "name": "content-length-over-runtime-body-limit",
+      "framing": "content-length",
+      "wire": "Content-Length: 268435457\r\n\r\n",
+      "frames": [],
+      "terminal": "fatal",
+      "message": "Content-Length exceeds the decoder's body limit."
+    },
+    {
+      "name": "content-length-at-runtime-body-limit-accepts-header",
+      "framing": "content-length",
+      "wire": "Content-Length: 268435456\r\n\r\n",
+      "frames": [],
+      "terminal": "fatal",
+      "message": "Unexpected end of stream in the Content-Length body."
+    },
+    {
       "name": "negative-length",
       "framing": "content-length",
       "wire": "Content-Length: -1\r\n\r\n",

@@ -170,15 +170,21 @@ public class SdkRpcCallbacksTests {
         } finally { await peer.FinishAsync() }
     }
 
-    @Fact
-    public async func CallbackResultSerializerFailureIsLocalButCallbackPipeFailureIsTerminal() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func CallbackResultFailureIsLocalButCallbackPipeFailureIsTerminal(overCap bool) Task {
         let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?] =
             (_, _, _) -> Task.FromResult(JsonElement.Parse("true"))
         let serializer Func[SdkCancellationId.SdkCallbackReply, []uint8] = reply -> {
-            if reply.Id.ValueKind == JsonValueKind.String { throw NotSupportedException("Injected callback serializer failure") }
+            if reply.Id.ValueKind == JsonValueKind.String {
+                if overCap { return [257]uint8 }
+                throw NotSupportedException("Injected callback serializer failure")
+            }
             return JsonSerializer.SerializeToUtf8Bytes(reply, SdkJsonContext.Outgoing.SdkCallbackReply)
         }
-        let peer = RequestPeer(FramingKind.ContentLength, dispatch: dispatch, callbackSerializer: serializer)
+        let peer = RequestPeer(FramingKind.ContentLength, dispatch: dispatch, callbackSerializer: serializer,
+            maxOutboundBodyBytes: overCap ? 256 : Limits.MaxContentLengthBodyBytes)
         try {
             let outbound = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
             let id = (await peer.ReadAsync()).GetProperty("id").GetRawText()

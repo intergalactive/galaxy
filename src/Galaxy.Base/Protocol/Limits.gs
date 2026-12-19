@@ -13,7 +13,7 @@ public shared class Limits {
     public const MaxHeaderBlockBytes int32 = 64 * 1024
     public const MaxWebSocketUpgradeHeaderBytes int32 = 64 * 1024
     public const MaxNdjsonLineBytes int32 = 256 * 1024 * 1024
-    internal const MaxContentLengthStagingBytes int32 = 256 * 1024 * 1024
+    public const MaxContentLengthBodyBytes int32 = 256 * 1024 * 1024
     public const MaxWebSocketMessageBytes int32 = 256 * 1024 * 1024
     public const MaxJsonNestingDepth int32 = 1_000
     public const MaxRawRequestIdBytes int32 = 4_096

@@ -21,7 +21,8 @@ public class FramingCodecTests {
             let kind = ReadFraming(vector)
             using let stream = MemoryStream(wire)
             let pipe = PipeReader.Create(stream)
-            let codec = FramingSelector.Create(kind, pipe)
+            let codec IFrameCodec = kind == FramingKind.ContentLength ?
+                ContentLengthCodec(pipe, Limits.MaxContentLengthBodyBytes) : FramingSelector.Create(kind, pipe)
             try {
                 for expected in vector.GetProperty("frames").EnumerateArray() {
                     let result = await codec.ReadNextAsync(CancellationToken.None)

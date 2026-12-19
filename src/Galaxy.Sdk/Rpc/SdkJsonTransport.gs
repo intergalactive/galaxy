@@ -17,13 +17,16 @@ internal class SdkJsonTransport {
     private let output PipeWriter
     private let framing FramingKind
     private let decodeBody Func[ReadOnlyMemory[uint8], JsonElement]?
+    private let maxOutboundBodyBytes int32
 
     internal init(input PipeReader, output PipeWriter, framing FramingKind,
-                  decodeBody Func[ReadOnlyMemory[uint8], JsonElement]? = nil) {
+                  decodeBody Func[ReadOnlyMemory[uint8], JsonElement]? = nil,
+                  maxOutboundBodyBytes int32 = Limits.MaxContentLengthBodyBytes) {
         codec = FramingSelector.Create(framing, input)
         this.output = output ?? throw ArgumentNullException(nameof(output))
         this.framing = framing
         this.decodeBody = decodeBody
+        this.maxOutboundBodyBytes = maxOutboundBodyBytes
     }
 
     internal async func ReadAsync(cancellationToken CancellationToken,
@@ -58,7 +61,17 @@ internal class SdkJsonTransport {
 
     // The ordered writer serializes under the outgoing depth policy before committing bytes.
     internal func WriteJsonAsync(bytes []uint8, cancellationToken CancellationToken) ValueTask[FlushResult] ->
-        output.WriteAsync(codec.Encode(ReadOnlyMemory[uint8](bytes)), cancellationToken)
+        WriteFrameAsync(PrepareFrame(bytes), cancellationToken)
+
+    internal func PrepareFrame(bytes []uint8) ReadOnlyMemory[uint8] {
+        if framing == FramingKind.ContentLength && bytes.Length > maxOutboundBodyBytes {
+            throw JsonException("The SDK JSON message exceeds the body byte limit.")
+        }
+        return codec.Encode(ReadOnlyMemory[uint8](bytes))
+    }
+
+    internal func WriteFrameAsync(frame ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask[FlushResult] ->
+        output.WriteAsync(frame, cancellationToken)
 
     private func Decode(body ReadOnlyMemory[uint8]) JsonElement {
         ValidateUtf8(body)

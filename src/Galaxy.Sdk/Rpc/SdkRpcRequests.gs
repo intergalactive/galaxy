@@ -195,16 +195,19 @@ internal class SdkRpcRequests {
                     default { }
                 }
             }
-            var bytes []uint8
+            var frame ReadOnlyMemory[uint8]
             var request SdkRequestWrite? = nil
             switch work {
                 case outbound is RequestWrite {
-                    if !TryPrepareRequest(outbound.Work, out bytes) { continue }
+                    if !TryPrepareRequest(outbound.Work, out frame) { continue }
                     request = outbound.Work
                 }
-                case response is CallbackWrite { bytes = PrepareReply(response.Reply, response.Method) }
-                case _ is ParseErrorWrite { bytes = parseError }
-                case _ is InvalidRequestWrite { bytes = invalidRequest }
+                case response is CallbackWrite {
+                    if let prepared = PrepareReply(response.Reply, response.Method) { frame = prepared }
+                    else { continue }
+                }
+                case _ is ParseErrorWrite { frame = transport.PrepareFrame(parseError) }
+                case _ is InvalidRequestWrite { frame = transport.PrepareFrame(invalidRequest) }
                 default { throw InvalidOperationException("Unknown SDK writer item.") }
             }
             // Claim a prepared write against close, without holding the gate during I/O.
@@ -217,7 +220,7 @@ internal class SdkRpcRequests {
                 }
             }
             stop.Token.ThrowIfCancellationRequested()
-            let flush = await transport.WriteJsonAsync(bytes, stop.Token).ConfigureAwait(false)
+            let flush = await transport.WriteFrameAsync(frame, stop.Token).ConfigureAwait(false)
             if flush.IsCompleted || flush.IsCanceled {
                 let error = GalaxyProtocolException("The SDK request output closed.")
                 if Close(stop, error) { throw error }
@@ -226,14 +229,16 @@ internal class SdkRpcRequests {
         }
     }
 
-    private func TryPrepareRequest(work SdkRequestWrite, out bytes []uint8) bool {
+    private func TryPrepareRequest(work SdkRequestWrite, out frame ReadOnlyMemory[uint8]) bool {
         let call = work.Call
-        bytes = Array.Empty[uint8]()
+        frame = ReadOnlyMemory[uint8].Empty
         lock gate { if !IsPending(call) || CancelBeforeAdmissionLocked(call) { return false } }
         if let request = work.Request {
             try {
-                if let serializer = serializeRequest { bytes = serializer.Invoke(request) }
-                else { bytes = JsonSerializer.SerializeToUtf8Bytes(request, SdkJsonContext.Outgoing.SdkOutboundRequest) }
+                let serializer = serializeRequest
+                let bytes = serializer != nil ? serializer.Invoke(request) :
+                    JsonSerializer.SerializeToUtf8Bytes(request, SdkJsonContext.Outgoing.SdkOutboundRequest)
+                frame = transport.PrepareFrame(bytes)
             } catch (ex Exception) {
                 if !IsSerializationFailure(ex) { rethrow }
                 FailRequest(call, ex)
@@ -242,26 +247,31 @@ internal class SdkRpcRequests {
             return true
         }
         let notification = SdkOutboundCancellation(SdkCancellationId(call.Id))
-        bytes = JsonSerializer.SerializeToUtf8Bytes(notification, SdkJsonContext.Outgoing.SdkOutboundCancellation)
+        frame = transport.PrepareFrame(JsonSerializer.SerializeToUtf8Bytes(notification, SdkJsonContext.Outgoing.SdkOutboundCancellation))
         return true
     }
 
-    private func PrepareReply(reply SdkCallbackReply, method string) []uint8 {
+    private func PrepareReply(reply SdkCallbackReply, method string) ReadOnlyMemory[uint8]? {
         let info = SdkJsonContext.Outgoing.SdkCallbackReply
         try {
-            if reply.Error == nil {
-                if let serializer = serializeCallbackResult { return serializer.Invoke(reply) }
-            }
-            return JsonSerializer.SerializeToUtf8Bytes(reply, info)
+            let serializer = serializeCallbackResult
+            let bytes = reply.Error == nil && serializer != nil ? serializer.Invoke(reply) :
+                JsonSerializer.SerializeToUtf8Bytes(reply, info)
+            return transport.PrepareFrame(bytes)
         } catch (ex Exception) {
             if !IsSerializationFailure(ex) { rethrow }
-            return JsonSerializer.SerializeToUtf8Bytes(SdkCallbackReply.Failure(reply.Id, method), info)
+        }
+        try {
+            return transport.PrepareFrame(JsonSerializer.SerializeToUtf8Bytes(SdkCallbackReply.Failure(reply.Id, method), info))
+        } catch (ex Exception) {
+            if !IsSerializationFailure(ex) { rethrow }
+            return nil
         }
     }
 
     private func IsSerializationFailure(error Exception) bool ->
         error is JsonException || error is InvalidOperationException || error is ArgumentException ||
-            error is NotSupportedException
+            error is NotSupportedException || error is InvalidDataException
 
     private async func ReadLoopAsync(stop CancellationTokenSource) Task {
         try {

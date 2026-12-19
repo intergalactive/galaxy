@@ -40,8 +40,7 @@ public class FramedJsonRpcConnectionTests {
         let callbackId = ids.Allocate()
         var cancellations = 0
         let connection = FramedJsonRpcConnection(pipe.Reader, framing, sink, tasks, clock, () -> {}, budget,
-            tryAcceptResponse: ids.TryAcceptResponse, mayAcceptResponse: ids.MayAcceptResponse,
-            failOversizedResponse: (_, _) -> Assert.Fail("In-cap response failed."))
+            tryAcceptResponse: ids.TryAcceptResponse, mayAcceptResponse: ids.MayAcceptResponse)
         let running = connection.RunAsync(message -> {
             if message.Classification is Request {
                 first.SetResult(message)
@@ -753,8 +752,7 @@ public class FramedJsonRpcConnectionTests {
         Assert.True(ids.TryRemove(oldId))
         let framing = FramingKind.Ndjson
         let connection = FramedJsonRpcConnection(pipe.Reader, framing, sink, tasks, clock, () -> {},
-            tryAcceptResponse: ids.TryAcceptResponse, mayAcceptResponse: ids.MayAcceptResponse,
-            failOversizedResponse: (_, _) -> Assert.Fail("Unmatched response failed a call."))
+            tryAcceptResponse: ids.TryAcceptResponse, mayAcceptResponse: ids.MayAcceptResponse)
         let running = connection.RunAsync(message -> Reply(connection, message), CancellationToken.None)
 
         let blobBytes = 2 * 1024 * 1024
@@ -799,42 +797,25 @@ public class FramedJsonRpcConnectionTests {
     }
 
     @Fact
-    public async func OverCapContentLengthScansToTheEndAndKeepsTheConnectionOpen() Task {
+    public async func OverCapContentLengthIsFatalWithoutBodyOrEof() Task {
         let clock = ManualTimeProvider()
         using let tasks = OwnedTaskScope(clock)
         let framing = FramingKind.ContentLength
         let pipe = Pipe(PipeOptions(pauseWriterThreshold: 1L, resumeWriterThreshold: 1L))
         let sink = RecordingSink(false)
-        let ids = RuntimeRequestIds()
-        let callbackId = ids.Allocate()
-        var failures = 0
-        let connection = FramedJsonRpcConnection(pipe.Reader, framing, sink, tasks, clock, () -> {},
-            maxContentLengthStagingBytes: 128, tryAcceptResponse: ids.TryAcceptResponse,
-            mayAcceptResponse: ids.MayAcceptResponse, failOversizedResponse: (id, code) -> {
-                Assert.True(id.TryGetPositiveInt64(out let failedId))
-                Assert.Equal(callbackId, failedId)
-                Assert.Equal(-32603, code)
-                failures += 1
-            })
+        let connection = FramedJsonRpcConnection(pipe.Reader, framing, sink, tasks, clock, () -> {})
         let running = connection.RunAsync(message -> Reply(connection, message), CancellationToken.None)
-        let payload = String('x', 192)
-        let request = FrameText(framing, "{\"jsonrpc\":\"2.0\",\"params\":{\"blob\":\"$payload\"},\"id\":\"late\",\"method\":\"ping\"}")
-        let reply = FrameText(framing, "{\"jsonrpc\":\"2.0\",\"result\":\"$payload\",\"id\":$callbackId}")
-        let notification = FrameText(framing, "{\"jsonrpc\":\"2.0\",\"params\":{\"blob\":\"$payload\"},\"method\":\"update\"}")
-        let nextBody = "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":3}"
-        let atCap = FrameText(framing, nextBody + String(' ', 128 - nextBody.Length))
-        await WriteText(pipe, request.Substring(0, 100))
-        await WriteText(pipe, request.Substring(100) + reply + reply + notification + atCap)
-        pipe.Writer.Complete()
-        using let refused = await ReadReply(sink, framing).WaitAsync(TimeSpan.FromSeconds(10))
-        Assert.Equal("late", refused.RootElement.GetProperty("id").GetString())
-        Assert.Equal(-32603, refused.RootElement.GetProperty("error").GetProperty("code").GetInt32())
-        using let next = await ReadReply(sink, framing).WaitAsync(TimeSpan.FromSeconds(10))
-        AssertResult(next, 3)
-        await running
-        Assert.Equal(1, failures)
-        Assert.False(ids.TryRemove(callbackId))
-        Assert.False(sink.Frames.Reader.TryRead(out _))
+        let timeout = TimeSpan.FromSeconds(10)
+        try {
+            await WriteText(pipe, Request(framing, 3) + "Content-Length: 268435457\r\n\r\n").WaitAsync(timeout)
+            using let earlier = await ReadReply(sink, framing).WaitAsync(timeout)
+            AssertResult(earlier, 3)
+            using let fatal = await ReadReply(sink, framing).WaitAsync(timeout)
+            AssertError(fatal, -32700)
+            Assert.Contains("body limit", fatal.RootElement.GetProperty("error").GetProperty("message").GetString())
+            await running.WaitAsync(timeout)
+            Assert.False(sink.Frames.Reader.TryRead(out _))
+        } finally { pipe.Writer.Complete() }
     }
 
     @Fact

@@ -10,5 +10,10 @@ state. `fatal` is reported once, and no further frames can be read. If present,
 the invalid UTF-8 NDJSON row is still a delimited frame. Optional `rpcError`
 fields specify the JSON-RPC error code once a delimited body is classified.
 
+The Content-Length body-limit vectors exercise the runtime's read policy, not
+the SDK's. They supply only headers: the over-limit case fails immediately,
+whereas at the exact limit the header succeeds and only the missing body
+causes the EOF fault. This checks the boundary without a 256 MiB fixture.
+
 `encode` provides a body and the exact expected wire bytes. The encoding
 defaults to `json`; `msgpack` is valid for Content-Length only.

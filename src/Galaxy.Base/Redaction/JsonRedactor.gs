@@ -100,7 +100,7 @@ internal class JsonRedactor {
                     if let parent = path {
                         child = parent + "/" + i.ToString(CultureInfo.InvariantCulture)
                     }
-                    Write(writer, item, depth, budget, child)
+                    Write(writer, item, depth, budget, child, proxyValue)
                     i++
                 }
                 writer.WriteEndArray()

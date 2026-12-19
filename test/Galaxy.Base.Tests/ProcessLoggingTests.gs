@@ -114,7 +114,8 @@ public class ProcessLoggingTests {
             let fields = JsonElement.Parse("{\"session_id\":\"$id\",\"agent_id\":\"$value\"," +
                 "\"session_event\":false,\"session_message\":\"$value\",\"session_persist\":true,\"$value\":\"$value\"," +
                 "\"proxyUrl\":\"known-canary@known.example\",\"ALL_PROXY\":\"all-field-canary@all.example\"," +
-                "\"FTP_PROXY\":\"ftp-field-canary@ftp.example\",\"HTTPS_PROXY\":\"//u:scheme-relative-canary@relative.example\"," +
+                "\"FTP_PROXY\":\"[\\\"ftp-field-canary@ftp.example\\\",[\\\"nested-array-canary@nested-array.example\\\"]]\"," +
+                "\"HTTPS_PROXY\":\"//u:scheme-relative-canary@relative.example\"," +
                 "\"HTTP_PROXY\":\"\\\"decoded-canary@nested.example\\\"\"," +
                 "\"https://u:overlap-pass@overlap-host.field\":\"overlap key\"}")
             logger.Write(RuntimeLogLevel.Info, "test " + secret,
@@ -169,7 +170,10 @@ public class ProcessLoggingTests {
             Assert.Contains("http://******@fallback.example", output)
             Assert.Contains("FTP_PROXY=http://******@punctuation.example", output)
             Assert.Contains("\"ALL_PROXY\":\"http://******@all.example\"", output)
-            Assert.Contains("\"FTP_PROXY\":\"http://******@ftp.example\"", output)
+            Assert.Contains("http://******@ftp.example", output)
+            Assert.Contains("http://******@nested-array.example", output)
+            Assert.DoesNotContain("ftp-field-canary", output)
+            Assert.DoesNotContain("nested-array-canary", output)
             Assert.Contains("\"HTTPS_PROXY\":\"http://******@relative.example\"", output)
             Assert.Contains("http://******@nested.example", output)
             Assert.DoesNotContain("decoded-canary", output)

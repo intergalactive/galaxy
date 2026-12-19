@@ -21,7 +21,7 @@
 - Redact messages, identifiers, field names and values before structured log
   delivery. Replace URL user info as a whole; do not retain the user name.
   Normalize known proxy fields to `http://` when scheme-less, including within
-  decoded JSON strings. In prose, a password separator or numeric port
+  decoded JSON strings and arrays. In prose, a password separator or numeric port
   identifies a bare proxy authority; an email-like token alone does not.
   Mask through the last `@`, including
   any `=` rather than assuming it separates a label from the username.

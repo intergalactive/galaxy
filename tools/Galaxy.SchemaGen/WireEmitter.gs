@@ -753,7 +753,9 @@ func AnalyzeNull(
     }
     let reference = ReferenceKeyword(schema)
     if reference != "" {
-        rule = IntersectNull(rule, AnalyzeNull(references, Target(references, schema, reference, anchor), anchor, active))
+        if let target = AssertionTarget(references, schema, reference, anchor) {
+            rule = IntersectNull(rule, AnalyzeNull(references, target, anchor, active))
+        }
     }
     for keyword in []string{"allOf", "oneOf", "anyOf"} {
         let branches = Field(schema, keyword)

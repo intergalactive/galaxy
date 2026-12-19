@@ -65,6 +65,9 @@ internal shared class RequestAdmission {
     private func Restricted(rule NativeParamRule, value JsonElement, path string, router NativeRouter,
                             experimental bool) string? {
         if value.ValueKind == JsonValueKind.Undefined { return nil }
+        let isNull = value.ValueKind == JsonValueKind.Null
+        if (isNull && rule.BranchMatch == NativeParamBranchMatch.NonNull) ||
+           (!isNull && rule.BranchMatch == NativeParamBranchMatch.NullOnly) { return nil }
         if let tag = rule.TagKey {
             var actual = value
             if tag.Length > 0 && (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty(tag, out actual)) {

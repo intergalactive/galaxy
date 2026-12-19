@@ -5,6 +5,8 @@ import System
 import System.Collections.Generic
 import System.Linq
 
+public enum NativeParamBranchMatch { Any, NonNull, NullOnly }
+
 public sealed class NativeParamRule {
     public let Member string?
     public let Each bool
@@ -13,9 +15,10 @@ public sealed class NativeParamRule {
     public let Experimental bool
     public let Feature string?
     public let Children IReadOnlyList[NativeParamRule]
+    public let BranchMatch NativeParamBranchMatch
 
     public init(member string?, each bool, tagKey string?, tagValue string?, experimental bool, feature string?,
-                children IEnumerable[NativeParamRule]? = nil) {
+                children IEnumerable[NativeParamRule]? = nil, branchMatch NativeParamBranchMatch = NativeParamBranchMatch.Any) {
         Member = member
         Each = each
         TagKey = tagKey
@@ -23,6 +26,7 @@ public sealed class NativeParamRule {
         Experimental = experimental
         Feature = feature
         Children = Array.AsReadOnly(children?.ToArray() ?? Array.Empty[NativeParamRule]())
+        BranchMatch = branchMatch
     }
 }
 

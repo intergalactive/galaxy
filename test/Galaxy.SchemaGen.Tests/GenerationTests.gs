@@ -35,20 +35,26 @@ public class GenerationTests {
     }
 
     @Fact
-    public func NativeAdmissionMetadataIncludesAnnotationsOnReferencedNullableValues() {
+    public func NativeAdmissionMetadataDistinguishesNullableReferencesFromSeparateNullArms() {
         using let schema = SchemaFixture()
         AddDefinitions(schema, "{\"NullablePreview\":{\"type\":[\"string\",\"null\"],\"x-stability\":\"experimental\"}," +
-            "\"PreviewAlias\":{\"$$ref\":\"#/definitions/NullablePreview\"}}")
+            "\"PreviewAlias\":{\"$$ref\":\"#/definitions/NullablePreview\"}," +
+            "\"PreviewText\":{\"type\":\"string\",\"x-stability\":\"experimental\"}}")
         let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
-        leaf["params"] = JsonNode.Parse(
-            "{\"type\":\"object\",\"properties\":{\"nullablePreview\":{\"$$ref\":\"#/definitions/PreviewAlias\"}}}")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{" +
+            "\"nullablePreview\":{\"$$ref\":\"#/definitions/PreviewAlias\"}," +
+            "\"optionalPreview\":{\"anyOf\":[{\"$$ref\":\"#/definitions/PreviewText\"},{\"type\":\"null\"}]}}}")
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
         let router = File.ReadAllText(Path.Combine(output, "NativeRouter.g.gs"))
         Assert.Contains("NativeParamRule(\"nullablePreview\", false, nil, nil, false, nil, []NativeParamRule{" +
             "NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{" +
-            "NativeParamRule(nil, false, nil, nil, true, nil)", router, StringComparison.Ordinal)
+            "NativeParamRule(nil, false, nil, nil, true, nil)})})", router, StringComparison.Ordinal)
+        Assert.Contains("NativeParamRule(\"optionalPreview\", false, nil, nil, false, nil, []NativeParamRule{" +
+            "NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{" +
+            "NativeParamRule(nil, false, nil, nil, true, nil)}, branchMatch: NativeParamBranchMatch.NonNull)})",
+            router, StringComparison.Ordinal)
     }
 
     @Fact

@@ -173,6 +173,11 @@ public class RequestPipelineTests {
                     NativeParamRule(nil, false, nil, nil, true, nil)
                 })
             }),
+            NativeParamRule("optionalPreview", false, nil, nil, false, nil, []NativeParamRule{
+                NativeParamRule(nil, false, nil, nil, false, nil, []NativeParamRule{
+                    NativeParamRule(nil, false, nil, nil, true, nil)
+                }, branchMatch: NativeParamBranchMatch.NonNull)
+            }),
             NativeParamRule("requiresFeature", false, nil, nil, false, nil, []NativeParamRule{
                 NativeParamRule(nil, false, nil, nil, false, "absent-test-feature")
             })
@@ -205,8 +210,11 @@ public class RequestPipelineTests {
         await host.SendAsync(RequestBody("8", method, "{\"nullablePreview\":null}"))
         Error(await host.ReadAsync(), "8", -32020, "EXPERIMENTAL_NOT_ENABLED",
             "{\"method\":\"fixture.control\",\"field\":\"nullablePreview\"}")
+        await host.SendAsync(RequestBody("9", method, "{\"optionalPreview\":\"preview\"}"))
+        Error(await host.ReadAsync(), "9", -32020, "EXPERIMENTAL_NOT_ENABLED",
+            "{\"method\":\"fixture.control\",\"field\":\"optionalPreview\"}")
         Assert.Equal(0, calls)
-        await host.SendAsync(RequestBody("4", method, "{\"options\":{\"kind\":\"normal\"},\"future\":true}"))
+        await host.SendAsync(RequestBody("4", method, "{\"options\":{\"kind\":\"normal\"},\"optionalPreview\":null,\"future\":true}"))
         Assert.True((await host.ReadAsync()).GetProperty("result").GetBoolean())
         Assert.Equal(1, calls)
         await host.SendAsync(RequestBody("5", "connect", "{\"experimental\":true}"))

@@ -43,7 +43,8 @@ internal shared class NativeRouterEmitter {
     }
 
     private func Rule(schema JsonElement, references ApiReferences, active HashSet[JsonElement],
-                      member string? = nil, each bool = false, tagKey string? = nil, tagValue string? = nil) string? {
+                      member string? = nil, each bool = false, tagKey string? = nil, tagValue string? = nil,
+                      choiceBranch bool = false) string? {
         if schema.ValueKind != JsonValueKind.Object || !active.Add(schema) { return nil }
         try {
             let children = List[string]()
@@ -69,7 +70,9 @@ internal shared class NativeRouterEmitter {
                 if choices.ValueKind == JsonValueKind.Array {
                     for part in choices.EnumerateArray() {
                         let (key, value) = Tag(part, references, HashSet[JsonElement]())
-                        if let child = Rule(part, references, active, tagKey: key, tagValue: value) { children.Add(child) }
+                        if let child = Rule(part, references, active, tagKey: key, tagValue: value, choiceBranch: true) {
+                            children.Add(child)
+                        }
                     }
                 }
             }
@@ -78,10 +81,18 @@ internal shared class NativeRouterEmitter {
             if !experimental && feature == "" && children.Count == 0 { return nil }
             let nested = if children.Count == 0 { "" } else { ", []NativeParamRule{${String.Join(", ", children)}}" }
             let featureArg = if feature == "" { "nil" } else { Quote(feature) }
-            return "NativeParamRule(${Optional(member)}, ${Bool(each)}, ${Optional(tagKey)}, ${Optional(tagValue)}, ${Bool(experimental)}, $featureArg$nested)"
+            let selector = if choiceBranch { NullSelector(schema, references) } else { "" }
+            return "NativeParamRule(${Optional(member)}, ${Bool(each)}, ${Optional(tagKey)}, ${Optional(tagValue)}, ${Bool(experimental)}, $featureArg$nested$selector)"
         } finally {
             let _ = active.Remove(schema)
         }
+    }
+
+    private func NullSelector(schema JsonElement, references ApiReferences) string {
+        let rule = AnalyzeNull(references, schema, nil, HashSet[(JsonElement, JsonElement?)]())
+        if rule == NullRule.Excluded { return ", branchMatch: NativeParamBranchMatch.NonNull" }
+        if rule == NullRule.Only { return ", branchMatch: NativeParamBranchMatch.NullOnly" }
+        return ""
     }
 
     private func Tag(schema JsonElement, references ApiReferences, seen HashSet[JsonElement]) (string?, string?) {

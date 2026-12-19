@@ -350,31 +350,23 @@ public class ReplayNormalizationState {
         }
     }
 
-    internal func LocateReadAgentHeader(msg JsonObject, register Action[string]? = nil, withoutHeader Action[string]? = nil) int32 {
+    internal func LocateReadAgentHeader(msg JsonObject, register Action[string]? = nil) int32 {
         if readAgentHeaderIndices.TryGetValue(msg, out let knownIndex) {
             return knownIndex
         }
         var index = 0
         var headerIndex = -1
-        let earlierText = if withoutHeader != nil { List[string]() } else { nil }
         TransformMessageTextParts(msg, text -> {
             if headerIndex < 0 {
                 let id = ReadAgentStatusHeader.IdFromResult(text)
                 if id != nil {
                     register?.Invoke(id)
                     headerIndex = index
-                } else {
-                    earlierText?.Add(text)
                 }
             }
             index += 1
             return text
         })
-        if headerIndex < 0 && earlierText != nil && withoutHeader != nil {
-            for text in earlierText {
-                withoutHeader(text)
-            }
-        }
         readAgentHeaderIndices[msg] = headerIndex
         return headerIndex
     }

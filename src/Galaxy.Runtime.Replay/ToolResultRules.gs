@@ -427,11 +427,9 @@ internal shared class ReadAgentStatusHeader {
 
     internal func MatchFields(header string) (int32, Match?) {
         let heading = CatalogRecognizers.MatchReadAgentStatusHeading(header)
-        let fieldsStart = if heading.Success { heading.Length } else if header.StartsWith("agent_id: ", StringComparison.Ordinal) { 0 } else {
-            let boundary = header.IndexOf(" agent_id: ", StringComparison.Ordinal)
-            if boundary < 0 { -1 } else { boundary + 1 }
-        }
-        return (fieldsStart, if fieldsStart < 0 { nil } else { statusFields.Match(header.Substring(fieldsStart)) })
+        return if heading.Success {
+            (heading.Length, statusFields.Match(header.Substring(heading.Length)))
+        } else { (-1, nil) }
     }
 
     internal func IdFromResult(text string) string? {

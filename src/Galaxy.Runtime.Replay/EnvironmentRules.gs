@@ -286,8 +286,7 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
                     let callId = ReplayJson.GetStringOrEmpty(msg, "tool_call_id")
                     let isTask = normalizedTool == "task" || rawTool == "task"
                     let isReadAgent = normalizedTool == "read_agent" || rawTool == "read_agent"
-                    let isAgentApi = isReadAgent ||
-                        normalizedTool == "write_agent" || rawTool == "write_agent"
+                    let isWriteAgent = normalizedTool == "write_agent" || rawTool == "write_agent"
                     let configuredName = if state.TaskConfiguredNameByCallId.TryGetValue(callId, out let cfg) { cfg } else { nil }
                     let register Action[string] = rawId -> {
                         if isTask {
@@ -296,16 +295,16 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
                             let _ = state.MapApiAgentId(rawId)
                         }
                     }
-                    if isTask || isAgentApi {
-                        RegisterStructuredResultIds(msg["content"], register)
-                        if isReadAgent {
-                            let _ = state.LocateReadAgentHeader(msg, register, text -> RegisterIdsFromText(text, register, false))
-                        } else {
-                            state.TransformMessageTextParts(msg, text -> {
-                                RegisterIdsFromText(text, register, isTask)
-                                return text
-                            })
+                    if isReadAgent {
+                        if state.LocateReadAgentHeader(msg, register) < 0 {
+                            continue
                         }
+                    } else if isTask || isWriteAgent {
+                        RegisterStructuredResultIds(msg["content"], register)
+                        state.TransformMessageTextParts(msg, text -> {
+                            RegisterIdsFromText(text, register, isTask)
+                            return text
+                        })
                     }
                     state.TransformMessageTextParts(msg, text -> {
                         // S4.04 consumes the raw ID itself; do not make it resolve an alias as a raw ID.

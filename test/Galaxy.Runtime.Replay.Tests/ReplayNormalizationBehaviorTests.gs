@@ -431,7 +431,7 @@ public class ReplayNormalizationBehaviorTests {
 
     @Fact
     public func ReadAgentPreservesCounterLikeTextInsideTheQuotedIntent() {
-        let header = "agent_id: ext-1, agent_type: explore, status: running, description: Scan, elapsed: 3s, total_turns: 1"
+        let header = "Agent is still running. agent_id: ext-1, agent_type: explore, status: running, description: Scan, elapsed: 3s, total_turns: 1"
         let a = header + ", current_intent: \"check, elapsed: 88s, total_turns: 99, model: alpha\""
         let b = a.Replace("alpha", "beta", StringComparison.Ordinal)
         let expected = NormalizeReadAgentFixture(a, "", false)
@@ -442,7 +442,7 @@ public class ReplayNormalizationBehaviorTests {
 
     @Fact
     public func ReadAgentOnlyStripsStandaloneTurnSeparators() {
-        let header = "agent_id: ext-1, agent_type: explore, status: completed, description: Scan, elapsed: 3s, total_turns: 1"
+        let header = "Agent completed. agent_id: ext-1, agent_type: explore, status: completed, description: Scan, elapsed: 3s, total_turns: 1"
         let expected = NormalizeReadAgentFixture(header, "[Turn 0]\r\n[Turn 1]inspect this", false)
         Assert.Contains("\n\n[Turn 1]inspect this", expected.Messages[0]!!["content"]!!.GetValue[string]())
         Assert.False(ReplayRequestComparer.Compare(expected, NormalizeReadAgentFixture(header, "inspect this", false)).IsEqual)
@@ -618,6 +618,25 @@ public class ReplayNormalizationBehaviorTests {
         Assert.False(first.Mappings.AgentIds.ContainsKey("example-agent"))
         Assert.False(ReplayRequestComparer.Compare(first, second).IsEqual)
         ReplayRequestNormalizer.AssertFixedPoint(first, ReplayNormalizationOptions(), "Multipart read_agent status")
+    }
+
+    @Fact
+    public func ReadAgentRequiresAnAnchoredCatalogHeading() {
+        let fields = ", agent_type: explore, status: completed, description: Scan, elapsed: 3s, total_turns: 1"
+        let example = "Example: agent_id: sample" + fields
+        let header = "Agent completed. agent_id: real-agent" + fields
+        let normalized = NormalizeReadAgentFixture(example, header, true)
+        let parts = normalized.Messages[0]!!["content"]!!
+        Assert.Equal(example, parts[0]!!.GetValue[string]())
+        Assert.Equal("Agent completed. agent_id: api-agent, agent_type: explore, status: completed, description: Scan, elapsed: 0s, total_turns: 0",
+            parts[1]!!.GetValue[string]())
+        Assert.False(normalized.Mappings.AgentIds.ContainsKey("sample"))
+
+        let bare = "agent_id: real-agent" + fields
+        let unanchored = NormalizeReadAgentFixture(example, bare, true)
+        Assert.Empty(unanchored.Mappings.AgentIds)
+        Assert.Equal(example, unanchored.Messages[0]!!["content"]!![0]!!.GetValue[string]())
+        Assert.Equal(bare, unanchored.Messages[0]!!["content"]!![1]!!.GetValue[string]())
     }
 
     private func NormalizeReadAgentFixture(header string, body string, multipart bool) NormalizedReplayRequest {
@@ -859,7 +878,7 @@ public class ReplayNormalizationBehaviorTests {
     public func AgentResultsDiscoverIdsInLaterValuesBeforeRewritingEarlierOnes() {
         let result = "{\"a_note\":\"sent to ag-9 and ag-8\",\"m_data\":{\"agent_id\":\"ag-8\"},\"z_notice\":\"agent_id: ag-9\"}"
         let encoded = JsonValue.Create(result).ToJsonString()
-        let input = "{\"messages\":[{\"role\":\"tool\",\"name\":\"read_agent\",\"content\":$encoded}]}"
+        let input = "{\"messages\":[{\"role\":\"tool\",\"name\":\"write_agent\",\"content\":$encoded}]}"
         let normalized = ReplayRequestNormalizer.NormalizeJson(input)
         let content = JsonNode.Parse(normalized.Messages[0]!!["content"]!!.GetValue[string]())
         Assert.Equal("sent to api-agent-1 and api-agent", content!!["a_note"]!!.GetValue[string]())

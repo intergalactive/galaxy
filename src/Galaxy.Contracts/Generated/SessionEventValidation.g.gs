@@ -45,6 +45,11 @@ public shared class SessionEventRecordValidator {
     }
 
     private func ValidatePayloadCore(tag string, data JsonElement) SessionEventValidationResult {
+        if (tag == "session.start" || tag == "session.resume") && data.ValueKind == JsonValueKind.Object &&
+           data.TryGetProperty("contextTier", out let tier) && tier.ValueKind != JsonValueKind.Null &&
+           !(tier.ValueKind == JsonValueKind.String && (tier.GetString() is "default" or "long_context")) {
+            return Wrap("Invalid enum value at 'data.contextTier'.")
+        }
         return switch tag {
             case "assistant.idle": Wrap(ValidateEvent_AssistantIdle(data, "data"))
             case "session.error": Wrap(ValidateEvent_SessionError(data, "data"))

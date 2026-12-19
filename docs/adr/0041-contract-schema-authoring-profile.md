@@ -41,6 +41,9 @@ example, the JSON-RPC request ID remains string, number or null on the wire,
 but is explicitly opaque to the generator. The validation-only event writer
 definition is opaque because its `propertyNames` constraint uses `not`.
 Its canonical writer constraints do not change.
+The lifecycle `contextTier` fields retain their legacy `JsonElement` API.
+An explicit event check preserves their closed nullable enum on read and
+write without walking the opaque schema.
 
 Declare event members and explicit extension data on `SessionEventEnvelope` or
 the variants, not only at the document root. Lint rejects root members whose

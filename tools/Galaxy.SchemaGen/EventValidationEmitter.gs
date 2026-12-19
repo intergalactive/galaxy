@@ -72,6 +72,7 @@ internal class EventValidationEmitter {
         source.Line("    }\n")
 
         source.Line("    private func ValidatePayloadCore(tag string, data JsonElement) SessionEventValidationResult {")
+        EmitLegacyContextTierCheck(allCases)
         if allCases.Count > 0 {
             source.Line("        return switch tag {")
             for tag, _ in allCases {
@@ -115,6 +116,25 @@ internal class EventValidationEmitter {
 
         source.Line("}")
         return source.Finish()
+    }
+
+    private func EmitLegacyContextTierCheck(allCases SortedDictionary[string, PublicEventCase]) {
+        let tags = List[string]()
+        for tag in []string{"session.start", "session.resume"} {
+            if allCases.TryGetValue(tag, out let found) {
+                let shape = ObjectShape(references, found.Payload, found.Anchor, unconditionalOnly: true, opaqueRaw: true)
+                if shape.Fields.TryGetValue("contextTier", out let tier) && IsRawJson(tier) {
+                    tags.Add("tag == ${Quote(tag)}")
+                }
+            }
+        }
+        if tags.Count == 0 { return }
+        // The lifecycle DTOs expose legacy JsonElement members, but the log contract still has a closed enum.
+        source.Line("        if (${string.Join(" || ", tags)}) && data.ValueKind == JsonValueKind.Object &&")
+        source.Line("           data.TryGetProperty(\"contextTier\", out let tier) && tier.ValueKind != JsonValueKind.Null &&")
+        source.Line("           !(tier.ValueKind == JsonValueKind.String && (tier.GetString() is \"default\" or \"long_context\")) {")
+        source.Line("            return Wrap(\"Invalid enum value at 'data.contextTier'.\")")
+        source.Line("        }")
     }
 
     private func EffectiveNumericRepresentation(schema JsonElement, anchor JsonElement?, wire string = "") string {

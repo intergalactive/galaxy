@@ -561,6 +561,19 @@ public class EventEnvelopeTests {
         Assert.Equal(first.Id, second.ParentId)
     }
 
+    @Fact
+    public func LegacyContextTierIsValidatedOnWriterAdmissionAndLogRead() {
+        let data = "{\"resumeTime\":\"$Timestamp\",\"eventCount\":1,\"contextTier\":42}"
+        let writer = EventEnvelopeWriter(ManualTimeProvider())
+        let writeError = Assert.Throws[ArgumentException](() -> writer.Create("session.resume", Json(data)))
+        Assert.Contains("data.contextTier", writeError.Message, StringComparison.Ordinal)
+
+        let record = Json("{\"type\":\"session.resume\",\"data\":$data,\"id\":\"$Id\",\"timestamp\":\"$Timestamp\",\"parentId\":null}")
+        let read = EventEnvelopeReader().Classify(record, 1)
+        Assert.Equal(RecordClassification.Invalid, read.Classification)
+        Assert.Contains("data.contextTier", read.Reason, StringComparison.Ordinal)
+    }
+
     @Theory
     @InlineData("session.error", "{\"errorType\":false,\"error\\u0054ype\":\"query\",\"message\":\"error\"}", "Duplicate")
     @InlineData("session.shutdown", "{\"shutdownType\":\"routine\",\"totalApiDurationMs\":0,\"sessionStartTime\":0,\"codeChanges\":{\"linesAdded\":0,\"linesRemoved\":0,\"filesModified\":[]},\"modelMetrics\":{\"m\":{\"requests\":{\"count\":1,\"cost\":1e100},\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0}}}}", "cost")

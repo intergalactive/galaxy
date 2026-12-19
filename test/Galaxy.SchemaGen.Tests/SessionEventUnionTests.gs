@@ -246,6 +246,33 @@ public class SessionEventUnionTests {
         Assert.Equal(catalog, schemaValues)
     }
 
+    @Theory
+    @InlineData("session.start", "SessionStartData")
+    @InlineData("session.resume", "SessionResumeData")
+    public func LifecycleContextTierMatchesTheClosedNullableSchema(tag string, definition string) {
+        let fixtures = AllGoldenPairs()
+        let pair = fixtures.Single(entry -> entry.Item1 == tag)
+        let payload = JsonNode.Parse(pair.Item2)!!["data"]!!.AsObject()
+        let _ = payload.Remove("contextTier")
+        Assert.True(SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(payload.ToJsonString())).IsValid)
+
+        let schemaPath = Path.Combine(RepoPaths.FindRepoRoot(), "schema", "session-events.schema.json")
+        using let doc = JsonDocument.Parse(File.ReadAllText(schemaPath))
+        let values = doc.RootElement.GetProperty("definitions").GetProperty(definition)
+            .GetProperty("properties").GetProperty("contextTier").GetProperty("enum")
+        for value in values.EnumerateArray() {
+            payload["contextTier"] = JsonNode.Parse(value.GetRawText())
+            Assert.True(SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(payload.ToJsonString())).IsValid)
+        }
+
+        for invalid in []string{"\"huge\"", "42"} {
+            payload["contextTier"] = JsonNode.Parse(invalid)
+            let result = SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(payload.ToJsonString()))
+            Assert.Equal(SessionEventPayloadStatus.Invalid, result.Status)
+            Assert.Contains("data.contextTier", result.Reason!!, StringComparison.Ordinal)
+        }
+    }
+
     @Fact
     public func RecordValidatorDetectsMissingRequiredWrongTypesAndIgnoresUnknownFields() {
         // session.start missing producer -> Invalid

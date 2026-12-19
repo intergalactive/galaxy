@@ -32,7 +32,10 @@
   Union registered-secret and proxy spans before rewriting the text. Recheck
   escaped process lines and diagnostic slots before writing them. If a
   diagnostic slot changes during that recheck, mask it whole so it still
-  decodes as a JSON string. The redactor's existing boundary-aligned escape behavior
+  decodes as a JSON string. Omit redacted session booleans from the structured
+  envelope. If the serialized host payload still needs redaction, drop and
+  count it rather than rewriting the JSON. The redactor's existing
+  boundary-aligned escape behavior
   ([intergalactive/galaxy#106](https://github.com/intergalactive/galaxy/issues/106))
   is unchanged.
 - Runtime framing and host-event delivery failures are process log records.

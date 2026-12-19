@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Base.Protocol
 import Galaxy.Contracts
 import System
 import System.Text.Json
@@ -19,7 +20,8 @@ internal class HostLogMailbox : ChannelReader[HostLogRecord] {
         if size > RecordBytes { return false }
         if Interlocked.Add(ref queuedBytes, size) <= QueueBytes {
             try {
-                let record = HostLogRecord("log", JsonElement.Parse(payload.AsSpan()),
+                let record = HostLogRecord("log", JsonElement.Parse(payload.AsSpan(),
+                    JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth}),
                     HostEventScope{Type: "session", SessionId: sessionId})
                 if queue.Writer.TryWrite((record, size)) { return true }
             } catch (Exception) {}

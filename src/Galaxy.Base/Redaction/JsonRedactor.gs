@@ -123,8 +123,8 @@ internal class JsonRedactor {
                     }
                 }
             }
-            case JsonValueKind.Number {
-                if logFields && HasMatch(element.GetRawText()) {
+            case JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null {
+                if logFields && index.HasMatch(element.GetRawText()) {
                     writer.WriteStringValue(RedactionFilter.Marker)
                 } else {
                     element.WriteTo(writer)
@@ -137,7 +137,7 @@ internal class JsonRedactor {
     private func SafeName(name string, budget MatchBudget) string {
         try {
             let safe = LogValue(name, budget, false)
-            if HasMatch(JsonEncodedText.Encode(safe).ToString()) {
+            if index.HasMatch(JsonEncodedText.Encode(safe).ToString()) {
                 budget.Count()
                 return RedactionFilter.Marker
             }
@@ -153,13 +153,13 @@ internal class JsonRedactor {
         let safe = StringValue(decoded, depth, budget, proxyValue)
         if safe == decoded {
             let raw = element.GetRawText()
-            if raw.Contains('\\') && HasMatch(raw.Substring(1, raw.Length - 2)) {
+            if raw.Contains('\\') && index.HasMatch(raw.Substring(1, raw.Length - 2)) {
                 throw RedactionLimitException()
             }
         }
         let encoded = JsonEncodedText.Encode(safe)
         let serialized = encoded.ToString()
-        if serialized != safe && HasMatch(serialized) {
+        if serialized != safe && index.HasMatch(serialized) {
             throw RedactionLimitException()
         }
         writer.WriteStringValue(encoded)
@@ -178,7 +178,7 @@ internal class JsonRedactor {
                 if depth >= 8 || index.SpansJsonSyntax(text) {
                     throw RedactionLimitException()
                 }
-                let rawMatch = HasMatch(text)
+                let rawMatch = index.HasMatch(text)
                 let before = budget.Total
                 let safe = Encode(nested.RootElement, depth + 1, budget)
                 if before == budget.Total {
@@ -187,7 +187,7 @@ internal class JsonRedactor {
                     }
                     return text
                 }
-                if HasMatch(safe) {
+                if index.HasMatch(safe) {
                     throw RedactionLimitException()
                 }
                 return safe
@@ -216,15 +216,6 @@ internal class JsonRedactor {
         let masked = pass.Run(index, text, text.Length, budget, proxyText: normalized, proxyOffset: leading - schemeLength)
         let result = normalized.Substring(0, schemeLength) + masked.Trim()
         return if result == masked { result } else { index.Redact(result, budget) }
-    }
-
-    private func HasMatch(text string) bool {
-        try {
-            let _ = index.Redact(text, MatchBudget(0))
-            return false
-        } catch (RedactionLimitException) {
-            return true
-        }
     }
 
     private func ExceedsJsonDepth(text string, start int32) bool {

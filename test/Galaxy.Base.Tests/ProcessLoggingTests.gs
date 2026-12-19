@@ -230,14 +230,26 @@ public class ProcessLoggingTests {
     }
 
     @Fact
-    public func ProcessLogRedactsSecretsFormedByLineEscaping() {
+    public async func ProcessLogDoesNotEmitSecretsFormedByEscaping() Task {
         let process = NewProcess()
+        let logger = process.Logging
         using let lease = process.Redaction.Register("escaped-log\\nsecret")
         using let stderr = StringWriter()
-        Assert.True(process.Logging.TryRegisterStderr(stderr))
-        process.Logging.Write(RuntimeLogLevel.Info, "test", "before escaped-log\nsecret after")
-        Finish(process.Logging.StopStderrAsync())
-        Assert.EndsWith("[INFO] before ****** after\n", stderr.ToString())
+        Assert.True(logger.TryRegisterStderr(stderr))
+        Assert.True(logger.TryRegisterHostSink())
+        await using let engine = process.OpenEngine(LaunchConfiguration(), captureHostLogs: true)
+        using let session = engine.OpenSession(CancellationToken.None)
+        let fields = SessionFields(session.PublicId)
+        let logs = engine.HostEvents.LogRecords!!
+        logger.Write(RuntimeLogLevel.Info, "test", "before escaped-log\nsecret after", fields, engine)
+        Assert.Equal(1, logger.DroppedCount)
+        Assert.False(logs.TryRead(out _))
+        await logger.StopStderrAsync().WaitAsync(watchdog)
+        Assert.EndsWith("[INFO] before ****** after " + fields.GetRawText() + "\n", stderr.ToString())
+
+        logger.Write(RuntimeLogLevel.Info, "test", "ordinary message", fields, engine)
+        Assert.True(logs.TryRead(out let record))
+        Assert.Equal("ordinary message", record.Payload.GetProperty("message").GetString())
     }
 
     @Fact
@@ -422,6 +434,50 @@ public class ProcessLoggingTests {
             Finish(finished)
             Assert.Equal(1, logger.DroppedCount)
             Assert.False(engine.HostEvents.LogRecords!!.TryRead(out _))
+        }
+    }
+
+    @Fact
+    public async func HostLogOmitsRedactedSessionBooleansAndMasksNulls() Task {
+        let process = NewProcess()
+        let logger = process.Logging
+        using let truth = process.Redaction.Register("true")
+        using let falsity = process.Redaction.Register("false")
+        using let absence = process.Redaction.Register("null")
+        Assert.True(logger.TryRegisterHostSink())
+        await using let engine = process.OpenEngine(LaunchConfiguration(), captureHostLogs: true)
+        using let session = engine.OpenSession(CancellationToken.None)
+        let id = JsonEncodedText.Encode(session.PublicId).ToString()
+        let fields = JsonElement.Parse("{\"session_id\":\"$id\",\"session_event\":true,\"session_persist\":false,\"optional\":null}")
+        logger.Write(RuntimeLogLevel.Info, "test", "scalars", fields, engine)
+        Assert.True(engine.HostEvents.LogRecords!!.TryRead(out let record))
+        let payload = record.Payload
+        Assert.False(payload.TryGetProperty("sessionEvent", out _))
+        Assert.False(payload.TryGetProperty("sessionPersist", out _))
+        let safe = payload.GetProperty("fields")
+        Assert.Equal("******", safe.GetProperty("session_event").GetString())
+        Assert.Equal("******", safe.GetProperty("session_persist").GetString())
+        Assert.Equal("******", safe.GetProperty("optional").GetString())
+    }
+
+    @Fact
+    public async func HostLogsPreserveFieldsAcrossTheDefaultJsonDepthBoundary() Task {
+        let process = NewProcess()
+        let logger = process.Logging
+        using let lease = process.Redaction.Register("depth-canary")
+        Assert.True(logger.TryRegisterHostSink())
+        await using let engine = process.OpenEngine(LaunchConfiguration(), captureHostLogs: true)
+        using let session = engine.OpenSession(CancellationToken.None)
+        let id = JsonEncodedText.Encode(session.PublicId).ToString()
+        let logs = engine.HostEvents.LogRecords!!
+        for depth in []int32{64, 65} {
+            let opening = String('[', depth - 1)
+            let closing = String(']', depth - 1)
+            let fields = JsonElement.Parse("{\"session_id\":\"$id\",\"deep\":$opening\"depth-canary\"$closing}",
+                JsonDocumentOptions{MaxDepth: depth})
+            logger.Write(RuntimeLogLevel.Info, "test", "nested fields", fields, engine)
+            Assert.True(logs.TryRead(out let record))
+            Assert.Equal(opening + "\"******\"" + closing, record.Payload.GetProperty("fields").GetProperty("deep").GetRawText())
         }
     }
 

@@ -109,16 +109,17 @@ internal class ProcessLogging {
                     Level: RuntimeLogRecordLevel(name), Target: redaction.RedactLogText(target), Message: safeMessage,
                     Fields: safeFields, TimestampMs: time.ToUnixTimeMilliseconds(), SessionId: SafeText(sessionId),
                     AgentId: SafeText(TextField(eventFields, "agent_id")),
-                    SessionEvent: BoolField(eventFields, "session_event"),
+                    SessionEvent: BoolField(safeFields, "session_event"),
                     SessionMessage: SafeText(TextField(eventFields, "session_message")),
-                    SessionPersist: BoolField(eventFields, "session_persist")
+                    SessionPersist: BoolField(safeFields, "session_persist")
                 }
                 if !FitsHostRecord(record) {
                     Drop()
                     return
                 }
                 let payload = JsonSerializer.SerializeToUtf8Bytes(record, RpcJsonContext.Default.RuntimeLogRecord)
-                if !host.TryPublishRuntimeLog(sessionId!!, record.SessionId!!, payload) { Drop() }
+                if redaction.NeedsRedaction(Encoding.UTF8.GetString(payload)) ||
+                    !host.TryPublishRuntimeLog(sessionId!!, record.SessionId!!, payload) { Drop() }
             }
         } catch (Exception) {
             Drop()

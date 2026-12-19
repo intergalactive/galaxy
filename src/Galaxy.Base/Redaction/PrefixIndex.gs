@@ -225,6 +225,15 @@ internal data class MatcherSnapshot(Client ClientMatcher, Rotating PrefixIndex) 
         return RedactionPass().Run(this, text, text.Length, budget)
     }
 
+    internal func HasMatch(text string) bool {
+        try {
+            let _ = Redact(text, MatchBudget(0))
+            return false
+        } catch (RedactionLimitException) {
+            return true
+        }
+    }
+
     internal func Scan(text string, pass RedactionPass) {
         if Client.Count == 0 && Rotating.Longest == 0 {
             return

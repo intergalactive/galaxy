@@ -1,5 +1,6 @@
 package Galaxy.Base.Redaction
 
+import Galaxy.Base.Protocol
 import System
 import System.Collections.Generic
 import System.IO
@@ -133,7 +134,10 @@ public class RedactionFilter {
         JsonRedactor(Snapshot(), nil, true).RedactLogText(text)
 
     public func RedactLogFields(value JsonElement) JsonElement ->
-        JsonElement.Parse(JsonRedactor(Snapshot(), nil, true).Redact(value))
+        JsonElement.Parse(JsonRedactor(Snapshot(), nil, true).Redact(value),
+            JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+
+    internal func NeedsRedaction(text string) bool -> Snapshot().HasMatch(text)
 
     public func CreateStream(writer TextWriter) StreamingRedactor {
         ArgumentNullException.ThrowIfNull(writer)

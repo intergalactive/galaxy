@@ -213,7 +213,8 @@ internal class ConnectionScope : IDisposable {
                     Cleanup: CleanupAsync, CreateCleanupOwner: Engine.CreateOwnedTaskScope,
                     OwnCleanup: completion -> { cleanupCompletion = completion },
                     RejectCallbacks: CloseCallbackInput, PreserveWriterDrain: preserveWriterDrain,
-                    Complete: FinishTransportClose, Report: report, EnterWriterContext: Engine.HostEvents.EnterOrigin
+                    Complete: FinishTransportClose, Report: report, EnterWriterContext: Engine.HostEvents.EnterOrigin,
+                    ReportBestEffortFailure: Engine.HostEvents.ReportOutboundFailure
                 }, reader.Token).ConfigureAwait(false)
         } finally {
             FinishTransportClose()
@@ -524,7 +525,8 @@ internal class ConnectionScope : IDisposable {
             if closed || Engine.IsClosingLocked { throw ObjectDisposedException("ConnectionScope") }
             if IsDirect { throw InvalidOperationException("The direct connection has no outbound writer.") }
             if writer != nil || transportStarted { throw InvalidOperationException("The connection already has a writer or running transport.") }
-            let created = OutboundFrameWriter(Tasks, encoder, sink, onFatal, enterContext: Engine.HostEvents.EnterOrigin)
+            let created = OutboundFrameWriter(Tasks, encoder, sink, onFatal, CancellationToken.None,
+                Engine.HostEvents.EnterOrigin, Engine.HostEvents.ReportOutboundFailure)
             InstallWriterLocked(created)
             return created
         }

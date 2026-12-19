@@ -116,6 +116,7 @@ internal class RedactionPass {
 
     private let matches List[SpanMatch] = List[SpanMatch]()
     private let counted HashSet[SpanMatch] = HashSet[SpanMatch]()
+    private var proxySchemes HashSet[int32]? = nil
     private let continuing List[Continuation] = List[Continuation]()
     private let continuationStates Dictionary[RunState, int32] = Dictionary[RunState, int32]()
     private let scanned Dictionary[RunKind, int32] = Dictionary[RunKind, int32]()
@@ -213,8 +214,12 @@ internal class RedactionPass {
         }
     }
 
-    internal func Mask(start int32, end int32) {
+    internal func Mask(start int32, end int32, addProxyScheme bool = false) {
         if start < cut {
+            if addProxyScheme {
+                if proxySchemes == nil { proxySchemes = HashSet[int32]() }
+                let _ = proxySchemes!!.Add(start)
+            }
             let hit = SpanMatch(start, end)
             if let limit = budget {
                 // A registered token can also be recognized by its signature.
@@ -362,7 +367,8 @@ internal class RedactionPass {
     }
 
     internal func Run(index MatcherSnapshot?, text string, boundary int32, limit MatchBudget?,
-            literalHits List[StreamMatch]? = nil, offset int64 = 0, preceding char = char(0)) string {
+            literalHits List[StreamMatch]? = nil, offset int64 = 0, preceding char = char(0),
+            proxyText string? = nil, proxyOffset int32 = 0, scanTokens bool = true) string {
         cut = boundary
         atInputStart = offset == 0
         beforeWindow = preceding
@@ -372,6 +378,7 @@ internal class RedactionPass {
         budget = limit
         matches.Clear()
         counted.Clear()
+        proxySchemes = nil
         scanned.Clear()
         passwords.Clear()
         jwtSegments.Clear()
@@ -395,9 +402,10 @@ internal class RedactionPass {
             }
         }
         if let snapshot = index {
-            snapshot.Scan(text, this)
+            let _ = snapshot.ScanRegistered(text, this)
         }
-        PrefixIndex.ScanTokens(text, this)
+        if scanTokens { PrefixIndex.ScanTokens(text, this) }
+        if let source = proxyText { let _ = ProxyLogRedaction.Scan(source, this, proxyOffset) }
         if !finalWindow {
             cut = Math.Min(cut, heldArgument)
             for pair in adjacent {
@@ -431,6 +439,7 @@ internal class RedactionPass {
             }
             if hit.Start >= cursor {
                 let _ = output.Append(text, cursor, hit.Start - cursor)
+                if proxySchemes?.Contains(hit.Start) == true { let _ = output.Append("http://") }
                 let _ = output.Append(RedactionFilter.Marker)
             }
             cursor = Math.Max(cursor, hit.End)

@@ -23,19 +23,22 @@ public class EnvironmentKnobDefinition {
     public let Qualifier EnvironmentKnobQualifier
     public let DefaultDescription string
     public let Description string
+    internal let IsProxyUrl bool
 
     internal init(
         name string,
         defaultDescription string,
         description string,
         qualifier EnvironmentKnobQualifier = EnvironmentKnobQualifier.None,
-        fallbackName string? = nil
+        fallbackName string? = nil,
+        isProxyUrl bool = false
     ) {
         Name = name
         DefaultDescription = defaultDescription
         Description = description
         Qualifier = qualifier
         FallbackName = fallbackName
+        IsProxyUrl = isProxyUrl
     }
 }
 
@@ -73,6 +76,17 @@ internal interface IEnvironmentKnobSource {
 
 public class EnvironmentKnobRegistry {
     shared {
+        internal func NormalizeProxyUrl(value string) string {
+            let proxy = value.Trim()
+            if proxy.StartsWith("//", StringComparison.Ordinal) { return "http:$proxy" }
+            // A host:port is not a scheme, even if Uri parses its host as one.
+            let separator = proxy.IndexOf("://", StringComparison.Ordinal)
+            if separator > 0 && Uri.CheckSchemeName(proxy.Substring(0, separator)) {
+                return proxy
+            }
+            return "http://$proxy"
+        }
+
         private let connectionToken EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             OperationalKnobEnvironment.ConnectionTokenName, "unset/empty = no gate", "TCP launch authentication token.",
             EnvironmentKnobQualifier.LaunchSecret
@@ -91,11 +105,11 @@ public class EnvironmentKnobRegistry {
         )
         private let httpsProxy EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             "https_proxy", "unset", "HTTPS proxy URL; lowercase wins and missing schemes default to http://.",
-            EnvironmentKnobQualifier.StandardNetwork, "HTTPS_PROXY"
+            EnvironmentKnobQualifier.StandardNetwork, "HTTPS_PROXY", isProxyUrl: true
         )
         private let httpProxy EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             "http_proxy", "unset", "HTTP proxy URL; lowercase wins and missing schemes default to http://.",
-            EnvironmentKnobQualifier.StandardNetwork, "HTTP_PROXY"
+            EnvironmentKnobQualifier.StandardNetwork, "HTTP_PROXY", isProxyUrl: true
         )
         private let tmpDir EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             "TMPDIR", "unset", "Sandbox-granted private temporary directory."
@@ -220,13 +234,7 @@ public class EnvironmentKnobRegistry {
             if value == nil || string.IsNullOrWhiteSpace(value) {
                 return nil
             }
-            let proxy = value.Trim()
-            // A host:port is not a scheme, even if Uri parses its host as one.
-            let separator = proxy.IndexOf("://", StringComparison.Ordinal)
-            if separator > 0 && Uri.CheckSchemeName(proxy.Substring(0, separator)) {
-                return proxy
-            }
-            return "http://$proxy"
+            return NormalizeProxyUrl(value)
         }
     }
 

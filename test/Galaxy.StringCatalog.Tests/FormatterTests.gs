@@ -24,6 +24,7 @@ public class FormatterTests {
     public func VariantSlotsAreIndependent() {
         Assert.Equal("Native runtime file logging is unavailable in this build", InterfaceStrings.Format("S01-027", 1))
         let slots = []StringSlot{StringSlot("error", "disk full")}
+        Assert.Equal("Native runtime process file logging disabled: disk full", InterfaceStrings.Format("S01-027", 2, slots))
         Assert.Equal("Failed to flush native runtime process log: disk full", InterfaceStrings.Format("S01-027", 3, slots))
         let _ = Assert.Throws[ArgumentException](() -> InterfaceStrings.Format("S01-027", 1, slots))
         let _ = Assert.Throws[ArgumentException](() -> InterfaceStrings.Format("S01-027", 3))

@@ -398,29 +398,31 @@ public class WrapperArgumentTests {
         Assert.Equal(id, diagnostic!!.Id)
         using let stdout = StringWriter()
         using let stderr = StringWriter()
-        Assert.Equal(1, WrapperCommand.Run(args, stdout, stderr))
+        Assert.Equal(1, WrapperCommand.RunAsync(args, stdout, stderr).GetAwaiter().GetResult())
         Assert.Empty(stdout.ToString())
         Assert.Equal("galaxy-runtime: $expected" + Environment.NewLine, stderr.ToString())
     }
 
     private func WrapperDll() string -> typeof(WrapperCommand).Assembly.Location
 
-    private func PrivateDataDirectory(temp TestTempDirectory) string {
-        let dir = Directory.CreateDirectory(temp.ChildPath("data"))
-        if OperatingSystem.IsWindows() {
-            using let user = WindowsIdentity.GetCurrent()
-            let security = DirectorySecurity()
-            security.SetOwner(user.User!!)
-            security.SetAccessRuleProtection(true, false)
-            for principal in []SecurityIdentifier{user.User!!, SecurityIdentifier(WellKnownSidType.LocalSystemSid, nil),
-                SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, nil)} {
-                security.AddAccessRule(FileSystemAccessRule(principal, FileSystemRights.FullControl,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow))
+    shared {
+        internal func PrivateDataDirectory(temp TestTempDirectory) string {
+            let dir = Directory.CreateDirectory(temp.ChildPath("data"))
+            if OperatingSystem.IsWindows() {
+                using let user = WindowsIdentity.GetCurrent()
+                let security = DirectorySecurity()
+                security.SetOwner(user.User!!)
+                security.SetAccessRuleProtection(true, false)
+                for principal in []SecurityIdentifier{user.User!!, SecurityIdentifier(WellKnownSidType.LocalSystemSid, nil),
+                    SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, nil)} {
+                    security.AddAccessRule(FileSystemAccessRule(principal, FileSystemRights.FullControl,
+                        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow))
+                }
+                FileSystemAclExtensions.SetAccessControl(dir, security)
+            } else {
+                File.SetUnixFileMode(dir.FullName, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
             }
-            FileSystemAclExtensions.SetAccessControl(dir, security)
-        } else {
-            File.SetUnixFileMode(dir.FullName, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
+            return dir.FullName
         }
-        return dir.FullName
     }
 }

@@ -16,7 +16,8 @@ internal enum WrapperTransport {
     None = 0, Stdio = 1, Port = 2, Host = 4, Socket = 8, WebSocket = 16, Acp = 32, Framing = 64, Daemon = 128
 }
 
-internal data class WrapperLaunch(Framing FramingKind, WorkingDirectory string?, Schema string?, ArgvJson string)
+internal data class WrapperLaunch(Framing FramingKind, WorkingDirectory string?, Schema string?, ArgvJson string,
+    DataDirectory string? = nil, LogDirectory string? = nil, LogLevel RuntimeLogLevel? = nil)
 
 internal shared class WrapperArguments {
     internal func Parse(args []string) (WrapperLaunch?, WrapperDiagnostic?) {
@@ -32,6 +33,7 @@ internal shared class WrapperArguments {
         var secretStore string? = nil
         var proxyMode string? = nil
         var logLevel string? = nil
+        var logDir string? = nil
         var offline = false
         var flagCount = 0
 
@@ -91,6 +93,7 @@ internal shared class WrapperArguments {
                 case "--secret-store": secretStore = value
                 case "--proxy-mode": proxyMode = value
                 case "--log-level": logLevel = value
+                case "--log-dir": logDir = if value.Length == 0 { nil } else { value }
             }
             if flag == "--offline-allow-host" { allowedHosts.Add(value) }
             launch.Add(flag + "=" + value)
@@ -134,10 +137,11 @@ internal shared class WrapperArguments {
                 return (nil, WrapperDiagnostic("S01-062", "value", host))
             }
         }
-        if logLevel != nil && !IsLogLevel(logLevel) {
+        let level = RuntimeLogLevels.Parse(logLevel)
+        if logLevel != nil && (level == nil || logLevel == "default") {
             return (nil, InvalidLogLevel(logLevel))
         }
-        return (WrapperLaunch(framing, workingDirectory, nil, ToArgvJson(launch)), nil)
+        return (WrapperLaunch(framing, workingDirectory, nil, ToArgvJson(launch), dataDir, logDir, level), nil)
     }
 
     internal func InvalidFraming(value string) WrapperDiagnostic -> WrapperDiagnostic("S01-056", "value", value)
@@ -171,13 +175,6 @@ internal shared class WrapperArguments {
         return switch flag {
             case "--framing", "--print-schema", "-C", "--data-dir", "--config-source", "--secret-store",
                 "--proxy-mode", "--log-level", "--log-dir", "--session-idle-timeout", "--offline-allow-host": true
-            default: false
-        }
-    }
-
-    private func IsLogLevel(value string) bool {
-        return switch value {
-            case "none", "error", "warn", "info", "debug", "trace", "off", "silent", "warning", "verbose", "all": true
             default: false
         }
     }

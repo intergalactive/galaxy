@@ -6,6 +6,86 @@ import System.Collections.Generic
 import System.Text.Json
 import System.Text.Json.Serialization
 
+@JsonConverter(typeof(RuntimeLogRecordLevelConverter))
+public partial class RuntimeLogRecordLevel {
+    public const Error string = "error"
+    public const Warn string = "warn"
+    public const Info string = "info"
+    public const Debug string = "debug"
+    public const Trace string = "trace"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class RuntimeLogRecordLevelConverter : JsonConverter[RuntimeLogRecordLevel] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) RuntimeLogRecordLevel {
+        return RuntimeLogRecordLevel(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value RuntimeLogRecordLevel, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class RuntimeLogRecord {
+    @JsonPropertyName("level")
+    @JsonPropertyOrder(0)
+    public prop Level RuntimeLogRecordLevel?
+
+    @JsonPropertyName("target")
+    @JsonPropertyOrder(1)
+    public prop Target string
+
+    @JsonPropertyName("message")
+    @JsonPropertyOrder(2)
+    public prop Message string
+
+    @JsonPropertyName("fields")
+    @JsonPropertyOrder(3)
+    public prop Fields JsonElement
+
+    @JsonPropertyName("timestampMs")
+    @JsonPropertyOrder(4)
+    public prop TimestampMs int64
+
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SessionId string?
+
+    @JsonPropertyName("agentId")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop AgentId string?
+
+    @JsonPropertyName("sessionEvent")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SessionEvent bool?
+
+    @JsonPropertyName("sessionMessage")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SessionMessage string?
+
+    @JsonPropertyName("sessionPersist")
+    @JsonPropertyOrder(9)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SessionPersist bool?
+
+    public init() {
+        Level = nil
+        Target = ""
+        Message = ""
+        Fields = default(JsonElement)
+        TimestampMs = default(int64)
+        SessionId = nil
+        AgentId = nil
+        SessionEvent = nil
+        SessionMessage = nil
+        SessionPersist = nil
+    }
+}
+
 public partial class ConnectClientInfo {
     @JsonPropertyName("editorName")
     @JsonPropertyOrder(0)
@@ -721,6 +801,8 @@ public partial class StatusGetResult {
 @JsonSerializable(typeof(RuntimeGetSchemaParams))
 @JsonSerializable(typeof(RuntimeGetSchemaParamsName))
 @JsonSerializable(typeof(RuntimeGetSchemaResult))
+@JsonSerializable(typeof(RuntimeLogRecord))
+@JsonSerializable(typeof(RuntimeLogRecordLevel))
 @JsonSerializable(typeof(RuntimeLogging))
 @JsonSerializable(typeof(RuntimeLoggingLevel))
 @JsonSerializable(typeof(RuntimeOffline))

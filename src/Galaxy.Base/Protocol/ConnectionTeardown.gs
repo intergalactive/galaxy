@@ -20,6 +20,7 @@ internal class ConnectionTeardown {
     internal prop Report Action[TeardownDiagnostic]?
     internal prop PreserveWriterDrain Func[bool]?
     internal prop EnterWriterContext Func[IDisposable]?
+    internal prop ReportBestEffortFailure Action[Exception]?
 
     internal func Emit(phase string, warning bool = false, failure Exception? = nil) {
         try { Report?.Invoke(TeardownDiagnostic(phase, warning, failure)) }

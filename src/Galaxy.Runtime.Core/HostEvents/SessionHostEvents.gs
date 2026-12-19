@@ -421,7 +421,7 @@ internal class SessionHostEvents : IDisposable {
         // Never hold the delivery gate while waiting for routing. Timers and re-registration do not take routing locks.
         lock engine.SessionGate {
             if engine.IsClosingLocked || session.IsClosing { return SessionHostHandoff.Inactive }
-            let recipients = if delivery.Event.Kind == "log" { nil } else { session.Attachments.Snapshot() }
+            let recipients = session.Attachments.Snapshot()
             lock gate {
                 let attempt = offered
                 let host = delivery.Host
@@ -434,34 +434,28 @@ internal class SessionHostEvents : IDisposable {
                 var committed bool = false
                 var waiting bool = false
                 var blocker ConnectionScope? = nil
-                if let connections = recipients {
-                    for connection in connections {
-                        if entry.Committed.TryGetValue(connection, out _) { continue }
-                        switch connection.HandoffHostEventLocked(session, body, deliveryClock, start) {
-                            case HostEventWriterHandoff.Queued {
-                                entry.Committed.Add(connection, committedMarker)
-                                committed = true
-                            }
-                            case HostEventWriterHandoff.BeforeWriter {
-                                waiting = true
-                                blocker = blocker ?? connection
-                            }
-                            case HostEventWriterHandoff.Expired {
-                                if CloseIfCancelledLocked() { return SessionHostHandoff.Inactive }
-                                FailLocked(host)
-                                return SessionHostHandoff.Inactive
-                            }
-                            case HostEventWriterHandoff.Cancelled {
-                                CloseLocked()
-                                return SessionHostHandoff.Inactive
-                            }
-                            default { }
+                for connection in recipients {
+                    if entry.Committed.TryGetValue(connection, out _) { continue }
+                    switch connection.HandoffHostEventLocked(session, body, deliveryClock, start) {
+                        case HostEventWriterHandoff.Queued {
+                            entry.Committed.Add(connection, committedMarker)
+                            committed = true
                         }
+                        case HostEventWriterHandoff.BeforeWriter {
+                            waiting = true
+                            blocker = blocker ?? connection
+                        }
+                        case HostEventWriterHandoff.Expired {
+                            if CloseIfCancelledLocked() { return SessionHostHandoff.Inactive }
+                            FailLocked(host)
+                            return SessionHostHandoff.Inactive
+                        }
+                        case HostEventWriterHandoff.Cancelled {
+                            CloseLocked()
+                            return SessionHostHandoff.Inactive
+                        }
+                        default { }
                     }
-                } else {
-                    if CloseIfCancelledLocked() { return SessionHostHandoff.Inactive }
-                    waiting = !subscriber.TryHandoffLog(delivery.Event)
-                    committed = !waiting
                 }
                 if (waiting || !committed) && !UpdateDeadlineLocked(host) { return SessionHostHandoff.Inactive }
                 if waiting {

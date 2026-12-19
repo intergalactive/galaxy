@@ -23,6 +23,7 @@ Galaxy Agent Runtime.
 - [`bench/`](bench/README.md) — Stdio benchmark harness, hot-path host, report schema, and S7 record requirements.
 - `spikes/` — Technical feasibility spikes.
 - `docs/adr/` — Architecture Decision Records (see [`docs/adr/README.md`](docs/adr/README.md)).
+- `docs/runtime/` — Runtime [logging and diagnostics](docs/runtime/diagnostics.md).
 
 `Galaxy.Base` also provides
 [shared byte-stream framing](docs/adr/0024-content-length-and-ndjson-framing.md)

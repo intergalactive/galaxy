@@ -54,7 +54,8 @@ and the outbound writer and limits in [ADR-0022](0022-protocol-classifier-outbou
   connections. `log` goes only to an opt-in
   in-process record reader and never enters a connection writer. Records
   contain the payload and a snapshot of live scope IDs, not live scope objects.
-  A connection-scoped log needs a live connection at handoff, not a writer.
+  [ADR-0049](0049-process-logging-through-redaction.md) replaces raw log
+  injection with structured session-scoped delivery through the redactor.
 - Opaque payloads retain their original JSON under the protocol's 1,000-level
   envelope limit. The writer rejects malformed UTF-8 but preserves escaped
   lone surrogates. Generated host handlers take the payload from the
@@ -70,7 +71,9 @@ and the outbound writer and limits in [ADR-0022](0022-protocol-classifier-outbou
   Retire failed offers before posting diagnostics. A bounded diagnostic queue
   uses the shared `Trace` lock off the delivery path, isolates failures by
   listener, and counts dropped records on overflow without retaining payload
-  contents. This is separate from watchdog expiry.
+  contents. [ADR-0049](0049-process-logging-through-redaction.md) routes
+  runtime diagnostics through the process subscriber. Both paths are separate
+  from watchdog expiry.
 - Session delivery is FIFO. A pending delivery may be accepted, acknowledged
   at handoff, or disconnected. An accepted delivery may only advance to
   acknowledged. Terminal states reject all transitions.

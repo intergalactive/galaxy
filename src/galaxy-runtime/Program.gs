@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Host
 
 import System
+import System.Threading.Tasks
 
-func Main(args []string) int32 -> WrapperCommand.Run(args, Console.Out)
+async func Main(args []string) Task[int32] -> await WrapperCommand.RunAsync(args, Console.Out).ConfigureAwait(false)
 

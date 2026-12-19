@@ -242,7 +242,7 @@ internal class RedactionPass {
                 arg++
             }
             let quote = if arg < text.Length && (text[arg] == '"' || text[arg] == '\'') { text[arg] } else { char(0) }
-            if passwords.GetValueOrDefault(quote) > arg {
+            if CoveredPassword(text, arg, quote) {
                 return
             }
         } else if !followsFixed && scanned.GetValueOrDefault(kind) > value {
@@ -272,12 +272,27 @@ internal class RedactionPass {
         return end
     }
 
+    private func CoveredPassword(text string, arg int32, quote char) bool {
+        let bound = passwords.GetValueOrDefault(quote)
+        if bound <= arg {
+            return false
+        }
+        if quote == char(0) {
+            return true
+        }
+        // The argument starts after a separator or space, so its opening
+        // quote is unescaped in the outer run. An even run closes the inner
+        // argument on its last quote; an odd run can instead close the outer.
+        var after = arg + 1
+        while after < text.Length && text[after] == quote {
+            after++
+        }
+        return (after - arg) % 2 == 0 && after <= bound && (after < text.Length || finalWindow)
+    }
+
     private func TrackRun(text string, start int32, end int32, run TokenRun) {
         if run.Kind == RunKind.Password {
-            // A nested argument can start a different quote mode, or open
-            // a new quoted value at the outer argument's closing quote.
-            let bound = if run.Quote == char(0) { end } else { end - 1 }
-            passwords[run.Quote] = Math.Max(passwords.GetValueOrDefault(run.Quote), bound)
+            passwords[run.Quote] = Math.Max(passwords.GetValueOrDefault(run.Quote), end)
         } else if run.Kind != RunKind.Jwt {
             scanned[run.Kind] = Math.Max(scanned.GetValueOrDefault(run.Kind), end)
         }

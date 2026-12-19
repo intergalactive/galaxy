@@ -97,8 +97,10 @@ The marker is exactly `******`.
   The regexes are AOT-safe and do not request runtime code generation.
   JWT candidates reuse scanned segment boundaries. Headers in different
   segments can extend the mask; duplicate headers in one segment do not
-  rescan that segment. Nested passwords with different quote delimiters
-  can also extend the mask.
+  rescan that segment. Nested passwords can extend the mask with different
+  quote delimiters or when a doubled-quote run closes the inner and outer
+  arguments at different positions. A nested run is skipped only when its
+  closing boundary is already covered by the same quote mode.
   Overlapping ranges are merged, including matches found out of order because
   a signature sits inside a key.
 - The [stream](../../src/Galaxy.Base/Redaction/StreamingRedactor.gs) advances

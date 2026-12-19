@@ -568,6 +568,31 @@ public class StreamingTests {
     }
 
     @Fact
+    public func NestedPasswordUsingTheSameQuoteCanExtendAcrossADrain() {
+        let filter = RedactionFilter(TimeProvider.System)
+        for quote in []string{"\"", "'"} {
+            let outer = "Password=$quote"
+            let nested = "Pwd="
+            for argumentOffset in []int32{8189, 8190, 8191} {
+                for nestedOffset in []int32{7984, argumentOffset - nested.Length} {
+                    let first = outer + String('x', nestedOffset - outer.Length) + nested +
+                        String(' ', argumentOffset - nestedOffset - nested.Length)
+                    using let output = StringWriter()
+                    using let stream = filter.CreateStream(output)
+                    stream.Write(first)
+                    for _ in 0 ... 3 {
+                        stream.Write(quote)
+                    }
+                    Assert.Equal("******", output.ToString())
+                    stream.Write("secret" + quote + ";next")
+                    stream.Complete()
+                    Assert.Equal("******;next", output.ToString())
+                }
+            }
+        }
+    }
+
+    @Fact
     public func LongOpenRunsAndLongRegisteredValuesDoNotLeakAtWindowEdges() {
         let filter = RedactionFilter(TimeProvider.System)
         let longValue = "head" + String('x', 18000) + "tail"

@@ -114,6 +114,97 @@ public class RequestPipelineTests {
         Error(replies[2], "3", -32021, offline, "{\"target\":\"fixture.invalid\"}")
     }
 
+    @Theory
+    @InlineData(nil)
+    @InlineData("null")
+    @InlineData("{\"detail\": [1, \"\\u0061\"]}")
+    public async func StructuredFailuresPreserveOptionalDataFromDisposedDocuments(data string?) Task {
+        let method = "fixture.structured"
+        await using let engine = Open([]NativeContractRoute{Route(method, "server")}, registry -> {
+            registry.RegisterServer(method, (_, _) -> {
+                if data == nil { throw NativeHandlerErrors.Structured(-32042, "fixture detail") }
+                using let document = JsonDocument.Parse(data)
+                throw NativeHandlerErrors.Structured(-32042, "fixture detail", document.RootElement)
+            })
+        })
+        using let connection = engine.OpenConnection()
+        let replies = await PlayAsync(connection, []string{RequestBody("1", method)})
+        Error(Assert.Single[JsonElement](replies), "1", -32042, "fixture detail", data)
+    }
+
+    @Theory
+    @InlineData("session.extensions.reload", "lifecycle", "shutdown")
+    @InlineData("session.extensions.reload", "lifecycle", "success")
+    @InlineData("fixture.guarded", "barrier", "detach")
+    @InlineData("fixture.guarded", "barrier", "failure")
+    @InlineData("session.eventLog.read", "", "success")
+    public async func SessionGuardsRecheckAdmissionAndDisposeLeases(method string, expectedGuard string, outcome string) Task {
+        let clock = ManualTimeProvider()
+        let entered = TaskCompletionSource[string](TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource[IDisposable?](TaskCreationOptions.RunContinuationsAsynchronously)
+        let enter Func[string, ValueTask[IDisposable?]] = kind -> {
+            entered.SetResult(kind)
+            return ValueTask[IDisposable?](release.Task)
+        }
+        let hooks = RequestPipelineHooks{
+            EnterLifecycleLock: (_, _) -> enter("lifecycle"),
+            EnterSessionBarrier: (_, _) -> enter("barrier")
+        }
+        let lease = FixtureLease()
+        var calls = 0
+        await using let engine = Open([]NativeContractRoute{Route(method, "session", ownerOnly: outcome == "detach")}, registry -> {
+            registry.RegisterSession(method, (_, _, _) -> {
+                calls++
+                Assert.Equal(0, lease.Disposals)
+                if outcome == "failure" { throw InvalidOperationException("fixture failure") }
+                return Task.FromResult(JsonElement.Parse("true"))
+            })
+        }, clock: clock, hooks: hooks)
+        using let connection = engine.OpenConnection(authenticated: true)
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "public")
+        using let attachment = connection.AttachSession(session)
+        let initialActivity = session.LastActivity
+        clock.Advance(TimeSpan.FromSeconds(1))
+
+        await using let host = DuplexTestHost(connection)
+        let pending = await host.StartRawAsync(RequestBody("1", method, "{\"sessionId\":\"public\",\"waitMs\":1}"), CancellationToken.None)
+        try {
+            if expectedGuard != "" {
+                let first = await Task.WhenAny(entered.Task, pending.Completion)
+                Assert.Same(entered.Task, first)
+                Assert.Equal(expectedGuard, await entered.Task)
+                Assert.Equal(0, calls)
+                Assert.Equal(initialActivity, session.LastActivity)
+                if outcome == "shutdown" { engine.BeginShutdownPreparation() }
+                if outcome == "detach" { attachment.Dispose() }
+            }
+        } finally {
+            release.SetResult(lease)
+        }
+        await pending.Completion
+        await host.CaptureAsync(CancellationToken.None)
+        Assert.True(host.TryReadQueuedFrame(out let reply))
+        Assert.Equal(expectedGuard != "", entered.Task.IsCompleted)
+        Assert.Equal(if expectedGuard == "" { 0 } else { 1 }, lease.Disposals)
+        if outcome == "shutdown" || outcome == "detach" {
+            if outcome == "shutdown" {
+                Error(reply, "1", -32000, "SERVER_SHUTTING_DOWN")
+            } else {
+                Error(reply, "1", -32601, "Unhandled method $method")
+            }
+            Assert.Equal(0, calls)
+            Assert.Equal(initialActivity, session.LastActivity)
+        } else {
+            if outcome == "failure" {
+                Error(reply, "1", -32603, "Request $method failed with message: fixture failure")
+            } else {
+                Assert.True(reply.GetProperty("result").GetBoolean())
+            }
+            Assert.Equal(1, calls)
+            Assert.True(session.LastActivity > initialActivity)
+        }
+    }
+
     @Fact
     public async func GeneratedLocalAuthorityDoesNotGrantNetworkCallersAccess() Task {
         var calls = 0
@@ -255,8 +346,69 @@ public class RequestPipelineTests {
         Assert.True(outcome.ExplicitExit)
     }
 
-    private func Route(method string, methodScope string, local bool = false, engineHandled bool = false) NativeContractRoute ->
-        NativeContractRoute(method, methodScope, method, true, nil, ContractAccess(local, false, false),
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func OverlappingRequestsWithTheSameIdKeepTheirStagedActionsSeparate(firstFails bool) Task {
+        let staged = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let postWork = List[string]()
+        let method = "fixture.notify"
+        await using let engine = Open([]NativeContractRoute{Route(method, "server")}, registry -> {
+            registry.RegisterServer(method, async (args, _) -> {
+                let origin = args.GetProperty("origin").GetString()!!
+                let dispatch = RuntimeContext.Dispatch.Current!!
+                dispatch.NotifyAfterResponse("fixture.notice", args)
+                dispatch.RunAfterResponse(_ -> {
+                    postWork.Add(origin)
+                    return Task.CompletedTask
+                })
+                if origin == "first" {
+                    staged.SetResult()
+                    await release.Task
+                    if firstFails { throw InvalidOperationException("fixture failure") }
+                }
+                return args
+            })
+        })
+        using let connection = engine.OpenConnection()
+        await using let host = DuplexTestHost(connection)
+        let first = await host.StartRawAsync(RequestBody("1", method, "{\"origin\":\"first\"}"), CancellationToken.None)
+        try {
+            let ready = await Task.WhenAny(staged.Task, first.Completion)
+            Assert.Same(staged.Task, ready)
+            await host.SendRawAsync(RequestBody("1", method, "{\"origin\":\"second\"}"), CancellationToken.None)
+            AssertCompletionPair(host, "second")
+            Assert.Equal("second", Assert.Single[string](postWork))
+        } finally {
+            release.SetResult()
+        }
+        await first.Completion
+        await host.CaptureAsync(CancellationToken.None)
+        if firstFails {
+            Assert.True(host.TryReadQueuedFrame(out let error))
+            Error(error, "1", -32603, "Request $method failed with message: fixture failure")
+            Assert.False(host.TryReadQueuedFrame(out _))
+            Assert.Equal("second", Assert.Single[string](postWork))
+        } else {
+            AssertCompletionPair(host, "first")
+            Assert.Equal[string]([]string{"second", "first"}, postWork)
+        }
+    }
+
+    private func AssertCompletionPair(host DuplexTestHost, origin string) {
+        Assert.True(host.TryReadQueuedFrame(out let reply))
+        Assert.Equal(1, reply.GetProperty("id").GetInt32())
+        Assert.Equal(origin, reply.GetProperty("result").GetProperty("origin").GetString())
+        Assert.True(host.TryReadQueuedFrame(out let notice))
+        Assert.Equal("fixture.notice", notice.GetProperty("method").GetString())
+        Assert.Equal(origin, notice.GetProperty("params").GetProperty("origin").GetString())
+        Assert.False(host.TryReadQueuedFrame(out _))
+    }
+
+    private func Route(method string, methodScope string, local bool = false, engineHandled bool = false,
+                       ownerOnly bool = false) NativeContractRoute ->
+        NativeContractRoute(method, methodScope, method, true, nil, ContractAccess(local, false, ownerOnly),
             "stable", "fixture", "public", engineHandled)
 
     private func Open(routes []NativeContractRoute, register Action[NativeHandlerRegistry], clock TimeProvider? = nil,
@@ -314,12 +466,20 @@ public class RequestPipelineTests {
             writer = OutboundFrameWriter(tasks, IdentityEncoder(), toPeer, error -> { let _ = outbound.Writer.TryComplete(error) })
         }
 
-        internal async func SendRawAsync(body string, token CancellationToken) Task {
+        internal async func StartRawAsync(body string, token CancellationToken) Task[OwnedTaskHandle] {
             await toRuntime.WriteFrameAsync(ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(body)), token)
             let bytes = await inbound.Reader.ReadAsync(token)
             let request = Assert.IsType[Request](JsonRpcClassifier.Classify(bytes))
-            await connection.Engine.Requests.Start(connection, request, writer, token).Completion
+            return connection.Engine.Requests.Start(connection, request, writer, token)
+        }
 
+        internal async func SendRawAsync(body string, token CancellationToken) Task {
+            let pending = await StartRawAsync(body, token)
+            await pending.Completion
+            await CaptureAsync(token)
+        }
+
+        internal async func CaptureAsync(token CancellationToken) Task {
             // An empty body marks the writer reaching this fixture's read boundary.
             // This makes a missing frame fail the script without waiting on a wall clock.
             Assert.True(writer.TryEnqueue(default(ReadOnlyMemory[uint8])))
@@ -371,5 +531,10 @@ public class RequestPipelineTests {
 
     private class IdentityEncoder : IFrameEncoder {
         public func Encode(body ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] -> body
+    }
+
+    private class FixtureLease : IDisposable {
+        internal prop Disposals int32 { get; private set; }
+        public func Dispose() { Disposals++ }
     }
 }

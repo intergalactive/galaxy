@@ -32,9 +32,12 @@ owns the rejection task. The dispatcher performs these steps:
    `status.get` during host preparation; supervised-host `session.detach`
    even after preparation; and session-close settlement callbacks for work
    already admitted. Pending [intergalactive/galaxy#101](https://github.com/intergalactive/galaxy/issues/101),
-   a settlement passes only if its method, session ID, and request ID match
-   an outstanding registration on the requesting connection. The session
-   barrier bypass list does not grant shutdown exceptions.
+   the optional settlement hook works in both shutdown phases: it admits only
+   an exact match for the method, session ID, and request ID on the requesting
+   connection. No production code registers settlement keys in this slice,
+   so settlement calls have no additional wire exemptions and receive
+   `-32000` by default. The session barrier bypass list does not grant shutdown
+   exceptions.
 4. Strip `token` from `connect` parameters after admission and before dispatch.
 5. Dispatch generated engine-handled leaves first. Until a lifecycle owner
    supplies the body, these return an unhandled-method error; they do not
@@ -91,6 +94,13 @@ extension restrictions, and supervised-host provisioning remain with their
 owners. The hooks do not implement those policies. The shutdown fixture
 supplies an engine `status.get` body; no production lifecycle leaves are
 added here.
+
+Protocol §6.1 step 8 specifies live-session admission and the lifecycle and
+barrier guards, not a second owner for the transport request task. The dispatcher
+holds the selected hook's lease through the native invocation and releases it
+on all exits. Session retirement and active-reference draining belong to the
+lifecycle owner (protocol §§6.4–6.5; runtime admission/retirement leases);
+this slice neither reparents requests nor changes their cancellation token.
 
 The shutdown wording names session-close settlement callbacks as a category,
 not a list of wire methods. The interim internal hook stores immutable

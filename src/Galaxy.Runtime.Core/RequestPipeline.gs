@@ -16,6 +16,7 @@ internal class RequestPipelineHooks {
     internal prop TokenGate Func[ConnectionScope, Request, RequestErrorEnvelope?]? { get; init; }
     internal prop ExperimentalGate Func[ConnectionScope, Request, NativeContractRoute, RequestErrorEnvelope?]? { get; init; }
     internal prop DispatchLifecycle Func[ConnectionScope, string, JsonElement, CancellationToken, NativeResult?]? { get; init; }
+    // Lifecycle-owned leases span the native invocation; the transport still owns the request task.
     internal prop EnterLifecycleLock Func[SessionScope, CancellationToken, ValueTask[IDisposable?]]? { get; init; }
     internal prop EnterSessionBarrier Func[SessionScope, CancellationToken, ValueTask[IDisposable?]]? { get; init; }
     internal prop OnRejected Action[RequestRejection]? { get; init; }

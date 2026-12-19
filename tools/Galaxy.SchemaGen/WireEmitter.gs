@@ -556,6 +556,7 @@ internal partial class WireEmitter {
 
     // A scalar definition is a named DTO, not a one-property wire object.
     private func Scalar(name string, schema JsonElement, kind string) {
+        let _ = GeneratedTypeNames(name).Member("Value")
         let _ = bindSerialized.Add(name)
         EmittedScalars.Add(name, kind)
         Reserve(name + "Converter")

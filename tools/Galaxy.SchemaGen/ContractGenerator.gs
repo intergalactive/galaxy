@@ -25,7 +25,7 @@ public shared class ContractGenerator {
     }
 
     public func GenerateFiles(schemaDir string) (SortedDictionary[string, []uint8]?, []string) {
-        let inputs = SchemaLint.Load(schemaDir)
+        let inputs = SchemaLint.LoadForGeneration(schemaDir)
         if inputs.Errors.Count != 0 {
             return (nil, inputs.Errors.ToArray())
         }

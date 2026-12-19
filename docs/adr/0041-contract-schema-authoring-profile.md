@@ -17,14 +17,15 @@ contract between lint and code generation.
 Schema lint checks the three bundled documents and `remote.schema.json` when
 present, including unreferenced definitions and RPC parameter and result
 schemas. Remote RPC groups, including custom groups recognized by the
-compatibility gate, are linted but not bundled. Bundle and SDK generation use
+compatibility gate, are linted but not bundled. `remote.schema.json` may use
+`x-protocol-version` or `protocolVersion` as integer document metadata. Bundle and SDK generation use
 this same lint gate before writing output. Profile errors name the source file
 and the authored JSON Pointer.
 Draft syntax, protocol-specific lint and compatibility checks still apply.
 
 | Construct | Authoring rule |
 | --- | --- |
-| Object | A schema that uses `properties`, `required` or `additionalProperties` declares `type: "object"`. Typed `additionalProperties` require a map-only object. A DTO with named fields can explicitly allow extra values with `additionalProperties: true` or an opaque extra-value schema. Required keys must be generated properties or preserved as extension data. |
+| Object | A schema that uses `properties`, `required` or `additionalProperties` declares `type: "object"`. Typed `additionalProperties` require a map-only object. A DTO with named fields can explicitly allow extra values with `additionalProperties: true` or an opaque extra-value schema. Required keys and keys named by `dependentRequired` must be generated properties or preserved as extension data, including on object references. |
 | String literal | Use a string `const` or a singleton string `enum`. A declared type must be `"string"`. Do not combine a literal with a multi-value enum or intersect it with another shape or choice. |
 | Enumeration | Use a string `enum` with at least two distinct values, or `type: "string"` with `x-extensible-enum` to list known values without restricting the wire to them. |
 | Discriminated union | Use `oneOf` over references to object definitions. Each branch has exactly one required nonempty string literal discriminator, declared in its own properties or inherited from one `allOf` part. Tags must be unique. Session-event dispatch uses `type`; decisions and results use `kind`. A union cannot add a separate set of enclosing property constraints. |

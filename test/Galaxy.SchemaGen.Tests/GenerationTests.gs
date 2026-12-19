@@ -146,6 +146,7 @@ public class GenerationTests {
     @InlineData("{\"SessionEventConverter\":{\"type\":\"object\"}}", "SessionEventConverter")
     @InlineData("{\"RpcJsonContext\":{\"type\":\"object\"}}", "RpcJsonContext")
     @InlineData("{\"JsonElement\":{\"type\":\"string\"}}", "JsonElement")
+    @InlineData("{\"Value\":{\"type\":\"string\"}}", "Value.Value")
     @InlineData("{\"OptionalMoney\":{\"type\":\"object\"}}", "OptionalMoney")
     @InlineData("{\"ContractRouterTable\":{\"type\":\"object\"}}", "ContractRouterTable")
     @InlineData("{\"SessionEventBuilder\":{\"type\":\"object\"}}", "SessionEventBuilder")
@@ -235,6 +236,9 @@ public class GenerationTests {
         let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
         Assert.Equal(expected, error)
         Assert.False(Directory.Exists(output))
+        let bundle = Path.Combine(schema.Dir, "bundle")
+        Assert.Equal(expected, Assert.Single(SchemaBundle.Generate(schema.Dir, "0.1.0", bundle)))
+        Assert.False(Directory.Exists(bundle))
     }
 
     @Theory

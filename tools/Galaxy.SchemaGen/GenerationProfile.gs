@@ -88,7 +88,10 @@ internal shared class GenerationProfile {
                 if !IsRawJson(root) {
                     CheckRepresentation(references, root, path, inputs.Errors)
                     let composed = Field(root, "allOf").ValueKind == JsonValueKind.Array
-                    if !root.Equals(document) && (composed || Text(root, "type") == "object") {
+                    let aliasWithDependencies = Field(root, "$$ref").ValueKind == JsonValueKind.String &&
+                        Field(root, "dependentRequired").ValueKind == JsonValueKind.Object &&
+                        (DeclaredTypes.ForWire(references, root, nil, opaqueRaw: true) & DeclaredTypes.Object) != 0
+                    if !root.Equals(document) && (composed || Text(root, "type") == "object" || aliasWithDependencies) {
                         let shape = ObjectShape(references, root, unconditionalOnly: true, opaqueRaw: true)
                         if composed { CheckComposedExtras(references, root, inputs.Errors) }
                         if shape.Fields.Count > 0 {
@@ -209,8 +212,8 @@ internal shared class GenerationProfile {
                         Error(errors, "$path/required/$i", "root event requirement is not projected; declare it on SessionEventEnvelope or the applicable variants")
                     }
                 }
-                CheckProjectedDependencies(references, site, wire -> projections.All(shape -> shape.Fields.ContainsKey(wire)), errors)
             }
+            CheckProjectedDependencies(references, site, wire -> projections.All(shape -> shape.Fields.ContainsKey(wire)), errors)
         }
     }
 
@@ -429,6 +432,12 @@ internal shared class GenerationProfile {
                 continue
             }
             if document && ((key is "$$schema" or "$$id") || rpcGroups?.Contains(key) == true) {
+                continue
+            }
+            if document && path == "remote.schema.json#" && (key is "x-protocol-version" or "protocolVersion") {
+                if value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out _) {
+                    Error(errors, here, "expected an integer remote protocol version")
+                }
                 continue
             }
             let definitions = key is "definitions" or "$$defs"

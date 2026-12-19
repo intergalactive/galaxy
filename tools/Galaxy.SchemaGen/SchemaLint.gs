@@ -7,8 +7,10 @@ import System.Text
 import System.Text.Json
 
 public shared class SchemaLint {
-    public func Check(schemaDir string) []string {
-        let inputs = Load(schemaDir)
+    public func Check(schemaDir string) []string -> Load(schemaDir).Errors.ToArray()
+
+    internal func Load(schemaDir string) SchemaInputs {
+        let inputs = LoadForGeneration(schemaDir)
         if inputs.Errors.Count == 0 && inputs.Documents.TryGetValue("session-events.schema.json", out let events) {
             let session = WireEmitter("SessionEventsJsonContext", HashSet[string](StringComparer.Ordinal), inputs.References)
             try {
@@ -16,7 +18,7 @@ public shared class SchemaLint {
                 let _ = session.Finish()
             } catch (_ InvalidDataException) {
                 // Other projection diagnostics remain the responsibility of contract generation.
-                return inputs.Errors.ToArray()
+                return inputs
             }
             try {
                 EventBuilderEmitter(session).ValidateTraversal()
@@ -24,10 +26,11 @@ public shared class SchemaLint {
                 inputs.Errors.Add("SG024: ${e.Message}")
             }
         }
-        return inputs.Errors.ToArray()
+        return inputs
     }
 
-    internal func Load(schemaDir string) SchemaInputs {
+    // Contract generation checks assignment traversal on its actual emitted types.
+    internal func LoadForGeneration(schemaDir string) SchemaInputs {
         let inputs = SchemaInputs(schemaDir)
         if inputs.Errors.Count == 0 {
             GenerationProfile.Check(inputs)

@@ -60,16 +60,33 @@ public class AuthoringProfileTests {
         }
     }
 
+    @Fact
+    public func RootDependenciesMustBeProjectedEvenWithoutUnconditionalRequirements() {
+        using let fixture = SchemaFixture()
+        let path = Path.Combine(fixture.Dir, "session-events.schema.json")
+        let root = JsonNode.Parse(File.ReadAllText(path))!!
+        root["type"] = JsonValue.Create("object")
+        root["dependentRequired"] = JsonNode.Parse("{\"type\":[\"traceId\"]}")
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.StartsWith("SG028 session-events.schema.json#/dependentRequired/type:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+
+        root["dependentRequired"] = JsonNode.Parse("{\"type\":[\"agentId\"]}")
+        File.WriteAllText(path, root.ToJsonString())
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+    }
+
     @Theory
-    @InlineData("server")
-    @InlineData("remoteGateway")
-    public func RemoteRpcSchemasAreIndexedAndCheckedAtTheirPointers(group string) {
+    @InlineData("server", "x-protocol-version")
+    @InlineData("remoteGateway", "protocolVersion")
+    public func RemoteRpcSchemasAreIndexedAndCheckedAtTheirPointers(group string, versionKey string) {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "remote.schema.json")
         let leafPath = "$group/system/ping"
         let root = JsonNode.Parse("{\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\"," +
             "\"$group\":{\"system\":{\"ping\":{\"rpcMethod\":\"system.ping\",\"params\":{\"$$ref\":\"#/$leafPath/result\"}," +
             "\"result\":{\"type\":\"object\",\"properties\":{\"count\":{\"type\":\"integer\"}}}}}}}")!!
+        root[versionKey] = JsonValue.Create(2)
         File.WriteAllText(path, root.ToJsonString())
         Assert.Empty(SchemaLint.Check(fixture.Dir))
 
@@ -293,15 +310,21 @@ public class AuthoringProfileTests {
     }
 
     @Theory
-    @InlineData("\"required\":[\"other\"]", "/required/0")
-    @InlineData("\"dependentRequired\":{\"id\":[\"other\"]}", "/dependentRequired/id")
-    public func RequiredObjectMemberNeedsAPropertyOrExtensionData(requirement string, pointer string) {
+    @InlineData("\"required\":[\"other\"]", "/required/0", false)
+    @InlineData("\"dependentRequired\":{\"id\":[\"other\"]}", "/dependentRequired/id", false)
+    @InlineData("\"dependentRequired\":{\"id\":[\"other\"]}", "/dependentRequired/id", true)
+    public func RequiredObjectMemberNeedsAPropertyOrExtensionData(requirement string, pointer string, alias bool) {
         using let fixture = SchemaFixture()
         let definitions = fixture.Api["definitions"]!!
-        let record = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},$requirement}")!!
+        let schema = "\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}}"
+        let record = JsonNode.Parse(if alias { "{$schema}" } else { "{$schema,$requirement}" })!!
         definitions["Record"] = record
+        let name = if alias { "RecordAlias" } else { "Record" }
+        if alias {
+            definitions[name] = JsonNode.Parse("{\"$$ref\":\"#/definitions/Record\",$requirement}")
+        }
         fixture.Save()
-        Assert.StartsWith("SG028 api.schema.json#/definitions/Record$pointer:",
+        Assert.StartsWith("SG028 api.schema.json#/definitions/$name$pointer:",
             Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
 
         record["additionalProperties"] = JsonValue.Create(true)

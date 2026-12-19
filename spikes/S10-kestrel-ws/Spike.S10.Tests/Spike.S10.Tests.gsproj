@@ -20,7 +20,7 @@
 
   <!-- The reusable matrix runs dotnet test. Keep the clock hook out of both
        Release binaries and publish isolated, hook-enabled siblings for clock tests. -->
-  <Target Name="PublishSpikeServers" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true'">
+  <Target Name="PublishSpikeServers" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true' and '$(GalaxySpikeCompileOnly)' != 'true'">
     <ItemGroup>
       <Server Include="jit" Config="Release" Aot="false" Hooks="false" />
       <Server Include="aot" Config="Release" Aot="true" Hooks="false" />

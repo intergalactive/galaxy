@@ -647,6 +647,10 @@ public class GenerationTests {
     @InlineData("{\"JsonElement\":{\"type\":\"string\"}}", "JsonElement")
     @InlineData("{\"OptionalMoney\":{}}", "OptionalMoney")
     @InlineData("{\"ContractRouterTable\":{}}", "ContractRouterTable")
+    @InlineData("{\"SessionEventPayloadStatus\":{}}", "SessionEventPayloadStatus")
+    @InlineData("{\"SessionEventRecordValidator\":{}}", "SessionEventRecordValidator")
+    @InlineData("{\"ModelMetricBuilder\":{}}", "ModelMetricBuilder")
+    @InlineData("{\"SessionStartEventBuilder\":{}}", "SessionStartEventBuilder")
     public func EmittedHelperNamesCannotCollide(definitions string, symbol string) {
         using let schema = SchemaFixture()
         schema.Api["definitions"] = JsonNode.Parse(definitions)
@@ -658,12 +662,122 @@ public class GenerationTests {
         Assert.False(Directory.Exists(output))
     }
 
+    @Fact
+    public func NormalizedEventValidatorNamesCannotCollide() {
+        using let schema = SchemaFixture()
+        let path = Path.Combine(schema.Dir, "session-events.schema.json")
+        let root = JsonNode.Parse(File.ReadAllText(path))!!.AsObject()
+        let definitions = root["definitions"]!!.AsObject()
+        let branches = definitions["SessionEvent"]!!["oneOf"]!!.AsArray()
+        for (name, tag) in [](string, string){("DashRecord", "test.foo-bar"), ("UnderscoreRecord", "test.foo_bar")} {
+            definitions[name] = JsonNode.Parse(
+                "{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\",\"data\"]," +
+                "\"properties\":{\"type\":{\"type\":\"string\",\"const\":\"$tag\"},\"data\":{\"type\":\"object\"}}}"
+            )
+            branches.Add(JsonNode.Parse("{\"$$ref\":\"#/definitions/$name\"}"))
+        }
+        File.WriteAllText(path, root.ToJsonString())
+        let output = Path.Combine(schema.Dir, "generated")
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.Equal("SG024: Event types 'test.foo-bar' and 'test.foo_bar' generate the same validator 'ValidateEvent_TestFooBar'.", error)
+        Assert.False(Directory.Exists(output))
+    }
+
+    @Fact
+    public func EventWriterNamesRejectCollisionsBeforeEmittingCode() {
+        using let schema = SchemaFixture()
+        AddEventWriterProbe(schema, "{\"type\":\"object\",\"properties\":{\"validateRequiredAssigned\":{\"type\":\"string\"}}}", "{}")
+        let output = Path.Combine(schema.Dir, "generated")
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.StartsWith("SG024:", error, StringComparison.Ordinal)
+        Assert.Contains("Duplicate generated member 'ProbePayload.ValidateRequiredAssigned'", error, StringComparison.Ordinal)
+        Assert.False(Directory.Exists(output))
+    }
+
+    @Fact
+    public func EventPayloadCannotReferenceARecordDefinition() {
+        using let schema = SchemaFixture()
+        let path = Path.Combine(schema.Dir, "session-events.schema.json")
+        let root = JsonNode.Parse(File.ReadAllText(path))!!.AsObject()
+        root["definitions"]!!["SessionInfoData"]!!["properties"]!!["previousStart"] =
+            JsonNode.Parse("{\"$$ref\":\"#/definitions/SessionStartRecord\"}")
+        File.WriteAllText(path, root.ToJsonString())
+        let output = Path.Combine(schema.Dir, "generated")
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.Equal("SG024: Event 'session.info' payload at 'data.previousStart' references event record '#/definitions/SessionStartRecord', which is not a payload type.", error)
+        Assert.False(Directory.Exists(output))
+    }
+
+    @Fact
+    public func GenerationCannotReferenceAnUnemittedNamedType() {
+        using let schema = SchemaFixture()
+        let path = Path.Combine(schema.Dir, "session-events.schema.json")
+        let root = JsonNode.Parse(File.ReadAllText(path))!!.AsObject()
+        root["definitions"]!!["Probe"] = JsonNode.Parse(
+            "{\"type\":\"object\",\"properties\":{\"record\":{\"$$ref\":\"#/definitions/SessionEventWriterEnvelope\"}}}"
+        )
+        File.WriteAllText(path, root.ToJsonString())
+        let output = Path.Combine(schema.Dir, "generated")
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.Equal("SG024: 'SessionEventsJsonContext' references generated type 'SessionEventWriterEnvelope', but no declaration was emitted.", error)
+        Assert.False(Directory.Exists(output))
+    }
+
+    @Fact
+    public func EventBuilderRejectsTypesWithoutAssignmentTraversal() {
+        using let schema = SchemaFixture()
+        AddEventWriterProbe(schema,
+            "{\"type\":\"object\",\"properties\":{\"record\":{\"$$ref\":\"#/definitions/SessionEventEnvelope\"}}}", "{}")
+        let output = Path.Combine(schema.Dir, "generated")
+        let expected = "SG024: Required-assignment checks cannot traverse emitted type 'SessionEventEnvelope'."
+        Assert.Equal(expected, Assert.Single(SchemaLint.Check(schema.Dir)))
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.Equal(expected, error)
+        Assert.False(Directory.Exists(output))
+    }
+
+    @Theory
+    @InlineData("{\"type\":\"object\",\"oneOf\":[{\"$$ref\":\"#/definitions/ProbeFirst\"},{\"$$ref\":\"#/definitions/ProbeSecond\"}]}", "data")
+    @InlineData("{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":{\"$$ref\":\"#/definitions/ProbeChoice\"}}}}}", "data.items[].*")
+    public func EventWriterRejectsKindUnionsAtAnyPayloadDepth(payload string, diagnosticPath string) {
+        using let schema = SchemaFixture()
+        AddEventWriterProbe(schema, payload,
+            "{\"ProbeChoice\":{\"type\":\"object\",\"oneOf\":[{\"$$ref\":\"#/definitions/ProbeFirst\"},{\"$$ref\":\"#/definitions/ProbeSecond\"}]}," +
+            "\"ProbeFirst\":{\"type\":\"object\",\"required\":[\"kind\",\"amount\"],\"properties\":{\"kind\":{\"const\":\"first\"},\"amount\":{\"type\":\"integer\"}}}," +
+            "\"ProbeSecond\":{\"type\":\"object\",\"required\":[\"kind\"],\"properties\":{\"kind\":{\"const\":\"second\"}}}}"
+        )
+        let output = Path.Combine(schema.Dir, "generated")
+        let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
+        Assert.Equal("SG024: Event 'test.writer_probe' payload at '$diagnosticPath' uses a kind-discriminated union, which event builders do not support.", error)
+        Assert.False(Directory.Exists(output))
+    }
+
+    private func AddEventWriterProbe(schema SchemaFixture, payload string, extras string) {
+        let path = Path.Combine(schema.Dir, "session-events.schema.json")
+        let root = JsonNode.Parse(File.ReadAllText(path))!!.AsObject()
+        let definitions = root["definitions"]!!.AsObject()
+        for name, value in JsonNode.Parse(extras)!!.AsObject() {
+            definitions[name] = value?.DeepClone()
+        }
+        definitions["ProbePayload"] = JsonNode.Parse(payload)
+        definitions["ProbeRecord"] = JsonNode.Parse(
+            "{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\",\"data\"]," +
+            "\"properties\":{\"type\":{\"type\":\"string\",\"const\":\"test.writer_probe\"},\"data\":{\"$$ref\":\"#/definitions/ProbePayload\"}}}"
+        )
+        definitions["SessionEvent"]!!["oneOf"]!!.AsArray().Add(JsonNode.Parse("{\"$$ref\":\"#/definitions/ProbeRecord\"}"))
+        File.WriteAllText(path, root.ToJsonString())
+    }
+
     @Theory
     @InlineData("Type")
     @InlineData("JsonSerializerOptions")
     @InlineData("Task")
     @InlineData("JsonPropertyNameAttribute")
     @InlineData("Stream")
+    @InlineData("Regex")
+    @InlineData("JsonNode")
+    @InlineData("ReferenceEqualityComparer")
+    @InlineData("JsonTypeInfo")
     public func SchemaDefinitionsCannotShadowFrameworkTypes(symbol string) {
         using let schema = SchemaFixture()
         schema.Api["definitions"] = JsonNode.Parse("{\"$symbol\":{\"type\":\"string\"}}")
@@ -677,7 +791,7 @@ public class GenerationTests {
     @Fact
     public func SchemaDefinitionsCanShareNamesWithNonconflictingFrameworkUses() {
         using let schema = SchemaFixture()
-        let names = []string{"Func", "Dictionary", "IReadOnlyList", "JsonTypeInfo", "List", "InvalidOperationException"}
+        let names = []string{"Uri", "TimeZoneInfo"}
         let definitions = JsonObject()
         for name in names {
             definitions[name] = JsonNode.Parse("{\"type\":\"string\"}")

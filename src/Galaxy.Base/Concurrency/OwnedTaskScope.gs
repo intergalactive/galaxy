@@ -53,6 +53,13 @@ public class OwnedTaskHandle[T] {
     }
 }
 
+// Groups scopes for a shutdown preflight without retaining their work or registries.
+public class OwnedTaskDomain {
+    public func CreateScope() OwnedTaskScope -> OwnedTaskScope(TimeProvider.System, this)
+
+    public func ThrowIfReentrantShutdown() -> OwnedTaskScope.ThrowIfReentrantDomainShutdown(this)
+}
+
 // Structured background-task owner.
 // Invariants:
 // - Every Spawn registers task ownership before scheduling work and links the scope token
@@ -93,9 +100,20 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
 
     shared {
         private let activeScopes AsyncLocal[ScopeFrame?] = AsyncLocal[ScopeFrame?]()
+
+        internal func ThrowIfReentrantDomainShutdown(domain OwnedTaskDomain) {
+            var frame = activeScopes.Value
+            while frame != nil {
+                if Object.ReferenceEquals(frame.Owner.domain, domain) {
+                    throw InvalidOperationException("Cannot await shutdown from work owned by the same domain.")
+                }
+                frame = frame.Parent
+            }
+        }
     }
 
     private let timeProvider TimeProvider
+    private let domain OwnedTaskDomain? = nil
     private let scopeCts CancellationTokenSource
     private let scopeToken CancellationToken
     private let parentRegistration CancellationTokenRegistration
@@ -118,8 +136,13 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
     private var cancelCompletedTcs TaskCompletionSource? = nil
     private var cancelRunnerTask Task? = nil
 
-    public init() {
-        timeProvider = TimeProvider.System
+    public convenience init() {
+        init(TimeProvider.System, nil)
+    }
+
+    internal init(timeProvider TimeProvider, domain OwnedTaskDomain?) {
+        this.domain = domain
+        this.timeProvider = timeProvider
         scopeCts = CancellationTokenSource()
         scopeToken = scopeCts.Token
         maxRetainedFaults = DefaultMaxRetainedFaults
@@ -345,13 +368,25 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
 
     public func Dispose() {
         let (shouldCancel, _) = LatchShutdownAndCaptureCompletion(true)
+        CompleteDisposalRequest(shouldCancel)
+    }
+
+    // Initiates disposal without waiting, even from owned work. The returned
+    // signal does not fault; callers must check for reentrancy before awaiting.
+    public func RequestDisposal() Task {
+        let (shouldCancel, completion) = LatchShutdownAndCaptureCompletion(true)
+        CompleteDisposalRequest(shouldCancel)
+        return completion
+    }
+
+    private func CompleteDisposalRequest(shouldCancel bool) {
         if shouldCancel {
             TriggerCancelAsync()
         }
         TryDisposeCtsIfIdle()
     }
 
-    private func ThrowIfReentrantShutdown() {
+    public func ThrowIfReentrantShutdown() {
         var frame = activeScopes.Value
         while frame != nil {
             if Object.ReferenceEquals(frame.Owner, this) {
@@ -456,8 +491,13 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
             var linkedCts CancellationTokenSource? = nil
             var effectiveToken = scopeToken
             if callerToken.CanBeCanceled {
-                linkedCts = CancellationTokenSource.CreateLinkedTokenSource(scopeToken, callerToken)
-                effectiveToken = linkedCts.Token
+                let child = if callerToken == scopeToken {
+                    CancellationTokenSource.CreateLinkedTokenSource(scopeToken)
+                } else {
+                    CancellationTokenSource.CreateLinkedTokenSource(scopeToken, callerToken)
+                }
+                linkedCts = child
+                effectiveToken = child.Token
             }
             activeCount += 1
             return (effectiveToken, linkedCts)

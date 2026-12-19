@@ -282,7 +282,7 @@ public class LiteralLint {
     }
 
     public func Check(assembly ManagedAssembly) {
-        if assembly.Name == "Galaxy.Base" {
+        if assembly.Name == "Galaxy.Base.Strings" {
             return
         }
         for text in assembly.UserStrings() {

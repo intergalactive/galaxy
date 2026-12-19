@@ -62,7 +62,10 @@ constraints there. Valid annotations and order-independent rearrangements
 do not affect that comparison. These constraints do not define a second DTO.
 Other object keywords (including `additionalProperties`), `$ref` and its
 variants, `allOf`/`anyOf`/`oneOf`, and representation overrides are not in
-the current allowlist. Reject composition before emission: for example,
+the RPC allowlist. [ADR-0017](0017-event-union-record-checks-and-lifecycle-events.md)
+extends the interim profile only inside named session event definitions for
+the validator-supported event forms, including reference-based unions and
+typed map values. Reject unsupported composition before emission: for example,
 `number` intersected with `integer` cannot safely use the floating-point
 representation of the authored `number` type.
 No RPC scope supports explicitly nullable `params`.

@@ -1,6 +1,6 @@
 # Tier-2 interface strings
 
-The [active resource](../src/Galaxy.Base/Strings/InterfaceStrings.gs) is the only
+The [active resource](../src/Galaxy.Base.Strings/InterfaceStrings.gs) is the only
 product source of tier-2 wording. Call `InterfaceStrings.Format(id, slots)` with
 an array of `StringSlot` values, or `Format(id)` for an unslotted message.
 Names are case-sensitive. Missing, extra and duplicate slots are errors;
@@ -67,7 +67,7 @@ alternative and retains the following group of slot values separately.
    slice supplies tests of the exact text at the emission point.
 
 The architecture suite checks the `#US` heap of every solution product except
-`Galaxy.Base` for exact catalog literals, including pending ones. Contract
+`Galaxy.Base.Strings` for exact catalog literals, including pending ones. Contract
 tokens such as `task_complete` are not messages. Each [allowlist](literal-lint-allowlist.txt)
 line is an assembly name (or `*`) followed by a space and a JSON string. Use
 exact exceptions, such as the `Autopilot` seam name in Core only.

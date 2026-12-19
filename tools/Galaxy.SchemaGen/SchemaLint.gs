@@ -8,7 +8,24 @@ import System.Text.Json
 
 public shared class SchemaLint {
     public func Check(schemaDir string) []string {
-        return SchemaInputs(schemaDir, true).Errors.ToArray()
+        let inputs = SchemaInputs(schemaDir, true)
+        if inputs.Errors.Count == 0 && inputs.Documents.TryGetValue("session-events.schema.json", out let events) &&
+           GenerationProfile.Check(inputs) == nil {
+            let session = WireEmitter("SessionEventsJsonContext", HashSet[string](StringComparer.Ordinal), inputs.References)
+            try {
+                session.Events(events, inputs.Events)
+                let _ = session.Finish()
+            } catch (_ InvalidDataException) {
+                // Other projection diagnostics remain the responsibility of contract generation.
+                return inputs.Errors.ToArray()
+            }
+            try {
+                EventBuilderEmitter(session).ValidateTraversal()
+            } catch (e InvalidDataException) {
+                inputs.Errors.Add("SG024: ${e.Message}")
+            }
+        }
+        return inputs.Errors.ToArray()
     }
 }
 

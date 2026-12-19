@@ -18,6 +18,9 @@ public shared class StringKeys {
     public let S11_028 string = "S11-028"
     public let S11_029 string = "S11-029"
     public let S11_030 string = "S11-030"
+    public let S16_012 string = "S16-012"
+    public let S16_021 string = "S16-021"
+    public let S16_022 string = "S16-022"
     public prop S18_019 string -> "S18-019"
     public let S18_029 string = "S18-029"
     public let SX_045 string = "SX-045"
@@ -77,6 +80,9 @@ public shared class InterfaceStrings {
             "<userCode>\nThe code expires in <m:ss>.", "", []SlotBinding{
                 SlotBinding("verificationUri", "verificationUri"), SlotBinding("userCode", "userCode"), SlotBinding("m:ss", "minutesSeconds")
             }),
+        StringEntry(StringKeys.S16_012, "Timeout after <n>ms waiting for a response", "", []SlotBinding{SlotBinding("n", "n")}),
+        StringEntry(StringKeys.S16_021, "Feature '<feature>' is not available on this runtime", "", []SlotBinding{SlotBinding("feature", "feature")}),
+        StringEntry(StringKeys.S16_022, "Experimental surfaces need the client option experimental: <fields>", "", []SlotBinding{SlotBinding("fields", "fields")}),
         StringEntry.Literal("S18-013", "<an image attachment was omitted from this request because image input is unavailable for the current model>"),
         StringEntry(StringKeys.S18_019, "The execution of this tool, or a previous tool was interrupted."),
         StringEntry("S18-027", "<Kind> too large to read at once (<size>). Saved to: <path>\n{contract}\n\n" +

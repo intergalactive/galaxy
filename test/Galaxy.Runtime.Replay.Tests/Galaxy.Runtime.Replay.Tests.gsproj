@@ -15,6 +15,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Galaxy.Base\Galaxy.Base.gsproj" />
+    <ProjectReference Include="..\..\src\Galaxy.Base.Strings\Galaxy.Base.Strings.gsproj" />
     <ProjectReference Include="..\..\src\Galaxy.Runtime.Replay\Galaxy.Runtime.Replay.gsproj" />
     <ProjectReference Include="..\Galaxy.Testing.Common\Galaxy.Testing.Common.gsproj" />
   </ItemGroup>

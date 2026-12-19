@@ -102,6 +102,19 @@ public class LaunchAndFeatureFlagTests {
             Assert.False(second.IsEnabled(unknown))
         }
 
+        let canonical = "bUiLtIn_ToOl_DeFeRrAl"
+        let alias = "gAlAxY_bUiLtIn_ToOl_DeFeRrAl"
+        for canonicalFirst in []bool{true, false} {
+            let conflicting = if canonicalFirst { Map(canonical, true) } else { Map(alias, false) }
+            if canonicalFirst {
+                conflicting.Add(alias, false)
+            } else {
+                conflicting.Add(canonical, true)
+            }
+            using let resolved = engine.OpenSession(CancellationToken.None, overrides: conflicting)
+            Assert.True(resolved.FeatureFlags.Snapshot().IsEnabled(canonical), "Canonical first: $canonicalFirst")
+        }
+
         using let layered = engine.OpenSession(CancellationToken.None, true, nil, Map("tool_search", false))
         Assert.False(layered.FeatureFlags.Snapshot().IsEnabled("TOOL_SEARCH"))
         using let experimental = engine.OpenSession(CancellationToken.None, true)

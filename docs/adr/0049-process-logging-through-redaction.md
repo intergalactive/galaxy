@@ -22,6 +22,8 @@
   a password separator or numeric port identifies a bare proxy authority;
   an email-like token alone does not. Mask through the last `@`, including
   any `=` rather than assuming it separates a label from the username.
+  Scan named proxy assignments first, even inside URL queries; only the
+  assignment's value is masked. `NO_PROXY` is not a proxy assignment.
   Bootstrap diagnostics redact caller text before applying the wrapper's
   escaping rules. The redactor's existing boundary-aligned escape behavior
   ([intergalactive/galaxy#106](https://github.com/intergalactive/galaxy/issues/106))

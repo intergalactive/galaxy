@@ -23,19 +23,22 @@ public class EnvironmentKnobDefinition {
     public let Qualifier EnvironmentKnobQualifier
     public let DefaultDescription string
     public let Description string
+    internal let IsProxyUrl bool
 
     internal init(
         name string,
         defaultDescription string,
         description string,
         qualifier EnvironmentKnobQualifier = EnvironmentKnobQualifier.None,
-        fallbackName string? = nil
+        fallbackName string? = nil,
+        isProxyUrl bool = false
     ) {
         Name = name
         DefaultDescription = defaultDescription
         Description = description
         Qualifier = qualifier
         FallbackName = fallbackName
+        IsProxyUrl = isProxyUrl
     }
 }
 
@@ -101,11 +104,11 @@ public class EnvironmentKnobRegistry {
         )
         private let httpsProxy EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             "https_proxy", "unset", "HTTPS proxy URL; lowercase wins and missing schemes default to http://.",
-            EnvironmentKnobQualifier.StandardNetwork, "HTTPS_PROXY"
+            EnvironmentKnobQualifier.StandardNetwork, "HTTPS_PROXY", isProxyUrl: true
         )
         private let httpProxy EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             "http_proxy", "unset", "HTTP proxy URL; lowercase wins and missing schemes default to http://.",
-            EnvironmentKnobQualifier.StandardNetwork, "HTTP_PROXY"
+            EnvironmentKnobQualifier.StandardNetwork, "HTTP_PROXY", isProxyUrl: true
         )
         private let tmpDir EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             "TMPDIR", "unset", "Sandbox-granted private temporary directory."

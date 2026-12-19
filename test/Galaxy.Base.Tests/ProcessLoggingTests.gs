@@ -114,7 +114,8 @@ public class ProcessLoggingTests {
             logger.Write(RuntimeLogLevel.Info, "test " + secret,
                 "value " + secret + " proxy https://user:pw-canary@proxy.example:123" +
                 " bare user:bare-canary@proxy.example:123 quote https://u'ser:quote-canary@proxy.example:123" +
-                " username user-canary@user.example:123 equals left-canary=right-canary:pw@extra@equals.example:123", fields, engine)
+                " username user-canary@user.example:123 equals left-canary=right-canary:pw@extra@equals.example:123" +
+                " HTTP_PROXY=assignment-canary@proxy https://outer.example/?https_proxy=http://u:query-canary@query.example&q=keep@example", fields, engine)
             var output string
             if file != nil {
                 Finish(file.StopAsync())
@@ -147,12 +148,17 @@ public class ProcessLoggingTests {
             Assert.Contains("username http://******@user.example:123", output)
             Assert.Contains("equals http://******@equals.example:123", output)
             Assert.Contains("\"proxyUrl\":\"http://******@known.example\"", output)
+            Assert.Contains("HTTP_PROXY=******@proxy", output)
+            Assert.Contains("https://outer.example/?https_proxy=http://******@query.example", output)
+            Assert.Contains("q=keep@example", output)
             Assert.DoesNotContain("bare-canary", output)
             Assert.DoesNotContain("quote-canary", output)
             Assert.DoesNotContain("user-canary", output)
             Assert.DoesNotContain("left-canary", output)
             Assert.DoesNotContain("right-canary", output)
             Assert.DoesNotContain("known-canary", output)
+            Assert.DoesNotContain("assignment-canary", output)
+            Assert.DoesNotContain("query-canary", output)
             Assert.Equal(0, logger.DroppedCount)
             return output
         })

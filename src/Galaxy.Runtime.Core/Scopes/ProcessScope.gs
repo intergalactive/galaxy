@@ -73,7 +73,7 @@ public class ProcessScope {
 
     @ProcessGlobalMutator
     internal func OpenConnection(engine EngineScope, authenticated bool, extension bool, transport ConnectionTransport,
-                                 supervisedHost bool) ConnectionScope {
+                                 supervisedHost bool, tokenRequired bool) ConnectionScope {
         lock gate {
             if !servers.TryGet(engine.ServerId, out let live) || !Object.ReferenceEquals(live, engine) {
                 throw ObjectDisposedException("EngineScope")
@@ -92,7 +92,7 @@ public class ProcessScope {
             while connections.ContainsKey(id) {
                 id = ids.Next()
             }
-            let connection = ConnectionScope(engine, id, authenticated, extension, transport, supervisedHost)
+            let connection = ConnectionScope(engine, id, authenticated, extension, transport, supervisedHost, tokenRequired)
             connections.Add(id, WeakReference[ConnectionScope](connection))
             return connection
         }

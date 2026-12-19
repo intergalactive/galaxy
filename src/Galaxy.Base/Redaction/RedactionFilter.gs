@@ -116,10 +116,14 @@ public class RedactionFilter {
         }
     }
 
-    public func Redact(text string) string {
+    public func Redact(text string) string -> RedactText(text, true)
+
+    internal func RedactRegistered(text string) string -> RedactText(text, false)
+
+    private func RedactText(text string, scanTokens bool) string {
         ArgumentNullException.ThrowIfNull(text)
         try {
-            return Snapshot().Redact(text, MatchBudget())
+            return Snapshot().Redact(text, MatchBudget(), scanTokens)
         } catch (RedactionLimitException) {
             return RedactionFilter.Marker
         }

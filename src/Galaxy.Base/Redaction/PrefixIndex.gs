@@ -221,8 +221,8 @@ internal data class MatcherSnapshot(Client ClientMatcher, Rotating PrefixIndex) 
         return false
     }
 
-    internal func Redact(text string, budget MatchBudget) string {
-        return RedactionPass().Run(this, text, text.Length, budget)
+    internal func Redact(text string, budget MatchBudget, scanTokens bool = true) string {
+        return RedactionPass().Run(this, text, text.Length, budget, scanTokens: scanTokens)
     }
 
     internal func HasMatch(text string) bool {

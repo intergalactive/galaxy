@@ -115,6 +115,7 @@ public class ProcessLoggingTests {
                 "\"session_event\":false,\"session_message\":\"$value\",\"session_persist\":true,\"$value\":\"$value\"," +
                 "\"proxyUrl\":\"known-canary@known.example\",\"ALL_PROXY\":\"all-field-canary@all.example\"," +
                 "\"FTP_PROXY\":\"ftp-field-canary@ftp.example\",\"HTTPS_PROXY\":\"//u:scheme-relative-canary@relative.example\"," +
+                "\"HTTP_PROXY\":\"\\\"decoded-canary@nested.example\\\"\"," +
                 "\"https://u:overlap-pass@overlap-host.field\":\"overlap key\"}")
             logger.Write(RuntimeLogLevel.Info, "test " + secret,
                 "value " + secret + " proxy https://user:pw-canary@proxy.example:123" +
@@ -170,6 +171,8 @@ public class ProcessLoggingTests {
             Assert.Contains("\"ALL_PROXY\":\"http://******@all.example\"", output)
             Assert.Contains("\"FTP_PROXY\":\"http://******@ftp.example\"", output)
             Assert.Contains("\"HTTPS_PROXY\":\"http://******@relative.example\"", output)
+            Assert.Contains("http://******@nested.example", output)
+            Assert.DoesNotContain("decoded-canary", output)
             Assert.Contains("overlap https://******.message", output)
             Assert.Contains("\"https://******.field\":\"overlap key\"", output)
             Assert.DoesNotContain("overlap-host", output)
@@ -227,6 +230,26 @@ public class ProcessLoggingTests {
                 Environment.NewLine, text)
             return text
         })
+    }
+
+    @Fact
+    public async func TextSinksMaskSecretsSpanningTheMessageAndFields() Task {
+        using let dir = TestTempDirectory("logging-assembled")
+        let clock = ManualTimeProvider(DateTimeOffset.UnixEpoch)
+        let process = NewProcess()
+        let logger = process.Logging
+        let secret = "cross-boundary {\"key\""
+        using let lease = process.Redaction.Register(secret)
+        using let stderr = StringWriter()
+        Assert.True(logger.TryRegisterStderr(stderr))
+        Assert.True(logger.TryConfigureFile(dir.Path, nil, false, LogEnv("1"), clock, out let file))
+        logger.Write(RuntimeLogLevel.Info, "test", "before cross-boundary", JsonElement.Parse("{\"key\":\"after\"}"), clock: clock)
+        await file.StopAsync().WaitAsync(watchdog)
+        await logger.StopStderrAsync().WaitAsync(watchdog)
+        let expected = "[INFO] before ******:\"after\"}\n"
+        Assert.EndsWith(expected, File.ReadAllText(file.ActivePath))
+        Assert.EndsWith(expected, stderr.ToString())
+        Assert.Equal(0, logger.DroppedCount)
     }
 
     @Fact

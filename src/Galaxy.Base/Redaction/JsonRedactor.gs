@@ -60,13 +60,13 @@ internal class JsonRedactor {
         }
     }
 
-    private func Encode(element JsonElement, depth int32, budget MatchBudget?) string {
+    private func Encode(element JsonElement, depth int32, budget MatchBudget?, proxyValue bool = false) string {
         using let bytes = MemoryStream()
         using let writer = Utf8JsonWriter(bytes)
         // Trust is granted by a producer for one document, never inherited
         // by encoded JSON received as text inside that document.
         let root = if depth == 0 && binaryPaths.Count != 0 { "" } else { nil }
-        Write(writer, element, depth, budget, root)
+        Write(writer, element, depth, budget, root, proxyValue)
         writer.Flush()
         return Encoding.UTF8.GetString(bytes.ToArray())
     }
@@ -180,7 +180,7 @@ internal class JsonRedactor {
                 }
                 let rawMatch = index.HasMatch(text)
                 let before = budget.Total
-                let safe = Encode(nested.RootElement, depth + 1, budget)
+                let safe = Encode(nested.RootElement, depth + 1, budget, proxyValue)
                 if before == budget.Total {
                     if rawMatch {
                         throw RedactionLimitException()

@@ -368,7 +368,7 @@ internal class RedactionPass {
 
     internal func Run(index MatcherSnapshot?, text string, boundary int32, limit MatchBudget?,
             literalHits List[StreamMatch]? = nil, offset int64 = 0, preceding char = char(0),
-            proxyText string? = nil, proxyOffset int32 = 0) string {
+            proxyText string? = nil, proxyOffset int32 = 0, scanTokens bool = true) string {
         cut = boundary
         atInputStart = offset == 0
         beforeWindow = preceding
@@ -404,7 +404,7 @@ internal class RedactionPass {
         if let snapshot = index {
             let _ = snapshot.ScanRegistered(text, this)
         }
-        PrefixIndex.ScanTokens(text, this)
+        if scanTokens { PrefixIndex.ScanTokens(text, this) }
         if let source = proxyText { ProxyLogRedaction.Scan(source, this, proxyOffset) }
         if !finalWindow {
             cut = Math.Min(cut, heldArgument)

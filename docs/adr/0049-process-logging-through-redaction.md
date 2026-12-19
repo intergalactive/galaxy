@@ -20,9 +20,10 @@
   The earlier raw host-event injection path cannot publish kind `log`.
 - Redact messages, identifiers, field names and values before structured log
   delivery. Replace URL user info as a whole; do not retain the user name.
-  Normalize known proxy fields to `http://` when scheme-less. In prose,
-  a password separator or numeric port identifies a bare proxy authority;
-  an email-like token alone does not. Mask through the last `@`, including
+  Normalize known proxy fields to `http://` when scheme-less, including within
+  decoded JSON strings. In prose, a password separator or numeric port
+  identifies a bare proxy authority; an email-like token alone does not.
+  Mask through the last `@`, including
   any `=` rather than assuming it separates a label from the username.
   Scan named proxy assignments first, even inside URL queries; only the
   assignment's value is masked. `NO_PROXY` is not a proxy assignment.
@@ -30,12 +31,13 @@
   a double quote, including apostrophes, semicolons, ampersands and commas.
   Assignments without user info still go through URL scanning.
   Union registered-secret and proxy spans before rewriting the text. Recheck
-  escaped process lines and diagnostic slots before writing them. If a
-  diagnostic slot changes during that recheck, mask it whole so it still
-  decodes as a JSON string. Omit redacted session booleans from the structured
-  envelope. If the serialized host payload contains a registered secret
-  spelling, drop and count it rather than rewriting the JSON. Apply credential
-  heuristics only before serialization. The redactor's existing
+  escaped process text and diagnostic slots before writing them. Check the
+  complete file and stderr lines for registered spellings that span parts of
+  the formatted record. If a diagnostic slot changes during its recheck, mask
+  it whole so it still decodes as a JSON string. Omit redacted session booleans
+  from the structured envelope. If the serialized host payload contains a
+  registered secret spelling, drop and count it rather than rewriting the JSON.
+  Apply credential heuristics only before serialization. The redactor's existing
   boundary-aligned escape behavior
   ([intergalactive/galaxy#106](https://github.com/intergalactive/galaxy/issues/106))
   is unchanged.

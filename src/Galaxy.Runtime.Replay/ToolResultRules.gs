@@ -249,12 +249,18 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
                 if aliasedPattern != nil {
                     inner = ReplayJson.ReplaceDirectoryInText(inner, aliasedPattern, aliasedSession, "/session-state", false)
                 }
-                return NormalizeClearedPathsLinear(inner)
+                let path = CatalogRecognizers.MatchClearedOutputPath(inner)
+                if !path.Success {
+                    return NormalizeClearedPathsLinear(inner)
+                }
+                return NormalizeClearedPathsLinear(inner.Substring(0, path.Index)) +
+                    NormalizeClearedPathsLinear(path.Value, knownPath: true) +
+                    NormalizeClearedPathsLinear(inner.Substring(path.Index + path.Length))
             })
         }, decodeNestedJson: true)
     }
 
-    private func NormalizeClearedPathsLinear(text string) string {
+    private func NormalizeClearedPathsLinear(text string, knownPath bool = false) string {
         if !text.Contains(clearedMarker, StringComparison.Ordinal) {
             return text
         }
@@ -289,7 +295,11 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
                 continue
             }
             let anchorIdx = idStart - 15
-            var pathStart = ReplayPathTokens.FindPathStart(text, anchorIdx, afterMarker + 1, cursor)
+            let quote = ReplayPathTokens.QuoteBefore(text, 1)
+            let quotedSlot = knownPath && quote != '\0' && text.EndsWith(quote)
+            var pathStart = if knownPath {
+                if quotedSlot { 1 } else { 0 }
+            } else { ReplayPathTokens.FindPathStart(text, anchorIdx, afterMarker + 1, cursor) }
             if pathStart < cursor {
                 pathStart = cursor
             }
@@ -298,7 +308,14 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
                 cursor = afterMarker
                 continue
             }
-            let fileEnd = ReplayPathTokens.ScanEnd(text, pathStart, afterMarker + 1)
+            let fileEnd = if knownPath {
+                if quotedSlot { text.Length - 1 } else { text.Length }
+            } else { ReplayPathTokens.ScanEnd(text, pathStart, afterMarker + 1) }
+            if knownPath && fileEnd <= afterMarker + 1 {
+                let _ = output.Append(text, cursor, afterMarker + 1 - cursor)
+                cursor = afterMarker + 1
+                continue
+            }
             let fileName = text.Substring(afterMarker + 1, fileEnd - (afterMarker + 1)).Replace('\\', '/')
             let _ = output.Append(text, cursor, pathStart - cursor)
             let _ = output.Append(ReplayPlaceholders.ClearedResultsPath).Append(fileName)

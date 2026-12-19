@@ -191,6 +191,12 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "SharedWaitingInstructionIsStable"
   },
+  "S18-061": {
+    "sliceId": "P01.14",
+    "testAssembly": "Galaxy.Runtime.Replay.Tests",
+    "testType": "Galaxy.Runtime.Replay.Tests.ReplayNormalizationBehaviorTests",
+    "testMethod": "ClearedOutputNoticeUsesTheWholeCatalogPathSlot"
+  },
   "SX-045": {
     "sliceId": "P01.14",
     "testAssembly": "Galaxy.Runtime.Replay.Tests",

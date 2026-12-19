@@ -25,6 +25,7 @@ public shared class StringKeys {
     public let S16_022 string = "S16-022"
     public prop S18_019 string -> "S18-019"
     public let S18_029 string = "S18-029"
+    public let S18_061 string = "S18-061"
     public let SX_045 string = "SX-045"
 }
 
@@ -103,6 +104,9 @@ public shared class InterfaceStrings {
         StringEntry("S18-035", "{contract}",
             "Tell the user you're waiting and end this turn without further tool calls. " +
             "A completion notification starts a new turn, so avoid polling or duplicating the agent's work."),
+        StringEntry(StringKeys.S18_061,
+            "This output was removed from the context to save space. The full text is saved at <path>; read it with view or grep if you need it again.",
+            "", []SlotBinding{SlotBinding("path", "path")}),
         StringEntry(StringKeys.SX_045, []string{
             "(timed out waiting for completion)",
             "No turns starting at turn <n>.",

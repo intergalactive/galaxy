@@ -21,6 +21,7 @@ internal shared class CatalogRecognizers {
     private let backgroundStart Regex = BuildBackgroundStartMatcher(StringKeys.S18_029)
     private let subagentBackgroundStart Regex = BuildBackgroundStartMatcher(StringKeys.S11_006)
     private let largeOutputHeader Regex = BuildLargeOutputHeaderMatcher()
+    private let clearedOutputNotice Regex = BuildInlineSlotMatcher(StringKeys.S18_061, 0, "path", "(?<path>[^\\r\\n]+?)")
     private let readAgentIdlePrefix string = ExtractPrefixBeforeSlot(StringKeys.SX_045, 4, "<status_text>")
     private let readAgentCompletedPrefix string = ExtractPrefixBeforeSlot(StringKeys.SX_045, 6, "<status_text>")
     private let readAgentQueuedNote Regex = BuildInlineSlotMatcher(StringKeys.SX_045, 5, "n", "[0-9]+")
@@ -113,6 +114,8 @@ internal shared class CatalogRecognizers {
     internal func IsLargeOutputSpill(text string) bool -> largeOutputHeader.IsMatch(text)
 
     internal func MatchLargeOutputPath(text string) Group -> largeOutputHeader.Match(text).Groups["path"]
+
+    internal func MatchClearedOutputPath(text string) Group -> clearedOutputNotice.Match(text).Groups["path"]
 
     private func BuildLiteralInterruptions() HashSet[string] {
         let values = HashSet[string](InterfaceStrings.Resolve(StringKeys.S05_006).Texts, StringComparer.Ordinal)

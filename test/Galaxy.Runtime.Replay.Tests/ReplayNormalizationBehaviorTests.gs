@@ -10,6 +10,19 @@ import Xunit
 
 public class ReplayNormalizationBehaviorTests {
     @Fact
+    public func SkillFileSortBreaksSeparatorTiesByOriginalLine() {
+        let header = "<skill-context>\nAdditional skill files:\n"
+        let slash = "- /skills/a/b.gs\n"
+        let backslash = "- /skills/a\\b.gs\n"
+        let footer = "</skill-context>"
+        let expected = header + slash + backslash + footer
+        for content in []string{expected, header + backslash + slash + footer} {
+            let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(content))
+            Assert.Equal(expected, normalized.Messages[0]!!["content"]!!.GetValue[string]())
+        }
+    }
+
+    @Fact
     public func BothMcpResultEncodingsAliasInCanonicalOrderWithoutTouchingExcludedParts() {
         let a = JsonValue.Create(HashlessMcpBlock("first")).ToJsonString()
         let z = JsonValue.Create(HashlessMcpBlock("second")).ToJsonString()
@@ -290,6 +303,22 @@ public class ReplayNormalizationBehaviorTests {
         Assert.Equal("Saved at \"${ReplayPlaceholders.SpillFilePath}\"", normalized.Messages[0]!!["content"]!!.GetValue[string]())
         Assert.Equal("<cleared_tool_result>Saved at '${ReplayPlaceholders.ClearedResultsPath}view output.txt'</cleared_tool_result>",
             normalized.Messages[1]!!["content"]!!.GetValue[string]())
+    }
+
+    @Fact
+    public func ClearedOutputNoticeUsesTheWholeCatalogPathSlot() {
+        let canonical = ReplayPlaceholders.ClearedResultsPath + "view output.txt"
+        for path in []string{"C:\\Users\\Jane Doe\\session-state\\abc\\cleared-results\\view output.txt",
+            "/home/John Doe/session-state/xyz/cleared-results/view output.txt"} {
+            for quote in []string{"", "'"} {
+                let raw = InterfaceStrings.Format(StringKeys.S18_061,
+                    []StringSlot{StringSlot("path", quote + path + quote)})
+                let expected = "<cleared_tool_result>\n" + raw.Replace(path, canonical) + "\n</cleared_tool_result>"
+                let input = "<cleared_tool_result>\n" + raw + "\n</cleared_tool_result>"
+                let json = "{\"messages\":[{\"role\":\"tool\",\"content\":" + JsonValue.Create(input).ToJsonString() + "}]}"
+                Assert.Equal(expected, ReplayRequestNormalizer.NormalizeJson(json).Messages[0]!!["content"]!!.GetValue[string]())
+            }
+        }
     }
 
     @Fact
@@ -1047,6 +1076,17 @@ public class ReplayNormalizationBehaviorTests {
         let mismatch = ReplayRequestComparer.Compare(n1, n4)
         Assert.False(mismatch.IsEqual)
         Assert.Contains("response_format.strict", mismatch.FormatReport(), StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func CanonicalResponseFormatWrapperWinsInEitherPropertyOrder() {
+        let canonical = "\"json_schema\":{\"name\":\"canonical\",\"strict\":true}"
+        let legacy = "\"jsonSchema\":{\"name\":\"legacy\",\"strict\":false,\"schema\":{\"type\":\"object\"}}"
+        let expected = "{\"messages\":[],\"response_format\":{\"name\":\"canonical\",\"strict\":true}}"
+        for wrappers in []string{canonical + "," + legacy, legacy + "," + canonical} {
+            let actual = "{\"messages\":[],\"response_format\":{$wrappers}}"
+            Assert.True(ReplayRequestComparer.CompareRaw(expected, actual).IsEqual)
+        }
     }
 
     @Fact

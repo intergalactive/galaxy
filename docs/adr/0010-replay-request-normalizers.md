@@ -60,8 +60,9 @@ reflection.
    - Require a `messages` array. Malformed requests do not compare equal to
      an empty conversation.
    - `response_format` flattens `json_schema` / `jsonSchema` wrappers and
-     recursively sorts all object keys. Explicit `null` remains distinct
-     from omission.
+     recursively sorts all object keys. If both wrappers are objects,
+     `json_schema` wins regardless of property order. Explicit `null` remains
+     distinct from omission.
    - Consecutive `tool` message runs sort by the preceding assistant message's
      `tool_calls` order before sequential `toolcall_0..n` re-keying; compact
      tool-call argument serialization preserves JSON key order and normalizes
@@ -81,8 +82,9 @@ reflection.
      canonical spill and cleared-result paths and protocol closing tags are
      not treated as absolute input paths. Cleared-result notices recognize a
      configured session directory whether or not its workdir prefix is
-     already aliased. For catalog-shaped spill notices, use the complete
-     `Saved to:` path slot, including spaces. Tool arguments are traversed
+     already aliased. For catalog-shaped spill and cleared-result notices,
+     use the complete path slot, including spaces, before token scanning.
+     Tool arguments are traversed
      through nested arrays while keeping free text and named path fields distinct.
      S3.02 rewrites backslashes only in a whole, unquoted relative token
      delimited by unescaped whitespace, such as `a\b\c` or `src/lib\App.gs`.
@@ -151,6 +153,8 @@ reflection.
      Scan skill blocks across adjacent user text parts without crossing
      memory, image, or structured JSON boundaries. Remove frontmatter only
      beneath the base-directory header at the start of the skill body.
+     Sort additional file lines by separator-normalized text, using the
+     original line as an ordinal tie-breaker without changing its spelling.
      Strip the leading plan marker only on the first pass.
      Aliases only change identity attributes and
      the declared MCP skill root and its descendants on that server, even if

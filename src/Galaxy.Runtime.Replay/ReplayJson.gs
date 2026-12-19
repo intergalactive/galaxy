@@ -413,7 +413,9 @@ internal shared class ReplayJson {
             var inner JsonObject? = nil
             for pair in obj {
                 if (pair.Key == "json_schema" || pair.Key == "jsonSchema") && pair.Value is JsonObject schemaObj {
-                    inner = schemaObj
+                    if pair.Key == "json_schema" || inner == nil {
+                        inner = schemaObj
+                    }
                 } else {
                     flattened[pair.Key] = Clone(pair.Value)
                 }

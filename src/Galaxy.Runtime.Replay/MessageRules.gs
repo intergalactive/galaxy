@@ -510,7 +510,10 @@ internal class SkillContextAdditionalFilesSortRule : IReplayNormalizationRule {
             let rawLines = section.Groups[2].Value
             let hadTrailingNewline = rawLines.EndsWith('\n')
             let lines = rawLines.Replace("\r\n", "\n").Split('\n').Where(l -> l.Length > 0).ToList()
-            lines.Sort((a, b) -> StringComparer.Ordinal.Compare(a.Replace('\\', '/'), b.Replace('\\', '/')))
+            lines.Sort((a, b) -> {
+                let normalizedOrder = StringComparer.Ordinal.Compare(a.Replace('\\', '/'), b.Replace('\\', '/'))
+                return if normalizedOrder == 0 { StringComparer.Ordinal.Compare(a, b) } else { normalizedOrder }
+            })
             let joined = string.Join("\n", lines)
             return if hadTrailingNewline { header + joined + "\n" } else { header + joined }
         })), false, joinPlainParts: true)

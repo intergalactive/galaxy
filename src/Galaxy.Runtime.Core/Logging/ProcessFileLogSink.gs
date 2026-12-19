@@ -4,6 +4,7 @@ import Galaxy.Base.IO
 import System
 import System.IO
 import System.Text
+import System.Text.Unicode
 import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
@@ -68,7 +69,7 @@ internal class ProcessFileLogSink {
                 if queue.Reader.TryRead(out let line) {
                     let _ = Interlocked.Add(ref queuedChars, -int64(line.Length))
                     if !overflow {
-                        overflow = !AddLine(batch, line)
+                        overflow = !TryAddLine(batch, line, ref count)
                         if !overflow { count++ }
                     }
                     if overflow { dropped() }
@@ -99,6 +100,18 @@ internal class ProcessFileLogSink {
     private func Flush(batch MemoryStream) ->
         files.Append(batch.GetBuffer().AsSpan(0, int32(batch.Length)))
 
+    private func TryAddLine(batch MemoryStream, line string, ref count int32) bool {
+        try {
+            return AddLine(batch, line)
+        } catch (Exception) {
+            batch.SetLength(0)
+            batch.Position = 0
+            for var i = 0; i < count; i++ { dropped() }
+            count = 0
+            return false
+        }
+    }
+
     private func AddLine(batch MemoryStream, line string) bool {
         let available = ProcessLogFiles.SegmentBytes - int32(batch.Length)
         let size = Encoding.UTF8.GetByteCount(line)
@@ -114,9 +127,9 @@ internal class ProcessFileLogSink {
             while (buffer[end] & 0xC0) == 0x80 { end-- }
             batch.SetLength(end)
             batch.Position = end
-        } else {
+        } else if batch.Length < prefixLimit {
             let prefix = [prefixLimit - int32(batch.Length)]uint8
-            Encoding.UTF8.GetEncoder().Convert(line.AsSpan(), prefix.AsSpan(), true, out _, out let used, out _)
+            let _ = Utf8.FromUtf16(line.AsSpan(), prefix.AsSpan(), out _, out let used)
             batch.Write(prefix.AsSpan(0, used))
         }
         batch.Write(marker)

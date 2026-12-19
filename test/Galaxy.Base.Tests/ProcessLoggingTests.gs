@@ -111,7 +111,8 @@ public class ProcessLoggingTests {
             let fields = JsonElement.Parse("{\"session_id\":\"$id\",\"agent_id\":\"$value\"," +
                 "\"session_event\":false,\"session_message\":\"$value\",\"session_persist\":true,\"$value\":\"$value\"}")
             logger.Write(RuntimeLogLevel.Info, "test " + secret,
-                "value " + secret + " proxy https://user:pw-canary@proxy.example:123", fields, engine)
+                "value " + secret + " proxy https://user:pw-canary@proxy.example:123" +
+                " bare=user:bare-canary@proxy.example:123 quote https://u'ser:quote-canary@proxy.example:123", fields, engine)
             var output string
             if file != nil {
                 Finish(file.StopAsync())
@@ -139,6 +140,10 @@ public class ProcessLoggingTests {
             }
             Assert.Contains("value ****** proxy https://******@proxy.example:123", output)
             Assert.DoesNotContain("pw-canary", output)
+            Assert.Contains("bare=http://******@proxy.example:123", output)
+            Assert.Contains("quote https://******@proxy.example:123", output)
+            Assert.DoesNotContain("bare-canary", output)
+            Assert.DoesNotContain("quote-canary", output)
             Assert.Equal(0, logger.DroppedCount)
             return output
         })
@@ -255,15 +260,106 @@ public class ProcessLoggingTests {
         let files = ProcessLogFiles(dir.Path, nil, nil, clock)
         var discarded = 0
         let sink = ProcessFileLogSink(files, clock, () -> { discarded++ }, _ -> true)
-        Assert.True(sink.TryOffer(String('x', 11 * 1024 * 1024)))
+        let marker = "\n[oversized log batch truncated]\n"
+        let prefix = String('x', ProcessLogFiles.SegmentBytes - marker.Length - 1)
+        Assert.True(sink.TryOffer(prefix + "😀" + String('x', 256)))
         Finish(sink.StopAsync())
-        Assert.Equal(ProcessLogFiles.SegmentBytes, FileInfo(files.ActivePath).Length)
+        Assert.Equal(ProcessLogFiles.SegmentBytes - 1, FileInfo(files.ActivePath).Length)
         using let stream = File.OpenRead(files.ActivePath)
         let _ = stream.Seek(-64, SeekOrigin.End)
         using let tail = StreamReader(stream)
-        Assert.EndsWith("\n[oversized log batch truncated]\n", tail.ReadToEnd())
+        Assert.EndsWith(marker, tail.ReadToEnd())
         Assert.Equal(1, discarded)
     }
+
+    @Fact
+    public func ExactlyFullPrefixStillGetsAMarkerAndTheNextBatchIsWritten() {
+        using let dir = TestTempDirectory("logging-boundary")
+        let clock = ManualTimeProvider()
+        let files = ProcessLogFiles(dir.Path, nil, nil, clock)
+        let marker = "\n[oversized log batch truncated]\n"
+        let truncated = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let sink = ProcessFileLogSink(files, clock, () -> {
+            clock.Advance(TimeSpan.FromMilliseconds(25))
+            let _ = truncated.TrySetResult()
+        }, _ -> true)
+        Assert.True(sink.TryOffer(String('x', ProcessLogFiles.SegmentBytes - marker.Length)))
+        Assert.True(sink.TryOffer(String('x', marker.Length + 1)))
+        Finish(truncated.Task)
+        Assert.True(sink.TryOffer("later\n"))
+        Finish(sink.StopAsync())
+        Assert.Equal("later\n", File.ReadAllText(files.ActivePath))
+        let archive = Path.ChangeExtension(files.ActivePath, ".1.log")
+        Assert.Equal(ProcessLogFiles.SegmentBytes, FileInfo(archive).Length)
+        using let stream = File.OpenRead(archive)
+        let _ = stream.Seek(-marker.Length, SeekOrigin.End)
+        using let tail = StreamReader(stream)
+        Assert.Equal(marker, tail.ReadToEnd())
+    }
+
+    @Fact
+    public func SecondFileWriterSurvivesStartupLockContention() {
+        using let dir = TestTempDirectory("logging-lock")
+        let clock = ManualTimeProvider()
+        let first = ProcessLogFiles(dir.Path, nil, nil, clock)
+        first.Append(Encoding.UTF8.GetBytes("first\n"))
+        let logDir = Path.GetDirectoryName(first.ActivePath)!!
+        using let held = FileStream(Path.Combine(logDir, ".galaxy-log.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None)
+        var waited = false
+        let second = ProcessLogFiles(dir.Path, logDir, first.ActivePath, clock, _ -> {
+            Assert.False(waited)
+            waited = true
+            held.Dispose()
+        })
+        Assert.True(waited)
+        second.Append(Encoding.UTF8.GetBytes("second\n"))
+        Assert.Equal("first\nsecond\n", File.ReadAllText(first.ActivePath))
+    }
+
+    @Fact
+    public async func HostLoggingDropsRatherThanWaitingForTheSessionGate() Task {
+        let process = NewProcess()
+        let logger = process.Logging
+        Assert.True(logger.TryRegisterHostSink())
+        await using let engine = process.OpenEngine(LaunchConfiguration(), captureHostLogs: true)
+        using let session = engine.OpenSession(CancellationToken.None)
+        let fields = SessionFields(session.PublicId)
+        lock engine.SessionGate {
+            let finished = Task.Run(() -> logger.Write(RuntimeLogLevel.Info, "test", "contended", fields, engine))
+            Finish(finished)
+            Assert.Equal(1, logger.DroppedCount)
+            Assert.False(engine.HostEvents.LogRecords!!.TryRead(out _))
+        }
+    }
+
+    @Fact
+    public async func HostLoggingCountsOversizedAndOverBudgetRecordsAndFreesSpaceOnRead() Task {
+        let process = NewProcess()
+        let logger = process.Logging
+        Assert.True(logger.TryRegisterHostSink())
+        await using let engine = process.OpenEngine(LaunchConfiguration(), captureHostLogs: true)
+        using let session = engine.OpenSession(CancellationToken.None)
+        let fields = SessionFields(session.PublicId)
+        let logs = engine.HostEvents.LogRecords!!
+        logger.Write(RuntimeLogLevel.Info, "test", String('x', 64 * 1024), fields, engine)
+        Assert.Equal(1, logger.DroppedCount)
+        Assert.False(logs.TryRead(out _))
+        let message = String('x', 10_000)
+        var offers = 0
+        while logger.DroppedCount == 1 && offers < 106 {
+            logger.Write(RuntimeLogLevel.Info, "test", message, fields, engine)
+            offers++
+        }
+        Assert.InRange(offers, 100, 105)
+        Assert.Equal(2, logger.DroppedCount)
+        let record = await logs.ReadAsync().AsTask().WaitAsync(watchdog)
+        Assert.Equal(message, record.Payload.GetProperty("message").GetString())
+        logger.Write(RuntimeLogLevel.Info, "test", message, fields, engine)
+        Assert.Equal(2, logger.DroppedCount)
+    }
+
+    private func SessionFields(id string) JsonElement ->
+        JsonElement.Parse("{\"session_id\":\"" + JsonEncodedText.Encode(id).ToString() + "\"}")
 
     private func Finish(task Task) { task.WaitAsync(watchdog).GetAwaiter().GetResult() }
 

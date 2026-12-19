@@ -178,6 +178,16 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         lock SessionGate { return FindSessionLocked(publicId) }
     }
 
+    internal func TryFindLogSession(publicId string) bool {
+        if !Monitor.TryEnter(SessionGate) { return false }
+        try {
+            return !closed && publicSessions.TryGetValue(publicId, out let session) &&
+                sessions.Contains(session) && !session.IsClosing && !session.CallerCancellation.IsCancellationRequested
+        } finally {
+            Monitor.Exit(SessionGate)
+        }
+    }
+
     private func FindSessionLocked(publicId string) SessionScope? {
         if publicSessions.TryGetValue(publicId, out let session) {
             if IsSessionLiveLocked(session) { return session }

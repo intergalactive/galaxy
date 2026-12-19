@@ -7,6 +7,7 @@ import Galaxy.Contracts
 import System
 import System.Globalization
 import System.IO
+import System.Text
 import System.Text.Json
 import System.Threading
 import System.Threading.Channels
@@ -111,7 +112,11 @@ internal class ProcessLogging {
                     SessionMessage: SafeText(TextField(eventFields, "session_message")),
                     SessionPersist: BoolField(eventFields, "session_persist")
                 }
-                let payload = JsonSerializer.SerializeToElement(record, RpcJsonContext.Default.RuntimeLogRecord)
+                if !FitsHostRecord(record) {
+                    Drop()
+                    return
+                }
+                let payload = JsonSerializer.SerializeToUtf8Bytes(record, RpcJsonContext.Default.RuntimeLogRecord)
                 if !host.TryPublishRuntimeLog(sessionId!!, record.SessionId!!, payload) { Drop() }
             }
         } catch (Exception) {
@@ -120,6 +125,17 @@ internal class ProcessLogging {
     }
 
     private func SafeText(value string?) string? -> if value == nil { nil } else { redaction.RedactLogText(value) }
+
+    private func FitsHostRecord(record RuntimeLogRecord) bool {
+        // JSON can escape any UTF-16 code unit as six ASCII bytes. The field
+        // object is already redacted JSON, and the schema's fixed overhead
+        // (including the timestamp) fits in 512 bytes.
+        let chars = int64(record.Target.Length) + record.Message.Length + (record.SessionId?.Length ?? 0) +
+            (record.AgentId?.Length ?? 0) + (record.SessionMessage?.Length ?? 0)
+        let envelope = 512 + 6 * chars + 2 * (record.SessionId?.Length ?? 0)
+        return envelope <= HostLogMailbox.RecordBytes &&
+            Encoding.UTF8.GetByteCount(record.Fields.GetRawText()) <= HostLogMailbox.RecordBytes - envelope
+    }
 
     shared {
         private let emptyFields JsonElement = JsonElement.Parse("{}")

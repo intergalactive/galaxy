@@ -6,6 +6,7 @@ import System.Diagnostics
 import System.Globalization
 import System.IO
 import System.Text.RegularExpressions
+import System.Threading
 
 internal class ProcessLogFiles {
     internal const SegmentBytes int32 = 10 * 1024 * 1024
@@ -15,7 +16,8 @@ internal class ProcessLogFiles {
     private let directory string
     internal let ActivePath string
 
-    internal init(dataDirectory string, logDirectory string?, inheritedPath string?, clock TimeProvider) {
+    internal init(dataDirectory string, logDirectory string?, inheritedPath string?, clock TimeProvider,
+                  startupDelay Action[TimeSpan]? = nil) {
         if !Directory.Exists(dataDirectory) {
             throw DirectoryNotFoundException()
         }
@@ -30,7 +32,7 @@ internal class ProcessLogFiles {
         if (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0 {
             throw IOException("The log directory must not be a link.")
         }
-        using let held = LockDirectory()
+        using let held = LockDirectoryAtStartup(startupDelay ?? WaitForStartupLock)
         let inherited = InheritedPath(inheritedPath)
         let now = clock.GetUtcNow()
         let suffix = ProcessIdText()
@@ -162,7 +164,25 @@ internal class ProcessLogFiles {
 
     private func LockDirectory() FileStream -> Open(Path.Combine(directory, ".galaxy-log.lock"), FileMode.OpenOrCreate, FileShare.None)
 
+    private func LockDirectoryAtStartup(delay Action[TimeSpan]) FileStream {
+        var retries = 0
+        while true {
+            try {
+                return LockDirectory()
+            } catch (error IOException) {
+                let code = error.HResult
+                let contended = if OperatingSystem.IsWindows() { code == -2147024864 || code == -2147024863 }
+                                 else { code == 11 || code == 35 }
+                if !contended || retries == 20 { rethrow }
+            }
+            retries++
+            delay(TimeSpan.FromMilliseconds(10))
+        }
+    }
+
     shared {
+        private func WaitForStartupLock(delay TimeSpan) { Thread.Sleep(delay) }
+
         private let names Regex = Regex(
             "\\A(?<owner>process-(?<stamp>0|[1-9][0-9]*)-(?<pid>unknown|[1-9][0-9]*))(?<sidecar>-ahp(?:-[0-9a-fA-F-]{36})?|-ext-[A-Za-z0-9_.-]+?)?(?:\\.(?<archive>[1-9][0-9]*))?\\.log\\z",
             RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)

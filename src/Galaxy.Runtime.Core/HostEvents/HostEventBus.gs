@@ -7,8 +7,6 @@ import System.Collections.Generic
 import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
-import System.Text.Json
-import Galaxy.Contracts
 
 internal shared class HostEventWorkers {
     internal func Start[T](start Func[T]) T {
@@ -63,17 +61,24 @@ internal class HostEventBus {
     }
 
     internal func IsAddressed(subscriber EngineHostEvents) bool {
-        lock gate {
-            let origin = RuntimeContext.HostEventIsolationId.Current
-            if let id = origin {
-                return Object.ReferenceEquals(FindByOrigin(id), subscriber)
-            }
-            if Object.ReferenceEquals(processDefault, subscriber) { return true }
-            if isolated.Count == 1 && isolated.TryGetValue(subscriber.Origin, out let only) {
-                return Object.ReferenceEquals(only, subscriber)
-            }
-            return false
+        lock gate { return IsAddressedLocked(subscriber) }
+    }
+
+    internal func TryAddressLog(subscriber EngineHostEvents) bool {
+        if !Monitor.TryEnter(gate) { return false }
+        try { return IsAddressedLocked(subscriber) } finally { Monitor.Exit(gate) }
+    }
+
+    private func IsAddressedLocked(subscriber EngineHostEvents) bool {
+        let origin = RuntimeContext.HostEventIsolationId.Current
+        if let id = origin {
+            return Object.ReferenceEquals(FindByOrigin(id), subscriber)
         }
+        if Object.ReferenceEquals(processDefault, subscriber) { return true }
+        if isolated.Count == 1 && isolated.TryGetValue(subscriber.Origin, out let only) {
+            return Object.ReferenceEquals(only, subscriber)
+        }
+        return false
     }
 
     internal func TryPublish(event HostEvent) bool {
@@ -110,7 +115,7 @@ internal class EngineHostEvents : IDisposable {
     private let pump OwnedTaskHandle
     private let queue Channel[Action] = Channel.CreateUnbounded[Action](
         UnboundedChannelOptions{SingleReader: true, AllowSynchronousContinuations: false})
-    private let logs Channel[HostLogRecord]?
+    private let logs HostLogMailbox?
 
     internal init(engine EngineScope, origin uint32, captureLogs bool) {
         this.engine = engine
@@ -118,13 +123,13 @@ internal class EngineHostEvents : IDisposable {
         let route = engine.Router.FindOutbound(HostEventWire.Method)
         wireEventsEnabled = route?.EngineHandled == true && route?.Scope == "clientGlobal"
         if captureLogs {
-            logs = Channel.CreateBounded[HostLogRecord](BoundedChannelOptions(256))
+            logs = HostLogMailbox()
         }
         tasks = engine.CreateOwnedTaskScope()
         pump = HostEventWorkers.Start(() -> tasks.Spawn(PumpAsync))
     }
 
-    internal prop LogRecords ChannelReader[HostLogRecord]? -> logs?.Reader
+    internal prop LogRecords ChannelReader[HostLogRecord]? -> logs
     internal prop Completion Task -> pump.Completion
     internal prop IsAddressed bool -> engine.Process.HostEvents.IsAddressed(this)
     internal func EnterOrigin() IDisposable -> RuntimeContext.HostEventIsolationId.Push(Origin)
@@ -153,12 +158,10 @@ internal class EngineHostEvents : IDisposable {
 
     internal func Prepare(event HostEvent) ReadOnlyMemory[uint8] -> HostEventWire.Encode(event)
 
-    internal func TryPublishRuntimeLog(sessionId string, safeId string, payload JsonElement) bool {
+    internal func TryPublishRuntimeLog(sessionId string, safeId string, payload []uint8) bool {
         guard let sink = logs else { return false }
-        if !IsAddressed { return false }
-        let session = engine.FindSession(sessionId)
-        if session == nil || session.IsClosing || session.CallerCancellation.IsCancellationRequested { return false }
-        return sink.Writer.TryWrite(HostLogRecord("log", payload, HostEventScope{Type: "session", SessionId: safeId}))
+        if !engine.Process.HostEvents.TryAddressLog(this) || !engine.TryFindLogSession(sessionId) { return false }
+        return sink.TryOffer(safeId, payload)
     }
 
     private func Handoff(event HostEvent, body ReadOnlyMemory[uint8]) {
@@ -186,7 +189,7 @@ internal class EngineHostEvents : IDisposable {
             }
         } finally {
             let _ = queue.Writer.TryComplete()
-            let _ = logs?.Writer.TryComplete()
+            logs?.Complete()
             while queue.Reader.TryRead(out _) { }
         }
     }

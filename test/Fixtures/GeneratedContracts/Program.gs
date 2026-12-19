@@ -3,6 +3,7 @@ package GeneratedContracts
 import Galaxy.Contracts
 import System
 import System.Diagnostics.CodeAnalysis
+import System.Linq
 import System.Reflection
 import System.Runtime.CompilerServices
 import System.Text.Json
@@ -107,6 +108,27 @@ func CheckCancellationIds() {
     }
 }
 
+func CheckNativeRouterTable() {
+    let rows = NativeRouterTable.All
+    let send = rows.Single(route -> route.WireName == "session.send")
+    Check(send.Scope == "session" && send.ImplementationPath.SequenceEqual([]string{"send"}) &&
+        send.DeclaresParams && send.ImplementationNameOverride == "sendNative" && send.Access.OwnerOnly &&
+        send.Access.LocalAuthority && send.Access.NoExtension && send.Visibility == "public" &&
+        send.Feature == "core" && send.Stability == "stable", "native route lost declaration metadata")
+    let reload = rows.Single(route -> route.WireName == "session.mcp.reloadWithConfig")
+    Check(reload.Scope == "session" && reload.ImplementationPath.SequenceEqual([]string{"mcp", "reloadWithConfig"}) &&
+        reload.DeclaresParams && reload.ImplementationNameOverride == nil && !reload.Access.OwnerOnly &&
+        !reload.Access.LocalAuthority && !reload.Access.NoExtension && reload.Visibility == "internal" &&
+        reload.Feature == "session.mcp" && reload.Stability == "experimental", "internal reload metadata changed")
+    Check(!rows.Single(route -> route.WireName == "preview").DeclaresParams, "parameterless route has no declared params")
+    let cancel = rows.Where(route -> route.WireName == "$/cancelRequest").ToArray()
+    Check(cancel.Length == 2 && cancel[0].Scope == "server" && cancel[1].Scope == "clientGlobal" &&
+        cancel.All(route -> route.EngineHandled), "native route table lost direction-specific cancellation metadata")
+    for route in rows {
+        Console.WriteLine("native route ${route.Scope} ${route.WireName} ${string.Join("|", route.ImplementationPath)}")
+    }
+}
+
 func CheckExperimentalMethod(method MethodInfo) {
     let attribute = method.GetCustomAttribute[ExperimentalAttribute]()
     Check(attribute?.DiagnosticId == "GALAXY0001", "${method.Name} has no GALAXY0001 experimental metadata")
@@ -188,6 +210,7 @@ func CheckLateTransportFaultIsObserved() {
 func Main() {
     CheckSerialization()
     CheckCancellationIds()
+    CheckNativeRouterTable()
     CheckExperimentalMetadata()
     CheckTransport()
     CheckLateTransportFaultIsObserved()

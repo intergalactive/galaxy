@@ -95,6 +95,22 @@ public class SuiteTests {
     }
 
     @Theory
+    @InlineData("0e-1000", true)
+    @InlineData("1e-1000", false)
+    public func SuiteValidatesExactPeerAndExpectedErrorIntegers(number string, valid bool) {
+        using let fixture = SuiteFixture()
+        fixture.Scenario("{\"op\":\"client.ping\",\"expect\":{\"error\":{\"kind\":\"rpcError\",\"code\":0e-1000}}}",
+            ",\"peer\":{\"incarnations\":[[{\"wait\":{\"ms\":0e-1000}},{\"quiet\":{\"ms\":0e-1000}},{\"exit\":{\"code\":$number}}]]}")
+        if valid {
+            let scenario = ConformanceSuite(fixture.Root).Scenarios["options-002"]
+            let script = scenario.GetProperty("peer").GetProperty("incarnations")[0]
+            Assert.Equal(number, script[2].GetProperty("exit").GetProperty("code").GetRawText())
+        } else {
+            fixture.Reject("/peer/incarnations/0/2/exit/code: code must be an integer")
+        }
+    }
+
+    @Theory
     @InlineData("5.5")
     @InlineData("5.00000000000000000000000000001")
     @InlineData("21474836480e-1")

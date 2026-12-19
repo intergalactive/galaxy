@@ -1,0 +1,33 @@
+{
+  "id": "selftest-001",
+  "title": "Wire-tier round-trip with capture/ref and bidirectional schema validation",
+  "tier": "wire",
+  "covers": ["16 §12.6"],
+  "steps": [
+    { "id": "new", "op": "client.new" },
+    { "id": "start", "op": "client.start" },
+    {
+      "id": "connect",
+      "op": "rpc",
+      "args": { "method": "connect", "params": { "protocolVersion": 1, "clientName": "selftest" } },
+      "expect": { "result": { "protocolVersion": 1, "serverName": "peer" } }
+    },
+    {
+      "id": "ping",
+      "op": "rpc",
+      "args": { "method": "ping", "params": { "message": "hello-wire" } },
+      "expect": { "result": { "ok": true, "message": "hello-wire" } }
+    },
+    {
+      "id": "stop",
+      "op": "client.stop",
+      "expect": { "result": [] }
+    }
+  ],
+  "peer": [
+    { "expect": { "method": "connect", "params": { "protocolVersion": "$capture:ver" }, "as": "c" } },
+    { "reply": { "to": "c", "result": { "protocolVersion": "$ref:ver", "serverName": "peer" } } },
+    { "expect": { "method": "ping", "params": { "message": "$capture:msg" }, "as": "p" } },
+    { "reply": { "to": "p", "result": { "ok": true, "message": "$ref:msg" } } }
+  ]
+}

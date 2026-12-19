@@ -1,0 +1,241 @@
+{
+  "protocolVersion": 1,
+  "runtimeVersion": "0.1.0-selftest",
+  "api": {
+    "$schema": "https://json-schema.org/draft/2019-09/schema",
+    "title": "Galaxy conformance self-test fixture API",
+    "description": "Suite-only fixture contract bundle for wire-tier conformance self-tests.",
+    "definitions": {
+      "JsonRpcError": {
+        "type": "object",
+        "required": ["code", "message"],
+        "additionalProperties": false,
+        "properties": {
+          "code": { "type": "integer" },
+          "message": { "type": "string" },
+          "data": {}
+        }
+      },
+      "RequestId": { "type": ["string", "integer"] },
+      "SessionId": { "type": "string", "minLength": 1 },
+      "SessionSendParams": {
+        "type": "object",
+        "required": ["sessionId", "prompt"],
+        "additionalProperties": false,
+        "properties": {
+          "sessionId": { "$ref": "#/definitions/SessionId" },
+          "prompt": { "type": "string" }
+        }
+      }
+    },
+    "server": {
+      "connect": {
+        "rpcMethod": "connect",
+        "description": "Self-test connection handshake",
+        "stability": "stable",
+        "feature": "core",
+        "params": {
+          "type": "object",
+          "required": ["protocolVersion"],
+          "additionalProperties": false,
+          "properties": {
+            "protocolVersion": { "type": "integer", "minimum": 1 },
+            "clientName": { "type": "string" }
+          }
+        },
+        "result": {
+          "type": "object",
+          "required": ["protocolVersion", "serverName"],
+          "additionalProperties": false,
+          "properties": {
+            "protocolVersion": { "type": "integer", "minimum": 1 },
+            "serverName": { "type": "string" }
+          }
+        }
+      },
+      "ping": {
+        "rpcMethod": "ping",
+        "description": "Self-test ping",
+        "stability": "stable",
+        "feature": "core",
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "message": { "type": "string" }
+          }
+        },
+        "result": {
+          "type": "object",
+          "required": ["ok", "message"],
+          "additionalProperties": false,
+          "properties": {
+            "ok": { "type": "boolean" },
+            "message": { "type": "string" }
+          }
+        }
+      },
+      "echo": {
+        "rpcMethod": "echo",
+        "description": "Self-test echo with arbitrary value",
+        "stability": "experimental",
+        "feature": "server",
+        "params": {
+          "type": "object",
+          "required": ["value"],
+          "additionalProperties": false,
+          "properties": {
+            "value": {},
+            "tag": { "type": "string" }
+          }
+        },
+        "result": {
+          "type": "object",
+          "required": ["echoed"],
+          "additionalProperties": false,
+          "properties": {
+            "echoed": {},
+            "tag": { "type": "string" }
+          }
+        }
+      },
+      "status": {
+        "get": {
+          "rpcMethod": "status.get",
+          "description": "Self-test parameterless status request",
+          "stability": "stable",
+          "feature": "core",
+          "result": {
+            "type": "object",
+            "required": ["ready"],
+            "additionalProperties": false,
+            "properties": {
+              "ready": { "type": "boolean" }
+            }
+          }
+        }
+      },
+      "clientNote": {
+        "rpcMethod": "clientNote",
+        "description": "Self-test client-to-peer notification",
+        "stability": "experimental",
+        "feature": "server",
+        "notification": true,
+        "params": {
+          "type": "object",
+          "required": ["note"],
+          "additionalProperties": false,
+          "properties": {
+            "note": { "type": "string" }
+          }
+        }
+      }
+    },
+    "session": {
+      "send": {
+        "rpcMethod": "session.send",
+        "description": "Self-test session send",
+        "stability": "stable",
+        "feature": "core",
+        "params": { "$ref": "#/definitions/SessionSendParams" },
+        "result": {
+          "type": "object",
+          "required": ["messageId"],
+          "additionalProperties": false,
+          "properties": {
+            "messageId": { "type": "string" }
+          }
+        }
+      }
+    },
+    "clientSession": {
+      "session.event": {
+        "rpcMethod": "session.event",
+        "description": "Self-test session event notification",
+        "stability": "stable",
+        "feature": "core",
+        "notification": true,
+        "params": {
+          "type": "object",
+          "required": ["sessionId", "event"],
+          "additionalProperties": false,
+          "properties": {
+            "sessionId": { "$ref": "#/definitions/SessionId" },
+            "event": { "type": "object" }
+          }
+        }
+      },
+      "callback.ask": {
+        "rpcMethod": "callback.ask",
+        "description": "Self-test peer-to-client session callback request",
+        "stability": "experimental",
+        "feature": "callback",
+        "params": {
+          "type": "object",
+          "required": ["sessionId", "prompt"],
+          "additionalProperties": false,
+          "properties": {
+            "sessionId": { "$ref": "#/definitions/SessionId" },
+            "prompt": { "type": "string" }
+          }
+        },
+        "result": {
+          "type": "object",
+          "required": ["answer"],
+          "additionalProperties": false,
+          "properties": {
+            "answer": { "type": "string" }
+          }
+        }
+      }
+    },
+    "clientGlobal": {
+      "session.lifecycle": {
+        "rpcMethod": "session.lifecycle",
+        "description": "Self-test global lifecycle notification",
+        "stability": "stable",
+        "feature": "core",
+        "notification": true,
+        "params": {
+          "type": "object",
+          "required": ["type", "sessionId"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "type": "string" },
+            "sessionId": { "$ref": "#/definitions/SessionId" }
+          }
+        }
+      },
+      "host.ping": {
+        "rpcMethod": "host.ping",
+        "description": "Self-test global peer-to-client request",
+        "stability": "experimental",
+        "feature": "host",
+        "params": {
+          "type": "object",
+          "required": ["nonce"],
+          "additionalProperties": false,
+          "properties": {
+            "nonce": { "type": "string" }
+          }
+        },
+        "result": {
+          "type": "object",
+          "required": ["nonce"],
+          "additionalProperties": false,
+          "properties": {
+            "nonce": { "type": "string" }
+          }
+        }
+      }
+    }
+  },
+  "sessionEvents": {
+    "$schema": "https://json-schema.org/draft/2019-09/schema",
+    "definitions": {}
+  },
+  "lifecycleDiagnostics": {
+    "$schema": "https://json-schema.org/draft/2019-09/schema",
+    "definitions": {}
+  }
+}

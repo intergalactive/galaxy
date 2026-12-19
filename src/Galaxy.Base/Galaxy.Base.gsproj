@@ -1,13 +1,55 @@
-<Project Sdk="Gsharp.NET.Sdk">
+<Project TreatAsLocalProperty="RuntimeIdentifier;SelfContained;PublishAot;PublishTrimmed;PublishReadyToRun;PublishSingleFile">
+  <PropertyGroup>
+    <TargetFrameworks>netstandard2.0;net8.0;net10.0;net11.0</TargetFrameworks>
+  </PropertyGroup>
+  <!-- A runtime publish restores all library assets. Its deployment flags
+       apply to the net11.0 runtime asset, not the portable SDK targets. -->
+  <PropertyGroup Condition="'$(TargetFramework)' != '' and '$(TargetFramework)' != 'net11.0'">
+    <RuntimeIdentifier />
+    <SelfContained>false</SelfContained>
+    <PublishAot>false</PublishAot>
+    <PublishTrimmed>false</PublishTrimmed>
+    <PublishReadyToRun>false</PublishReadyToRun>
+    <PublishSingleFile>false</PublishSingleFile>
+  </PropertyGroup>
+  <Import Project="Sdk.props" Sdk="Gsharp.NET.Sdk" />
 
   <PropertyGroup>
     <OutputType>Library</OutputType>
     <AssemblyName>Galaxy.Base</AssemblyName>
     <RootNamespace>Galaxy.Base</RootNamespace>
+    <LanguageTargets Condition="'$(TargetFramework)' == ''">$(MSBuildToolsPath)\Microsoft.Common.CrossTargeting.targets</LanguageTargets>
   </PropertyGroup>
+
+  <!-- SDK consumers need just the portable framing and catalog surface. -->
+  <PropertyGroup Condition="'$(TargetFramework)' != 'net11.0'">
+    <GsharpNoExtensions>true</GsharpNoExtensions>
+    <GsharpNoChannelsRuntime>true</GsharpNoChannelsRuntime>
+    <GsharpNoValuesRuntime>true</GsharpNoValuesRuntime>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(TargetFramework)' == 'netstandard2.0'">
+    <IsAotCompatible>false</IsAotCompatible>
+    <IsTrimmable>false</IsTrimmable>
+    <EnableTrimAnalyzer>false</EnableTrimAnalyzer>
+    <EnableAotAnalyzer>false</EnableAotAnalyzer>
+    <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' != '' and '$(TargetFramework)' != 'net11.0'">
+    <Compile Remove="**/*.gs" />
+    <Compile Include="Protocol/FrameCodec.gs;Protocol/ContentLengthCodec.gs;Protocol/NdjsonCodec.gs;Protocol/Limits.gs;Protocol/RetainedBytesBudget.gs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0' or '$(TargetFramework)' == 'net8.0'">
+    <PackageReference Include="System.IO.Pipelines" />
+  </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="Galaxy.Base.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(_GalaxyTestHooksEffective)' == 'true'">
@@ -26,4 +68,5 @@
     <Compile Remove="Concurrency\LockOrderDefaults.Debug.gs" />
   </ItemGroup>
 
+  <Import Project="Sdk.targets" Sdk="Gsharp.NET.Sdk" />
 </Project>

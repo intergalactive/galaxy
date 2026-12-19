@@ -1,6 +1,7 @@
 package Galaxy.Sdk.Tests
 
 import Galaxy.Base.Protocol
+import Galaxy.Base.Strings
 import Galaxy.Sdk
 import System
 import System.Threading
@@ -274,7 +275,7 @@ public class SdkRpcCallbacksTests {
             let reply = await peer.ReadAsync()
             Assert.Equal(id, reply.GetProperty("id").GetRawText())
             Assert.Equal(-32800, reply.GetProperty("error").GetProperty("code").GetInt32())
-            Assert.Equal("Request cancelled", reply.GetProperty("error").GetProperty("message").GetString())
+            Assert.Equal(InterfaceStrings.Format("SX-004", 2), reply.GetProperty("error").GetProperty("message").GetString())
             await cancelled.Task.WaitAsync(peer.Deadline)
 
             Assert.False(outbound.IsCompleted)

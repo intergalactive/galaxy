@@ -112,5 +112,11 @@
     "testAssembly": "Galaxy.StringCatalog.Tests",
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "SharedWaitingInstructionIsStable"
+  },
+  "SX-004": {
+    "sliceId": "P02.18",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkRpcCallbacksTests",
+    "testMethod": "PeerCancellationDoesNotWaitForHandlerOrCancelTheEqualOutboundId"
   }
 }

@@ -3,6 +3,10 @@
 - **Status:** Accepted
 - **Date:** 2026-12-17
 
+The rules below record the original generator design. For current supported
+schema forms, lint diagnostics and the replacement of inferred raw JSON with
+explicit `x-raw-json`, see [ADR-0041](0041-contract-schema-authoring-profile.md).
+
 ## Context
 
 The schemata validated by [ADR-0006](0006-contract-schema-bundle-and-lint.md)

@@ -90,6 +90,16 @@ Run a protocol-1 driver with:
 dotnet run --project conformance/runner -- run --sdk dotnet --driver ./path/to/driver --peer ./path/to/galaxy-conformance-peer --junit results.xml
 ```
 
+The [.NET driver shell](docs/adr/0025-dotnet-conformance-driver-shell.md)
+accepts `--conformance-protocol 1`. Its SDK operation table starts empty;
+an unregistered operation reports `other` and fails the scenario. To exercise
+its wire launch with the separate fixture, run:
+
+```bash
+dotnet test test/Galaxy.Conformance.Tests -c Release \
+  --filter 'FullyQualifiedName~TrivialWireScenarioPassesWithFixtureOperations'
+```
+
 See [ADR-0013](docs/adr/0013-conformance-scenario-format-and-runner.md)
 for the file format, manifest rules, and how steps and observations interact.
 See [ADR-0016](docs/adr/0016-scripted-peer-and-wire-tier.md) for running the

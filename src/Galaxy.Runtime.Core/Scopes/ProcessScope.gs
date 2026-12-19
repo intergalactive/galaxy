@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core
 import Galaxy.Base
 import Galaxy.Base.Configuration
 import Galaxy.Base.Ids
+import Galaxy.Base.Redaction
 import Galaxy.Contracts
 import System
 import System.Collections.Generic
@@ -14,6 +15,7 @@ import System.Collections.Generic
 // instances let tests exercise the same registries without resetting globals.
 public class ProcessScope {
     public let FeatureHooks SeamRegistry
+    internal let Redaction RedactionFilter = RedactionFilter(RuntimeCore.CreateDefaultClock())
     internal let Registries ScopeSlots = ScopeSlots()
     private let gate object = Object()
     private let servers IdTable[EngineScope] = IdTable[EngineScope]()
@@ -37,7 +39,8 @@ public class ProcessScope {
 
     @ProcessGlobalMutator
     internal func OpenEngine(launch LaunchConfiguration, flagSettings IReadOnlyDictionary[string, bool]? = nil,
-                             contract IReadOnlyList[NativeContractRoute]? = nil) EngineScope {
+                             contract IReadOnlyList[NativeContractRoute]? = nil, clock TimeProvider? = nil,
+                             requestHooks RequestPipelineHooks? = nil) EngineScope {
         ArgumentNullException.ThrowIfNull(launch)
         let providerGates = FeatureFlagResolver.ResolveProviderGates(flagSettings)
         let registry = NativeHandlerRegistry()
@@ -46,7 +49,7 @@ public class ProcessScope {
         }
         let router = NativeRouter(contract ?? NativeRouterTable.All, registry)
         lock gate {
-            return EngineScope(this, launch, providerGates, router, servers, hosts)
+            return EngineScope(this, launch, providerGates, router, servers, hosts, clock ?? TimeProvider.System, requestHooks)
         }
     }
 
@@ -69,7 +72,8 @@ public class ProcessScope {
     }
 
     @ProcessGlobalMutator
-    internal func OpenConnection(engine EngineScope, authenticated bool, extension bool) ConnectionScope {
+    internal func OpenConnection(engine EngineScope, authenticated bool, extension bool, transport ConnectionTransport,
+                                 supervisedHost bool) ConnectionScope {
         lock gate {
             if !servers.TryGet(engine.ServerId, out let live) || !Object.ReferenceEquals(live, engine) {
                 throw ObjectDisposedException("EngineScope")
@@ -88,17 +92,19 @@ public class ProcessScope {
             while connections.ContainsKey(id) {
                 id = ids.Next()
             }
-            let connection = ConnectionScope(engine, id, authenticated, extension)
+            let connection = ConnectionScope(engine, id, authenticated, extension, transport, supervisedHost)
             connections.Add(id, WeakReference[ConnectionScope](connection))
             return connection
         }
     }
 
-    internal func FindConnectionEngine(id uint32) EngineScope? {
+    internal func FindConnectionEngine(id uint32) EngineScope? -> FindConnection(id)?.Engine
+
+    internal func FindConnection(id uint32) ConnectionScope? {
         lock gate {
             if connections.TryGetValue(id, out let weak) {
                 if weak.TryGetTarget(out let connection) {
-                    return connection.Engine
+                    return connection
                 }
                 let _ = connections.Remove(id)
             }

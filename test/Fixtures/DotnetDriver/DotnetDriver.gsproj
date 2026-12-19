@@ -1,0 +1,15 @@
+<Project>
+  <PropertyGroup>
+    <GalaxyEnforceProductAnalyzers>true</GalaxyEnforceProductAnalyzers>
+  </PropertyGroup>
+  <Import Project="Sdk.props" Sdk="Gsharp.NET.Sdk" />
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>galaxy-conformance-dotnet-fixture</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../conformance/drivers/dotnet/Galaxy.Conformance.Dotnet.gsproj" />
+    <ProjectReference Include="../../../conformance/peer/Galaxy.Conformance.Peer.gsproj" />
+  </ItemGroup>
+  <Import Project="Sdk.targets" Sdk="Gsharp.NET.Sdk" />
+</Project>

@@ -25,10 +25,7 @@ public shared class ContractGenerator {
     }
 
     public func GenerateFiles(schemaDir string) (SortedDictionary[string, []uint8]?, []string) {
-        let inputs = SchemaInputs(schemaDir, false, true)
-        if let error = GenerationProfile.Check(inputs) {
-            return (nil, []string{error})
-        }
+        let inputs = SchemaLint.LoadForGeneration(schemaDir)
         if inputs.Errors.Count != 0 {
             return (nil, inputs.Errors.ToArray())
         }
@@ -114,7 +111,7 @@ func Quote(value string) string {
     return "\"" + JsonEncodedText.Encode(value).ToString().Replace("$$", "$$$$") + "\""
 }
 
-func Identifier(wire string) string {
+func Identifier(wire string, fallback string = "") string {
     let result = StringBuilder()
     var upper = true
     for c in wire {
@@ -129,6 +126,9 @@ func Identifier(wire string) string {
         upper = false
     }
     if result.Length == 0 {
+        if fallback != "" {
+            return fallback
+        }
         throw InvalidDataException("No usable G# identifier for '$wire'.")
     }
     return result.ToString()
@@ -149,7 +149,8 @@ func IsNonAssertingSchemaKeyword(schema JsonElement, name string) bool {
     return switch name {
         case "if" or "then" or "else": !HasApplicableConditional(schema)
         case "$$comment" or "title" or "description" or "examples" or "default" or "deprecated" or "readOnly" or "writeOnly" or
-             "contentEncoding" or "contentMediaType" or "contentSchema" or "x-secret" or "x-stability" or "x-feature": true
+             "contentEncoding" or "contentMediaType" or "contentSchema" or "x-secret" or "x-stability" or "x-feature" or
+             "x-raw-json": true
         default: false
     }
 }
@@ -207,6 +208,14 @@ func Target(references ApiReferences, site JsonElement, keyword string, anchor J
         throw InvalidDataException("Unresolved schema reference '${Field(site, keyword).GetString()}'.")
 }
 
+// Protocol lint inspects locally available assertions even inside opaque wire values.
+func AssertionTarget(references ApiReferences, site JsonElement, keyword string, anchor JsonElement?) JsonElement? {
+    if references.AllowsUnavailableReference(site, Text(site, keyword)) {
+        return TryTarget(references, site, keyword, anchor)
+    }
+    return Target(references, site, keyword, anchor)
+}
+
 func TryTarget(references ApiReferences, site JsonElement, keyword string, anchor JsonElement?) JsonElement? {
     let reference = Field(site, keyword)
     return if keyword == "$$recursiveRef" {
@@ -241,17 +250,21 @@ internal class ObjectShape {
     private let selectedUnion JsonElement?
     private let nullableChoice NullableChoice?
     private let unconditionalOnly bool
+    private let opaqueRaw bool
+    private let protocolAssertions bool
     private let legacyCallbacks List[(JsonElement, JsonElement?)]?
 
     internal init(
         references ApiReferences, schema JsonElement, anchor JsonElement? = nil,
         selectedUnion JsonElement? = nil, nullableChoice NullableChoice? = nil, unconditionalOnly bool = false,
-        legacyCallbacks List[(JsonElement, JsonElement?)]? = nil
+        legacyCallbacks List[(JsonElement, JsonElement?)]? = nil, opaqueRaw bool = false, protocolAssertions bool = false
     ) {
         this.references = references
         this.selectedUnion = selectedUnion
         this.nullableChoice = nullableChoice
         this.unconditionalOnly = unconditionalOnly
+        this.opaqueRaw = opaqueRaw
+        this.protocolAssertions = protocolAssertions
         this.legacyCallbacks = legacyCallbacks
         Include(schema, anchor)
     }
@@ -284,12 +297,19 @@ internal class ObjectShape {
         }
     }
 
+    private func ShapeTarget(schema JsonElement, keyword string, anchor JsonElement?) JsonElement? ->
+        if protocolAssertions { AssertionTarget(references, schema, keyword, anchor) }
+        else { Target(references, schema, keyword, anchor) }
+
     private func Collect(
         schema JsonElement, inheritedAnchor JsonElement?, required bool, alternative bool, conditional bool = false
     ) (bool, bool) {
+        if opaqueRaw && IsRawJson(schema) {
+            return (true, false)
+        }
         let anchor = references.UpdateDynamicAnchor(schema, inheritedAnchor)
         let position = (schema, anchor)
-        if (DeclaredTypes.ForWire(references, schema, anchor, nullableChoice) & DeclaredTypes.Object) == 0 {
+        if (DeclaredTypes.ForWire(references, schema, anchor, nullableChoice, opaqueRaw) & DeclaredTypes.Object) == 0 {
             return (false, false)
         }
         if schema.ValueKind != JsonValueKind.Object || !active.Add(position) {
@@ -309,9 +329,11 @@ internal class ObjectShape {
         var mixed = false
         for keyword in []string{"$$ref", "$$recursiveRef"} {
             if Field(schema, keyword).ValueKind == JsonValueKind.String {
-                let (partOpen, partMixed) = Collect(Target(references, schema, keyword, anchor), anchor, required, alternative, conditional)
-                openExtras = openExtras && partOpen
-                mixed = mixed || partMixed
+                if let resolved = ShapeTarget(schema, keyword, anchor) {
+                    let (partOpen, partMixed) = Collect(resolved, anchor, required, alternative, conditional)
+                    openExtras = openExtras && partOpen
+                    mixed = mixed || partMixed
+                }
             }
         }
         for key in []string{"allOf", "oneOf", "anyOf"} {
@@ -343,7 +365,7 @@ internal class ObjectShape {
                     mixed = mixed || partMixed
                     if key == "allOf" {
                         openExtras = openExtras && partOpen
-                    } else if (DeclaredTypes.ForWire(references, part, anchor, nullableChoice) & DeclaredTypes.Object) != 0 {
+                    } else if (DeclaredTypes.ForWire(references, part, anchor, nullableChoice, opaqueRaw) & DeclaredTypes.Object) != 0 {
                         openArm = openArm || partOpen
                         constrainedArm = constrainedArm || !partOpen
                         if !conditional {
@@ -499,7 +521,8 @@ internal class ObjectShape {
         schema JsonElement, inheritedAnchor JsonElement?, summary MapChoiceScope,
         path HashSet[(JsonElement, JsonElement?)], includeChoices bool = true
     ) {
-        if (DeclaredTypes.ForWire(references, schema, inheritedAnchor) & DeclaredTypes.Object) == 0 {
+        if opaqueRaw && IsRawJson(schema) { return }
+        if (DeclaredTypes.ForWire(references, schema, inheritedAnchor, opaqueRaw: opaqueRaw) & DeclaredTypes.Object) == 0 {
             summary.AllowsObject = false
             return
         }
@@ -522,7 +545,9 @@ internal class ObjectShape {
             }
             for keyword in []string{"$$ref", "$$recursiveRef"} {
                 if Field(schema, keyword).ValueKind == JsonValueKind.String {
-                    CollectMapChoice(Target(references, schema, keyword, anchor), anchor, summary, path, includeChoices)
+                    if let target = ShapeTarget(schema, keyword, anchor) {
+                        CollectMapChoice(target, anchor, summary, path, includeChoices)
+                    }
                 }
             }
             for key in []string{"allOf", "oneOf", "anyOf"} {

@@ -45,9 +45,26 @@ public class EventLintTests {
         let common = "\"required\":[\"ephemeral\"],\"properties\":{\"ephemeral\":{\"const\":true},\"data\":{}},"
         let branch = "\"oneOf\":[{\"stability\":\"stable\",\"properties\":{\"type\":{\"const\":\"session.idle\"}}}]"
         Write(fixture, common + branch)
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
         Write(fixture, common + branch.Replace("\"type\":", "\"ephemeral\":{\"const\":false},\"type\":"))
         fixture.Reject("SG029", "session.idle")
+    }
+
+    @Fact
+    public func OpaqueBooleanPinStillAppliesToTheProtocol() {
+        using let fixture = SchemaFixture()
+        let schema = "\"type\":\"object\",\"properties\":{\"ephemeral\":{\"type\":\"boolean\"}}," +
+            "\"definitions\":{\"SessionEventEnvelope\":{\"type\":\"object\",\"required\":[\"type\",\"data\"]," +
+            "\"properties\":{\"type\":{\"type\":\"string\"},\"data\":{\"x-raw-json\":true},\"ephemeral\":{\"type\":\"boolean\"}}}," +
+            "\"SessionEvent\":{\"oneOf\":[{\"$$ref\":\"#/definitions/Idle\"}]}," +
+            "\"Idle\":{\"type\":\"object\",\"stability\":\"stable\",\"allOf\":[{\"$$ref\":\"#/definitions/SessionEventEnvelope\"}]," +
+            "\"required\":[\"ephemeral\"],\"properties\":{" +
+            "\"type\":{\"const\":\"session.idle\"},\"data\":{\"type\":\"object\"}," +
+            "\"ephemeral\":{\"x-raw-json\":true,\"allOf\":[{\"const\":true}]}}}}"
+        Write(fixture, schema)
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Write(fixture, schema.Replace("\"const\":true", "\"const\":false"))
+        Assert.Contains("SG029", Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
     }
 
     @Fact
@@ -58,7 +75,7 @@ public class EventLintTests {
         Write(fixture, schema)
         fixture.Reject("SG030", "encryptedContent")
         Write(fixture, schema.Replace("\"encryptedContent\":{}", "\"encryptedContent\":{\"x-stability\":\"experimental\"}"))
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
     }
 
     @Theory
@@ -78,11 +95,11 @@ public class EventLintTests {
             "\"definitions\":{\"Data\":{\"allOf\":[{\"properties\":{"
         let suffix = "}}]}}"
         Write(fixture, prefix + suffix)
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
         Write(fixture, prefix + "\"$name\":{\"x-stability\":\"stable\"}" + suffix)
         fixture.Reject("SG030", name)
         Write(fixture, prefix + "\"$name\":{\"x-stability\":\"experimental\"}" + suffix)
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
     }
 
     @Fact
@@ -105,7 +122,7 @@ public class EventLintTests {
         Write(fixture, schema.Replace("MARKER", "{}"))
         fixture.Reject("SG030", member)
         Write(fixture, schema.Replace("MARKER", "{\"x-stability\":\"experimental\"}"))
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
     }
 
     @Theory
@@ -114,12 +131,44 @@ public class EventLintTests {
     public func PermissionVariantsCheckFieldsBesideTheChoice(keyword string) {
         using let fixture = SchemaFixture()
         let schema = "\"events\":{\"permission.requested\":{\"stability\":\"stable\",\"properties\":{" +
-            "\"permissionRequest\":{\"allOf\":[{\"properties\":{\"stdinFor\":{}}}," +
-            "{\"$keyword\":[{\"properties\":{\"kind\":{\"const\":\"shell\"}}}]}]}}}}"
+            "\"permissionRequest\":{\"x-raw-json\":true,\"allOf\":[{\"properties\":{\"stdinFor\":{}}}," +
+            "{\"$keyword\":[{\"properties\":{\"kind\":{\"x-raw-json\":true,\"const\":\"shell\",\"$$ref\":\"external.json\"}}}]}]}}}}"
         Write(fixture, schema)
         fixture.Reject("SG030", "shell/stdinFor")
         Write(fixture, schema.Replace("\"stdinFor\":{}", "\"stdinFor\":{\"x-stability\":\"experimental\"}"))
+        Assert.Empty(fixture.ProtocolErrors())
+    }
+
+    @Fact
+    public func OpaqueExternalReferencesKeepLocalEventAssertions() {
+        using let fixture = SchemaFixture()
+        let file = Path.Combine(fixture.Dir, "session-events.schema.json")
+        let root = JsonNode.Parse(File.ReadAllText(file))!!
+        let definitions = root["definitions"]!!
+        root["$$ref"] = JsonValue.Create("#/definitions/OpaqueRoot")
+        definitions["OpaqueRoot"] = JsonNode.Parse(
+            "{\"x-raw-json\":true,\"anyOf\":[{\"$$ref\":\"external.json\"},{\"type\":\"object\"}]}")
+        definitions["SessionResumeRecord"]!!["properties"]!!["data"] =
+            JsonNode.Parse("{\"x-raw-json\":true,\"$$ref\":\"https://example.test/resume\"}")
+        definitions["SessionErrorRecord"]!!["properties"]!!["data"] = JsonNode.Parse(
+            "{\"x-raw-json\":true,\"anyOf\":[{\"allOf\":[{\"$$ref\":\"external.json\"}," +
+            "{\"properties\":{\"url\":{\"type\":\"string\"}}}]}]}")
+        File.WriteAllText(file, root.ToJsonString())
+        Assert.Contains("SG030", Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+
+        let url = definitions["SessionErrorRecord"]!!["properties"]!!["data"]!!["anyOf"]!![0]!!["allOf"]!![1]!!["properties"]!!["url"]!!
+        url["x-stability"] = JsonValue.Create("experimental")
+        File.WriteAllText(file, root.ToJsonString())
         Assert.Empty(SchemaLint.Check(fixture.Dir))
+        let bundle = Path.Combine(fixture.Dir, "bundle")
+        Assert.Empty(SchemaBundle.Generate(fixture.Dir, "0.1.0", bundle))
+        Assert.Contains("https://example.test/resume", File.ReadAllText(Path.Combine(bundle, "bundle.json")), StringComparison.Ordinal)
+        Assert.Empty(ContractGenerator.Generate(fixture.Dir, Path.Combine(fixture.Dir, "generated")))
+
+        let _ = definitions["SessionResumeRecord"]!!["properties"]!!["data"]!!.AsObject().Remove("x-raw-json")
+        File.WriteAllText(file, root.ToJsonString())
+        Assert.StartsWith("SG026 session-events.schema.json#/definitions/SessionResumeRecord/properties/data/$$ref:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
     }
 
     @Fact
@@ -131,7 +180,7 @@ public class EventLintTests {
         Write(fixture, schema)
         fixture.Reject("SG030", "websocketFallbackReason")
         Write(fixture, schema.Replace("\"websocketFallbackReason\":{}", "\"websocketFallbackReason\":{\"x-stability\":\"experimental\"}"))
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
     }
 
     @Fact
@@ -151,14 +200,13 @@ public class EventLintTests {
             "\"definitions\":{\"SessionEvent\":{\"oneOf\":[{\"$$ref\":\"#/definitions/PrivateBranch\"}]}," +
             "\"PrivateBranch\":{\"allOf\":[{\"visibility\":\"internal\"}]," +
             "\"properties\":{\"type\":{\"const\":\"private.branch\"},\"data\":{}}}}")
-        Assert.Empty(SchemaLint.Check(fixture.Dir))
+        Assert.Empty(fixture.ProtocolErrors())
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
         File.WriteAllText(path, File.ReadAllText(path).Replace("\"private.branch\"", "\"session.start\""))
         fixture.Reject("SG033", "session.start")
     }
 
     @Theory
-    @InlineData("alias", "/$$ref")
     @InlineData("sibling", "/additionalProperties")
     @InlineData("pattern", "/properties/data/pattern")
     @InlineData("names", "/propertyNames/type")
@@ -171,10 +219,6 @@ public class EventLintTests {
         let writer = definitions["SessionEventWriterEnvelope"]!!.AsObject()
         var owner = "SessionEventWriterEnvelope"
         switch form {
-            case "alias": {
-                owner = "AnotherAlias"
-                definitions[owner] = JsonNode.Parse("{\"$$ref\":\"#/definitions/SessionEventEnvelope\"}")
-            }
             case "sibling": { writer["additionalProperties"] = JsonValue.Create(false) }
             case "pattern": { writer["properties"]!!["data"]!!["pattern"] = JsonValue.Create("^anything") }
             case "names": { writer["propertyNames"]!!["type"] = JsonValue.Create("string") }
@@ -251,6 +295,31 @@ public class EventLintTests {
         id["description"] = JsonValue.Create("Canonical UUIDv4.")
         File.WriteAllText(file, root.ToJsonString())
         Assert.Empty(ContractGenerator.Generate(fixture.Dir, Path.Combine(fixture.Dir, "out")))
+    }
+
+    @Fact
+    public func CurrentDefinitionContainerCannotDuplicateOrBypassWriterAssertions() {
+        using let fixture = SchemaFixture()
+        let file = Path.Combine(fixture.Dir, "session-events.schema.json")
+        let root = JsonNode.Parse(File.ReadAllText(file))!!
+        let definitions = root["definitions"]!!.AsObject()
+        let name = "SessionEventWriterEnvelope"
+        let writer = definitions[name]!!.DeepClone()
+        let current = JsonObject()
+        current[name] = writer
+        root["$$defs"] = current
+        File.WriteAllText(file, root.ToJsonString())
+        Assert.StartsWith("SG028 session-events.schema.json#/$$defs/$name:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+
+        let _ = definitions.Remove(name)
+        File.WriteAllText(file, root.ToJsonString())
+        Assert.Empty(SchemaLint.Check(fixture.Dir))
+
+        writer["properties"]!!["id"]!!["pattern"] = JsonValue.Create(".*")
+        File.WriteAllText(file, root.ToJsonString())
+        Assert.StartsWith("SG028 session-events.schema.json#/$$defs/$name/properties/id/pattern:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
     }
 
     @Theory

@@ -7,17 +7,18 @@ import System.Text
 import System.Text.Json
 
 public shared class SchemaLint {
-    public func Check(schemaDir string) []string {
-        let inputs = SchemaInputs(schemaDir, true)
-        if inputs.Errors.Count == 0 && inputs.Documents.TryGetValue("session-events.schema.json", out let events) &&
-           GenerationProfile.Check(inputs) == nil {
+    public func Check(schemaDir string) []string -> Load(schemaDir).Errors.ToArray()
+
+    internal func Load(schemaDir string) SchemaInputs {
+        let inputs = LoadForGeneration(schemaDir)
+        if inputs.Errors.Count == 0 && inputs.Documents.TryGetValue("session-events.schema.json", out let events) {
             let session = WireEmitter("SessionEventsJsonContext", HashSet[string](StringComparer.Ordinal), inputs.References)
             try {
                 session.Events(events, inputs.Events)
                 let _ = session.Finish()
             } catch (_ InvalidDataException) {
                 // Other projection diagnostics remain the responsibility of contract generation.
-                return inputs.Errors.ToArray()
+                return inputs
             }
             try {
                 EventBuilderEmitter(session).ValidateTraversal()
@@ -25,7 +26,20 @@ public shared class SchemaLint {
                 inputs.Errors.Add("SG024: ${e.Message}")
             }
         }
-        return inputs.Errors.ToArray()
+        return inputs
+    }
+
+    // Contract generation checks assignment traversal on its actual emitted types.
+    internal func LoadForGeneration(schemaDir string) SchemaInputs {
+        let inputs = SchemaInputs(schemaDir)
+        if inputs.Errors.Count == 0 {
+            inputs.References.CheckLocalTargets(inputs.Errors, validateRecursiveTargets: true)
+        }
+        if inputs.Errors.Count == 0 {
+            GenerationProfile.Check(inputs)
+        }
+        inputs.CheckEvents()
+        return inputs
     }
 }
 
@@ -36,7 +50,7 @@ internal class SchemaInputs {
     internal let Events EventCatalog = EventCatalog()
     internal var Version int32 = 0
 
-    internal init(schemaDir string, includeRemote bool, indexContracts bool = false) {
+    internal init(schemaDir string) {
         let versionFile = "protocol-version.json"
         Read(schemaDir, versionFile)
         if Documents.TryGetValue(versionFile, out let root) {
@@ -52,9 +66,9 @@ internal class SchemaInputs {
             }
         }
 
-        let rules = SchemaRules(Errors, References, indexContracts)
+        let rules = SchemaRules(Errors, References, true)
         for name in []string{"api.schema.json", "session-events.schema.json", "lifecycle-diagnostics.schema.json", "remote.schema.json"} {
-            if name == "remote.schema.json" && (!includeRemote || !File.Exists(Path.Combine(schemaDir, name))) {
+            if name == "remote.schema.json" && !File.Exists(Path.Combine(schemaDir, name)) {
                 continue
             }
             Read(schemaDir, name)
@@ -72,27 +86,37 @@ internal class SchemaInputs {
             if name == "api.schema.json" {
                 ApiRules(schema, Errors, rules, path).Check()
             } else {
-                let before = Errors.Count
                 let isEvents = name == "session-events.schema.json"
-                let position = if indexContracts || isEvents { ApiPosition(path, path) } else { nil }
+                let position = ApiPosition(path, path)
                 rules.Check(schema, path, position)
-                if isEvents {
+                if name == "remote.schema.json" {
+                    for group in CompatSchemaIndex.ApiGroupNames(schema, true) {
+                        CompatSchemaIndex.VisitApiGroup(Field(schema, group), "$path/${SchemaRules.Escape(group)}",
+                            (contract, here) -> {
+                                rules.Check(contract, here, position)
+                                References.AddContractRoot(here)
+                            })
+                    }
+                } else if isEvents {
                     if Field(schema, "events").ValueKind == JsonValueKind.Object {
                         for entry in Field(schema, "events").EnumerateObject() {
                             rules.Check(entry.Value, "$path/events/${SchemaRules.Escape(entry.Name)}", position)
-                        }
-                    }
-                    if Errors.Count == before {
-                        try {
-                            Events.Check(schema, path, Errors, References)
-                        } catch (e InvalidDataException) {
-                            Errors.Add("SG033 $path: ${e.Message}")
                         }
                     }
                 }
             }
         }
         rules.CheckFeatures()
+    }
+
+    internal func CheckEvents() {
+        if Errors.Count == 0 && Documents.TryGetValue("session-events.schema.json", out let events) {
+            try {
+                Events.Check(events, "session-events.schema.json#", Errors, References)
+            } catch (e InvalidDataException) {
+                Errors.Add("SG033 session-events.schema.json#: ${e.Message}")
+            }
+        }
     }
 
     private func Read(dir string, file string) {

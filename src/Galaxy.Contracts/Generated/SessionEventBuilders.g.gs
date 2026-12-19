@@ -1231,11 +1231,6 @@ public partial class SessionResumeEventBuilder : SessionEventBuilder {
         return this
     }
 
-    public func WithContextTier(value string?) SessionResumeEventBuilder {
-        data.ContextTier = ContractWire.StringElement(value)
-        return this
-    }
-
     public func WithContextTierManaged(value bool?) SessionResumeEventBuilder {
         data.ContextTierManaged = value
         return this
@@ -1608,11 +1603,6 @@ public partial class SessionStartEventBuilder : SessionEventBuilder {
 
     public func WithContextTier(value JsonElement) SessionStartEventBuilder {
         data.ContextTier = value.Clone()
-        return this
-    }
-
-    public func WithContextTier(value string?) SessionStartEventBuilder {
-        data.ContextTier = ContractWire.StringElement(value)
         return this
     }
 

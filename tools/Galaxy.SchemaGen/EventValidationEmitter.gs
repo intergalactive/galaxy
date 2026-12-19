@@ -4,6 +4,7 @@ import System
 import System.Collections.Generic
 import System.Globalization
 import System.IO
+import System.Linq
 import System.Text.Json
 
 // Generates NativeAOT-safe, reflection-free per-type payload checks matching 03 §10.2.
@@ -71,6 +72,7 @@ internal class EventValidationEmitter {
         source.Line("    }\n")
 
         source.Line("    private func ValidatePayloadCore(tag string, data JsonElement) SessionEventValidationResult {")
+        EmitLegacyContextTierCheck(allCases)
         if allCases.Count > 0 {
             source.Line("        return switch tag {")
             for tag, _ in allCases {
@@ -116,13 +118,37 @@ internal class EventValidationEmitter {
         return source.Finish()
     }
 
-    private func EffectiveNumericRepresentation(schema JsonElement, anchor JsonElement?, wire string = "") string {
-        let (branch, branchAnchor, projection) = ValueBranch(references, schema, anchor)
-        if projection != nil {
-            let (target, _) = FollowSchema(references, branch, branchAnchor)
-            return ProjectedNumericRepresentation(references, schema, anchor, branch, branchAnchor, target, wire)
+    private func EmitLegacyContextTierCheck(allCases SortedDictionary[string, PublicEventCase]) {
+        let tags = List[string]()
+        for tag in []string{"session.start", "session.resume"} {
+            if allCases.TryGetValue(tag, out let found) {
+                let shape = ObjectShape(references, found.Payload, found.Anchor, unconditionalOnly: true, opaqueRaw: true)
+                if shape.Fields.TryGetValue("contextTier", out let tier) {
+                    let (branch, anchor) = ValueBranch(references, tier, shape.Anchors.GetValueOrDefault("contextTier"))
+                    if IsRawJson(ResolveSchema(references, branch, anchor)) {
+                        tags.Add("tag == ${Quote(tag)}")
+                    }
+                }
+            }
         }
-        return if MixedAlternatives(references, branch, branchAnchor) { "" }
+        if tags.Count == 0 { return }
+        // The lifecycle DTOs expose legacy JsonElement members, but the log contract still has a closed enum.
+        source.Line("        if (${string.Join(" || ", tags)}) && data.ValueKind == JsonValueKind.Object &&")
+        source.Line("           data.TryGetProperty(\"contextTier\", out let tier) && tier.ValueKind != JsonValueKind.Null &&")
+        source.Line("           !(tier.ValueKind == JsonValueKind.String && (tier.GetString() is \"default\" or \"long_context\")) {")
+        source.Line("            return Wrap(\"Invalid enum value at 'data.contextTier'.\")")
+        source.Line("        }")
+    }
+
+    private func EffectiveNumericRepresentation(schema JsonElement, anchor JsonElement?, wire string = "") string {
+        if IsRawJson(schema) { return "" }
+        let aliases = EventSites(references, schema, anchor, opaqueRaw: true, requireReferences: false)
+        if aliases.Any(site -> !IsRawJson(site.Item1) && ReferenceKeyword(site.Item1) != "" &&
+                              TryTarget(references, site.Item1, ReferenceKeyword(site.Item1), site.Item2) == nil) {
+            return ""
+        }
+        let (branch, branchAnchor) = ValueBranch(references, schema, anchor)
+        return if IsRawJson(ResolveSchema(references, branch, branchAnchor)) { "" }
                else { NumericRepresentation(references, schema, anchor, branch, branchAnchor, wire) }
     }
 
@@ -133,6 +159,7 @@ internal class EventValidationEmitter {
         pending.Push((schema, anchor))
         while pending.TryPop(out let node) {
             let (current, inheritedAnchor) = node
+            if IsRawJson(current) { continue }
             let active = references.UpdateDynamicAnchor(current, inheritedAnchor)
             if !visited.Add((current, active)) { continue }
             let required = Field(current, "required")
@@ -140,7 +167,7 @@ internal class EventValidationEmitter {
                 for item in required.EnumerateArray() { let _ = names.Add(item.GetString()!!) }
             }
             for keyword in []string{"$$ref", "$$recursiveRef"} {
-                if Text(current, keyword) != "" { pending.Push((Target(references, current, keyword, active), active)) }
+                if let target = TryTarget(references, current, keyword, active) { pending.Push((target, active)) }
             }
             let parts = Field(current, "allOf")
             if parts.ValueKind == JsonValueKind.Array {
@@ -172,7 +199,7 @@ internal class EventValidationEmitter {
     private func EmitValidator(funcName string, schema JsonElement, anchor JsonElement?, representation string, required SortedSet[string]) {
         activeAnchor = references.UpdateDynamicAnchor(schema, anchor)
         source.Line("    private func $funcName(value JsonElement, path string) string? {")
-        if schema.ValueKind == JsonValueKind.True {
+        if schema.ValueKind == JsonValueKind.True || IsRawJson(schema) {
             source.Line("        return nil")
             source.Line("    }\n")
             return
@@ -187,10 +214,9 @@ internal class EventValidationEmitter {
             source.Line("    }\n")
             return
         }
-
         for keyword in []string{"$$ref", "$$recursiveRef"} {
-            if Text(schema, keyword) != "" {
-                let refFn = QueueNode(Target(references, schema, keyword, activeAnchor), representation, required)
+            if let target = TryTarget(references, schema, keyword, activeAnchor) {
+                let refFn = QueueNode(target, representation, required)
                 source.Line("        if let err = $refFn(value, path) { return err }")
             }
         }
@@ -353,7 +379,7 @@ internal class EventValidationEmitter {
 
         let hasRequired = requiredArr.ValueKind == JsonValueKind.Array && requiredArr.GetArrayLength() > 0
         let hasProps = propsObj.ValueKind == JsonValueKind.Object && propsObj.GetPropertyCount() > 0
-        let hasTypedAdd = addProps.ValueKind == JsonValueKind.Object
+        let hasTypedAdd = addProps.ValueKind == JsonValueKind.Object && !IsRawJson(addProps)
 
         if !hasRequired && !hasProps && !hasTypedAdd {
             return
@@ -375,7 +401,7 @@ internal class EventValidationEmitter {
         if hasProps {
             for prop in propsObj.EnumerateObject() {
                 propMap[prop.Name] = prop.Value
-                propOrder.Add(prop.Name)
+                if !IsRawJson(prop.Value) { propOrder.Add(prop.Name) }
             }
         }
 
@@ -428,7 +454,7 @@ internal class EventValidationEmitter {
     }
 
     private func EmitPropertyCheck(valueVar string, pathExpr string, wire string, propSchema JsonElement, indent string) {
-        if propSchema.ValueKind == JsonValueKind.Object && propSchema.GetPropertyCount() == 0 {
+        if IsRawJson(propSchema) || (propSchema.ValueKind == JsonValueKind.Object && propSchema.GetPropertyCount() == 0) {
             return
         }
         let representation = EffectiveNumericRepresentation(propSchema, activeAnchor, wire)
@@ -466,7 +492,7 @@ internal class EventValidationEmitter {
 
     private func EmitArrayChecks(schema JsonElement) {
         let items = Field(schema, "items")
-        if items.ValueKind != JsonValueKind.Object {
+        if items.ValueKind != JsonValueKind.Object || IsRawJson(items) {
             return
         }
         let sub = QueueNode(items)

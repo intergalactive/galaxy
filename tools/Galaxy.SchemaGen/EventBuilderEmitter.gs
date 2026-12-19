@@ -319,12 +319,6 @@ internal class EventBuilderEmitter {
                     source.Line("        return With${prop.Member}($wrapped)")
                     source.Line("    }\n")
                 }
-            } else if prop.IsNullableStringElement {
-                symbols.ReserveParameters("$setter(string)", []string{"value"})
-                source.Line("    public func With${prop.Member}(value string?) $builderName {")
-                source.Line("        data.${prop.Member} = ContractWire.StringElement(value)")
-                source.Line("        return this")
-                source.Line("    }\n")
             }
         }
     }

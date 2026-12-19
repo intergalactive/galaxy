@@ -15,7 +15,7 @@ internal shared class UnixAtomicFile {
         let (target, exists) = AtomicFileWriter.ResolveUnixTarget(path, callerPath)
         let parent = Path.GetDirectoryName(target)!!
         let name = Path.GetFileName(target)
-        using let directory = OpenDirectory(parent)
+        using let directory = UnixFilePermissions.OpenDirectory(parent)
         let directoryStatus = UnixFilePermissions.Read(directory)
         let hasPermissions = UnixFilePermissions.SupportsPermissions(directory)
         let metadata = UnixFilePermissions.ReadAt(directory, name)
@@ -136,21 +136,10 @@ internal shared class UnixAtomicFile {
         UnixFilePermissions.RejectTargetAcl(handle, path)
     }
 
-    private func OpenDirectory(path string) SafeFileHandle {
-        let input = Marshal.StringToCoTaskMemUTF8(path)
-        try {
-            let fd = Open(input, CloseOnExec | NoFollow | DirectoryOnly, 0)
-            if fd == IntPtr(-1) { throw NativeFailure("Cannot pin the destination directory", path) }
-            return SafeFileHandle(fd, true)
-        } finally {
-            Marshal.FreeCoTaskMem(input)
-        }
-    }
-
     private func OpenRelative(directory SafeFileHandle, name string, flags int32, mode int32) SafeFileHandle {
         let input = Marshal.StringToCoTaskMemUTF8(name)
         try {
-            let fd = OpenAt(directory, input, flags | NoFollow | CloseOnExec, mode)
+            let fd = OpenAt(directory, input, flags | UnixFilePermissions.OpenNoFollow | UnixFilePermissions.OpenCloseOnExec, mode)
             if fd == IntPtr(-1) { throw NativeFailure("Cannot create the staging file", name) }
             return SafeFileHandle(fd, true)
         } finally {
@@ -222,14 +211,9 @@ internal shared class UnixAtomicFile {
 
     // Portable PAL flags from the same pinned runtime as UnixFileStatus.
     private const WriteOnly int32 = 1
-    private const CloseOnExec int32 = 0x10
     private const Create int32 = 0x20
     private const Exclusive int32 = 0x40
-    private const NoFollow int32 = 0x200
-    private const DirectoryOnly int32 = 0x1000
 
-    @DllImport("System.Native", EntryPoint: "SystemNative_Open", SetLastError: true)
-    private func Open(path nint, flags int32, mode int32) nint;
     @DllImport("System.Native", EntryPoint: "SystemNative_OpenAt", SetLastError: true)
     private func OpenAt(dir SafeFileHandle, path nint, flags int32, mode int32) nint;
     @DllImport("libc", EntryPoint: "linkat", SetLastError: true)

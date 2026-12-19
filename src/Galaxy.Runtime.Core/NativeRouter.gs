@@ -130,6 +130,8 @@ internal sealed class NativeRouter {
     // Admission may inspect direction-specific metadata before resolving the session.
     internal func FindInbound(method string) NativeContractRoute? -> incoming.GetValueOrDefault(method)
 
+    internal func HasInboundBinding(method string) bool -> installed.ContainsKey(method)
+
     internal func FindOutbound(method string) NativeContractRoute? -> outbound.GetValueOrDefault(method)
 
     internal func Resolve(connection ConnectionScope, method string, session SessionScope?) BoundRoute? {

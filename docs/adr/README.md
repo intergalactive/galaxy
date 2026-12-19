@@ -40,19 +40,24 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0017](0017-event-union-record-checks-and-lifecycle-events.md) | Event Union, NativeAOT Record Checks, and Lifecycle/Diagnostic Events | Accepted | 2026-12-17 |
 | [0018](0018-ids-state-scopes-and-cancellation-flow.md) | IDs, State Scopes, and Cancellation Flow | Accepted | 2026-12-17 |
 | [0019](0019-launch-configuration-and-feature-flags.md) | Explicit launch configuration and feature flags | Accepted | 2026-12-18 |
+| [0021](0021-redaction-filter-and-sink-canary.md) | Redaction Filter and Sink Canary | Accepted | 2026-12-18 |
 | [0022](0022-protocol-classifier-outbound-writer-and-limits.md) | Shared JSON-RPC Classifier, Outbound Writer, and Limits | Accepted | 2026-12-17 |
 | [0023](0023-dotnet-sdk-options-validation-and-errors.md) | .NET SDK Package, Options Validation, and Errors | Accepted | 2026-12-18 |
 | [0024](0024-content-length-and-ndjson-framing.md) | Content-Length and NDJSON framing | Accepted | 2026-12-18 |
+| [0025](0025-dotnet-conformance-driver-shell.md) | .NET Conformance Driver Shell | Accepted | 2026-12-18 |
 | [0027](0027-generated-router-and-native-handler-registry.md) | Generated Router and Native Handler Registry | Accepted | 2026-12-18 |
 | [0028](0028-environment-knob-registry.md) | Environment Knob Registry | Accepted | 2026-12-18 |
+| [0029](0029-wrapper-argument-parser-and-diagnostics.md) | Wrapper argument parser and diagnostics | Accepted | 2026-12-18 |
+| [0030](0030-request-pipeline-admission-and-errors.md) | Request Pipeline, Admission, and Error Mapping | Accepted | 2026-12-18 |
 | [0032](0032-shared-atomic-file-writer.md) | Shared atomic file writer | Accepted | 2026-12-17 |
 | [0033](0033-macos-pty-cleanup-confirmation.md) | macOS PTY cleanup confirmation | Proposed | 2026-12-17 |
 | [0035](0035-s11-sqlite-lock-wait-cancellation.md) | Make S11 timed SQLite lock waits cancellation-aware | Accepted | 2026-12-17 |
 | [0036](0036-structured-p00-exit-verdicts.md) | Structured P00 exit verdicts | Proposed | 2026-12-17 |
-| [0037](0037-conservative-string-literal-codegen.md) | Conservative String Literal Codegen | Accepted | 2026-12-17 |
+| [0037](0037-conservative-string-literal-codegen.md) | Conservative String Literal Codegen | Superseded by ADR-0041 | 2026-12-17 |
 | [0038](0038-s7-sidecar-build-form-measurements.md) | Measure both S11 build forms on the same runner | Accepted | 2026-12-17 |
 | [0039](0039-tier2-string-catalog-and-test-map.md) | Tier-2 String Catalog and Test Map | Accepted | 2026-12-17 |
 | [0040](0040-launch-time-process-containment.md) | Launch-time process containment | Accepted | 2026-12-18 |
+| [0041](0041-contract-schema-authoring-profile.md) | Contract Schema Authoring Profile | Accepted | 2026-12-18 |
 | [0042](0042-spike-workflows-run-on-toolchain-changes.md) | Spike workflows run on toolchain changes, not product changes | Accepted | 2026-12-18 |
 
 ## Template

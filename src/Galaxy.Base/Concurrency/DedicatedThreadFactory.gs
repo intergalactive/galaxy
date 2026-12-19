@@ -43,7 +43,10 @@ public shared class DedicatedThreadFactory {
         if maxStackSize < 0 {
             throw ArgumentOutOfRangeException("maxStackSize", "Stack size must be non-negative.")
         }
-        let thread = Thread(entry, maxStackSize)
+        let thread = Thread(ThreadStart(() -> {
+            using let reset = LockOwnerScope.ResetForIndependentWork()
+            entry()
+        }), maxStackSize)
         thread.Name = name
         thread.IsBackground = isBackground
         return thread
@@ -60,7 +63,10 @@ public shared class DedicatedThreadFactory {
         if maxStackSize < 0 {
             throw ArgumentOutOfRangeException("maxStackSize", "Stack size must be non-negative.")
         }
-        let thread = Thread(entry, maxStackSize)
+        let thread = Thread(ParameterizedThreadStart(parameter -> {
+            using let reset = LockOwnerScope.ResetForIndependentWork()
+            entry(parameter)
+        }), maxStackSize)
         thread.Name = name
         thread.IsBackground = isBackground
         return thread

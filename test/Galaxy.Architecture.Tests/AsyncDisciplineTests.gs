@@ -1,6 +1,7 @@
 package Galaxy.Architecture.Tests
 
 import Galaxy.Architecture.Metadata
+import Galaxy.Base.Concurrency
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
@@ -733,6 +734,23 @@ public class AsyncDisciplineTests : IClassFixture[AsyncViolationsFixtureHost] {
         Assert.DoesNotContain("ReaderWriterReleasedBeforeAwaitAsync", report, StringComparison.Ordinal)
         Assert.DoesNotContain("TryEnterRefBoolReleasedBeforeAwaitAsync", report, StringComparison.Ordinal)
         Assert.DoesNotContain("SpinLockReleasedBeforeAwaitAsync", report, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public async func FlowOwnedP9GuardsCanBeHeldAcrossAwait() Task {
+        await HoldP9GuardsAcrossAwaitAsync()
+        using let assembly = ManagedAssembly(typeof(AsyncDisciplineTests).Assembly.Location)
+        let violations = AsyncDiscipline.CheckAssembly(assembly, BlockingAllowlist.Empty())
+            .Where(v -> v.StartsWith("SyncLockAcrossAwait:", StringComparison.Ordinal))
+        Assert.DoesNotContain(violations, v -> v.Contains("HoldP9GuardsAcrossAwaitAsync", StringComparison.Ordinal))
+    }
+
+    private async func HoldP9GuardsAcrossAwaitAsync() Task {
+        using let owner = LockOwnerScope.Enter()
+        let rw = RecursiveReadWriteLock()
+        using let asyncRead = await rw.AcquireReadAsync()
+        using let tryRead = rw.TryAcquireRead()!!
+        await Task.Yield()
     }
 
     @Fact

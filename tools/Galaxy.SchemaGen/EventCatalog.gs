@@ -54,14 +54,19 @@ func EventTag(references ApiReferences, container JsonElement, branch JsonElemen
 }
 
 // Resolve the declarations once so lint and the SDK union see exactly the same cases.
-internal data class PublicEventCase(Payload JsonElement, Anchor JsonElement?, Envelope JsonElement)
+internal data class PublicEventCase(Payload JsonElement, Anchor JsonElement?, Envelope JsonElement,
+                                    Declarations List[(JsonElement, JsonElement, JsonElement?)]? = nil)
 
 internal class EventCatalog {
     internal let PublicCases SortedDictionary[string, PublicEventCase] = SortedDictionary[string, PublicEventCase](StringComparer.Ordinal)
+    internal let AllCases SortedDictionary[string, PublicEventCase] = SortedDictionary[string, PublicEventCase](StringComparer.Ordinal)
+    internal let VariantDefinitions HashSet[JsonElement] = HashSet[JsonElement]()
     private let seen HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let reportedMembers HashSet[JsonElement] = HashSet[JsonElement]()
     private let receipts SortedSet[string] = SortedSet[string](EventProtocolV1.Internal, StringComparer.Ordinal)
     private let pinned SortedSet[string] = SortedSet[string](EventProtocolV1.AlwaysEphemeral, StringComparer.Ordinal)
+
+    internal func IsAlwaysEphemeral(tag string) bool -> pinned.Contains(tag)
 
     internal func Check(root JsonElement, path string, errors List[string], references ApiReferences) {
         // Values of the events map are payloads, not envelopes. A payload field named
@@ -116,13 +121,17 @@ internal class EventCatalog {
             CheckNames(shape, here, errors)
             CheckNames(branchShape, here, errors)
             let declaration = ResolveSchema(references, branch, anchor)
+            if branch.GetPropertyCount() == 1 && Text(branch, "$$ref") != "" {
+                if let target = TryTarget(references, branch, "$$ref", anchor) { let _ = VariantDefinitions.Add(target) }
+            }
             let own = EventVariantProperties(references, declaration, envelope)
             let ownPayload = Field(Field(own, "properties"), "data")
+            let declarations = payloadShape.Declarations.GetValueOrDefault("data")
             let found = if ownPayload.ValueKind != JsonValueKind.Undefined {
                 let declarationAnchor = references.UpdateDynamicAnchor(declaration, anchor)
-                PublicEventCase(ownPayload, references.UpdateDynamicAnchor(own, declarationAnchor), branch)
+                PublicEventCase(ownPayload, references.UpdateDynamicAnchor(own, declarationAnchor), branch, declarations)
             } else {
-                PublicEventCase(payload, payloadShape.Anchors.GetValueOrDefault("data"), branch)
+                PublicEventCase(payload, payloadShape.Anchors.GetValueOrDefault("data"), branch, declarations)
             }
             CheckCase(references, tag, branch, found, shape, here, errors)
         }
@@ -145,6 +154,7 @@ internal class EventCatalog {
             return
         }
         let markers = EventMarkers(references, node)
+        AllCases.Add(tag, found)
         if receipts.Contains(tag) && !markers.Internal {
             errors.Add("SG033 $path/visibility: '$tag' requires visibility: 'internal'.")
         } else if markers.Internal {

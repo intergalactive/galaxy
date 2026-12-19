@@ -26,7 +26,7 @@ Draft syntax, protocol-specific lint and compatibility checks still apply.
 | --- | --- |
 | Object | A schema that uses `properties`, `required` or `additionalProperties` declares `type: "object"`. Typed `additionalProperties` require a map-only object. A DTO with named fields can explicitly allow extra values with `additionalProperties: true` or an opaque extra-value schema. Required keys must be generated properties or preserved as extension data. |
 | String literal | Use a string `const` or a singleton string `enum`. A declared type must be `"string"`. Do not combine a literal with a multi-value enum or intersect it with another shape or choice. |
-| Enumeration | Use a string `enum` with at least two distinct values. The existing `x-extensible-enum` annotation lists one or more known strings for an open enum. |
+| Enumeration | Use a string `enum` with at least two distinct values, or `type: "string"` with `x-extensible-enum` to list known values without restricting the wire to them. |
 | Discriminated union | Use `oneOf` over references to object definitions. Each branch has exactly one required nonempty string literal discriminator, declared in its own properties or inherited from one `allOf` part. Tags must be unique. Session-event dispatch uses `type`; decisions and results use `kind`. A union cannot add a separate set of enclosing property constraints. |
 | Composition | Use a definition with a single shared base `$ref` and its own object properties. Write the own properties on the definition or in a separate `allOf` part. Do not redeclare a base property. If a composition uses typed `additionalProperties`, it may have only one restricting `additionalProperties` declaration. Put the complete value schema there; explicit `true` elsewhere does not restrict it. |
 | Nullable | Use a primitive type paired with `"null"` in `type`, or `anyOf: [{"$ref": "…"}, {"type": "null"}]` for a reference. Do not narrow a nullable reference choice with outer assertions. Nullable RPC parameters remain unsupported; nullable members and results are supported. |
@@ -59,7 +59,9 @@ Branches add their own fields. Only the `type` discriminator, variant-specific
 Lint checks other redeclarations against the shared field's resolved generated
 representation and requiredness before rejecting them at the variant property.
 An explicitly open variant owns its extension
-data even if the shared envelope is also open. Runtime unknown tags still
+data even if the shared envelope is also open. Variants with their own
+envelope fields or extension data use their record constructor rather than
+a payload-only event builder. Runtime unknown tags still
 preserve the original payload, and explicitly open DTOs can still
 preserve unrecognized keys as extension data. An omitted `additionalProperties`
 does not opt a named DTO into extension data, and the event writer does not
@@ -83,3 +85,8 @@ generation. Authors can restructure it or make the wire member explicitly
 opaque. The [compatibility gate](0011-schema-compat-and-golden-gates.md) still
 compares its constraints; the annotation alone does not affect wire validity.
 Extend the profile and generator together if another typed form is needed.
+
+The P01.10 dispatch moved the same common envelope assertions into its arms.
+The compatibility gate accepts that refactor only when each arm keeps the
+same effective constraints and no other reference can observe the moved
+constraints on a standalone arm. It still rejects unproved composition edits.

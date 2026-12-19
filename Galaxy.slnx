@@ -15,9 +15,11 @@
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/Galaxy.Base/Galaxy.Base.gsproj" Type="C#" />
+    <Project Path="src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj" Type="C#" />
     <Project Path="src/Galaxy.Contracts/Galaxy.Contracts.gsproj" Type="C#" />
     <Project Path="src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj" Type="C#" />
     <Project Path="src/Galaxy.Runtime/Galaxy.Runtime.gsproj" Type="C#" />
+    <Project Path="src/Galaxy.Sdk/Galaxy.Sdk.gsproj" Type="C#" />
     <Project Path="src/galaxy-runtime/galaxy-runtime.gsproj" Type="C#" />
     <Project Path="src/Galaxy.Cli/Galaxy.Cli.gsproj" Type="C#" />
   </Folder>
@@ -28,13 +30,20 @@
     <Project Path="tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj" Type="C#" />
     <Project Path="tools/Galaxy.StringCatalog/Galaxy.StringCatalog.gsproj" Type="C#" />
   </Folder>
+  <Folder Name="/conformance/">
+    <Project Path="conformance/patterns/Galaxy.Conformance.Patterns.gsproj" Type="C#" />
+    <Project Path="conformance/runner/Galaxy.Conformance.Runner.gsproj" Type="C#" />
+  </Folder>
   <Folder Name="/test/">
+    <Project Path="test/Fixtures/ConformanceDriver/ConformanceDriver.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Architecture.Metadata/Galaxy.Architecture.Metadata.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Architecture.Tests/Galaxy.Architecture.Tests.gsproj" Type="C#" />
+    <Project Path="test/Galaxy.Conformance.Tests/Galaxy.Conformance.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Base.Tests/Galaxy.Base.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Bench.Tests/Galaxy.Bench.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.SchemaGen.Tests/Galaxy.SchemaGen.Tests.gsproj" Type="C#" />
+    <Project Path="test/Galaxy.Sdk.Tests/Galaxy.Sdk.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.StringCatalog.Tests/Galaxy.StringCatalog.Tests.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Tools.Tests/Galaxy.Tools.Tests.gsproj" Type="C#" />
   </Folder>

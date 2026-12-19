@@ -5,17 +5,20 @@ Galaxy Agent Runtime.
 ## Repository Layout
 
 - `src/Galaxy.Base/` — Tier 1 base primitives, compile-time build identity (`BuildIdentity`), controllable clock (`ManualTimeProvider`, `RuntimeClock`), and concurrency primitives ([executors and owned tasks](docs/adr/0008-executors-owned-tasks-and-async-discipline.md), [stale-work fences and closeable gates](docs/adr/0012-concurrency-patterns-p1-to-p5.md)).
+- `src/Galaxy.Base.Strings/` — Tier 1 interface string catalog and typed formatter shared by the SDK and catalog tooling.
 - `src/Galaxy.Contracts/` — Tier 1 embedded contract bundle, document bytes, generated `ContractInfo` constants, DTOs, JSON contexts, admission tables, proxies, and client handlers.
 - `src/Galaxy.Runtime.Core/` — Tier 2 runtime core, session event envelopes, and typed seam registry (references `Galaxy.Base` and `Galaxy.Contracts`).
 - `src/Galaxy.Runtime/` — Tier 3 runtime assembly and composition root; explicitly registers hooks from Tier 3 feature leaves as they land.
 - `src/galaxy-runtime/` — Standalone `galaxy-runtime` executable.
 - `src/Galaxy.Cli/` — Standalone `galaxy` CLI executable (references `Galaxy.Base` only).
+- `src/Galaxy.Sdk/` — Multi-targeted .NET client package with [connection options](docs/sdk/connections.md) and SDK error types.
 - `tools/` — NativeAOT-compatible tooling (`IdentityProbe`, `Galaxy.OsCoverage`, `Galaxy.SchemaGen`, `Galaxy.SpikeCheck`, `Galaxy.StringCatalog`).
 - [`strings/`](strings/README.md) — Tier-2 interface string index, pending IDs, and compiled test mappings.
 - `ci/` — CI runner record (`ci/runners.md`) and cross-platform publish/verification scripts.
 - `version.props` — Single central version source (`VersionPrefix`).
 - `schema/` — Protocol version and draft 2019-09 contract schemas.
-- `test/` — Test harness (`Galaxy.Testing.Common`), compiled metadata reader (`Galaxy.Architecture.Metadata`), test suites (`Galaxy.Architecture.Tests`, `Galaxy.Base.Tests`, `Galaxy.Bench.Tests`, `Galaxy.SchemaGen.Tests`, `Galaxy.StringCatalog.Tests`, `Galaxy.Tools.Tests`), and isolated build/test fixtures (`test/Fixtures/`).
+- `conformance/` — SDK scenarios, recordings, manifests, shared patterns, coverage map and test-only runner.
+- `test/` — Test harness (`Galaxy.Testing.Common`), compiled metadata reader (`Galaxy.Architecture.Metadata`), test suites (`Galaxy.Architecture.Tests`, `Galaxy.Base.Tests`, `Galaxy.Bench.Tests`, `Galaxy.Conformance.Tests`, `Galaxy.SchemaGen.Tests`, `Galaxy.Sdk.Tests`, `Galaxy.StringCatalog.Tests`, `Galaxy.Tools.Tests`), and isolated build/test fixtures (`test/Fixtures/`).
 - [`bench/`](bench/README.md) — Stdio benchmark harness, hot-path host, report schema, and S7 record requirements.
 - `spikes/` — Technical feasibility spikes.
 - `docs/adr/` — Architecture Decision Records (see [`docs/adr/README.md`](docs/adr/README.md)).
@@ -64,3 +67,24 @@ for envelope validation, event markers and persistence.
 
 The schema tests publish and run a native fixture for the host RID, so they
 require the [NativeAOT prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites).
+
+## SDK conformance
+
+From the repository root, validate the suite and check the committed coverage
+map, or explicitly regenerate it after changing scenarios:
+
+```bash
+dotnet run --project conformance/runner -- validate --root conformance
+dotnet run --project conformance/runner -- validate --write-coverage
+```
+
+`--strict-coverage` makes missing required sections fatal. Without it, missing
+sections are reported; schema errors and byte drift always fail validation.
+Run a protocol-1 driver with:
+
+```bash
+dotnet run --project conformance/runner -- run --sdk dotnet --driver ./path/to/driver --junit results.xml
+```
+
+See [ADR-0013](docs/adr/0013-conformance-scenario-format-and-runner.md)
+for the file format, manifest rules, and how steps and observations interact.

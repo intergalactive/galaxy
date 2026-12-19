@@ -75,6 +75,7 @@ func CheckSerialization() {
     notice.AdditionalProperties["origin"] = JsonElement.Parse("\"duplicate\"")
     notice.AdditionalProperties["id"] = JsonElement.Parse("\"duplicate\"")
     notice.AdditionalProperties["__galaxyOriginatingMessageId"] = JsonElement.Parse("\"private\"")
+    notice.AdditionalProperties["galaxyArchive"] = JsonElement.Parse("\"private\"")
     Check(JsonSerializer.Serialize[SessionEvent](notice, events.SessionEvent) == noticeWire.Replace("\"terminal\"", "\"api\""),
           "variant extras cannot shadow named fields or leak private envelope state")
     Check(notice.Envelope.AdditionalProperties.Count == 0, "dispatch puts open-variant extras only in the variant")

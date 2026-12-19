@@ -112,6 +112,17 @@ internal class ApiReferences {
 
     internal func IsSchemaSite(node JsonElement) bool -> schemas.ContainsKey(node) || booleanSchemas.Contains(node)
 
+    internal func LocalTargetsExcept(except HashSet[JsonElement]) HashSet[JsonElement] {
+        let targets = HashSet[JsonElement]()
+        for site in schemas.Keys {
+            if except.Contains(site) { continue }
+            for keyword in []string{"$$ref", "$$recursiveRef"} {
+                if let target = Resolve(site, Field(site, keyword)) { let _ = targets.Add(target) }
+            }
+        }
+        return targets
+    }
+
     internal func CheckCompatTargets(file string, errors List[string], targets HashSet[JsonElement],
                                      positionalTargets HashSet[JsonElement]) {
         for entry in schemas {

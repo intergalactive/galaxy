@@ -1,5 +1,7 @@
 package Galaxy.Base.Concurrency
 
+import System
+
 // A plan carries the epoch it observed, not the epoch at the end of its work.
 public class IdleEpochs {
     private let gate object = Object()
@@ -23,13 +25,12 @@ public class IdleEpochs {
 
     public func BeginActivity() uint64 {
         lock gate {
+            if epoch == uint64.MaxValue {
+                throw OverflowException("Idle epoch space exhausted.")
+            }
             epoch += 1UL
             finalizedEpoch = nil
             claimEpoch = nil
-            // Once passed, a floor must not age into the other half of the ring.
-            if IsLater(epoch, minClaimEpoch) {
-                minClaimEpoch = epoch
-            }
             return epoch
         }
     }
@@ -46,7 +47,10 @@ public class IdleEpochs {
 
     public func RaiseMinClaimEpoch(minimum uint64) {
         lock gate {
-            if IsLater(minimum, epoch) && IsLater(minimum, minClaimEpoch) {
+            if epoch < minimum && minimum - epoch > 1UL {
+                throw ArgumentOutOfRangeException("minimum", "The minimum claim epoch cannot be more than one epoch ahead.")
+            }
+            if minClaimEpoch < minimum {
                 minClaimEpoch = minimum
             }
         }
@@ -57,15 +61,11 @@ public class IdleEpochs {
             if planEpoch != epoch || finalizedEpoch != planEpoch || claimEpoch == planEpoch {
                 return false
             }
-            if planEpoch != minClaimEpoch && !IsLater(planEpoch, minClaimEpoch) {
+            if planEpoch < minClaimEpoch {
                 return false
             }
             claimEpoch = planEpoch
             return true
         }
     }
-
-    // Serial-number ordering: only distances strictly below half the range are forward.
-    private func IsLater(candidate uint64, baseline uint64) bool ->
-        int64(candidate - baseline) > 0L
 }

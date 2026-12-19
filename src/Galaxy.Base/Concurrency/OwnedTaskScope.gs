@@ -53,6 +53,13 @@ public class OwnedTaskHandle[T] {
     }
 }
 
+// Groups scopes for a shutdown preflight without retaining their work or registries.
+public class OwnedTaskDomain {
+    public func CreateScope() OwnedTaskScope -> OwnedTaskScope(TimeProvider.System, this)
+
+    public func ThrowIfReentrantShutdown() -> OwnedTaskScope.ThrowIfReentrantDomainShutdown(this)
+}
+
 // Structured background-task owner.
 // Invariants:
 // - Every Spawn registers task ownership before scheduling work and links the scope token
@@ -93,9 +100,20 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
 
     shared {
         private let activeScopes AsyncLocal[ScopeFrame?] = AsyncLocal[ScopeFrame?]()
+
+        internal func ThrowIfReentrantDomainShutdown(domain OwnedTaskDomain) {
+            var frame = activeScopes.Value
+            while frame != nil {
+                if Object.ReferenceEquals(frame.Owner.domain, domain) {
+                    throw InvalidOperationException("Cannot await shutdown from work owned by the same domain.")
+                }
+                frame = frame.Parent
+            }
+        }
     }
 
     private let timeProvider TimeProvider
+    private let domain OwnedTaskDomain? = nil
     private let scopeCts CancellationTokenSource
     private let scopeToken CancellationToken
     private let parentRegistration CancellationTokenRegistration
@@ -118,8 +136,13 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
     private var cancelCompletedTcs TaskCompletionSource? = nil
     private var cancelRunnerTask Task? = nil
 
-    public init() {
-        timeProvider = TimeProvider.System
+    public convenience init() {
+        init(TimeProvider.System, nil)
+    }
+
+    internal init(timeProvider TimeProvider, domain OwnedTaskDomain?) {
+        this.domain = domain
+        this.timeProvider = timeProvider
         scopeCts = CancellationTokenSource()
         scopeToken = scopeCts.Token
         maxRetainedFaults = DefaultMaxRetainedFaults
@@ -345,13 +368,25 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
 
     public func Dispose() {
         let (shouldCancel, _) = LatchShutdownAndCaptureCompletion(true)
+        CompleteDisposalRequest(shouldCancel)
+    }
+
+    // Initiates disposal without waiting, even from owned work. The returned
+    // signal does not fault; callers must check for reentrancy before awaiting.
+    public func RequestDisposal() Task {
+        let (shouldCancel, completion) = LatchShutdownAndCaptureCompletion(true)
+        CompleteDisposalRequest(shouldCancel)
+        return completion
+    }
+
+    private func CompleteDisposalRequest(shouldCancel bool) {
         if shouldCancel {
             TriggerCancelAsync()
         }
         TryDisposeCtsIfIdle()
     }
 
-    private func ThrowIfReentrantShutdown() {
+    public func ThrowIfReentrantShutdown() {
         var frame = activeScopes.Value
         while frame != nil {
             if Object.ReferenceEquals(frame.Owner, this) {
@@ -456,8 +491,13 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
             var linkedCts CancellationTokenSource? = nil
             var effectiveToken = scopeToken
             if callerToken.CanBeCanceled {
-                linkedCts = CancellationTokenSource.CreateLinkedTokenSource(scopeToken, callerToken)
-                effectiveToken = linkedCts.Token
+                let child = if callerToken == scopeToken {
+                    CancellationTokenSource.CreateLinkedTokenSource(scopeToken)
+                } else {
+                    CancellationTokenSource.CreateLinkedTokenSource(scopeToken, callerToken)
+                }
+                linkedCts = child
+                effectiveToken = child.Token
             }
             activeCount += 1
             return (effectiveToken, linkedCts)
@@ -506,6 +546,7 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
             installing = true
             activeScopes.Value = frame
             initialized = true
+            using let reset = LockOwnerScope.ResetForIndependentWork()
             let task = work(token)
             if task == nil {
                 throw InvalidOperationException("Spawned work delegate returned a null Task.")
@@ -558,6 +599,7 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
             installing = true
             activeScopes.Value = frame
             initialized = true
+            using let reset = LockOwnerScope.ResetForIndependentWork()
             let task = work(token)
             if task == nil {
                 throw InvalidOperationException("Spawned work delegate returned a null Task.")
@@ -625,15 +667,14 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
             return
         }
 
-        var timedOut = false
-        let decisionGate = Object()
+        var decision int32 = 0 // 0: pending, 1: timeout claimed, 2: shutdown observed
         let timeoutTcs = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         using let timer = ArmShutdownTimer(
             (_) -> {
-                lock decisionGate {
-                    if !shutdownCompletion.IsCompleted {
+                if !shutdownCompletion.IsCompleted && Interlocked.CompareExchange(ref decision, 1, 0) == 0 {
+                    try {
                         beforeTimeoutPublication?.Invoke()
-                        timedOut = true
+                    } finally {
                         let _ = timeoutTcs.TrySetResult()
                     }
                 }
@@ -644,30 +685,13 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
 
         let timeoutTask = timeoutTcs.Task
         let completed = await Task.WhenAny(shutdownCompletion, timeoutTask).ConfigureAwait(false)
-        let expired = ReadTimeoutDecision(decisionGate, ref timedOut)
-        if expired || Object.ReferenceEquals(completed, timeoutTask) {
+        await completed.ConfigureAwait(false)
+        if Interlocked.CompareExchange(ref decision, 2, 0) == 1 {
+            if !timeoutTask.IsCompleted {
+                onBudgetDecisionContended?.Invoke()
+                await timeoutTask.ConfigureAwait(false)
+            }
             throw TimeoutException("OwnedTaskScope shutdown timed out after $budget while $ActiveTaskCount task(s) remained active.")
-        }
-        await shutdownCompletion.ConfigureAwait(false)
-    }
-
-    private func ReadTimeoutDecision(decisionGate object, ref timedOut bool) bool {
-        var taken = false
-        try {
-            if let onContended = onBudgetDecisionContended {
-                Monitor.TryEnter(decisionGate, ref taken)
-                if !taken {
-                    onContended.Invoke()
-                }
-            }
-            if !taken {
-                Monitor.Enter(decisionGate, ref taken)
-            }
-            return timedOut
-        } finally {
-            if taken {
-                Monitor.Exit(decisionGate)
-            }
         }
     }
 

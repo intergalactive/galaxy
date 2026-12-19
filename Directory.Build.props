@@ -2,6 +2,13 @@
 
   <Import Project="$(MSBuildThisFileDirectory)version.props" />
 
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'Galaxy.Sdk' or '$(MSBuildProjectName)' == 'Galaxy.Base.Strings'">
+    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(PackageLicenseFile)' == 'LICENSE'">
+    <None Include="$(MSBuildThisFileDirectory)LICENSE" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <VersionSuffix Condition="'$(VersionSuffix)' == '' and '$(GalaxyVersionSuffix)' != ''">$(GalaxyVersionSuffix)</VersionSuffix>
@@ -77,10 +84,11 @@
     <_GalaxyRelativeProjectDir>$([System.String]::Copy('$(_GalaxyRelativeProjectDirRaw)').Replace('\', '/'))/</_GalaxyRelativeProjectDir>
     <_GalaxyIsProductProject Condition="$(_GalaxyRelativeProjectDir.StartsWith('src/', System.StringComparison.OrdinalIgnoreCase))">true</_GalaxyIsProductProject>
     <_GalaxyIsToolsProject Condition="$(_GalaxyRelativeProjectDir.StartsWith('tools/', System.StringComparison.OrdinalIgnoreCase))">true</_GalaxyIsToolsProject>
+    <GalaxyEnforceProductAnalyzers Condition="$(_GalaxyRelativeProjectDir.StartsWith('conformance/', System.StringComparison.OrdinalIgnoreCase))">true</GalaxyEnforceProductAnalyzers>
     <_GalaxyIsTestTreeProject Condition="$(_GalaxyRelativeProjectDir.StartsWith('test/', System.StringComparison.OrdinalIgnoreCase))">true</_GalaxyIsTestTreeProject>
   </PropertyGroup>
 
-  <!-- Every project under src/ and tools/ builds with trim and AOT analyzers on and reflection JSON off. -->
+  <!-- Product, tools and conformance builds use trim and AOT analyzers and disable reflection JSON. -->
   <PropertyGroup Condition="'$(_GalaxyIsProductProject)' == 'true' or '$(_GalaxyIsToolsProject)' == 'true' or '$(GalaxyEnforceProductAnalyzers)' == 'true'">
     <IsAotCompatible>true</IsAotCompatible>
     <IsTrimmable>true</IsTrimmable>

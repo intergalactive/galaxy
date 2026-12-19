@@ -192,6 +192,11 @@ jobs:
           CI_RUN_ID: ${{ github.run_id }}
         run: ./ci/publish-and-verify.ps1
 
+      - name: Compile spike projects (compile only)
+        if: ${{ matrix.rid == 'linux-x64' }}
+        shell: bash
+        run: bash ci/build-spikes.sh
+
       - name: Upload TRX and test hang diagnostics
         if: ${{ always() && matrix.runner_mode == 'native' }}
         uses: actions/upload-artifact@v4

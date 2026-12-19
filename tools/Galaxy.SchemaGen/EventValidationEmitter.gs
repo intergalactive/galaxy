@@ -1,0 +1,483 @@
+package Galaxy.Tools.SchemaGen
+
+import System
+import System.Collections.Generic
+import System.Globalization
+import System.IO
+import System.Linq
+import System.Text.Json
+
+// Generates NativeAOT-safe, reflection-free per-type payload checks matching 03 §10.2.
+internal class EventValidationEmitter {
+    private let references ApiReferences
+    private let source Source = Source()
+    private let queued Dictionary[(JsonElement, JsonElement?, string, string), string] = Dictionary[(JsonElement, JsonElement?, string, string), string]()
+    private let pendingNodes Queue[(string, JsonElement, JsonElement?, string, SortedSet[string])] = Queue[(string, JsonElement, JsonElement?, string, SortedSet[string])]()
+    private var nextNodeId int32 = 0
+    private var activeAnchor JsonElement? = nil
+
+    internal init(references ApiReferences) {
+        this.references = references
+        source.Line("import System")
+        source.Line("import System.Collections.Generic")
+        source.Line("import System.Globalization")
+        source.Line("import System.Text.Json\n")
+    }
+
+    internal func Emit(allCases SortedDictionary[string, PublicEventCase]) string {
+        let names = Dictionary[string, string](StringComparer.Ordinal)
+        let tagsByName = Dictionary[string, string](StringComparer.Ordinal)
+        for tag, _ in allCases {
+            let name = "ValidateEvent_${Identifier(tag)}"
+            if tagsByName.TryGetValue(name, out let other) {
+                throw InvalidDataException("Event types '$other' and '$tag' generate the same validator '$name'.")
+            }
+            tagsByName.Add(name, tag)
+            names.Add(tag, name)
+        }
+        source.Line("public shared class SessionEventRecordValidator {")
+
+        if allCases.Count > 0 {
+            source.Line("    public func IsKnownType(tag string) bool {")
+            source.Line("        return switch tag {")
+            for tag, _ in allCases {
+                source.Line("            case ${Quote(tag)}: true")
+            }
+            source.Line("            default: false")
+            source.Line("        }")
+            source.Line("    }\n")
+        } else {
+            source.Line("    public func IsKnownType(tag string) bool -> false\n")
+        }
+
+        source.Line("    public func ValidatePayload(tag string, data JsonElement) SessionEventValidationResult {")
+        source.Line("        if IsKnownType(tag) && ContractValidation.HasDuplicateMembers(data) {")
+        source.Line("            return SessionEventValidationResult(SessionEventPayloadStatus.Invalid, \"Duplicate object member in event payload.\")")
+        source.Line("        }")
+        source.Line("        try {")
+        source.Line("            return ValidatePayloadCore(tag, data)")
+        source.Line("        } catch (InvalidOperationException) {")
+        source.Line("            let raw = data.GetRawText()")
+        source.Line("            if raw.Contains(\"\\\\u\", StringComparison.Ordinal) {")
+        source.Line("                let sanitized = ContractWire.SanitizeLoneSurrogates(raw)")
+        source.Line("                if sanitized != raw {")
+        source.Line("                    try {")
+        source.Line("                        using let doc = JsonDocument.Parse(sanitized)")
+        source.Line("                        return ValidatePayloadCore(tag, doc.RootElement)")
+        source.Line("                    } catch (InvalidOperationException) { }")
+        source.Line("                }")
+        source.Line("            }")
+        source.Line("            return SessionEventValidationResult(SessionEventPayloadStatus.Invalid, \"Invalid string encoding in event payload.\")")
+        source.Line("        }")
+        source.Line("    }\n")
+
+        source.Line("    private func ValidatePayloadCore(tag string, data JsonElement) SessionEventValidationResult {")
+        if allCases.Count > 0 {
+            source.Line("        return switch tag {")
+            for tag, _ in allCases {
+                let fn = names[tag]
+                source.Line("            case ${Quote(tag)}: Wrap($fn(data, \"data\"))")
+            }
+            source.Line("            default: SessionEventValidationResult(SessionEventPayloadStatus.UnknownType, nil)")
+            source.Line("        }")
+        } else {
+            source.Line("        return SessionEventValidationResult(SessionEventPayloadStatus.UnknownType, nil)")
+        }
+        source.Line("    }\n")
+
+        source.Line("    private func Wrap(error string?) SessionEventValidationResult {")
+        source.Line("        if error == nil { return SessionEventValidationResult(SessionEventPayloadStatus.Valid, nil) }")
+        source.Line("        return SessionEventValidationResult(SessionEventPayloadStatus.Invalid, error)")
+        source.Line("    }\n")
+
+        for tag, found in allCases {
+            let name = names[tag]
+            if let parts = found.Declarations {
+                let required = SortedSet[string](StringComparer.Ordinal)
+                for (schema, _, anchor) in parts { CollectRequired(schema, anchor, required) }
+                source.Line("    private func $name(value JsonElement, path string) string? {")
+                for (schema, _, anchor) in parts {
+                    activeAnchor = anchor
+                    let sub = QueueNode(schema, inheritedRequired: required)
+                    source.Line("        if let err = $sub(value, path) { return err }")
+                }
+                source.Line("        return nil\n    }\n")
+            } else {
+                let required = SortedSet[string](StringComparer.Ordinal)
+                CollectRequired(found.Payload, found.Anchor, required)
+                EmitValidator(name, found.Payload, found.Anchor, EffectiveNumericRepresentation(found.Payload, found.Anchor), required)
+            }
+        }
+
+        while pendingNodes.TryDequeue(out let next) {
+            EmitValidator(next.Item1, next.Item2, next.Item3, next.Item4, next.Item5)
+        }
+
+        source.Line("}")
+        return source.Finish()
+    }
+
+    private func EffectiveNumericRepresentation(schema JsonElement, anchor JsonElement?, wire string = "") string {
+        if IsRawJson(schema) { return "" }
+        let aliases = EventSites(references, schema, anchor, opaqueRaw: true, requireReferences: false)
+        if aliases.Any(site -> ReferenceKeyword(site.Item1) != "" &&
+                              TryTarget(references, site.Item1, ReferenceKeyword(site.Item1), site.Item2) == nil) {
+            return ""
+        }
+        let (branch, branchAnchor) = ValueBranch(references, schema, anchor)
+        return if IsRawJson(ResolveSchema(references, branch, branchAnchor)) { "" }
+               else { NumericRepresentation(references, schema, anchor, branch, branchAnchor, wire) }
+    }
+
+    // Only unconditional same-instance constraints affect whether null means omission.
+    private func CollectRequired(schema JsonElement, anchor JsonElement?, names SortedSet[string]) {
+        let visited = HashSet[(JsonElement, JsonElement?)]()
+        let pending = Stack[(JsonElement, JsonElement?)]()
+        pending.Push((schema, anchor))
+        while pending.TryPop(out let node) {
+            let (current, inheritedAnchor) = node
+            let active = references.UpdateDynamicAnchor(current, inheritedAnchor)
+            if !visited.Add((current, active)) { continue }
+            let required = Field(current, "required")
+            if required.ValueKind == JsonValueKind.Array {
+                for item in required.EnumerateArray() { let _ = names.Add(item.GetString()!!) }
+            }
+            for keyword in []string{"$$ref", "$$recursiveRef"} {
+                if let target = TryTarget(references, current, keyword, active) { pending.Push((target, active)) }
+            }
+            let parts = Field(current, "allOf")
+            if parts.ValueKind == JsonValueKind.Array {
+                for part in parts.EnumerateArray() { pending.Push((part, active)) }
+            }
+        }
+    }
+
+    private func QueueNode(schema JsonElement, representation string = "", inheritedRequired SortedSet[string]? = nil) string {
+        let anchor = references.UpdateDynamicAnchor(schema, activeAnchor)
+        let effective = if representation == "" { EffectiveNumericRepresentation(schema, anchor) } else { representation }
+        let required = SortedSet[string](StringComparer.Ordinal)
+        if inheritedRequired != nil { required.UnionWith(inheritedRequired) }
+        CollectRequired(schema, anchor, required)
+        let encoded = List[string]()
+        for name in required { encoded.Add(Quote(name)) }
+        let key = (schema, anchor, effective, string.Join(",", encoded))
+        if queued.TryGetValue(key, out let existing) {
+            return existing
+        }
+        let id = nextNodeId
+        nextNodeId++
+        let name = "ValidateNode_${id.ToString(CultureInfo.InvariantCulture)}"
+        queued.Add(key, name)
+        pendingNodes.Enqueue((name, schema, anchor, effective, required))
+        return name
+    }
+
+    private func EmitValidator(funcName string, schema JsonElement, anchor JsonElement?, representation string, required SortedSet[string]) {
+        activeAnchor = references.UpdateDynamicAnchor(schema, anchor)
+        source.Line("    private func $funcName(value JsonElement, path string) string? {")
+        if schema.ValueKind == JsonValueKind.True {
+            source.Line("        return nil")
+            source.Line("    }\n")
+            return
+        }
+        if schema.ValueKind == JsonValueKind.False {
+            source.Line("        return \"Value is disallowed at '\" + path + \"'.\"")
+            source.Line("    }\n")
+            return
+        }
+        if schema.ValueKind != JsonValueKind.Object {
+            source.Line("        return nil")
+            source.Line("    }\n")
+            return
+        }
+        for keyword in []string{"$$ref", "$$recursiveRef"} {
+            if let target = TryTarget(references, schema, keyword, activeAnchor) {
+                let refFn = QueueNode(target, representation, required)
+                source.Line("        if let err = $refFn(value, path) { return err }")
+            }
+        }
+
+        let allOf = Field(schema, "allOf")
+        if allOf.ValueKind == JsonValueKind.Array {
+            for part in allOf.EnumerateArray() {
+                let sub = QueueNode(part, representation, required)
+                source.Line("        if let err = $sub(value, path) { return err }")
+            }
+        }
+
+        let oneOfBranches = Field(schema, "oneOf")
+        if oneOfBranches.ValueKind == JsonValueKind.Array && oneOfBranches.GetArrayLength() > 0 {
+            source.Line("        var oneOfMatches = 0")
+            for branch in oneOfBranches.EnumerateArray() {
+                let sub = QueueNode(branch, representation, required)
+                source.Line("        if $sub(value, path) == nil { oneOfMatches++ }")
+            }
+            source.Line("        if oneOfMatches != 1 {")
+            source.Line("            return \"Value at '\" + path + \"' must match exactly one schema alternative (matched \" + oneOfMatches.ToString(CultureInfo.InvariantCulture) + \").\"")
+            source.Line("        }")
+        }
+
+        let anyOfBranches = Field(schema, "anyOf")
+        if anyOfBranches.ValueKind == JsonValueKind.Array && anyOfBranches.GetArrayLength() > 0 {
+            let checks = List[string]()
+            for branch in anyOfBranches.EnumerateArray() {
+                let sub = QueueNode(branch, representation, required)
+                checks.Add("$sub(value, path) != nil")
+            }
+            source.Line("        if ${string.Join(" && ", checks)} {")
+            source.Line("            return \"Value at '\" + path + \"' does not match any permitted schema alternative.\"")
+            source.Line("        }")
+        }
+
+        EmitTypeCheck(schema, representation)
+        if Text(schema, "format") == "date-time" {
+            source.Line("        if !ContractValidation.IsDateTime(value) { return \"Expected RFC 3339 date-time at '\" + path + \"'.\" }")
+        }
+        EmitConstCheck(schema)
+        EmitClosedEnumCheck(schema)
+        EmitStringLengthChecks(schema)
+        EmitObjectChecks(schema, required)
+        EmitArrayChecks(schema)
+
+        source.Line("        return nil")
+        source.Line("    }\n")
+    }
+
+    private func EmitTypeCheck(schema JsonElement, representation string) {
+        let typeProp = Field(schema, "type")
+        if typeProp.ValueKind == JsonValueKind.String {
+            let expected = typeProp.GetString()!!
+            let check = TypePredicate(expected, "value", representation)
+            if check != "" {
+                source.Line("        if !($check) { return \"Expected $expected at '\" + path + \"'.\" }")
+            }
+            return
+        }
+        if typeProp.ValueKind == JsonValueKind.Array && typeProp.GetArrayLength() > 0 {
+            let preds = List[string]()
+            let names = List[string]()
+            for item in typeProp.EnumerateArray() {
+                if item.ValueKind == JsonValueKind.String {
+                    let t = item.GetString()!!
+                    let pred = TypePredicate(t, "value", representation)
+                    if pred != "" {
+                        preds.Add("($pred)")
+                        names.Add(t)
+                    }
+                }
+            }
+            if preds.Count > 0 {
+                source.Line("        if !(${string.Join(" || ", preds)}) { return \"Expected ${string.Join(" or ", names)} at '\" + path + \"'.\" }")
+            }
+        }
+    }
+
+    private func TypePredicate(schemaType string, expr string, representation string) string {
+        return switch schemaType {
+            case "object": "$expr.ValueKind == JsonValueKind.Object"
+            case "array": "$expr.ValueKind == JsonValueKind.Array"
+            case "string": "$expr.ValueKind == JsonValueKind.String"
+            case "integer" or "number": switch representation {
+                case "uint64": "ContractValidation.IsUInt64($expr)"
+                case "int64": "ContractValidation.IsInt64($expr)"
+                case "decimal": if schemaType == "integer" { "$expr.ValueKind == JsonValueKind.Number && ContractValidation.TryIntegralDecimal($expr, out _)" }
+                                else { "$expr.ValueKind == JsonValueKind.Number && $expr.TryGetDecimal(out _)" }
+                default: if schemaType == "integer" { "ContractValidation.IsInt64($expr)" } else { "$expr.ValueKind == JsonValueKind.Number" }
+            }
+            case "boolean": "ContractValidation.IsBoolean($expr)"
+            case "null": "$expr.ValueKind == JsonValueKind.Null"
+            default: ""
+        }
+    }
+
+    private func EmitConstCheck(schema JsonElement) {
+        let constant = Field(schema, "const")
+        if constant.ValueKind == JsonValueKind.Undefined {
+            return
+        }
+        let cond = LiteralPredicate(constant, "value")
+        if cond != "" {
+            source.Line("        if !($cond) { return \"Unexpected constant value at '\" + path + \"'.\" }")
+        }
+    }
+
+    private func EmitClosedEnumCheck(schema JsonElement) {
+        let values = Field(schema, "enum")
+        if values.ValueKind != JsonValueKind.Array || values.GetArrayLength() == 0 {
+            return
+        }
+        let preds = List[string]()
+        for item in values.EnumerateArray() {
+            let pred = LiteralPredicate(item, "value")
+            if pred != "" {
+                preds.Add("($pred)")
+            }
+        }
+        if preds.Count > 0 {
+            source.Line("        if !(${string.Join(" || ", preds)}) { return \"Invalid enum value at '\" + path + \"'.\" }")
+        }
+    }
+
+    private func LiteralPredicate(literal JsonElement, expr string) string {
+        return switch literal.ValueKind {
+            case JsonValueKind.String: "$expr.ValueKind == JsonValueKind.String && $expr.GetString() == ${Quote(literal.GetString()!!)}"
+            case JsonValueKind.True: "$expr.ValueKind == JsonValueKind.True"
+            case JsonValueKind.False: "$expr.ValueKind == JsonValueKind.False"
+            case JsonValueKind.Null: "$expr.ValueKind == JsonValueKind.Null"
+            case JsonValueKind.Number: "$expr.ValueKind == JsonValueKind.Number && $expr.GetDouble() == ${literal.GetDouble().ToString("R", CultureInfo.InvariantCulture)}"
+            default: ""
+        }
+    }
+
+    private func EmitStringLengthChecks(schema JsonElement) {
+        let minLen = Field(schema, "minLength")
+        let maxLen = Field(schema, "maxLength")
+        let min = if minLen.ValueKind == JsonValueKind.Number && minLen.TryGetInt32(out let lower) { lower } else { 0 }
+        let max = if maxLen.ValueKind == JsonValueKind.Number && maxLen.TryGetInt32(out let upper) { upper } else { -1 }
+        if min <= 0 && max < 0 { return }
+        source.Line("        if value.ValueKind == JsonValueKind.String {")
+        source.Line("            let length = ContractValidation.CodePointLength(value.GetString()!!)")
+        if min > 0 {
+            let n = min.ToString(CultureInfo.InvariantCulture)
+            source.Line("            if length < $n { return \"String shorter than $n at '\" + path + \"'.\" }")
+        }
+        if max >= 0 {
+            let n = max.ToString(CultureInfo.InvariantCulture)
+            source.Line("            if length > $n { return \"String longer than $n at '\" + path + \"'.\" }")
+        }
+        source.Line("        }")
+    }
+
+    private func EmitObjectChecks(schema JsonElement, effectiveRequired SortedSet[string]) {
+        let requiredArr = Field(schema, "required")
+        let propsObj = Field(schema, "properties")
+        let addProps = Field(schema, "additionalProperties")
+
+        let hasRequired = requiredArr.ValueKind == JsonValueKind.Array && requiredArr.GetArrayLength() > 0
+        let hasProps = propsObj.ValueKind == JsonValueKind.Object && propsObj.GetPropertyCount() > 0
+        let hasTypedAdd = addProps.ValueKind == JsonValueKind.Object
+
+        if !hasRequired && !hasProps && !hasTypedAdd {
+            return
+        }
+
+        let requiredSet = HashSet[string](StringComparer.Ordinal)
+        let requiredList = List[string]()
+        if hasRequired {
+            for item in requiredArr.EnumerateArray() {
+                let name = item.GetString()!!
+                if requiredSet.Add(name) {
+                    requiredList.Add(name)
+                }
+            }
+        }
+
+        let propMap = Dictionary[string, JsonElement](StringComparer.Ordinal)
+        let propOrder = List[string]()
+        if hasProps {
+            for prop in propsObj.EnumerateObject() {
+                propMap[prop.Name] = prop.Value
+                propOrder.Add(prop.Name)
+            }
+        }
+
+        source.Line("        if value.ValueKind == JsonValueKind.Object {")
+        var propVar = 0
+
+        for req in requiredList {
+            let v = "req_${propVar.ToString(CultureInfo.InvariantCulture)}"
+            propVar++
+            source.Line("            if !value.TryGetProperty(${Quote(req)}, out let $v) {")
+            source.Line("                return \"Missing required field '\" + path + \".\" + ${Quote(req)} + \"'.\"")
+            source.Line("            }")
+            if propMap.TryGetValue(req, out let propSchema) {
+                EmitPropertyCheck(v, "path + \".\" + ${Quote(req)}", req, propSchema, "            ")
+            }
+        }
+
+        for opt in propOrder {
+            if requiredSet.Contains(opt) {
+                continue
+            }
+            let propSchema = propMap[opt]
+            let v = "opt_${propVar.ToString(CultureInfo.InvariantCulture)}"
+            propVar++
+            // Per 03 §10.2, explicit null for an optional field is treated as absent.
+            let nonNull = if effectiveRequired.Contains(opt) { "" } else { " && $v.ValueKind != JsonValueKind.Null" }
+            source.Line("            if value.TryGetProperty(${Quote(opt)}, out let $v)$nonNull {")
+            EmitPropertyCheck(v, "path + \".\" + ${Quote(opt)}", opt, propSchema, "                ")
+            source.Line("            }")
+        }
+
+        if hasTypedAdd {
+            let addSub = QueueNode(addProps)
+            source.Line("            let keys = HashSet[string](StringComparer.Ordinal)")
+            source.Line("            for entry in value.EnumerateObject() {")
+            source.Line("                let name = entry.Name")
+            source.Line("                if !keys.Add(name) { return \"Duplicate map key at '\" + path + \"'.\" }")
+            if propOrder.Count > 0 {
+                let guards = List[string]()
+                for known in propOrder {
+                    guards.Add("name == ${Quote(known)}")
+                }
+                source.Line("                if ${string.Join(" || ", guards)} { continue }")
+            }
+            source.Line("                if let err = $addSub(entry.Value, path + \".\" + name) { return err }")
+            source.Line("            }")
+        }
+
+        source.Line("        }")
+    }
+
+    private func EmitPropertyCheck(valueVar string, pathExpr string, wire string, propSchema JsonElement, indent string) {
+        if propSchema.ValueKind == JsonValueKind.Object && propSchema.GetPropertyCount() == 0 {
+            return
+        }
+        let representation = EffectiveNumericRepresentation(propSchema, activeAnchor, wire)
+        // Inline simple leaf primitive checks for concise, fast NativeAOT code.
+        if propSchema.ValueKind == JsonValueKind.Object &&
+           Text(propSchema, "$$ref") == "" &&
+           Text(propSchema, "$$recursiveRef") == "" &&
+           Field(propSchema, "allOf").ValueKind == JsonValueKind.Undefined &&
+           Field(propSchema, "oneOf").ValueKind == JsonValueKind.Undefined &&
+           Field(propSchema, "anyOf").ValueKind == JsonValueKind.Undefined &&
+           Field(propSchema, "enum").ValueKind == JsonValueKind.Undefined &&
+           Field(propSchema, "const").ValueKind == JsonValueKind.Undefined &&
+           Field(propSchema, "minLength").ValueKind == JsonValueKind.Undefined &&
+           Field(propSchema, "maxLength").ValueKind == JsonValueKind.Undefined &&
+           Field(propSchema, "properties").ValueKind == JsonValueKind.Undefined &&
+           Field(propSchema, "required").ValueKind == JsonValueKind.Undefined &&
+           Field(propSchema, "additionalProperties").ValueKind == JsonValueKind.Undefined &&
+           Field(propSchema, "items").ValueKind == JsonValueKind.Undefined {
+            let typeProp = Field(propSchema, "type")
+            if typeProp.ValueKind == JsonValueKind.String {
+                let t = typeProp.GetString()!!
+                let pred = TypePredicate(t, valueVar, representation)
+                if pred != "" {
+                    source.Line("${indent}if !($pred) { return \"Expected $t at '\" + $pathExpr + \"'.\" }")
+                    if Text(propSchema, "format") == "date-time" {
+                        source.Line("${indent}if !ContractValidation.IsDateTime($valueVar) { return \"Expected RFC 3339 date-time at '\" + $pathExpr + \"'.\" }")
+                    }
+                    return
+                }
+            }
+        }
+        let sub = QueueNode(propSchema, representation)
+        source.Line("${indent}if let err = $sub($valueVar, $pathExpr) { return err }")
+    }
+
+    private func EmitArrayChecks(schema JsonElement) {
+        let items = Field(schema, "items")
+        if items.ValueKind != JsonValueKind.Object {
+            return
+        }
+        let sub = QueueNode(items)
+        source.Line("        if value.ValueKind == JsonValueKind.Array {")
+        source.Line("            var index = 0")
+        source.Line("            for item in value.EnumerateArray() {")
+        source.Line("                if let err = $sub(item, path + \"[\" + index.ToString(CultureInfo.InvariantCulture) + \"]\") { return err }")
+        source.Line("                index++")
+        source.Line("            }")
+        source.Line("        }")
+    }
+}

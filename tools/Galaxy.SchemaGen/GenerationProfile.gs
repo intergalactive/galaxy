@@ -390,8 +390,10 @@ internal shared class GenerationProfile {
                   "string literals and enums cannot combine with another type, reference or choice")
         }
         if extensible.ValueKind != JsonValueKind.Undefined &&
-           (values.ValueKind != JsonValueKind.Array || values.GetArrayLength() < 2) {
-            Error(errors, "$path/x-extensible-enum", "requires a string enum with at least two values")
+           !(values.ValueKind == JsonValueKind.Array && values.GetArrayLength() >= 2 ||
+             values.ValueKind == JsonValueKind.Undefined && Text(node, "type") == "string" &&
+             constValue.ValueKind == JsonValueKind.Undefined && !nullableRef && !choice && !composed && !refValue) {
+            Error(errors, "$path/x-extensible-enum", "requires an open string type or a string enum with at least two values")
         }
         if Text(node, "type") == "null" && !arm {
             Error(errors, "$path/type", "null is supported only as the null arm of a nullable reference")

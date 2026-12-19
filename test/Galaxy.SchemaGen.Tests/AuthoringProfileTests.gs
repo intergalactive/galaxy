@@ -10,13 +10,24 @@ import Xunit
 public class AuthoringProfileTests {
     private const EventBase string = "{\"$$ref\":\"#/definitions/SessionEventEnvelope\"}"
 
+    private func EnvelopeFixture(path string) JsonNode {
+        let root = JsonNode.Parse(File.ReadAllText(path))!!
+        let definitions = root["definitions"]!!.AsObject()
+        for name in definitions.Select(entry -> entry.Key).ToArray() {
+            if name is not "SessionEventEnvelope" and not "SessionEventWriterEnvelope" {
+                let _ = definitions.Remove(name)
+            }
+        }
+        return root
+    }
+
     @Theory
     @InlineData("data", "{\"type\":\"object\",\"required\":[\"shared\"],\"properties\":{\"shared\":{\"type\":\"string\"}}}")
     @InlineData("traceId", "{\"type\":\"string\"}")
     public func RootMembersMustHaveAnEquivalentEventProjection(member string, schema string) {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
-        let root = JsonNode.Parse(File.ReadAllText(path))!!
+        let root = EnvelopeFixture(path)
         let definitions = root["definitions"]!!
         definitions["SessionEvent"] = JsonNode.Parse("{\"oneOf\":[{\"$$ref\":\"#/definitions/Case\"}]}")
         definitions["Case"] = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\",\"allOf\":[$EventBase]," +
@@ -80,7 +91,7 @@ public class AuthoringProfileTests {
     public func EventDispatchRejectsBooleanTargetsAtTheUnionArm() {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
-        let root = JsonNode.Parse(File.ReadAllText(path))!!
+        let root = EnvelopeFixture(path)
         let definitions = root["definitions"]!!
         definitions["SessionEvent"] = JsonNode.Parse("{\"oneOf\":[{\"$$ref\":\"#/definitions/Case\"}]}")
         definitions["Case"] = JsonValue.Create(true)
@@ -93,7 +104,7 @@ public class AuthoringProfileTests {
     public func EventVariantMustInheritTheWireSchemaNotJustListRequiredNames() {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
-        let root = JsonNode.Parse(File.ReadAllText(path))!!
+        let root = EnvelopeFixture(path)
         let definitions = root["definitions"]!!
         definitions["SessionEvent"] = JsonNode.Parse("{\"oneOf\":[{\"$$ref\":\"#/definitions/Case\"}]}")
         let variant = JsonNode.Parse("{\"type\":\"object\",\"stability\":\"experimental\"," +
@@ -125,7 +136,7 @@ public class AuthoringProfileTests {
     public func DispatchEnvelopeMustRequireDataEvenWhenTheVariantDeclaresIt() {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
-        let root = JsonNode.Parse(File.ReadAllText(path))!!
+        let root = EnvelopeFixture(path)
         let definitions = root["definitions"]!!
         let envelope = definitions["SessionEventEnvelope"]!!
         let required = envelope["required"]!!.DeepClone()
@@ -148,7 +159,7 @@ public class AuthoringProfileTests {
     public func EventVariantMustMatchTheNestedResolvedWireType() {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
-        let root = JsonNode.Parse(File.ReadAllText(path))!!
+        let root = EnvelopeFixture(path)
         let definitions = root["definitions"]!!
         definitions["Count"] = JsonNode.Parse("{\"type\":\"integer\"}")
         definitions["SessionEventEnvelope"]!!["properties"]!!["metrics"] =
@@ -205,7 +216,7 @@ public class AuthoringProfileTests {
     public func DiscriminatedUnionRequiresOneUniqueDeclaredLiteral(file string, key string, literal string) {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, file)
-        let root = JsonNode.Parse(File.ReadAllText(path))!!
+        let root = if key == "kind" { JsonNode.Parse(File.ReadAllText(path))!! } else { EnvelopeFixture(path) }
         let definitions = root["definitions"]!!
         let owner = if key == "kind" { "Decision" } else { "SessionEvent" }
         let first = if literal == "const" { "\"const\":\"first\"" } else { "\"enum\":[\"first\"]" }
@@ -313,7 +324,7 @@ public class AuthoringProfileTests {
     public func EnvelopeMemberDiagnosticsUseTheAuthoredPointer(member string, schema string) {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
-        let root = JsonNode.Parse(File.ReadAllText(path))!!
+        let root = EnvelopeFixture(path)
         let definitions = root["definitions"]!!
         definitions["ActualEnvelope"] = definitions["SessionEventEnvelope"]!!.DeepClone()
         definitions["SessionEventEnvelope"] = JsonNode.Parse("{\"$$ref\":\"#/definitions/ActualEnvelope\"}")

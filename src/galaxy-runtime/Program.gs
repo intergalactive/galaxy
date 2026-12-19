@@ -9,7 +9,7 @@ func Main(args[]string) int32 {
         Console.WriteLine(BuildIdentityFormatting.ToJson())
         return 0
     }
-    let _ = FeatureRegistrationCatalog.CreateRegistry()
+    let _ = RuntimeHost.Process
     return 0
 }
 

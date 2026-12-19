@@ -528,6 +528,35 @@ public class CompatTests {
     }
 
     @Theory
+    @InlineData("", false)
+    @InlineData("standalone", true)
+    @InlineData("arm-reference", true)
+    @InlineData("narrow", true)
+    public func MovingAnEquivalentEnvelopeIntoDispatchArmsPreservesTheWireContract(change string, blocks bool) {
+        using let pair = CompatFixturePair()
+        let arm = "{\"$$ref\":\"#/definitions/Example\"}"
+        let envelope = "{\"type\":\"object\",\"required\":[\"id\",\"type\",\"data\"],\"properties\":{" +
+            "\"id\":{\"type\":\"string\"},\"type\":{\"type\":\"string\",\"minLength\":1},\"data\":{}}}"
+        let fields = "\"properties\":{\"type\":{\"const\":\"example\"},\"data\":{\"type\":\"object\"}}"
+        let prefix = "{\"definitions\":{\"SessionEventEnvelope\":$envelope,"
+        let use = switch change {
+            case "standalone": ",\"Other\":$arm"
+            case "arm-reference": ",\"Other\":{\"$$ref\":\"#/definitions/SessionEvent/oneOf/0\"}"
+            default: ""
+        }
+        let before = prefix + "\"SessionEvent\":{\"type\":\"object\",\"required\":[\"id\"]," +
+            "\"properties\":{\"id\":{\"type\":\"string\"}},\"oneOf\":[$arm]}," +
+            "\"Example\":{\"type\":\"object\",\"required\":[\"type\",\"data\"],$fields}$use}}"
+        let ownFields = if change == "narrow" { fields.Replace("\"type\":\"object\"", "\"type\":\"string\"") } else { fields }
+        let after = prefix + "\"SessionEvent\":{\"type\":\"object\",\"oneOf\":[$arm]}," +
+            "\"Example\":{\"type\":\"object\",\"allOf\":[{\"$$ref\":\"#/definitions/SessionEventEnvelope\"}],$ownFields}$use}}"
+        pair.Change("session-events.schema.json", before, after)
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.Equal(blocks, report.HasBlocking)
+    }
+
+    @Theory
     @InlineData(true, false, true)
     @InlineData(false, false, false)
     @InlineData(true, true, false)

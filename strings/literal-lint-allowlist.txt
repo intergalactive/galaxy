@@ -5,5 +5,14 @@
 * "<system_reminder>\n"
 * "\n</system_reminder>"
 
+# The generated build identity's package name overlaps a catalog label.
+Galaxy.Base "Galaxy"
+
 # The Core seam name overlaps the ACP mode label.
 Galaxy.Runtime.Core "Autopilot"
+
+# JSON source generation records the CLR member names for the model and mode wire fields.
+Galaxy.Contracts "Mode"
+Galaxy.Contracts "Model"
+# The event validator checks the protocol's lowercase plan mode.
+Galaxy.Contracts "plan"

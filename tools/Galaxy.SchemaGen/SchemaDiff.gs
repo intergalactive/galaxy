@@ -65,6 +65,9 @@ internal class SchemaDiffEngine {
         if Errors.Count != priorErrors || Same(baseRoot, candRoot) {
             return
         }
+        if persisted && EventEnvelopeRelocation.ProvesEquivalent(baseRoot, candRoot, baseIndex, candIndex) {
+            return
+        }
         let baseUses = CompatUseSites(baseIndex)
         let candUses = CompatUseSites(candIndex)
         let groups = HashSet[string](StringComparer.Ordinal)

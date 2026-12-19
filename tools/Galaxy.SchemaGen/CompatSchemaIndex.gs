@@ -127,6 +127,9 @@ internal class CompatSchemaIndex {
     internal func HasReferenceInto(node JsonElement, positionalOnly bool = false) bool ->
         ContainsTarget(node, if positionalOnly { positionalTargets } else { targets })
 
+    internal func HasReferenceIntoExcept(node JsonElement, except HashSet[JsonElement]) bool ->
+        ContainsTarget(node, references.LocalTargetsExcept(except))
+
     private func ContainsTarget(node JsonElement, selected HashSet[JsonElement]) bool {
         return selected.Count != 0 && (selected.Contains(node) ||
             (node.ValueKind == JsonValueKind.Object && node.EnumerateObject().Any(entry -> ContainsTarget(entry.Value, selected))) ||

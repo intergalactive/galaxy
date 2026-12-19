@@ -876,7 +876,7 @@ public class ReplayNormalizationBehaviorTests {
 
     @Fact
     public func MalformedNoticeDoesNotConsumeTheNextOpeningTag() {
-        let text = "Document <reminder syntax.\n<reminder label=\"literal < and >\"><!-- hidden --></reminder>\nKeep."
+        let text = "Document <reminder syntax.\n<reminder label=\"literal < and >\" data-kind='note' ><!-- hidden --></reminder>\nKeep."
         let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(text))
         Assert.Equal("Document <reminder syntax.\nKeep.", normalized.Messages[0]!!["content"]!!.GetValue[string]())
     }
@@ -921,6 +921,19 @@ public class ReplayNormalizationBehaviorTests {
         Assert.Equal("<reminder>\n" + first + suffix, expected.Messages[0]!!["content"]!!.GetValue[string]())
         Assert.Equal("<reminder>\n" + second + suffix, actual.Messages[0]!!["content"]!!.GetValue[string]())
         Assert.False(ReplayRequestComparer.Compare(expected, actual).IsEqual)
+    }
+
+    @Fact
+    public func InvalidReminderAttributesLeaveDifferentUserSentencesVisible() {
+        for opening in []string{"<reminder = >", "<reminder label>", "<reminder label=value>", "<reminder a=\"x\"b='y'>"} {
+            let first = opening + "The file contains apples.</reminder>"
+            let second = opening + "The file contains pears.</reminder>"
+            let expected = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(first))
+            let actual = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(second))
+            Assert.Equal(first, expected.Messages[0]!!["content"]!!.GetValue[string]())
+            Assert.Equal(second, actual.Messages[0]!!["content"]!!.GetValue[string]())
+            Assert.False(ReplayRequestComparer.Compare(expected, actual).IsEqual)
+        }
     }
 
     @Fact

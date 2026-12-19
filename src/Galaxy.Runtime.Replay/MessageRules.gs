@@ -117,33 +117,11 @@ internal shared class MessageBlockHelper {
                !MatchesAt(text, start, opening) {
                 continue
             }
-            var tagEnd = boundary
-            var quote = '\0'
-            while tagEnd < text.Length {
-                let c = text[tagEnd]
-                if quote != '\0' {
-                    if c == quote {
-                        quote = '\0'
-                    }
-                } else if c == '>' || c == '<' {
-                    break
-                } else if c == '"' || c == '\'' {
-                    quote = c
-                }
-                tagEnd += 1
-            }
-            if tagEnd == text.Length {
-                scannedPositions += text.Length - search
-                break
-            }
-            if text[tagEnd] == '<' {
-                scannedPositions += tagEnd - search
-                search = tagEnd
-                continue
-            }
-            scannedPositions += tagEnd + 1 - search
-            search = tagEnd + 1
-            if text[tagEnd - 1] == '/' {
+            var next = boundary
+            let valid = ScanNoticeOpening(text, ref next)
+            scannedPositions += next - search
+            search = next
+            if !valid {
                 continue
             }
             // Scan the body only once. A tag-like prefix makes the whole span ineligible,
@@ -197,6 +175,47 @@ internal shared class MessageBlockHelper {
         }
         return output.Append(text, retained, text.Length - retained).ToString()
     }
+
+    private func ScanNoticeOpening(text string, ref cursor int32) bool {
+        while cursor < text.Length {
+            if text[cursor] == '>' {
+                cursor += 1
+                return true
+            }
+            if !char.IsWhiteSpace(text[cursor]) {
+                return false
+            }
+            while cursor < text.Length && char.IsWhiteSpace(text[cursor]) {
+                cursor += 1
+            }
+            if cursor == text.Length || text[cursor] == '>' {
+                continue
+            }
+            if !IsNoticeNameStart(text[cursor]) {
+                return false
+            }
+            cursor += 1
+            while cursor < text.Length {
+                let c = text[cursor]
+                if !IsNoticeNameStart(c) && !char.IsDigit(c) && c != '-' && c != '.' {
+                    break
+                }
+                cursor += 1
+            }
+            if cursor == text.Length || text[cursor] != '=' {
+                return false
+            }
+            cursor += 1
+            if cursor == text.Length || (text[cursor] != '"' && text[cursor] != '\'') {
+                return false
+            }
+            let quoteEnd = text.IndexOf(text[cursor], cursor + 1)
+            cursor = if quoteEnd < 0 { text.Length } else { quoteEnd + 1 }
+        }
+        return false
+    }
+
+    private func IsNoticeNameStart(c char) bool -> char.IsLetter(c) || c == '_' || c == ':'
 
     private func MatchesAt(text string, start int32, value string) bool ->
         text.Length - start >= value.Length && string.CompareOrdinal(text, start, value, 0, value.Length) == 0

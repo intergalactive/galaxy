@@ -117,9 +117,12 @@ reflection.
      Preserve unrelated message metadata and already-empty metadata objects.
      Drop a metadata object only when removing memory IDs makes it empty.
      Notice stripping treats LF and CRLF as complete line breaks and matches
-     only flat spans from a valid opening tag to the first exact closing tag.
-     Any same-name opening or closing tag prefix in the body, even in comments
-     or CDATA and regardless of case, leaves the candidate as text. Nested
+     only flat textual spans from an opening tag to the first exact closing
+     tag, with no XML comment or CDATA semantics. An opener has a bare tag
+     name or whitespace-separated `name="value"` or `name='value'` attributes,
+     with optional trailing whitespace before `>`. Malformed openers are
+     literal text. Any same-name opening or closing tag prefix in the body,
+     regardless of case, leaves the candidate as text. Nested
      notices may therefore cause a mismatch; see
      [intergalactive/galaxy#69](https://github.com/intergalactive/galaxy/issues/69). Whole
      tool interruption forms require a scalar or one text part. Classify

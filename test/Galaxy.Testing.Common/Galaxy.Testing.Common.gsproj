@@ -12,6 +12,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="../../src/Shared/WindowsArgumentEscaper.gs" Link="WindowsArgumentEscaper.gs" />
     <ProjectReference Include="..\..\src\Galaxy.Base\Galaxy.Base.gsproj" />
   </ItemGroup>
 

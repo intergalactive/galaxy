@@ -12,4 +12,10 @@
     <PackageReference Include="xunit.runner.visualstudio" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="../Fixtures/SdkTrimProbe/SdkTrimProbe.csproj" />
+    <ProjectReference Include="../../conformance/peer/Galaxy.Conformance.Peer.gsproj" />
+    <None Include="../../conformance/selftest/schema/bundle.json"
+          Link="scripted-peer-bundle.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

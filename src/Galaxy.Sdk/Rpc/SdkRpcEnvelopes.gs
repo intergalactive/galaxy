@@ -1,0 +1,80 @@
+package Galaxy.Sdk
+
+import System.Text.Json
+import System.Text.Json.Serialization
+
+internal class SdkOutboundRequest {
+    @JsonPropertyName("jsonrpc")
+    public prop Version string -> "2.0"
+    @JsonPropertyName("id")
+    public prop Id int64 { get; }
+    @JsonPropertyName("method")
+    public prop Method string { get; }
+    @JsonPropertyName("params")
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Parameters JsonElement? { get; }
+
+    public init(id int64, method string, parameters JsonElement?) {
+        Id = id
+        Method = method
+        Parameters = parameters
+    }
+}
+
+internal class SdkOutboundCancellation {
+    @JsonPropertyName("jsonrpc")
+    public prop Version string -> "2.0"
+    @JsonPropertyName("method")
+    public prop Method string -> "$/cancelRequest"
+    @JsonPropertyName("params")
+    public prop Parameters SdkCancellationId { get; }
+
+    public init(parameters SdkCancellationId) {
+        Parameters = parameters
+    }
+}
+
+internal class SdkCancellationId {
+    @JsonPropertyName("id")
+    public prop Id int64 { get; }
+
+    public init(id int64) {
+        Id = id
+    }
+
+    internal class SdkCallbackReply {
+        @JsonPropertyName("jsonrpc")
+        public prop Version string -> "2.0"
+        @JsonPropertyName("id")
+        public prop Id JsonElement { get; }
+        @JsonPropertyName("result")
+        @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+        public prop Result JsonElement? { get; }
+        @JsonPropertyName("error")
+        @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+        public prop Error SdkCallbackError? { get; }
+
+        public init(id JsonElement, result JsonElement?, error SdkCallbackError?) {
+            Id = id
+            Result = result
+            Error = error
+        }
+
+        shared {
+            internal func Failure(id JsonElement, method string) SdkCallbackReply ->
+                SdkCallbackReply(id, nil, SdkCallbackError(-32603, "Request $method failed unexpectedly without providing any details."))
+        }
+    }
+
+    internal class SdkCallbackError {
+        @JsonPropertyName("code")
+        public prop Code int32 { get; }
+        @JsonPropertyName("message")
+        public prop Message string { get; }
+
+        public init(code int32, message string) {
+            Code = code
+            Message = message
+        }
+    }
+}

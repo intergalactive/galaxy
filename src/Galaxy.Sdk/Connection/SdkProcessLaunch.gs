@@ -1,0 +1,341 @@
+package Galaxy.Sdk
+
+import Galaxy.ProcessSupport
+import System
+import System.Collections.Generic
+import System.ComponentModel
+import System.Diagnostics
+import System.Globalization
+import System.IO
+import System.Runtime.InteropServices
+import System.Text
+
+internal class SdkProcessLaunch {
+    private let argv List[string] = List[string]()
+    internal prop StartInfo ProcessStartInfo { get; }
+
+    internal init(fileName string, arguments IEnumerable[string], stdio bool,
+                  environment IReadOnlyDictionary[string, string]? = nil,
+                  workingDirectory string? = nil, memoryLimit int64? = nil) {
+        StartInfo = ProcessStartInfo(fileName)
+        StartInfo.UseShellExecute = false
+        StartInfo.CreateNoWindow = true
+        StartInfo.RedirectStandardInput = stdio
+        StartInfo.RedirectStandardOutput = true
+        StartInfo.RedirectStandardError = true
+        StartInfo.WorkingDirectory = workingDirectory ?? ""
+        argv.Add(fileName)
+        let command = StringBuilder()
+        for argument in arguments {
+            if command.Length != 0 { let _ = command.Append(' ') }
+            WindowsArgumentEscaper.AppendQuotedArgument(command, argument)
+            argv.Add(argument)
+        }
+        StartInfo.Arguments = command.ToString()
+        if let supplied = environment {
+            StartInfo.Environment.Clear()
+            for entry in supplied { StartInfo.Environment.Add(entry.Key, entry.Value) }
+        }
+        if let limit = memoryLimit {
+            StartInfo.Environment["DOTNET_GCHeapHardLimit"] = limit.ToString("X", CultureInfo.InvariantCulture)
+        }
+    }
+
+    // The launcher supplies live, close-on-exec child pipe ends above fd 2 and owns reaping.
+    internal func SpawnUnix(stdoutFd int32, stderrFd int32, stdinFd int32 = -1, useLinuxCloseFrom bool = true,
+                            macStdinSource int32 = 0) int32 {
+        let mac = RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
+        if !mac && !RuntimeInformation.IsOSPlatform(OSPlatform.Linux) {
+            throw PlatformNotSupportedException()
+        }
+        if !Path.IsPathRooted(argv[0]) {
+            throw ArgumentException("Unix SDK spawning requires an absolute executable path.")
+        }
+        if stdoutFd < 3 || stderrFd < 3 || (StartInfo.RedirectStandardInput ? stdinFd < 3 : stdinFd != -1) {
+            throw ArgumentException("Invalid child redirection descriptors.")
+        }
+        let inheritedStdin = mac && stdinFd < 0 ? SdkUnixSpawn.DuplicateMacStdin(macStdinSource) : -1
+        try {
+            let env = List[string]()
+            for entry in StartInfo.Environment { env.Add("${entry.Key}=${entry.Value}") }
+            if !string.IsNullOrEmpty(StartInfo.WorkingDirectory) && StartInfo.WorkingDirectory.IndexOf('\0') >= 0 {
+                throw ArgumentException("A process working directory cannot contain NUL.")
+            }
+            using let arguments = SdkNativeStringVector(argv)
+            using let environment = SdkNativeStringVector(env)
+            // Opaque spawn structures fit within this aligned allocation on Linux and macOS.
+            let attributes = Marshal.AllocHGlobal(512)
+            try {
+                Check(SdkUnixSpawn.AttrInit(attributes), "posix_spawnattr_init")
+                try {
+                    Check(SdkUnixSpawn.AttrSetFlags(attributes, mac ? int16(0x4002) : int16(2)), "posix_spawnattr_setflags")
+                    Check(SdkUnixSpawn.AttrSetGroup(attributes, 0), "posix_spawnattr_setpgroup")
+                    let childStdin = stdinFd >= 3 ? stdinFd : inheritedStdin
+                    return SpawnWithActions(attributes, arguments, environment, stdoutFd, stderrFd, childStdin, mac, useLinuxCloseFrom)
+                } finally { let _ = SdkUnixSpawn.AttrDestroy(attributes) }
+            } finally { Marshal.FreeHGlobal(attributes) }
+        } finally {
+            if inheritedStdin >= 3 { SdkUnixSpawn.CloseMacDescriptor(inheritedStdin) }
+        }
+    }
+
+    private func SpawnWithActions(attributes nint, arguments SdkNativeStringVector,
+                                  environment SdkNativeStringVector, stdoutFd int32, stderrFd int32, stdinFd int32,
+                                  mac bool, useLinuxCloseFrom bool) int32 {
+        let actions = Marshal.AllocHGlobal(512)
+        try {
+            Check(SdkUnixSpawn.ActionsInit(actions), "posix_spawn_file_actions_init")
+            try {
+                if stdinFd >= 3 {
+                    Check(SdkUnixSpawn.Dup(actions, stdinFd, 0), "posix_spawn_file_actions_adddup2")
+                } else {
+                    using let devNull = SdkNativeStringVector([]string{"/dev/null"})
+                    Check(SdkUnixSpawn.OpenStdin(actions, devNull.First), "posix_spawn_file_actions_addopen")
+                }
+                Check(SdkUnixSpawn.Dup(actions, stdoutFd, 1), "posix_spawn_file_actions_adddup2")
+                Check(SdkUnixSpawn.Dup(actions, stderrFd, 2), "posix_spawn_file_actions_adddup2")
+                if !mac {
+                    SdkUnixSpawn.CloseLinuxDescriptors(actions, stdoutFd, stderrFd, stdinFd, useLinuxCloseFrom)
+                }
+                if StartInfo.WorkingDirectory.Length != 0 {
+                    using let directory = SdkNativeStringVector([]string{StartInfo.WorkingDirectory})
+                    Check(SdkUnixSpawn.Chdir(actions, directory.First), "posix_spawn_file_actions_addchdir_np")
+                }
+                Check(SdkUnixSpawn.Spawn(out let pid, arguments.First, actions, attributes,
+                    arguments.Pointer, environment.Pointer), "posix_spawn")
+                return pid
+            } finally { let _ = SdkUnixSpawn.ActionsDestroy(actions) }
+        } finally { Marshal.FreeHGlobal(actions) }
+    }
+
+    private func Check(status int32, operation string) {
+        if status != 0 { throw Win32Exception(status, "$operation failed (errno $status).") }
+    }
+}
+
+internal class SdkNativeStringVector : IDisposable {
+    private let strings List[nint] = List[nint]()
+    internal prop Pointer nint { get; }
+    internal prop First nint -> strings[0]
+
+    internal init(values IReadOnlyList[string]) {
+        Pointer = Marshal.AllocHGlobal(nint((int64(values.Count) + 1L) * int64(IntPtr.Size)))
+        try {
+            for index in 0 ... values.Count {
+                let value = values[index]
+                if value.IndexOf('\0') >= 0 { throw ArgumentException("A native process string cannot contain NUL.") }
+                let bytes = Encoding.UTF8.GetBytes(value)
+                let pointer = Marshal.AllocHGlobal(nint(bytes.LongLength + 1L))
+                strings.Add(pointer)
+                Marshal.Copy(bytes, 0, pointer, bytes.Length)
+                Marshal.WriteByte(pointer, bytes.Length, 0)
+                Marshal.WriteIntPtr(Pointer, index * IntPtr.Size, pointer)
+            }
+            Marshal.WriteIntPtr(Pointer, values.Count * IntPtr.Size, IntPtr.Zero)
+        } catch (Exception) {
+            Dispose()
+            rethrow
+        }
+    }
+
+    public func Dispose() {
+        for pointer in strings { Marshal.FreeHGlobal(pointer) }
+        Marshal.FreeHGlobal(Pointer)
+    }
+}
+
+internal shared class SdkUnixSpawn {
+    private let mac bool = RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
+    private const OpenFileLimit int32 = 7 // Linux RLIMIT_NOFILE
+    private const GetDescriptorFlags int32 = 1 // F_GETFD
+    private const CloseOnExec int32 = 1 // Linux FD_CLOEXEC
+    private const BadDescriptor int32 = 9 // EBADF
+    private const MacDupCloseOnExec int32 = 67 // F_DUPFD_CLOEXEC
+    private const Interrupted int32 = 4 // EINTR
+
+    internal func AttrInit(attrs nint) int32 -> mac ? MacAttrInit(attrs) : LinuxAttrInit(attrs)
+    internal func AttrDestroy(attrs nint) int32 -> mac ? MacAttrDestroy(attrs) : LinuxAttrDestroy(attrs)
+    internal func AttrSetFlags(attrs nint, flags int16) int32 -> mac ? MacAttrSetFlags(attrs, flags) : LinuxAttrSetFlags(attrs, flags)
+    internal func AttrSetGroup(attrs nint, group int32) int32 -> mac ? MacAttrSetGroup(attrs, group) : LinuxAttrSetGroup(attrs, group)
+    internal func ActionsInit(actions nint) int32 -> mac ? MacActionsInit(actions) : LinuxActionsInit(actions)
+    internal func ActionsDestroy(actions nint) int32 -> mac ? MacActionsDestroy(actions) : LinuxActionsDestroy(actions)
+    internal func Dup(actions nint, source int32, destination int32) int32 ->
+        mac ? MacDup(actions, source, destination) : LinuxDup(actions, source, destination)
+    internal func DuplicateMacStdin(source int32) int32 {
+        let arm = RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+        for {
+            let fd = arm ? MacFcntlArm64(source, MacDupCloseOnExec, 0, 0, 0, 0, 0, 0, 3) :
+                MacFcntl(source, MacDupCloseOnExec, 3)
+            if fd >= 0 { return fd }
+            let error = Marshal.GetLastWin32Error()
+            if error == BadDescriptor { return -1 }
+            if error != Interrupted { throw Win32Exception(error, "Could not duplicate macOS stdin.") }
+        }
+    }
+    internal func CloseMacDescriptor(fd int32) { let _ = MacClose(fd) }
+    internal func OpenStdin(actions nint, path nint) int32 ->
+        mac ? MacOpen(actions, 0, path, 0, 0) : LinuxOpen(actions, 0, path, 0, 0)
+    internal func Chdir(actions nint, directory nint) int32 ->
+        mac ? MacChdir(actions, directory) : LinuxChdir(actions, directory)
+    internal func Spawn(out pid int32, file nint, actions nint, attrs nint, argv nint, envp nint) int32 ->
+        mac ? MacSpawn(out pid, file, actions, attrs, argv, envp) : LinuxSpawn(out pid, file, actions, attrs, argv, envp)
+
+    internal func CloseLinuxDescriptors(actions nint, stdoutFd int32, stderrFd int32, stdinFd int32, useCloseFrom bool) {
+        if useCloseFrom {
+            try {
+                CheckCloseAction(LinuxCloseFrom(actions, 3))
+                return
+            } catch (EntryPointNotFoundException) {
+                // Older glibc and musl have addclose but not addclosefrom.
+            }
+        }
+        if LinuxGetLimit(OpenFileLimit, out let limits) != 0 {
+            throw Win32Exception(Marshal.GetLastWin32Error(), "getrlimit(RLIMIT_NOFILE) failed.")
+        }
+        if LinuxUsesGlibc() {
+            // Legacy glibc rejects addclose at or above the soft limit, even for an open fd.
+            CloseGlibcDescriptors(actions, DescriptorBound(limits.Current), stdoutFd, stderrFd, stdinFd)
+        } else {
+            CloseMuslDescriptors(actions, DescriptorBound(limits.Maximum))
+        }
+    }
+
+    private func LinuxUsesGlibc() bool {
+        try {
+            let _ = LinuxGlibcVersion()
+            return true
+        } catch (EntryPointNotFoundException) {
+            return false
+        }
+    }
+
+    private func DescriptorBound(limit nuint) int32 -> int32(Math.Min(uint64(limit), uint64(int32.MaxValue)))
+
+    private func CloseGlibcDescriptors(actions nint, upper int32, stdoutFd int32, stderrFd int32, stdinFd int32) {
+        let descriptors = SnapshotLinuxDescriptors()
+        if descriptors == nil {
+            for var fd = upper - 1; fd >= 3; fd-- {
+                AddLinuxCloseIfInherited(actions, fd, stdoutFd, stderrFd, stdinFd)
+            }
+            return
+        }
+        descriptors.Sort()
+        for var index = descriptors.Count - 1; index >= 0; index-- {
+            let fd = descriptors[index]
+            if fd < upper { AddLinuxCloseIfInherited(actions, fd, stdoutFd, stderrFd, stdinFd) }
+        }
+    }
+
+    private func CloseMuslDescriptors(actions nint, upper int32) {
+        let descriptors = SnapshotLinuxDescriptors() ??
+            throw IOException("Could not enumerate descriptors for Linux SDK child isolation.")
+        descriptors.Sort()
+        // Descending order avoids repeatedly relocating musl's private spawn error pipe.
+        // Include descriptors already open above a subsequently lowered hard limit.
+        for var index = descriptors.Count - 1; index >= 0; index-- {
+            let fd = descriptors[index]
+            if fd < upper { break }
+            CheckCloseAction(LinuxClose(actions, fd))
+        }
+        // A range rather than a snapshot also closes descriptors opened concurrently.
+        for var fd = upper - 1; fd >= 3; fd-- { CheckCloseAction(LinuxClose(actions, fd)) }
+    }
+
+    private func SnapshotLinuxDescriptors() List[int32]? {
+        try {
+            let descriptors = List[int32]()
+            for path in Directory.GetFileSystemEntries("/proc/self/fd") {
+                if int32.TryParse(Path.GetFileName(path), NumberStyles.None, CultureInfo.InvariantCulture, out let fd) && fd >= 3 {
+                    descriptors.Add(fd)
+                }
+            }
+            return descriptors
+        }
+        catch (IOException) { return nil }
+        catch (UnauthorizedAccessException) { return nil }
+    }
+
+    private func AddLinuxCloseIfInherited(actions nint, fd int32, stdoutFd int32, stderrFd int32, stdinFd int32) {
+        if fd == stdoutFd || fd == stderrFd || fd == stdinFd || !IsLinuxInheritable(fd) { return }
+        let status = LinuxClose(actions, fd)
+        if status == BadDescriptor && !IsLinuxInheritable(fd) { return }
+        CheckCloseAction(status)
+    }
+
+    private func IsLinuxInheritable(fd int32) bool {
+        let flags = LinuxDescriptorFlags(fd, GetDescriptorFlags)
+        if flags >= 0 { return (flags & CloseOnExec) == 0 }
+        let error = Marshal.GetLastWin32Error()
+        if error == BadDescriptor { return false }
+        throw Win32Exception(error, "Could not inspect a Linux SDK child descriptor.")
+    }
+
+    private func CheckCloseAction(status int32) {
+        if status != 0 { throw Win32Exception(status, "Could not isolate Linux SDK child descriptors.") }
+    }
+
+    @DllImport("libc", EntryPoint: "posix_spawnattr_init")
+    private func LinuxAttrInit(attrs nint) int32;
+    @DllImport("libc", EntryPoint: "posix_spawnattr_destroy")
+    private func LinuxAttrDestroy(attrs nint) int32;
+    @DllImport("libc", EntryPoint: "posix_spawnattr_setflags")
+    private func LinuxAttrSetFlags(attrs nint, flags int16) int32;
+    @DllImport("libc", EntryPoint: "posix_spawnattr_setpgroup")
+    private func LinuxAttrSetGroup(attrs nint, group int32) int32;
+    @DllImport("libc", EntryPoint: "posix_spawn_file_actions_init")
+    private func LinuxActionsInit(actions nint) int32;
+    @DllImport("libc", EntryPoint: "posix_spawn_file_actions_destroy")
+    private func LinuxActionsDestroy(actions nint) int32;
+    @DllImport("libc", EntryPoint: "posix_spawn_file_actions_adddup2")
+    private func LinuxDup(actions nint, source int32, destination int32) int32;
+    @DllImport("libc", EntryPoint: "posix_spawn_file_actions_addopen")
+    private func LinuxOpen(actions nint, fd int32, path nint, flags int32, mode uint32) int32;
+    @DllImport("libc", EntryPoint: "posix_spawn_file_actions_addclosefrom_np")
+    private func LinuxCloseFrom(actions nint, first int32) int32;
+    @DllImport("libc", EntryPoint: "posix_spawn_file_actions_addclose")
+    private func LinuxClose(actions nint, fd int32) int32;
+    @DllImport("libc", EntryPoint: "getrlimit", SetLastError: true)
+    private func LinuxGetLimit(resource int32, out limits SdkLinuxFileLimit) int32;
+    @DllImport("libc", EntryPoint: "gnu_get_libc_version")
+    private func LinuxGlibcVersion() nint;
+    @DllImport("libc", EntryPoint: "fcntl", SetLastError: true)
+    private func LinuxDescriptorFlags(fd int32, command int32) int32;
+    @DllImport("libc", EntryPoint: "posix_spawn_file_actions_addchdir_np")
+    private func LinuxChdir(actions nint, directory nint) int32;
+    @DllImport("libc", EntryPoint: "posix_spawn")
+    private func LinuxSpawn(out pid int32, file nint, actions nint, attrs nint, argv nint, envp nint) int32;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawnattr_init")
+    private func MacAttrInit(attrs nint) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawnattr_destroy")
+    private func MacAttrDestroy(attrs nint) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawnattr_setflags")
+    private func MacAttrSetFlags(attrs nint, flags int16) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawnattr_setpgroup")
+    private func MacAttrSetGroup(attrs nint, group int32) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_init")
+    private func MacActionsInit(actions nint) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_destroy")
+    private func MacActionsDestroy(actions nint) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_adddup2")
+    private func MacDup(actions nint, source int32, destination int32) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_addopen")
+    private func MacOpen(actions nint, fd int32, path nint, flags int32, mode uint16) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "fcntl", SetLastError: true)
+    private func MacFcntl(fd int32, command int32, minimum int32) int32;
+    // Darwin arm64 reads variadic arguments from the stack, after the eight argument registers.
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "fcntl", SetLastError: true)
+    private func MacFcntlArm64(fd int32, command int32, r2 nint, r3 nint, r4 nint, r5 nint, r6 nint, r7 nint, minimum nint) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "close")
+    private func MacClose(fd int32) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_addchdir_np")
+    private func MacChdir(actions nint, directory nint) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn")
+    private func MacSpawn(out pid int32, file nint, actions nint, attrs nint, argv nint, envp nint) int32;
+}
+
+@StructLayout(LayoutKind.Sequential)
+internal struct SdkLinuxFileLimit {
+    internal var Current nuint
+    internal var Maximum nuint
+}

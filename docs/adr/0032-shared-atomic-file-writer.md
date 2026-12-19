@@ -51,8 +51,9 @@ When the destination is a symbolic link, the writer preserves the link and
 replaces its existing referent. Unix resolves paths in filesystem order
 with `realpath` before using managed file APIs, so a `..` following a
 directory link is interpreted relative to its referent.
-Windows resolves the referent by handle and retains extended UNC paths
-through staging and commit-time revalidation.
+Windows resolves the referent by handle and uses extended paths for
+absolute native opens and renames. This avoids dependence on the host's
+long-path opt-in and retains UNC paths through commit-time revalidation.
 A missing referent fails with `FileNotFoundException` before creating a
 temporary file, leaving the link unchanged and the target absent
 ([#38](https://github.com/intergalactive/galaxy/issues/38)). The exception

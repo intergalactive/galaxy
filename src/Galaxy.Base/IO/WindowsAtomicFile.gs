@@ -137,7 +137,7 @@ internal shared class WindowsAtomicFile {
                 let error = NtError(status)
                 // Some redirectors cannot open relative to a directory handle.
                 if error == 1 || error == 50 || error == 87 {
-                    let absolute = Marshal.StringToHGlobalUni(path)
+                    let absolute = Marshal.StringToHGlobalUni(ExtendedPath(path))
                     try {
                         let flags = OpenReparsePoint | 0x80 | (if durable { 0x80000000u } else { 0u })
                         let security = WindowsSecurityAttributes{Length: uint32(Marshal.SizeOf[WindowsSecurityAttributes]()),
@@ -168,7 +168,7 @@ internal shared class WindowsAtomicFile {
 
     private func RenameHandle(stage SafeFileHandle, target string, replace bool) int32 {
         // FILE_RENAME_INFO: BOOLEAN, aligned RootDirectory, DWORD, inline UTF-16.
-        let characters = target.ToCharArray()
+        let characters = ExtendedPath(target).ToCharArray()
         let lengthOffset = 2 * IntPtr.Size
         let nameOffset = lengthOffset + 4
         let size = nameOffset + characters.Length * 2 + 2
@@ -219,8 +219,17 @@ internal shared class WindowsAtomicFile {
         }
     }
 
+    private func ExtendedPath(fullPath string) string {
+        if fullPath.StartsWith("\\\\?\\", StringComparison.Ordinal) || fullPath.StartsWith("\\\\.\\", StringComparison.Ordinal) {
+            return fullPath
+        }
+        return if fullPath.StartsWith("\\\\", StringComparison.Ordinal) {
+            "\\\\?\\UNC\\" + fullPath.Substring(2)
+        } else { "\\\\?\\" + fullPath }
+    }
+
     internal func ResolveLinkReferent(path string) string {
-        let name = Marshal.StringToHGlobalUni(path)
+        let name = Marshal.StringToHGlobalUni(ExtendedPath(path))
         try {
             using let handle = CreateFile(name, 0x80, 7, IntPtr.Zero, 3, DirectoryFlags, IntPtr.Zero)
             if handle.IsInvalid {
@@ -254,7 +263,7 @@ internal shared class WindowsAtomicFile {
     }
 
     private func OpenFile(path string, readDacl bool) SafeFileHandle? {
-        let name = Marshal.StringToHGlobalUni(path)
+        let name = Marshal.StringToHGlobalUni(ExtendedPath(path))
         try {
             let access = 0x80u | (if readDacl { 0x20000u } else { 0u })
             let handle = CreateFile(name, access, 7, IntPtr.Zero, 3,
@@ -278,7 +287,7 @@ internal shared class WindowsAtomicFile {
     }
 
     private func PinDirectory(path string, noFollow bool) SafeFileHandle {
-        let name = Marshal.StringToHGlobalUni(path)
+        let name = Marshal.StringToHGlobalUni(ExtendedPath(path))
         try {
             let flags = DirectoryFlags | (if noFollow { OpenReparsePoint } else { 0u })
             // FILE_LIST_DIRECTORY is data access and enforces the share mode; READ_ATTRIBUTES alone does not.

@@ -544,13 +544,13 @@ public class AtomicFileWriterTests {
         Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
     }
 
-    @OsFact(TestOs.Windows, "Creating a Windows file symlink requires privilege or Developer Mode.")
+    @WindowsAtomicFact
     public func WindowsReplacementPreservesRelativeSymlink() {
         using let dir = TestTempDirectory("atomic-windows-link")
         let path = dir.ChildPath("entry")
         File.WriteAllText(path, "old")
         let link = dir.ChildPath("link")
-        if !WindowsAtomicTestPaths.TryCreateSymlink(link, "entry") { return }
+        WindowsAtomicTestPaths.CreateSymlinkOrSkip(link, "entry")
 
         AtomicFileWriter.Write(link, ReadOnlyMemory[uint8]([]uint8{42}))
 
@@ -559,11 +559,30 @@ public class AtomicFileWriterTests {
         Assert.Equal(2, Directory.GetFileSystemEntries(dir.Path).Length)
     }
 
-    @OsFact(TestOs.Windows, "Creating a Windows file symlink requires privilege or Developer Mode.")
+    @WindowsAtomicFact
+    public func WindowsLongSymlinkPathUpdatesShortLocalReferent() {
+        using let dir = TestTempDirectory("atomic-windows-long-link")
+        let target = dir.ChildPath("entry")
+        File.WriteAllText(target, "old")
+        var parent = dir.Path
+        while parent.Length <= 260 { parent = Path.Combine(parent, String('a', 70)) }
+        let _ = Directory.CreateDirectory(parent)
+        let link = Path.Combine(parent, "link")
+        Assert.True(target.Length < 260)
+        WindowsAtomicTestPaths.CreateSymlinkOrSkip(link, target)
+
+        AtomicFileWriter.Write(link, ReadOnlyMemory[uint8]([]uint8{42}))
+
+        Assert.NotNull(FileInfo(link).LinkTarget)
+        Assert.Equal[uint8]([]uint8{42}, File.ReadAllBytes(target))
+        Assert.Equal(link, Assert.Single(Directory.GetFileSystemEntries(parent)))
+    }
+
+    @WindowsAtomicFact
     public func WindowsDanglingSymlinkFailsWithoutCreatingFiles() {
         using let dir = TestTempDirectory("atomic-windows-dangling")
         let link = dir.ChildPath("link")
-        if !WindowsAtomicTestPaths.TryCreateSymlink(link, "missing") { return }
+        WindowsAtomicTestPaths.CreateSymlinkOrSkip(link, "missing")
 
         let failure = Assert.Throws[FileNotFoundException](() -> AtomicFileWriter.WriteCore(link, false,
             _ -> Assert.Fail("No file staged."), (_, _) -> Assert.Fail("No file staged."),
@@ -576,13 +595,12 @@ public class AtomicFileWriterTests {
         Assert.Equal(link, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
     }
 
-    @OsFact(TestOs.Windows, "Requires the local drive's SMB admin share and suitable credentials.")
+    @WindowsAtomicFact
     public func WindowsSmbReplacementPreservesDacl() {
         using let dir = TestTempDirectory("atomic-windows-smb")
         let path = dir.ChildPath("entry")
         File.WriteAllText(path, "old")
-        let unc = WindowsAtomicTestPaths.AdminSharePath(path)
-        if unc == nil { return }
+        let unc = WindowsAtomicTestPaths.AdminSharePathOrSkip(path)
         let expected = FileSystemAclExtensions.GetAccessControl(FileInfo(path), AccessControlSections.Access)
             .GetSecurityDescriptorSddlForm(AccessControlSections.Access)
 
@@ -833,15 +851,14 @@ public class ProcessCurrentDirectoryCollection {}
 
 @Collection("Process current directory")
 public class AtomicFileWriterWindowsUncTests {
-    @OsFact(TestOs.Windows, "Requires a local SMB admin share and Windows symlink creation rights.")
+    @WindowsAtomicFact
     public func WindowsUncSymlinkNeverResolvesAgainstTheCurrentDirectory() {
         using let dir = TestTempDirectory("atomic-windows-unc-link")
         let actual = dir.ChildPath("entry")
         File.WriteAllText(actual, "old")
-        let unc = WindowsAtomicTestPaths.AdminSharePath(actual)
-        if unc == nil { return }
+        let unc = WindowsAtomicTestPaths.AdminSharePathOrSkip(actual)
         let link = dir.ChildPath("link")
-        if !WindowsAtomicTestPaths.TryCreateSymlink(link, unc) { return }
+        WindowsAtomicTestPaths.CreateSymlinkOrSkip(link, unc)
         let spelling = FileInfo(link).LinkTarget
         let decoy = dir.ChildPath("UNC" + unc.Substring(1))
         let _ = Directory.CreateDirectory(Path.GetDirectoryName(decoy)!!)
@@ -861,23 +878,31 @@ public class AtomicFileWriterWindowsUncTests {
     }
 }
 
+@AttributeUsage(AttributeTargets.Method, AllowMultiple: false)
+public class WindowsAtomicFactAttribute : SkippableFactAttribute {
+    public init() {
+        if !OperatingSystem.IsWindows() {
+            Skip = TestOsFilter.ValidateAndFormatSkipReason(TestOs.Windows, "Uses Windows file symlinks or SMB shares.")
+        }
+    }
+}
+
 internal shared class WindowsAtomicTestPaths {
-    internal func TryCreateSymlink(link string, target string) bool {
+    internal func CreateSymlinkOrSkip(link string, target string) {
         try {
             let _ = File.CreateSymbolicLink(link, target)
-            return true
         } catch (e IOException) when (e.HResult & 0xFFFF) == 1314 {
-            return false // ERROR_PRIVILEGE_NOT_HELD
+            Skip.If(true, "Creating Windows symlinks requires symlink privilege or Developer Mode.")
         } catch (UnauthorizedAccessException) {
-            return false
+            Skip.If(true, "Access denied when creating the Windows symlink fixture.")
         }
     }
 
-    internal func AdminSharePath(path string) string? {
-        if path.Length < 3 || path[1] != ':' { return nil }
+    internal func AdminSharePathOrSkip(path string) string {
+        Skip.If(path.Length < 3 || path[1] != ':', "The test directory is not on a local drive.")
         let unc = "\\\\localhost\\" + path.Substring(0, 1) + "$" + path.Substring(2)
-        // File.Exists returns false if the admin share is disabled or this account cannot access it.
-        return if File.Exists(unc) { unc } else { nil }
+        Skip.IfNot(File.Exists(unc), "The local drive's SMB admin share is unavailable or inaccessible.")
+        return unc
     }
 }
 

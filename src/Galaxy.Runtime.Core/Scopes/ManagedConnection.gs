@@ -28,12 +28,12 @@ internal class ManagedConnection {
     private var draining bool
     private var fenced bool
 
-    internal init(connection ConnectionScope, callback Action[ReadOnlyMemory[uint8]]) {
+    internal init(connection ConnectionScope, callback Action[ReadOnlyMemory[uint8]], framing FramingKind) {
         clock = connection.Engine.Clock
         deliver = callback
         let pipe = Pipe(PipeOptions(pauseWriterThreshold: int64.MaxValue, resumeWriterThreshold: int64.MaxValue - 1L))
         input = pipe.Writer
-        let running = connection.RunFramedAsync(pipe.Reader, FramingKind.ContentLength, InProcessFrameSink(Deliver),
+        let running = connection.RunFramedAsync(pipe.Reader, framing, InProcessFrameSink(Deliver),
             clock, RuntimeInputEnded, CancellationToken.None, onInputEnd: RuntimeInputEnded, onWriter: BindWriter,
             preserveWriterDrain: PreserveDrain)
         running.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {

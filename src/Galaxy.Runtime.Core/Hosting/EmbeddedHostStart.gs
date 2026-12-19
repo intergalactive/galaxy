@@ -19,7 +19,7 @@ internal shared class EmbeddedHostStart {
 
     internal func Start(process ProcessScope, argvJson ReadOnlyMemory[uint8]?, envJson ReadOnlyMemory[uint8]?,
                         options uint32, stderr TextWriter, knobs EnvironmentKnobRegistry, clock TimeProvider,
-                        processEnvironment IEnumerable[KeyValuePair[string, string]]? = nil) uint32 {
+                        processEnvironment IEnumerable[KeyValuePair[string, string]]? = nil, standalone bool = false) uint32 {
         if (options & ~KnownOptions) != 0U || ManagedConnection.InCallback { return 0U }
         let windows = OperatingSystem.IsWindows()
         let argv = List[string]()
@@ -28,7 +28,7 @@ internal shared class EmbeddedHostStart {
         try {
             let (launch, diagnostic, _) = LaunchArguments.Parse(argv)
             if diagnostic != nil {
-                ReportFailure(stderr, diagnostic.Format(value -> SafeSlot(process, value)))
+                if !standalone { ReportFailure(stderr, diagnostic.Format(value -> SafeSlot(process, value))) }
                 return 0U
             }
             var result = 0U
@@ -36,16 +36,16 @@ internal shared class EmbeddedHostStart {
                 ThreadStart(() -> {
                     try {
                         result = StartValidated(process, launch!!, overrides, options, stderr, knobs, clock, windows,
-                            processEnvironment ?? EnvironmentSnapshot.ReadProcess())
+                            processEnvironment ?? EnvironmentSnapshot.ReadProcess(), standalone)
                     } catch (error Exception) {
-                        ReportFailure(stderr, SafeSlot(process, error.Message))
+                        if !standalone { ReportFailure(stderr, SafeSlot(process, error.Message)) }
                     }
                 }))
             // This API is the synchronous entry point for callers that may have small stacks.
             WaitForStart(worker)
             return result
         } catch (error Exception) {
-            ReportFailure(stderr, SafeSlot(process, error.Message))
+            if !standalone { ReportFailure(stderr, SafeSlot(process, error.Message)) }
             return 0U
         }
     }
@@ -108,7 +108,7 @@ internal shared class EmbeddedHostStart {
 
     private func StartValidated(process ProcessScope, launch LaunchConfiguration, overrides IReadOnlyDictionary[string, string],
                                 options uint32, stderr TextWriter, knobs EnvironmentKnobRegistry, clock TimeProvider,
-                                windows bool, processEnvironment IEnumerable[KeyValuePair[string, string]]) uint32 {
+                                windows bool, processEnvironment IEnumerable[KeyValuePair[string, string]], standalone bool) uint32 {
         let duplicateKeys = List[string]()
         let environment = EnvironmentSnapshot.Create(processEnvironment, overrides, windows, duplicateKeys.Add)
         let data = launch.DataDirectory!!
@@ -124,11 +124,11 @@ internal shared class EmbeddedHostStart {
             }
             if (options & FileLoggingOption) != 0U && launch.LogLevel != RuntimeLogLevel.None {
                 try {
-                    if !logging.TryStageFile(staged, data, logDirectory, knobs, clock, createDirectory: false) {
+                    if !logging.TryStageFile(staged, data, logDirectory, knobs, clock, createDirectory: standalone) {
                         throw InvalidOperationException("The process file logger is already configured.")
                     }
                 } catch (error Exception) {
-                    Report(stderr, "S01-027", SafeSlot(process, error.Message), variant: 2)
+                    Report(stderr, "S01-027", SafeSlot(process, error.Message), variant: 2, standalone: standalone)
                 }
             }
             let instanceId = Guid.NewGuid()
@@ -140,7 +140,8 @@ internal shared class EmbeddedHostStart {
         } catch (Exception) {
             let cleanup = logging.AbortHostLoggingAsync(staged)
             cleanup.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {
-                if let fault = cleanup.Exception {
+                let fault = cleanup.Exception
+                if fault != nil && !standalone {
                     Report(stderr, "S01-027", SafeSlot(process, fault.GetBaseException().Message), variant: 3)
                 }
             })
@@ -158,8 +159,10 @@ internal shared class EmbeddedHostStart {
 
     private func ReportFailure(stderr TextWriter, reason string) -> Report(stderr, "S01-026", reason)
 
-    private func Report(stderr TextWriter, id string, reason string, variant int32 = 0) ->
-        WriteDiagnostic(stderr, InterfaceStrings.Format(id, variant, []StringSlot{StringSlot("error", reason)}))
+    private func Report(stderr TextWriter, id string, reason string, variant int32 = 0, standalone bool = false) {
+        let text = InterfaceStrings.Format(id, variant, []StringSlot{StringSlot("error", reason)})
+        WriteDiagnostic(stderr, if standalone { "galaxy-runtime: " + text } else { text })
+    }
 
     private func WriteDiagnostic(stderr TextWriter, text string) {
         try {

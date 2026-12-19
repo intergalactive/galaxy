@@ -12,5 +12,8 @@
     <ProjectReference Include="..\Galaxy.Base.Strings\Galaxy.Base.Strings.gsproj" />
     <ProjectReference Include="..\Galaxy.Contracts\Galaxy.Contracts.gsproj" />
   </ItemGroup>
+  <ItemGroup Condition="'$(_GalaxyTestHooksEffective)' != 'true'">
+    <Compile Remove="Hosting/StandaloneRuntimeProbe.gs" />
+  </ItemGroup>
 
 </Project>

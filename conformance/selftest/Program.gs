@@ -120,7 +120,7 @@ public class SelfTestDriver {
             if string.IsNullOrWhiteSpace(line) {
                 continue
             }
-            let step = JsonElement.Parse(line, JsonDocumentOptions{MaxDepth: MaxDepth, AllowDuplicateProperties: false})
+            let step = ConformanceJson.Parse(line, MaxDepth)
             let stepId = step.GetProperty("id").GetString()!!
             let op = step.GetProperty("op").GetString()!!
             let isAsync = step.TryGetProperty("async", out let asyncEl) && asyncEl.GetBoolean()
@@ -366,12 +366,12 @@ public class SelfTestDriver {
         let reader = FrameReader(connection.Process.StandardOutput.BaseStream, MaxDepth, MaxHeaderBytes, MaxBodyBytes)
         try {
             while true {
-                let frame = await reader.ReadFrameAsync(CancellationToken.None)
+                let (frame, rawId) = await reader.ReadFrameAsync(CancellationToken.None)
                 if frame.ValueKind == JsonValueKind.Undefined {
                     break
                 }
                 connection.FramesReceived++
-                await DispatchInboundFrameAsync(connection, frame)
+                await DispatchInboundFrameAsync(connection, frame, rawId)
             }
         } catch (Exception) {
         }
@@ -503,7 +503,7 @@ public class SelfTestDriver {
         }
     }
 
-    private async func DispatchInboundFrameAsync(connection PeerConnection, frame JsonElement) Task {
+    private async func DispatchInboundFrameAsync(connection PeerConnection, frame JsonElement, rawId string?) Task {
         let hasMethod = frame.TryGetProperty("method", out let methodEl) && methodEl.ValueKind == JsonValueKind.String
         let hasId = frame.TryGetProperty("id", out let idEl)
 
@@ -519,7 +519,7 @@ public class SelfTestDriver {
             let parameters = if frame.TryGetProperty("params", out let p) { p } else { JsonElement.Parse("{}") }
             if hasId {
                 EmitCallback(method, parameters)
-                let errorReply = BuildErrorReplyFrame(idEl, -32601, "Unhandled method $method")
+                let errorReply = BuildErrorReplyFrame(rawId ?? idEl.GetRawText(), -32601, "Unhandled method $method")
                 try {
                     await WriteFrameAsync(connection, errorReply)
                 } catch (Exception) {
@@ -660,13 +660,13 @@ public class SelfTestDriver {
         return ms.ToArray()
     }
 
-    private func BuildErrorReplyFrame(id JsonElement, code int32, message string) []uint8 {
+    private func BuildErrorReplyFrame(rawId string, code int32, message string) []uint8 {
         using let ms = MemoryStream()
         using let writer = Utf8JsonWriter(ms, JsonWriterOptions{MaxDepth: MaxDepth})
         writer.WriteStartObject()
         writer.WriteString("jsonrpc", "2.0")
         writer.WritePropertyName("id")
-        id.WriteTo(writer)
+        writer.WriteRawValue(rawId, skipInputValidation: true)
         writer.WriteStartObject("error")
         writer.WriteNumber("code", code)
         writer.WriteString("message", message)
@@ -793,14 +793,14 @@ internal class FrameReader {
         this.maxBodyBytes = maxBodyBytes
     }
 
-    internal async func ReadFrameAsync(token CancellationToken) Task[JsonElement] {
+    internal async func ReadFrameAsync(token CancellationToken) Task[(JsonElement, string?)] {
         let headerStream = MemoryStream()
         var state = 0
         while true {
             let b = await ReadByteAsync(token)
             if b < 0 {
                 if headerStream.Length == 0 {
-                    return JsonElement()
+                    return (JsonElement(), nil)
                 }
                 throw InvalidDataException("unexpected EOF in header")
             }
@@ -855,7 +855,7 @@ internal class FrameReader {
             bodyStream.Write(chunk, 0, read)
             filled += read
         }
-        return JsonElement.Parse(UTF8Encoding(false, true).GetString(bodyStream.ToArray()), JsonDocumentOptions{MaxDepth: maxDepth, AllowDuplicateProperties: false})
+        return ConformanceJson.ParseWire(bodyStream.ToArray(), maxDepth)
     }
 
     private async func ReadByteAsync(token CancellationToken) Task[int32] {

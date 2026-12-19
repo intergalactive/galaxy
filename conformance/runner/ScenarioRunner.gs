@@ -361,6 +361,10 @@ internal class Execution {
 
     private func WriteWireConnection(writer Utf8JsonWriter, existing JsonElement, session PeerRunSession) {
         writer.WritePropertyName("connection")
+        if existing.ValueKind != JsonValueKind.Undefined && existing.ValueKind != JsonValueKind.Object {
+            existing.WriteTo(writer)
+            return
+        }
         let hasConnection = existing.ValueKind == JsonValueKind.Object
         if hasConnection && existing.TryGetProperty("kind", out let discriminator) &&
            discriminator.ValueKind == JsonValueKind.String {

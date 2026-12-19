@@ -258,14 +258,17 @@ public class DriverProcess : IDriver, IAsyncDisposable {
     }
 
     private async func ManageAsync() Task[DriverCleanup] {
-        let code = await rootExit.ConfigureAwait(false)
-        let failure = if code.HasValue && code.Value != 0 { "driver exited with code ${code.Value}" } else { nil }
+        var code = await rootExit.ConfigureAwait(false)
         // The lifetime owns lifecycle requests, even if the root exited while
         // a descendant still holds the pipes or the scenario stopped reading.
         let inputError = CloseDriverInput()
         if let grace = beforeTerminate {
             await AwaitPeerGraceAsync(grace).ConfigureAwait(false)
+            if !code.HasValue {
+                code = await FinalExitSnapshotAsync(child.TryGetExitCodeAsync()).ConfigureAwait(false)
+            }
         }
+        let failure = if code.HasValue && code.Value != 0 { "driver exited with code ${code.Value}" } else { nil }
         let termination = await TerminateTreeAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false)
         let drain = await DrainPumpsAsync().ConfigureAwait(false)
         await pumps.CancelAsync().ConfigureAwait(false)

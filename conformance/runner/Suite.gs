@@ -14,13 +14,7 @@ import System.Text.RegularExpressions
 public shared class SuiteJson {
     // The framing scenarios can contain 1,000 nested payload levels plus the harness envelope.
     public func Parse(text string) JsonElement {
-        let value = JsonElement.Parse(text, JsonDocumentOptions{MaxDepth: 1100, AllowDuplicateProperties: false})
-        // Escaped strings are normally decoded lazily, including unpaired surrogates.
-        if text.Contains("\\u", StringComparison.Ordinal) {
-            using let writer = Utf8JsonWriter(Stream.Null, JsonWriterOptions{MaxDepth: 1100})
-            value.WriteTo(writer)
-        }
-        return value
+        return ConformanceJson.Parse(text, 1100)
     }
 
     public func Read(path string) JsonElement {

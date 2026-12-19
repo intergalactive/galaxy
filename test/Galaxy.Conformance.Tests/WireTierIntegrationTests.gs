@@ -166,7 +166,7 @@ public class WireTierIntegrationTests {
         first.WorkingDirectory = dir.Path
         first.Arguments.AddRange([]string{"--script", scriptFile, "--state-file", stateFile, "--schema-bundle", BundlePath()})
         let r1 = await ChildProcessRunner.RunAsync(first)
-        Assert.Equal(0, r1.ExitCode)
+        Assert.True(r1.ExitCode == 0, "peer with null stdin exited ${r1.ExitCode}: ${r1.StderrUtf8}")
 
         let second = ChildProcessOptions(PeerPath())
         second.WorkingDirectory = dir.Path
@@ -174,6 +174,17 @@ public class WireTierIntegrationTests {
         let r2 = await ChildProcessRunner.RunAsync(second)
         Assert.Equal(1, r2.ExitCode)
         Assert.Contains("unexpected peer incarnation 1", r2.StderrUtf8, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public async func WireLaunchPreservesExplicitNonObjectConnection() Task {
+        using let dir = TestTempDirectory("peer-invalid-connection")
+        let scenario = SuiteJson.Parse("{\"id\":\"malformed\",\"title\":\"invalid connection\",\"tier\":\"wire\"," +
+            "\"steps\":[{\"op\":\"client.new\",\"args\":{\"connection\":\"invalid\"},\"expect\":{\"error\":{\"kind\":\"optionsError\"}}}]}")
+        let result = await ScenarioRunner("selftest", TimeProvider.System, PeerLaunchOptions(PeerPath(), BundlePath()))
+            .RunDriverAsync(DriverPath(), Supervisor(), scenario, dir.ChildPath("data"))
+        Assert.Null(result.Error)
+        Assert.True(result.Failure == nil, result.Failure)
     }
 
     @Fact

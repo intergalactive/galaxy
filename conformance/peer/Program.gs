@@ -10,6 +10,14 @@ import System.Threading
 import System.Threading.Tasks
 
 async func Main(args []string) Task[int32] {
+    // Cover argument diagnostics, startup, transport cleanup and verdict reporting,
+    // including synchronous console writes that cannot observe cancellation.
+    using let watchdog = TimeProvider.System.CreateTimer(_ -> Environment.Exit(124), nil,
+        TimeSpan.FromMilliseconds(300250), Timeout.InfiniteTimeSpan)
+    return await RunPeerAsync(args, watchdog)
+}
+
+async func RunPeerAsync(args []string, watchdog ITimer) Task[int32] {
     var scriptPath string? = nil
     var stateFile string? = nil
     var schemaBundlePath string? = nil
@@ -112,8 +120,8 @@ async func Main(args []string) Task[int32] {
 
         if incarnation < 0 || incarnation >= incarnations.Count {
             let msg = "unexpected peer incarnation $incarnation (script defines ${incarnations.Count})"
-            Console.Error.WriteLine(msg)
             await RecordFailureAsync(resultLog, incarnation)
+            Console.Error.WriteLine(msg)
             return 1
         }
 
@@ -123,20 +131,20 @@ async func Main(args []string) Task[int32] {
             ApiSchemaValidator.FromEmbeddedBundle()
         }
 
-        let code = await RunIncarnationAsync(incarnations[incarnation], validator, stateFile, timeoutMs)
+        let code = await RunIncarnationAsync(incarnations[incarnation], validator, stateFile, timeoutMs, watchdog)
         if let log = resultLog {
             await log.WriteCompletedAsync(incarnation, code)
         }
         return code
     } catch (e Exception) {
         let message = e.Message
-        Console.Error.WriteLine("galaxy-conformance-peer: $message")
         await RecordFailureAsync(resultLog, if claimed { incarnation } else { -1 })
+        Console.Error.WriteLine("galaxy-conformance-peer: $message")
         return 1
     }
 }
 
-func RunIncarnationAsync(script JsonElement, validator ApiSchemaValidator, stateFile string?, timeoutMs int32) Task[int32] {
+func RunIncarnationAsync(script JsonElement, validator ApiSchemaValidator, stateFile string?, timeoutMs int32, watchdog ITimer) Task[int32] {
     let waiter IStepWaiter? = if let sf = stateFile { StepStateTailer(sf) } else { nil }
     let (stdoutStream, closeStdout) = NativeStdio.OpenOwnedStdout()
     let stdin = Console.OpenStandardInput()
@@ -146,15 +154,12 @@ func RunIncarnationAsync(script JsonElement, validator ApiSchemaValidator, state
     },
         NativeStdio.AvailableStdin, TimeProvider.System)
     let engine = PeerEngine(validator, transport, waiter, TimeProvider.System, true)
-    return FinishIncarnationAsync(RunEngineAsync(engine, script, timeoutMs), transport, stdoutStream)
+    return FinishIncarnationAsync(RunEngineAsync(engine, script, timeoutMs, watchdog), transport, stdoutStream)
 }
 
-async func RunEngineAsync(engine PeerEngine, script JsonElement, timeoutMs int32) Task[int32] {
+async func RunEngineAsync(engine PeerEngine, script JsonElement, timeoutMs int32, watchdog ITimer) Task[int32] {
     using let lifetime = CancellationTokenSource(TimeSpan.FromMilliseconds(timeoutMs))
-    // Console pipe writes may block inside the OS after cancellation. Leave a short window
-    // for the normal timeout verdict, then terminate independently of the writer.
-    using let watchdog = TimeProvider.System.CreateTimer(_ -> Environment.Exit(124), nil,
-        TimeSpan.FromMilliseconds(int64(timeoutMs) + 250), Timeout.InfiniteTimeSpan)
+    let _ = watchdog.Change(TimeSpan.FromMilliseconds(int64(timeoutMs) + 250), Timeout.InfiniteTimeSpan)
     try {
         let outcome = await engine.RunAsync(script, lifetime.Token)
         return outcome.ExitCode

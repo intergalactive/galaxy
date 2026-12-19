@@ -25,6 +25,8 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
   replaces it in P02.02. Support 1,000-level JSON nesting, 64 KiB header cap,
   16 MiB test-only maximum body cap with incremental chunked body reads (no
   upfront allocation of declared length), and strict UTF-8 decoding.
+- Match runtime decoding: repair unpaired surrogate escapes for typed wire and
+  NDJSON reads while retaining original JSON-RPC ID tokens for replies.
 - Execute every `PeerScript` entry in order: `expect`, `anyOrder`, `reply`,
   `send`, `expectResponse`, `expectCancel`, `wait` (`ms`
   or `step`), `stderr`, `stdout`, `closeTransport`, `exit`, and `quiet`.
@@ -55,8 +57,9 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
 - Keep `stdout` to one unframed line without CR, LF, or framing headers
   (`Content-Length` and `Content-Type`, case-insensitive). Only validated
   JSON-RPC writes may emit frames. If a blocked pipe prevents the normal
-  timeout from completing, the peer watchdog terminates with exit code 124;
-  the runner reports a missing terminal verdict.
+  timeout, teardown, or error reporting from completing, the peer watchdog
+  terminates with exit code 124. Record a failure verdict before writing its
+  diagnostic when possible.
 - When a script completes without an explicit `exit` and the transport is still
   open, wait for clean stdin EOF and fail if any unexpected trailing frame
   arrives. Accept and ignore standard `galaxy-runtime` launch flags so real SDK
@@ -86,7 +89,8 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
   writes the normalized `{"incarnations": [...]}` script, and injects the peer
   `path` and `args` into `client.new` (`connection`) for owned connections.
   Scenario arguments cannot override the harness's coordination flags; the peer
-  also rejects duplicate coordination options.
+  also rejects duplicate coordination options. A supplied non-object
+  `connection` is passed unchanged so the driver can reject it.
 - Each launch of `galaxy-conformance-peer` atomically claims the next 0-based
   incarnation index from `<state-file>.incarnation` using cross-process
   exclusive file locking and runs that incarnation's script.
@@ -104,7 +108,9 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
   signals end of outcomes and closes driver input, then waits for peer
   verdicts and natural process exit within the remaining five-minute execution
   budget. If the tree stalls, the runner falls back to bounded containment
-  cleanup. After cleanup it verifies that
+  cleanup. It checks the driver's exit status again after the grace wait, before
+  sending termination signals, so a failed graceful shutdown cannot pass.
+  After cleanup it verifies that
   no incarnation failed or crashed and that every expected incarnation ran,
   surfacing peer failures in JUnit XML using fixed categories and never copying
   exception messages or other peer-provided text from verdict records.

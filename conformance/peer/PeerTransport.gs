@@ -23,7 +23,7 @@ public interface IPeerTransport : IAsyncDisposable {
     func CloseTransportAsync(token CancellationToken) Task;
 }
 
-internal data class InboundItem(Frame JsonElement, Error Exception?)
+internal data class InboundItem(Frame JsonElement, RawId string?, Error Exception?)
 
 public class StreamPeerTransport : IPeerTransport {
     private let writer ContentLengthWriter
@@ -59,17 +59,17 @@ public class StreamPeerTransport : IPeerTransport {
         var naturalEof = false
         try {
             while !pumpCts.IsCancellationRequested {
-                let frame = await reader.ReadFrameAsync(pumpCts.Token)
+                let (frame, rawId) = await reader.ReadWireFrameAsync(pumpCts.Token)
                 if frame.ValueKind == JsonValueKind.Undefined {
                     naturalEof = true
                     break
                 }
                 requests.Ingest(frame)
-                let _ = channel.Writer.TryWrite(InboundItem(frame, nil))
+                let _ = channel.Writer.TryWrite(InboundItem(frame, rawId, nil))
             }
         } catch (OperationCanceledException) {
         } catch (e Exception) {
-            let _ = channel.Writer.TryWrite(InboundItem(JsonElement(), e))
+            let _ = channel.Writer.TryWrite(InboundItem(JsonElement(), nil, e))
         } finally {
             let _ = channel.Writer.TryComplete()
             if naturalEof && !closed && !inputCutoff.IsSealed() {
@@ -99,17 +99,22 @@ public class StreamPeerTransport : IPeerTransport {
     }
 
     public async func ReadFrameAsync(token CancellationToken) Task[JsonElement] {
+        let (frame, _) = await ReadWireFrameAsync(token)
+        return frame
+    }
+
+    internal async func ReadWireFrameAsync(token CancellationToken) Task[(JsonElement, string?)] {
         if closed {
             throw InvalidOperationException("transport is closed")
         }
         if !await channel.Reader.WaitToReadAsync(token) {
-            return JsonElement()
+            return (JsonElement(), nil)
         }
         let item = await channel.Reader.ReadAsync(token)
         if let err = item.Error {
             throw InvalidDataException("framing error: ${err.Message}", err)
         }
-        return item.Frame
+        return (item.Frame, item.RawId)
     }
 
     public async func CheckQuietAsync(duration TimeSpan, clock TimeProvider, token CancellationToken) Task {
@@ -151,8 +156,11 @@ public class StreamPeerTransport : IPeerTransport {
         await writer.WriteFrameAsync(frame, token)
     }
 
-    internal async func WriteReplyAsync(idKey string, frame JsonElement, token CancellationToken) Task {
-        let reply = requests.Reply(idKey, () -> WriteFrameAsync(frame, token))
+    internal async func WriteReplyAsync(idKey string, frame JsonElement, rawId string, token CancellationToken) Task {
+        if closed {
+            throw InvalidOperationException("cannot write frame after closeTransport")
+        }
+        let reply = requests.Reply(idKey, () -> writer.WriteWireFrameAsync(frame, rawId, token))
         await reply.ConfigureAwait(false)
         requests.Complete(idKey, reply)
     }
@@ -408,8 +416,13 @@ internal shared class NativeStdio {
     @DllImport("kernel32.dll", EntryPoint: "GetFileSizeEx", SetLastError: true)
     private func GetFileSize(handle nint, out length int64) int32;
 
-    @DllImport("libc", EntryPoint: "ioctl", SetLastError: true)
-    private func BytesReady(fd int32, request nuint, out count int32) int32;
+    // Let native code call variadic ioctl: Darwin Arm64 passes its third
+    // argument differently from a fixed-signature P/Invoke.
+    @DllImport("System.Native", EntryPoint: "SystemNative_GetBytesAvailable")
+    private func BytesReady(fd nint, out count int32) int32;
+
+    @DllImport("System.Native", EntryPoint: "SystemNative_ConvertErrorPalToPlatform")
+    private func ToPlatformError(error int32) int32;
 
     @DllImport("libc", EntryPoint: "poll", SetLastError: true)
     private func PollStdin(ref descriptor StdinPollFd, count nuint, timeout int32) int32;
@@ -435,11 +448,10 @@ internal shared class NativeStdio {
             }
             throw IOException("could not inspect peer stdin ($error)")
         }
-        let request = if OperatingSystem.IsMacOS() { nuint(0x4004667F) } else { nuint(0x541B) }
-        if BytesReady(0, request, out let count) != 0 {
-            let error = Marshal.GetLastPInvokeError()
-            if error == 9 || error == 25 {
-                // Standalone launches can leave stdin closed or attached to the null device.
+        let probeError = BytesReady(nint(0), out let count)
+        if probeError != 0 {
+            let error = ToPlatformError(probeError)
+            if IsStdinEofError(error) {
                 return -1
             }
             throw IOException("could not inspect peer stdin ($error)")
@@ -455,12 +467,20 @@ internal shared class NativeStdio {
         }
         if ready > 0 {
             // Readiness can change between ioctl and poll; do not turn newly arrived data into EOF.
-            if BytesReady(0, request, out let refreshed) != 0 {
-                throw IOException("could not inspect ready peer stdin (${Marshal.GetLastPInvokeError()})")
+            let refreshError = BytesReady(nint(0), out let refreshed)
+            if refreshError != 0 {
+                let error = ToPlatformError(refreshError)
+                if IsStdinEofError(error) { return -1 }
+                throw IOException("could not inspect ready peer stdin ($error)")
             }
             return if refreshed > 0 { refreshed } else { -1 }
         }
         return 0
+    }
+
+    private func IsStdinEofError(error int32) bool {
+        // Darwin's /dev/null returns ENODEV for FIONREAD; a closed fd gives EBADF.
+        return error == 9 || error == 25 || (OperatingSystem.IsMacOS() && error == 19)
     }
 
     // Open stdout directly without touching Console.Out so closeTransport cleanly delivers EOF

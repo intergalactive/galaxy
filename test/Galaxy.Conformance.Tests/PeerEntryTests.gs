@@ -251,6 +251,52 @@ public class PeerEntryTests {
     }
 
     @Fact
+    public async func BlockedFailureStderr_CannotOutlivePeerDeadline() Task {
+        using let dir = TestTempDirectory("peer-blocked-failure")
+        let script = dir.ChildPath("script.json")
+        File.WriteAllText(script, "[{\"${String('a', 2 * 1024 * 1024)}\":{}}]")
+        let start = PeerStart(script)
+        start.ArgumentList.Add("--timeout-ms")
+        start.ArgumentList.Add("1000")
+        start.ArgumentList.Add("--results-dir")
+        start.ArgumentList.Add(dir.Path)
+        using let proc = Process.Start(start)!!
+        try {
+            // The failure diagnostic exceeds the pipe buffer; leave stderr undrained.
+            await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(8))
+            Assert.Equal(124, proc.ExitCode)
+            let verdict = PeerJson.Parse(File.ReadAllText(dir.ChildPath("incarnation-0.verdict.json")))
+            Assert.Equal("failed", verdict.GetProperty("status").GetString())
+        } finally {
+            if !proc.HasExited { proc.Kill(true) }
+        }
+    }
+
+    @Fact
+    public async func ContentLength_RepairsTypedStringsAndEchoesTheOriginalIdToken() Task {
+        using let harness = InMemoryPeerHarness()
+        let engine = PeerEngine(FixtureValidator(), harness.Transport, nil, TimeProvider.System, false)
+        let run = engine.RunAsync(PeerJson.Parse("[{\"anyOrder\":[{\"expect\":{\"method\":\"echo\",\"as\":\"e\",\"params\":{\"value\":\"�\",\"tag\":\"😀\"}}}]}," +
+            "{\"reply\":{\"to\":\"e\",\"result\":{\"echoed\":\"�\"}}}]"), CancellationToken.None)
+        let body = "{\"jsonrpc\":\"2.0\",\"method\":\"echo\",\"\\u0069d\":\"id\\uDfff\",\"params\":{\"value\":\"\\uD800\",\"tag\":\"\\uD83D\\uDE00\"}}"
+        let framed = Encoding.UTF8.GetBytes("Content-Length: ${Encoding.UTF8.GetByteCount(body)}\r\n\r\n$body")
+        await harness.SendRawClientBytesAsync(framed)
+        let reader = ContentLengthReader(harness.PeerToClientReadStream)
+        let (reply, rawId) = await reader.ReadWireFrameAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))
+        Assert.Equal("\"id\\uDfff\"", rawId)
+        Assert.Equal("id�", reply.GetProperty("id").GetString())
+        let _ = await run.WaitAsync(TimeSpan.FromSeconds(5))
+    }
+
+    @Fact
+    public async func WaitStep_ReadsRepairedNdjsonStrings() Task {
+        using let dir = TestTempDirectory("peer-wait-repaired")
+        let state = dir.ChildPath("state.ndjson")
+        File.WriteAllText(state, "{\"step\":\"s\\uD800\",\"outcome\":{\"message\":\"\\uDC00\"}}\n")
+        await StepStateTailer(state).WaitForStepAsync("s�", CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5))
+    }
+
+    @Fact
     public async func CommandLine_RejectsDuplicateCoordinationAliases() Task {
         using let dir = TestTempDirectory("peer-duplicate-options")
         let script = dir.ChildPath("script.json")

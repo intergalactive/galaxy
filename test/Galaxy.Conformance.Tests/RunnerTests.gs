@@ -529,6 +529,19 @@ public class RunnerTests {
     }
 
     @Fact
+    public async func DriverExitDuringGraceFailsAnOtherwiseSuccessfulScenario() Task {
+        using let dir = TestTempDirectory("driver-exits-during-grace")
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        let clock = ManualTimeProvider()
+        let child = await ContainedFixtureAsync(watchdog.Token)
+        let scenario = SuiteJson.Parse("{\"id\":\"grace-exit\",\"title\":\"driver exits after EOF\",\"tier\":\"wire\"," +
+            "\"steps\":[{\"op\":\"client.ping\",\"args\":{\"echo\":7,\"exitAfterEof\":42},\"expect\":{\"result\":7}}]}")
+        let driver = DriverProcess(child, clock, beforeTerminate: () -> child.WaitForExitAsync(watchdog.Token))
+        let result = await RunFixtureAsync(driver, clock, RetainedDrivers(), scenario, dir.Path, watchdog.Token)
+        Assert.Equal("driver shutdown: driver exited with code 42", result.Error?.Message)
+    }
+
+    @Fact
     public async func MatchingObservationsCannotPassUnconfirmedCleanup() Task {
         using let directory = TestTempDirectory("conformance-unconfirmed")
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(75))

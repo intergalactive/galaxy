@@ -29,6 +29,17 @@ if (args is ["--mac-spawn-with-unavailable-stdin"] && OperatingSystem.IsMacOS())
 if (args is ["--sdk-stdio-launch"])
     return await ProbeStdioLaunchAsync();
 
+if (args is ["--sdk-inherit-all"] && OperatingSystem.IsWindows())
+    return await WindowsInheritAllProbe.RunAsync();
+
+if (args is ["--sdk-pipe-exit", "--stdio", ..])
+{
+    Console.ReadLine();
+    Console.WriteLine("stdout");
+    Console.Error.WriteLine("stderr");
+    return 0;
+}
+
 if (args is ["--sdk-env-echo", "--stdio", ..])
 {
     Console.WriteLine(Environment.CurrentDirectory);

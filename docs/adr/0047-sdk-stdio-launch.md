@@ -39,6 +39,17 @@ working directories before spawn and isolate the runtime from terminal signals.
 
 ## Clarifications and follow-up
 
+The SDK does not re-enter the host executable or ship a dedicated supervisor
+as in [ADR-0040](0040-launch-time-process-containment.md). In the SDK host,
+both ends of each Windows pipe are initially non-inheritable. Only the
+three child ends are duplicated as inheritable, after launch preparation.
+The SDK passes those duplicates in the handle list and closes them as soon
+as `CreateProcessW` returns, including on failure. Windows can still copy a
+duplicate to an unrelated child whose inherit-all creation overlaps the
+window from the first duplication to the last close. The SDK cannot use
+.NET's private process-start lock, and even that lock would not cover
+arbitrary native callers.
+
 The spec does not give a catalog string for an absent executable; the SDK
 reports a `GalaxyStartupException` explaining how to supply the path. Bundled
 discovery and the public start/handshake are not part of this slice.

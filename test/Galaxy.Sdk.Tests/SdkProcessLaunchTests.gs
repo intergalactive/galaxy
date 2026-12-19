@@ -1,6 +1,7 @@
 package Galaxy.Sdk.Tests
 
 import Galaxy.Sdk
+import Galaxy.Testing.Common
 import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Generic
@@ -48,6 +49,11 @@ public class SdkProcessLaunchTests {
     @Fact
     public async func StdioLaunchUsesTheSelectedEnvironmentAndPipes() Task {
         await RunSpawnProbeAsync("--sdk-stdio-launch")
+    }
+
+    @OsFact(TestOs.Windows, "Needs Windows inherit-all process creation.")
+    public async func WindowsInheritAllLaunchBeforeDuplicationDoesNotDelayEof() Task {
+        await RunSpawnProbeAsync("--sdk-inherit-all")
     }
 
     @Fact

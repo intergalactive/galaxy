@@ -25,24 +25,23 @@ internal class SdkStdioChild : IDisposable {
     }
 
     shared {
-        internal func Start(launch SdkProcessLaunch) SdkStdioChild {
+        internal func Start(launch SdkProcessLaunch, beforeWindowsDuplicate Action? = nil) SdkStdioChild {
             let windows = OptionCollections.WindowsEnvironment
-            let inheritance = windows ? HandleInheritability.Inheritable : HandleInheritability.None
             var input AnonymousPipeServerStream? = nil
             var output AnonymousPipeServerStream? = nil
             var error AnonymousPipeServerStream? = nil
             var process SafeFileHandle? = nil
             var pid = -1
             try {
-                let stdin = AnonymousPipeServerStream(PipeDirection.Out, inheritance)
+                let stdin = AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.None)
                 input = stdin
-                let stdout = AnonymousPipeServerStream(PipeDirection.In, inheritance)
+                let stdout = AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None)
                 output = stdout
-                let stderr = AnonymousPipeServerStream(PipeDirection.In, inheritance)
+                let stderr = AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None)
                 error = stderr
                 if windows {
                     let (id, handle) = SdkWindowsStdio.Spawn(launch, stdin.ClientSafePipeHandle,
-                        stdout.ClientSafePipeHandle, stderr.ClientSafePipeHandle)
+                        stdout.ClientSafePipeHandle, stderr.ClientSafePipeHandle, beforeWindowsDuplicate)
                     pid = id
                     process = handle
                 } else {

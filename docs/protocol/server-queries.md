@@ -12,3 +12,13 @@ These stable server-scoped JSON-RPC methods do not require a session.
 string. To verify `digest`, hash the UTF-8 bytes of that value as they appear
 in the response, without reformatting, and prepend `sha256:` to the lowercase
 hex digest.
+
+## Shut down an owned runtime
+
+`runtime.shutdown` accepts `{}` or `{ "force": true }` and returns `{}` after
+cleanup. Outside a daemon, `force` has no effect. During shutdown preparation
+`status.get` still works, but `ping` returns `-32000` (`SERVER_SHUTTING_DOWN`).
+Concurrent calls share cleanup; a failed shutdown can be retried.
+
+An in-process runtime does not exit the embedding process. After receiving the
+reply, the embedder closes its connections and releases the host.

@@ -49,7 +49,7 @@ internal class HostEventBus {
         }
     }
 
-    internal func Detach(subscriber EngineHostEvents) {
+    internal func Detach(subscriber EngineHostEvents, drain bool) {
         lock gate {
             if Object.ReferenceEquals(processDefault, subscriber) {
                 processDefault = nil
@@ -57,7 +57,8 @@ internal class HostEventBus {
                 let _ = isolated.Remove(subscriber.Origin)
             }
         }
-        subscriber.Dispose()
+        if drain { subscriber.SealForFlush() }
+        else { subscriber.Dispose() }
     }
 
     internal func IsAddressed(subscriber EngineHostEvents) bool {
@@ -161,6 +162,7 @@ internal class EngineHostEvents : IDisposable {
     internal func TryPublishRuntimeLog(sessionId string, safeId string, payload []uint8) bool {
         guard let sink = logs else { return false }
         if !engine.Process.HostEvents.TryAddressLog(this) { return false }
+        // Accepted logs belong to the host before the session can close.
         return engine.TryOfferSessionLog(sessionId, sink, safeId, payload)
     }
 
@@ -210,6 +212,21 @@ internal class EngineHostEvents : IDisposable {
 
     internal func WaitForShutdownAsync(clock TimeProvider) Task ->
         tasks.ShutdownAsync(TimeSpan.FromSeconds(30), clock)
+
+    internal func SealForFlush() {
+        let _ = queue.Writer.TryComplete()
+    }
+
+    internal func DrainPendingAsync(token CancellationToken) Task {
+        let barrier = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        if Schedule(() -> barrier.SetResult()) { return barrier.Task.WaitAsync(token) }
+        return pump.Completion.WaitAsync(token)
+    }
+
+    internal func FlushAsync(timeout TimeSpan, clock TimeProvider) Task {
+        SealForFlush()
+        return pump.Completion.WaitAsync(timeout, clock)
+    }
 
     public func Dispose() {
         let _ = queue.Writer.TryComplete()

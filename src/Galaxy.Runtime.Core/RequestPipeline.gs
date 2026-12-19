@@ -35,6 +35,7 @@ internal class RequestDispatch {
     private let preserveResultBytes bool
     private var sealedDispatch bool
     internal prop HandshakeReply ConnectResult?
+    internal prop SessionLease AdmissionLease?
 
     internal init(preserveResultBytes bool = false) {
         this.preserveResultBytes = preserveResultBytes
@@ -66,7 +67,7 @@ internal class RequestDispatch {
     }
 
     internal func CompleteAsync(connection ConnectionScope, request JsonRpcMessage, result JsonElement, error RequestErrorEnvelope?,
-                                publish Func[ReadOnlyMemory[uint8], IReadOnlyList[ReadOnlyMemory[uint8]]?, bool],
+                                publish Func[ReadOnlyMemory[uint8], IReadOnlyList[ReadOnlyMemory[uint8]]?, bool, bool],
                                 token CancellationToken) Task {
         lock gate { sealedDispatch = true }
         var enqueued bool
@@ -76,10 +77,10 @@ internal class RequestDispatch {
                 let router = connection.Engine.Router
                 handshake.Features = List[string](if connection.HasExperimentalOptIn { router.Features } else { router.StableFeatures })
                 let response = JsonSerializer.SerializeToElement(handshake, RpcJsonContext.Default.ConnectResult)
-                enqueued = publish(WriteResponse(request, response, nil), notifications)
+                enqueued = publish(WriteResponse(request, response, nil), notifications, true)
             }
         } else {
-            enqueued = publish(WriteResponse(request, result, error), error == nil ? notifications : nil)
+            enqueued = publish(WriteResponse(request, result, error), error == nil ? notifications : nil, false)
         }
         if !enqueued || error != nil { return Task.CompletedTask }
         return RunPostWorkAsync(token)
@@ -285,10 +286,14 @@ internal class RequestPipeline {
                     }
                 }
             }
+            let onFlushed Action? = if error == nil && !connection.IsDirect &&
+                request.Method == ServerShutdown.Method && engine.Queries != nil { engine.Shutdown.MarkReplyFlushed } else { nil }
             await dispatch.CompleteAsync(connection, request.Message, result, error,
-                (body, notifications) -> connection.FinishInbound(id, lifetime, outbound, body, retained, notifications),
+                (body, notifications, handshakeReply) -> connection.FinishInbound(id, lifetime, outbound, body,
+                    retained, notifications, onFlushed, handshakeReply),
                 connection.LifetimeToken).ConfigureAwait(false)
         } finally {
+            dispatch.SessionLease?.Dispose()
             connection.RemoveInbound(id, lifetime)
             Release(request, retained)
         }
@@ -304,6 +309,9 @@ internal class RequestPipeline {
             throw RequestRejectedException(RequestStage.Admission, RequestAdmission.Inactive(connection.ConnectionId))
         }
         Reject(RequestStage.Admission, hooks.TokenGate?.Invoke(connection, request))
+        if method == ServerShutdown.Method {
+            Reject(RequestStage.Admission, RequestAdmission.CheckShutdownCaller(connection))
+        }
         let metadata = router.FindInbound(method)
         Reject(RequestStage.Admission, RequestAdmission.CheckAccess(connection, metadata))
         if metadata != nil && !connection.IsDirect {
@@ -342,11 +350,11 @@ internal class RequestPipeline {
             }
             return InvokeBodyAsync(connection, method, parameters, token)
         }
-        return InvokeSessionAsync(connection, request, metadata, lifetime, admission, token)
+        return InvokeSessionAsync(connection, request, metadata, dispatch, lifetime, admission, token)
     }
 
     private async func InvokeSessionAsync(connection ConnectionScope, request Request, metadata NativeContractRoute,
-        lifetime InboundRequestLifetime, admission CancellationToken, token CancellationToken) Task[JsonElement] {
+        dispatch RequestDispatch, lifetime InboundRequestLifetime, admission CancellationToken, token CancellationToken) Task[JsonElement] {
         let method = request.Method
         Reject(RequestStage.Admission, RequestAdmission.CheckAccess(connection, metadata))
         Reject(RequestStage.Shutdown, RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, request))
@@ -367,15 +375,26 @@ internal class RequestPipeline {
         if let enter = SessionGuard(method, session.Parameters) {
             lease = await enter.Invoke(session.Scope, admission).ConfigureAwait(false)
         }
+        let (bound, admitted) = ResolveGuardedSession(connection, request, metadata, session.Scope, admission, lease)
+        dispatch.SessionLease = admitted
         using let held = lease
-        let bound = ResolveActiveSession(connection, request, metadata, session.Scope, admission)
         lifetime.EnterHandler(token)
-        let result = await InvokeResultAsync(bound.Invoke(session.Scope, session.Parameters, token), method).ConfigureAwait(false)
+        let result = await InvokeResultAsync(bound.Invoke(connection, session.Scope, session.Parameters, token), method).ConfigureAwait(false)
         return result
     }
 
+    private func ResolveGuardedSession(connection ConnectionScope, request Request, metadata NativeContractRoute,
+                                      session SessionScope, token CancellationToken, guardLease IDisposable?) (BoundRoute, AdmissionLease?) {
+        try {
+            return ResolveActiveSession(connection, request, metadata, session, token)
+        } catch (Exception) {
+            guardLease?.Dispose()
+            rethrow
+        }
+    }
+
     private func ResolveActiveSession(connection ConnectionScope, request Request, metadata NativeContractRoute,
-                                      session SessionScope, token CancellationToken) BoundRoute {
+                                      session SessionScope, token CancellationToken) (BoundRoute, AdmissionLease?) {
         let method = request.Method
         lock engine.SessionGate {
             token.ThrowIfCancellationRequested()
@@ -395,7 +414,9 @@ internal class RequestPipeline {
                 throw RequestRejectedException(RequestStage.Routing, RequestAdmission.Unhandled(method))
             }
             session.TouchActivityLocked()
-            return bound
+            let admitted = session.TryLeaseRequest(connection.MatchesSettlement(request)) ??
+                throw RequestRejectedException(RequestStage.Shutdown, RequestAdmission.ShuttingDown())
+            return (bound, admitted)
         }
     }
 

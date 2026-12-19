@@ -26,9 +26,9 @@ internal sealed class NativeResult : NativeDispatch {
 }
 
 internal data class BoundRoute(Metadata NativeContractRoute?, Handler NativeHandler?) {
-    internal func Invoke(session SessionScope?, args JsonElement, token CancellationToken) NativeDispatch {
+    internal func Invoke(connection ConnectionScope, session SessionScope?, args JsonElement, token CancellationToken) NativeDispatch {
         if let native = Handler {
-            return NativeResult(native.Body(session, if Metadata?.DeclaresParams == false { default(JsonElement) } else { args }, token))
+            return NativeResult(native.Body(connection, session, if Metadata?.DeclaresParams == false { default(JsonElement) } else { args }, token))
         }
         return NativeEngine(Metadata!!)
     }

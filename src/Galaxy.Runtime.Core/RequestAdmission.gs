@@ -15,6 +15,12 @@ internal shared class RequestAdmission {
     internal func Inactive(number uint32) RequestErrorEnvelope -> RequestErrorEnvelope(RequestErrorCode.ConnectionInactive,
         InterfaceStrings.Format("SX-002", []StringSlot{StringSlot("n", number.ToString(CultureInfo.InvariantCulture))}), nil)
 
+    internal func AuthenticationRequired() RequestErrorEnvelope ->
+        RequestErrorEnvelope(RequestErrorCode.AuthenticationRequired, "AUTHENTICATION_REQUIRED", nil)
+
+    internal func CheckShutdownCaller(connection ConnectionScope) RequestErrorEnvelope? ->
+        if connection.PassesShutdownTokenGate { nil } else { AuthenticationRequired() }
+
     internal func CheckAccess(connection ConnectionScope, route NativeContractRoute?) RequestErrorEnvelope? {
         // The generated noExtension flag is retained; extension admission belongs to its owning slice.
         if route?.Access.LocalAuthority == true && !connection.HasLocalAuthority {
@@ -94,16 +100,17 @@ internal shared class RequestAdmission {
     }
 
     internal func CheckShutdown(phase RequestShutdownPhase, connection ConnectionScope, request Request) RequestErrorEnvelope? {
-        let method = request.Method
-        if phase == RequestShutdownPhase.Running ||
-           method == "runtime.shutdown" ||
-           (phase == RequestShutdownPhase.Preparing && (method is "session.detach" or "session.destroy" or "status.get")) ||
-           (method == "session.detach" && connection.SupervisedHost) ||
-           connection.MatchesSettlement(request) {
-            return nil
-        }
-        return RequestErrorEnvelope(RequestErrorCode.ShuttingDown, "SERVER_SHUTTING_DOWN", nil)
+        let error = CheckShutdown(phase, connection, request.Method)
+        return if error == nil || connection.MatchesSettlement(request) { nil } else { error }
     }
+
+    internal func CheckShutdown(phase RequestShutdownPhase, connection ConnectionScope, method string) RequestErrorEnvelope? ->
+        if phase == RequestShutdownPhase.Running || method == ServerShutdown.Method ||
+           (phase == RequestShutdownPhase.Preparing && (method is "session.detach" or "session.destroy" or "status.get")) ||
+           (method == "session.detach" && connection.SupervisedHost) { nil } else { ShuttingDown() }
+
+    internal func ShuttingDown() RequestErrorEnvelope ->
+        RequestErrorEnvelope(RequestErrorCode.ShuttingDown, "SERVER_SHUTTING_DOWN", nil)
 
     internal func Unhandled(method string) RequestErrorEnvelope -> RequestErrorEnvelope(RequestErrorCode.MethodNotFound,
         InterfaceStrings.Format("S02-003", []StringSlot{StringSlot("method", method)}), nil)

@@ -116,6 +116,18 @@
             "schema": { "type": "object", "x-raw-json": true }
           }
         }
+      },
+      "shutdown": {
+        "rpcMethod": "runtime.shutdown",
+        "description": "Shut down the runtime after disposing its sessions.",
+        "stability": "stable",
+        "feature": "core",
+        "access": { "noExtension": true },
+        "params": {
+          "type": "object",
+          "properties": { "force": { "type": "boolean" } }
+        },
+        "result": { "type": "object" }
       }
     }
   },

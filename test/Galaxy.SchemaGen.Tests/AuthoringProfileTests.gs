@@ -10,6 +10,38 @@ import Xunit
 public class AuthoringProfileTests {
     private const EventBase string = "{\"$$ref\":\"#/definitions/SessionEventEnvelope\"}"
 
+    @Theory
+    @InlineData("\"description\":\"Untyped\"")
+    @InlineData("\"type\":\"object\",\"not\":{\"type\":\"null\"}")
+    @InlineData("\"type\":\"object\",\"$$ref\":\"urn:galaxy:test:unavailable\"")
+    @InlineData("\"type\":\"object\",\"$$id\":\"preview/opaque.json\"")
+    @InlineData("\"type\":\"object\",\"properties\":{\"nested\":{\"$$id\":\"nested.json\",\"type\":\"string\"}}")
+    @InlineData("\"type\":\"object\",\"allOf\":[{\"type\":\"object\"}]")
+    @InlineData("\"type\":\"object\",\"anyOf\":[{\"type\":\"object\"}]")
+    @InlineData("\"type\":\"object\",\"oneOf\":[{\"type\":\"object\"}]")
+    public func AnnotatedReferencedBranchesMustHaveADecidableNullType(assertion string) {
+        using let fixture = SchemaFixture()
+        fixture.Api["$$defs"] = JsonNode.Parse(
+            "{\"OpaquePreview\":{\"x-raw-json\":true,\"x-stability\":\"experimental\"," + assertion + "}}")
+        let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"preview\":{\"anyOf\":[" +
+            "{\"$$ref\":\"#/$$defs/OpaquePreview\"},{\"type\":\"null\"}]}}}")
+        fixture.Save()
+        Assert.Equal("SG028 api.schema.json#/server/session.choose/params/properties/preview/anyOf/0: " +
+            "annotate the property or give the branch an explicit type", Assert.Single(SchemaLint.Check(fixture.Dir)))
+    }
+
+    @Fact
+    public func InlineFeatureAnnotationOnAnUntypedOpaqueBranchIsRejected() {
+        using let fixture = SchemaFixture()
+        let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
+        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"preview\":{\"x-raw-json\":true,\"oneOf\":[" +
+            "{\"not\":{\"type\":\"null\"},\"x-feature\":\"sessions\"},{\"type\":\"null\"}]}}}")
+        fixture.Save()
+        Assert.Equal("SG028 api.schema.json#/server/session.choose/params/properties/preview/oneOf/0: " +
+            "annotate the property or give the branch an explicit type", Assert.Single(SchemaLint.Check(fixture.Dir)))
+    }
+
     private func EnvelopeFixture(path string) JsonNode {
         let root = JsonNode.Parse(File.ReadAllText(path))!!
         let definitions = root["definitions"]!!.AsObject()

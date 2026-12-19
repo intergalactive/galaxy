@@ -17,14 +17,13 @@ public class GenerationTests {
     @Fact
     public func NativeAdmissionMetadataIncludesAnnotatedReferencedUnionMembers() {
         using let schema = SchemaFixture()
-        schema.Api["definitions"]!!["Normal"] = JsonNode.Parse(
-            "{\"type\":\"object\",\"required\":[\"kind\"],\"properties\":{\"kind\":{\"const\":\"normal\"}}}")
-        schema.Api["definitions"]!!["Preview"] = JsonNode.Parse(
-            "{\"type\":\"object\",\"required\":[\"kind\"],\"x-stability\":\"experimental\",\"x-feature\":\"sessions\"," +
-            "\"properties\":{\"kind\":{\"const\":\"preview\"}}}")
+        schema.Api["$$defs"] = JsonNode.Parse(
+            "{\"Normal\":{\"type\":\"object\",\"required\":[\"kind\"],\"properties\":{\"kind\":{\"const\":\"normal\"}}}," +
+            "\"Preview\":{\"type\":\"object\",\"required\":[\"kind\"],\"x-stability\":\"experimental\",\"x-feature\":\"sessions\"," +
+            "\"properties\":{\"kind\":{\"const\":\"preview\"}}}}")
         let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
         leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"options\":{\"oneOf\":[" +
-            "{\"$$ref\":\"#/definitions/Normal\"},{\"$$ref\":\"#/definitions/Preview\"}]}}}")
+            "{\"$$ref\":\"#/$$defs/Normal\"},{\"$$ref\":\"#/$$defs/Preview\"}]}}}")
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
@@ -38,12 +37,12 @@ public class GenerationTests {
     public func NativeAdmissionMetadataDistinguishesNullableReferencesFromSeparateNullArms() {
         using let schema = SchemaFixture()
         AddDefinitions(schema, "{\"NullablePreview\":{\"type\":[\"string\",\"null\"],\"x-stability\":\"experimental\"}," +
-            "\"PreviewAlias\":{\"$$ref\":\"#/definitions/NullablePreview\"}," +
-            "\"PreviewText\":{\"type\":\"string\",\"x-stability\":\"experimental\"}}")
+            "\"PreviewAlias\":{\"$$ref\":\"#/definitions/NullablePreview\"}}")
+        schema.Api["$$defs"] = JsonNode.Parse("{\"PreviewText\":{\"type\":\"string\",\"x-stability\":\"experimental\"}}")
         let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
         leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{" +
             "\"nullablePreview\":{\"$$ref\":\"#/definitions/PreviewAlias\"}," +
-            "\"optionalPreview\":{\"anyOf\":[{\"$$ref\":\"#/definitions/PreviewText\"},{\"type\":\"null\"}]}}}")
+            "\"optionalPreview\":{\"anyOf\":[{\"$$ref\":\"#/$$defs/PreviewText\"},{\"type\":\"null\"}]}}}")
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
@@ -58,18 +57,15 @@ public class GenerationTests {
     }
 
     @Theory
-    @InlineData("\"type\":\"object\"", true)
-    @InlineData("\"not\":{\"type\":\"null\"}", true)
-    @InlineData("\"$$ref\":\"urn:galaxy:test:unavailable\",\"type\":\"object\"", true)
-    @InlineData("\"$$ref\":\"urn:galaxy:test:unavailable\"", false)
-    @InlineData("\"$$id\":\"urn:galaxy:test:preview\",\"$$ref\":\"#/$$defs/NonNull\",\"$$defs\":{\"NonNull\":{\"not\":{\"type\":\"null\"}}}", true)
-    @InlineData("\"$$id\":\"preview/opaque.json\",\"$$ref\":\"#/$$defs/NonNull\",\"$$defs\":{\"NonNull\":{\"not\":{\"type\":\"null\"}}}", true)
-    public func NativeAdmissionMetadataHonorsNullExclusionsOnOpaqueBranches(assertion string, excludesNull bool) {
+    @InlineData("\"object\"", true)
+    @InlineData("[\"object\",\"null\"]", false)
+    public func NativeAdmissionMetadataUsesExplicitOpaqueBranchType(type string, excludesNull bool) {
         using let schema = SchemaFixture()
-        AddDefinitions(schema, "{\"OpaquePreview\":{\"x-raw-json\":true,\"x-stability\":\"experimental\"," + assertion + "}}")
+        schema.Api["$$defs"] = JsonNode.Parse(
+            "{\"OpaquePreview\":{\"x-raw-json\":true,\"x-stability\":\"experimental\",\"type\":$type}}")
         let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
         leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{" +
-            "\"opaquePreview\":{\"anyOf\":[{\"$$ref\":\"#/definitions/OpaquePreview\"},{\"type\":\"null\"}]}}}")
+            "\"opaquePreview\":{\"anyOf\":[{\"$$ref\":\"#/$$defs/OpaquePreview\"},{\"type\":\"null\"}]}}}")
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         Assert.Empty(ContractGenerator.Generate(schema.Dir, output))

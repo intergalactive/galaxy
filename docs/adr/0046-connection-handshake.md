@@ -24,13 +24,16 @@ method names in the schema.
   members, array items and tagged alternatives. Admission uses that metadata
   after token and access checks and before shutdown or dispatch. The first
   experimental field follows generated declaration order; a present `null`
-  is checked against inline and inherited annotations. At generation time,
-  the same JSON Schema validator used by the conformance peer checks whether
-  `null` matches each annotated union branch, including opaque branches. A
-  separate null arm does not inherit annotations from a branch that rejects
-  `null`. Evaluation uses only local schema resources; when it cannot decide,
-  the branch's admission restrictions stay in force. Nested fields use dotted
-  names. The direct in-process door does not require the opt-in.
+  is checked against inline and inherited annotations. The authoring profile
+  ([ADR-0041](0041-contract-schema-authoring-profile.md)) requires an explicit
+  top-level `type` for an `anyOf` or `oneOf` branch with `x-stability` or
+  `x-feature`, including opaque branches. The type can appear on the arm or
+  its direct `#/$defs/…` target. These branches cannot contain an embedded
+  `$id` or use top-level negation, composition, or external references.
+  Annotate the property instead when the branch needs those constructs.
+  Admission skips a branch on `null` only if its explicit type excludes it.
+  Nested fields use dotted names. The direct in-process door does not require
+  the opt-in.
 - The engine computes complete and stable feature lists at registration.
   This build advertises `secrets` only after opt-in. The filter RPC validates
   the entire batch before handing it to the process-owned filter once.

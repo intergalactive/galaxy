@@ -41,7 +41,6 @@ internal class ApiReferences {
     private let schemas Dictionary[JsonElement, ApiPosition] = Dictionary[JsonElement, ApiPosition]()
     private let booleanSchemas HashSet[JsonElement] = HashSet[JsonElement]()
     internal let ContractRoots List[(JsonElement, string)] = List[(JsonElement, string)]()
-    internal let EmbeddedResources List[(JsonElement, string, string)] = List[(JsonElement, string, string)]()
 
     shared {
         internal func IsLocalReference(text string) bool -> text.Length == 0 || text.StartsWith('#')
@@ -51,9 +50,6 @@ internal class ApiReferences {
         positions[path] = node
         let nested = node.ValueKind == JsonValueKind.Object && node.TryGetProperty("$$id", out _)
         let resource = if nested { path } else { parent.Resource }
-        if nested && path != parent.Resource {
-            EmbeddedResources.Add((node, path, parent.Resource))
-        }
         let position = ApiPosition(path, resource, parent.InOpaqueSchema || IsRawJson(node))
         if node.ValueKind == JsonValueKind.Object {
             schemas[node] = position
@@ -115,7 +111,17 @@ internal class ApiReferences {
 
     internal func PathOf(node JsonElement) string -> schemas[node].Path
 
-    internal func ResourceOf(node JsonElement) string -> schemas[node].Resource
+    internal func SchemaSites() IEnumerable[JsonElement] -> schemas.Keys
+
+    internal func ContainsSchemaId(node JsonElement) bool {
+        if Field(node, "$$id").ValueKind != JsonValueKind.Undefined { return true }
+        if schemas.TryGetValue(node, out let position) {
+            for (_, child) in position.Children {
+                if ContainsSchemaId(child) { return true }
+            }
+        }
+        return false
+    }
 
     internal func AllowsUnavailableReference(node JsonElement, text string) bool ->
         !IsLocalReference(text) && schemas.TryGetValue(node, out let position) && position.InOpaqueSchema

@@ -1,6 +1,5 @@
 package Galaxy.Tools.SchemaGen
 
-import Json.Schema
 import System
 import System.Collections.Generic
 import System.IO
@@ -10,15 +9,8 @@ import System.Text.Json
 
 internal class NativeRouterEmitter {
     private let references ApiReferences
-    private let buildOptions BuildOptions = BuildOptions{
-        SchemaRegistry: SchemaRegistry{Fetch: (_, _) -> nil},
-        Dialect: Dialect.Draft201909
-    }
-    private let resourceUris Lazy[Dictionary[string, Uri]]
-
-    internal init(api JsonElement, references ApiReferences) {
+    internal init(references ApiReferences) {
         this.references = references
-        resourceUris = Lazy[Dictionary[string, Uri]](() -> RegisterResources(api))
     }
 
     internal func Emit(methods []RpcLeaf) string {
@@ -102,42 +94,11 @@ internal class NativeRouterEmitter {
     }
 
     private func NullSelector(schema JsonElement) string {
-        try {
-            if (DeclaredTypes.ForWire(references, schema, nil) & DeclaredTypes.Null) == 0 || !MatchesNull(schema) {
-                return ", branchMatch: NativeParamBranchMatch.NonNull"
-            }
-            // The wire-shape hint can still rule out non-null values; it never decides whether null matches.
-            if AnalyzeNull(references, schema, nil, HashSet[(JsonElement, JsonElement?)]()) == NullRule.Only {
-                return ", branchMatch: NativeParamBranchMatch.NullOnly"
-            }
-        } catch (Exception) {
-            // An indeterminate branch keeps its restriction, including for null.
+        return switch AdmissionBranch.Nullability(schema, references) {
+            case NullRule.Excluded: ", branchMatch: NativeParamBranchMatch.NonNull"
+            case NullRule.Only: ", branchMatch: NativeParamBranchMatch.NullOnly"
+            default: ""
         }
-        return ""
-    }
-
-    private func RegisterResources(api JsonElement) Dictionary[string, Uri] {
-        let paths = Dictionary[string, Uri](StringComparer.Ordinal)
-        let rootPath = references.PathOf(api)
-        let retrievalUri = Uri("https://galaxy.invalid/api.schema.json")
-        let rootUri = Uri(retrievalUri, Text(api, "$$id"))
-        buildOptions.SchemaRegistry.Register(JsonElementBaseDocument(api, rootUri))
-        paths.Add(rootPath, rootUri)
-        for (resource, path, parent) in references.EmbeddedResources {
-            if paths.TryGetValue(parent, out let baseUri) && Uri.TryCreate(baseUri, Text(resource, "$$id"), out let uri) {
-                buildOptions.SchemaRegistry.Register(JsonElementBaseDocument(resource, uri))
-                paths.Add(path, uri)
-            }
-        }
-        return paths
-    }
-
-    private func MatchesNull(schema JsonElement) bool {
-        let resource = references.ResourceOf(schema)
-        let path = references.PathOf(schema)
-        let pointer = string.Join("/", path.Substring(resource.Length).Split('/').Select(Uri.EscapeDataString))
-        let branch = JsonSchemaBuilder().Ref(Uri(resourceUris.Value[resource], "#$pointer")).Build(buildOptions)
-        return branch.Evaluate(JsonElement.Parse("null"), EvaluationOptions{OutputFormat: OutputFormat.Flag}).IsValid
     }
 
     private func Tag(schema JsonElement, references ApiReferences, seen HashSet[JsonElement]) (string?, string?) {

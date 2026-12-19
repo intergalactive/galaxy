@@ -2,140 +2,198 @@ package Galaxy.Base.Redaction
 
 import System
 import System.Collections.Generic
+import System.Text
 
-internal data struct ClientHash(First uint64, Second uint64) {
-    shared {
-        private const prime uint64 = (1UL << 61) - 1UL
-        private let a uint64 = uint64(Random.Shared.NextInt64(2L, int64(prime)))
-        private let b uint64 = uint64(Random.Shared.NextInt64(2L, int64(prime)))
-
-        private func Reduce(value uint64) uint64 {
-            return if value >= prime { value - prime } else { value }
-        }
-
-        private func Multiply(x uint64, y uint64) uint64 {
-            let high = Math.BigMul(x, y, out let low)
-            // Fold a 122-bit product using 2^61 == 1 modulo the prime.
-            return Reduce((low & prime) + ((high << 3) | (low >> 61)))
-        }
-
-        internal func Power(length int32) ClientHash {
-            var n = length
-            var x = a
-            var y = b
-            var first = 1UL
-            var second = 1UL
-            while n != 0 {
-                if (n & 1) != 0 {
-                    first = Multiply(first, x)
-                    second = Multiply(second, y)
-                }
-                x = Multiply(x, x)
-                y = Multiply(y, y)
-                n = n >> 1
-            }
-            return ClientHash(first, second)
-        }
-    }
-
-    internal func Append(c char) ClientHash {
-        let value = uint64(c) + 1UL
-        return ClientHash(
-            ClientHash.Reduce(ClientHash.Multiply(First, ClientHash.a) + value),
-            ClientHash.Reduce(ClientHash.Multiply(Second, ClientHash.b) + value))
-    }
-
-    internal func Suffix(prefix ClientHash, power ClientHash) ClientHash {
-        return ClientHash(
-            ClientHash.Reduce(First + ClientHash.prime - ClientHash.Multiply(prefix.First, power.First)),
-            ClientHash.Reduce(Second + ClientHash.prime - ClientHash.Multiply(prefix.Second, power.Second)))
-    }
+internal data struct ClientForm(Text string, Id int32)
+internal data struct ClientTerminal(State int32, Form int32) {
+    internal prop Owner int32 -> Form / 2
 }
 
-internal class ClientLiteral {
-    internal let Text string
-    internal let Hash ClientHash
-
-    internal init(text string) {
-        Text = text
-        var hash = ClientHash(0UL, 0UL)
-        for c in text {
-            hash = hash.Append(c)
-        }
-        Hash = hash
-    }
-
-    internal func Period() int32 {
-        let prefixes = [Text.Length]int32
-        var prefix = 0
-        for i in 1 ... Text.Length {
-            while prefix != 0 && Text[prefix] != Text[i] {
-                prefix = prefixes[prefix - 1]
-            }
-            if Text[prefix] == Text[i] {
-                prefix++
-            }
-            prefixes[i] = prefix
-        }
-        return Text.Length - prefix
-    }
-}
-
-internal data struct OwnedLiteral(Literal ClientLiteral, Owner int32)
-
-internal class ClientLength {
-    internal let Length int32
-    internal let FirstOwner int32
-    internal let Power ClientHash
-    private let matches Dictionary[ClientHash, List[OwnedLiteral]] = Dictionary[ClientHash, List[OwnedLiteral]]()
-
-    internal init(length int32, owner int32) {
-        Length = length
-        FirstOwner = owner
-        Power = ClientHash.Power(length)
-    }
-
-    internal func Add(literal ClientLiteral, owner int32) {
-        if matches.TryGetValue(literal.Hash, out let entries) {
-            for entry in entries {
-                if entry.Literal.Text == literal.Text {
-                    return
-                }
-            }
-            entries.Add(OwnedLiteral(literal, owner))
-        } else {
-            matches.Add(literal.Hash, List[OwnedLiteral](){OwnedLiteral(literal, owner)})
-        }
-    }
-
-    internal func Hit(window ClientWindow, end int64, activation List[int64]?) bool {
-        if matches.TryGetValue(window.Hash(Length, Power), out let entries) {
-            for entry in entries {
-                if (activation == nil || end - Length >= activation[entry.Owner]) && window.Verify(entry.Literal) {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-}
-
+// Preorder numbering makes the first child implicit. Only branches (at most
+// one less than the number of spellings) need a sorted child list.
 internal class ClientShardIndex {
-    private let byLength Dictionary[int32, ClientLength] = Dictionary[int32, ClientLength]()
-    internal let Groups List[ClientLength] = List[ClientLength]()
-    private var longest int32 = 0
-    internal prop Longest int32 -> longest
+    internal const BlockSize int32 = 128
+    internal const Checkpoint int32 = 128
+    private const FollowMask uint32 = (1U << 22) - 1U
+    private const ChildFlag uint32 = 1U << 30
+    private const BranchFlag uint32 = 1U << 31
 
-    internal func Add(literal ClientLiteral, owner int32) {
-        let length = literal.Text.Length
-        longest = Math.Max(longest, length)
-        if byLength.TryGetValue(length, out let group) {
-            group.Add(literal, owner)
+    private let links []uint32
+    private let labels []char
+    private let depths []uint16
+    private let outputs []uint16
+    private let branches List[List[int32]] = List[List[int32]]()
+    private let terminals List[ClientTerminal] = List[ClientTerminal](){ClientTerminal(0, 0)}
+    private let ascii []int32 = [128]int32
+    private let checkpoints List[[]int32]
+    private let firstForm int32
+    internal let Longest int32
+    internal prop States int32 -> links.Length
+    internal prop StateBytes int64 -> int64(links.Length) * 10L
+    internal prop TerminalCount int32 -> terminals.Count
+
+    internal init(forms List[ClientForm], firstOwner int32) {
+        forms.Sort((a, b) -> string.CompareOrdinal(a.Text, b.Text))
+        var previous = ""
+        var size = 1
+        var longest = 0
+        for form in forms {
+            size += form.Text.Length - SharedPrefix(previous, form.Text)
+            longest = Math.Max(longest, form.Text.Length)
+            previous = form.Text
+        }
+        Longest = longest
+        links = [size]uint32
+        labels = [size]char
+        depths = [size]uint16
+        outputs = [size]uint16
+        firstForm = 2 * firstOwner
+        checkpoints = List[[]int32](forms.Count)
+        for _ in forms {
+            checkpoints.Add([]int32{})
+        }
+        let path = [longest + 1]int32
+        previous = ""
+        var next = 1
+        for form in forms {
+            let prefix = SharedPrefix(previous, form.Text)
+            for i in prefix ... form.Text.Length {
+                AddChild(path[i], next)
+                labels[next] = form.Text[i]
+                depths[next] = uint16(i + 1)
+                path[i + 1] = next
+                next++
+            }
+            let terminal = path[form.Text.Length]
+            let points = [form.Text.Length / Checkpoint + 1]int32
+            for i in 1 ... points.Length {
+                points[i] = path[i * Checkpoint]
+            }
+            checkpoints[form.Id - firstForm] = points
+            let id = int32(outputs[terminal])
+            if id == 0 {
+                outputs[terminal] = uint16(terminals.Count)
+                terminals.Add(ClientTerminal(terminal, form.Id))
+            } else if form.Id < terminals[id].Form {
+                terminals[id] = ClientTerminal(terminal, form.Id)
+            }
+            previous = form.Text
+        }
+        LinkFailures()
+    }
+
+    private func SharedPrefix(a string, b string) int32 {
+        let end = Math.Min(a.Length, b.Length)
+        var i = 0
+        while i < end && a[i] == b[i] {
+            i++
+        }
+        return i
+    }
+
+    private func AddChild(parent int32, child int32) {
+        let link = links[parent]
+        if (link & ChildFlag) == 0 {
+            links[parent] = ChildFlag
+        } else if (link & BranchFlag) == 0 {
+            links[parent] = link | BranchFlag | (uint32(branches.Count) << 22)
+            branches.Add(List[int32](){parent + 1, child})
         } else {
-            let created = ClientLength(length, owner)
-            created.Add(literal, owner)
-            byLength.Add(length, created)
-            Groups.Add(created)
+            Children(link).Add(child)
+        }
+    }
+
+    private func Children(link uint32) List[int32] -> branches[int32((link >> 22) & 255U)]
+    private func Failure(state int32) int32 -> int32(links[state] & FollowMask)
+    internal func Depth(state int32) int32 -> int32(depths[state])
+    internal func Output(state int32) int32 -> int32(outputs[state])
+    internal func Term(id int32) ClientTerminal -> terminals[id]
+    internal func Suffix(id int32) int32 -> Output(Failure(Term(id).State))
+    internal func Waypoint(form int32, depth int32) int32 -> checkpoints[form - firstForm][depth / Checkpoint]
+
+    internal func Anchor(state int32) int32 {
+        // The first terminal at or after a preorder state is its descendant.
+        var lo = 1
+        var hi = terminals.Count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if terminals[mid].State < state {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return terminals[lo].Form
+    }
+
+    private func Child(state int32, c char) int32 {
+        let link = links[state]
+        if (link & ChildFlag) == 0 {
+            return 0
+        }
+        if (link & BranchFlag) == 0 {
+            return if labels[state + 1] == c { state + 1 } else { 0 }
+        }
+        let children = Children(link)
+        var lo = 0
+        var hi = children.Count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let child = children[mid]
+            if labels[child] == c {
+                return child
+            }
+            if labels[child] < c {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return 0
+    }
+
+    internal func Step(state int32, c char, ref steps int64) int32 {
+        var current = state
+        while current != 0 {
+            steps++
+            let child = Child(current, c)
+            if child != 0 {
+                return child
+            }
+            current = Failure(current)
+        }
+        steps++
+        return if int32(c) < ascii.Length { ascii[int32(c)] } else { Child(0, c) }
+    }
+
+    private func Link(queue Queue[int32], parent int32, child int32) {
+        if parent != 0 {
+            var unused = 0L
+            let failure = Step(Failure(parent), labels[child], ref unused)
+            links[child] = links[child] | uint32(failure)
+            if outputs[child] == 0 {
+                outputs[child] = outputs[failure]
+            }
+        }
+        queue.Enqueue(child)
+    }
+
+    private func LinkFailures() {
+        for i in 0 ... ascii.Length {
+            ascii[i] = Child(0, char(i))
+        }
+        let queue = Queue[int32]()
+        queue.Enqueue(0)
+        while queue.Count != 0 {
+            let parent = queue.Dequeue()
+            let link = links[parent]
+            if (link & BranchFlag) != 0 {
+                for child in Children(link) {
+                    Link(queue, parent, child)
+                }
+            } else if (link & ChildFlag) != 0 {
+                Link(queue, parent, parent + 1)
+            }
         }
     }
 }
@@ -143,161 +201,337 @@ internal class ClientShardIndex {
 internal data class ClientShard(Start int32, Count int32, Index ClientShardIndex)
 internal data class ClientMatcher(Shards []ClientShard, Count int32, Longest int32)
 
-// One bounded history per scan. Fingerprints select candidates, never matches.
-internal class ClientWindow {
-    private data struct Verified(End int64, Period int32)
+// A merged shard can include suffixes that were not registered at the first
+// character. Blocks cache the earliest eligible end of 2^k output links.
+internal class ClientOutputGate {
+    private let jumps List[[]int32] = List[[]int32]()
+    private let earliest List[[]int64] = List[[]int64]()
 
+    internal init(index ClientShardIndex, activation List[int64]) {
+        let size = index.TerminalCount
+        let next = [size]int32
+        let deadlines = [size]int64
+        deadlines[0] = int64.MaxValue
+        for id in 1 ... size {
+            let term = index.Term(id)
+            next[id] = index.Suffix(id)
+            deadlines[id] = activation[term.Owner] + index.Depth(term.State)
+        }
+        jumps.Add(next)
+        earliest.Add(deadlines)
+        var width = 2
+        while width < size {
+            let prev = jumps[jumps.Count - 1]
+            let minimum = earliest[earliest.Count - 1]
+            let jump = [size]int32
+            let eligible = [size]int64
+            eligible[0] = int64.MaxValue
+            for id in 1 ... size {
+                jump[id] = prev[prev[id]]
+                eligible[id] = Math.Min(minimum[id], minimum[prev[id]])
+            }
+            jumps.Add(jump)
+            earliest.Add(eligible)
+            width *= 2
+        }
+    }
+
+    internal func Find(first int32, end int64, ref visits int64) int32 {
+        var id = first
+        var level = jumps.Count - 1
+        while id != 0 && level >= 0 {
+            visits++
+            if earliest[level][id] > end {
+                id = jumps[level][id]
+            }
+            level--
+        }
+        return id
+    }
+}
+
+internal class ClientCursor {
+    internal let Start int32
+    internal let Count int32
+    internal var Raw int32 = 0
+    internal var Decoded int32 = 0
+    internal var RawDepth int32 = 0
+    internal var DecodedDepth int32 = 0
+    internal var RawAnchor int32 = 0
+    internal var DecodedAnchor int32 = 0
+    internal var RawGate ClientOutputGate? = nil
+    internal var DecodedGate ClientOutputGate? = nil
+
+    internal init(shard ClientShard) {
+        Start = shard.Start
+        Count = shard.Count
+    }
+}
+
+// Map decoded code units to original offsets, including partial escaped
+// prefixes across writes. Invalid escapes break the decoded view, not raw.
+internal class ClientEscapeView {
     private var chars []char = []char{}
-    private var hashes []ClientHash = []ClientHash{}
-    private var position int64 = 0
-    private let verified Dictionary[ClientLiteral, Verified] = Dictionary[ClientLiteral, Verified]()
+    private var starts []int64 = []int64{}
+    private var escape int32 = 0
+    private var value int32 = 0
+    private var start int64 = 0
+    internal var Position int64 = 0
+    internal var PendingStart int64 = -1
+    internal var Reset bool = false
+    internal var Character char = char(0)
     internal prop Capacity int32 -> chars.Length
-    internal var Compared int64 = 0
 
     private func Slot(offset int64) int32 -> int32(offset & int64(chars.Length - 1))
+    internal func StartAt(position int64) int64 -> starts[Slot(position)]
+    internal func At(position int64) char -> chars[Slot(position)]
 
     internal func Reserve(length int32) {
-        if chars.Length > length {
+        if chars.Length >= length {
             return
         }
         var capacity = 1
-        while capacity <= length {
+        while capacity < length {
             capacity *= 2
         }
         let nextChars = [capacity]char
-        let nextHashes = [capacity]ClientHash
+        let nextStarts = [capacity]int64
         if chars.Length != 0 {
-            var offset = Math.Max(0L, position - chars.Length + 1)
-            while offset <= position {
-                let old = Slot(offset)
-                let next = int32(offset & int64(capacity - 1))
-                nextChars[next] = chars[old]
-                nextHashes[next] = hashes[old]
-                offset++
+            var i = Math.Max(0L, Position - chars.Length)
+            while i < Position {
+                let next = int32(i & int64(capacity - 1))
+                nextChars[next] = At(i)
+                nextStarts[next] = StartAt(i)
+                i++
             }
         }
         chars = nextChars
-        hashes = nextHashes
+        starts = nextStarts
     }
 
-    internal func Append(c char) {
-        let hash = hashes[Slot(position)].Append(c)
-        position++
-        let i = Slot(position)
-        chars[i] = c
-        hashes[i] = hash
+    private func Emit(c char, offset int64) bool {
+        let slot = Slot(Position)
+        starts[slot] = offset
+        chars[slot] = c
+        Position++
+        Character = c
+        return true
     }
 
-    internal func Hash(length int32, power ClientHash) ClientHash {
-        return hashes[Slot(position)].Suffix(hashes[Slot(position - length)], power)
-    }
-
-    internal func Verify(literal ClientLiteral) bool {
-        let text = literal.Text
-        let start = position - text.Length
-        var from = 0
-        var period = 0
-        if verified.TryGetValue(literal, out let previous) {
-            period = previous.Period
-            let shift = position - previous.End
-            if shift < text.Length {
-                if period == 0 {
-                    period = literal.Period()
-                    verified[literal] = Verified(previous.End, period)
-                }
-                // A proven periodic overlap need not be compared again.
-                if shift % period == 0 {
-                    from = text.Length - int32(shift)
+    internal func Feed(c char, offset int64) bool {
+        Reset = false
+        if escape == 1 {
+            escape = 0
+            PendingStart = -1
+            switch c {
+                case '"' or '\\' or '/' { return Emit(c, start) }
+                case 'b' { return Emit(char(8), start) }
+                case 'f' { return Emit(char(12), start) }
+                case 'n' { return Emit('\n', start) }
+                case 'r' { return Emit('\r', start) }
+                case 't' { return Emit('\t', start) }
+                case 'u' {
+                    escape = 5
+                    value = 0
+                    PendingStart = start
+                    return false
                 }
             }
-        }
-        for i in from ... text.Length {
-            if chars[Slot(start + i + 1)] != text[i] {
-                Compared += i - from + 1
+            Reset = true
+        } else if escape > 1 {
+            let digit = if c >= '0' && c <= '9' { int32(c) - int32('0') }
+                else if c >= 'a' && c <= 'f' { int32(c) - int32('a') + 10 }
+                else if c >= 'A' && c <= 'F' { int32(c) - int32('A') + 10 } else { -1 }
+            if digit >= 0 {
+                value = (value << 4) + digit
+                escape--
+                if escape == 1 {
+                    escape = 0
+                    PendingStart = -1
+                    return Emit(char(value), start)
+                }
                 return false
             }
+            escape = 0
+            PendingStart = -1
+            Reset = true
         }
-        Compared += text.Length - from
-        verified[literal] = Verified(position, period)
-        return true
+        if Reset {
+            // Count a barrier for activation offsets captured mid-escape.
+            Position++
+        }
+        if c == '\\' {
+            escape = 1
+            start = offset
+            PendingStart = offset
+            return false
+        }
+        return Emit(c, offset)
     }
 }
 
 internal class ClientScan {
-    private data struct GroupRef(Shard int32, Group int32, Length int32)
-
-    private var window ClientWindow = ClientWindow()
-    private let waiting PriorityQueue[GroupRef, int64] = PriorityQueue[GroupRef, int64]()
-    private let ready List[GroupRef] = List[GroupRef]()
+    private var cursors List[ClientCursor] = List[ClientCursor]()
+    private let rawActivation List[int64] = List[int64]()
+    private let decodedActivation List[int64] = List[int64]()
+    private var decoded ClientEscapeView = ClientEscapeView()
     private var count int32 = 0
-    internal var Probes int64 = 0
-    internal prop Capacity int32 -> window.Capacity
-    internal prop Compared int64 -> window.Compared
+    private var steps int64 = 0
+    private var visits int64 = 0
+    internal prop Steps int64 -> steps
+    internal prop OutputVisits int64 -> visits
+    internal prop Capacity int32 -> decoded.Capacity
+    internal prop CursorCount int32 -> cursors.Count
 
     internal func Clear() {
-        window = ClientWindow()
-        waiting.Clear()
-        ready.Clear()
+        cursors.Clear()
+        rawActivation.Clear()
+        decodedActivation.Clear()
+        decoded = ClientEscapeView()
         count = 0
     }
 
-    internal func Prepare(matcher ClientMatcher, activation List[int64]? = nil, maxLength int32 = int32.MaxValue) {
+    internal func Prepare(matcher ClientMatcher, accepted int64 = 0, pending StringBuilder? = nil,
+            maxLength int32 = int32.MaxValue) {
         if matcher.Count == count {
             return
         }
+        let decodedStart = decoded.Position + (if decoded.PendingStart >= 0 { 1L } else { 0L })
+        while rawActivation.Count < matcher.Count {
+            rawActivation.Add(accepted)
+            decodedActivation.Add(decodedStart)
+        }
         count = matcher.Count
-        waiting.Clear()
-        ready.Clear()
-        var longest = 0
-        // The schedule stores only positions, not shard references. A stream
-        // holds no superseded indexes, nor does an addition replay its tail.
-        for i in 0 ... matcher.Shards.Length {
-            let groups = matcher.Shards[i].Index.Groups
-            for j in 0 ... groups.Count {
-                let group = groups[j]
-                if group.Length > maxLength {
-                    continue
+        decoded.Reserve(Math.Min(maxLength, matcher.Longest))
+        let next = List[ClientCursor]()
+        for shard in matcher.Shards {
+            var sharedCursor ClientCursor? = nil
+            var rawDepth = 0
+            var decodedDepth = 0
+            var rawAnchor = 0
+            var decodedAnchor = 0
+            for old in cursors {
+                if old.Start == shard.Start && old.Count == shard.Count {
+                    sharedCursor = old
+                    break
                 }
-                longest = Math.Max(longest, group.Length)
-                let offset = if activation == nil { 0L } else { activation[group.FirstOwner] }
-                waiting.Enqueue(GroupRef(i, j, group.Length), offset + group.Length)
+                if old.Start >= shard.Start && old.Start < shard.Start + shard.Count {
+                    if old.RawDepth > rawDepth {
+                        rawDepth = old.RawDepth
+                        rawAnchor = old.RawAnchor
+                    }
+                    if old.DecodedDepth > decodedDepth {
+                        decodedDepth = old.DecodedDepth
+                        decodedAnchor = old.DecodedAnchor
+                    }
+                }
             }
-            if longest != 0 {
-                window.Reserve(longest)
-            }
-        }
-    }
-
-    private func Activate(group GroupRef) {
-        var first = 0
-        var end = ready.Count
-        while first < end {
-            let middle = first + (end - first) / 2
-            if ready[middle].Length >= group.Length {
-                first = middle + 1
+            if let same = sharedCursor {
+                next.Add(same)
             } else {
-                end = middle
+                let cursor = ClientCursor(shard)
+                // Map each live prefix through a surviving spelling. Replay
+                // only the part after its last checkpoint, not the full tail.
+                if rawDepth != 0 && pending != nil {
+                    cursor.Raw = shard.Index.Waypoint(rawAnchor, rawDepth)
+                    let tail = pending
+                    for i in tail.Length - rawDepth % ClientShardIndex.Checkpoint ... tail.Length {
+                        cursor.Raw = shard.Index.Step(cursor.Raw, tail[i], ref steps)
+                    }
+                }
+                if decodedDepth != 0 {
+                    cursor.Decoded = shard.Index.Waypoint(decodedAnchor, decodedDepth)
+                    var position = decoded.Position - decodedDepth % ClientShardIndex.Checkpoint
+                    while position < decoded.Position {
+                        cursor.Decoded = shard.Index.Step(cursor.Decoded, decoded.At(position), ref steps)
+                        position++
+                    }
+                }
+                cursor.RawDepth = shard.Index.Depth(cursor.Raw)
+                cursor.DecodedDepth = shard.Index.Depth(cursor.Decoded)
+                next.Add(cursor)
             }
         }
-        ready.Insert(first, group)
+        cursors = next
     }
 
-    internal func Step(matcher ClientMatcher, c char, end int64, activation List[int64]? = nil) int32 {
-        if window.Capacity == 0 {
+    internal func SaveAnchors(matcher ClientMatcher) {
+        for i in 0 ... cursors.Count {
+            let cursor = cursors[i]
+            let index = matcher.Shards[i].Index
+            if cursor.RawDepth != 0 {
+                cursor.RawAnchor = index.Anchor(cursor.Raw)
+            }
+            if cursor.DecodedDepth != 0 {
+                cursor.DecodedAnchor = index.Anchor(cursor.Decoded)
+            }
+        }
+    }
+
+    private func Hit(index ClientShardIndex, cursor ClientCursor, end int64, isDecoded bool) int32 {
+        let state = if isDecoded { cursor.Decoded } else { cursor.Raw }
+        let hit = index.Output(state)
+        if hit == 0 {
             return 0
         }
-        window.Append(c)
-        while waiting.TryPeek(out let group, out let eligibleAt) && eligibleAt <= end {
-            let _ = waiting.Dequeue()
-            Activate(group)
+        let activation = if isDecoded { decodedActivation } else { rawActivation }
+        let term = index.Term(hit)
+        let length = index.Depth(term.State)
+        visits++
+        if end - length >= activation[term.Owner] {
+            return length
         }
-        for item in ready {
-            let group = matcher.Shards[item.Shard].Index.Groups[item.Group]
-            Probes++
-            if group.Hit(window, end, activation) {
-                return group.Length
+        var gate = if isDecoded { cursor.DecodedGate } else { cursor.RawGate }
+        if gate == nil {
+            gate = ClientOutputGate(index, activation)
+            if isDecoded {
+                cursor.DecodedGate = gate
+            } else {
+                cursor.RawGate = gate
             }
         }
-        return 0
+        let eligible = gate.Find(hit, end, ref visits)
+        return index.Depth(index.Term(eligible).State)
+    }
+
+    internal func Step(matcher ClientMatcher, c char, end int64, decode bool = true) int32 {
+        if count == 0 {
+            return 0
+        }
+        let emit = decode && decoded.Feed(c, end - 1)
+        var start = end
+        for i in 0 ... cursors.Count {
+            let cursor = cursors[i]
+            let index = matcher.Shards[i].Index
+            let old = cursor.Raw
+            cursor.Raw = index.Step(old, c, ref steps)
+            cursor.RawDepth = index.Depth(cursor.Raw)
+            start = Math.Min(start, end - Hit(index, cursor, end, false))
+            if decode && decoded.Reset {
+                cursor.Decoded = 0
+                cursor.DecodedDepth = 0
+            }
+            if emit {
+                cursor.Decoded = if cursor.Decoded == old && decoded.Character == c { cursor.Raw }
+                    else { index.Step(cursor.Decoded, decoded.Character, ref steps) }
+                cursor.DecodedDepth = index.Depth(cursor.Decoded)
+                let length = Hit(index, cursor, decoded.Position, true)
+                if length != 0 {
+                    start = Math.Min(start, decoded.StartAt(decoded.Position - length))
+                }
+            }
+        }
+        return int32(end - start)
+    }
+
+    internal func Tail(end int64) int32 {
+        var depth = if decoded.PendingStart < 0 { 0 } else { int32(end - decoded.PendingStart) }
+        for cursor in cursors {
+            depth = Math.Max(depth, cursor.RawDepth)
+            if cursor.DecodedDepth != 0 {
+                depth = Math.Max(depth, int32(end - decoded.StartAt(decoded.Position - cursor.DecodedDepth)))
+            }
+        }
+        return depth
     }
 }

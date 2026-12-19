@@ -203,7 +203,7 @@ public class StreamingTests {
         stream.Complete()
         Assert.Equal(String('x', 32) + "******", output.ToString())
         Assert.Equal(32L, stream.LiteralSteps)
-        Assert.Equal(33L, stream.ClientProbes)
+        Assert.InRange(stream.ClientSteps, 8192L, 2L * (8192L + 64L))
     }
 
     @Fact
@@ -253,11 +253,12 @@ public class StreamingTests {
             }
             stream.Write("x")
             Assert.Equal(capacity, stream.ClientWindowCapacity)
+            Assert.InRange(stream.ClientCursorCount, 1, 7)
         }
         stream.Write("yz")
         stream.Complete()
         Assert.Equal(String('x', 63) + "******", output.ToString())
-        Assert.InRange(stream.ClientProbes, 1L, 2000L)
+        Assert.InRange(stream.ClientSteps, 8192L, 16000L)
     }
 
     @Fact
@@ -274,26 +275,55 @@ public class StreamingTests {
     }
 
     @Fact
-    public func PeriodicClientHitsVerifyOnlyNewBytesAfterTheFirstMatch() {
+    public func DistinctLengthClientMissesTakeLinearAutomatonSteps() {
         let filter = RedactionFilter(TimeProvider.System)
-        let value = String('x', 8192)
-        Assert.True(filter.AddClientValues([]string{value}))
-        let input = String('x', 32768) + "!"
-        let matcher = filter.Snapshot().Client
-        let scan = ClientScan()
-        scan.Prepare(matcher)
-        for i in 0 ... input.Length {
-            let hit = scan.Step(matcher, input[i], int64(i) + 1)
-            if i == input.Length - 1 {
-                Assert.Equal(0, hit)
-            }
+        let prefix = String('x', 160)
+        let values = [1024]string
+        for i in 0 ... values.Length {
+            values[i] = prefix + String('y', i + 1)
         }
-        Assert.InRange(scan.Compared, 32768L, 65536L)
+        Assert.True(filter.AddClientValues(values))
+        let block = prefix + "!"
+        let source = StringBuilder()
+        while source.Length < 1024 * 1024 {
+            let _ = source.Append(block)
+        }
+        let input = source.ToString()
         using let output = StringWriter()
         using let stream = filter.CreateStream(output)
         stream.Write(input)
         stream.Complete()
-        Assert.Equal("******!", output.ToString())
+        Assert.Equal(input, output.ToString())
+        Assert.Equal(0L, stream.ClientOutputVisits)
+        Assert.InRange(stream.ClientSteps, int64(input.Length), 16L * input.Length)
+    }
+
+    @Fact
+    public func LongEscapedRegistrationDoesNotDelayUnrelatedOutput() {
+        let filter = RedactionFilter(TimeProvider.System)
+        Assert.True(filter.AddClientValues([]string{String(char(1), 8192)}))
+        let input = String('.', 8192)
+        using let output = StringWriter()
+        using let stream = filter.CreateStream(output)
+        stream.Write(input)
+        Assert.Equal(input.Substring(0, input.Length - 192), output.ToString())
+        stream.Complete()
+        Assert.Equal(input, output.ToString())
+    }
+
+    @Fact
+    public func DecodedMatchesMapThroughSplitEscapesAndRespectActivation() {
+        let filter = RedactionFilter(TimeProvider.System)
+        Assert.True(filter.AddClientValues([]string{String(char(1), 1) + "old", "tail!"}))
+        let prefix = String('.', 8190)
+        using let output = StringWriter()
+        using let stream = filter.CreateStream(output)
+        stream.Write(prefix + "\\u")
+        Assert.True(filter.AddClientValues([]string{String(char(1), 1) + "tail", "other"}))
+        stream.Write("000")
+        stream.Write("1tail! \\u0001old \\u0001tail!")
+        stream.Complete()
+        Assert.Equal(prefix + "\\u0001****** ****** ******", output.ToString())
     }
 
     @Fact
@@ -311,16 +341,16 @@ public class StreamingTests {
         Assert.True(filter.AddClientValues(suffixes))
         // None of the 127 new literal lengths can start after activation
         // during these 256 characters.
-        let before = stream.ClientProbes
+        let before = stream.ClientOutputVisits
         stream.Write(String('x', 256))
-        Assert.Equal(before, stream.ClientProbes)
+        Assert.InRange(stream.ClientOutputVisits - before, 1L, 5120L)
 
         // One suffix becomes eligible per character; the longest eligible
         // one must still win without repeatedly walking every rejected one.
         stream.Write(String('x', 127) + "?")
         stream.Complete()
         Assert.Equal(String('x', 383) + "******?", output.ToString())
-        Assert.InRange(stream.ClientProbes, 127L, 300L)
+        Assert.InRange(stream.ClientOutputVisits, 127L, 7680L)
     }
 
     @Fact

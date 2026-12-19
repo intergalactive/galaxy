@@ -27,15 +27,16 @@ public class StreamingRedactor : IDisposable {
     private let cursors List[LiteralCursor] = List[LiteralCursor]()
     private let hits List[StreamMatch] = List[StreamMatch]()
     private let clientScan ClientScan = ClientScan()
-    private let clientActivation List[int64] = List[int64]()
     private var rotating LiteralCursor? = nil
     private var accepted int64 = 0
     private var drained int64 = 0
     private var complete bool = false
     private var literalSteps int64 = 0
     internal prop LiteralSteps int64 -> literalSteps
-    internal prop ClientProbes int64 -> clientScan.Probes
+    internal prop ClientSteps int64 -> clientScan.Steps
+    internal prop ClientOutputVisits int64 -> clientScan.OutputVisits
     internal prop ClientWindowCapacity int32 -> clientScan.Capacity
+    internal prop ClientCursorCount int32 -> clientScan.CursorCount
     internal prop ContinuationCount int32 -> pass.ContinuationCount
 
     internal init(filter RedactionFilter, writer TextWriter) {
@@ -50,7 +51,7 @@ public class StreamingRedactor : IDisposable {
             return
         }
         let snapshot = filter.Snapshot()
-        ActivateClients(snapshot.Client)
+        clientScan.Prepare(snapshot.Client, accepted, pending)
         rotating = Activate(rotating, snapshot.Rotating)
         var offset = 0
         while offset < chunk.Length {
@@ -63,22 +64,13 @@ public class StreamingRedactor : IDisposable {
                 for cursor in cursors {
                     tail = Math.Max(tail, cursor.Index.Depth(cursor.State))
                 }
-                tail = Math.Max(tail, snapshot.Client.Longest - 1)
+                tail = Math.Max(tail, clientScan.Tail(accepted))
                 if pending.Length - tail >= 4096 {
                     Drain(pending.Length - tail)
                 }
             }
+            clientScan.SaveAnchors(snapshot.Client)
         }
-    }
-
-    private func ActivateClients(matcher ClientMatcher) {
-        if clientActivation.Count == matcher.Count {
-            return
-        }
-        while clientActivation.Count < matcher.Count {
-            clientActivation.Add(accepted)
-        }
-        clientScan.Prepare(matcher, clientActivation)
     }
 
     private func Activate(current LiteralCursor?, index PrefixIndex) LiteralCursor? {
@@ -107,7 +99,7 @@ public class StreamingRedactor : IDisposable {
         }
         for i in offset ... offset + count {
             accepted++
-            var longest = clientScan.Step(matcher, chunk[i], accepted, clientActivation)
+            var longest = clientScan.Step(matcher, chunk[i], accepted)
             var j = cursors.Count - 1
             while j >= 0 {
                 let cursor = cursors[j]
@@ -155,7 +147,6 @@ public class StreamingRedactor : IDisposable {
                 Drain(pending.Length)
             }
             clientScan.Clear()
-            clientActivation.Clear()
             rotating = nil
             cursors.Clear()
             writer.Flush()

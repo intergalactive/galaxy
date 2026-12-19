@@ -15,7 +15,6 @@ public class RedactionFilter {
         private let value string
         internal let Provider string?
         internal let Leases HashSet[Lease] = HashSet[Lease]()
-        private var literals []ClientLiteral = []ClientLiteral{}
 
         internal init(value string, provider string?) {
             this.value = value
@@ -42,18 +41,9 @@ public class RedactionFilter {
             }
         }
 
-        internal func CompileClient(index ClientShardIndex, owner int32) {
-            if literals.Length == 0 {
-                let forms = Forms()
-                let compiled = [forms.Count]ClientLiteral
-                for i in 0 ... forms.Count {
-                    compiled[i] = ClientLiteral(forms[i])
-                }
-                literals = compiled
-            }
-            for literal in literals {
-                index.Add(literal, owner)
-            }
+        internal func AddClientForms(forms List[ClientForm], owner int32) {
+            forms.Add(ClientForm(value, 2 * owner))
+            forms.Add(ClientForm(Convert.ToBase64String(Encoding.UTF8.GetBytes(value)), 2 * owner + 1))
         }
     }
 
@@ -252,11 +242,11 @@ public class RedactionFilter {
         let shards = List[ClientShard]()
         var longest = previous.Longest
         var start = 0
-        var size = ClientLimit
-        // A binary partition of this append-only prefix shares all unchanged
-        // ranges. A registration moves only when its range doubles.
-        while size > 0 {
-            if (values.Length & size) != 0 {
+        var size = ClientShardIndex.BlockSize
+        // Full blocks never rebuild. Only the unfinished block is partitioned
+        // dyadically, bounding both cursor count and transient compaction memory.
+        while start < values.Length {
+            if values.Length - start >= size {
                 var existing ClientShard? = nil
                 for shard in previous.Shards {
                     if shard.Start == start && shard.Count == size {
@@ -267,16 +257,18 @@ public class RedactionFilter {
                 if let shard = existing {
                     shards.Add(shard)
                 } else {
-                    let index = ClientShardIndex()
+                    let forms = List[ClientForm](2 * size)
                     for i in start ... start + size {
-                        values[i].CompileClient(index, i)
+                        values[i].AddClientForms(forms, i)
                     }
+                    let index = ClientShardIndex(forms, start)
                     longest = Math.Max(longest, index.Longest)
                     shards.Add(ClientShard(start, size, index))
                 }
                 start += size
+            } else {
+                size = size >> 1
             }
-            size = size >> 1
         }
         return ClientMatcher(shards.ToArray(), values.Length, longest)
     }

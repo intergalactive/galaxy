@@ -191,7 +191,7 @@ internal data class MatcherSnapshot(Client ClientMatcher, Rotating PrefixIndex) 
             return false
         }
         let scan ClientScan? = if Client.Count == 0 { nil } else { ClientScan() }
-        scan?.Prepare(Client, nil, text.Length)
+        scan?.Prepare(Client, 0, nil, 0)
         var state = 0
         var syntax = -1
         var quoted = false
@@ -210,7 +210,9 @@ internal data class MatcherSnapshot(Client ClientMatcher, Rotating PrefixIndex) 
                 syntax = i
             }
             state = Rotating.Step(state, c)
-            let length = Math.Max(Rotating.Hit(state), scan?.Step(Client, c, int64(i) + 1) ?? 0)
+            // A decoded match is rewritable in its leaf. Only the raw
+            // client view can claim that the source spelling touches syntax.
+            let length = Math.Max(Rotating.Hit(state), scan?.Step(Client, c, int64(i) + 1, false) ?? 0)
             if length > 0 && i + 1 - length <= syntax {
                 return true
             }
@@ -227,7 +229,7 @@ internal data class MatcherSnapshot(Client ClientMatcher, Rotating PrefixIndex) 
             return
         }
         let scan ClientScan? = if Client.Count == 0 { nil } else { ClientScan() }
-        scan?.Prepare(Client, nil, text.Length)
+        scan?.Prepare(Client, 0, nil, text.Length)
         var rotatingState = 0
         for i in 0 ... text.Length {
             var length = scan?.Step(Client, text[i], int64(i) + 1) ?? 0

@@ -111,7 +111,18 @@ public class RegistrationTests {
         Assert.True(filter.AddClientValues(values))
         Assert.False(filter.AddClientValues([]string{"not-admitted"}))
         Assert.Equal("******!not-admitted", filter.Redact(values[0] + "!not-admitted"))
-        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 1L, 384L * 1024L * 1024L)
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 1L, 256L * 1024L * 1024L)
+        let matcher = filter.Snapshot().Client
+        let worstStates = 1024 * (8192 + 10924) + 8
+        var states = 0
+        var bytes = 0L
+        Assert.Equal(8, matcher.Shards.Length)
+        for shard in matcher.Shards {
+            states += shard.Index.States
+            bytes += shard.Index.StateBytes
+        }
+        Assert.InRange(states, 19000000, worstStates)
+        Assert.InRange(bytes, 190000000L, int64(worstStates) * 10L)
         Assert.Equal("******", filter.Redact(Convert.ToBase64String(Encoding.UTF8.GetBytes(values[511]))))
         let encoded = JsonEncodedText.Encode(values[1023]).ToString()
         let relaxed = JsonEncodedText.Encode(values[1023], JavaScriptEncoder.UnsafeRelaxedJsonEscaping).ToString()
@@ -121,10 +132,10 @@ public class RegistrationTests {
         using let stream = filter.CreateStream(output)
         stream.Write("!" + encoded.Substring(0, 30000))
         stream.Write(encoded.Substring(30000) + "!")
-        Assert.InRange(stream.ClientWindowCapacity, encoded.Length, 65536)
+        Assert.InRange(stream.ClientWindowCapacity, 10924, 16384)
         stream.Complete()
         Assert.Equal("!******!", output.ToString())
-        Assert.InRange(stream.ClientProbes, 1L, 4L * (encoded.Length + 2))
+        Assert.InRange(stream.ClientSteps, 1L, 32L * (encoded.Length + 2))
     }
 
     @Fact

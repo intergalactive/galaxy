@@ -37,6 +37,15 @@ public class JsonRedactionTests {
     }
 
     @Fact
+    public func DecodedClientMatchCanBeRewrittenButRawEscapeOverlapCannot() {
+        Assert.True(filter.AddClientValues([]string{"\nsecret"}))
+        let nested = "{\"text\":\"prefix \\u000asecret suffix\",\"other\":\"keep\"}"
+        Assert.Equal("{\"text\":\"prefix ****** suffix\",\"other\":\"keep\"}", Extract(filter.RedactJson(Wrap(nested))))
+        Assert.True(filter.AddClientValues([]string{"nsecret"}))
+        Assert.Equal("******", Extract(filter.RedactJson(Wrap("{\"text\":\"\\nsecret\"}"))))
+    }
+
+    @Fact
     public func SerializedEscapeLiteralCannotBeIgnoredByDecodedLeaves() {
         using let lease = filter.Register("\\u0041")
         let embedded = "{\"text\":\"\\u0041\"}"

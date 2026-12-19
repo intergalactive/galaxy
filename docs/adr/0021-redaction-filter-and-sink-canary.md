@@ -31,19 +31,30 @@ The marker is exactly `******`.
   provider rotations) use separate immutable indexes.
   A scan captures both sets at one registry instant. On a cache miss the
   registry captures the source entries under its lock and compiles outside it.
-  Raw strings, standard padded Base64 of UTF-8 bytes, and JSON escapes
-  (default and relaxed `JsonEncodedText`) share each index. Matches are ordinal.
-- The [client index](../../src/Galaxy.Base/Redaction/ClientMatcher.gs) stores
-  each registration's distinct spellings once, with one pair of fingerprints
-  per spelling and lookup metadata grouped by length in power-of-two shards.
-  Additions share unchanged shards; compaction reuses the spelling strings
-  and fingerprints. Provider changes never copy client shards. Storage is
-  linear in the encoded text plus metadata per spelling, not trie states per
-  character. This supports the entire quota even for values whose JSON escapes
-  are six times longer than the original. A rolling prefix-fingerprint window
-  probes eligible length groups longest first. Fingerprints select candidates;
-  exact ordinal comparison decides a hit. For repeated hits, already verified
-  overlaps can be reused when the shift is a multiple of the spelling's period.
+  Matches are ordinal. Disposable indexes compile raw, standard padded
+  Base64 of UTF-8 bytes, and default and relaxed `JsonEncodedText` forms.
+- The [client index](../../src/Galaxy.Base/Redaction/ClientMatcher.gs) compiles
+  raw and standard padded Base64 spellings into compact Aho-Corasick shards.
+  Each state uses 10 array bytes: a packed failure link and branch flags,
+  a UTF-16 label and depth, and a 16-bit terminal link. The first child is
+  implicit; only branching states have a sorted child list. Failure links
+  find the longest suffix without testing every registered length. A scan
+  does amortized linear transition work per shard, including on misses.
+  The longest eligible hit at each end preserves the union of overlaps.
+  A second view decodes valid JSON escape sequences, including alternate
+  Unicode spellings, and tracks their source offsets. This provides escaped
+  matching for JSONL without indexing the expanded spellings. The raw view
+  still checks literal backslashes; malformed escapes break the decoded view.
+- Full blocks of 128 registrations are shared permanently. Only the unfinished
+  block uses power-of-two shards that merge on additions; at most 14 shards
+  are live in one snapshot. Provider changes do not rebuild them. At the
+  full quota, the state bound is `1,024 × (8,192 + 10,924) + 8` =
+  19,574,792 states, or 195,747,920 array bytes (186.68 MiB), without any
+  prefix sharing. Original values can add 16 MiB of UTF-16 data. One builder
+  can overlap up to 127 older registrations in the unfinished block, plus
+  temporary encodings; these payloads together are under 230 MiB before
+  small branch, terminal, and checkpoint metadata. Independently held
+  in-flight snapshots can retain older shard arrays until their scans return.
 - [Aho-Corasick states](../../src/Galaxy.Base/Redaction/PrefixIndex.gs)
   advance forward for disposable literals and
   ASCII-folded token signatures. Failure links preserve the
@@ -73,15 +84,16 @@ The marker is exactly `******`.
   literal cursors as text is accepted. A literal is protected by the snapshot
   at its first character, even when it finishes after disposal, expiry or
   eviction. A retired disposable cursor follows only candidates that started
-  before retirement and is dropped as soon as none remain. Client additions
-  share one rolling history, sized by the longest spelling (at most 49,152
-  UTF-16 units before rounding the ring capacity). Shard merges neither
-  retain old indexes nor replay text. A group is not probed until its earliest
-  registration can complete, and per-registration offsets reject starts
-  before activation without hiding shorter eligible matches.
-  Buffered text covers active disposable prefixes, the longest possible
-  client prefix, unresolved fixed-token chains and arguments, and at least
-  192 characters of lookahead. Open variable-length
+  before retirement and is dropped as soon as none remain. Client cursors
+  keep scalar state per shard and share one decoded position history, sized
+  by the longest compiled spelling (at most 10,924 code units before rounding).
+  Merges map a live state through a surviving spelling and replay at most
+  127 units from its nearest checkpoint, without retaining an old automaton.
+  Activation offsets reject starts before registration, including mid-escape;
+  cached deadline blocks skip groups of ineligible terminal suffixes.
+  Buffered text covers only live disposable and client prefix depths (mapped
+  back to source offsets), incomplete escapes, unresolved token chains and
+  arguments, and at least 192 characters of lookahead. Open variable-length
   credentials carry lexical state and the already masked overlap, not an
   unbounded string. Equivalent lexical states at the same resume offset are
   coalesced, including JWT segment state, quote and escape state, and

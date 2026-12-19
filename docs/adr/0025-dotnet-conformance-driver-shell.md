@@ -18,7 +18,8 @@ with a reusable `DriverShell`. Its entry point accepts exactly
 `--conformance-protocol 1`. Invalid invocations print usage on stderr and
 return 2. Extract the runner's [line codec](../../conformance/protocol/Protocol.gs)
 so both sides use strict UTF-8 and one compact JSON value per line, with no
-reflection-based JSON. The driver's writer gate covers the whole line and
+reflection-based JSON. Typed reads use the scripted peer's unpaired-surrogate
+repair. The driver's writer gate covers the whole line and
 flush. Use `JsonElement`
 and `Utf8JsonWriter` to preserve nulls, key order and large integers.
 

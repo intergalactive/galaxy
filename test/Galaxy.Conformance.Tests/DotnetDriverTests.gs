@@ -61,7 +61,7 @@ public class DotnetDriverTests {
         options.StdinBytes = Encoding.UTF8.GetBytes(
             "{\"id\":\"π\",\"op\":\"fixture.echo\",\"args\":{\"v\":9223372036854775807}}\n" +
             "{\"id\":\"bad\",\"op\":\"client.unknown\"}\n" +
-            "{\"id\":\"last\",\"op\":\"fixture.echo\",\"args\":{\"line\":\"a\\nb\"}}\n")
+            "{\"id\":\"last\",\"op\":\"fixture.echo\",\"args\":{\"line\":\"a\\nb\\uD800\"}}\n")
         let result = await ChildProcessRunner.RunAsync(options)
         Assert.True(!result.TimedOut && result.ExitCode == 0, result.StderrUtf8)
         let lines = result.StdoutUtf8.Split('\n')
@@ -74,9 +74,9 @@ public class DotnetDriverTests {
         Assert.Equal("error", SuiteJson.Text(error, "kind"))
         Assert.Equal("other", SuiteJson.Text(error, "errorKind"))
         Assert.Contains("client.unknown", SuiteJson.Text(error, "message"), StringComparison.Ordinal)
-        let last = SuiteJson.Parse(lines[2])
+        let last = JsonElement.Parse(lines[2])
         Assert.Equal("last", SuiteJson.Text(last, "step"))
-        Assert.Equal("a\nb", SuiteJson.Text(last.GetProperty("value"), "line"))
+        Assert.Equal("a\nb\uFFFD", SuiteJson.Text(last.GetProperty("value"), "line"))
     }
 
     @Fact

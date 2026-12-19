@@ -34,13 +34,14 @@ callback state, even if the runtime already removed the protocol connection.
   engine's session gate, even while decoded requests can still reply. Cleanup removes
   the closing connection's registrations, preserves shared sessions, and does not
   trigger reaping from extension, supervised-host or borrowed attachments.
-  An authenticated supervised host's live owning attachment still prevents
-  another connection's cleanup from reaping the shared session.
+  An active connection's live owning attachment (including a supervised host)
+  still prevents another connection's cleanup from reaping the shared session.
   Session shutdown remains owned by the session. Attachment transition types do
   not introduce session protocol behavior, and the token state does not install
   a handshake or a token provider.
 - Closing an unframed connection joins its lifetime callbacks before retiring
   the engine's connection drain; a callback fault does not fail that join.
+  Lifetime callbacks cannot await shutdown of the engine that owns them.
 - Managed in-process connections use the same Content-Length reader and ordered
   writer. The managed calls expose wait results asynchronously rather than
   blocking a caller thread. Ordinary close fences entry into the callback and discards

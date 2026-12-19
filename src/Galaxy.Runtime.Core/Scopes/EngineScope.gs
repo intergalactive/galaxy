@@ -78,6 +78,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     internal func CreateOwnedTaskScope() OwnedTaskScope -> ownedWork.CreateScope()
 
+    internal func CancelConnectionLifetimeAsync(source CancellationTokenSource) Task -> ownedWork.RunCancellationAsync(source)
+
     internal func BeginShutdownPreparation() {
         let _ = Interlocked.CompareExchange(ref requestShutdown, int32(RequestShutdownPhase.Preparing), int32(RequestShutdownPhase.Running))
     }

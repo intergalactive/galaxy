@@ -411,6 +411,35 @@ public class RuntimeScopeTests {
     }
 
     @Fact
+    public async func LifetimeCallbackCannotAwaitItsOwnEngineShutdown() Task {
+        let process = NewProcess()
+        let engine = process.OpenEngine(Launch("/a"))
+        let connection = engine.OpenConnection()
+        let clock = ManualTimeProvider()
+        let attempted = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let registration = connection.LifetimeToken.Register(() -> {
+            attempted.SetResult(engine.DisposeAsync(clock).AsTask())
+            release.Task.GetAwaiter().GetResult()
+        })
+        var close Task? = nil
+        try {
+            connection.Dispose()
+            let reentrant = await attempted.Task.WaitAsync(TestLiveness.Watchdog)
+            Assert.True(reentrant.IsCompleted)
+            let error = await Assert.ThrowsAsync[InvalidOperationException](() -> reentrant)
+            Assert.Equal("Cannot await shutdown from work owned by the same domain.", error.Message)
+            Assert.Same(engine, process.FindServer(engine.ServerId))
+
+            close = engine.DisposeAsync(clock).AsTask()
+            Assert.False(close.IsCompleted)
+        } finally {
+            release.SetResult()
+        }
+        await close.WaitAsync(TestLiveness.Watchdog)
+    }
+
+    @Fact
     public async func CallerCancellationCannotBlockSessionDisposalBeforeItsBudgetStarts() Task {
         using let engine = NewProcess().OpenEngine(Launch("/a"))
         using let caller = CancellationTokenSource()
@@ -487,7 +516,9 @@ public class RuntimeScopeTests {
         let engine = process.OpenEngine(Launch("/a"))
         using let other = process.OpenEngine(Launch("/b"))
         let connection = engine.OpenConnection()
-        let sibling = engine.OpenConnection(authenticated: true)
+        let sibling = engine.OpenConnection()
+        Assert.Equal(ConnectionPhase.Active, sibling.Phase)
+        Assert.False(sibling.Authenticated)
         using let unrelated = other.OpenConnection()
         Assert.NotEqual(0U, connection.ConnectionId)
         Assert.NotEqual(connection.ConnectionId, sibling.ConnectionId)

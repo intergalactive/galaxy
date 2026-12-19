@@ -424,7 +424,8 @@ internal class ConnectionScope : IDisposable {
         }
     }
 
-    private func CanOwnSessionLocked() bool -> !closed && Authenticated && !IsExtension && !IsDirect
+    private func CanOwnSessionLocked() bool ->
+        phase == ConnectionPhase.Active && (!TokenRequired || authenticated) && !IsExtension && !IsDirect
 
     internal func IsAttached(handle SessionAttachment) bool {
         lock Engine.SessionGate {
@@ -507,11 +508,23 @@ internal class ConnectionScope : IDisposable {
 
     private func CleanupAsync(token CancellationToken) Task {
         CleanupRegistrations()
-        return Task.WhenAll(lifetimeStop, Engine.Requests.HandleConnectionClose(this, token))
+        return Task.WhenAll(lifetimeStop, HandleCloseAfterLifetimeSignalAsync(token))
+    }
+
+    private async func HandleCloseAfterLifetimeSignalAsync(token CancellationToken) Task {
+        if !LifetimeToken.IsCancellationRequested {
+            let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            // The token signals its wait handle before invoking any callback.
+            let wait = ThreadPool.UnsafeRegisterWaitForSingleObject(LifetimeToken.WaitHandle,
+                (_, _) -> started.SetResult(), nil, Timeout.Infinite, executeOnlyOnce: true)
+            try { await started.Task.ConfigureAwait(false) }
+            finally { let _ = wait.Unregister(nil) }
+        }
+        await Engine.Requests.HandleConnectionClose(this, token).ConfigureAwait(false)
     }
 
     private func CleanupRegistrations() {
-        lifetimeStop = lifetime.CancelAsync()
+        lifetimeStop = Engine.CancelConnectionLifetimeAsync(lifetime)
         lock Engine.SessionGate {
             let former = List[SessionAttachment](attachments.Values)
             attachments.Clear()

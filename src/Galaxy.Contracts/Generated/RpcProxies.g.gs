@@ -28,6 +28,12 @@ public class ServerRpcProxy {
         return ContractWire.RequestAsync(transport, "runtime.getSchema", payload, RpcJsonContext.Default.RuntimeGetSchemaResult, token)
     }
 
+    /// Runtime access: noExtension: true.
+    public func RuntimeShutdownAsync(parameters RuntimeShutdownParams, token CancellationToken) Task[RuntimeShutdownResult] {
+        let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.RuntimeShutdownParams)
+        return ContractWire.RequestAsync(transport, "runtime.shutdown", payload, RpcJsonContext.Default.RuntimeShutdownResult, token)
+    }
+
     @Experimental("GALAXY0001")
     public func SecretsAddFilterValuesAsync(parameters SecretsAddFilterValuesParams, token CancellationToken) Task[SecretsAddFilterValuesResult] {
         let payload = JsonSerializer.SerializeToElement(parameters, RpcJsonContext.Default.SecretsAddFilterValuesParams)

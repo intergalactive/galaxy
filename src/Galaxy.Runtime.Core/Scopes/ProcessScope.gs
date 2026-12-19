@@ -9,6 +9,7 @@ import Galaxy.Contracts
 import System
 import System.Collections.Concurrent
 import System.Collections.Generic
+import System.Threading
 import System.Threading.Tasks
 
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Base.Tests")
@@ -59,7 +60,10 @@ public class ProcessScope {
         let engineClock = clock ?? TimeProvider.System
         let queries = if Object.ReferenceEquals(routes, NativeRouterTable.All) { ServerQueries(engineClock) } else { nil }
         queries?.Register(registry)
-        if queries != nil { Handshake.Register(registry, Redaction) }
+        if queries != nil {
+            Handshake.Register(registry, Redaction)
+            ServerShutdown.Register(registry)
+        }
         for route in routes {
             if route.EngineHandled && route.Scope == "clientGlobal" && route.WireName == HostEventWire.Method {
                 registry.RegisterEngineHandled(route.Scope, route.WireName)
@@ -87,6 +91,57 @@ public class ProcessScope {
                 return engine
             }
             return nil
+        }
+    }
+
+    internal func ServerBeginShutdown(serverId uint32) bool {
+        lock gate {
+            if !servers.TryGet(serverId, out let engine) { return false }
+            engine.LatchShutdown()
+            return true
+        }
+    }
+
+    internal func ServerShutdownAsync(serverId uint32) Task[bool] {
+        if ManagedConnection.InCallback { return Task.FromResult(false) }
+        guard let engine = FindServer(serverId) else { return Task.FromResult(false) }
+        var attempt ServerShutdown.Attempt
+        try {
+            engine.RequireExternalShutdownCaller()
+            attempt = engine.Shutdown.Start(CancellationToken.None)
+        } catch (Exception) {
+            return Task.FromResult(false)
+        }
+        return ReportShutdownAsync(AwaitServerShutdownAsync(attempt, engine.Clock))
+    }
+
+    private async func AwaitServerShutdownAsync(attempt ServerShutdown.Attempt, clock TimeProvider) Task[bool] {
+        let completion = attempt.Completion
+        let waiting = completion.WaitAsync(Limits.ServerShutdownTimeout, clock)
+        await waiting.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing)
+        if waiting.IsCompletedSuccessfully { return true }
+        if !completion.IsCompleted {
+            let draining = attempt.CancelAndDrain(clock)
+            await draining.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing)
+        }
+        return false
+    }
+
+    @ProcessGlobalMutator
+    internal func HostShutdownAsync(serverId uint32) Task[bool] {
+        var engine EngineScope
+        lock gate {
+            if !servers.TryGet(serverId, out engine) || !hosts.TryGet(engine.HostId, out let host) ||
+                !Object.ReferenceEquals(engine, host) { return Task.FromResult(false) }
+        }
+        return ReportShutdownAsync(engine.CloseHostAsync())
+    }
+
+    private async func ReportShutdownAsync(closing Task[bool]) Task[bool] {
+        try {
+            return await closing.ConfigureAwait(false)
+        } catch (Exception) {
+            return false
         }
     }
 
@@ -198,13 +253,13 @@ public class ProcessScope {
     }
 
     @ProcessGlobalMutator
-    internal func CloseEngine(engine EngineScope, closing List[ConnectionScope]) {
+    internal func CloseEngine(engine EngineScope, closing List[ConnectionScope], drainHostEvents bool) {
         lock gate {
             if !servers.TryGet(engine.ServerId, out let live) || !Object.ReferenceEquals(live, engine) {
                 return
             }
             let _ = servers.Release(engine.ServerId)
-            HostEvents.Detach(engine.HostEvents)
+            HostEvents.Detach(engine.HostEvents, drainHostEvents)
             let _ = hosts.Release(engine.HostId)
             for connection in closing { CloseConnection(connection) }
         }

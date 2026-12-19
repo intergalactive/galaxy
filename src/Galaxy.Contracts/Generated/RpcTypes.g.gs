@@ -649,6 +649,26 @@ public partial class RuntimeGetSchemaResult {
     }
 }
 
+public partial class RuntimeShutdownParams {
+    @JsonPropertyName("force")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Force bool?
+
+    public init() {
+        Force = nil
+    }
+}
+
+public partial class RuntimeShutdownResult {
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
 public partial class SecretsAddFilterValuesParams {
     @JsonPropertyName("values")
     @JsonPropertyOrder(0)
@@ -724,6 +744,8 @@ public partial class StatusGetResult {
 @JsonSerializable(typeof(RuntimeLogging))
 @JsonSerializable(typeof(RuntimeLoggingLevel))
 @JsonSerializable(typeof(RuntimeOffline))
+@JsonSerializable(typeof(RuntimeShutdownParams))
+@JsonSerializable(typeof(RuntimeShutdownResult))
 @JsonSerializable(typeof(SecretsAddFilterValuesParams))
 @JsonSerializable(typeof(SecretsAddFilterValuesResult))
 @JsonSerializable(typeof(SessionId))

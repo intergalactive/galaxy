@@ -96,14 +96,17 @@ internal shared class RequestAdmission {
     internal func CheckShutdown(phase RequestShutdownPhase, connection ConnectionScope, request Request) RequestErrorEnvelope? {
         let method = request.Method
         if phase == RequestShutdownPhase.Running ||
-           method == "runtime.shutdown" ||
+           method == ServerShutdown.Method ||
            (phase == RequestShutdownPhase.Preparing && (method is "session.detach" or "session.destroy" or "status.get")) ||
            (method == "session.detach" && connection.SupervisedHost) ||
            connection.MatchesSettlement(request) {
             return nil
         }
-        return RequestErrorEnvelope(RequestErrorCode.ShuttingDown, "SERVER_SHUTTING_DOWN", nil)
+        return ShuttingDown()
     }
+
+    internal func ShuttingDown() RequestErrorEnvelope ->
+        RequestErrorEnvelope(RequestErrorCode.ShuttingDown, "SERVER_SHUTTING_DOWN", nil)
 
     internal func Unhandled(method string) RequestErrorEnvelope -> RequestErrorEnvelope(RequestErrorCode.MethodNotFound,
         InterfaceStrings.Format("S02-003", []StringSlot{StringSlot("method", method)}), nil)

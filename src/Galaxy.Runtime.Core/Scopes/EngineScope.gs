@@ -35,6 +35,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let HostEvents EngineHostEvents
     internal let Router NativeRouter
     internal let Requests RequestPipeline
+    internal let Shutdown ServerShutdown
     internal let Queries ServerQueries?
     private var requestShutdown int32 = 0
     internal prop ShutdownPhase RequestShutdownPhase -> RequestShutdownPhase(Volatile.Read(in requestShutdown))
@@ -68,6 +69,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         Router = router
         Queries = queries
         Requests = RequestPipeline(this, requestHooks ?? RequestPipelineHooks())
+        Shutdown = ServerShutdown(this)
         HostId = hosts.Allocate(this)
         try {
             ServerId = servers.Allocate(this)
@@ -92,7 +94,11 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal func CreateOwnedTaskScope() OwnedTaskScope -> ownedWork.CreateScope()
 
     internal func BeginShutdownPreparation() {
-        let _ = Interlocked.CompareExchange(ref requestShutdown, int32(RequestShutdownPhase.Preparing), int32(RequestShutdownPhase.Running))
+        Volatile.Write(ref requestShutdown, int32(RequestShutdownPhase.Preparing))
+    }
+
+    internal func LatchShutdown() {
+        let _ = Interlocked.CompareExchange(ref requestShutdown, int32(RequestShutdownPhase.Finalizing), int32(RequestShutdownPhase.Running))
     }
 
     internal func FinishShutdownPreparation() {
@@ -147,12 +153,16 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                               settings IReadOnlyDictionary[string, bool]? = nil,
                               overrides IReadOnlyDictionary[string, bool]? = nil, owner ConnectionScope? = nil,
                               mirroredState JsonElement = default(JsonElement), localContext LocalSessionContext? = nil,
-                              publicId string? = nil, nativeId string? = nil) SessionScope {
+                              publicId string? = nil, nativeId string? = nil,
+                              disposeResource Func[SessionShutdownKind, CancellationToken, Task]? = nil) SessionScope {
         let flags = FeatureFlagResolver.ResolveSession(ProviderGates, isExperimentalMode, hostBase, settings, overrides)
         let id = publicId ?? nativeId ?? Guid.NewGuid().ToString("D")
         lock SessionGate {
             if closed {
                 throw ObjectDisposedException("EngineScope")
+            }
+            if ShutdownPhase != RequestShutdownPhase.Running {
+                throw StructuredRequestException(RequestAdmission.ShuttingDown())
             }
             if owner != nil && !object.ReferenceEquals(owner.Engine, this) {
                 throw ArgumentException("Connection belongs to another engine.", "owner")
@@ -162,7 +172,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             if FindSessionLocked(id) != nil {
                 throw InvalidOperationException("The session id is already active.")
             }
-            let session = SessionScope(this, flags, caller, mirroredState, localContext, id, nativeId ?? id)
+            let session = SessionScope(this, flags, caller, mirroredState, localContext, id, nativeId ?? id, disposeResource)
             let _ = sessions.Add(session)
             if IsSessionLiveLocked(session) {
                 publicSessions.Add(id, session)
@@ -214,6 +224,15 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         }
     }
 
+    internal func SnapshotSessionsForShutdown() []SessionScope {
+        var snapshot []SessionScope
+        lock SessionGate { snapshot = sessions.ToArray() }
+        Array.Sort(snapshot, (left, right) -> StringComparer.Ordinal.Compare(left.PublicId, right.PublicId))
+        return snapshot
+    }
+
+    internal func RequireExternalShutdownCaller() -> ownedWork.ThrowIfReentrantShutdown()
+
     internal func TrackConnectionDrainLocked(drain Task) {
         let _ = connectionDrains.Add(drain)
     }
@@ -230,13 +249,14 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         }
     }
 
-    private func BeginClose() List[SessionScope] {
+    private func BeginClose(out first bool, drainHostEvents bool = false) List[SessionScope] {
         let closing = List[SessionScope]()
-        var first bool
         var connections List[ConnectionScope]? = nil
         var directConnection ConnectionScope?
         lock SessionGate {
             first = !closed
+            if !first && drainHostEvents { return closing }
+            if first && drainHostEvents { HostEvents.PreservePendingLogs() }
             closed = true
             FinishShutdownPreparation()
             directConnection = direct
@@ -246,9 +266,10 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         }
         if first {
             try {
+                Shutdown.Stop()
                 rejectionClose.SetResult(Requests.Stop())
                 directConnection?.Dispose()
-                Process.CloseEngine(this, connections!!)
+                Process.CloseEngine(this, connections!!, drainHostEvents)
                 connectionClose.SetResult(SnapshotConnectionDrains())
             } catch (ex Exception) {
                 connectionClose.SetException(ex)
@@ -260,9 +281,34 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     public func Dispose() {
-        for session in BeginClose() {
+        for session in BeginClose(out _) {
             session.Dispose()
         }
+    }
+
+    internal async func CloseHostAsync() Task[bool] {
+        let closing = BeginClose(out let first, drainHostEvents: true)
+        if !first { return false }
+        await FinishHostCloseAsync(FinalizeHostAsync(closing)).ConfigureAwait(false)
+        return true
+    }
+
+    private async func FinalizeHostAsync(closing List[SessionScope]) Task {
+        for session in closing { session.Dispose() }
+        await Process.SessionHost.FinalizeServerShutdownAsync(this).ConfigureAwait(false)
+    }
+
+    private async func FinishHostCloseAsync(finalizing Task) Task {
+        try {
+            await finalizing.ConfigureAwait(false)
+        } finally {
+            await ReleaseHostEventsAsync(HostEvents.FlushAsync(Limits.ServerShutdownTimeout, Clock)).ConfigureAwait(false)
+        }
+    }
+
+    private async func ReleaseHostEventsAsync(flushing Task) Task {
+        try { await flushing.ConfigureAwait(false) }
+        finally { HostEvents.Dispose() }
     }
 
     public func DisposeAsync() ValueTask -> DisposeAsync(TimeProvider.System)
@@ -270,7 +316,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal async func DisposeAsync(clock TimeProvider) ValueTask {
         ArgumentNullException.ThrowIfNull(clock)
         ownedWork.ThrowIfReentrantShutdown()
-        let closing = BeginClose()
+        let closing = BeginClose(out _)
         for session in closing {
             session.Dispose()
         }

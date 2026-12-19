@@ -7,6 +7,8 @@ import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
+internal enum SessionShutdownKind { ServerShutdown }
+
 internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let Engine EngineScope
     internal let CallerCancellation CancellationToken
@@ -22,12 +24,15 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal prop LastActivity int64 -> Volatile.Read(in lastActivity)
     private var lastActivity int64
     private let registration CancellationTokenRegistration
+    private let disposeResource Func[SessionShutdownKind, CancellationToken, Task]?
     private let drained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var closing int32 = 0
+    internal var OrphanNotifiedLocked bool
     internal prop IsClosing bool -> Volatile.Read(in closing) != 0
 
     internal init(engine EngineScope, featureFlags SessionFeatureFlags, caller CancellationToken,
-                  mirroredState JsonElement, localContext LocalSessionContext?, publicId string, nativeId string) {
+                  mirroredState JsonElement, localContext LocalSessionContext?, publicId string, nativeId string,
+                  disposeResource Func[SessionShutdownKind, CancellationToken, Task]?) {
         ValidatePublicId(publicId)
         Engine = engine
         FeatureFlags = featureFlags
@@ -35,6 +40,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         LocalContext = localContext
         PublicId = publicId
         NativeId = nativeId
+        this.disposeResource = disposeResource
         lastActivity = engine.Clock.GetTimestamp()
         Tasks = engine.CreateOwnedTaskScope()
         CallerCancellation = caller
@@ -83,6 +89,15 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     public func DisposeAsync() ValueTask -> DisposeAsync(TimeProvider.System)
 
     internal func DisposeAsync(clock TimeProvider) ValueTask -> DisposeAsync(TimeSpan.FromSeconds(30), clock)
+
+    internal async func ShutdownAsync(kind SessionShutdownKind, token CancellationToken) Task {
+        if !IsClosing && disposeResource != nil {
+            await disposeResource.Invoke(kind, token).ConfigureAwait(false)
+        }
+        token.ThrowIfCancellationRequested()
+        BeginClose()
+        await drained.Task.WaitAsync(token).ConfigureAwait(false)
+    }
 
     internal async func DisposeAsync(budget TimeSpan, clock TimeProvider) ValueTask {
         ArgumentNullException.ThrowIfNull(clock)

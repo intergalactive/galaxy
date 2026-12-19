@@ -21,6 +21,12 @@ public open class SessionHost {
     internal open prop LaunchDirectoryGrants IReadOnlyList[string] -> Array.Empty[string]()
     internal open prop BoundsEventDelivery bool -> true
     internal open func SessionRouteRegistered(session SessionScope) {}
+    internal open func AuthorizeRuntimeShutdownAsync(connection ConnectionScope, token CancellationToken) Task -> Task.CompletedTask
+    internal open func PrepareServerShutdownAsync(engine EngineScope, token CancellationToken) Task -> Task.CompletedTask
+    internal open func ShutdownServerAsync(engine EngineScope, token CancellationToken) Task -> Task.CompletedTask
+    internal open func FinalizeServerShutdownAsync(engine EngineScope) Task -> Task.CompletedTask
+    internal open func ConnectionClosed(connection ConnectionScope) {}
+    internal open func SessionOrphaned(session SessionScope) {}
     internal open func TryScheduleSignal(session SessionScope, request SessionHostEffectRequest) bool -> false
     internal open func HasExitPlanModeCallback(session SessionScope) bool -> false
     internal open func EnableExitPlanModeCallback(session SessionScope) {}

@@ -58,6 +58,20 @@ public class PeerSchemaValidationTests {
         Assert.Contains("failed schema validation", ex.Message, StringComparison.Ordinal)
     }
 
+    @Fact
+    public func EmbeddedShutdownSchemaAcceptsOptionalBooleanForceAndAnEmptyReply() {
+        let embedded = ApiSchemaValidator.FromEmbeddedBundle()
+        let pending = Dictionary[string, string](StringComparer.Ordinal)
+        for args in []string{"{}", "{\"force\":true}"} {
+            Assert.Equal(FrameKind.Request, embedded.ValidateClientToPeer(
+                PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"runtime.shutdown\",\"params\":$args}"), pending))
+        }
+        let _ = Assert.Throws[InvalidDataException](() -> embedded.ValidateClientToPeer(
+            PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"runtime.shutdown\",\"params\":{\"force\":\"true\"}}"), pending))
+        Assert.Equal(FrameKind.Response, embedded.ValidatePeerToClient(
+            PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}"), "runtime.shutdown"))
+    }
+
     @Theory
     @InlineData("[]", "must be an object")
     @InlineData("{\"id\":1,\"method\":\"ping\"}", "jsonrpc '2.0'")

@@ -49,7 +49,7 @@ internal class HostEventBus {
         }
     }
 
-    internal func Detach(subscriber EngineHostEvents) {
+    internal func Detach(subscriber EngineHostEvents, drain bool) {
         lock gate {
             if Object.ReferenceEquals(processDefault, subscriber) {
                 processDefault = nil
@@ -57,7 +57,8 @@ internal class HostEventBus {
                 let _ = isolated.Remove(subscriber.Origin)
             }
         }
-        subscriber.Dispose()
+        if drain { subscriber.SealForFlush() }
+        else { subscriber.Dispose() }
     }
 
     internal func IsAddressed(subscriber EngineHostEvents) bool {
@@ -109,6 +110,7 @@ internal class EngineHostEvents : IDisposable {
     private let queue Channel[Action] = Channel.CreateUnbounded[Action](
         UnboundedChannelOptions{SingleReader: true, AllowSynchronousContinuations: false})
     private let logs Channel[HostLogRecord]?
+    private var flushing bool
 
     internal init(engine EngineScope, origin uint32, captureLogs bool) {
         this.engine = engine
@@ -158,7 +160,7 @@ internal class EngineHostEvents : IDisposable {
     private func Handoff(event HostEvent, body ReadOnlyMemory[uint8]) {
         if event.Kind == "log" {
             lock engine.SessionGate {
-                if !engine.IsClosingLocked && event.Connection?.IsHostEventAddressLive != false {
+                if Volatile.Read(in flushing) || (!engine.IsClosingLocked && event.Connection?.IsHostEventAddressLive != false) {
                     let _ = TryHandoffLog(event)
                 }
             }
@@ -206,6 +208,25 @@ internal class EngineHostEvents : IDisposable {
 
     internal func WaitForShutdownAsync(clock TimeProvider) Task ->
         tasks.ShutdownAsync(TimeSpan.FromSeconds(30), clock)
+
+    internal func PreservePendingLogs() {
+        Volatile.Write(ref flushing, true)
+    }
+
+    internal func SealForFlush() {
+        PreservePendingLogs()
+        let _ = queue.Writer.TryComplete()
+    }
+
+    internal func FlushAsync(token CancellationToken) Task {
+        SealForFlush()
+        return pump.Completion.WaitAsync(token)
+    }
+
+    internal func FlushAsync(timeout TimeSpan, clock TimeProvider) Task {
+        SealForFlush()
+        return pump.Completion.WaitAsync(timeout, clock)
+    }
 
     public func Dispose() {
         let _ = queue.Writer.TryComplete()

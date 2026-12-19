@@ -365,11 +365,11 @@ internal class ConnectionScope : IDisposable {
 
     internal func FinishInbound(id (JsonValueKind, string), request InboundRequestLifetime,
         output OutboundFrameWriter, body ReadOnlyMemory[uint8], retained InboundJsonRpcMessage?,
-        notifications IReadOnlyList[ReadOnlyMemory[uint8]]?) bool {
+        notifications IReadOnlyList[ReadOnlyMemory[uint8]]?, onFlushed Action?) bool {
         request.Settle()
         lock Engine.SessionGate {
             RemoveInboundLocked(id, request)
-            return output.TryEnqueueReply(body, retained, notifications)
+            return output.TryEnqueueReply(body, retained, notifications, onFlushed)
         }
     }
 
@@ -443,7 +443,7 @@ internal class ConnectionScope : IDisposable {
     // Both front doors converge here after the caller has resolved the session.
     internal func Dispatch(method string, args JsonElement, session SessionScope?, token CancellationToken) NativeDispatch {
         if let route = Engine.Router.Resolve(this, method, session) {
-            return route.Invoke(session, args, token)
+            return route.Invoke(this, session, args, token)
         }
         return NativeUnknown(RequestErrorCode.MethodNotFound)
     }
@@ -471,6 +471,7 @@ internal class ConnectionScope : IDisposable {
             throw InvalidOperationException("Session is already attached.")
         }
         session.Attachments.Add(this)
+        if !borrowed && CanOwnForCleanupLocked() { session.OrphanNotifiedLocked = false }
         session.HostEvents.RoutingChanged()
         return handle
     }
@@ -509,14 +510,18 @@ internal class ConnectionScope : IDisposable {
     }
 
     internal func DetachSession(session SessionScope, expected SessionAttachment? = nil) {
+        var orphaned = false
         lock Engine.SessionGate {
             if expected == nil || (attachments.TryGetValue(session, out let current) && Object.ReferenceEquals(current, expected)) {
-                if attachments.Remove(session) {
+                if attachments.Remove(session, out let removed) {
                     session.Attachments.Remove(this)
                     session.HostEvents.RoutingChanged()
+                    orphaned = !removed.Borrowed && CanOwnForCleanupLocked() && IsOrphanedLocked(session) &&
+                        ClaimOrphanNoticeLocked(session)
                 }
             }
         }
+        if orphaned { NotifyOrphaned(session) }
     }
 
     internal func StartWriter(encoder IFrameEncoder, sink IOutboundFrameSink, onFatal Action[Exception]) OutboundFrameWriter {
@@ -631,6 +636,10 @@ internal class ConnectionScope : IDisposable {
             if !IsDirect { Engine.Connections.Remove(this) }
         }
         if !IsDirect { Engine.Process.CloseConnection(this) }
+        if !IsDirect {
+            try { Engine.Process.SessionHost.ConnectionClosed(this) }
+            catch (error Exception) { Engine.HostEvents.ReportDeliveryFailure(error) }
+        }
         if preserveWriterDrain?.Invoke() == true && output != nil && !output.IsCompleted {
             output.Completion.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(FinishClose)
         } else { FinishClose() }
@@ -651,6 +660,7 @@ internal class ConnectionScope : IDisposable {
     }
 
     private func CleanupRegistrations() {
+        let orphaned = List[SessionScope]()
         lock Engine.SessionGate {
             SignalLifetimeLocked()
             let former = List[SessionAttachment](attachments.Values)
@@ -671,14 +681,32 @@ internal class ConnectionScope : IDisposable {
             Registry.Providers.Clear()
             Registry.CallbackFlags.Clear()
             Registry.PendingCallbackOwnership.Clear()
-            if !couldOwnAtClose || SupervisedHost || Engine.LaunchConfiguration.KeepOwnerlessSessions > TimeSpan.Zero { return }
+            if !couldOwnAtClose { return }
             for entry in former {
-                if !entry.Borrowed && Engine.IsSessionLiveLocked(entry.Session) &&
-                        !Engine.Process.HasSessionCleanupOwner(entry.Session) {
-                    entry.Session.Dispose()
+                if !entry.Borrowed && IsOrphanedLocked(entry.Session) {
+                    if ClaimOrphanNoticeLocked(entry.Session) { orphaned.Add(entry.Session) }
+                    if !SupervisedHost && Engine.ShutdownPhase == RequestShutdownPhase.Running &&
+                        Engine.LaunchConfiguration.KeepOwnerlessSessions <= TimeSpan.Zero {
+                        entry.Session.Dispose()
+                    }
                 }
             }
         }
+        for session in orphaned { NotifyOrphaned(session) }
+    }
+
+    private func IsOrphanedLocked(session SessionScope) bool ->
+        Engine.IsSessionLiveLocked(session) && !Engine.Process.HasSessionCleanupOwner(session)
+
+    private func ClaimOrphanNoticeLocked(session SessionScope) bool {
+        if session.OrphanNotifiedLocked { return false }
+        session.OrphanNotifiedLocked = true
+        return true
+    }
+
+    private func NotifyOrphaned(session SessionScope) {
+        try { Engine.Process.SessionHost.SessionOrphaned(session) }
+        catch (error Exception) { Engine.HostEvents.ReportDeliveryFailure(error) }
     }
 
     internal func KeepsSessionAliveLocked(session SessionScope) bool ->

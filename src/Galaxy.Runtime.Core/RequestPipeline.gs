@@ -35,6 +35,7 @@ internal class RequestDispatch {
     private let preserveResultBytes bool
     private var sealedDispatch bool
     internal prop HandshakeReply ConnectResult?
+    internal prop OnReplyFlushed Action?
 
     internal init(preserveResultBytes bool = false) {
         this.preserveResultBytes = preserveResultBytes
@@ -66,7 +67,7 @@ internal class RequestDispatch {
     }
 
     internal func CompleteAsync(connection ConnectionScope, request JsonRpcMessage, result JsonElement, error RequestErrorEnvelope?,
-                                publish Func[ReadOnlyMemory[uint8], IReadOnlyList[ReadOnlyMemory[uint8]]?, bool],
+                                publish Func[ReadOnlyMemory[uint8], IReadOnlyList[ReadOnlyMemory[uint8]]?, Action?, bool],
                                 token CancellationToken) Task {
         lock gate { sealedDispatch = true }
         var enqueued bool
@@ -76,10 +77,11 @@ internal class RequestDispatch {
                 let router = connection.Engine.Router
                 handshake.Features = List[string](if connection.HasExperimentalOptIn { router.Features } else { router.StableFeatures })
                 let response = JsonSerializer.SerializeToElement(handshake, RpcJsonContext.Default.ConnectResult)
-                enqueued = publish(WriteResponse(request, response, nil), notifications)
+                enqueued = publish(WriteResponse(request, response, nil), notifications, nil)
             }
         } else {
-            enqueued = publish(WriteResponse(request, result, error), error == nil ? notifications : nil)
+            enqueued = publish(WriteResponse(request, result, error), error == nil ? notifications : nil,
+                error == nil ? OnReplyFlushed : nil)
         }
         if !enqueued || error != nil { return Task.CompletedTask }
         return RunPostWorkAsync(token)
@@ -286,7 +288,7 @@ internal class RequestPipeline {
                 }
             }
             await dispatch.CompleteAsync(connection, request.Message, result, error,
-                (body, notifications) -> connection.FinishInbound(id, lifetime, outbound, body, retained, notifications),
+                (body, notifications, flushed) -> connection.FinishInbound(id, lifetime, outbound, body, retained, notifications, flushed),
                 connection.LifetimeToken).ConfigureAwait(false)
         } finally {
             connection.RemoveInbound(id, lifetime)
@@ -370,7 +372,7 @@ internal class RequestPipeline {
         using let held = lease
         let bound = ResolveActiveSession(connection, request, metadata, session.Scope, admission)
         lifetime.EnterHandler(token)
-        let result = await InvokeResultAsync(bound.Invoke(session.Scope, session.Parameters, token), method).ConfigureAwait(false)
+        let result = await InvokeResultAsync(bound.Invoke(connection, session.Scope, session.Parameters, token), method).ConfigureAwait(false)
         return result
     }
 

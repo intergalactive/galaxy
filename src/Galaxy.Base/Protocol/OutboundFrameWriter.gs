@@ -34,7 +34,7 @@ public class InProcessFrameSink : IOutboundFrameSink {
 public enum OutboundEnqueueResult { Queued, Closed, Expired, Cancelled }
 
 public class OutboundFrameWriter {
-    private data struct QueuedFrame(Body ReadOnlyMemory[uint8], IsFinal bool, BestEffort bool)
+    private data struct QueuedFrame(Body ReadOnlyMemory[uint8], IsFinal bool, BestEffort bool, OnFlushed Action? = nil)
 
     private let sendGate object = Object()
     // Stop can discard the queue independently of the delivery worker.
@@ -128,10 +128,10 @@ public class OutboundFrameWriter {
 
     // The request instance keeps a duplicate-ID refusal from settling the original.
     internal func TryEnqueueReply(body ReadOnlyMemory[uint8], request InboundJsonRpcMessage?,
-        notifications IReadOnlyList[ReadOnlyMemory[uint8]]?) bool {
+        notifications IReadOnlyList[ReadOnlyMemory[uint8]]?, onFlushed Action? = nil) bool {
         lock sendGate {
             if !IsAccepting || (request != nil && !request.HasPendingReply) { return false }
-            if !queue.Writer.TryWrite(QueuedFrame(body, false, false)) { return false }
+            if !queue.Writer.TryWrite(QueuedFrame(body, false, false, onFlushed)) { return false }
             if notifications != nil {
                 for notification in notifications { let _ = queue.Writer.TryWrite(QueuedFrame(notification, false, false)) }
             }
@@ -211,6 +211,7 @@ public class OutboundFrameWriter {
             var wrote = false
             var finalFrame = false
             var fatalEncodeFailure IOException? = nil
+            var onFlushed Action? = nil
             for i in 0 ... Limits.MaxFramesPerWriteWake {
                 if Volatile.Read(in stopping) != 0 { return }
                 if !queue.Reader.TryRead(out let frame) { break }
@@ -221,6 +222,7 @@ public class OutboundFrameWriter {
                 if let bytes = encoded {
                     await sink.WriteFrameAsync(bytes, cancellationToken).ConfigureAwait(false)
                     wrote = true
+                    onFlushed = frame.OnFlushed
                 }
                 if let failure = encodeFailure {
                     if !frame.BestEffort {
@@ -235,9 +237,11 @@ public class OutboundFrameWriter {
                     finalFrame = true
                     break
                 }
+                if onFlushed != nil { break }
             }
             if wrote && Volatile.Read(in stopping) == 0 {
                 await sink.FlushAsync(cancellationToken).ConfigureAwait(false)
+                onFlushed?.Invoke()
             }
             if let failure = fatalEncodeFailure { throw failure }
             if finalFrame { return }

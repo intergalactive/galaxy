@@ -28,8 +28,10 @@ internal class WrapperDiagnostic {
         return 1
     }
 
-    internal func ReportToProcess() int32 {
-        using let stderr = StreamWriter(Console.OpenStandardError(), UTF8Encoding(false))
+    internal func ReportToProcess() int32 -> ReportUtf8(Console.OpenStandardError())
+
+    internal func ReportUtf8(stream Stream) int32 {
+        using let stderr = StreamWriter(stream, UTF8Encoding(false, true), 1024, true)
         return Report(stderr)
     }
 
@@ -46,7 +48,13 @@ internal class WrapperDiagnostic {
                     case '\t': text.Append("\\t")
                     default: {
                         let code = int32(c)
-                        if code <= 0x1F || (code >= 0x7F && code <= 0x9F) || code == 0x2028 || code == 0x2029 {
+                        if char.IsHighSurrogate(c) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]) {
+                            text.Append(c).Append(value[i + 1])
+                            i += 1
+                            continue
+                        }
+                        if char.IsSurrogate(c) || code <= 0x1F || (code >= 0x7F && code <= 0x9F) ||
+                            code == 0x2028 || code == 0x2029 {
                             text.Append("\\u").Append(code.ToString("X4", CultureInfo.InvariantCulture))
                         } else {
                             text.Append(c)

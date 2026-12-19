@@ -9,6 +9,7 @@ import System.IO
 import System.Linq
 import System.Security.AccessControl
 import System.Security.Principal
+import System.Text
 import System.Text.Json
 import System.Threading.Tasks
 import Xunit
@@ -56,6 +57,39 @@ public class WrapperArgumentTests {
         using let recovered = JsonDocument.Parse("\"" + expected + "\"")
         Assert.Equal(processToken, recovered.RootElement.GetString())
         AssertError("S01-002", []string{"--unknown=\0"}, "unsupported argument '--unknown=\\u0000'")
+    }
+
+    @Fact
+    public func Utf8ReporterEscapesUnpairedSurrogatesAndPreservesPairs() {
+        let token = "--unknown=" + Convert.ToChar(0xDCFF) + Convert.ToChar(0xD800) + "😀" + Convert.ToChar(0xDBFF)
+        let (_, diagnostic) = WrapperArguments.Parse([]string{token})
+        Assert.Equal("S01-002", diagnostic!!.Id)
+        // A launcher can transcode malformed UTF-16 before it reaches Main.
+        using let stderr = MemoryStream()
+        Assert.Equal(1, diagnostic!!.ReportUtf8(stderr))
+        let expected = Encoding.UTF8.GetBytes("galaxy-runtime: unsupported argument '--unknown=\\uDCFF\\uD800😀\\uDBFF'" +
+            Environment.NewLine)
+        Assert.Equal[uint8](expected, stderr.ToArray())
+    }
+
+    @Theory
+    @InlineData("file")
+    @InlineData("encrypted-file")
+    @InlineData("os-keychain")
+    public async func ExecutableRejectsFutureSecretStores(value string) Task {
+        using let temp = TestTempDirectory("wrapper-store")
+        let data = PrivateDataDirectory(temp)
+        let args = []string{"--data-dir", data, "--secret-store", value}
+        let (_, diagnostic) = WrapperArguments.Parse(args)
+        Assert.Equal("S01-040", diagnostic!!.Id)
+        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        options.Arguments.Add(WrapperDll())
+        for arg in args { options.Arguments.Add(arg) }
+        let result = await ChildProcessRunner.RunAsync(options)
+        Assert.Equal(1, result.ExitCode)
+        Assert.Empty(result.StdoutBytes)
+        Assert.Equal("galaxy-runtime: invalid --secret-store '$value'; expected memory, file, encrypted-file or os-keychain" +
+            Environment.NewLine, result.StderrUtf8)
     }
 
     @Fact
@@ -151,6 +185,10 @@ public class WrapperArgumentTests {
             Assert.Null(schemaError)
             Assert.Equal(schema, schemaPlan!!.Schema)
         }
+        for proxy in []string{"environment", "ambient"} {
+            let (_, diagnostic) = WrapperArguments.Parse([]string{"--data-dir", data, "--secret-store=memory", "--proxy-mode", proxy})
+            Assert.Null(diagnostic)
+        }
     }
 
     @Fact
@@ -161,36 +199,35 @@ public class WrapperArgumentTests {
         let flag = "--test-wrapper-fault=log-level"
         AssertError("S01-002", []string{flag}, "unsupported argument '$flag'")
 
-        let root = RepoPaths.FindRepoRoot()
-        using let temp = TestTempDirectory("wrapper-hooks")
-        let artifacts = temp.ChildPath("artifacts")
-        let build = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
-        build.WorkingDirectory = root
-        for arg in []string{"build", Path.Combine(root, "src", "galaxy-runtime", "galaxy-runtime.gsproj"), "-c", "Debug",
-            "-nr:false", "--nologo", "-p:UseArtifactsOutput=true", "-p:ArtifactsPath=" + artifacts, "-p:GalaxyTestHooks=true"} {
-            build.Arguments.Add(arg)
-        }
-        let built = await ChildProcessRunner.RunAsync(build)
-        Assert.True(built.ExitCode == 0, built.StdoutUtf8 + built.StderrUtf8)
-        let program = Directory.GetFiles(Path.Combine(artifacts, "bin", "galaxy-runtime"), "galaxy-runtime.dll", SearchOption.AllDirectories).Single()
         let clock = ManualTimeProvider(DateTimeOffset.UnixEpoch)
         let run = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
-        run.Arguments.Add(program)
+        run.Arguments.Add(ClockHookTests.FixtureDll("galaxy-runtime"))
         run.Arguments.Add(flag)
         run.EnableClockHook = true
         run.TimeProvider = clock
-        run.Timeout = TestLiveness.Watchdog
         await using let child = ChildProcessRunner.Start(run)
-        let server = child.ClockServer!!
-        Assert.True(await TestLiveness.RunDedicated[bool](() -> server.WaitForClientConnected(TestLiveness.Watchdog)))
+        let ready = child.ClockServer!!.WaitForClientConnectedAsync()
         let exited = child.WaitForExitAsync()
-        Assert.False(exited.IsCompleted)
+        try {
+            let result = await AdvanceAfterReady(ready, exited, clock).WaitAsync(TestLiveness.Watchdog)
+            Assert.Equal(1, result.ExitCode)
+            Assert.Empty(result.StdoutBytes)
+            Assert.Equal("galaxy-runtime: invalid --log-level 'injected\\nlog-level at virtual second 1'; expected none, error, warn, info, debug or trace" +
+                Environment.NewLine, result.StderrUtf8)
+        } catch (TimeoutException) {
+            throw TimeoutException("Wrapper clock test watchdog expired (READY=${ready.IsCompletedSuccessfully}, root exited=${child.HasRootExited}, CPUs=${Environment.ProcessorCount}).")
+        }
+    }
+
+    private async func AdvanceAfterReady(ready Task[bool], exited Task[ChildProcessResult], clock ManualTimeProvider) Task[ChildProcessResult] {
+        let _ = await Task.WhenAny(ready, exited)
+        if exited.IsCompleted {
+            let early = await exited
+            Assert.Fail("Wrapper exited before the clock advanced: ${early.StderrUtf8}")
+        }
+        Assert.True(await ready, "The clock server closed before the child reported READY.")
         await TestLiveness.RunDedicated(() -> clock.Advance(TimeSpan.FromSeconds(1)))
-        let result = await exited.WaitAsync(TestLiveness.Watchdog)
-        Assert.Equal(1, result.ExitCode)
-        Assert.Empty(result.StdoutUtf8)
-        Assert.Equal("galaxy-runtime: invalid --log-level 'injected\\nlog-level at virtual second 1'; expected none, error, warn, info, debug or trace" +
-            Environment.NewLine, result.StderrUtf8)
+        return await exited
     }
 
     private func AssertError(id string, args []string, expected string) {

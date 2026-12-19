@@ -114,8 +114,7 @@ internal shared class WrapperArguments {
             if !Path.IsPathFullyQualified(source) { return (nil, WrapperDiagnostic("S01-038")) }
             if !Directory.Exists(source) { return (nil, WrapperDiagnostic("S01-039", "dir", source)) }
         }
-        if secretStore != nil && secretStore != "memory" && secretStore != "file" &&
-            secretStore != "encrypted-file" && secretStore != "os-keychain" {
+        if secretStore != nil && secretStore != "memory" {
             return (nil, WrapperDiagnostic("S01-040", "value", secretStore))
         }
         if proxyMode != nil && proxyMode != "environment" && proxyMode != "ambient" {

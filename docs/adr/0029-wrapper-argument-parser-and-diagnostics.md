@@ -26,7 +26,10 @@ before publishing output, changing the current directory, or starting a host.
   unsupported or missing argument wins over all these checks.
 - Validate the supported host options in order: data directory presence,
   absolute path, existence and ownership/privacy; ordered config sources;
-  secret-store spelling; proxy mode; offline host rules; and finally log level.
+  secret-store availability; proxy mode; offline host rules; and finally log level.
+  Only `memory` is available. `file`, `encrypted-file`, and `os-keychain`
+  report S01-040 until those stores ship. Other supported options retain their
+  documented values, including both proxy modes; their effects belong to launch.
   A data directory must already exist and belong to the current user; on Unix
   its group and other permission bits must be clear. Path preflight does not
   open or pin the directory for subsequent startup. It does not probe the OS
@@ -49,15 +52,19 @@ before publishing output, changing the current directory, or starting a host.
 - Format every error with the [string catalog](0039-tier2-string-catalog-and-test-map.md).
   Escape caller text before substitution as a JSON string body: quotes,
   backslashes, LF, CR and TAB get the standard short escapes; other C0 and C1
-  controls, DEL, U+2028 and U+2029 use upper-case `\uXXXX`. Emit only the
+  controls, DEL, U+2028, U+2029 and unpaired UTF-16 surrogates use upper-case
+  `\uXXXX`. Valid surrogate pairs are emitted as their UTF-8 scalar. Emit only the
   first error as UTF-8 `galaxy-runtime: <text>` on stderr; return `1`. Exit `2`
   remains reserved for the daemon lock.
 - An opt-in test build replaces the entry point at source selection, using
   [the existing test clock](0002-deterministic-test-harness-and-clock-hook.md)
   through the [knob registry](0028-environment-knob-registry.md). Named
   `framing` and `log-level` faults exercise the same reporter. The harness
-  starts at Unix epoch and advances one second to release a fault. Non-test
-  builds do not compile that entry point or its hook implementation.
+  starts at Unix epoch and advances one second after the client's READY message
+  to release a fault. The test project builds and caches the hook-enabled
+  wrapper alongside the clock fixture; the test does not invoke a build.
+  One outer watchdog diagnoses hangs without timing the socket handshake.
+  Non-test builds do not compile that entry point or its hook implementation.
 
 ## Consequences
 

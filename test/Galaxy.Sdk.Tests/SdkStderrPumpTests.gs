@@ -41,7 +41,8 @@ public class SdkStderrPumpTests {
     public async func DeadlineRequestsCancellationAndTheDrainDisposesItsStream(blockRead bool) Task {
         let clock = ManualTimeProvider()
         let logger = PumpWarningLog()
-        let input = PumpStream(blockRead)
+        let releaseRead = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let input = PumpStream(blockRead, readExitGate: releaseRead.Task)
         let echoEntered = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         let echoEnded = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         let pump = SdkStderrPump(input, (_, token) -> ValueTask(WaitForCancellationAsync(token, echoEntered, echoEnded)), clock, logger)
@@ -53,12 +54,18 @@ public class SdkStderrPumpTests {
         clock.Advance(TimeSpan.FromMilliseconds(4999))
         Assert.False(finish.IsCompleted)
         Assert.Equal(0, input.Disposals)
-        clock.Advance(TimeSpan.FromMilliseconds(1))
+        try {
+            clock.Advance(TimeSpan.FromMilliseconds(1))
+            if blockRead {
+                await input.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(15))
+                Assert.False(finish.IsCompleted)
+            }
+        } finally { let _ = releaseRead.TrySetResult(true) }
         await finish.WaitAsync(TimeSpan.FromSeconds(15))
-        let ended = blockRead ? input.ReadEnded : echoEnded
-        await ended.Task.WaitAsync(TimeSpan.FromSeconds(15))
+        if blockRead { Assert.True(input.ReadEnded.Task.IsCompletedSuccessfully) }
+        else { await echoEnded.Task.WaitAsync(TimeSpan.FromSeconds(15)) }
         await logger.Logged.Task.WaitAsync(TimeSpan.FromSeconds(15))
-        await input.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(15))
+        Assert.True(input.Disposed.Task.IsCompletedSuccessfully)
         Assert.Equal(1, logger.Warnings)
         Assert.Equal(1, input.Disposals)
     }
@@ -212,12 +219,15 @@ internal class PumpStream : MemoryStream {
     private let eof Task?
     private let waitForReadOnDispose bool
     private let disposeGate Task?
+    private let readExitGate Task?
 
-    internal init(blockRead bool, eof Task? = nil, waitForReadOnDispose bool = false, disposeGate Task? = nil) : base([]uint8{42}) {
+    internal init(blockRead bool, eof Task? = nil, waitForReadOnDispose bool = false,
+                  disposeGate Task? = nil, readExitGate Task? = nil) : base([]uint8{42}) {
         this.blockRead = blockRead
         this.eof = eof
         this.waitForReadOnDispose = waitForReadOnDispose
         this.disposeGate = disposeGate
+        this.readExitGate = readExitGate
     }
 
     public override async func ReadAsync(buffer []uint8, offset int32, count int32, token CancellationToken) Task[int32] {
@@ -231,7 +241,10 @@ internal class PumpStream : MemoryStream {
             let _ = ReadEntered.TrySetResult(true)
             await waiting
             return 0
-        } finally { let _ = ReadEnded.TrySetResult(true) }
+        } finally {
+            if let gate = readExitGate { await gate }
+            let _ = ReadEnded.TrySetResult(true)
+        }
     }
 
     protected override func Dispose(disposing bool) {

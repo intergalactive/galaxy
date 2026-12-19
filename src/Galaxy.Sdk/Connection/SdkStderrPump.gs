@@ -49,9 +49,12 @@ internal class SdkStderrPump {
     internal async func FinishAtExitAsync() Task {
         using let timer = clock.CreateTimer(_ -> Interrupt(), nil,
             TimeSpan.FromMilliseconds(SdkTimeouts.StderrDrainMilliseconds), Timeout.InfiniteTimeSpan)
-        let timedOut = await finished.Task.ConfigureAwait(false)
+        var timedOut = false
+        try {
+            timedOut = await finished.Task.ConfigureAwait(false)
+            if timedOut { let _ = await AwaitCloseAsync().ConfigureAwait(false) }
+        } finally { await drain.ConfigureAwait(false) }
         if timedOut {
-            let _ = await AwaitCloseAsync().ConfigureAwait(false)
             if let sink = logger { QueueWarning(sink) }
         }
     }

@@ -140,15 +140,17 @@ should open unrelated descriptors with close-on-exec atomically.
 At child exit or the end of the kill wait, shutdown gives the stderr drain
 five seconds on the injected clock to finish. EOF, read or echo failure,
 and the deadline all share one close task. Its worker cancels the private
-read token before disposing the owned pipe, and shutdown waits for disposal
-to return even if the drain started the close. The drain disposes the read
-token source after both the read loop and close task finish.
+read token before disposing the owned pipe. No third-party code can register
+on this token: only the launcher-owned pipe read observes it, and that
+read's cancellation callback does not block or wait for disposal. After
+the close, shutdown joins the drain, which has unwound the read loop and
+disposed the read token source.
 
 The echo receives a separate token. On expiry the drain stops waiting for
-the current echo, and a separate worker requests echo cancellation. Shutdown
-waits for the pipe close but not the detached drain, echo, cancellation
-callbacks, or queued warning. The echo token source stays valid until its
-workers finish; late failures do not turn an overrun into a stop error.
+the current echo, and a separate worker requests echo cancellation.
+Shutdown does not wait for the detached echo, its cancellation callbacks,
+or the queued warning. The echo token source stays valid until its workers
+finish; late failures do not turn an overrun into a stop error.
 
 ## Alternatives Considered
 

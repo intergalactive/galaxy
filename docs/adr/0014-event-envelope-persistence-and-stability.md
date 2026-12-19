@@ -79,6 +79,9 @@ in session order with an injected clock. Validate pre-minted lowercase UUIDv4
 IDs or mint new ones, and stamp UTC milliseconds. Only public durable events
 advance the parent. An admitted bridge event takes its identity, time and
 parent from the receiving log, never the child log.
+Only the bridge-durable allowlist can retain a child's durability. Events
+pinned ephemeral by the schema, including `tool.shell_output` and
+`session.usage_info`, do not belong on that allowlist.
 
 Pass admitted envelopes or copies that retain their admission identity to
 `PrepareForPersistence` in order. It returns no record

@@ -12,6 +12,25 @@ public class EventEnvelopeTests {
     private const Id string = "f0a8eefa-a7c0-4b1c-8e41-77bc2e8f241d"
     private const Timestamp string = "2024-02-29T05:06:07.008Z"
 
+    @Fact
+    public func BridgeDurabilityAllowlistMatchesTheProtocolAndExcludesSchemaPins() {
+        let durable = EventEnvelopeWriter.BridgeDurableTypes
+        let expected = []string{
+            "abort", "assistant.message", "assistant.reasoning", "assistant.turn_end", "assistant.turn_start",
+            "hook.end", "hook.start", "session.binary_asset", "session.compaction_complete", "session.compaction_start",
+            "session.context_cleared", "session.error", "session.info", "session.model_change", "session.truncation",
+            "session.warning", "skill.context_delivered", "skill.context_delivered_ref", "skill.invoked",
+            "skill.invoked_ref", "subagent.completed", "subagent.configured", "subagent.deselected", "subagent.failed",
+            "subagent.selected", "subagent.started", "system.message", "tool.execution_complete",
+            "tool.execution_start", "user.message"
+        }
+        Assert.Equal(expected.Length, durable.Count)
+        for tag in expected {
+            Assert.True(durable.Contains(tag), tag)
+            Assert.False(SessionEventPersistence.IsAlwaysEphemeral(tag), tag)
+        }
+    }
+
     private func Json(text string) JsonElement {
         using let document = JsonDocument.Parse(text)
         return document.RootElement.Clone()

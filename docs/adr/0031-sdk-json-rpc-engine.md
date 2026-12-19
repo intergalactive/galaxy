@@ -137,16 +137,18 @@ close-on-exec stdio sources. Descriptors opened concurrently without
 close-on-exec can still escape the snapshot. Hosts using legacy glibc
 should open unrelated descriptors with close-on-exec atomically.
 
-The launcher supplies cancellation-aware read and echo endpoints. At child
-exit or the end of the kill wait, shutdown gives the stderr drain five
-seconds on the injected clock to finish. The drain and deadline share an
-exactly-once close of the owned pipe. The deadline closes it before
-reporting shutdown complete, signals the drain to stop waiting for the
-current echo, and queues cancellation and a warning independently of that
-echo. Shutdown does not wait for the drain, cancellation callbacks, or
-logger. The last of the drain, echo, and cancellation worker to release
-the token source disposes it; faults from work that outlives the deadline
-do not turn an overrun into a stop error.
+At child exit or the end of the kill wait, shutdown gives the stderr drain
+five seconds on the injected clock to finish. EOF, read or echo failure,
+and the deadline all share one close task. Its worker cancels the private
+read token before disposing the owned pipe, and shutdown waits for disposal
+to return even if the drain started the close. The drain disposes the read
+token source after both the read loop and close task finish.
+
+The echo receives a separate token. On expiry the drain stops waiting for
+the current echo, and a separate worker requests echo cancellation. Shutdown
+waits for the pipe close but not the detached drain, echo, cancellation
+callbacks, or queued warning. The echo token source stays valid until its
+workers finish; late failures do not turn an overrun into a stop error.
 
 ## Alternatives Considered
 

@@ -64,6 +64,41 @@ public class SdkStderrPumpTests {
     }
 
     @Fact
+    public async func DeadlineCancelsTheReadBeforeDisposingAStreamThatWaitsForIt() Task {
+        let clock = ManualTimeProvider()
+        let input = PumpStream(true, waitForReadOnDispose: true)
+        let pump = SdkStderrPump(input, (_, _) -> ValueTask.CompletedTask, clock)
+        await input.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(15))
+        let finish = pump.FinishAtExitAsync()
+        let advancing = Task.Run(() -> clock.Advance(TimeSpan.FromSeconds(5)))
+        await finish.WaitAsync(TimeSpan.FromSeconds(15))
+        await advancing.WaitAsync(TimeSpan.FromSeconds(15))
+        Assert.True(input.ReadEnded.Task.IsCompletedSuccessfully)
+        Assert.True(input.Disposed.Task.IsCompletedSuccessfully)
+        Assert.Equal(1, input.Disposals)
+    }
+
+    @Fact
+    public async func DeadlineWaitsForTheCloseAlreadyStartedByEof() Task {
+        let clock = ExpiringStderrClock()
+        let logger = PumpWarningLog()
+        let releaseClose = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let input = PumpStream(false, disposeGate: releaseClose.Task)
+        let pump = SdkStderrPump(input, (_, _) -> ValueTask.CompletedTask, clock, logger)
+        try {
+            await input.DisposeEntered.Task.WaitAsync(TimeSpan.FromSeconds(15))
+            let finish = pump.FinishAtExitAsync()
+            Assert.False(finish.IsCompleted)
+            Assert.False(input.Disposed.Task.IsCompleted)
+            let _ = releaseClose.TrySetResult(true)
+            await finish.WaitAsync(TimeSpan.FromSeconds(15))
+            await logger.Logged.Task.WaitAsync(TimeSpan.FromSeconds(15))
+            Assert.True(input.Disposed.Task.IsCompletedSuccessfully)
+            Assert.Equal(1, input.Disposals)
+        } finally { let _ = releaseClose.TrySetResult(true) }
+    }
+
+    @Fact
     public async func DeadlineShutdownDoesNotWaitForWarningLogger() Task {
         let clock = ManualTimeProvider()
         let released = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -171,13 +206,18 @@ internal class PumpStream : MemoryStream {
     internal var Disposals int32
     internal let ReadEntered TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     internal let ReadEnded TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+    internal let DisposeEntered TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     internal let Disposed TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     private let blockRead bool
     private let eof Task?
+    private let waitForReadOnDispose bool
+    private let disposeGate Task?
 
-    internal init(blockRead bool, eof Task? = nil) : base([]uint8{42}) {
+    internal init(blockRead bool, eof Task? = nil, waitForReadOnDispose bool = false, disposeGate Task? = nil) : base([]uint8{42}) {
         this.blockRead = blockRead
         this.eof = eof
+        this.waitForReadOnDispose = waitForReadOnDispose
+        this.disposeGate = disposeGate
     }
 
     public override async func ReadAsync(buffer []uint8, offset int32, count int32, token CancellationToken) Task[int32] {
@@ -195,9 +235,25 @@ internal class PumpStream : MemoryStream {
     }
 
     protected override func Dispose(disposing bool) {
-        if disposing { Disposals += 1 }
+        if disposing {
+            Disposals += 1
+            let _ = DisposeEntered.TrySetResult(true)
+            if waitForReadOnDispose { let _ = ReadEnded.Task.WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult() }
+            if let gate = disposeGate { gate.WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult() }
+        }
         base.Dispose(disposing)
         if disposing { let _ = Disposed.TrySetResult(true) }
+    }
+}
+
+internal class ExpiringStderrClock : TimeProvider {
+    private let clock ManualTimeProvider = ManualTimeProvider()
+
+    public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+        let timer = clock.CreateTimer(callback, state, dueTime, period)
+        // Make FinishAtExitAsync observe expiry before its first await.
+        clock.Advance(dueTime)
+        return timer
     }
 }
 

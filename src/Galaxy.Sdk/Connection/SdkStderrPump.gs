@@ -12,15 +12,16 @@ internal class SdkStderrPump {
     private let echo Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]
     private let clock TimeProvider
     private let logger ILogger?
-    private let stop CancellationTokenSource = CancellationTokenSource()
+    private let readStop CancellationTokenSource = CancellationTokenSource()
+    private let echoStop CancellationTokenSource = CancellationTokenSource()
     private let finished TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     private let echoInterrupted TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+    private let close Lazy[Task]
     private let drain Task
-    private var cancellationWorker Task?
+    private var echoCancellation Task?
     private var owner int32
-    private var inputDisposed int32
-    // The drain and the decision to schedule cancellation each start with one claim.
-    private var stopUsers int32 = 2
+    // The drain and the decision to schedule echo cancellation each own one claim.
+    private var echoUsers int32 = 2
 
     shared {
         private const Drained int32 = 1
@@ -34,13 +35,13 @@ internal class SdkStderrPump {
         }
     }
 
-    // The pump owns the launcher stream; shutdown can close it while the drain is active.
     internal init(input Stream, echo Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask],
                   clock TimeProvider, logger ILogger? = nil) {
         this.input = input
         this.echo = echo
         this.clock = clock
         this.logger = logger
+        close = Lazy[Task](() -> Task.Run(() -> CloseInput()))
         drain = Task.Run(() -> DrainAsync())
     }
 
@@ -50,22 +51,21 @@ internal class SdkStderrPump {
             TimeSpan.FromMilliseconds(SdkTimeouts.StderrDrainMilliseconds), Timeout.InfiniteTimeSpan)
         let timedOut = await finished.Task.ConfigureAwait(false)
         if timedOut {
+            let _ = await AwaitCloseAsync().ConfigureAwait(false)
             if let sink = logger { QueueWarning(sink) }
         }
     }
 
     private async func DrainAsync() Task {
         var failure Exception? = nil
-        try {
-            try { await CopyAsync(stop.Token).ConfigureAwait(false) }
-            finally { DisposeInput() }
-        } catch (error Exception) {
-            failure = error
-        }
-        ReleaseStop()
+        try { await CopyAsync(readStop.Token).ConfigureAwait(false) }
+        catch (error Exception) { failure = error }
+        finally { ReleaseEchoStop() }
+        let closeFailure = await AwaitCloseAsync().ConfigureAwait(false)
+        readStop.Dispose()
         if Interlocked.CompareExchange(ref owner, Drained, 0) == 0 {
-            ReleaseStop()
-            if let error = failure { let _ = finished.TrySetException(error) }
+            ReleaseEchoStop()
+            if let error = closeFailure ?? failure { let _ = finished.TrySetException(error) }
             else { let _ = finished.TrySetResult(false) }
         }
     }
@@ -78,8 +78,8 @@ internal class SdkStderrPump {
             let count = await input.ReadAsync(bytes, 0, bytes.Length, token).ConfigureAwait(false)
             if count == 0 || DeadlineWon() { return }
             let chunk = ReadOnlyMemory[uint8](bytes, 0, count)
-            let _ = Interlocked.Increment(ref stopUsers)
-            let echoWorker = Task.Run(() -> EchoAsync(chunk, token))
+            let _ = Interlocked.Increment(ref echoUsers)
+            let echoWorker = Task.Run(() -> EchoAsync(chunk, echoStop.Token))
             let settled = await Task.WhenAny(echoWorker, interrupted).ConfigureAwait(false)
             if !Object.ReferenceEquals(settled, echoWorker) { return }
             let failure = await echoWorker.ConfigureAwait(false)
@@ -94,31 +94,38 @@ internal class SdkStderrPump {
             }
             return nil
         } catch (error Exception) { return ExceptionDispatchInfo.Capture(error) }
-        finally { ReleaseStop() }
+        finally { ReleaseEchoStop() }
     }
 
     private func Interrupt() {
         if Interlocked.CompareExchange(ref owner, TimedOut, 0) != 0 { return }
-        try { DisposeInput() }
-        catch (Exception) { }
         let _ = echoInterrupted.TrySetResult(true)
-        cancellationWorker = Task.Run(() -> CancelOnWorker())
+        echoCancellation = Task.Run(() -> CancelEcho())
         let _ = finished.TrySetResult(true)
     }
 
-    private func DisposeInput() {
-        if Interlocked.Exchange(ref inputDisposed, 1) == 0 { input.Dispose() }
+    private func CloseOnce() Task -> close.Value
+
+    private async func AwaitCloseAsync() Task[Exception?] {
+        try { await CloseOnce().ConfigureAwait(false) }
+        catch (error Exception) { return error }
+        return nil
+    }
+
+    private func CloseInput() {
+        try { readStop.Cancel() }
+        finally { input.Dispose() }
     }
 
     private func DeadlineWon() bool -> Interlocked.CompareExchange(ref owner, 0, 0) == TimedOut
 
-    private func CancelOnWorker() {
-        try { stop.Cancel() }
+    private func CancelEcho() {
+        try { echoStop.Cancel() }
         catch (AggregateException) { }
-        finally { ReleaseStop() }
+        finally { ReleaseEchoStop() }
     }
 
-    private func ReleaseStop() {
-        if Interlocked.Decrement(ref stopUsers) == 0 { stop.Dispose() }
+    private func ReleaseEchoStop() {
+        if Interlocked.Decrement(ref echoUsers) == 0 { echoStop.Dispose() }
     }
 }

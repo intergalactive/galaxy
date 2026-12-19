@@ -234,13 +234,14 @@ internal data class MatcherSnapshot(Client ClientMatcher, Rotating PrefixIndex) 
         }
     }
 
-    internal func Scan(text string, pass RedactionPass) {
+    internal func ScanRegistered(text string, pass RedactionPass? = nil) bool {
         if Client.Count == 0 && Rotating.Longest == 0 {
-            return
+            return false
         }
         let scan ClientScan? = if Client.Count == 0 { nil } else { ClientScan() }
         scan?.Prepare(Client, 0, nil, text.Length)
         var rotatingState = 0
+        var matched = false
         for i in 0 ... text.Length {
             var length = scan?.Step(Client, text[i], int64(i) + 1) ?? 0
             if Rotating.Longest != 0 {
@@ -248,8 +249,11 @@ internal data class MatcherSnapshot(Client ClientMatcher, Rotating PrefixIndex) 
             }
             length = Math.Max(length, Rotating.Hit(rotatingState))
             if length > 0 {
+                if pass == nil { return true }
                 pass.Mask(i + 1 - length, i + 1)
+                matched = true
             }
         }
+        return matched
     }
 }

@@ -118,7 +118,7 @@ internal class ProcessLogging {
                     return
                 }
                 let payload = JsonSerializer.SerializeToUtf8Bytes(record, RpcJsonContext.Default.RuntimeLogRecord)
-                if redaction.NeedsRedaction(Encoding.UTF8.GetString(payload)) ||
+                if redaction.HasRegisteredMatch(Encoding.UTF8.GetString(payload)) ||
                     !host.TryPublishRuntimeLog(sessionId!!, record.SessionId!!, payload) { Drop() }
             }
         } catch (Exception) {

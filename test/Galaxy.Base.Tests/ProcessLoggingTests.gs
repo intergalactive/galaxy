@@ -244,12 +244,13 @@ public class ProcessLoggingTests {
         logger.Write(RuntimeLogLevel.Info, "test", "before escaped-log\nsecret after", fields, engine)
         Assert.Equal(1, logger.DroppedCount)
         Assert.False(logs.TryRead(out _))
-        await logger.StopStderrAsync().WaitAsync(watchdog)
-        Assert.EndsWith("[INFO] before ****** after " + fields.GetRawText() + "\n", stderr.ToString())
-
-        logger.Write(RuntimeLogLevel.Info, "test", "ordinary message", fields, engine)
+        let emptyAssignment = "Missing value for --password="
+        logger.Write(RuntimeLogLevel.Info, "test", emptyAssignment, fields, engine)
         Assert.True(logs.TryRead(out let record))
-        Assert.Equal("ordinary message", record.Payload.GetProperty("message").GetString())
+        Assert.Equal(emptyAssignment, record.Payload.GetProperty("message").GetString())
+        Assert.Equal(1, logger.DroppedCount)
+        await logger.StopStderrAsync().WaitAsync(watchdog)
+        Assert.Contains("[INFO] before ****** after " + fields.GetRawText() + "\n", stderr.ToString())
     }
 
     @Fact

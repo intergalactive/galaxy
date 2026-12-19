@@ -402,7 +402,7 @@ internal class RedactionPass {
             }
         }
         if let snapshot = index {
-            snapshot.Scan(text, this)
+            let _ = snapshot.ScanRegistered(text, this)
         }
         PrefixIndex.ScanTokens(text, this)
         if let source = proxyText { ProxyLogRedaction.Scan(source, this, proxyOffset) }

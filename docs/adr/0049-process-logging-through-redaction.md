@@ -33,8 +33,9 @@
   escaped process lines and diagnostic slots before writing them. If a
   diagnostic slot changes during that recheck, mask it whole so it still
   decodes as a JSON string. Omit redacted session booleans from the structured
-  envelope. If the serialized host payload still needs redaction, drop and
-  count it rather than rewriting the JSON. The redactor's existing
+  envelope. If the serialized host payload contains a registered secret
+  spelling, drop and count it rather than rewriting the JSON. Apply credential
+  heuristics only before serialization. The redactor's existing
   boundary-aligned escape behavior
   ([intergalactive/galaxy#106](https://github.com/intergalactive/galaxy/issues/106))
   is unchanged.

@@ -155,7 +155,16 @@ internal shared class ReplayJson {
 
     internal func TransformStringValues(text string, transform Func[string, string],
                                         plainTextTransform Func[string, string]? = nil,
-                                        discoverJson Action[JsonNode?]? = nil) string {
+                                        discoverJson Action[JsonNode?]? = nil,
+                                        decodeNestedJson bool = false) string ->
+        TransformStringValuesCore(text, transform, plainTextTransform, discoverJson, if decodeNestedJson { 32 } else { -1 })
+
+    private func TransformStringValuesCore(text string, transform Func[string, string],
+                                          plainTextTransform Func[string, string]?,
+                                          discoverJson Action[JsonNode?]?, remainingDepth int32) string {
+        if remainingDepth == 0 {
+            return text
+        }
         // Validate before invoking transforms, which may register aliases as a side effect.
         if !IsJsonContainer(text) {
             return if plainTextTransform == nil { transform(text) } else { plainTextTransform(text) }
@@ -178,7 +187,9 @@ internal shared class ReplayJson {
                 // Keep the original token in the untouched byte span.
                 continue
             }
-            let updated = transform(value)
+            let updated = if remainingDepth < 0 { transform(value) } else {
+                TransformStringValuesCore(value, transform, nil, nil, remainingDepth - 1)
+            }
             if updated != value {
                 let start = Convert.ToInt32(reader.TokenStartIndex)
                 output.Write(bytes, cursor, start - cursor)

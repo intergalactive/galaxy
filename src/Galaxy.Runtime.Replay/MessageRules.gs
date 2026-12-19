@@ -790,6 +790,9 @@ internal class ToolJsonEnvelopeRule : IReplayNormalizationRule {
     public prop Order int32 -> 24
 
     public func Apply(state ReplayNormalizationState) {
+        if state.IsNormalizedReplay {
+            return
+        }
         for item in state.Messages {
             if item is JsonObject msg && ReplayJson.GetStringOrEmpty(msg, "role") == "tool" {
                 if !msg.TryGetPropertyValue("content", out let content) || content == nil {

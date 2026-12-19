@@ -52,11 +52,43 @@ public class ReplayNormalizationBehaviorTests {
 
     @Fact
     public func QuotedRelativePathsNormalizeAsWholeTokensWithoutRewritingProse() {
-        let windows = "Open \"src\\My Dir\\App.gs\", '..\\My Dir\\Lib.gs', or `src\\Other Dir/Lib.gs`; \"say src\\keep.txt verbatim\"."
-        let unix = "Open \"src/My Dir/App.gs\", '../My Dir/Lib.gs', or `src/Other Dir/Lib.gs`; \"say src\\keep.txt verbatim\"."
+        let windows = "Open \"My Dir\\src\\App.gs\", '..\\My Dir\\Lib.gs', or `src\\Other Dir/Lib.gs`; \"say src\\keep.txt verbatim\"."
+        let unix = "Open \"My Dir/src/App.gs\", '../My Dir/Lib.gs', or `src/Other Dir/Lib.gs`; \"say src\\keep.txt verbatim\"."
         let normalized = ReplayRequestNormalizer.NormalizeJson(UserTextFixture(windows))
         Assert.Equal(unix, normalized.Messages[0]!!["content"]!!.GetValue[string]())
         Assert.True(ReplayRequestComparer.CompareRaw(UserTextFixture(windows), UserTextFixture(unix)).IsEqual)
+    }
+
+    @Fact
+    public func NestedToolJsonPreservesEscapesAndNormalizesOnlyDecodedPaths() {
+        let nested = "{\"note\":\"src/My Dir/file\\nname.gs\", \"raw\\\\key\":\"Open \\\"My Dir\\\\src\\\\App.gs\\\"\", \"work\":\"/checkout/app.gs\"}"
+        let expected = "{\"note\":\"src/My Dir/file\\nname.gs\", \"raw\\\\key\":\"Open \\\"My Dir/src/App.gs\\\"\", \"work\":\"${ReplayPlaceholders.Workdir}/app.gs\"}"
+        let outer = "{\"nested\":" + JsonValue.Create(nested).ToJsonString() + "}"
+        for content in []string{outer, JsonValue.Create(outer).ToJsonString()} {
+            let json = "{\"messages\":[{\"role\":\"tool\",\"content\":$content}]}"
+            let normalized = ReplayRequestNormalizer.NormalizeJson(json, ReplayNormalizationOptions(workingDirectory: "/checkout"))
+            let body = normalized.Messages[0]!!["content"]!!
+            let obj = if body is JsonObject { body } else { JsonNode.Parse(body.GetValue[string]())!! }
+            Assert.Equal(expected, obj["nested"]!!.GetValue[string]())
+        }
+    }
+
+    @Fact
+    public func NormalizedToolPayloadsAreNotReclassifiedAsTransportEnvelopes() {
+        let malformed = "{\"resultType\":\"success\",\"textResultForLlm\":\"src\\My Dir\\App.gs\"}"
+        let repaired = "{\"resultType\":\"success\",\"textResultForLlm\":\"src/My Dir/App.gs\"}"
+        let inner = "{\"metadata\":\"keep me\",\"resultType\":\"success\",\"textResultForLlm\":\"payload\"}"
+        let outer = "{\"resultType\":\"success\",\"textResultForLlm\":" + JsonValue.Create(inner).ToJsonString() + "}"
+        for (raw, expected) in [](string, string){(malformed, repaired), (outer, inner)} {
+            let encoded = JsonValue.Create(raw).ToJsonString()
+            for multipart in []bool{false, true} {
+                let content = if multipart { "[{\"type\":\"text\",\"text\":$encoded}]" } else { encoded }
+                let normalized = ReplayRequestNormalizer.NormalizeJson("{\"messages\":[{\"role\":\"tool\",\"content\":$content}]}")
+                let body = normalized.Messages[0]!!["content"]!!
+                let payload = if multipart { body[0]!!["text"]!! } else { body }
+                Assert.Equal(expected, payload.GetValue[string]())
+            }
+        }
     }
 
     private func TypedPathFixture(tool string, path string) string {

@@ -25,13 +25,15 @@ internal class WorkingDirectoryNormalizationRule : IReplayNormalizationRule {
         let canonical = state.CanonicalWorkingDirectory
         let normalizeText Func[string, string] = text ->
             ReplayJson.ReplaceDirectoryInText(text, pattern, canonical, ReplayPlaceholders.Workdir, state.WindowsWorkingDirectory)
+        let normalizeArgumentText Func[string, string] = text ->
+            ReplayJson.TransformStringValues(text, normalizeText, decodeNestedJson: true)
         for item in state.Messages {
             if item is JsonObject msg {
                 let role = ReplayJson.GetStringOrEmpty(msg, "role")
                 if role == "system" {
                     continue
                 }
-                state.TransformMessageTextParts(msg, normalizeText)
+                state.TransformMessageTextParts(msg, normalizeText, decodeNestedJson: true)
                 if role == "assistant" && msg.TryGetPropertyValue("tool_calls", out let callsNode) && callsNode is JsonArray calls {
                     for callNode in calls {
                         if callNode is JsonObject callObj {
@@ -42,7 +44,7 @@ internal class WorkingDirectoryNormalizationRule : IReplayNormalizationRule {
                                 }
                                 let argsText = ReplayJson.GetStringOrEmpty(fnObj, "arguments")
                                 if argsText.Length > 0 && ReplayJson.TryParseJson(argsText, out let parsed) && parsed is JsonObject argsObj {
-                                    if NormalizeNonPathArgs(argsObj, normalizeText) {
+                                    if NormalizeNonPathArgs(argsObj, normalizeArgumentText) {
                                         fnObj["arguments"] = JsonValue.Create(ReplayJson.WriteCompact(argsObj))
                                     }
                                 }
@@ -108,6 +110,9 @@ internal class RelativeWindowsPathRule : IReplayNormalizationRule {
     public prop Section ReplayRuleSection -> ReplayRuleSection.EnvironmentValues
     public prop Name string -> "relative-windows-paths"
     public prop Order int32 -> 32
+    private const quotedComponentChars string = ReplayPathTokens.nameCharacters + ".()@~+\\[\\]\\-"
+    private const quotedComponent string = "[" + quotedComponentChars + "][" + quotedComponentChars + " ]*"
+    private const quotedSeparator string = "[\\\\/]"
 
     private let multiSegmentPath Regex = Regex(
         ReplayPathTokens.leftBoundary + "(?:\\.{1,2}|[" +
@@ -125,12 +130,10 @@ internal class RelativeWindowsPathRule : IReplayNormalizationRule {
         RegexOptions.CultureInvariant
     )
     private let quotedRelativePath Regex = Regex(
-        "\\A(?:\\.{1,2}(?:[\\\\/][" + ReplayPathTokens.nameCharacters + ".()@~+ \\[\\]-]+)+|" +
-        "[" + ReplayPathTokens.nameCharacters + ".-]+(?:[\\\\/][" + ReplayPathTokens.nameCharacters +
-        ".()@~+ \\[\\]-]+)+[\\\\/][" + ReplayPathTokens.nameCharacters + ".()-]+|" +
-        "[" + ReplayPathTokens.nameCharacters + ".-]+(?:[\\\\/][" + ReplayPathTokens.nameCharacters +
-        ".()@~+ \\[\\]-]+)*[\\\\/][" + ReplayPathTokens.nameCharacters + ".()@~+ \\[\\]-]+\\.[" +
-        ReplayPathTokens.nameCharacters + "]+)\\z",
+        "\\A(?:\\.{1,2}(?:" + quotedSeparator + quotedComponent + ")+|" +
+        quotedComponent + "(?:" + quotedSeparator + quotedComponent + "){2,}|" +
+        quotedComponent + "(?:" + quotedSeparator + quotedComponent + ")*" + quotedSeparator +
+        quotedComponent + "\\.[" + ReplayPathTokens.nameCharacters + "]+)\\z",
         RegexOptions.CultureInvariant
     )
 
@@ -141,7 +144,7 @@ internal class RelativeWindowsPathRule : IReplayNormalizationRule {
                 if role == "system" {
                     continue
                 }
-                state.TransformMessageTextParts(msg, text -> ReplaceRelativePaths(text))
+                state.TransformMessageTextParts(msg, text -> ReplaceRelativePaths(text), decodeNestedJson: true)
             }
         }
     }

@@ -80,7 +80,9 @@ reflection.
      `Saved to:` path slot, including spaces. Tool arguments are traversed
      through nested arrays while keeping free text and named path fields distinct.
    - Message text rewrites operate on decoded JSON string values, not JSON
-     keys, escapes, or structural syntax. Undecodable string tokens remain
+     keys, escapes, or structural syntax. Path rewrites also decode nested
+     JSON containers inside those values, preserving untouched tokens.
+     Undecodable string tokens remain
      unchanged. Apply memory protection after identifying JSON boundaries:
      preserve complete `<memories>` blocks in decoded values and across user
      text parts, including structured parts inside a memory block. Image and
@@ -89,7 +91,10 @@ reflection.
      the original result, before rewriting. Comparison preserves that
      classification even when a rewrite produces identical text.
      `ToReplayInput()` carries the original classification separately
-     from the wire JSON. Normalized messages and replay-input bodies are
+     from the wire JSON. It also marks tool content as already processed
+     by the transport-envelope rule, so nested or newly JSON-shaped
+     payloads are not interpreted as transport envelopes on replay.
+     Normalized messages and replay-input bodies are
      exposed as deep copies so edits cannot shift that classification to a
      different message. Per
      [#53](https://github.com/intergalactive/galaxy/issues/53) and 19 §4, the

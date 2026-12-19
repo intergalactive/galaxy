@@ -26,7 +26,7 @@ internal class LargeOutputSpillPathRule : IReplayNormalizationRule {
             return NormalizeSpillText(text.Substring(0, path.Index), false) +
                 NormalizeSpillText(path.Value, true) +
                 NormalizeSpillText(text.Substring(path.Index + path.Length), false)
-        })
+        }, decodeNestedJson: true)
     }
 
     private func NormalizeSpillText(text string, knownPath bool) string {
@@ -251,7 +251,7 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
                 }
                 return NormalizeClearedPathsLinear(inner)
             })
-        })
+        }, decodeNestedJson: true)
     }
 
     private func NormalizeClearedPathsLinear(text string) string {

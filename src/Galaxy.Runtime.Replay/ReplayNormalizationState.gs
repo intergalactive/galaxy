@@ -119,10 +119,11 @@ public class ReplayNormalizationState {
     }
 
     internal func TransformUserMessageTexts(msg JsonObject, transform Func[string, string], markRemovalOnChange bool,
-                                           discoverJson Action[JsonNode?]? = nil, joinPlainParts bool = false) {
+                                           discoverJson Action[JsonNode?]? = nil, joinPlainParts bool = false,
+                                           decodeNestedJson bool = false) {
         if UserParts.TryGetValue(msg, out let parts) {
             let segments = if joinPlainParts { JoinPlainUserParts(parts) } else { parts }
-            if TransformUserParts(segments, transform, discoverJson) {
+            if TransformUserParts(segments, transform, discoverJson, decodeNestedJson) {
                 UserParts[msg] = segments
                 SetUserText(msg, string.Join("\n", segments.Select(p -> p.Text)), markRemovalOnChange)
             }
@@ -131,12 +132,12 @@ public class ReplayNormalizationState {
         if msg.TryGetPropertyValue("content", out let node) && ReplayJson.TryGetString(node, out let text) {
             let flattenedParts = RecoverUserParts(text)
             if flattenedParts != nil {
-                if TransformUserParts(flattenedParts, transform, discoverJson) {
+                if TransformUserParts(flattenedParts, transform, discoverJson, decodeNestedJson) {
                     SetUserText(msg, string.Join("\n", flattenedParts.Select(p -> p.Text)), markRemovalOnChange)
                 }
                 return
             }
-            let updated = TransformDecodedText(text, transform, discoverJson)
+            let updated = TransformDecodedText(text, transform, discoverJson, decodeNestedJson)
             if updated != text {
                 SetUserText(msg, updated, markRemovalOnChange)
             }
@@ -173,7 +174,8 @@ public class ReplayNormalizationState {
 
     private func IsImageLine(text string) bool -> text.TrimEnd('\r', ' ', '\t') == ReplayPlaceholders.Image
 
-    private func TransformUserParts(parts List[UserPartState], transform Func[string, string], discoverJson Action[JsonNode?]?) bool {
+    private func TransformUserParts(parts List[UserPartState], transform Func[string, string],
+                                    discoverJson Action[JsonNode?]?, decodeNestedJson bool) bool {
         var changed = false
         let ranges = MessageBlockHelper.UserMemoryRanges(parts)
         var offset = 0
@@ -186,7 +188,7 @@ public class ReplayNormalizationState {
                     let (updatedPart, nextRange) = MessageBlockHelper.OutsideMemories(text, transform, ranges, offset, rangeIndex)
                     rangeIndex = nextRange
                     return updatedPart
-                }, discoverJson)
+                }, discoverJson, decodeNestedJson)
             }
             offset += part.Text.Length + 1
             if updated != part.Text {
@@ -204,8 +206,10 @@ public class ReplayNormalizationState {
         }
     }
 
-    private func TransformDecodedText(text string, transform Func[string, string], discoverJson Action[JsonNode?]? = nil) string ->
-        ReplayJson.TransformStringValues(text, value -> MessageBlockHelper.OutsideMemories(value, transform), discoverJson: discoverJson)
+    private func TransformDecodedText(text string, transform Func[string, string], discoverJson Action[JsonNode?]? = nil,
+                                      decodeNestedJson bool = false) string ->
+        ReplayJson.TransformStringValues(text, value -> MessageBlockHelper.OutsideMemories(value, transform),
+            discoverJson: discoverJson, decodeNestedJson: decodeNestedJson)
 
     internal func CloneMessage(node JsonNode?) JsonNode? {
         let clone = ReplayJson.Clone(node)
@@ -256,10 +260,11 @@ public class ReplayNormalizationState {
         return name
     }
 
-    internal func TransformMessageTextParts(msg JsonObject, transform Func[string, string], decodeJson bool = true, soleText bool = false) {
+    internal func TransformMessageTextParts(msg JsonObject, transform Func[string, string], decodeJson bool = true,
+                                           soleText bool = false, decodeNestedJson bool = false) {
         if decodeJson && !soleText && ReplayJson.GetStringOrEmpty(msg, "role") == "user" &&
            (UserParts.ContainsKey(msg) || ReplayJson.TryGetString(msg["content"], out _)) {
-            TransformUserMessageTexts(msg, transform, false)
+            TransformUserMessageTexts(msg, transform, false, decodeNestedJson: decodeNestedJson)
             return
         }
         if !msg.TryGetPropertyValue("content", out let content) || content == nil {
@@ -269,7 +274,7 @@ public class ReplayNormalizationState {
             if soleText && ReplayJson.TryParseJsonContainer(text, out _) {
                 return text
             }
-            return if decodeJson && !soleText { TransformDecodedText(text, transform) } else { transform(text) }
+            return if decodeJson && !soleText { TransformDecodedText(text, transform, decodeNestedJson: decodeNestedJson) } else { transform(text) }
         }
         if ReplayJson.TryGetString(content, out let text) {
             let updated = apply(text)
@@ -302,15 +307,18 @@ public class ReplayNormalizationState {
                         parts[idx] = JsonValue.Create(updated)
                     }
                 } else if decodeJson && !soleText {
-                    let _ = ReplayJson.TransformNodeStringValues(element, value -> MessageBlockHelper.OutsideMemories(value, transform))
+                    let _ = ReplayJson.TransformNodeStringValues(element, value ->
+                        if decodeNestedJson { apply(value) } else { MessageBlockHelper.OutsideMemories(value, transform) })
                 }
             }
         } else if decodeJson && !soleText {
-            let _ = ReplayJson.TransformNodeStringValues(content, value -> MessageBlockHelper.OutsideMemories(value, transform))
+            let _ = ReplayJson.TransformNodeStringValues(content, value ->
+                if decodeNestedJson { apply(value) } else { MessageBlockHelper.OutsideMemories(value, transform) })
         }
     }
 
-    internal func TransformToolTexts(toolFilter string?, transform Func[string, string], decodeJson bool = true, soleText bool = false) {
+    internal func TransformToolTexts(toolFilter string?, transform Func[string, string], decodeJson bool = true,
+                                    soleText bool = false, decodeNestedJson bool = false) {
         for item in Messages {
             if item is JsonObject msg {
                 if ReplayJson.GetStringOrEmpty(msg, "role") != "tool" {
@@ -323,7 +331,7 @@ public class ReplayNormalizationState {
                         continue
                     }
                 }
-                TransformMessageTextParts(msg, transform, decodeJson, soleText)
+                TransformMessageTextParts(msg, transform, decodeJson, soleText, decodeNestedJson)
             }
         }
     }

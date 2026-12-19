@@ -22,7 +22,8 @@ internal shared class ReplayRequestNormalizer {
 
     internal func AssertBuiltInFixedPoints(input ReplayRequestInput, options ReplayNormalizationOptions?) {
         let basis = options ?? ReplayNormalizationOptions.Default
-        for root in []string{"/", "/repo"} {
+        let roots = HashSet[string]([]string{basis.WorkingDirectory, "/", "/repo"})
+        for root in roots {
             // Arbitrary caller callbacks need not be idempotent and can have observable side effects.
             let builtIns = ReplayNormalizationOptions(workingDirectory: root, sessionDirectory: basis.SessionDirectory,
                 windowsPathFlavor: basis.WindowsPathFlavor)

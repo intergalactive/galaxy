@@ -104,15 +104,16 @@ public class RuntimeScopeTests {
             await release.Task
             token.ThrowIfCancellationRequested()
         })
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
-        let closing = engine.DisposeAsync().AsTask()
+        var closing Task? = nil
         try {
+            await started.Task.WaitAsync(TestLiveness.Watchdog)
+            closing = engine.DisposeAsync(ManualTimeProvider()).AsTask()
             Assert.False(closing.IsCompleted)
             Assert.True(direct.Tasks.Token.IsCancellationRequested)
         } finally {
             release.SetResult()
         }
-        await closing.WaitAsync(TimeSpan.FromSeconds(5))
+        await closing.WaitAsync(TestLiveness.Watchdog)
         Assert.True(work.IsCanceled)
     }
 
@@ -135,23 +136,31 @@ public class RuntimeScopeTests {
         Assert.False(sibling.State.Get(key).HasValue)
 
         let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let cleaning = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let cleanup = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let handle = first.Tasks.Spawn(async (token) -> {
             started.SetResult()
             try {
                 await Task.Delay(Timeout.InfiniteTimeSpan, token)
             } finally {
+                cleaning.SetResult()
                 await cleanup.Task
             }
         })
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
-        caller.Cancel()
-        Assert.True(first.Tasks.Token.IsCancellationRequested)
-        Assert.False(second.Tasks.Token.IsCancellationRequested)
-        let disposing = first.DisposeAsync().AsTask()
-        Assert.False(disposing.IsCompleted)
-        cleanup.SetResult()
-        await disposing.WaitAsync(TimeSpan.FromSeconds(5))
+        var disposing Task? = nil
+        try {
+            await started.Task.WaitAsync(TestLiveness.Watchdog)
+            await TestLiveness.RunDedicated(() -> caller.Cancel()).WaitAsync(TestLiveness.Watchdog)
+            Assert.True(first.Tasks.Token.IsCancellationRequested)
+            Assert.False(second.Tasks.Token.IsCancellationRequested)
+            disposing = await TestLiveness.RunDedicated[Task](
+                () -> first.DisposeAsync(TimeSpan.FromSeconds(30), ManualTimeProvider()).AsTask()).WaitAsync(TestLiveness.Watchdog)
+            await cleaning.Task.WaitAsync(TestLiveness.Watchdog)
+            Assert.False(disposing.IsCompleted)
+        } finally {
+            cleanup.SetResult()
+        }
+        await disposing.WaitAsync(TestLiveness.Watchdog)
         Assert.True(handle.IsCanceled)
         Assert.False(attachment.IsAttached)
         Assert.False(otherAttachment.IsAttached)
@@ -179,7 +188,7 @@ public class RuntimeScopeTests {
         let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let proceed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let reject Func[Task] = async () -> {
-            let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> engine.DisposeAsync().AsTask())
+            let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> engine.DisposeAsync(ManualTimeProvider()).AsTask())
         }
         let owner = switch kind {
             case "session": session.Tasks
@@ -187,25 +196,28 @@ public class RuntimeScopeTests {
             default: requestConnection.Tasks
         }
         let attempt = owner.Spawn(async (_) -> {
-            started.SetResult()
-            await proceed.Task
+            if kind == "draining-connection" {
+                started.SetResult()
+                await proceed.Task
+            }
             if nested {
-                await SchedulerRoot.RunAsync(CancellationToken.None, (_ SchedulerRoot) -> reject())
+                await SchedulerRoot.RunAsync(CancellationToken.None, (_ SchedulerRoot) -> reject(),
+                    TimeSpan.FromSeconds(30), ManualTimeProvider())
             } else {
                 await reject()
             }
         })
         try {
-            await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
             if kind == "draining-connection" {
-                requestConnection.Dispose()
+                await started.Task.WaitAsync(TestLiveness.Watchdog)
+                await TestLiveness.RunDedicated(() -> requestConnection.Dispose()).WaitAsync(TestLiveness.Watchdog)
                 Assert.Null(process.FindConnectionEngine(requestConnection.ConnectionId))
                 Assert.True(requestConnection.Tasks.Token.IsCancellationRequested)
             }
         } finally {
             let _ = proceed.TrySetResult()
         }
-        await attempt.Completion.WaitAsync(TimeSpan.FromSeconds(5))
+        await attempt.Completion.WaitAsync(TestLiveness.Watchdog)
         Assert.Same(engine, process.FindServer(engine.ServerId))
         Assert.Same(engine, process.FindHost(engine.HostId))
         Assert.Same(engine, process.FindConnectionEngine(connection.ConnectionId))
@@ -220,8 +232,9 @@ public class RuntimeScopeTests {
         using let newConnection = engine.OpenConnection()
 
         using let unrelated = process.OpenEngine(Launch("/unrelated"))
-        let allowed = unrelated.OpenSession(CancellationToken.None).Tasks.Spawn((_ CancellationToken) -> engine.DisposeAsync().AsTask())
-        await allowed.Completion.WaitAsync(TimeSpan.FromSeconds(5))
+        let allowed = unrelated.OpenSession(CancellationToken.None).Tasks.Spawn(
+            (_ CancellationToken) -> engine.DisposeAsync(ManualTimeProvider()).AsTask())
+        await allowed.Completion.WaitAsync(TestLiveness.Watchdog)
         Assert.True(sibling.Tasks.Token.IsCancellationRequested)
         Assert.False(attachment.IsAttached)
     }
@@ -240,16 +253,60 @@ public class RuntimeScopeTests {
         })
         var close Task? = nil
         try {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5))
-            session.Dispose()
+            await entered.Task.WaitAsync(TestLiveness.Watchdog)
+            await TestLiveness.RunDedicated(() -> session.Dispose()).WaitAsync(TestLiveness.Watchdog)
             Assert.False(attachment.IsAttached)
             Assert.True(session.Tasks.Token.IsCancellationRequested)
-            close = engine.DisposeAsync().AsTask()
+            close = await TestLiveness.RunDedicated[Task](
+                () -> engine.DisposeAsync(ManualTimeProvider()).AsTask()).WaitAsync(TestLiveness.Watchdog)
             Assert.False(close.IsCompleted)
         } finally {
             let _ = release.TrySetResult()
         }
-        await close.WaitAsync(TimeSpan.FromSeconds(5))
+        await close.WaitAsync(TestLiveness.Watchdog)
+        Assert.True(work.IsCompleted)
+    }
+
+    private class SessionDrainClock : TimeProvider {
+        internal let Inner ManualTimeProvider = ManualTimeProvider()
+        internal let TimerCreated TaskCompletionSource =
+            TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        public override prop TimestampFrequency int64 -> Inner.TimestampFrequency
+        public override func GetTimestamp() int64 -> Inner.GetTimestamp()
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            let timer = Inner.CreateTimer(callback, state, dueTime, period)
+            let _ = TimerCreated.TrySetResult()
+            return timer
+        }
+    }
+
+    @Fact
+    public async func EngineSessionDrainUsesTheSuppliedClock() Task {
+        let engine = NewProcess().OpenEngine(Launch("/a"))
+        let session = engine.OpenSession(CancellationToken.None)
+        let clock = SessionDrainClock()
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let work = session.Tasks.Spawn((_ CancellationToken) -> {
+            entered.SetResult()
+            return release.Task
+        })
+        try {
+            await entered.Task.WaitAsync(TestLiveness.Watchdog)
+            let close = await TestLiveness.RunDedicated[Task](
+                () -> engine.DisposeAsync(clock).AsTask()).WaitAsync(TestLiveness.Watchdog)
+            await clock.TimerCreated.Task.WaitAsync(TestLiveness.Watchdog)
+            clock.Inner.Advance(TimeSpan.FromSeconds(30))
+            Assert.False(close.IsCompleted)
+            clock.Inner.Advance(TimeSpan.FromTicks(1))
+            let _ = await Assert.ThrowsAsync[TimeoutException](() -> close).WaitAsync(TestLiveness.Watchdog)
+            Assert.False(work.IsCompleted)
+        } finally {
+            release.SetResult()
+        }
+        await engine.DisposeAsync(clock).AsTask().WaitAsync(TestLiveness.Watchdog)
         Assert.True(work.IsCompleted)
     }
 
@@ -259,10 +316,10 @@ public class RuntimeScopeTests {
         let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let cleaning = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let finishRequest = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        using let release = ManualResetEventSlim(false)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry(), () -> {
             removed.SetResult()
-            release.Wait()
+            release.Task.GetAwaiter().GetResult()
         })
         let engine = process.OpenEngine(Launch("/a"))
         using let connection = engine.OpenConnection()
@@ -275,25 +332,27 @@ public class RuntimeScopeTests {
                 await finishRequest.Task
             }
         })
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
-        let first = Task.Run(() -> engine.DisposeAsync().AsTask())
+        var first Task? = nil
         var second Task? = nil
         try {
-            await removed.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            await started.Task.WaitAsync(TestLiveness.Watchdog)
+            first = TestLiveness.RunDedicated[Task](() -> engine.DisposeAsync(ManualTimeProvider()).AsTask()).Unwrap()
+            await removed.Task.WaitAsync(TestLiveness.Watchdog)
             Assert.Null(process.FindServer(engine.ServerId))
             Assert.Null(process.FindConnectionEngine(connection.ConnectionId))
             Assert.False(connection.Tasks.Token.IsCancellationRequested)
-            second = engine.DisposeAsync().AsTask()
+            second = await TestLiveness.RunDedicated[Task](
+                () -> engine.DisposeAsync(ManualTimeProvider()).AsTask()).WaitAsync(TestLiveness.Watchdog)
             Assert.False(second.IsCompleted)
-            release.Set()
-            await cleaning.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            let _ = release.TrySetResult()
+            await cleaning.Task.WaitAsync(TestLiveness.Watchdog)
             Assert.False(first.IsCompleted)
             Assert.False(second.IsCompleted)
         } finally {
-            release.Set()
+            let _ = release.TrySetResult()
             let _ = finishRequest.TrySetResult()
         }
-        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(5))
+        await Task.WhenAll(first, second).WaitAsync(TestLiveness.Watchdog)
         Assert.True(request.IsCanceled)
     }
 
@@ -310,15 +369,15 @@ public class RuntimeScopeTests {
         })
         var close Task? = nil
         try {
-            await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
+            await started.Task.WaitAsync(TestLiveness.Watchdog)
             connection.Dispose()
             Assert.Null(process.FindConnectionEngine(connection.ConnectionId))
-            close = engine.DisposeAsync().AsTask()
+            close = engine.DisposeAsync(ManualTimeProvider()).AsTask()
             Assert.False(close.IsCompleted)
         } finally {
             let _ = release.TrySetResult()
         }
-        await close.WaitAsync(TimeSpan.FromSeconds(5))
+        await close.WaitAsync(TestLiveness.Watchdog)
         Assert.True(request.IsCompleted)
     }
 
@@ -331,34 +390,30 @@ public class RuntimeScopeTests {
         let attachment = connection.AttachSession(session)
         let clock = ManualTimeProvider()
         let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        using let release = ManualResetEventSlim(false)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         using let held = session.Tasks.Token.Register(() -> {
             entered.SetResult()
-            release.Wait()
+            release.Task.GetAwaiter().GetResult()
         })
-        let cancelling = Task.Run(() -> caller.Cancel())
+        let cancelling = TestLiveness.RunDedicated(() -> caller.Cancel())
         var engineDrain Task? = nil
         try {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5))
-            let returned = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
-            let invoking = Task.Run(() -> {
-                returned.SetResult(session.DisposeAsync(TimeSpan.FromSeconds(3), clock).AsTask())
-            })
-            let disposal = await returned.Task.WaitAsync(TimeSpan.FromSeconds(5))
-            await invoking
-            await cancelling.WaitAsync(TimeSpan.FromSeconds(5))
+            await entered.Task.WaitAsync(TestLiveness.Watchdog)
+            let disposal = await TestLiveness.RunDedicated[Task](
+                () -> session.DisposeAsync(TimeSpan.FromSeconds(3), clock).AsTask()).WaitAsync(TestLiveness.Watchdog)
+            await cancelling.WaitAsync(TestLiveness.Watchdog)
             Assert.False(disposal.IsCompleted)
             clock.Advance(TimeSpan.FromSeconds(3))
             Assert.False(disposal.IsCompleted)
             clock.Advance(TimeSpan.FromTicks(1))
-            let _ = await Assert.ThrowsAsync[TimeoutException](() -> disposal).WaitAsync(TimeSpan.FromSeconds(5))
+            let _ = await Assert.ThrowsAsync[TimeoutException](() -> disposal).WaitAsync(TestLiveness.Watchdog)
             Assert.False(attachment.IsAttached)
-            engineDrain = engine.DisposeAsync().AsTask()
+            engineDrain = engine.DisposeAsync(clock).AsTask()
             Assert.False(engineDrain.IsCompleted)
         } finally {
-            release.Set()
+            release.SetResult()
         }
-        await engineDrain.WaitAsync(TimeSpan.FromSeconds(5))
+        await engineDrain.WaitAsync(TestLiveness.Watchdog)
     }
 
     @Fact
@@ -380,7 +435,7 @@ public class RuntimeScopeTests {
         let _ = Assert.Throws[ArgumentException](() -> { let _ = unrelated.AttachSession(session) })
         let request = connection.Tasks.Spawn((token) -> Task.Delay(Timeout.InfiniteTimeSpan, token))
         connection.Dispose()
-        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> request.Completion.WaitAsync(TimeSpan.FromSeconds(5)))
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> request.Completion.WaitAsync(TestLiveness.Watchdog))
         Assert.Null(process.FindConnectionEngine(connection.ConnectionId))
         Assert.False(origin.IsAttached)
         Assert.True(peer.IsAttached)
@@ -395,22 +450,30 @@ public class RuntimeScopeTests {
         Assert.True(reattached.IsAttached)
 
         let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let cleaning = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let cleanup = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let handle = reattached.Session.Tasks.Spawn(async (token) -> {
             started.SetResult()
             try {
                 await Task.Delay(Timeout.InfiniteTimeSpan, token)
             } finally {
+                cleaning.SetResult()
                 await cleanup.Task
             }
         })
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(5))
-        let disposing = engine.DisposeAsync().AsTask()
-        Assert.True(session.Tasks.Token.IsCancellationRequested)
-        Assert.False(reattached.IsAttached)
-        Assert.False(disposing.IsCompleted)
-        cleanup.SetResult()
-        await disposing.WaitAsync(TimeSpan.FromSeconds(5))
+        var disposing Task? = nil
+        try {
+            await started.Task.WaitAsync(TestLiveness.Watchdog)
+            disposing = await TestLiveness.RunDedicated[Task](
+                () -> engine.DisposeAsync(ManualTimeProvider()).AsTask()).WaitAsync(TestLiveness.Watchdog)
+            await cleaning.Task.WaitAsync(TestLiveness.Watchdog)
+            Assert.True(session.Tasks.Token.IsCancellationRequested)
+            Assert.False(reattached.IsAttached)
+            Assert.False(disposing.IsCompleted)
+        } finally {
+            cleanup.SetResult()
+        }
+        await disposing.WaitAsync(TestLiveness.Watchdog)
         Assert.True(handle.IsCanceled)
         let _ = Assert.Throws[ObjectDisposedException](() -> { let _ = engine.OpenSession(CancellationToken.None) })
         Assert.Null(process.FindConnectionEngine(sibling.ConnectionId))

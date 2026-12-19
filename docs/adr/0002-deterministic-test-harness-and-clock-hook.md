@@ -21,6 +21,12 @@ executable's clock must never ship in Release binaries.
      timer's due time before invoking its callback outside the internal lock.
    - Standard .NET APIs such as `Task.Delay(TimeSpan, TimeProvider)` and
      `TimeProvider.CreateTimer` operate deterministically against it.
+   - In-process concurrency tests use explicit signals to establish ordering
+     (for example, reservation before disposal, or enqueue before unlock).
+     Only the test driver uses a real-time hang guard. It releases gates in
+     `finally`; a gated worker must not advance itself when a timeout expires.
+     When a test expects a product timeout, the hang guard wraps the
+     assertion so it cannot substitute for the product's timeout.
 
 2. **Test-Build-Only Child Clock Hook (`GalaxyTestHooks`):**
    - Gate the out-of-process clock hook behind the MSBuild property

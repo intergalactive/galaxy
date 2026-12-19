@@ -112,7 +112,7 @@ public class SdkStderrPumpTests {
     }
 
     @Fact
-    public async func DeadlineDetachesAnEchoBlockedByALaterCancellationRegistration() Task {
+    public async func DeadlineClosesPipeAndDetachesEchoDespiteABlockedCancellationRegistration() Task {
         let clock = ManualTimeProvider()
         let logger = PumpWarningLog()
         let echoEntered = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -144,7 +144,8 @@ public class SdkStderrPumpTests {
             await finish.WaitAsync(TimeSpan.FromSeconds(15))
             await logger.Logged.Task.WaitAsync(TimeSpan.FromSeconds(15))
             Assert.False(echo!!.IsCompleted)
-            Assert.False(input.Disposed.Task.IsCompleted)
+            Assert.True(input.Disposed.Task.IsCompletedSuccessfully)
+            Assert.Equal(1, input.Disposals)
             Assert.False(callbackCheckedSource.Task.IsCompleted)
         } finally {
             let _ = releaseCallback.TrySetResult(true)

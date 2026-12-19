@@ -115,9 +115,11 @@ replaces inheritance, even when empty. An explicit memory limit overlays
 the child pipe ends and owns reaping. The spawn primitive uses
 `POSIX_SPAWN_SETPGROUP` with group zero so the child's PID is its group ID.
 It requires a resolved executable path and does not change the parent's
-working directory. Without a stdin pipe macOS checks fd 0 with `F_GETFD` and
-explicitly inherits it if open. If fd 0 is closed, macOS opens `/dev/null`
-for stdin, as Linux does for all launches without a stdin pipe.
+working directory. Without a stdin pipe macOS atomically duplicates fd 0
+above the stdio descriptors with `F_DUPFD_CLOEXEC`, maps the duplicate to
+child fd 0, and closes it in the parent after the spawn attempt. If fd 0
+is closed, macOS opens `/dev/null` for stdin, as Linux does for all launches
+without a stdin pipe.
 After setting up stdio, macOS uses the spawn close-on-exec default and
 Linux uses the libc close-from action when available. On musl without
 that action, descending close actions cover the hard `RLIMIT_NOFILE`
@@ -135,14 +137,16 @@ close-on-exec stdio sources. Descriptors opened concurrently without
 close-on-exec can still escape the snapshot. Hosts using legacy glibc
 should open unrelated descriptors with close-on-exec atomically.
 
-The launcher supplies cancellation-aware read and echo endpoints. The drain
-runs on its own worker and disposes its stream when it exits. At child exit
-or the end of the kill wait, shutdown gives the drain five seconds on the
-injected clock to finish. Expiration queues cancellation and a warning and
-allows shutdown to return without waiting for the read, echo, cancellation
-callbacks, stream disposal, or logger. The detached token source stays valid
-until both the drain and cancellation worker finish. Failures after the
-deadline do not turn an overrun into a stop error.
+The launcher supplies cancellation-aware read and echo endpoints. At child
+exit or the end of the kill wait, shutdown gives the stderr drain five
+seconds on the injected clock to finish. The drain and deadline share an
+exactly-once close of the owned pipe. The deadline closes it before
+reporting shutdown complete, signals the drain to stop waiting for the
+current echo, and queues cancellation and a warning independently of that
+echo. Shutdown does not wait for the drain, cancellation callbacks, or
+logger. The last of the drain, echo, and cancellation worker to release
+the token source disposes it; faults from work that outlives the deadline
+do not turn an overrun into a stop error.
 
 ## Alternatives Considered
 

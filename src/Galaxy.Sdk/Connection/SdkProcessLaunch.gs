@@ -58,18 +58,24 @@ internal class SdkProcessLaunch {
         if !string.IsNullOrEmpty(StartInfo.WorkingDirectory) && StartInfo.WorkingDirectory.IndexOf('\0') >= 0 {
             throw ArgumentException("A process working directory cannot contain NUL.")
         }
-        using let arguments = SdkNativeStringVector(argv)
-        using let environment = SdkNativeStringVector(env)
-        // Opaque spawn structures fit within this aligned allocation on Linux and macOS.
-        let attributes = Marshal.AllocHGlobal(512)
+        let inheritedStdin = mac && stdinFd < 0 ? SdkUnixSpawn.DuplicateMacStdin() : -1
         try {
-            Check(SdkUnixSpawn.AttrInit(attributes), "posix_spawnattr_init")
+            using let arguments = SdkNativeStringVector(argv)
+            using let environment = SdkNativeStringVector(env)
+            // Opaque spawn structures fit within this aligned allocation on Linux and macOS.
+            let attributes = Marshal.AllocHGlobal(512)
             try {
-                Check(SdkUnixSpawn.AttrSetFlags(attributes, mac ? int16(0x4002) : int16(2)), "posix_spawnattr_setflags")
-                Check(SdkUnixSpawn.AttrSetGroup(attributes, 0), "posix_spawnattr_setpgroup")
-                return SpawnWithActions(attributes, arguments, environment, stdoutFd, stderrFd, stdinFd, mac, useLinuxCloseFrom)
-            } finally { let _ = SdkUnixSpawn.AttrDestroy(attributes) }
-        } finally { Marshal.FreeHGlobal(attributes) }
+                Check(SdkUnixSpawn.AttrInit(attributes), "posix_spawnattr_init")
+                try {
+                    Check(SdkUnixSpawn.AttrSetFlags(attributes, mac ? int16(0x4002) : int16(2)), "posix_spawnattr_setflags")
+                    Check(SdkUnixSpawn.AttrSetGroup(attributes, 0), "posix_spawnattr_setpgroup")
+                    let childStdin = stdinFd >= 3 ? stdinFd : inheritedStdin
+                    return SpawnWithActions(attributes, arguments, environment, stdoutFd, stderrFd, childStdin, mac, useLinuxCloseFrom)
+                } finally { let _ = SdkUnixSpawn.AttrDestroy(attributes) }
+            } finally { Marshal.FreeHGlobal(attributes) }
+        } finally {
+            if inheritedStdin >= 3 { SdkUnixSpawn.CloseMacDescriptor(inheritedStdin) }
+        }
     }
 
     private func SpawnWithActions(attributes nint, arguments SdkNativeStringVector,
@@ -81,8 +87,6 @@ internal class SdkProcessLaunch {
             try {
                 if stdinFd >= 3 {
                     Check(SdkUnixSpawn.Dup(actions, stdinFd, 0), "posix_spawn_file_actions_adddup2")
-                } else if mac && SdkUnixSpawn.IsMacStdinOpen() {
-                    Check(SdkUnixSpawn.InheritMacStdin(actions), "posix_spawn_file_actions_addinherit_np")
                 } else {
                     using let devNull = SdkNativeStringVector([]string{"/dev/null"})
                     Check(SdkUnixSpawn.OpenStdin(actions, devNull.First), "posix_spawn_file_actions_addopen")
@@ -145,6 +149,8 @@ internal shared class SdkUnixSpawn {
     private const GetDescriptorFlags int32 = 1 // F_GETFD
     private const CloseOnExec int32 = 1 // Linux FD_CLOEXEC
     private const BadDescriptor int32 = 9 // EBADF
+    private const MacDupCloseOnExec int32 = 67 // F_DUPFD_CLOEXEC
+    private const Interrupted int32 = 4 // EINTR
 
     internal func AttrInit(attrs nint) int32 -> mac ? MacAttrInit(attrs) : LinuxAttrInit(attrs)
     internal func AttrDestroy(attrs nint) int32 -> mac ? MacAttrDestroy(attrs) : LinuxAttrDestroy(attrs)
@@ -154,13 +160,17 @@ internal shared class SdkUnixSpawn {
     internal func ActionsDestroy(actions nint) int32 -> mac ? MacActionsDestroy(actions) : LinuxActionsDestroy(actions)
     internal func Dup(actions nint, source int32, destination int32) int32 ->
         mac ? MacDup(actions, source, destination) : LinuxDup(actions, source, destination)
-    internal func InheritMacStdin(actions nint) int32 -> MacInherit(actions, 0)
-    internal func IsMacStdinOpen() bool {
-        if MacDescriptorFlags(0, GetDescriptorFlags) >= 0 { return true }
-        let error = Marshal.GetLastWin32Error()
-        if error == BadDescriptor { return false }
-        throw Win32Exception(error, "Could not inspect macOS stdin.")
+    internal func DuplicateMacStdin() int32 {
+        let arm = RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+        for {
+            let fd = arm ? MacFcntlArm64(0, MacDupCloseOnExec, 0, 0, 0, 0, 0, 0, 3) : MacFcntl(0, MacDupCloseOnExec, 3)
+            if fd >= 0 { return fd }
+            let error = Marshal.GetLastWin32Error()
+            if error == BadDescriptor { return -1 }
+            if error != Interrupted { throw Win32Exception(error, "Could not duplicate macOS stdin.") }
+        }
     }
+    internal func CloseMacDescriptor(fd int32) { let _ = MacClose(fd) }
     internal func OpenStdin(actions nint, path nint) int32 ->
         mac ? MacOpen(actions, 0, path, 0, 0) : LinuxOpen(actions, 0, path, 0, 0)
     internal func Chdir(actions nint, directory nint) int32 ->
@@ -307,12 +317,15 @@ internal shared class SdkUnixSpawn {
     private func MacActionsDestroy(actions nint) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_adddup2")
     private func MacDup(actions nint, source int32, destination int32) int32;
-    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_addinherit_np")
-    private func MacInherit(actions nint, fd int32) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_addopen")
     private func MacOpen(actions nint, fd int32, path nint, flags int32, mode uint16) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "fcntl", SetLastError: true)
-    private func MacDescriptorFlags(fd int32, command int32) int32;
+    private func MacFcntl(fd int32, command int32, minimum int32) int32;
+    // Darwin arm64 reads variadic arguments from the stack, after the eight argument registers.
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "fcntl", SetLastError: true)
+    private func MacFcntlArm64(fd int32, command int32, r2 nint, r3 nint, r4 nint, r5 nint, r6 nint, r7 nint, minimum nint) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "close")
+    private func MacClose(fd int32) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn_file_actions_addchdir_np")
     private func MacChdir(actions nint, directory nint) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "posix_spawn")

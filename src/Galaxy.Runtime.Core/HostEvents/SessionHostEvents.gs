@@ -204,8 +204,7 @@ internal class SessionHostEvents : IDisposable {
         }
         offered = nil
         registration = nil
-        ClearDeadlineLocked()
-        ClearRoutingRetryLocked()
+        ClearTimersLocked()
         host.CloseOffers()
     }
 
@@ -215,23 +214,32 @@ internal class SessionHostEvents : IDisposable {
         if let delivery = offered {
             let _ = delivery.State.TryTransition(HostEventAcknowledgement.Disconnected)
         }
-        try {
-            ClearDeadlineLocked()
-        } finally {
-            ClearRoutingRetryLocked()
-        }
+        ClearTimersLocked()
     }
 
-    private func ClearDeadlineLocked() {
+    private func ClearTimersLocked() {
         let current = deadline
         deadline = nil
-        current?.Dispose()
+        let retry = TakeRoutingDeadlineLocked()
+        DisposeTimer(current)
+        DisposeTimer(retry)
     }
 
-    private func ClearRoutingRetryLocked() {
+    private func TakeRoutingDeadlineLocked() BudgetDeadline? {
         let retry = routingRetry
         routingRetry = nil
-        retry?.Deadline?.Dispose()
+        if retry == nil { return nil }
+        let current = retry.Deadline
+        retry.Deadline = nil
+        return current
+    }
+
+    private func DisposeTimer(timer BudgetDeadline?) {
+        try {
+            timer?.Dispose()
+        } catch (error Exception) {
+            subscriber.ReportDeliveryFailure(error)
+        }
     }
 
     private func ArmRoutingRetryLocked(attempt DeliveryAttempt, blocker WeakReference[ConnectionScope]) {
@@ -270,7 +278,7 @@ internal class SessionHostEvents : IDisposable {
                 retry.FiredDuringArm = true
                 return
             }
-            ClearRoutingRetryLocked()
+            DisposeTimer(TakeRoutingDeadlineLocked())
             if !UpdateDeadlineLocked(retry.Attempt.Delivery.Host) { return }
             // A live writerless recipient still blocks the head; only GC needs this retry.
             if !retry.Blocker.TryGetTarget(out _) {
@@ -282,13 +290,8 @@ internal class SessionHostEvents : IDisposable {
     }
 
     private func HandleRoutingRetryFailure(retry RoutingRetry, error Exception) {
-        try {
-            lock gate {
-                if Object.ReferenceEquals(routingRetry, retry) { ClearRoutingRetryLocked() }
-            }
-        } catch (cleanupError Exception) {
-            subscriber.ReportDeliveryFailure(AggregateException(error, cleanupError))
-            return
+        lock gate {
+            if Object.ReferenceEquals(routingRetry, retry) { DisposeTimer(TakeRoutingDeadlineLocked()) }
         }
         subscriber.ReportDeliveryFailure(error)
     }
@@ -306,13 +309,8 @@ internal class SessionHostEvents : IDisposable {
     }
 
     private func HandleDeadlineFailure(host SessionHostRegistration, entry PendingEvent, error Exception) {
-        try {
-            lock gate {
-                if OwnsPendingHeadLocked(host, entry) && !host.Failed { FailLocked(host) }
-            }
-        } catch (cleanupError Exception) {
-            subscriber.ReportDeliveryFailure(AggregateException(error, cleanupError))
-            return
+        lock gate {
+            if OwnsPendingHeadLocked(host, entry) && !host.Failed { FailLocked(host) }
         }
         subscriber.ReportDeliveryFailure(error)
     }
@@ -353,7 +351,11 @@ internal class SessionHostEvents : IDisposable {
     }
 
     internal func RoutingChanged() {
-        lock gate { ScheduleLocked() }
+        try {
+            lock gate { ScheduleLocked() }
+        } catch (error Exception) {
+            subscriber.ReportDeliveryFailure(error)
+        }
     }
 
     private func Offer() {
@@ -478,8 +480,7 @@ internal class SessionHostEvents : IDisposable {
     private func RetireHeadLocked() {
         let _ = pending.Dequeue()
         offered = nil
-        ClearDeadlineLocked()
-        ClearRoutingRetryLocked()
+        ClearTimersLocked()
         ScheduleLocked()
     }
 

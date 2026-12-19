@@ -170,7 +170,9 @@ public class OutboundFrameWriterTests {
             cancellation.Cancel()
             Assert.False(writer.Completion.IsCompleted)
             Assert.Equal(OutboundEnqueueResult.Closed, writer.TryEnqueueForDelivery(
-                body, nil, 0L, TimeSpan.Zero, CancellationToken.None, CancellationToken.None))
+                body, ManualTimeProvider(), 0L, TimeSpan.Zero, CancellationToken.None, CancellationToken.None))
+            Assert.Equal(OutboundEnqueueResult.Cancelled, writer.TryEnqueueForDelivery(
+                body, ManualTimeProvider(), 0L, TimeSpan.Zero, CancellationToken.None, CancellationToken(true)))
             Assert.False(writer.TryEnqueue(body))
         } finally {
             sink.ReleaseFirstWrite.SetResult()

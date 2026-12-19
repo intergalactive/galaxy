@@ -161,9 +161,17 @@ public class HostEventTests {
             Assert.True(bSession.HostEvents.TryEnqueue(HostEvent("task_transition", JsonElement.Parse("2"), bSession)))
         }
         Assert.Null(RuntimeContext.HostEventIsolationId.Current)
+        {
+            using let origin = first.HostEvents.EnterOrigin()
+            let scoped = HostEvent("feature_flag_changed", JsonElement.Parse("7"))
+            Assert.True(process.HostEvents.TryPublish(scoped))
+            Assert.False(isolated.HostEvents.TryPublish(scoped))
+        }
         Assert.True(process.HostEvents.TryPublish(HostEvent("feature_flag_changed", JsonElement.Parse("3"))))
         Assert.Equal(1, (await Next(aFrames)).GetProperty("payload").GetInt32())
         Assert.Equal(2, (await Next(bFrames)).GetProperty("payload").GetInt32())
+        Assert.Equal(7, (await Next(aFrames)).GetProperty("payload").GetInt32())
+        Assert.Equal(7, (await Next(spectatorFrames)).GetProperty("payload").GetInt32())
         Assert.Equal("global", (await Next(aFrames)).GetProperty("scope").GetProperty("type").GetString())
         Assert.Equal(3, (await Next(bFrames)).GetProperty("payload").GetInt32())
         Assert.Equal(3, (await Next(spectatorFrames)).GetProperty("payload").GetInt32())
@@ -696,7 +704,7 @@ public class HostEventTests {
         Assert.True(await sink.Task.WaitAsync(watchdog))
         Assert.True(await fatal.Task.WaitAsync(watchdog))
         let _ = await Assert.ThrowsAsync[IOException](() -> writer.Completion.WaitAsync(watchdog))
-        Assert.Equal(foreign.HostEvents.Origin, RuntimeContext.HostEventIsolationId.Current)
+        Assert.Equal(foreign.HostEvents.Origin, RuntimeContext.HostEventIsolationId.Current!!)
         Assert.Same(request, RuntimeContext.PermissionPreApproval.Current)
     }
 
@@ -950,6 +958,81 @@ public class HostEventTests {
         Assert.True(session.TryPublishHostEvent("task_transition", JsonElement.Parse("2")))
         Assert.Equal(2, (await Next(readyFrames)).GetProperty("payload").GetInt32())
         Assert.Equal(2, (await Next(lateFrames)).GetProperty("payload").GetInt32())
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func ThrowingTimerDisposalDoesNotStrandTheNextEventOrSessionShutdown(closeSession bool) Task {
+        let clock = DeferredTimerClock()
+        let process = NewProcess()
+        await using let engine = process.OpenEngine(Launch(), clock: clock)
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "retained")
+        using let host = session.HostEvents.Register(true)
+        using let connection = engine.OpenConnection()
+        using let attachment = connection.AttachSession(session)
+        Assert.True(session.TryPublishHostEvent("task_transition", JsonElement.Parse("1")))
+        await PumpBarrier(engine)
+        var disposals = 0
+        clock.OnTimerDisposal(() -> {
+            disposals += 1
+            throw InvalidOperationException("Timer disposal failed.")
+        })
+        try {
+            if closeSession {
+                await session.DisposeAsync().AsTask().WaitAsync(watchdog)
+                using let replacement = engine.OpenSession(CancellationToken.None, publicId: "retained")
+                Assert.Equal(2, disposals)
+            } else {
+                Assert.True(session.TryPublishHostEvent("task_transition", JsonElement.Parse("2")))
+                let frames = Capture(connection)
+                Assert.Equal(1, (await Next(frames)).GetProperty("payload").GetInt32())
+                Assert.Equal(2, (await Next(frames)).GetProperty("payload").GetInt32())
+                await PumpBarrier(engine)
+                Assert.Equal(3, disposals)
+                Assert.True(session.HostEvents.CanReportIdle)
+            }
+        } finally {
+            clock.OnTimerDisposal(nil)
+        }
+    }
+
+    @Fact
+    public async func RoutingWakeupFailureDoesNotEscapeAttachDetachOrSkipOtherSessions() Task {
+        let clock = DeferredTimerClock()
+        let process = NewProcess()
+        await using let engine = process.OpenEngine(Launch(), clock: clock)
+        using let first = engine.OpenSession(CancellationToken.None)
+        using let second = engine.OpenSession(CancellationToken.None)
+        using let firstHost = first.HostEvents.Register(true)
+        using let secondHost = second.HostEvents.Register(true)
+        using let connection = engine.OpenConnection()
+        using let firstAttachment = connection.AttachSession(first)
+        using let secondAttachment = connection.AttachSession(second)
+        Assert.True(first.TryPublishHostEvent("task_transition", JsonElement.Parse("1")))
+        Assert.True(second.TryPublishHostEvent("task_transition", JsonElement.Parse("2")))
+        await PumpBarrier(engine)
+
+        var failures = 0
+        let reject Action = () -> {
+            failures += 1
+            throw InvalidOperationException("Routing wakeup clock failed.")
+        }
+        using let extra = engine.OpenConnection()
+        clock.BeforeNextTimestampRead(reject)
+        using let extraAttachment = extra.AttachSession(first)
+        Assert.True(extra.IsAttached(extraAttachment))
+        clock.BeforeNextTimestampRead(reject)
+        extraAttachment.Dispose()
+        Assert.False(extra.IsAttached(extraAttachment))
+
+        clock.BeforeNextTimestampRead(reject)
+        let frames = Capture(connection)
+        let delivered = (await Next(frames)).GetProperty("payload").GetInt32()
+        Assert.Equal(3, failures)
+        first.HostEvents.RoutingChanged()
+        second.HostEvents.RoutingChanged()
+        Assert.Equal(3 - delivered, (await Next(frames)).GetProperty("payload").GetInt32())
     }
 
     @Theory
@@ -1332,12 +1415,15 @@ public class HostEventTests {
     }
 
     private class DeferredTimerClock : TimeProvider {
-        private class InterceptedTimer(inner ITimer, beforeChange Action) : ITimer {
+        private class InterceptedTimer(inner ITimer, beforeChange Action, afterDispose Action) : ITimer {
             public func Change(dueTime TimeSpan, period TimeSpan) bool {
                 beforeChange()
                 return inner.Change(dueTime, period)
             }
-            public func Dispose() { inner.Dispose() }
+            public func Dispose() {
+                inner.Dispose()
+                afterDispose()
+            }
             public func DisposeAsync() ValueTask -> inner.DisposeAsync()
         }
 
@@ -1347,6 +1433,7 @@ public class HostEventTests {
         private var afterRead Action? = nil
         private var beforeTimerCreation Action? = nil
         private var beforeTimerChange Action? = nil
+        private var afterTimerDisposal Action? = nil
 
         public override prop TimestampFrequency int64 -> time.TimestampFrequency
         public override func GetTimestamp() int64 {
@@ -1359,7 +1446,8 @@ public class HostEventTests {
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
             Interlocked.Exchange[Action?](ref beforeTimerCreation, nil)?.Invoke()
             let timer = timers.CreateTimer(callback, state, dueTime, period)
-            return InterceptedTimer(timer, () -> Interlocked.Exchange[Action?](ref beforeTimerChange, nil)?.Invoke())
+            return InterceptedTimer(timer, () -> Interlocked.Exchange[Action?](ref beforeTimerChange, nil)?.Invoke(),
+                () -> Volatile.Read(in afterTimerDisposal)?.Invoke())
         }
         internal func ObserveTimestamp() Task {
             let next = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -1371,6 +1459,7 @@ public class HostEventTests {
         internal func AdvanceAfterNextRead(delta TimeSpan) -> BeforeNextTimestampRead(() -> Advance(delta))
         internal func BeforeNextTimerCreation(action Action) -> Volatile.Write(ref beforeTimerCreation, action)
         internal func BeforeNextTimerChange(action Action) -> Volatile.Write(ref beforeTimerChange, action)
+        internal func OnTimerDisposal(action Action?) -> Volatile.Write(ref afterTimerDisposal, action)
         internal func AdvanceTimers(delta TimeSpan) -> timers.Advance(delta)
     }
 

@@ -112,10 +112,12 @@ public class OutboundFrameWriter {
     public func TryEnqueueForDelivery(body ReadOnlyMemory[uint8], clock TimeProvider?, start int64, budget TimeSpan,
                                       caller CancellationToken, lifetime CancellationToken, bestEffort bool = false) OutboundEnqueueResult {
         lock sendGate {
+            if caller.IsCancellationRequested || lifetime.IsCancellationRequested { return OutboundEnqueueResult.Cancelled }
+            if !IsAccepting { return OutboundEnqueueResult.Closed }
             let expired = clock != nil && clock.GetElapsedTime(start) >= budget
             if caller.IsCancellationRequested || lifetime.IsCancellationRequested { return OutboundEnqueueResult.Cancelled }
-            if expired { return OutboundEnqueueResult.Expired }
             if !IsAccepting { return OutboundEnqueueResult.Closed }
+            if expired { return OutboundEnqueueResult.Expired }
             return if queue.Writer.TryWrite(QueuedFrame(body, false, bestEffort)) { OutboundEnqueueResult.Queued } else { OutboundEnqueueResult.Closed }
         }
     }

@@ -17,10 +17,10 @@ and the outbound writer and limits in [ADR-0022](0022-protocol-classifier-outbou
   without running subscriber or transport work. A separately managed session
   host pulls offers from its registration's single-slot mailbox; the pump
   does not invoke host callbacks or start a task for each offer. The first
-  host is the process default; later hosts have unique, non-reused isolation
-  IDs across process scopes in the loaded runtime, carried in the current task
-  context. Unisolated events reach the default and also the sole live
-  isolated host, if there is exactly one. Direct engine and session
+  host is the process default. Every host has a unique, non-reused origin ID
+  across process scopes in the loaded runtime, carried in the current task
+  context. Events published without an engine origin reach the default and
+  also the sole live isolated host, if there is exactly one. Direct engine and session
   publication enforce the same origin rules as the process bus. Scoped
   events also require the owning engine and use live connection/session
   identity, not just public IDs. Retry and handoff continue already-admitted

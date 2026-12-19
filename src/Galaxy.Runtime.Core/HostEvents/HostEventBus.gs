@@ -37,10 +37,10 @@ internal class HostEventBus {
 
     internal func Attach(engine EngineScope, captureLogs bool) EngineHostEvents {
         lock gate {
-            let origin uint32? = if defaultStarted { HostEventIsolationIds.Next() } else { nil }
+            let origin = HostEventIsolationIds.Next()
             let subscriber = EngineHostEvents(engine, origin, captureLogs)
-            if let id = origin {
-                isolated.Add(id, subscriber)
+            if defaultStarted {
+                isolated.Add(origin, subscriber)
             } else {
                 defaultStarted = true
                 processDefault = subscriber
@@ -51,12 +51,10 @@ internal class HostEventBus {
 
     internal func Detach(subscriber EngineHostEvents) {
         lock gate {
-            if let id = subscriber.Origin {
-                if isolated.TryGetValue(id, out let current) && Object.ReferenceEquals(current, subscriber) {
-                    let _ = isolated.Remove(id)
-                }
-            } else if Object.ReferenceEquals(processDefault, subscriber) {
+            if Object.ReferenceEquals(processDefault, subscriber) {
                 processDefault = nil
+            } else if Object.ReferenceEquals(FindByOrigin(subscriber.Origin), subscriber) {
+                let _ = isolated.Remove(subscriber.Origin)
             }
         }
         subscriber.Dispose()
@@ -66,11 +64,10 @@ internal class HostEventBus {
         lock gate {
             let origin = RuntimeContext.HostEventIsolationId.Current
             if let id = origin {
-                return isolated.TryGetValue(id, out let current) && Object.ReferenceEquals(current, subscriber)
+                return Object.ReferenceEquals(FindByOrigin(id), subscriber)
             }
             if Object.ReferenceEquals(processDefault, subscriber) { return true }
-            if isolated.Count == 1 && subscriber.Origin != nil &&
-               isolated.TryGetValue(subscriber.Origin.Value, out let only) {
+            if isolated.Count == 1 && isolated.TryGetValue(subscriber.Origin, out let only) {
                 return Object.ReferenceEquals(only, subscriber)
             }
             return false
@@ -83,7 +80,7 @@ internal class HostEventBus {
         }
         lock gate {
             if let id = RuntimeContext.HostEventIsolationId.Current {
-                return isolated.TryGetValue(id, out let subscriber) && subscriber.TryPublish(event)
+                return FindByOrigin(id)?.TryPublish(event) ?? false
             }
             var posted = processDefault?.TryPublish(event) ?? false
             if isolated.Count == 1 {
@@ -94,19 +91,26 @@ internal class HostEventBus {
             return posted
         }
     }
+
+    private func FindByOrigin(origin uint32) EngineHostEvents? {
+        if let current = processDefault {
+            if current.Origin == origin { return current }
+        }
+        return isolated.TryGetValue(origin, out let subscriber) ? subscriber : nil
+    }
 }
 
 internal class EngineHostEvents : IDisposable {
     private let engine EngineScope
     private let wireEventsEnabled bool
-    internal let Origin uint32?
+    internal let Origin uint32
     private let tasks OwnedTaskScope
     private let pump OwnedTaskHandle
     private let queue Channel[Action] = Channel.CreateUnbounded[Action](
         UnboundedChannelOptions{SingleReader: true, AllowSynchronousContinuations: false})
     private let logs Channel[HostLogRecord]?
 
-    internal init(engine EngineScope, origin uint32?, captureLogs bool) {
+    internal init(engine EngineScope, origin uint32, captureLogs bool) {
         this.engine = engine
         Origin = origin
         let route = engine.Router.FindOutbound(HostEventWire.Method)

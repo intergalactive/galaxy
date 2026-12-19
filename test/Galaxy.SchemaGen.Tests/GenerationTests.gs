@@ -17,7 +17,7 @@ public class GenerationTests {
     @Fact
     public func ExplicitRawMembersIgnoreEvenRecognizableInnerTypes() {
         using let schema = SchemaFixture()
-        schema.Api["definitions"] = JsonNode.Parse(
+        AddApiDefinitions(schema,
             "{\"Opaque\":{\"x-raw-json\":true,\"type\":\"object\",\"properties\":{\"shadow\":{\"$$ref\":\"external.json\"}}," +
             "\"if\":{\"properties\":{\"shadow\":{\"const\":\"tag\"}}},\"then\":{\"not\":{\"type\":\"number\"}}}," +
             "\"Holder\":{\"type\":\"object\",\"properties\":{\"direct\":{\"x-raw-json\":true,\"type\":\"string\",\"const\":\"before\"}," +
@@ -98,6 +98,62 @@ public class GenerationTests {
     }
 
     @Fact
+    public func HostEventProjectionCertifiesPairingAssertionsAndRawPayload() {
+        using let schema = SchemaFixture()
+        let parameters = schema.Api["clientGlobal"]!!["host.event"]!!["params"]!!
+        let pairing = parameters["allOf"]!![0]!!["then"]!!["properties"]!!["payload"]!!
+        pairing["description"] = JsonValue.Create("Pairing request data.")
+        let kinds = parameters["properties"]!!["kind"]!!["enum"]!!.AsArray()
+        kinds.Add(JsonValue.Create("ordinary_event"))
+        schema.Save()
+        Assert.Empty(ContractGenerator.GenerateFiles(schema.Dir).Item2)
+        kinds.Add(JsonValue.Create("ordinary_event"))
+        schema.Save()
+        let duplicateKind = Assert.Single(ContractGenerator.GenerateFiles(schema.Dir).Item2)
+        Assert.Contains("api.schema.json#/clientGlobal/host.event/params/properties/kind/enum", duplicateKind)
+        kinds.RemoveAt(kinds.Count - 1)
+        let required = pairing["required"]!!.DeepClone()
+        pairing["required"] = JsonNode.Parse("[\"pairingId\"]")
+        schema.Save()
+        let error = Assert.Single(ContractGenerator.GenerateFiles(schema.Dir).Item2)
+        Assert.Contains("api.schema.json#/clientGlobal/host.event/params/allOf", error)
+        pairing["required"] = required
+        let special = Assert.Single(kinds.Where(kind -> kind!!.GetValue[string]() == "remote_pairing_request"))
+        let _ = kinds.Remove(special)
+        schema.Save()
+        let missingKind = Assert.Single(ContractGenerator.GenerateFiles(schema.Dir).Item2)
+        Assert.Contains("api.schema.json#/clientGlobal/host.event/params/properties/kind/enum", missingKind)
+    }
+
+    @Fact
+    public func RawHostEventHandlerUsesTheOutgoingKindMetadataForSharedWireNames() {
+        using let schema = SchemaFixture()
+        let _ = schema.Leaf("server", "host.event", "host.event", "experimental", "host")
+        schema.Save()
+        let (files, errors) = ContractGenerator.GenerateFiles(schema.Dir)
+        Assert.Empty(errors)
+        let handlers = System.Text.Encoding.UTF8.GetString(files!!["ClientHandlers.g.gs"])
+        Assert.Contains("transport.RegisterRaw(\"host.event\"", handlers)
+        Assert.Contains("JsonSerializer.Deserialize(kind, RpcJsonContext.Default.Outgoing_HostEvent_ParamsKind)", handlers)
+    }
+
+    @Fact
+    public func ASessionHostEventMethodDoesNotUseTheGlobalPayloadProjection() {
+        using let schema = SchemaFixture()
+        let leaf = schema.Api["clientGlobal"]!!["host.event"]!!.DeepClone()
+        let _ = schema.Api["clientGlobal"]!!.AsObject().Remove("host.event")
+        leaf["params"] = JsonNode.Parse(
+            "{\"type\":\"object\",\"required\":[\"sessionId\"],\"properties\":{\"sessionId\":{\"type\":\"string\"}}}")
+        schema.Api["clientSession"]!!["host.event"] = leaf
+        schema.Save()
+        let (files, errors) = ContractGenerator.GenerateFiles(schema.Dir)
+        Assert.Empty(errors)
+        let handlers = System.Text.Encoding.UTF8.GetString(files!!["ClientHandlers.g.gs"])
+        Assert.Contains("transport.Register(\"host.event\", sessionId,", handlers)
+        Assert.DoesNotContain("RegisterRaw(\"host.event\"", handlers)
+    }
+
+    @Fact
     public func SameDirectionWireDuplicatesRemainInvalid() {
         using let schema = SchemaFixture()
         let _ = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
@@ -157,7 +213,7 @@ public class GenerationTests {
     @InlineData("{\"SessionEventValidationResult\":{\"type\":\"object\"}}", "SessionEventValidationResult")
     public func EmittedHelperNamesCannotCollide(definitions string, symbol string) {
         using let schema = SchemaFixture()
-        schema.Api["definitions"] = JsonNode.Parse(definitions)
+        AddApiDefinitions(schema, definitions)
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
@@ -285,9 +341,14 @@ public class GenerationTests {
     @InlineData("JsonNode")
     @InlineData("ReferenceEqualityComparer")
     @InlineData("JsonTypeInfo")
+    @InlineData("JsonReaderOptions")
+    @InlineData("Math")
+    @InlineData("ReadOnlyMemory")
+    @InlineData("JsonMarshal")
+    @InlineData("Utf8")
     public func SchemaDefinitionsCannotShadowFrameworkTypes(symbol string) {
         using let schema = SchemaFixture()
-        schema.Api["definitions"] = JsonNode.Parse("{\"$symbol\":{\"type\":\"string\"}}")
+        schema.Api["definitions"]!![symbol] = JsonNode.Parse("{\"type\":\"string\"}")
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         let error = Assert.Single(ContractGenerator.Generate(schema.Dir, output))
@@ -299,17 +360,23 @@ public class GenerationTests {
     public func SchemaDefinitionsCanShareNamesWithNonconflictingFrameworkUses() {
         using let schema = SchemaFixture()
         let names = []string{"Uri", "TimeZoneInfo"}
-        let definitions = JsonObject()
+        let definitions = schema.Api["definitions"]!!.AsObject()
         for name in names {
             definitions[name] = JsonNode.Parse("{\"type\":\"string\"}")
         }
-        schema.Api["definitions"] = definitions
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
         let types = File.ReadAllText(Path.Combine(output, "RpcTypes.g.gs"))
         for name in names {
             Assert.Contains("public partial class $name {", types, StringComparison.Ordinal)
+        }
+    }
+
+    private func AddApiDefinitions(schema SchemaFixture, definitions string) {
+        let authored = schema.Api["definitions"]!!.AsObject()
+        for definition in JsonNode.Parse(definitions)!!.AsObject() {
+            authored[definition.Key] = definition.Value?.DeepClone()
         }
     }
 

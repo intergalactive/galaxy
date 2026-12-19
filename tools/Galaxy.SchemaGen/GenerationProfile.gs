@@ -51,6 +51,7 @@ internal shared class GenerationProfile {
         }
         CheckWriter(document, inputs.Errors)
         for (node, path) in sites {
+            if HostEventProfile.Owns(path) { continue }
             if IsRawJson(node) {
                 if path is "session-events.schema.json#/definitions/SessionEventEnvelope" or
                            "session-events.schema.json#/$$defs/SessionEventEnvelope" or
@@ -85,7 +86,7 @@ internal shared class GenerationProfile {
             let checkedExtras = HashSet[JsonElement]()
             CheckEventEnvelope(document, references, inputs.Errors, checkedExtras, variants)
             for (root, path) in sites {
-                if !IsRawJson(root) {
+                if !IsRawJson(root) && !HostEventProfile.Owns(path) {
                     CheckRepresentation(references, root, path, inputs.Errors)
                     let composed = Field(root, "allOf").ValueKind == JsonValueKind.Array
                     let aliasWithDependencies = Field(root, "$$ref").ValueKind == JsonValueKind.String &&
@@ -440,6 +441,12 @@ internal shared class GenerationProfile {
             return
         }
         sites.Add((node, path))
+        if HostEventProfile.Owns(path) {
+            if let mismatch = HostEventProfile.Check(node, path) {
+                Error(errors, mismatch, "assertions must match the host event projection profile")
+            }
+            return
+        }
         let raw = Field(node, "x-raw-json")
         if raw.ValueKind != JsonValueKind.Undefined {
             if raw.ValueKind != JsonValueKind.True || document || arm || compositionMember {
@@ -771,29 +778,38 @@ internal shared class GenerationProfile {
         value.ValueKind == JsonValueKind.String &&
         DateOnly.TryParseExact(value.GetString(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)
 
-    private func AssertionShape(node JsonElement) JsonElement {
+    internal func AssertionShape(node JsonElement, includeRaw bool = false) JsonElement {
         using let stream = MemoryStream()
         using let writer = Utf8JsonWriter(stream)
-        WriteAssertions(writer, node)
+        WriteAssertions(writer, node, includeRaw)
         writer.Flush()
         return JsonElement.Parse(stream.ToArray())
     }
 
-    private func WriteAssertions(writer Utf8JsonWriter, node JsonElement) {
+    private func WriteAssertions(writer Utf8JsonWriter, node JsonElement, includeRaw bool) {
         writer.WriteStartObject()
         for field in node.EnumerateObject() {
-            if (IsAnnotation(field.Name) && field.Name is not "x-type" and not "x-money" and not "money") || field.Name == "x-raw-json" {
+            if (IsAnnotation(field.Name) && field.Name is not "x-type" and not "x-money" and not "money") ||
+               (!includeRaw && field.Name == "x-raw-json") {
                 continue
             }
             writer.WritePropertyName(field.Name)
             if field.Name == "properties" && field.Value.ValueKind == JsonValueKind.Object {
                 writer.WriteStartObject()
                 for member in field.Value.EnumerateObject() {
-                    WriteAssertionMember(writer, member)
+                    WriteAssertionMember(writer, member, includeRaw)
                 }
                 writer.WriteEndObject()
-            } else if (field.Name is "propertyNames" or "not") && field.Value.ValueKind == JsonValueKind.Object {
-                WriteAssertions(writer, field.Value)
+            } else if (field.Name is "propertyNames" or "not" or "if" or "then" or "else") &&
+                      field.Value.ValueKind == JsonValueKind.Object {
+                WriteAssertions(writer, field.Value, includeRaw)
+            } else if includeRaw && (field.Name is "allOf" or "anyOf" or "oneOf") && field.Value.ValueKind == JsonValueKind.Array {
+                writer.WriteStartArray()
+                for child in field.Value.EnumerateArray() {
+                    if child.ValueKind == JsonValueKind.Object { WriteAssertions(writer, child, includeRaw) }
+                    else { child.WriteTo(writer) }
+                }
+                writer.WriteEndArray()
             } else if (field.Name is "required" or "enum" or "type") && field.Value.ValueKind == JsonValueKind.Array &&
                       field.Value.EnumerateArray().All(item -> item.ValueKind == JsonValueKind.String) {
                 writer.WriteStartArray()
@@ -808,16 +824,16 @@ internal shared class GenerationProfile {
         writer.WriteEndObject()
     }
 
-    private func WriteAssertionMember(writer Utf8JsonWriter, field JsonProperty) {
+    private func WriteAssertionMember(writer Utf8JsonWriter, field JsonProperty, includeRaw bool) {
         writer.WritePropertyName(field.Name)
         if field.Value.ValueKind == JsonValueKind.Object {
-            WriteAssertions(writer, field.Value)
+            WriteAssertions(writer, field.Value, includeRaw)
         } else {
             field.Value.WriteTo(writer)
         }
     }
 
-    private func AssertionDifference(expected JsonElement, actual JsonElement, path string) string? {
+    internal func AssertionDifference(expected JsonElement, actual JsonElement, path string) string? {
         if JsonElement.DeepEquals(expected, actual) {
             return nil
         }

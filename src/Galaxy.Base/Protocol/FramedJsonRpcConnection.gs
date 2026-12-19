@@ -351,7 +351,7 @@ public class FramedJsonRpcConnection {
             let ready = OutboundFrameWriter(tasks, codec, sink, _ -> {
                 teardown?.WriterFailed?.Invoke()
                 OnWriterFault()
-            }, writerStop.Token)
+            }, writerStop.Token, teardown?.EnterWriterContext)
             output = ready
             Volatile.Write[OutboundFrameWriter?](ref writer, output)
             onReady?.Invoke(ready)

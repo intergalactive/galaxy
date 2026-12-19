@@ -320,14 +320,7 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
     }
 
     public async func ShutdownAsync(timeout TimeSpan? = nil) Task {
-        ThrowIfReentrantShutdown()
-        if let budget = timeout {
-            if budget < TimeSpan.Zero && budget != Timeout.InfiniteTimeSpan {
-                throw ArgumentOutOfRangeException("timeout", "Shutdown timeout must be non-negative or Timeout.InfiniteTimeSpan.")
-            }
-        }
-
-        let (shouldCancel, shutdownCompletion) = LatchShutdownAndCaptureCompletion(false)
+        let (shouldCancel, shutdownCompletion) = BeginShutdownWait(timeout)
 
         if let budget = timeout {
             if budget != Timeout.InfiniteTimeSpan {
@@ -352,6 +345,32 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
         if !shutdownCompletion.IsCompleted {
             await shutdownCompletion.ConfigureAwait(false)
         }
+    }
+
+    public func ShutdownAsync(timeout TimeSpan, clock TimeProvider) Task {
+        ArgumentNullException.ThrowIfNull(clock)
+        let (shouldCancel, completion) = BeginShutdownWait(timeout)
+        if timeout > TimeSpan.Zero {
+            try {
+                return completion.WaitAsync(timeout, clock)
+            } catch (error Exception) {
+                return Task.FromException(error)
+            } finally {
+                if shouldCancel { TriggerCancelAsync() }
+            }
+        }
+        if shouldCancel { TriggerCancelAsync() }
+        return completion.WaitAsync(timeout, clock)
+    }
+
+    private func BeginShutdownWait(timeout TimeSpan?) (bool, Task) {
+        ThrowIfReentrantShutdown()
+        if let budget = timeout {
+            if budget < TimeSpan.Zero && budget != Timeout.InfiniteTimeSpan {
+                throw ArgumentOutOfRangeException("timeout", "Shutdown timeout must be non-negative or Timeout.InfiniteTimeSpan.")
+            }
+        }
+        return LatchShutdownAndCaptureCompletion(false)
     }
 
     public async func DisposeAsync() ValueTask {

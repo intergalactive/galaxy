@@ -221,7 +221,7 @@ internal class RequestPipeline {
     private func RunScopedAsync(connection ConnectionScope, request Request, dispatch RequestDispatch,
         outbound OutboundFrameWriter, lifetime InboundRequestLifetime, id (JsonValueKind, string),
         admission CancellationToken, token CancellationToken, caller CancellationToken, retained InboundJsonRpcMessage?) Task {
-        using let hostScope = RuntimeContext.HostEventIsolationId.Push(engine.HostId)
+        using let hostScope = engine.HostEvents.EnterOrigin()
         using let clientScope = RuntimeContext.CurrentClientRequest.Push(connection.Client)
         using let requestScope = RuntimeContext.Dispatch.Push(dispatch)
         return RunAsync(connection, request, dispatch, outbound, lifetime, id, admission, token, caller, retained)

@@ -237,13 +237,28 @@ internal class RpcEmitter {
         if members.Length == 0 || members.Any(m -> m.Experimental) {
             helpers.Add("    @Experimental(\"GALAXY0001\")")
         }
-        helpers.Add("    $access func Register$stem(transport IContractRpcTransport$idArg, handler $contract) {")
+        let transportType = if members.Any(m -> UsesRawHostPayload(m)) { "IRawContractRpcTransport" } else { "IContractRpcTransport" }
+        helpers.Add("    $access func Register$stem(transport $transportType$idArg, handler $contract) {")
         for leaf in members {
             let path = if leaf.Path == group { group } else { leaf.Path.Substring(group.Length + 1) }
             let method = Identifier(path)
             Declare("$contract.${method}Async")
             Experimental(output, leaf.Experimental)
             output.Line("    ${Signature(leaf, method)};")
+            if UsesRawHostPayload(leaf) {
+                helpers.Add("        transport.RegisterRaw(\"host.event\", $id, (repaired, original, token) -> {")
+                helpers.Add("            let parameters = ${leaf.ParamsName}()")
+                helpers.Add("            if repaired.TryGetProperty(\"scope\", out let address) {")
+                helpers.Add("                parameters.Scope = JsonSerializer.Deserialize(address, RpcJsonContext.Default.HostEventScope)")
+                helpers.Add("            }")
+                helpers.Add("            if repaired.TryGetProperty(\"kind\", out let kind) {")
+                helpers.Add("                parameters.Kind = JsonSerializer.Deserialize(kind, RpcJsonContext.Default.${leaf.ParamsName}Kind)")
+                helpers.Add("            }")
+                helpers.Add("            parameters.Payload = ContractWire.ReadRawMember(original, \"payload\", RpcJsonContext.Default.Options.MaxDepth)")
+                helpers.Add("            return ContractWire.CompleteAsync(handler.${method}Async(parameters, token))")
+                helpers.Add("        })")
+                continue
+            }
             let arg = if leaf.HasParams { "ContractWire.Read(raw, RpcJsonContext.Default.${leaf.ParamsName}), " } else { "" }
             let invoke = "handler.${method}Async(${arg}token)"
             let reply = if leaf.Notification {
@@ -257,6 +272,9 @@ internal class RpcEmitter {
         output.Line("}\n")
         helpers.Add("    }\n")
     }
+
+    private func UsesRawHostPayload(leaf RpcLeaf) bool ->
+        leaf.Method == "host.event" && leaf.Notification && leaf.HasParams && leaf.SchemaPath + "/params" == HostEventProfile.Params
 }
 
 func Flag(access JsonElement, name string) string -> if Field(access, name).ValueKind == JsonValueKind.True { "true" } else { "false" }

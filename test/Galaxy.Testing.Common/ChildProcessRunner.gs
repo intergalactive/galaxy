@@ -9,8 +9,10 @@ import System.Collections.Generic
 import System.ComponentModel
 import System.Diagnostics
 import System.IO
+import System.IO.Pipes
 import System.Runtime.ExceptionServices
 import System.Runtime.InteropServices
+import System.Security.Principal
 import System.Text
 import System.Threading
 import System.Threading.Tasks
@@ -939,12 +941,7 @@ public shared class ChildProcessRunner {
         let envBlock = WindowsCommandLine.BuildUnicodeEnvironmentBlock(env)
 
         var windowsJob WindowsJobObject? = nil
-        var stdoutRead = IntPtr.Zero
-        var stdoutWrite = IntPtr.Zero
-        var stderrRead = IntPtr.Zero
-        var stderrWrite = IntPtr.Zero
-        var stdinRead = IntPtr.Zero
-        var stdinWrite = IntPtr.Zero
+        var stdinNul = IntPtr.Zero
         var hProcess = IntPtr.Zero
         var hThread = IntPtr.Zero
         var cmdBuf = IntPtr.Zero
@@ -957,6 +954,7 @@ public shared class ChildProcessRunner {
         var stdoutStream Stream? = nil
         var stderrStream Stream? = nil
         var stdinStream Stream? = nil
+        var childInput NamedPipeClientStream? = nil
         var stdinCts CancellationTokenSource? = nil
         var outputDrainCts CancellationTokenSource? = nil
         var disposeCts CancellationTokenSource? = nil
@@ -968,31 +966,23 @@ public shared class ChildProcessRunner {
             sa.Length = uint32(Marshal.SizeOf[Win32SecurityAttributes]())
             sa.InheritHandle = 1
 
-            if WindowsJobNative.CreatePipe(out stdoutRead, out stdoutWrite, ref sa, 0U) == 0 {
-                throw Win32Exception(Marshal.GetLastWin32Error())
-            }
-            if WindowsJobNative.SetHandleInformation(stdoutRead, WindowsJobNative.HandleFlagInherit, 0U) == 0 {
-                throw Win32Exception(Marshal.GetLastWin32Error())
-            }
-
-            if WindowsJobNative.CreatePipe(out stderrRead, out stderrWrite, ref sa, 0U) == 0 {
-                throw Win32Exception(Marshal.GetLastWin32Error())
-            }
-            if WindowsJobNative.SetHandleInformation(stderrRead, WindowsJobNative.HandleFlagInherit, 0U) == 0 {
-                throw Win32Exception(Marshal.GetLastWin32Error())
-            }
+            let (parentOutput, output) = OpenWindowsProcessPipe(PipeDirection.In)
+            stdoutStream = parentOutput
+            using let childOutput = output
+            let stdoutWrite = childOutput.SafePipeHandle.DangerousGetHandle()
+            let (parentError, error) = OpenWindowsProcessPipe(PipeDirection.In)
+            stderrStream = parentError
+            using let childError = error
+            let stderrWrite = childError.SafePipeHandle.DangerousGetHandle()
 
             if options.StdinBytes != nil {
-                if WindowsJobNative.CreatePipe(out stdinRead, out stdinWrite, ref sa, 0U) == 0 {
-                    throw Win32Exception(Marshal.GetLastWin32Error())
-                }
-                if WindowsJobNative.SetHandleInformation(stdinWrite, WindowsJobNative.HandleFlagInherit, 0U) == 0 {
-                    throw Win32Exception(Marshal.GetLastWin32Error())
-                }
+                let (parentInput, input) = OpenWindowsProcessPipe(PipeDirection.Out)
+                stdinStream = parentInput
+                childInput = input
             } else {
                 let nulBuf = Marshal.StringToHGlobalUni("NUL")
                 try {
-                    stdinRead = WindowsJobNative.CreateFileW(
+                    stdinNul = WindowsJobNative.CreateFileW(
                         nulBuf,
                         WindowsJobNative.GenericRead,
                         WindowsJobNative.FileShareRead | WindowsJobNative.FileShareWrite,
@@ -1004,11 +994,12 @@ public shared class ChildProcessRunner {
                 } finally {
                     Marshal.FreeHGlobal(nulBuf)
                 }
-                if stdinRead == IntPtr.Zero || stdinRead == IntPtr(-1) {
-                    stdinRead = IntPtr.Zero
+                if stdinNul == IntPtr.Zero || stdinNul == IntPtr(-1) {
+                    stdinNul = IntPtr.Zero
                     throw Win32Exception(Marshal.GetLastWin32Error())
                 }
             }
+            let stdinRead = childInput?.SafePipeHandle.DangerousGetHandle() ?? stdinNul
 
             var attrListSize nuint = nuint(0)
             let _ = WindowsJobNative.InitializeProcThreadAttributeList(IntPtr.Zero, 1U, 0U, ref attrListSize)
@@ -1078,9 +1069,10 @@ public shared class ChildProcessRunner {
             hThread = pi.ThreadHandle
 
             // Close child-side pipe ends immediately in parent so EOF works cleanly.
-            CloseHandleReset(ref stdoutWrite)
-            CloseHandleReset(ref stderrWrite)
-            CloseHandleReset(ref stdinRead)
+            childOutput.Dispose()
+            childError.Dispose()
+            childInput?.Dispose()
+            CloseHandleReset(ref stdinNul)
 
             // Assign suspended child to the Job Object BEFORE any child instruction executes.
             windowsJob.AssignProcessOrThrow(hProcess)
@@ -1100,21 +1092,6 @@ public shared class ChildProcessRunner {
             CloseHandleReset(ref hThread)
             CloseHandleReset(ref hProcess)
 
-            let localStdoutStream = FileStream(SafeFileHandle(stdoutRead, true), FileAccess.Read, 4096, false)
-            stdoutRead = IntPtr.Zero
-            stdoutStream = localStdoutStream
-
-            let localStderrStream = FileStream(SafeFileHandle(stderrRead, true), FileAccess.Read, 4096, false)
-            stderrRead = IntPtr.Zero
-            stderrStream = localStderrStream
-
-            var localStdinStream Stream? = nil
-            if options.StdinBytes != nil {
-                localStdinStream = FileStream(SafeFileHandle(stdinWrite, true), FileAccess.Write, 4096, false)
-                stdinWrite = IntPtr.Zero
-                stdinStream = localStdinStream
-            }
-
             let localStdinCts = CancellationTokenSource()
             stdinCts = localStdinCts
             let localOutputDrainCts = CancellationTokenSource()
@@ -1123,18 +1100,18 @@ public shared class ChildProcessRunner {
             disposeCts = localDisposeCts
 
             let outputToken = localOutputDrainCts.Token
-            let stdoutTask = Task.Run(() -> ReadAllBytesAsync(localStdoutStream, options.OnStdoutLine, outputToken))
-            let stderrTask = Task.Run(() -> ReadAllBytesAsync(localStderrStream, options.OnStderrLine, outputToken))
+            let stdoutTask = Task.Run(() -> ReadAllBytesAsync(parentOutput, options.OnStdoutLine, outputToken))
+            let stderrTask = Task.Run(() -> ReadAllBytesAsync(parentError, options.OnStderrLine, outputToken))
 
             return RunningChildProcess(
                 managedProcess,
                 managedProcess.Id,
                 nil,
                 nil,
-                localStdoutStream,
-                localStderrStream,
+                parentOutput,
+                parentError,
                 nil,
-                localStdinStream,
+                stdinStream,
                 localStdinCts,
                 localOutputDrainCts,
                 localDisposeCts,
@@ -1157,12 +1134,7 @@ public shared class ChildProcessRunner {
             windowsJob?.Dispose()
             CloseHandleReset(ref hThread)
             CloseHandleReset(ref hProcess)
-            CloseHandleReset(ref stdoutWrite)
-            CloseHandleReset(ref stderrWrite)
-            CloseHandleReset(ref stdinRead)
-            CloseHandleReset(ref stdoutRead)
-            CloseHandleReset(ref stderrRead)
-            CloseHandleReset(ref stdinWrite)
+            CloseHandleReset(ref stdinNul)
             DisposeCtsBestEffort(stdinCts)
             DisposeCtsBestEffort(outputDrainCts)
             DisposeCtsBestEffort(disposeCts)
@@ -1183,6 +1155,7 @@ public shared class ChildProcessRunner {
             } catch (Exception) { }
             rethrow
         } finally {
+            childInput?.Dispose()
             if attrListInitialized {
                 WindowsJobNative.DeleteProcThreadAttributeList(attrListBuf)
             }
@@ -1201,6 +1174,30 @@ public shared class ChildProcessRunner {
             if cwdBuf != IntPtr.Zero {
                 Marshal.FreeHGlobal(cwdBuf)
             }
+        }
+    }
+
+    private func OpenWindowsProcessPipe(parentDirection PipeDirection) (NamedPipeServerStream, NamedPipeClientStream) {
+        let name = "galaxy-test-" + Guid.NewGuid().ToString("N")
+        // Only the inherited child end is synchronous; parent reads and writes use overlapped I/O.
+        let parent = NamedPipeServerStream(name, parentDirection, 1, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly)
+        try {
+            let childDirection = if parentDirection == PipeDirection.In { PipeDirection.Out } else { PipeDirection.In }
+            let child = NamedPipeClientStream(".", name, childDirection, PipeOptions.None,
+                TokenImpersonationLevel.Identification, HandleInheritability.Inheritable)
+            try {
+                child.Connect(1000)
+                // The client is already connected, so the server observes ERROR_PIPE_CONNECTED inline.
+                parent.WaitForConnection()
+                return (parent, child)
+            } catch (Exception) {
+                child.Dispose()
+                rethrow
+            }
+        } catch (Exception) {
+            parent.Dispose()
+            rethrow
         }
     }
 
@@ -1631,7 +1628,6 @@ internal class WindowsJobObject : IDisposable {
 }
 
 internal shared class WindowsJobNative {
-    internal const HandleFlagInherit uint32 = 0x00000001U
     internal const StartfUseStdHandles uint32 = 0x00000100U
     internal const CreateSuspended uint32 = 0x00000004U
     internal const CreateUnicodeEnvironment uint32 = 0x00000400U
@@ -1659,17 +1655,6 @@ internal shared class WindowsJobNative {
 
     @DllImport("kernel32.dll", EntryPoint: "TerminateJobObject", SetLastError: true)
     internal func TerminateJobObject(jobHandle nint, exitCode uint32) int32;
-
-    @DllImport("kernel32.dll", EntryPoint: "CreatePipe", SetLastError: true)
-    internal func CreatePipe(
-        out readPipe nint,
-        out writePipe nint,
-        ref pipeAttributes Win32SecurityAttributes,
-        size uint32
-    ) int32;
-
-    @DllImport("kernel32.dll", EntryPoint: "SetHandleInformation", SetLastError: true)
-    internal func SetHandleInformation(handle nint, mask uint32, flags uint32) int32;
 
     @DllImport("kernel32.dll", EntryPoint: "CreateFileW", SetLastError: true)
     internal func CreateFileW(

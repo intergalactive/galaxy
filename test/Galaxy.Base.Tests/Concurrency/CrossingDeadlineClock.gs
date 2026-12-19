@@ -13,6 +13,8 @@ internal class CrossedDeadlineSamples {
     internal func ArriveAndWait() {
         if Interlocked.Increment(ref arrivals) == 2 {
             BothEntered.SetResult()
+            // Both sampled timestamps are captured. Neither worker needs a third worker to release the rendezvous.
+            Release()
         }
         release.Task.GetAwaiter().GetResult()
     }

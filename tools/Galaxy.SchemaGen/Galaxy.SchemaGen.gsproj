@@ -10,6 +10,7 @@
     <InternalsVisibleTo Include="Galaxy.SchemaGen.Tests" />
     <Compile Remove="Templates/*.gs" />
     <EmbeddedResource Include="Templates/*.gs" LogicalName="%(Filename).gs" WithCulture="false" />
+    <EmbeddedResource Include="Data/*.json" LogicalName="Data/%(Filename).json" WithCulture="false" />
   </ItemGroup>
 
 </Project>

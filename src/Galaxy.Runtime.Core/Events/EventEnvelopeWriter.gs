@@ -30,6 +30,16 @@ public class EventEnvelopeWriter {
     public func Create(tag string, data JsonElement, id string?, ephemeral bool?) SessionEventEnvelope ->
         Emit(tag, data, id, ephemeral, nil)
 
+    public func CreateEvent(builder SessionEventBuilder) SessionEvent -> CreateEvent(builder, nil, nil)
+
+    public func CreateEvent(builder SessionEventBuilder, id string?, ephemeral bool?) SessionEvent {
+        ArgumentNullException.ThrowIfNull(builder)
+        let envelope = BuildEnvelope(builder.EventType, builder.BuildRawData(), id, ephemeral, nil)
+        let event = SessionEvent.FromEnvelope(envelope)
+        Admit(envelope)
+        return event
+    }
+
     public func Bridge(child SessionEventEnvelope, agentId string) SessionEventEnvelope {
         ArgumentException.ThrowIfNullOrWhiteSpace(agentId)
         // Admission and payload adjustments belong to the bridge; only the
@@ -49,50 +59,72 @@ public class EventEnvelopeWriter {
     }
 
     private func Emit(tag string, data JsonElement, id string?, ephemeral bool?, agentId string?) SessionEventEnvelope {
-        ArgumentException.ThrowIfNullOrEmpty(tag)
-        if data.ValueKind != JsonValueKind.Object { throw ArgumentException("Event data must be an object.", "data") }
+        let envelope = BuildEnvelope(tag, data, id, ephemeral, agentId)
+        Admit(envelope)
+        return envelope
+    }
+
+    private func BuildEnvelope(tag string, data JsonElement, id string?, ephemeral bool?, agentId string?) SessionEventEnvelope {
+        ContractValidation.RequireWriterPayload(tag, data, "data")
         let eventId = id ?? Guid.NewGuid().ToString("D")
         if id != nil && (!Guid.TryParseExact(eventId, "D", out let uuid) || uuid.ToString("D") != eventId ||
                          eventId[14] != '4' || !"89ab".Contains(eventId[19])) {
             throw ArgumentException("Expected a lowercase UUIDv4 event ID.", "id")
         }
-        let occurrence = EventOccurrence(eventId, latest)
-        let envelope = SessionEventEnvelope{
+        return SessionEventEnvelope{
             Type: tag, Data: data.Clone(), Ephemeral: if NeverPersist(tag) { true } else { ephemeral }, AgentId: agentId,
             Id: eventId, Timestamp: clock.GetUtcNow().UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
             ParentId: latest?.Id
         }
+    }
+
+    private func Admit(envelope SessionEventEnvelope) {
+        let occurrence = EventOccurrence(envelope, latest)
         emissions.Add(envelope, occurrence)
-        if envelope.Ephemeral != true && !SessionEventPersistence.IsInternal(tag) {
+        envelope.persistenceOrigin = envelope
+        if envelope.Ephemeral != true && !SessionEventPersistence.IsInternal(envelope.Type) {
             latest = occurrence.Link
         }
-        return envelope
     }
 
     // Null means no disk record. Resolve the parent occurrence, not its UUID:
-    // another event can reuse the same UUID without inheriting the omission.
+    // a transformed copy retains its origin, but a reused UUID does not.
     public func PrepareForPersistence(event SessionEventEnvelope) SessionEventEnvelope? {
+        let origin = event.persistenceOrigin ?? event
+        let occurrence EventOccurrence? = if emissions.TryGetValue(origin, out let admitted) { admitted } else { nil }
+        occurrence?.RequireAdmissionMetadata(event)
         if event.Ephemeral == true || NeverPersist(event.Type) { return nil }
-        if !emissions.TryGetValue(event, out let occurrence) { return event }
-        if occurrence.Omitted { return nil }
+        if occurrence == nil { return event }
+        // Both admitted originals and copies expose mutable properties.
+        ContractValidation.RequireWriterPayload(event.Type, event.Data, "event")
         let parent = occurrence.Parent?.Id
-        if event.Type == "system.message" && omissionCount < LinkLimit &&
-           TrySlotField(event.Data, "role", out let role) && TrySlotField(event.Data, "name", out let name) {
-            let slot = Tuple.Create(event.AgentId, role, name)
+        if event.Type == "system.message" {
             let digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(event.Data.GetRawText())))
-            if prompts.TryGetValue(slot, out let last) && last == digest {
-                occurrence.Link.Id = parent
-                occurrence.Omitted = true
-                omissionCount++
-                return nil
+            if let prepared = occurrence.PreparedPrompt {
+                if prepared != digest {
+                    throw InvalidOperationException("Cannot change a prompt after preparing its occurrence for persistence.")
+                }
+            } else {
+                // The raw bytes cover role and name; admission freezes AgentId.
+                occurrence.PreparedPrompt = digest
+                if omissionCount < LinkLimit &&
+                   TrySlotField(event.Data, "role", out let role) && TrySlotField(event.Data, "name", out let name) {
+                    let slot = Tuple.Create(event.AgentId, role, name)
+                    if prompts.TryGetValue(slot, out let last) && last == digest {
+                        occurrence.Link.Id = parent
+                        occurrence.Omitted = true
+                        omissionCount++
+                    } else {
+                        prompts[slot] = digest
+                    }
+                }
             }
-            prompts[slot] = digest
         }
+        if occurrence.Omitted { return nil }
         if parent == event.ParentId { return event }
-        return SessionEventEnvelope{
-            Type: event.Type, Data: event.Data, Ephemeral: event.Ephemeral, AgentId: event.AgentId,
-            Id: event.Id, Timestamp: event.Timestamp, ParentId: parent, Checkpoint: event.Checkpoint
-        }
+        let repaired = event.CopyForRecord(event.Type, event.Data)
+        repaired.ParentId = parent
+        return repaired
     }
 
     private func NeverPersist(tag string) bool ->
@@ -122,10 +154,28 @@ public class EventEnvelopeWriter {
         internal let Link EventParentLink
         internal let Parent EventParentLink?
         internal var Omitted bool = false
+        internal var PreparedPrompt string? = nil
+        private let id string
+        private let tag string
+        private let agentId string?
+        private let timestamp string
+        private let ephemeral bool?
 
-        internal init(id string, parent EventParentLink?) {
+        internal init(envelope SessionEventEnvelope, parent EventParentLink?) {
+            id = envelope.Id
+            tag = envelope.Type
+            agentId = envelope.AgentId
+            timestamp = envelope.Timestamp
+            ephemeral = envelope.Ephemeral
             Link = EventParentLink(id)
             Parent = parent
+        }
+
+        internal func RequireAdmissionMetadata(event SessionEventEnvelope) {
+            if event.Id != id || event.Type != tag || event.AgentId != agentId ||
+               event.Timestamp != timestamp || event.Ephemeral != ephemeral {
+                throw InvalidOperationException("Cannot change event metadata after admission.")
+            }
         }
     }
 }

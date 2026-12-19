@@ -731,11 +731,13 @@ public class OwnedTaskScopeTests {
         using let registration = taskScope.Token.Register(() -> clock.Advance(budget))
         let _ = taskScope.Spawn(_ -> release.Task)
 
+        let shutdown = taskScope.ShutdownAsync(budget, clock)
         if rejectTimer {
-            let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> taskScope.ShutdownAsync(budget, clock))
+            Assert.True(shutdown.IsFaulted)
+            let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> shutdown)
             Assert.True(taskScope.Token.IsCancellationRequested)
         } else {
-            let _ = await Assert.ThrowsAsync[TimeoutException](() -> taskScope.ShutdownAsync(budget, clock)).WaitAsync(TestLiveness.Watchdog)
+            let _ = await Assert.ThrowsAsync[TimeoutException](() -> shutdown).WaitAsync(TestLiveness.Watchdog)
         }
     }
 

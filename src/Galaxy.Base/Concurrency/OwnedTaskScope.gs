@@ -353,6 +353,8 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
         if timeout > TimeSpan.Zero {
             try {
                 return completion.WaitAsync(timeout, clock)
+            } catch (error Exception) {
+                return Task.FromException(error)
             } finally {
                 if shouldCancel { TriggerCancelAsync() }
             }

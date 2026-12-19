@@ -34,7 +34,8 @@ and the outbound writer and limits in [ADR-0022](0022-protocol-classifier-outbou
   Engine close removes the subscription and requests shutdown. Async close
   rejects reentrancy from the pump before changing admission and joins the
   pump with the connection and session drains. The pump shutdown budget
-  uses the caller's teardown clock.
+  uses the caller's teardown clock. Timer setup failures are reported through
+  the shutdown task so the other drains can still be joined.
 - The engine sends generated `host.event` parameters to the addressed
   connection writers. When the effective contract declares this engine-handled
   notification, startup registers it for outbound lookup and feature discovery
@@ -81,7 +82,10 @@ and the outbound writer and limits in [ADR-0022](0022-protocol-classifier-outbou
   the offers and fences writer admission without marking a delivery failure.
 - A live addressed connection that has not installed its first writer leaves
   the event pending. The connection buffers its addressed and global events
-  only until first installation or connection close. Once an installed
+  only until first installation or connection close. Framed connections
+  use the same writer for host events, request replies and runtime callbacks
+  ([ADR-0034](0034-wire-request-cancellation-and-callbacks.md)). Host-only
+  connections install their own writer. Once an installed
   writer permanently seals admission, the connection is no longer a host-event
   transport recipient: addressed publications are rejected, and global and
   session fan-out skip it. Already admitted frames can still drain; sealing

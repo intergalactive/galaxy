@@ -63,9 +63,9 @@ public class SdkProcessLaunchTests {
     }
 
     @Fact
-    public async func MacChildUsesDevNullWhenTheParentHasClosedStdin() Task {
+    public async func MacChildUsesDevNullWhenTheInheritedDescriptorIsUnavailable() Task {
         if OperatingSystem.IsMacOS() {
-            await RunSpawnProbeAsync("--mac-spawn-with-closed-stdin", keepStdinOpen: true)
+            await RunSpawnProbeAsync("--mac-spawn-with-unavailable-stdin", keepStdinOpen: true)
         }
     }
 

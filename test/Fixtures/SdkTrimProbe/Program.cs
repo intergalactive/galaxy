@@ -21,10 +21,10 @@ if (args is ["--linux-spawn-closes-high-fd"] && OperatingSystem.IsLinux())
     return await ProbeSpawnClosesHighDescriptorAsync();
 
 if (args is ["--mac-spawn-inherits-stdin"] && OperatingSystem.IsMacOS())
-    return await ProbeMacStdinAsync(closeStdin: false);
+    return await ProbeMacStdinAsync(unavailableStdin: false);
 
-if (args is ["--mac-spawn-with-closed-stdin"] && OperatingSystem.IsMacOS())
-    return await ProbeMacStdinAsync(closeStdin: true);
+if (args is ["--mac-spawn-with-unavailable-stdin"] && OperatingSystem.IsMacOS())
+    return await ProbeMacStdinAsync(unavailableStdin: true);
 
 var options = new GalaxyClientOptions
 {
@@ -129,18 +129,17 @@ static async Task ProbeEngineAsync()
     }
 }
 
-static async Task<int> ProbeMacStdinAsync(bool closeStdin)
+static async Task<int> ProbeMacStdinAsync(bool unavailableStdin)
 {
     using var output = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
     int outputFd = output.ClientSafePipeHandle.DangerousGetHandle().ToInt32();
     var launch = new SdkProcessLaunch("/bin/cat", [], false);
-    if (closeStdin && UnixProbe.MacClose(0) != 0 && Marshal.GetLastPInvokeError() != 9)
-        throw new InvalidOperationException("Could not close the probe's stdin.");
-    int pid = launch.SpawnUnix(outputFd, outputFd);
+    // A negative descriptor cannot become valid between setup and the native snapshot.
+    int pid = launch.SpawnUnix(outputFd, outputFd, macStdinSource: unavailableStdin ? -1 : 0);
     output.DisposeLocalCopyOfClientHandle();
     using var reader = new StreamReader(output);
     var received = await reader.ReadToEndAsync();
-    return UnixProbe.Reap(pid, mac: true) && received == (closeStdin ? "" : "sdk inherited stdin\n") ? 0 : 1;
+    return UnixProbe.Reap(pid, mac: true) && received == (unavailableStdin ? "" : "sdk inherited stdin\n") ? 0 : 1;
 }
 
 static async Task<int> ProbeSpawnWithLoweredLimitAsync()
@@ -235,9 +234,6 @@ file static class UnixProbe
 
     [DllImport("/usr/lib/libSystem.B.dylib", EntryPoint = "waitpid", SetLastError = true)]
     private static extern int MacWait(int pid, out int status, int flags);
-
-    [DllImport("/usr/lib/libSystem.B.dylib", EntryPoint = "close", SetLastError = true)]
-    internal static extern int MacClose(int fd);
 
     internal static bool SupportsClosingAboveSoftLimit()
     {

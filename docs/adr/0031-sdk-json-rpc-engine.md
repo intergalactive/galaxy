@@ -116,10 +116,15 @@ the child pipe ends and owns reaping. The spawn primitive uses
 `POSIX_SPAWN_SETPGROUP` with group zero so the child's PID is its group ID.
 It requires a resolved executable path and does not change the parent's
 working directory. Without a stdin pipe macOS atomically duplicates fd 0
-above the stdio descriptors with `F_DUPFD_CLOEXEC`, maps the duplicate to
-child fd 0, and closes it in the parent after the spawn attempt. If fd 0
-is closed, macOS opens `/dev/null` for stdin, as Linux does for all launches
-without a stdin pipe.
+above the stdio descriptors with `F_DUPFD_CLOEXEC` before preparing the
+environment and spawn actions, maps the duplicate to child fd 0, and
+closes it in the parent after the spawn attempt. If fd 0 is closed,
+macOS opens `/dev/null` for stdin, as Linux does for all launches without
+a stdin pipe. The duplicate captures whichever file fd 0 refers
+to at that instant. Closing fd 0 in a managed probe can race another
+open reusing the slot before that snapshot. The fallback test instead
+passes an invalid source descriptor to the same native duplicate call
+to get `EBADF` without changing the probe's standard descriptors.
 After setting up stdio, macOS uses the spawn close-on-exec default and
 Linux uses the libc close-from action when available. On musl without
 that action, descending close actions cover the hard `RLIMIT_NOFILE`

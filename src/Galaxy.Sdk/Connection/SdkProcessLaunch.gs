@@ -42,7 +42,8 @@ internal class SdkProcessLaunch {
     }
 
     // The launcher supplies live, close-on-exec child pipe ends above fd 2 and owns reaping.
-    internal func SpawnUnix(stdoutFd int32, stderrFd int32, stdinFd int32 = -1, useLinuxCloseFrom bool = true) int32 {
+    internal func SpawnUnix(stdoutFd int32, stderrFd int32, stdinFd int32 = -1, useLinuxCloseFrom bool = true,
+                            macStdinSource int32 = 0) int32 {
         let mac = RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
         if !mac && !RuntimeInformation.IsOSPlatform(OSPlatform.Linux) {
             throw PlatformNotSupportedException()
@@ -53,13 +54,13 @@ internal class SdkProcessLaunch {
         if stdoutFd < 3 || stderrFd < 3 || (StartInfo.RedirectStandardInput ? stdinFd < 3 : stdinFd != -1) {
             throw ArgumentException("Invalid child redirection descriptors.")
         }
-        let env = List[string]()
-        for entry in StartInfo.Environment { env.Add("${entry.Key}=${entry.Value}") }
-        if !string.IsNullOrEmpty(StartInfo.WorkingDirectory) && StartInfo.WorkingDirectory.IndexOf('\0') >= 0 {
-            throw ArgumentException("A process working directory cannot contain NUL.")
-        }
-        let inheritedStdin = mac && stdinFd < 0 ? SdkUnixSpawn.DuplicateMacStdin() : -1
+        let inheritedStdin = mac && stdinFd < 0 ? SdkUnixSpawn.DuplicateMacStdin(macStdinSource) : -1
         try {
+            let env = List[string]()
+            for entry in StartInfo.Environment { env.Add("${entry.Key}=${entry.Value}") }
+            if !string.IsNullOrEmpty(StartInfo.WorkingDirectory) && StartInfo.WorkingDirectory.IndexOf('\0') >= 0 {
+                throw ArgumentException("A process working directory cannot contain NUL.")
+            }
             using let arguments = SdkNativeStringVector(argv)
             using let environment = SdkNativeStringVector(env)
             // Opaque spawn structures fit within this aligned allocation on Linux and macOS.
@@ -160,10 +161,11 @@ internal shared class SdkUnixSpawn {
     internal func ActionsDestroy(actions nint) int32 -> mac ? MacActionsDestroy(actions) : LinuxActionsDestroy(actions)
     internal func Dup(actions nint, source int32, destination int32) int32 ->
         mac ? MacDup(actions, source, destination) : LinuxDup(actions, source, destination)
-    internal func DuplicateMacStdin() int32 {
+    internal func DuplicateMacStdin(source int32) int32 {
         let arm = RuntimeInformation.ProcessArchitecture == Architecture.Arm64
         for {
-            let fd = arm ? MacFcntlArm64(0, MacDupCloseOnExec, 0, 0, 0, 0, 0, 0, 3) : MacFcntl(0, MacDupCloseOnExec, 3)
+            let fd = arm ? MacFcntlArm64(source, MacDupCloseOnExec, 0, 0, 0, 0, 0, 0, 3) :
+                MacFcntl(source, MacDupCloseOnExec, 3)
             if fd >= 0 { return fd }
             let error = Marshal.GetLastWin32Error()
             if error == BadDescriptor { return -1 }

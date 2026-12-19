@@ -354,7 +354,7 @@ public class FramedJsonRpcConnectionTests {
         let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.ContentLength, sink, tasks, clock, () -> {})
         let running = connection.RunAsync(async (message, _) -> {
             Assert.IsType[Request](message.Classification)
-            Assert.True(connection.TrySend(Bytes("{\"jsonrpc\":\"2.0\",\"id\":1e0,\"result\":true}")))
+            Assert.True(message.TryReply(Bytes("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":true}")))
             replied.SetResult()
             await releaseHandler.Task
         }, CancellationToken.None)
@@ -373,6 +373,53 @@ public class FramedJsonRpcConnectionTests {
             Assert.Equal(TimeSpan.Zero, clock.GetElapsedTime(start))
         } finally {
             releaseHandler.SetResult()
+            pipe.Writer.Complete()
+        }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func DuplicateIdRefusalDoesNotSettleOriginalDuringFatalDrain(scopedReply bool) Task {
+        let clock = EofClock()
+        using let tasks = OwnedTaskScope(clock)
+        let pipe = Pipe()
+        let sink = RecordingSink(false)
+        let framing = FramingKind.ContentLength
+        let hangLimit = TimeSpan.FromSeconds(10)
+        let connection = FramedJsonRpcConnection(pipe.Reader, framing, sink, tasks, clock, () -> {})
+        var original InboundJsonRpcMessage? = nil
+        let request = Request(framing, 1)
+        await WriteText(pipe, request + request + "Content-Length: -1\r\n\r\n")
+
+        try {
+            let running = connection.RunAsync(message -> {
+                if original == nil {
+                    original = message
+                } else {
+                    using let duplicate = message
+                    let refusal = Bytes("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32600,\"message\":\"duplicate\"}}")
+                    Assert.True(scopedReply ? duplicate.TryReply(refusal) : connection.TrySend(refusal))
+                }
+            }, CancellationToken.None)
+
+            // Buffered input reaches the fatal drain before RunAsync returns.
+            Assert.True(clock.DrainArmed.Task.IsCompletedSuccessfully)
+            clock.Advance(TimeSpan.FromMilliseconds(4999))
+            Assert.False(running.IsCompleted)
+            Assert.True(original!!.TryReply(Bytes("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":true}")))
+            await running.WaitAsync(hangLimit)
+
+            using let refusal = await ReadReply(sink, framing).WaitAsync(hangLimit)
+            Assert.Equal(1, refusal.RootElement.GetProperty("id").GetInt32())
+            Assert.Equal(-32600, refusal.RootElement.GetProperty("error").GetProperty("code").GetInt32())
+            using let reply = await ReadReply(sink, framing).WaitAsync(hangLimit)
+            AssertResult(reply, 1)
+            using let fatal = await ReadReply(sink, framing).WaitAsync(hangLimit)
+            AssertError(fatal, -32700)
+            Assert.False(sink.Frames.Reader.TryRead(out _))
+        } finally {
+            original?.Dispose()
             pipe.Writer.Complete()
         }
     }

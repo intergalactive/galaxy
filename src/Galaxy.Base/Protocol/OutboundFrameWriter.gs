@@ -41,22 +41,15 @@ public class OutboundFrameWriter {
     private let encoder IFrameEncoder
     private let sink IOutboundFrameSink
     private let onFatal Action[Exception]
-    private let onReplyEnqueued Action[InboundJsonRpcMessage]?
     private let writer OwnedTaskHandle
 
-    public convenience init(
+    public init(
         tasks OwnedTaskScope,
         encoder IFrameEncoder,
         sink IOutboundFrameSink,
         onFatal Action[Exception],
         connectionCancellation CancellationToken = default(CancellationToken)
     ) {
-        init(tasks, encoder, sink, onFatal, connectionCancellation, nil)
-    }
-
-    internal init(tasks OwnedTaskScope, encoder IFrameEncoder, sink IOutboundFrameSink,
-        onFatal Action[Exception], connectionCancellation CancellationToken,
-        onReplyEnqueued Action[InboundJsonRpcMessage]?) {
         ArgumentNullException.ThrowIfNull(tasks)
         ArgumentNullException.ThrowIfNull(encoder)
         ArgumentNullException.ThrowIfNull(sink)
@@ -64,7 +57,6 @@ public class OutboundFrameWriter {
         this.encoder = encoder
         this.sink = sink
         this.onFatal = onFatal
-        this.onReplyEnqueued = onReplyEnqueued
         writer = tasks.Spawn(RunAsync, connectionCancellation)
     }
 
@@ -83,13 +75,14 @@ public class OutboundFrameWriter {
     internal func TryEnqueueReply(body ReadOnlyMemory[uint8], request InboundJsonRpcMessage?,
         notifications IReadOnlyList[ReadOnlyMemory[uint8]]?) bool {
         lock sendGate {
+            if request != nil && !request.HasPendingReply { return false }
             if !queue.Writer.TryWrite(QueuedFrame(body, false)) { return false }
             if notifications != nil {
                 for notification in notifications { let _ = queue.Writer.TryWrite(QueuedFrame(notification, false)) }
             }
+            request?.SettleReply()
+            return true
         }
-        if request != nil { onReplyEnqueued?.Invoke(request) }
-        return true
     }
 
     // Seal the queue and let the writer flush the remaining frames.

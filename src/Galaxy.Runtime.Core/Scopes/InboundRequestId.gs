@@ -1,5 +1,6 @@
-package Galaxy.Base.Protocol
+package Galaxy.Runtime.Core
 
+import Galaxy.Base.Protocol
 import System
 import System.Globalization
 import System.Numerics

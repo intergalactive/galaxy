@@ -24,10 +24,12 @@ method names in the schema.
   members, array items and tagged alternatives. Admission uses that metadata
   after token and access checks and before shutdown or dispatch. The first
   experimental field follows generated declaration order; a present `null`
-  is checked against inline and inherited annotations. Union branches are
-  selected by their discriminator or by nullability, so a separate null arm
-  does not inherit annotations from the non-null arm. Nested fields use dotted
-  names. The direct in-process door does not require the opt-in.
+  is checked against inline and inherited annotations. At generation time,
+  the same JSON Schema validator used by the conformance peer checks whether
+  `null` matches each annotated union branch, including opaque branches. A
+  separate null arm does not inherit annotations from a branch that rejects
+  `null`. Nested fields use dotted names. The direct in-process door does not
+  require the opt-in.
 - The engine computes complete and stable feature lists at registration.
   This build advertises `secrets` only after opt-in. The filter RPC validates
   the entire batch before handing it to the process-owned filter once.

@@ -82,7 +82,7 @@ public shared class ContractGenerator {
                 ["SessionEventValidation.g.gs"] = validation,
                 ["SessionEventBuilders.g.gs"] = builders,
                 ["ContractTables.g.gs"] = sdk.Tables(),
-                ["NativeRouter.g.gs"] = NativeRouterEmitter.Emit(methods, references),
+                ["NativeRouter.g.gs"] = NativeRouterEmitter(api, references).Emit(methods),
                 ["RpcProxies.g.gs"] = sdk.Proxies(),
                 ["ClientHandlers.g.gs"] = sdk.Handlers()
             }

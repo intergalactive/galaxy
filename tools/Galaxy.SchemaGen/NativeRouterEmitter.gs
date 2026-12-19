@@ -1,5 +1,6 @@
 package Galaxy.Tools.SchemaGen
 
+import Json.Schema
 import System
 import System.Collections.Generic
 import System.IO
@@ -7,8 +8,17 @@ import System.Linq
 import System.Text
 import System.Text.Json
 
-internal shared class NativeRouterEmitter {
-    internal func Emit(methods []RpcLeaf, references ApiReferences) string {
+internal class NativeRouterEmitter {
+    private let references ApiReferences
+    private let buildOptions BuildOptions = BuildOptions{SchemaRegistry: SchemaRegistry(), Dialect: Dialect.Draft201909}
+    private let schemaRoot Lazy[JsonSchema]
+
+    internal init(api JsonElement, references ApiReferences) {
+        this.references = references
+        schemaRoot = Lazy[JsonSchema](() -> JsonSchema.Build(api, buildOptions))
+    }
+
+    internal func Emit(methods []RpcLeaf) string {
         using let stream = typeof(NativeRouterEmitter).Assembly.GetManifestResourceStream("NativeRouteSupport.gs")!!
         using let reader = StreamReader(stream)
         let output = StringBuilder(reader.ReadToEnd().ReplaceLineEndings("\n"))
@@ -21,7 +31,7 @@ internal shared class NativeRouterEmitter {
             let implementation = Text(schema, "implName")
             let overrideLiteral = if implementation == "" { "nil" } else { Quote(implementation) }
             let declaresParams = Bool(leaf.HasParams)
-            let rules = Rule(Field(schema, "params"), references, HashSet[JsonElement]())
+            let rules = Rule(Field(schema, "params"), HashSet[JsonElement]())
             let ruleArg = if rules == nil { "" } else { ", []NativeParamRule{$rules}" }
             let _ = output.Append("        NativeContractRoute(${Quote(leaf.Method)}, ${Quote(leaf.Scope)}, ${Quote(leaf.Path)}, $declaresParams, $overrideLiteral, $flags, ${Quote(Text(schema, "stability"))}, ${Quote(Text(schema, "feature"))}, ${Quote(leaf.Visibility)}, ${Bool(leaf.Handling == "engine")}$ruleArg),\n")
         }
@@ -42,7 +52,7 @@ internal shared class NativeRouterEmitter {
         return output.ToString()
     }
 
-    private func Rule(schema JsonElement, references ApiReferences, active HashSet[JsonElement],
+    private func Rule(schema JsonElement, active HashSet[JsonElement],
                       member string? = nil, each bool = false, tagKey string? = nil, tagValue string? = nil,
                       choiceBranch bool = false) string? {
         if schema.ValueKind != JsonValueKind.Object || !active.Add(schema) { return nil }
@@ -51,18 +61,18 @@ internal shared class NativeRouterEmitter {
             let fields = Field(schema, "properties")
             if fields.ValueKind == JsonValueKind.Object {
                 for field in fields.EnumerateObject() {
-                    if let child = Rule(field.Value, references, active, member: field.Name) { children.Add(child) }
+                    if let child = Rule(field.Value, active, member: field.Name) { children.Add(child) }
                 }
             }
-            if let items = Rule(Field(schema, "items"), references, active, each: true) { children.Add(items) }
+            if let items = Rule(Field(schema, "items"), active, each: true) { children.Add(items) }
             let target = references.Resolve(schema, Field(schema, "$$ref"))
             if target != nil {
-                if let child = Rule(target.Value, references, active) { children.Add(child) }
+                if let child = Rule(target.Value, active) { children.Add(child) }
             }
             let bases = Field(schema, "allOf")
             if bases.ValueKind == JsonValueKind.Array {
                 for part in bases.EnumerateArray() {
-                    if let child = Rule(part, references, active) { children.Add(child) }
+                    if let child = Rule(part, active) { children.Add(child) }
                 }
             }
             for keyword in []string{"oneOf", "anyOf"} {
@@ -70,7 +80,7 @@ internal shared class NativeRouterEmitter {
                 if choices.ValueKind == JsonValueKind.Array {
                     for part in choices.EnumerateArray() {
                         let (key, value) = Tag(part, references, HashSet[JsonElement]())
-                        if let child = Rule(part, references, active, tagKey: key, tagValue: value, choiceBranch: true) {
+                        if let child = Rule(part, active, tagKey: key, tagValue: value, choiceBranch: true) {
                             children.Add(child)
                         }
                     }
@@ -81,21 +91,33 @@ internal shared class NativeRouterEmitter {
             if !experimental && feature == "" && children.Count == 0 { return nil }
             let nested = if children.Count == 0 { "" } else { ", []NativeParamRule{${String.Join(", ", children)}}" }
             let featureArg = if feature == "" { "nil" } else { Quote(feature) }
-            let selector = if choiceBranch { NullSelector(schema, references) } else { "" }
+            let selector = if choiceBranch { NullSelector(schema) } else { "" }
             return "NativeParamRule(${Optional(member)}, ${Bool(each)}, ${Optional(tagKey)}, ${Optional(tagValue)}, ${Bool(experimental)}, $featureArg$nested$selector)"
         } finally {
             let _ = active.Remove(schema)
         }
     }
 
-    private func NullSelector(schema JsonElement, references ApiReferences) string {
-        let rule = AnalyzeNull(references, schema, nil, HashSet[(JsonElement, JsonElement?)]())
-        // Opaque DTOs still have to match any explicitly declared types for admission.
-        if rule == NullRule.Excluded || (DeclaredTypes.ForWire(references, schema, nil) & DeclaredTypes.Null) == 0 {
+    private func NullSelector(schema JsonElement) string {
+        let path = references.PathOf(schema)
+        let pointer = string.Join("/", path.Substring(path.IndexOf('#') + 1).Split('/').Select(Uri.EscapeDataString))
+        if !MatchesNull(path, pointer) {
             return ", branchMatch: NativeParamBranchMatch.NonNull"
         }
-        if rule == NullRule.Only { return ", branchMatch: NativeParamBranchMatch.NullOnly" }
+        // The wire-shape hint can still rule out non-null values; it never decides whether null matches.
+        if AnalyzeNull(references, schema, nil, HashSet[(JsonElement, JsonElement?)]()) == NullRule.Only {
+            return ", branchMatch: NativeParamBranchMatch.NullOnly"
+        }
         return ""
+    }
+
+    private func MatchesNull(path string, pointer string) bool {
+        try {
+            let branch = JsonSchemaBuilder().Ref(Uri(schemaRoot.Value.BaseUri, "#$pointer")).Build(buildOptions)
+            return branch.Evaluate(JsonElement.Parse("null"), EvaluationOptions{OutputFormat: OutputFormat.Flag}).IsValid
+        } catch (e JsonSchemaException) {
+            throw InvalidDataException("$path: cannot evaluate null for admission: ${e.Message}", e)
+        }
     }
 
     private func Tag(schema JsonElement, references ApiReferences, seen HashSet[JsonElement]) (string?, string?) {

@@ -57,10 +57,12 @@ public class GenerationTests {
             router, StringComparison.Ordinal)
     }
 
-    @Fact
-    public func NativeAdmissionMetadataHonorsExplicitTypesOnOpaqueBranches() {
+    @Theory
+    @InlineData("\"type\":\"object\"")
+    @InlineData("\"not\":{\"type\":\"null\"}")
+    public func NativeAdmissionMetadataHonorsNullExclusionsOnOpaqueBranches(assertion string) {
         using let schema = SchemaFixture()
-        AddDefinitions(schema, "{\"OpaquePreview\":{\"x-raw-json\":true,\"type\":\"object\",\"x-stability\":\"experimental\"}}")
+        AddDefinitions(schema, "{\"OpaquePreview\":{\"x-raw-json\":true,\"x-stability\":\"experimental\"," + assertion + "}}")
         let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
         leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{" +
             "\"opaquePreview\":{\"anyOf\":[{\"$$ref\":\"#/definitions/OpaquePreview\"},{\"type\":\"null\"}]}}}")

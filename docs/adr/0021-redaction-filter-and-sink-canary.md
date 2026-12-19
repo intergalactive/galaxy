@@ -29,11 +29,13 @@ The marker is exactly `******`.
   There is no connection-owned lease for these values.
 - Process-lifetime client registrations and disposable registrations (including
   provider rotations) use separate immutable [prefix indexes](../../src/Galaxy.Base/Redaction/PrefixIndex.gs).
-  A scan captures both indexes at one registry instant. On a cache miss the
-  registry captures the source entries under its lock, then compiles only the
-  changed index outside that lock. Provider changes never copy the client
-  index. Raw strings, standard padded Base64 of UTF-8 bytes, and JSON escapes
-  (default and relaxed `JsonEncodedText`) share each index. Matches are ordinal.
+  A scan captures both sets at one registry instant. On a cache miss the
+  registry captures the source entries under its lock and compiles outside it.
+  Client registrations are partitioned into power-of-two shards. Additions
+  share unchanged shards; a registration moves only when its shard grows.
+  Provider changes never copy client shards. Raw strings, standard padded
+  Base64 of UTF-8 bytes, and JSON escapes (default and relaxed
+  `JsonEncodedText`) share each index. Matches are ordinal.
 - Aho-Corasick states advance forward for ordinal full-length literals and
   ASCII-folded token signatures. Failure links preserve the
   longest matching suffix. No bucket of registrations is compared at a
@@ -53,15 +55,21 @@ The marker is exactly `******`.
   Overlapping ranges are merged, including matches found out of order because
   a signature sits inside a key.
 - The [stream](../../src/Galaxy.Base/Redaction/StreamingRedactor.gs) advances
-  literal cursors as text is accepted, rather than rescanning the buffered
-  tail for each write's snapshot. A literal is protected by the snapshot at
-  its first character, even when it finishes after disposal, expiry or
-  eviction. An earlier cursor follows only candidates that started before
-  retirement and is dropped as soon as none remain. Buffered text covers
-  active literal prefixes and 192 characters of fixed-format lookahead;
-  open variable-length credentials carry lexical state and the already
-  masked overlap, not an unbounded string. `Flush`, `Complete` and `Dispose`
-  are terminal and leave the destination open.
+  literal cursors as text is accepted. A literal is protected by the snapshot
+  at its first character, even when it finishes after disposal, expiry or
+  eviction. A retired disposable cursor follows only candidates that started
+  before retirement and is dropped as soon as none remain. Clients use one
+  cursor per current shard (at most ten at this quota), with no index
+  references in client cursors between writes. When shards merge, the new
+  cursor starts from their longest live buffered prefix; registration
+  offsets reject matches that began before activation, without hiding
+  shorter eligible suffixes. Buffered text covers active literal prefixes
+  and 192 characters of fixed-format lookahead. Open variable-length
+  credentials carry lexical state and the already masked overlap, not an
+  unbounded string. Equivalent lexical states at the same resume offset are
+  coalesced, including JWT segment state, quote and escape state, and
+  arguments waiting for their first character. `Flush`, `Complete` and
+  `Dispose` are terminal and leave the destination open.
 - [JSON](../../src/Galaxy.Base/Redaction/JsonRedactor.gs) is traversed with
   `JsonDocument` and `Utf8JsonWriter`. Only string values are filtered, not
   property names. Text scans buffer at most 4,096 matches before failing

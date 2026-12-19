@@ -17,6 +17,18 @@ internal class LiteralCursor {
 
 internal data struct StreamMatch(Start int64, End int64)
 
+internal class ClientCursor {
+    internal let Start int32
+    internal let Count int32
+    internal var State int32 = 0
+    internal var Depth int32 = 0
+
+    internal init(shard ClientShard) {
+        Start = shard.Start
+        Count = shard.Count
+    }
+}
+
 // One writer per stream. Flush is an end-of-input boundary; the caller
 // retains ownership of the destination.
 public class StreamingRedactor : IDisposable {
@@ -26,13 +38,16 @@ public class StreamingRedactor : IDisposable {
     private let pass RedactionPass = RedactionPass()
     private let cursors List[LiteralCursor] = List[LiteralCursor]()
     private let hits List[StreamMatch] = List[StreamMatch]()
-    private var client LiteralCursor? = nil
+    private var clientCursors List[ClientCursor] = List[ClientCursor]()
+    private let clientActivation List[int64] = List[int64]()
     private var rotating LiteralCursor? = nil
     private var accepted int64 = 0
     private var drained int64 = 0
     private var complete bool = false
     private var literalSteps int64 = 0
     internal prop LiteralSteps int64 -> literalSteps
+    internal prop ClientCursorCount int32 -> clientCursors.Count
+    internal prop ContinuationCount int32 -> pass.ContinuationCount
 
     internal init(filter RedactionFilter, writer TextWriter) {
         this.filter = filter
@@ -46,24 +61,65 @@ public class StreamingRedactor : IDisposable {
             return
         }
         let snapshot = filter.Snapshot()
-        client = Activate(client, snapshot.Client)
+        ActivateClients(snapshot.Client)
         rotating = Activate(rotating, snapshot.Rotating)
         var offset = 0
         while offset < chunk.Length {
             let count = Math.Min(4096 - pending.Length % 4096, chunk.Length - offset)
             let _ = pending.Append(chunk, offset, count)
-            Scan(chunk, offset, count)
+            Scan(chunk, offset, count, snapshot.Client)
             offset += count
             if pending.Length % 4096 == 0 {
                 var tail = 192
                 for cursor in cursors {
                     tail = Math.Max(tail, cursor.Index.Depth(cursor.State))
                 }
+                for cursor in clientCursors {
+                    tail = Math.Max(tail, cursor.Depth)
+                }
                 if pending.Length - tail >= 4096 {
                     Drain(pending.Length - tail)
                 }
             }
         }
+    }
+
+    private func ActivateClients(matcher ClientMatcher) {
+        if clientActivation.Count == matcher.Count {
+            return
+        }
+        while clientActivation.Count < matcher.Count {
+            clientActivation.Add(accepted)
+        }
+        let next = List[ClientCursor]()
+        for shard in matcher.Shards {
+            var sharedCursor ClientCursor? = nil
+            var depth = 0
+            for old in clientCursors {
+                if old.Start == shard.Start && old.Count == shard.Count {
+                    sharedCursor = old
+                    break
+                }
+                if old.Start >= shard.Start && old.Start < shard.Start + shard.Count {
+                    depth = Math.Max(depth, old.Depth)
+                }
+            }
+            if let same = sharedCursor {
+                next.Add(same)
+            } else {
+                let cursor = ClientCursor(shard)
+                if depth != 0 {
+                    // The longest live prefix contains every shorter live
+                    // suffix in the merged shards. Migrate just that prefix.
+                    for c in pending.ToString(pending.Length - depth, depth) {
+                        cursor.State = shard.Index.Step(cursor.State, c)
+                        literalSteps++
+                    }
+                }
+                next.Add(cursor)
+            }
+        }
+        clientCursors = next
     }
 
     private func Activate(current LiteralCursor?, index PrefixIndex) LiteralCursor? {
@@ -85,14 +141,21 @@ public class StreamingRedactor : IDisposable {
         return cursor
     }
 
-    private func Scan(chunk string, offset int32, count int32) {
-        if cursors.Count == 0 {
+    private func Scan(chunk string, offset int32, count int32, matcher ClientMatcher) {
+        if cursors.Count == 0 && clientCursors.Count == 0 {
             accepted += count
             return
         }
         for i in offset ... offset + count {
             accepted++
             var longest = 0
+            for k in 0 ... clientCursors.Count {
+                let cursor = clientCursors[k]
+                let index = matcher.Shards[k].Index
+                cursor.State = index.Step(cursor.State, chunk[i])
+                literalSteps++
+                longest = Math.Max(longest, index.ClientHit(cursor.State, accepted, clientActivation))
+            }
             var j = cursors.Count - 1
             while j >= 0 {
                 let cursor = cursors[j]
@@ -114,6 +177,10 @@ public class StreamingRedactor : IDisposable {
             if longest > 0 {
                 hits.Add(StreamMatch(accepted - longest, accepted))
             }
+        }
+        for k in 0 ... clientCursors.Count {
+            let cursor = clientCursors[k]
+            cursor.Depth = matcher.Shards[k].Index.Depth(cursor.State)
         }
     }
 
@@ -139,7 +206,8 @@ public class StreamingRedactor : IDisposable {
             if pending.Length != 0 {
                 Drain(pending.Length)
             }
-            client = nil
+            clientCursors.Clear()
+            clientActivation.Clear()
             rotating = nil
             cursors.Clear()
             writer.Flush()

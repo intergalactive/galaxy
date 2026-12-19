@@ -9,6 +9,7 @@ import System.Text.Json
 
 public class RedactionFilter {
     public const Marker string = "******"
+    private const ClientLimit int32 = 1024
 
     private class Entry {
         private let value string
@@ -22,11 +23,11 @@ public class RedactionFilter {
 
         internal func Matches(candidate string) bool -> value == candidate
 
-        internal func Compile(index PrefixIndex) {
-            index.AddLiteral(value)
-            index.AddLiteral(Convert.ToBase64String(Encoding.UTF8.GetBytes(value)))
-            index.AddLiteral(JsonEncodedText.Encode(value).ToString())
-            index.AddLiteral(JsonEncodedText.Encode(value, JavaScriptEncoder.UnsafeRelaxedJsonEscaping).ToString())
+        internal func Compile(index PrefixIndex, owner int32 = -1) {
+            index.AddLiteral(value, owner)
+            index.AddLiteral(Convert.ToBase64String(Encoding.UTF8.GetBytes(value)), owner)
+            index.AddLiteral(JsonEncodedText.Encode(value).ToString(), owner)
+            index.AddLiteral(JsonEncodedText.Encode(value, JavaScriptEncoder.UnsafeRelaxedJsonEscaping).ToString(), owner)
         }
     }
 
@@ -55,7 +56,7 @@ public class RedactionFilter {
     private let providers Dictionary[string, List[Entry]] = Dictionary[string, List[Entry]](StringComparer.Ordinal)
     private let clients List[Entry] = List[Entry]()
     private var nextExpiry DateTimeOffset? = nil
-    private var clientIndex PrefixIndex? = nil
+    private var clientIndex ClientMatcher = ClientMatcher([]ClientShard{}, 0)
     private var rotatingIndex PrefixIndex? = nil
     private var rotationVersion int64 = 0
 
@@ -81,19 +82,18 @@ public class RedactionFilter {
                 return false
             }
             if value.Length != 0 {
-                if pending.Count == 1024 {
+                if pending.Count == ClientLimit {
                     return false
                 }
                 pending.Add(Entry(value, nil))
             }
         }
         lock gate {
-            if clients.Count + pending.Count > 1024 {
+            if clients.Count + pending.Count > ClientLimit {
                 return false
             }
             if pending.Count != 0 {
                 clients.AddRange(pending)
-                clientIndex = nil
             }
             return true
         }
@@ -206,8 +206,8 @@ public class RedactionFilter {
     private func Cached() MatcherSnapshot? {
         lock gate {
             Prune(clock.GetUtcNow())
-            if clientIndex != nil && rotatingIndex != nil {
-                return MatcherSnapshot(clientIndex!!, rotatingIndex!!)
+            if clientIndex.Count == clients.Count && rotatingIndex != nil {
+                return MatcherSnapshot(clientIndex, rotatingIndex!!)
             }
             return nil
         }
@@ -222,14 +222,46 @@ public class RedactionFilter {
         return index
     }
 
+    private func BuildClients(previous ClientMatcher, values []Entry) ClientMatcher {
+        let shards = List[ClientShard]()
+        var start = 0
+        var size = ClientLimit
+        // A binary partition of this append-only prefix shares all unchanged
+        // ranges. A registration moves only when its range doubles.
+        while size > 0 {
+            if (values.Length & size) != 0 {
+                var existing ClientShard? = nil
+                for shard in previous.Shards {
+                    if shard.Start == start && shard.Count == size {
+                        existing = shard
+                        break
+                    }
+                }
+                if let shard = existing {
+                    shards.Add(shard)
+                } else {
+                    let index = PrefixIndex()
+                    for i in start ... start + size {
+                        values[i].Compile(index, i)
+                    }
+                    index.Build()
+                    shards.Add(ClientShard(start, size, index))
+                }
+                start += size
+            }
+            size = size >> 1
+        }
+        return ClientMatcher(shards.ToArray(), values.Length)
+    }
+
     internal func Snapshot() MatcherSnapshot {
         if let current = Cached() {
             return current
         }
         // Serialize builders, not updates. Both source sets are captured
-        // at the same instant, and stale builds are never published.
+        // at the same instant; rotating builds are published only if current.
         lock compileGate {
-            var client PrefixIndex? = nil
+            var client = ClientMatcher([]ClientShard{}, 0)
             var rotating PrefixIndex? = nil
             var clientEntries []Entry = []Entry{}
             var rotatingEntries HashSet[Entry]? = nil
@@ -241,23 +273,23 @@ public class RedactionFilter {
                 rotating = rotatingIndex
                 clientCount = clients.Count
                 version = rotationVersion
-                if client == nil {
+                if client.Count != clientCount {
                     clientEntries = clients.ToArray()
                 }
                 if rotating == nil {
                     rotatingEntries = HashSet[Entry](entries.Values)
                 }
             }
-            if client == nil {
-                client = Build(clientEntries)
+            if client.Count != clientCount {
+                client = BuildClients(client, clientEntries)
             }
             if rotating == nil {
                 rotating = Build(rotatingEntries!!)
             }
             lock gate {
-                if clients.Count == clientCount {
-                    clientIndex = client
-                }
+                // This append-only prefix remains valid even when newer
+                // entries were added while it was compiling.
+                clientIndex = client
                 if rotationVersion == version {
                     rotatingIndex = rotating
                 }

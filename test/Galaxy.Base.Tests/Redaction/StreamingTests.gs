@@ -116,6 +116,71 @@ public class StreamingTests {
     }
 
     @Fact
+    public func RepeatedJwtHeadersCoalesceAtEveryDrain() {
+        let filter = RedactionFilter(TimeProvider.System)
+        let header = "eyJhbGciOiA"
+        let block = header + String('x', 8192 - header.Length)
+        using let output = StringWriter()
+        using let stream = filter.CreateStream(output)
+        for i in 0 ... 32 {
+            stream.Write(block)
+            Assert.Equal(1, stream.ContinuationCount)
+        }
+        stream.Write(".payload.signature!")
+        stream.Complete()
+        Assert.Equal("******!", output.ToString())
+    }
+
+    @Fact
+    public func DistinctPasswordQuoteStatesSurviveTheSameDrain() {
+        let filter = RedactionFilter(TimeProvider.System)
+        using let output = StringWriter()
+        using let stream = filter.CreateStream(output)
+        stream.Write("Password='prefix Pwd=\"" + String('x', 8192))
+        Assert.Equal(2, stream.ContinuationCount)
+        stream.Write("' still inside\";end")
+        stream.Complete()
+        Assert.Equal("******;end", output.ToString())
+    }
+
+    @Fact
+    public func InterleavedClientAdditionsShareShardsAndKeepOnlyCurrentCursors() {
+        let filter = RedactionFilter(TimeProvider.System)
+        let partial = String('x', 8190)
+        Assert.True(filter.AddClientValues([]string{partial + "yz"}))
+        using let output = StringWriter()
+        using let stream = filter.CreateStream(output)
+        stream.Write(partial)
+        for i in 1 ... 64 {
+            let first = filter.Snapshot().Client.Shards[0]
+            Assert.True(filter.AddClientValues([]string{"fresh-$i"}))
+            let matcher = filter.Snapshot().Client
+            if matcher.Shards[0].Count == first.Count {
+                Assert.Same(first.Index, matcher.Shards[0].Index)
+            }
+            stream.Write("x")
+            Assert.InRange(stream.ClientCursorCount, 1, 6)
+        }
+        stream.Write("yz")
+        stream.Complete()
+        Assert.Equal(String('x', 63) + "******", output.ToString())
+        Assert.InRange(stream.LiteralSteps, 8192L, 58000L)
+    }
+
+    @Fact
+    public func MergedClientShardRejectsNewStartsBeforeActivationButStillMasksOlderSuffixes() {
+        let filter = RedactionFilter(TimeProvider.System)
+        Assert.True(filter.AddClientValues([]string{"prefix-oldundefined", "tail!"}))
+        using let output = StringWriter()
+        using let stream = filter.CreateStream(output)
+        stream.Write("prefix-old")
+        Assert.True(filter.AddClientValues([]string{"prefix-oldtail!", "padding"}))
+        stream.Write("tail! prefix-oldtail!")
+        stream.Complete()
+        Assert.Equal("prefix-old****** ******", output.ToString())
+    }
+
+    @Fact
     public func AcceptedSecretsSurviveDisposalExpiryAndRotationButLaterOccurrencesDoNot() {
         for mode in 0 ... 3 {
             let clock = ManualTimeProvider()

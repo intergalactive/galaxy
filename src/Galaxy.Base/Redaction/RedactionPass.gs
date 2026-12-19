@@ -6,6 +6,10 @@ import System.Text
 
 internal enum RunKind { Bearer, Password, Signature, Jwt }
 
+internal data struct RunState(
+    Kind RunKind, Quote char, Escaped bool, PendingQuote bool, Waiting bool, Dots int32, Segment bool
+)
+
 // A credential argument can be arbitrarily long. Across windows retain only
 // its lexical state, never a growing copy of the argument.
 internal class TokenRun {
@@ -26,6 +30,7 @@ internal class TokenRun {
 
     internal prop Open bool -> !closed
     internal prop Quote char -> quote
+    internal prop State RunState -> RunState(Kind, quote, escaped, pendingQuote, waiting, dots, segment)
 
     internal func Consume(text string, start int32, finalWindow bool) int32 {
         var i = start
@@ -104,6 +109,7 @@ internal class RedactionPass {
     private let matches List[SpanMatch] = List[SpanMatch]()
     private let counted HashSet[SpanMatch] = HashSet[SpanMatch]()
     private let continuing List[TokenRun] = List[TokenRun]()
+    private let continuationStates HashSet[RunState] = HashSet[RunState]()
     private let scanned Dictionary[RunKind, int32] = Dictionary[RunKind, int32]()
     private let passwords Dictionary[char, int32] = Dictionary[char, int32]()
     private let jwtSegments List[SpanMatch] = List[SpanMatch](3)
@@ -113,6 +119,15 @@ internal class RedactionPass {
     private var cut int32 = 0
     private var budget MatchBudget? = nil
     internal prop Cut int32 -> cut
+    internal prop ContinuationCount int32 -> continuing.Count
+
+    private func Remember(run TokenRun) {
+        // Every queued run resumes at the end of the same accepted buffer.
+        // Its start is already masked; identical lexer states have identical futures.
+        if continuationStates.Add(run.State) {
+            continuing.Add(run)
+        }
+    }
 
     // A legal token character after a fixed body is ambiguous. Let the
     // automaton validate the next shape instead of accepting an overlong run.
@@ -196,7 +211,7 @@ internal class RedactionPass {
             scanned[run.Kind] = Math.Max(scanned.GetValueOrDefault(run.Kind), end)
         }
         if end == text.Length && cut < text.Length && run.Open {
-            continuing.Add(run)
+            Remember(run)
         }
         return end
     }
@@ -243,7 +258,7 @@ internal class RedactionPass {
         if end > value && ((dots == 2 && nonempty) || incomplete) {
             Token(start, end)
             if incomplete && start < cut && !duplicate {
-                continuing.Add(TokenRun(RunKind.Jwt, dots, nonempty))
+                Remember(TokenRun(RunKind.Jwt, dots, nonempty))
             }
         }
     }
@@ -259,6 +274,7 @@ internal class RedactionPass {
         jwtSegments.Clear()
         jwtHeaderEnd = -1
         adjacent.Clear()
+        continuationStates.Clear()
         var cursor = carry
         if continuing.Count > 0 {
             let previous = continuing.ToArray()

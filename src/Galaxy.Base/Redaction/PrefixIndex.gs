@@ -24,6 +24,7 @@ internal class PrefixIndex {
         private var count int32 = 1
         private let branches List[Dictionary[char, int32]] = List[Dictionary[char, int32]]()
         private let ascii []int32 = [128]int32
+        private let owners Dictionary[int32, int32] = Dictionary[int32, int32]()
 
         private func At(state int32) State {
             return if state < PageLength { first[state] } else { pages[(state >> PageShift) - 1][state & (PageLength - 1)] }
@@ -44,7 +45,7 @@ internal class PrefixIndex {
             return if node.Edge == c { node.Next } else { 0 }
         }
 
-        internal func Add(value string, hit int32) {
+        internal func Add(value string, hit int32, owner int32 = -1) {
             var current = 0
             for c in value {
                 var parent = At(current)
@@ -81,6 +82,9 @@ internal class PrefixIndex {
             var terminal = At(current)
             terminal.Hit = hit
             Set(current, terminal)
+            if owner >= 0 {
+                let _ = owners.TryAdd(current, owner)
+            }
         }
 
         internal func Step(state int32, c char) int32 {
@@ -96,17 +100,40 @@ internal class PrefixIndex {
             return if int32(c) < 128 { ascii[int32(c)] } else { Child(At(0), c) }
         }
 
-        internal func Hit(state int32) int32 -> At(state).Hit
+        internal func Hit(state int32) int32 {
+            let hit = At(state).Hit
+            return if hit < 0 { At(-hit).Hit } else { hit }
+        }
+
+        internal func ClientHit(state int32, end int64, activation List[int64]) int32 {
+            var current = state
+            while current != 0 {
+                let node = At(current)
+                if node.Hit == 0 {
+                    return 0
+                }
+                if node.Hit < 0 {
+                    current = -node.Hit
+                } else {
+                    if end - node.Hit >= activation[owners[current]] {
+                        return node.Hit
+                    }
+                    current = node.Failure
+                }
+            }
+            return 0
+        }
         internal func Depth(state int32) int32 -> At(state).Depth
 
         private func Link(queue Queue[int32], parent int32, c char, child int32) {
             var node = At(child)
             if parent != 0 {
                 node.Failure = Step(At(parent).Failure, c)
-                // Shorter hits ending at the same character are entirely
-                // contained in the longest hit. Their union needs one range.
+                // Negative hits point straight to the longest terminal suffix.
+                // Clients can walk shorter terminals if that hit is too new.
                 if node.Hit == 0 {
-                    node.Hit = At(node.Failure).Hit
+                    let suffix = At(node.Failure).Hit
+                    node.Hit = if suffix > 0 { -node.Failure } else { suffix }
                 }
                 Set(child, node)
             }
@@ -137,9 +164,9 @@ internal class PrefixIndex {
     private var longest int32 = 0
     internal prop Longest int32 -> longest
 
-    internal func AddLiteral(value string) {
+    internal func AddLiteral(value string, owner int32 = -1) {
         longest = Math.Max(longest, value.Length)
-        literals.Add(value, value.Length)
+        literals.Add(value, value.Length, owner)
     }
 
     internal func Build() { literals.Build() }
@@ -167,6 +194,7 @@ internal class PrefixIndex {
 
     internal func Step(state int32, c char) int32 -> literals.Step(state, c)
     internal func Hit(state int32) int32 -> literals.Hit(state)
+    internal func ClientHit(state int32, end int64, activation List[int64]) int32 -> literals.ClientHit(state, end, activation)
     internal func Depth(state int32) int32 -> literals.Depth(state)
 
     shared {
@@ -199,9 +227,17 @@ internal class PrefixIndex {
     }
 }
 
-internal data class MatcherSnapshot(Client PrefixIndex, Rotating PrefixIndex) {
+internal data class ClientShard(Start int32, Count int32, Index PrefixIndex)
+internal data class ClientMatcher(Shards []ClientShard, Count int32)
+
+internal data class MatcherSnapshot(Client ClientMatcher, Rotating PrefixIndex) {
     internal func SpansJsonSyntax(text string) bool {
-        return Client.SpansJsonSyntax(text) || Rotating.SpansJsonSyntax(text)
+        for shard in Client.Shards {
+            if shard.Index.SpansJsonSyntax(text) {
+                return true
+            }
+        }
+        return Rotating.SpansJsonSyntax(text)
     }
 
     internal func Redact(text string, budget MatchBudget) string {
@@ -209,16 +245,19 @@ internal data class MatcherSnapshot(Client PrefixIndex, Rotating PrefixIndex) {
     }
 
     internal func Scan(text string, pass RedactionPass) {
-        var clientState = 0
+        let clientStates = [Client.Shards.Length]int32
         var rotatingState = 0
         for i in 0 ... text.Length {
-            if Client.Longest != 0 {
-                clientState = Client.Step(clientState, text[i])
+            var length = 0
+            for j in 0 ... clientStates.Length {
+                let index = Client.Shards[j].Index
+                clientStates[j] = index.Step(clientStates[j], text[i])
+                length = Math.Max(length, index.Hit(clientStates[j]))
             }
             if Rotating.Longest != 0 {
                 rotatingState = Rotating.Step(rotatingState, text[i])
             }
-            let length = Math.Max(Client.Hit(clientState), Rotating.Hit(rotatingState))
+            length = Math.Max(length, Rotating.Hit(rotatingState))
             if length > 0 {
                 pass.Mask(i + 1 - length, i + 1)
             }

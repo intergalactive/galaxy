@@ -5,6 +5,7 @@ import System
 import System.Collections.Generic
 import System.IO
 import System.IO.Pipelines
+import System.Runtime.InteropServices
 import System.Text
 import System.Text.Json
 import System.Threading
@@ -98,6 +99,8 @@ public class FramingCodecTests {
             Assert.Equal(2, frames.Count)
             Assert.Equal("{}", Encoding.UTF8.GetString(frames[0].Body.ToArray()))
             Assert.Equal("[]", Encoding.UTF8.GetString(frames[1].Body.ToArray()))
+            Assert.True(MemoryMarshal.TryGetArray[uint8](frames[0].Body, out let backing))
+            Assert.Equal(frames[0].Body.Length, backing.Array!!.Length)
             let firstWireLength = framing == FramingKind.ContentLength ? int64("Content-Length: +2\r\n\r\n{}".Length) : 2L
             Assert.Equal(firstWireLength, frames[0].WireLength)
         } finally {

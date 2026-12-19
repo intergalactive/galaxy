@@ -34,6 +34,7 @@ public interface IFrameAdmission {
 }
 
 internal interface IFrameScanAdmission : IFrameAdmission {
+    func StartBody(encoding FrameEncoding, bodyLength int64) bool;
     // Scan the borrowed chunk before staging it. A false result drops the staged prefix.
     func KeepChunk(chunk ReadOnlySequence[uint8], wireLength int64, isFinal bool) bool;
     func SkipFrame();
@@ -136,7 +137,8 @@ internal class FrameBuffer {
     }
 
     internal func Take(length int32) ReadOnlyMemory[uint8] {
-        let memory = ReadOnlyMemory[uint8](bytes, 0, length)
+        if bytes.Length != length { Array.Resize(ref bytes, length) }
+        let memory = ReadOnlyMemory[uint8](bytes)
         Reset()
         return memory
     }

@@ -54,6 +54,7 @@ public class ContentLengthCodec : IFrameCodec {
     }
 
     private func Read(buffer ReadOnlySequence[uint8], completed bool) FrameProbe {
+        let scan = admission as IFrameScanAdmission
         var scanned int64 = 0L
         if bodyLength < 0 {
             var found = false
@@ -95,15 +96,16 @@ public class ContentLengthCodec : IFrameCodec {
             let error = ParseHeader()
             if let message = error { return Fail(message) }
             remainingBody = bodyLength
-            bufferBody = admission?.TryBuffer(bodyEncoding, int64(headerLength) + bodyLength) ?? true
-            if bufferBody && bodyLength > int32.MaxValue && !(admission is IFrameScanAdmission) {
+            bufferBody = if scan != nil { scan.StartBody(bodyEncoding, bodyLength) } else {
+                admission?.TryBuffer(bodyEncoding, int64(headerLength) + bodyLength) ?? true
+            }
+            if bufferBody && bodyLength > int32.MaxValue {
                 return Fail("Content-Length exceeds the decoder's body limit.")
             }
         }
 
         let unread = buffer.Length - scanned
         if completed && unread < remainingBody { return Fail("Unexpected end of stream in the Content-Length body.") }
-        let scan = admission as IFrameScanAdmission
         let available = Math.Min(Math.Min(remainingBody, unread),
             bufferBody && scan == nil ? int64.MaxValue : int64(Limits.StdioReadChunkBytes))
         let chunk = buffer.Slice(scanned, available)

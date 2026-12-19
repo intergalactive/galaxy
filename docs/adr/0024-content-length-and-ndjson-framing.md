@@ -36,8 +36,9 @@ dependency. Both framings use the envelope rules, writer and limits from
   handlers and their queued replies share one five-second drain deadline.
 - Only requests are charged to the 256 MiB per-connection retained-bytes
   budget. An admitted request costs 4 KiB plus its wire length; NDJSON counts
-  line bytes before the terminator. Disposing its dispatch lease returns the
-  charge independently of the output queue.
+  line bytes before the terminator. The codec hands off exact-length storage,
+  not spare capacity from its staging buffer. Disposing a request's dispatch
+  lease returns the charge independently of the output queue.
 - The reader scans one frame at a time and may tentatively buffer its bytes
   within the decoder's frame or line bound. Retention means keeping a body
   after classification; tentative bytes are either handed off or released
@@ -52,8 +53,18 @@ dependency. Both framings use the envelope rules, writer and limits from
   independently of the compact representation it passes to the JSON reader.
 - A refused request releases its tentative body before writing `-32603`
   with only its bounded raw ID. Refusal does not close the connection. The
-  writer owns at most one queued refusal through write and flush, so a peer
-  can backpressure subsequent refusals.
+  reader queues refusals and other recoverable errors in writer order without
+  waiting for any flush. Only terminal paths (fatal errors and clean EOF)
+  wait for the writer within their existing drain deadlines.
+- On the runtime Content-Length path, a body with a declared length over
+  256 MiB is scanned without staging. The scanner validates the entire
+  envelope independently of contiguous storage. After validation, an
+  over-cap request gets `-32603` with its exact ID, an over-cap reply that
+  claims a pending ID fails that local call with `-32603`, and an over-cap
+  notification is dropped. None of those outcomes closes the connection.
+  [intergalactive/galaxy#93](https://github.com/intergalactive/galaxy/issues/93)
+  tracks the protocol specification gap. This staging limit is not a
+  Content-Length syntax limit and does not change the NDJSON line limit.
 - A validated reply is handed off only if its one-time pending-ID claim
   succeeds; otherwise it is dropped. Replies and notifications have no
   separate size budget beyond decoder and protocol limits. Cancellation
@@ -86,6 +97,8 @@ field orders without changing what the reader accepts. Work downstream of
 the reader owns any handed-off replies and notifications. A slow notification
 handler can grow its serial queue; neither that queue nor an outstanding
 callback reply consumes the request budget or prevents dispatch of cancellation.
+Refusals can accumulate in the outbound queue behind a stalled writer, but
+only their error envelopes are queued, not the refused request bodies.
 
 Two wire details need clarification: whether duplicate framing headers
 should be tolerated (this decoder rejects duplicates of recognized headers),

@@ -3,6 +3,7 @@ package Galaxy.Base.Tests.Redaction
 import Galaxy.Base.Redaction
 import Galaxy.Base.Time
 import System
+import System.Collections.Generic
 import System.IO
 import System.Text
 import System.Text.Json
@@ -178,6 +179,32 @@ public class StreamingTests {
         stream.Write("tail! prefix-oldtail!")
         stream.Complete()
         Assert.Equal("prefix-old****** ******", output.ToString())
+    }
+
+    @Fact
+    public func MergedClientShardSkipsIneligibleSuffixGroups() {
+        let filter = RedactionFilter(TimeProvider.System)
+        Assert.True(filter.AddClientValues([]string{String('x', 766) + "!"}))
+        using let output = StringWriter()
+        using let stream = filter.CreateStream(output)
+        stream.Write(String('x', 383))
+
+        let suffixes = List[string]()
+        for length in 257 ... 384 {
+            suffixes.Add(String('x', length))
+        }
+        Assert.True(filter.AddClientValues(suffixes))
+        // Different automaton states share the same 127 output suffixes.
+        // None can start after activation during these 256 characters.
+        stream.Write(String('x', 256))
+        Assert.InRange(stream.SuffixVisits, 1L, 1024L)
+
+        // One suffix becomes eligible per character; the longest eligible
+        // one must still win without repeatedly walking every rejected one.
+        stream.Write(String('x', 127) + "?")
+        stream.Complete()
+        Assert.Equal(String('x', 383) + "******?", output.ToString())
+        Assert.InRange(stream.SuffixVisits, 1L, 4096L)
     }
 
     @Fact

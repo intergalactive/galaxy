@@ -22,6 +22,7 @@ internal class ClientCursor {
     internal let Count int32
     internal var State int32 = 0
     internal var Depth int32 = 0
+    internal var Suffixes ClientSuffixCache? = nil
 
     internal init(shard ClientShard) {
         Start = shard.Start
@@ -45,7 +46,9 @@ public class StreamingRedactor : IDisposable {
     private var drained int64 = 0
     private var complete bool = false
     private var literalSteps int64 = 0
+    private var suffixVisits int64 = 0
     internal prop LiteralSteps int64 -> literalSteps
+    internal prop SuffixVisits int64 -> suffixVisits
     internal prop ClientCursorCount int32 -> clientCursors.Count
     internal prop ContinuationCount int32 -> pass.ContinuationCount
 
@@ -109,6 +112,7 @@ public class StreamingRedactor : IDisposable {
             } else {
                 let cursor = ClientCursor(shard)
                 if depth != 0 {
+                    cursor.Suffixes = ClientSuffixCache(accepted)
                     // The longest live prefix contains every shorter live
                     // suffix in the merged shards. Migrate just that prefix.
                     for c in pending.ToString(pending.Length - depth, depth) {
@@ -154,7 +158,21 @@ public class StreamingRedactor : IDisposable {
                 let index = matcher.Shards[k].Index
                 cursor.State = index.Step(cursor.State, chunk[i])
                 literalSteps++
-                longest = Math.Max(longest, index.ClientHit(cursor.State, accepted, clientActivation))
+                var length = 0
+                if let cache = cursor.Suffixes {
+                    if accepted - cache.StartedAt < index.Longest {
+                        let before = cache.Visits
+                        length = index.ClientHit(cursor.State, accepted, clientActivation, cache)
+                        suffixVisits += cache.Visits - before
+                    } else {
+                        // Every possible match now starts after activation.
+                        cursor.Suffixes = nil
+                        length = index.Hit(cursor.State)
+                    }
+                } else {
+                    length = index.Hit(cursor.State)
+                }
+                longest = Math.Max(longest, length)
             }
             var j = cursors.Count - 1
             while j >= 0 {

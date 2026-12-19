@@ -63,7 +63,10 @@ The marker is exactly `******`.
   references in client cursors between writes. When shards merge, the new
   cursor starts from their longest live buffered prefix; registration
   offsets reject matches that began before activation, without hiding
-  shorter eligible suffixes. Buffered text covers active literal prefixes
+  shorter eligible suffixes. During migration, cached activation thresholds
+  let different automaton states skip groups of the same ineligible terminal
+  suffixes. The cache is dropped once every hit can start after activation.
+  Buffered text covers active literal prefixes
   and 192 characters of fixed-format lookahead. Open variable-length
   credentials carry lexical state and the already masked overlap, not an
   unbounded string. Equivalent lexical states at the same resume offset are

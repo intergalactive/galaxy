@@ -3,6 +3,66 @@ package Galaxy.Base.Redaction
 import System
 import System.Collections.Generic
 
+internal data struct ClientTerminal(Id int32, Next int32, Length int32, EligibleAt int64)
+internal data struct ClientSuffix(Rank int32, Jump int32, GroupAt int64, ChainAt int64, Terminal ClientTerminal)
+
+internal class ClientSuffixCache {
+    internal let StartedAt int64
+    private let suffixes Dictionary[int32, ClientSuffix] = Dictionary[int32, ClientSuffix]()
+    private let pending List[ClientTerminal] = List[ClientTerminal]()
+    internal var Visits int64 = 0
+
+    internal init(startedAt int64) { StartedAt = startedAt }
+
+    internal func Knows(id int32) bool -> suffixes.ContainsKey(id)
+
+    internal func Remember(terminal ClientTerminal) { pending.Add(terminal) }
+
+    private func FinishChain() {
+        var i = pending.Count - 1
+        while i >= 0 {
+            let terminal = pending[i]
+            let parent = suffixes.GetValueOrDefault(terminal.Next)
+            let rank = parent.Rank + 1
+            let lower = rank & (rank - 1)
+            var jump = terminal.Next
+            var groupAt = terminal.EligibleAt
+            // A Fenwick-style block covers suffix ranks (lower, rank].
+            // Smaller cached blocks partition that interval without overlap.
+            while jump != 0 {
+                Visits++
+                let suffix = suffixes[jump]
+                if suffix.Rank <= lower {
+                    break
+                }
+                groupAt = Math.Min(groupAt, suffix.GroupAt)
+                jump = suffix.Jump
+            }
+            let chainAt = if terminal.Next == 0 { terminal.EligibleAt } else { Math.Min(terminal.EligibleAt, parent.ChainAt) }
+            suffixes.Add(terminal.Id, ClientSuffix(rank, jump, groupAt, chainAt, terminal))
+            i--
+        }
+        pending.Clear()
+    }
+
+    internal func Find(first int32, end int64) int32 {
+        FinishChain()
+        var current = first
+        while current != 0 {
+            Visits++
+            let suffix = suffixes[current]
+            if end >= suffix.Terminal.EligibleAt {
+                return suffix.Terminal.Length
+            }
+            if end < suffix.ChainAt {
+                break
+            }
+            current = if end < suffix.GroupAt { suffix.Jump } else { suffix.Terminal.Next }
+        }
+        return 0
+    }
+}
+
 // Full-length Aho-Corasick states. Most states have one edge, so only
 // branching states pay for a dictionary. Zero is the root / absent edge.
 internal class PrefixIndex {
@@ -105,23 +165,29 @@ internal class PrefixIndex {
             return if hit < 0 { At(-hit).Hit } else { hit }
         }
 
-        internal func ClientHit(state int32, end int64, activation List[int64]) int32 {
-            var current = state
-            while current != 0 {
-                let node = At(current)
-                if node.Hit == 0 {
-                    return 0
-                }
-                if node.Hit < 0 {
-                    current = -node.Hit
-                } else {
-                    if end - node.Hit >= activation[owners[current]] {
-                        return node.Hit
-                    }
-                    current = node.Failure
-                }
+        private func Terminal(state int32) int32 {
+            let hit = At(state).Hit
+            return if hit <= 0 { -hit } else { state }
+        }
+
+        internal func ClientHit(state int32, end int64, activation List[int64], cache ClientSuffixCache) int32 {
+            let first = Terminal(state)
+            if first == 0 {
+                return 0
             }
-            return 0
+            var current = first
+            while current != 0 && !cache.Knows(current) {
+                cache.Visits++
+                let node = At(current)
+                let eligibleAt = activation[owners[current]] + node.Hit
+                if current == first && end >= eligibleAt {
+                    return node.Hit
+                }
+                let next = Terminal(node.Failure)
+                cache.Remember(ClientTerminal(current, next, node.Hit, eligibleAt))
+                current = next
+            }
+            return cache.Find(first, end)
         }
         internal func Depth(state int32) int32 -> At(state).Depth
 
@@ -194,7 +260,9 @@ internal class PrefixIndex {
 
     internal func Step(state int32, c char) int32 -> literals.Step(state, c)
     internal func Hit(state int32) int32 -> literals.Hit(state)
-    internal func ClientHit(state int32, end int64, activation List[int64]) int32 -> literals.ClientHit(state, end, activation)
+    internal func ClientHit(state int32, end int64, activation List[int64], cache ClientSuffixCache) int32 {
+        return literals.ClientHit(state, end, activation, cache)
+    }
     internal func Depth(state int32) int32 -> literals.Depth(state)
 
     shared {

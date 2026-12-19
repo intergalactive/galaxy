@@ -42,8 +42,10 @@ callback state, even if the runtime already removed the protocol connection.
 - Closing signals the connection lifetime token synchronously. Callbacks run
   asynchronously; teardown and engine shutdown wait at most the five-second
   cleanup budget from that signal, using the transport clock when framed and
-  the engine clock otherwise. Timeout is reported and late faults are observed
-  without failing shutdown. Blocking on engine shutdown from a lifetime
+  the engine clock otherwise. Timeout reporting runs outside the shutdown
+  join, and late faults are observed without failing shutdown. Owned request
+  and callback waits unregister cancellation handlers without waiting for a
+  running handler. Blocking on engine shutdown from a lifetime
   callback is unsupported; the deadline bounds the wait even when a callback
   runs on a different synchronization context.
 - Managed in-process connections use the same Content-Length reader and ordered

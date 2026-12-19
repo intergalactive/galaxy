@@ -222,7 +222,7 @@ internal class ConnectionScope : IDisposable {
     }
 
     private async func WaitForReplyAsync(id int64, reply Task[CallbackReply], token CancellationToken) Task[CallbackReply] {
-        using let cancel = token.UnsafeRegister(_ -> CancelCallback(id, token), nil)
+        using let cancel = NonblockingCancellationRegistration(token.UnsafeRegister(_ -> CancelCallback(id, token), nil))
         return await reply.ConfigureAwait(false)
     }
 
@@ -553,6 +553,15 @@ internal class ConnectionScope : IDisposable {
         try { await stopping.WaitAsync(Limits.ConnectionCloseCleanupTimeout, clock).ConfigureAwait(false) }
         catch (TimeoutException) {
             // CancelAsync wraps callback faults in AggregateException.
+            QueueLifetimeTimeoutWarning(report)
+        }
+        catch (Exception) {
+            // Lifetime callbacks must not fault the engine's close join.
+        }
+    }
+
+    private func QueueLifetimeTimeoutWarning(report Action[TeardownDiagnostic]?) {
+        let _ = ThreadPool.UnsafeQueueUserWorkItem((_ object?) -> {
             try {
                 if report != nil { report.Invoke(TeardownDiagnostic("lifetime_callbacks_timed_out", true)) }
                 else {
@@ -564,10 +573,7 @@ internal class ConnectionScope : IDisposable {
             } catch (Exception) {
                 // A diagnostics subscriber cannot interrupt teardown.
             }
-        }
-        catch (Exception) {
-            // Lifetime callbacks must not fault the engine's close join.
-        }
+        }, nil)
     }
 
     private func FinishClose() {

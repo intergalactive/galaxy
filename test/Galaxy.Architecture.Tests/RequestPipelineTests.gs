@@ -1315,6 +1315,41 @@ public class RequestPipelineTests {
         }
     }
 
+    @Fact
+    public async func ShutdownDoesNotJoinBlockedLifetimeTimeoutReporter() Task {
+        let clock = ManualTimeProvider()
+        let callbackEntered = Signal()
+        let releaseCallback = Signal()
+        let warningEntered = Signal()
+        let releaseWarning = Signal()
+        await using let engine = Open([]NativeContractRoute{}, _ -> {}, clock: clock)
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection, clock: clock, report: diagnostic -> {
+            if diagnostic.Phase == "lifetime_callbacks_timed_out" && diagnostic.Warning {
+                warningEntered.SetResult()
+                releaseWarning.Task.GetAwaiter().GetResult()
+            }
+        })
+        using let registration = connection.LifetimeToken.Register(() -> {
+            callbackEntered.SetResult()
+            releaseCallback.Task.GetAwaiter().GetResult()
+        })
+        var advance Task = Task.CompletedTask
+        try {
+            connection.Dispose()
+            let shutdown = engine.DisposeAsync(clock).AsTask()
+            await callbackEntered.Task.WaitAsync(HangLimit)
+            Assert.False(shutdown.IsCompleted)
+            advance = Task.Run(() -> clock.Advance(Limits.ConnectionCloseCleanupTimeout))
+            await warningEntered.Task.WaitAsync(HangLimit)
+            await shutdown.WaitAsync(HangLimit)
+        } finally {
+            releaseCallback.SetResult()
+            releaseWarning.SetResult()
+            await advance.WaitAsync(HangLimit)
+        }
+    }
+
     private async func Phase(diagnostics Channel[TeardownDiagnostic], phases List[string], expected string) Task[TeardownDiagnostic] {
         let seen = await diagnostics.Reader.ReadAsync().AsTask().WaitAsync(HangLimit)
         phases.Add(seen.Phase)

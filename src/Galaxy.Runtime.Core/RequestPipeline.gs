@@ -231,7 +231,7 @@ internal class RequestPipeline {
         outbound OutboundFrameWriter, lifetime InboundRequestLifetime, id (JsonValueKind, string),
         admission CancellationToken, token CancellationToken, caller CancellationToken, retained InboundJsonRpcMessage?) Task {
         using let admitLink = caller.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(admission, caller) : nil
-        using let registration = caller.UnsafeRegister(_ -> lifetime.Cancel(), nil)
+        using let registration = NonblockingCancellationRegistration(caller.UnsafeRegister(_ -> lifetime.Cancel(), nil))
         let admissionToken = admitLink?.Token ?? admission
         var result = default(JsonElement)
         var error RequestErrorEnvelope? = nil

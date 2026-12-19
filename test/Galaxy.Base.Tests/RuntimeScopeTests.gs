@@ -445,6 +445,40 @@ public class RuntimeScopeTests {
         }
     }
 
+    @Fact
+    public async func OwnedWorkUnregistersWithoutWaitingForRunningLifetimeCallback() Task {
+        let clock = ManualTimeProvider()
+        let engine = NewProcess().OpenEngine(Launch("/a"), clock: clock)
+        let connection = engine.OpenConnection()
+        let registered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let finishWork = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let run Func[CancellationToken, Task] = async (_) -> {
+            using let registration = NonblockingCancellationRegistration(connection.LifetimeToken.UnsafeRegister(_ -> {
+                entered.SetResult()
+                release.Task.GetAwaiter().GetResult()
+            }, nil))
+            registered.SetResult()
+            await finishWork.Task
+        }
+        let owned = connection.Tasks.Spawn(run)
+        try {
+            await registered.Task.WaitAsync(TestLiveness.Watchdog)
+            connection.Dispose()
+            let shutdown = engine.DisposeAsync(clock).AsTask()
+            await entered.Task.WaitAsync(TestLiveness.Watchdog)
+            finishWork.SetResult()
+            await owned.Completion.WaitAsync(TestLiveness.Watchdog)
+            Assert.False(shutdown.IsCompleted)
+            clock.Advance(Limits.ConnectionCloseCleanupTimeout)
+            await shutdown.WaitAsync(TestLiveness.Watchdog)
+        } finally {
+            let _ = release.TrySetResult()
+            let _ = finishWork.TrySetResult()
+        }
+    }
+
     private class CrossThreadContext : SynchronizationContext {
         internal prop SenderThreadId int32 { get; private set; }
 

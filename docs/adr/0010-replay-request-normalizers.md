@@ -134,9 +134,11 @@ reflection.
      Background-agent aliases are discovered across a result before rewriting
      it. Truncate background-start sentences only in task results. For
      read-agent results, require the catalog heading and ordered status fields
-     at the start of a text part. Discover IDs and normalize counters at the
-     first matching header only; without one, skip read-agent status and ID
-     normalization. Keep quoted intent text unchanged and remove
+     at the start of a top-level text part, after an optional BOM. Do not
+     search embedded JSON or skip leading blank lines. Discover and replace
+     the ID and normalize counters at the first matching header only;
+     without one, skip read-agent status and ID normalization. Keep quoted
+     intent text unchanged and remove
      only standalone turn separator lines.
    - Background-agent notification state phrases map to distinct canonical
      states (`${agent_completed}`, `${agent_failed}`, `${agent_idle}`) while

@@ -417,26 +417,43 @@ internal class ReadShellOversizedOutputRule : IReplayNormalizationRule {
 internal shared class ReadAgentStatusHeader {
     // The free-text description precedes the final ordered counter fields and may itself contain field-like text.
     private let statusFields Regex = Regex(
-        "\\A(?<identity>agent_id: (?<id>[^,]+), agent_type: [^,]+, status: )(?<status>idle|completed|running|failed|cancelled)" +
-        "(?<description>, description: .*), elapsed: [0-9]+(?:\\.[0-9]+)?s, total_turns: [0-9]+" +
+        "\\A(?<identity>agent_id: (?<id>[^,\\r\\n]+), agent_type: (?<type>[^,\\r\\n]+), status: )(?<status>idle|completed|running|failed|cancelled)" +
+        "(?<description>, description: [^\\r\\n]*), elapsed: [0-9]+(?:\\.[0-9]+)?s, total_turns: [0-9]+" +
         "(?:, model: [^,\\s\"']+?(?=[,\\s]|\\.\\z|\\z))?(?<running>(?:, current_intent: \"(?:[^\"\\\\]|\\\\.)*\")?(?:, tool_calls_completed: [0-9]+)?)" +
         "(?<duration>, duration: [0-9]+(?:\\.[0-9]+)?s)?" +
         "(?<suffix>(?:[ .(][^\"\\r\\n]*)?)\\z",
         RegexOptions.CultureInvariant
     )
 
-    internal func MatchFields(header string) (int32, Match?) {
-        let heading = CatalogRecognizers.MatchReadAgentStatusHeading(header)
+    internal func MatchFields(header string) (int32, int32, Match?) {
+        let start = if header.StartsWith('\ufeff') { 1 } else { 0 }
+        let heading = CatalogRecognizers.MatchReadAgentStatusHeading(header.Substring(start))
         return if heading.Success {
-            (heading.Length, statusFields.Match(header.Substring(heading.Length)))
-        } else { (-1, nil) }
+            let fieldsStart = start + heading.Length
+            (start, fieldsStart, statusFields.Match(header.Substring(fieldsStart)))
+        } else { (start, -1, nil) }
+    }
+
+    internal func FirstLineLength(text string) int32 {
+        let newline = text.IndexOf('\n')
+        let end = if newline >= 0 { newline } else { text.Length }
+        return if end > 0 && text[end - 1] == '\r' { end - 1 } else { end }
     }
 
     internal func IdFromResult(text string) string? {
-        let newline = text.IndexOf('\n')
-        let first = if newline >= 0 { text.Substring(0, newline) } else { text }
-        let (_, fields) = MatchFields(first.TrimEnd('\r'))
-        return if fields != nil && fields.Success { fields.Groups["id"].Value.Trim() } else { nil }
+        let (_, _, fields) = MatchFields(text.Substring(0, FirstLineLength(text)))
+        return if fields != nil && fields.Success && !string.IsNullOrWhiteSpace(fields.Groups["id"].Value) &&
+            !string.IsNullOrWhiteSpace(fields.Groups["type"].Value) { fields.Groups["id"].Value.Trim() } else { nil }
+    }
+
+    internal func ReplaceId(text string, transform Func[string, string]) string {
+        let (_, fieldsStart, fields) = MatchFields(text.Substring(0, FirstLineLength(text)))
+        if fields == nil || !fields.Success {
+            return text
+        }
+        let id = fields.Groups["id"]
+        let start = fieldsStart + id.Index
+        return text.Substring(0, start) + transform(id.Value) + text.Substring(start + id.Length)
     }
 }
 
@@ -460,25 +477,21 @@ internal class ReadAgentStatusCanonicalizationRule : IReplayNormalizationRule {
     }
 
     private func NormalizeReadAgentOutput(text string) string {
-        let newlineIdx = text.IndexOf('\n')
-        let headerRaw = if newlineIdx >= 0 { text.Substring(0, newlineIdx) } else { text }
-        let bodyRaw = if newlineIdx >= 0 { text.Substring(newlineIdx) } else { "" }
-        let hadCr = headerRaw.EndsWith('\r')
-        var header = if hadCr { headerRaw.Substring(0, headerRaw.Length - 1) } else { headerRaw }
-
-        let (fieldsStart, fields) = ReadAgentStatusHeader.MatchFields(header)
+        let lineLength = ReadAgentStatusHeader.FirstLineLength(text)
+        let header = text.Substring(0, lineLength)
+        let body = text.Substring(lineLength)
+        let (headingStart, fieldsStart, fields) = ReadAgentStatusHeader.MatchFields(header)
         if fields == nil || !fields.Success {
             return text
         }
         let status = fields.Groups["status"].Value
-        header = CatalogRecognizers.NormalizeReadAgentStatusHeading(header.Substring(0, fieldsStart)) +
+        let normalizedHeader = header.Substring(0, headingStart) +
+            CatalogRecognizers.NormalizeReadAgentStatusHeading(header.Substring(headingStart, fieldsStart - headingStart)) +
             fields.Groups["identity"].Value + (if status == "idle" { "completed" } else { status }) +
             fields.Groups["description"].Value + ", elapsed: 0s, total_turns: 0" +
             fields.Groups["running"].Value + (if fields.Groups["duration"].Success { ", duration: 0s" } else { "" }) +
             CatalogRecognizers.NormalizeReadAgentStatusSuffix(fields.Groups["suffix"].Value)
-        let restoredHeader = if hadCr { header + "\r" } else { header }
-        let normalizedBody = if bodyRaw.Length > 0 { turnSeparator.Replace(bodyRaw, "") } else { "" }
-        return (restoredHeader + normalizedBody).Trim()
+        return (normalizedHeader + turnSeparator.Replace(body, "")).Trim()
     }
 }
 

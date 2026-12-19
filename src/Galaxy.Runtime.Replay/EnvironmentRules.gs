@@ -296,9 +296,10 @@ internal class BackgroundAgentIdRule : IReplayNormalizationRule {
                         }
                     }
                     if isReadAgent {
-                        if state.LocateReadAgentHeader(msg, register) < 0 {
-                            continue
-                        }
+                        let _ = state.LocateReadAgentHeader(msg, register)
+                        state.TransformReadAgentHeader(msg, text ->
+                            ReadAgentStatusHeader.ReplaceId(text, id -> state.ApplyAgentIdReplacements(id)))
+                        continue
                     } else if isTask || isWriteAgent {
                         RegisterStructuredResultIds(msg["content"], register)
                         state.TransformMessageTextParts(msg, text -> {

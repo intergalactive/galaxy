@@ -867,8 +867,12 @@ internal class ToolNonJsonTrimRule : IReplayNormalizationRule {
                 return text
             }
             let trimmed = text.Trim()
-            // Do not turn a near miss into an exact whole-result interruption.
-            return if trimmed != text && CatalogRecognizers.IsInterruption(trimmed) { text } else { trimmed }
+            // Trimming must not manufacture anchored protocol text.
+            if trimmed != text && (CatalogRecognizers.IsInterruption(trimmed) ||
+                (char.IsWhiteSpace(text[0]) && ReadAgentStatusHeader.IdFromResult(trimmed) != nil)) {
+                return text
+            }
+            return trimmed
         }, decodeJson: false)
     }
 }

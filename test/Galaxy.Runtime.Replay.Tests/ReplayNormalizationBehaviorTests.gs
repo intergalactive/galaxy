@@ -639,6 +639,38 @@ public class ReplayNormalizationBehaviorTests {
         Assert.Equal(bare, unanchored.Messages[0]!!["content"]!![1]!!.GetValue[string]())
     }
 
+    @Fact
+    public func ReadAgentIgnoresNestedAndUnanchoredHeadersBeforeTheRealMultipartHeader() {
+        let fields = ", agent_type: explore, status: idle, description: Scan, elapsed: 3s, total_turns: 1"
+        let sample = "Agent is idle (waiting for messages). agent_id: sample" + fields
+        let real = "\ufeffAgent is idle (waiting for messages). agent_id: real-agent" + fields + "\r\n\r\n[Turn 0]\r\nReply"
+        let diagnostic = "{\"diagnostic\":" + ReplayJson.WriteCompact(JsonValue.Create(sample)) +
+            ",\"reference\":\"real-agent\"}"
+        let empty = JsonValue.Create("")
+        let embedded = JsonValue.Create(diagnostic)
+        let nested = JsonArray(JsonValue.Create(sample))
+        let nonText = JsonNode.Parse("{\"type\":\"image\",\"text\":" + JsonValue.Create(sample).ToJsonString() + "}")
+        let unanchored = JsonValue.Create("\r\n" + sample)
+        let realPart = JsonObject()
+        realPart["type"] = JsonValue.Create("text")
+        realPart["text"] = JsonValue.Create(real)
+        let repeated = JsonValue.Create(real)
+        let parts = JsonArray(empty, embedded, nested, nonText, unanchored, realPart, repeated)
+        let request = "{\"messages\":[{\"role\":\"tool\",\"name\":\"read_agent\",\"content\":" + parts.ToJsonString() + "}]}"
+
+        let normalized = ReplayRequestNormalizer.NormalizeJson(request)
+        let actual = normalized.Messages[0]!!["content"]!!
+        for index in 0 ... 5 {
+            Assert.True(JsonNode.DeepEquals(parts[index], actual[index]))
+        }
+        Assert.Equal("\ufeffAgent completed. agent_id: api-agent, agent_type: explore, status: completed, description: Scan, elapsed: 0s, total_turns: 0\r\n\r\nReply",
+            actual[5]!!["text"]!!.GetValue[string]())
+        Assert.Equal(real, actual[6]!!.GetValue[string]())
+        Assert.Equal("api-agent", normalized.Mappings.AgentIds["real-agent"])
+        Assert.False(normalized.Mappings.AgentIds.ContainsKey("sample"))
+        ReplayRequestNormalizer.AssertFixedPoint(normalized, ReplayNormalizationOptions(), "Top-level read_agent status")
+    }
+
     private func NormalizeReadAgentFixture(header string, body string, multipart bool) NormalizedReplayRequest {
         let content = if multipart {
             JsonArray(JsonValue.Create(header), JsonValue.Create(body)).ToJsonString()

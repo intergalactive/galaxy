@@ -354,19 +354,24 @@ public class ReplayNormalizationState {
         if readAgentHeaderIndices.TryGetValue(msg, out let knownIndex) {
             return knownIndex
         }
-        var index = 0
+        let content = msg["content"]
         var headerIndex = -1
-        TransformMessageTextParts(msg, text -> {
-            if headerIndex < 0 {
-                let id = ReadAgentStatusHeader.IdFromResult(text)
-                if id != nil {
-                    register?.Invoke(id)
-                    headerIndex = index
+        if content is JsonArray parts {
+            for index in 0 ... parts.Count {
+                if ReplayJson.TryGetString(ReadAgentTextPart(parts[index]), out let text) {
+                    if let id = ReadAgentStatusHeader.IdFromResult(text) {
+                        register?.Invoke(id)
+                        headerIndex = index
+                        break
+                    }
                 }
             }
-            index += 1
-            return text
-        })
+        } else if ReplayJson.TryGetString(content, out let text) {
+            if let id = ReadAgentStatusHeader.IdFromResult(text) {
+                register?.Invoke(id)
+                headerIndex = 0
+            }
+        }
         readAgentHeaderIndices[msg] = headerIndex
         return headerIndex
     }
@@ -376,13 +381,29 @@ public class ReplayNormalizationState {
         if headerIndex < 0 {
             return
         }
-        var index = 0
-        TransformMessageTextParts(msg, text -> {
-            let current = index
-            index += 1
-            return if current == headerIndex { transform(text) } else { text }
-        })
+        let content = msg["content"]
+        let part = if content is JsonArray parts {
+            if headerIndex < parts.Count { parts[headerIndex] } else { nil }
+        } else { content }
+        let node = if content is JsonArray { ReadAgentTextPart(part) } else { part }
+        if ReplayJson.TryGetString(node, out let text) {
+            let updated = transform(text)
+            if updated != text {
+                if content is JsonArray parts {
+                    if part is JsonObject textPart {
+                        textPart["text"] = JsonValue.Create(updated)
+                    } else {
+                        parts[headerIndex] = JsonValue.Create(updated)
+                    }
+                } else {
+                    msg["content"] = JsonValue.Create(updated)
+                }
+            }
+        }
     }
+
+    private func ReadAgentTextPart(node JsonNode?) JsonNode? ->
+        if node is JsonObject part && ReplayJson.GetStringOrEmpty(part, "type") == "text" { part["text"] } else { node }
 
     internal func MapToolCallId(rawId string) string {
         if ToolCallIdMap.TryGetValue(rawId, out let existing) {

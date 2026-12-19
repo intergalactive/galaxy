@@ -42,8 +42,7 @@ internal class ProcessLogFiles {
         if !TryInitialize() && createDirectory { throw DirectoryNotFoundException() }
     }
 
-    private func TryInitialize() bool {
-        if activePath != nil { return true }
+    private func ValidateDirectory() bool {
         var current FileAttributes?
         try {
             current = Attributes(directory)
@@ -55,6 +54,12 @@ internal class ProcessLogFiles {
             throw IOException("The log directory must not be a link.")
         }
         if (attributes & FileAttributes.Directory) == 0 { throw IOException("The log directory is not a directory.") }
+        return true
+    }
+
+    private func TryInitialize() bool {
+        if activePath != nil { return true }
+        if !ValidateDirectory() { return false }
         using let held = LockDirectoryWithRetry()
         let inherited = InheritedPath(inheritedPath)
         let now = clock.GetUtcNow()
@@ -110,6 +115,7 @@ internal class ProcessLogFiles {
     internal func Prune(pidAlive Func[int32, bool]) {
         lock gate {
             try {
+                if !ValidateDirectory() { return }
                 using let held = LockDirectory()
                 PruneLocked(pidAlive)
             } catch (Exception) {
@@ -123,6 +129,8 @@ internal class ProcessLogFiles {
         let files = List[LogEntry]()
         let protectedOwners = HashSet[string](StringComparer.Ordinal)
         let liveness = Dictionary[int32, bool]()
+        // Recheck before enumeration; #146 tracks directory-relative, no-follow pruning.
+        if !ValidateDirectory() { return }
         for path in Directory.EnumerateFiles(directory, "process-*.log") {
             let match = names.Match(Path.GetFileName(path))
             if !IsCanonical(match) { continue }

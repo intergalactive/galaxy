@@ -468,6 +468,24 @@ public class ProcessLoggingTests {
         if append { Assert.Equal("first append\n", File.ReadAllText(files.ActivePath)) }
     }
 
+    @OsFact(TestOs.Unix, "Uses a Unix directory symlink.")
+    public func RetentionSkipsADirectoryReplacedByASymlink() {
+        using let dir = TestTempDirectory("logging-retention-replaced-directory")
+        let clock = ManualTimeProvider(DateTimeOffset.UnixEpoch.AddDays(20))
+        let logDir = dir.ChildPath("logs")
+        let target = dir.ChildPath("target")
+        let files = ProcessLogFiles(dir.Path, logDir, nil, clock)
+        let _ = Directory.CreateDirectory(target)
+        let old = Seed(target, "process-1000-4321.log", clock.GetUtcNow().AddDays(-9))
+        Directory.Move(logDir, dir.ChildPath("original"))
+        let _ = Directory.CreateSymbolicLink(logDir, target)
+
+        files.Prune(_ -> false)
+
+        Assert.Equal("old", File.ReadAllText(old))
+        Assert.Single(Directory.GetFileSystemEntries(target))
+    }
+
     @Theory
     @InlineData(true)
     @InlineData(false)

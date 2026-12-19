@@ -46,15 +46,20 @@ func CheckSerialization() {
     Check(record.Sequence == 9007199254740993 && record.OptionalCount.Present &&
           record.OptionalCount.Value == 9007199254740993 && JsonSerializer.Serialize(record, rpc.FixtureRecord) == wire,
           "typed and raw integers remain exact")
-    let withoutStatus = "{\"sequence\":9007199254740993,\"data\":{\"count\":18446744073709551615}}"
+    let withoutStatus = "{\"sequence\":9223372036854775807,\"data\":{\"count\":18446744073709551615}}"
     let omitted = JsonSerializer.Deserialize(withoutStatus, rpc.FixtureRecord)
-    Check(JsonSerializer.Serialize(omitted, rpc.FixtureRecord) == withoutStatus,
-          "an absent status stays absent instead of being emitted as null")
+    Check(omitted.Sequence == int64.MaxValue && JsonSerializer.Serialize(omitted, rpc.FixtureRecord) == withoutStatus,
+          "the maximum signed integer stays exact and an absent status stays absent")
 
     let costs = "{\"costUsd\":\"pending\",\"maxSessionCostUsd\":9007199254740993.25}"
     let decodedCosts = JsonSerializer.Deserialize(costs, rpc.FixtureCosts)
     Check(decodedCosts.CostUsd == "pending" && decodedCosts.MaxSessionCostUsd == 9007199254740993.25m &&
           JsonSerializer.Serialize(decodedCosts, rpc.FixtureCosts) == costs, "numeric money keeps precision without coercing text")
+
+    let fractionalCosts = "{\"costUsd\":\"pending\",\"maxSessionCostUsd\":0.1}"
+    let fractional = JsonSerializer.Deserialize(fractionalCosts, rpc.FixtureCosts)
+    Check(fractional.MaxSessionCostUsd == 0.1m && JsonSerializer.Serialize(fractional, rpc.FixtureCosts) == fractionalCosts,
+          "decimal 0.1 round-trips exactly")
 
     let events = SessionEventsJsonContext.Default
     let envelope = "{\"type\":\"FuTure.V2\",\"data\":{\"\\ud800\":[18446744073709551615,\"\\udc00\",null]}," +

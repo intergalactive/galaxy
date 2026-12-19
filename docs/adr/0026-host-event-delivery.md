@@ -43,7 +43,9 @@ and the outbound writer and limits in [ADR-0022](0022-protocol-classifier-outbou
   ([ADR-0027](0027-generated-router-and-native-handler-registry.md)).
   Both engine and session queues require that bound route for wire host
   events. Token-required transports receive wire events only after
-  authentication. In-process logs do not require a wire route or a token.
+  authentication. Producer-side eligibility checks under the bus lock read
+  connection state without taking the session gate; the pump rechecks under
+  the session gate at handoff. In-process logs do not require a wire route or a token.
   Session queues accept only events for their exact owning session. Session
   scope requires an attachment; connection scope addresses one live
   connection. Public session IDs are well-formed Unicode

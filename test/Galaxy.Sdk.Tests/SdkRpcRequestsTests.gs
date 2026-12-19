@@ -295,6 +295,12 @@ internal class RequestPeer {
         let _ = await wire.WriteAsync(document.RootElement, Deadline)
     }
 
+    internal async func SendRawAsync(framing FramingKind, json string) Task {
+        let frame = framing == FramingKind.Ndjson ? json + "\n" :
+            "Content-Length: ${Encoding.UTF8.GetByteCount(json)}\r\n\r\n" + json
+        let _ = await replies.Writer.WriteAsync(ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(frame)), Deadline)
+    }
+
     internal async func EndWithUnterminatedLineAsync() Task {
         let _ = await replies.Writer.WriteAsync(ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes("{}")), Deadline)
         CloseReplies()

@@ -80,11 +80,12 @@ token registration continues. Late results are discarded and late faults
 observed. Handler self-cancellation is an ordinary `-32603` failure;
 unhandled methods return `-32601`.
 
-A recognizable callback request with an invalid version or an ID the SDK
-cannot echo within the wire limit receives
-`-32600` with `id: null` through the same writer. A wrong-version notification
-does not get a reply, and malformed responses still only settle a matched
-outbound call rather than generating a response.
+A recognizable callback request with an invalid version or an inbound ID token
+over 4,096 bytes receives `-32600` with `id: null` through the same writer.
+Replies to valid callbacks echo the original token as specified in
+[ADR-0024](0024-content-length-and-ndjson-framing.md). A wrong-version
+notification does not get a reply, and malformed responses still only settle
+a matched outbound call rather than generating a response.
 Classify envelopes before changing request ownership or scheduling callbacks.
 Expected access or decoding errors become the same invalid-request reply only
 after a request shape is known; unclassified messages and notifications stay

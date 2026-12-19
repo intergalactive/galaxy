@@ -4,12 +4,30 @@ import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Sdk
 import System
+import System.IO
 import System.Threading
 import System.Threading.Tasks
 import System.Text.Json
 import Xunit
 
 public class SdkRpcCallbacksTests {
+    @Fact
+    public async func SharedRpcEchoVectorsKeepWireIds() Task {
+        using let vectors = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "framing-vectors.json")))
+        let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?] =
+            (_, _, _) -> Task.FromResult(JsonElement.Parse("true"))
+        for vector in vectors.RootElement.GetProperty("rpcEcho").EnumerateArray() {
+            let _ = FramingSelector.TryParse(vector.GetProperty("framing").GetString(), out let framing)
+            let peer = RequestPeer(framing, dispatch: dispatch)
+            try {
+                await peer.SendRawAsync(framing, vector.GetProperty("body").GetString()!!)
+                let reply = await peer.ReadAsync()
+                Assert.Equal(vector.GetProperty("replyId").GetString(), reply.GetProperty("id").GetRawText())
+                Assert.True(reply.GetProperty("result").GetBoolean())
+            } finally { await peer.FinishAsync() }
+        }
+    }
+
     @Fact
     public async func OversizedCallbackIdIsNotDispatchedOrEchoed() Task {
         let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?] =

@@ -163,6 +163,12 @@
       "terminal": "fatal"
     }
   ],
+  "rpcEcho": [
+    {"framing": "content-length", "body": "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1.0}", "replyId": "1.0"},
+    {"framing": "ndjson", "body": "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1e2}", "replyId": "1e2"},
+    {"framing": "content-length", "body": "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":\"\\u0061\u2028\\uD800\"}", "replyId": "\"\\u0061\u2028\\uD800\""},
+    {"framing": "ndjson", "body": "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":\"\\u0061\u2028\u2029\\uD800\"}", "replyId": "\"\\u0061\\u2028\\u2029\\uD800\""}
+  ],
   "encode": [
     {"framing": "content-length", "body": "{\"value\":\"é\"}", "wire": "Content-Length: 14\r\n\r\n{\"value\":\"é\"}"},
     {"framing": "content-length", "encoding": "msgpack", "bodyHex": "92c3ccff", "wireHex": "436f6e74656e742d4c656e6774683a20340d0a436f6e74656e742d547970653a206170706c69636174696f6e2f6d73677061636b0d0a0d0a92c3ccff"},

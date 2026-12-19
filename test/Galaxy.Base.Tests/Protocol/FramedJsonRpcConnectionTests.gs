@@ -20,6 +20,25 @@ public class FramingAllocationCollection {}
 
 @Collection("Framing allocation")
 public class FramedJsonRpcConnectionTests {
+    @Fact
+    public async func SharedRpcEchoVectorsKeepWireIds() Task {
+        using let vectors = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "framing-vectors.json")))
+        for vector in vectors.RootElement.GetProperty("rpcEcho").EnumerateArray() {
+            let _ = FramingSelector.TryParse(vector.GetProperty("framing").GetString(), out let framing)
+            let pipe = Pipe()
+            let sink = RecordingSink(false)
+            let clock = ManualTimeProvider()
+            using let tasks = OwnedTaskScope(clock)
+            let connection = FramedJsonRpcConnection(pipe.Reader, framing, sink, tasks, clock, () -> {})
+            let running = connection.RunAsync(message -> Reply(connection, message), CancellationToken.None)
+            await WriteText(pipe, FrameText(framing, vector.GetProperty("body").GetString()!!))
+            pipe.Writer.Complete()
+            using let reply = await ReadReply(sink, framing).WaitAsync(TimeSpan.FromSeconds(10))
+            Assert.Equal(vector.GetProperty("replyId").GetString(), reply.RootElement.GetProperty("id").GetRawText())
+            await running.WaitAsync(TimeSpan.FromSeconds(10))
+        }
+    }
+
     @Theory
     @InlineData(FramingKind.ContentLength, false)
     @InlineData(FramingKind.ContentLength, true)

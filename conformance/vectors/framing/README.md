@@ -17,3 +17,7 @@ causes the EOF fault. This checks the boundary without a 256 MiB fixture.
 
 `encode` provides a body and the exact expected wire bytes. The encoding
 defaults to `json`; `msgpack` is valid for Content-Length only.
+
+`rpcEcho` provides a request body to frame verbatim and the raw `id` token
+expected in the reply. Do not normalize the input with a JSON writer before
+sending it.

@@ -18,5 +18,7 @@
     <ProjectReference Include="../../conformance/peer/Galaxy.Conformance.Peer.gsproj" />
     <None Include="../../conformance/selftest/schema/bundle.json"
           Link="scripted-peer-bundle.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../conformance/vectors/framing/vectors.json"
+          Link="framing-vectors.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

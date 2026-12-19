@@ -443,19 +443,17 @@ internal class SdkRpcRequests {
     }
 
     private func CallbackKey(id JsonElement) string? {
-        if id.ValueKind == JsonValueKind.Number && id.TryGetInt64(out let number) {
-            return "n:" + number.ToString(CultureInfo.InvariantCulture)
+        if id.ValueKind != JsonValueKind.String && id.ValueKind != JsonValueKind.Number { return nil }
+        let raw = id.GetRawText()
+        if Encoding.UTF8.GetByteCount(raw) > Limits.MaxRawRequestIdBytes { return nil }
+        if id.ValueKind == JsonValueKind.Number {
+            return "n:" + (id.TryGetInt64(out let number) ? number.ToString(CultureInfo.InvariantCulture) : raw)
         }
-        if id.ValueKind == JsonValueKind.String &&
-            Encoding.UTF8.GetByteCount(id.GetRawText()) <= Limits.MaxRawRequestIdBytes {
-            if let text = ReadString(id) {
-                // A reply must also fit after the JSON writer escapes the string.
-                if JsonSerializer.SerializeToUtf8Bytes(id, SdkJsonContext.Outgoing.JsonElement).Length <= Limits.MaxRawRequestIdBytes {
-                    return "s:" + text
-                }
-            }
-        }
-        return nil
+        if let text = ReadString(id) { return "s:" + text }
+        // Sanitize only the comparison key. The reply still carries the original token.
+        let repaired = JsonSurrogateRepair.Repair(Encoding.UTF8.GetBytes(raw))
+        using let document = JsonDocument.Parse(ReadOnlyMemory[uint8](repaired))
+        return "s:" + document.RootElement.GetString()
     }
 
     private func ReadString(value JsonElement) string? {

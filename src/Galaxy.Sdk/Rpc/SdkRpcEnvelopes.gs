@@ -1,5 +1,6 @@
 package Galaxy.Sdk
 
+import System
 import System.Text.Json
 import System.Text.Json.Serialization
 
@@ -46,6 +47,7 @@ internal class SdkCancellationId {
         @JsonPropertyName("jsonrpc")
         public prop Version string -> "2.0"
         @JsonPropertyName("id")
+        @JsonConverter(typeof(SdkRawIdConverter))
         public prop Id JsonElement { get; }
         @JsonPropertyName("result")
         @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
@@ -58,6 +60,17 @@ internal class SdkCancellationId {
             Id = id
             Result = result
             Error = error
+        }
+
+        internal class SdkRawIdConverter : JsonConverter[JsonElement] {
+            public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) JsonElement {
+                using let document = JsonDocument.ParseValue(ref reader)
+                return document.RootElement.Clone()
+            }
+
+            public override func Write(writer Utf8JsonWriter, value JsonElement, options JsonSerializerOptions) {
+                writer.WriteRawValue(value.GetRawText(), skipInputValidation: true)
+            }
         }
 
         shared {

@@ -311,6 +311,12 @@ internal class SdkRpcRequests {
         try {
             if message.ValueKind != JsonValueKind.Object { return IgnoreEnvelope{} }
             let members = SdkRpcMembers.Scan(message, SdkRpcObjectKind.Envelope, beforeMemberCompare)
+            if members.Method != nil {
+                if members.Result != nil { return InvalidInboundRequest{} }
+                if let error = members.Error {
+                    if IsTruthy(error) { return InvalidInboundRequest{} }
+                }
+            }
             let methodState = InspectEnvelopeMember(message, "method", members.Method, out let rawMethod)
             let idState = InspectEnvelopeMember(message, "id", members.Id, out let id)
             if idState == SdkEnvelopeMember.Unreadable { return IgnoreEnvelope{} }
@@ -372,7 +378,7 @@ internal class SdkRpcRequests {
         switch value.ValueKind {
             case JsonValueKind.False { return false }
             case JsonValueKind.Null { return false }
-            case JsonValueKind.String { return !value.ValueEquals("") }
+            case JsonValueKind.String { return value.GetRawText().Length != 2 }
             case JsonValueKind.Number {
                 // Only the significand matters for exact zero, regardless of exponent.
                 for digit in value.GetRawText() {

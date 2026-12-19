@@ -40,6 +40,42 @@ public class FramedJsonRpcConnectionTests {
     }
 
     @Theory
+    @InlineData(FramingKind.ContentLength)
+    @InlineData(FramingKind.Ndjson)
+    public async func SharedRpcClassificationVectorsLeavePendingResponseAlone(framing FramingKind) Task {
+        using let vectors = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "framing-vectors.json")))
+        let pipe = Pipe()
+        let sink = RecordingSink(false)
+        let clock = ManualTimeProvider()
+        using let tasks = OwnedTaskScope(clock)
+        let ids = RuntimeRequestIds()
+        let callbackId = ids.Allocate()
+        let settled = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let connection = FramedJsonRpcConnection(pipe.Reader, framing, sink, tasks, clock, () -> {},
+            tryAcceptResponse: ids.TryAcceptResponse, mayAcceptResponse: ids.MayAcceptResponse)
+        let running = connection.RunAsync(message -> {
+            if let response = message.Classification as Response {
+                using let owned = message
+                settled.SetResult(response.Message.Body.GetProperty("result").GetBoolean())
+            } else { Reply(connection, message) }
+        }, CancellationToken.None)
+        let timeout = TimeSpan.FromSeconds(10)
+        try {
+            for vector in vectors.RootElement.GetProperty("rpcClassification").EnumerateArray() {
+                await WriteText(pipe, FrameText(framing, vector.GetProperty("body").GetString()!!))
+                using let reply = await ReadReply(sink, framing).WaitAsync(timeout)
+                if vector.TryGetProperty("rpcError", out let code) { AssertError(reply, code.GetInt32()) }
+                else { Assert.Equal(vector.GetProperty("replyId").GetString(), reply.RootElement.GetProperty("id").GetRawText()) }
+                Assert.False(settled.Task.IsCompleted)
+            }
+            await WriteText(pipe, FrameText(framing, "{\"jsonrpc\":\"2.0\",\"id\":$callbackId,\"result\":true}"))
+            Assert.True(await settled.Task.WaitAsync(timeout))
+        } finally { pipe.Writer.Complete() }
+        await running.WaitAsync(timeout)
+        Assert.False(sink.Frames.Reader.TryRead(out _))
+    }
+
+    @Theory
     @InlineData(FramingKind.ContentLength, false)
     @InlineData(FramingKind.ContentLength, true)
     @InlineData(FramingKind.Ndjson, false)

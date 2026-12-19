@@ -64,12 +64,18 @@ on the runtime core.
 
 ## Pending specification questions
 
-- Mixed `method` and `result`/`error` envelopes are rejected by this ADR as
-  ambiguous, not by an explicit specification rule. Classification precedence
-  is pending in [intergalactive/galaxy#82](https://github.com/intergalactive/galaxy/issues/82).
 - In-process outbound draining follows §10.7 (the writer drains queued frames),
   despite the conflicting §4.5 language. Reconciliation is pending in
   [intergalactive/galaxy#83](https://github.com/intergalactive/galaxy/issues/83).
+
+## Amendment — 2026-12-19 ([#82](https://github.com/intergalactive/galaxy/issues/82))
+
+After parsing and protocol-limit checks, any envelope with a `method` key and
+a `result` key or a truthy `error` gets `-32600` with `id: null`, regardless of
+the types or presence of the ID and method values. It is not dispatched,
+correlated or charged to the retained-bytes budget. Pending calls and the
+connection stay open. A falsy error (`null`, `false`, zero or the empty string)
+does not make a method envelope mixed.
 
 ## Alternatives Considered
 

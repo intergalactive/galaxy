@@ -93,8 +93,7 @@ silent. An outbound ID is claimed only with an independently readable
 response marker: a present `result` (including `null`) or a truthy `error`.
 An ID-only message leaves the call pending. If a separate lookup fails on an
 identifiable response, fail only the matched call, without a wire reply.
-A confirmed string `method` still takes the inbound method path. Matched
-response validation remains in the call's settlement path.
+Matched response validation remains in the call's settlement path.
 Scan only allowlisted protocol member names, one object pass at a time, and
 keep the last occurrence of each member. An unreadable name cannot hide
 later members; the scan does not materialize unrelated property names.
@@ -159,6 +158,14 @@ the current echo, and a separate worker requests echo cancellation.
 Shutdown does not wait for the detached echo, its cancellation callbacks,
 or the queued warning. The echo token source stays valid until its workers
 finish; late failures do not turn an overrun into a stop error.
+
+## Amendment — 2026-12-19 ([#82](https://github.com/intergalactive/galaxy/issues/82))
+
+The SDK no longer prefers method dispatch when an envelope also has a
+`result` key or a truthy `error`. A `method` key of any type makes that
+combination invalid, regardless of the ID. The ordered writer sends
+`-32600` with `id: null`; no handler is scheduled, no pending call settles,
+and the connection remains open. A falsy `error` does not count.
 
 ## Alternatives Considered
 

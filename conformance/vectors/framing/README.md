@@ -21,3 +21,7 @@ defaults to `json`; `msgpack` is valid for Content-Length only.
 `rpcEcho` provides a request body to frame verbatim and the raw `id` token
 expected in the reply. Do not normalize the input with a JSON writer before
 sending it.
+
+`rpcClassification` applies in both framings and directions. A row expects a
+null-ID `rpcError`, or a dispatched request with the indicated `replyId`. A
+pending outbound call with ID `1` must remain pending throughout these rows.

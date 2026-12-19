@@ -163,6 +163,17 @@
       "terminal": "fatal"
     }
   ],
+  "rpcClassification": [
+    {"body": "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1,\"result\":null}", "rpcError": -32600},
+    {"body": "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"result\":false}", "rpcError": -32600},
+    {"body": "{\"jsonrpc\":\"2.0\",\"method\":null,\"id\":1,\"result\":true}", "rpcError": -32600},
+    {"body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-1,\"message\":\"failure\"},\"method\":\"ping\"}", "rpcError": -32600},
+    {"body": "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":{},\"error\":true}", "rpcError": -32600},
+    {"body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":null,\"method\":\"ping\"}", "replyId": "1"},
+    {"body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":false,\"method\":\"ping\"}", "replyId": "1"},
+    {"body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":-0.00e100,\"method\":\"ping\"}", "replyId": "1"},
+    {"body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":\"\",\"method\":\"ping\"}", "replyId": "1"}
+  ],
   "rpcEcho": [
     {"framing": "content-length", "body": "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1.0}", "replyId": "1.0"},
     {"framing": "ndjson", "body": "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1e2}", "replyId": "1e2"},

@@ -264,8 +264,9 @@ internal class RejectedJsonScalar {
 
     shared {
         private let special SearchValues[uint8] = MakeStringSpecials()
-        private let emptyString []uint8 = []uint8{34, 34}
+        private let nonemptyString []uint8 = []uint8{34, 120, 34}
         private let zero []uint8 = []uint8{48}
+        private let one []uint8 = []uint8{49}
         private let fraction []uint8 = []uint8{48, 46, 53}
 
         private func MakeStringSpecials() SearchValues[uint8] {
@@ -295,9 +296,10 @@ internal class RejectedJsonScalar {
     internal prop Value ReadOnlySpan[uint8] {
         get {
             if !WasReduced { return capture.AsSpan(0, length) }
-            if quoted { return ReadOnlySpan[uint8](emptyString) }
+            if quoted { return ReadOnlySpan[uint8](nonemptyString) }
+            if !nonZero { return ReadOnlySpan[uint8](zero) }
             let signedExponent = negativeExponent ? -exponent : exponent
-            return ReadOnlySpan[uint8](!nonZero || signedExponent >= fractionDigits - trailingZeros ? zero : fraction)
+            return ReadOnlySpan[uint8](signedExponent >= fractionDigits - trailingZeros ? one : fraction)
         }
     }
 

@@ -44,7 +44,7 @@ public class SdkRpcCallbacksTests {
     }
 
     @Fact
-    public async func LastMethodWinsBeforeAnOverlappingResponseMarker() Task {
+    public async func LastDuplicateMethodAndParamsAreUsedForCallbacks() Task {
         let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?] = (method, parameters, _) -> {
             if method == "model.resolve" { return Task.FromResult(parameters!!.GetProperty("value")) }
             return nil
@@ -54,11 +54,47 @@ public class SdkRpcCallbacksTests {
             let outbound = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
             let id = (await peer.ReadAsync()).GetProperty("id").GetRawText()
             await peer.ReplyAsync(id, "\"method\":\"model.unhandled\",\"params\":{\"value\":1}," +
-                "\"result\":false,\"method\":\"model.resolve\",\"params\":{\"value\":2}")
+                "\"method\":\"model.resolve\",\"params\":{\"value\":2}")
             let reply = await peer.ReadAsync()
             Assert.Equal(id, reply.GetProperty("id").GetRawText())
             Assert.Equal(2, reply.GetProperty("result").GetInt32())
             Assert.False(outbound.IsCompleted)
+            await peer.ReplyAsync(id, "\"result\":true")
+            Assert.True((await outbound.WaitAsync(peer.Deadline)).GetBoolean())
+        } finally { await peer.FinishAsync() }
+    }
+
+    @Theory
+    @InlineData(FramingKind.ContentLength)
+    @InlineData(FramingKind.Ndjson)
+    public async func SharedRpcClassificationVectorsLeavePendingResponseAlone(framing FramingKind) Task {
+        using let vectors = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "framing-vectors.json")))
+        var dispatched = 0
+        let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?] = (_, _, _) -> {
+            let _ = Interlocked.Increment(ref dispatched)
+            return Task.FromResult(JsonElement.Parse("true"))
+        }
+        let peer = RequestPeer(framing, dispatch)
+        try {
+            let outbound = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
+            let id = (await peer.ReadAsync()).GetProperty("id").GetRawText()
+            Assert.Equal("1", id)
+            var expectedDispatches = 0
+            for vector in vectors.RootElement.GetProperty("rpcClassification").EnumerateArray() {
+                await peer.SendRawAsync(framing, vector.GetProperty("body").GetString()!!)
+                let reply = await peer.ReadAsync()
+                let replyId = reply.GetProperty("id")
+                if vector.TryGetProperty("rpcError", out let code) {
+                    Assert.Equal(JsonValueKind.Null, replyId.ValueKind)
+                    Assert.Equal(code.GetInt32(), reply.GetProperty("error").GetProperty("code").GetInt32())
+                } else {
+                    Assert.Equal(vector.GetProperty("replyId").GetString(), replyId.GetRawText())
+                    Assert.True(reply.GetProperty("result").GetBoolean())
+                    expectedDispatches += 1
+                }
+                Assert.Equal(expectedDispatches, Volatile.Read(in dispatched))
+                Assert.False(outbound.IsCompleted)
+            }
             await peer.ReplyAsync(id, "\"result\":true")
             Assert.True((await outbound.WaitAsync(peer.Deadline)).GetBoolean())
         } finally { await peer.FinishAsync() }

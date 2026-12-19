@@ -32,6 +32,46 @@ public class BudgetDeadlineTests {
             }, state, dueTime, period)
     }
 
+    @Fact
+    public func RearmingDoesNotReplaceTheOriginalDeadline() {
+        let clock = ManualTimeProvider()
+        let budget = TimeSpan.FromSeconds(1)
+        var expired int32 = 0
+        using let deadline = BudgetDeadline(clock, clock.GetTimestamp(), budget, () -> { expired += 1 })
+        deadline.Arm()
+        let _ = Assert.Throws[InvalidOperationException](() -> deadline.Arm())
+        clock.Advance(budget)
+        Assert.Equal(1, expired)
+        deadline.Dispose()
+        let _ = Assert.Throws[ObjectDisposedException](() -> deadline.Arm())
+    }
+
+    @Fact
+    public func DisposeDuringTimerCreationPreventsPublication() {
+        var current BudgetDeadline? = nil
+        let clock = DisposingClock(() -> current!!.Dispose())
+        var expired bool = false
+        let budget = TimeSpan.FromSeconds(1)
+        using let deadline = BudgetDeadline(clock, clock.GetTimestamp(), budget, () -> { expired = true })
+        current = deadline
+        deadline.Arm()
+        clock.Inner.Inner.Advance(budget)
+        Assert.False(clock.Inner.PositiveArm.Task.IsCompleted)
+        Assert.False(expired)
+        let _ = Assert.Throws[ObjectDisposedException](() -> deadline.Arm())
+    }
+
+    private class DisposingClock(onCreate Action) : TimeProvider {
+        internal let Inner QuantizedTimerClock = QuantizedTimerClock()
+        public override prop TimestampFrequency int64 -> Inner.TimestampFrequency
+        public override func GetTimestamp() int64 -> Inner.GetTimestamp()
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            let timer = Inner.CreateTimer(callback, state, dueTime, period)
+            onCreate()
+            return timer
+        }
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)

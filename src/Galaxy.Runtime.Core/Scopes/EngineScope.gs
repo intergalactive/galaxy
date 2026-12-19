@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
 import Galaxy.Base.Ids
+import Galaxy.Base.Protocol
 import System
 import System.Collections.Generic
 import System.Linq
@@ -30,10 +31,11 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     private let launchConfiguration SetOnce[LaunchConfiguration] = SetOnce[LaunchConfiguration]()
     internal prop LaunchConfiguration LaunchConfiguration -> launchConfiguration.Value
     internal let ProviderGates ProviderGates
+    internal let Clock TimeProvider
+    internal let HostEvents EngineHostEvents
     internal let Router NativeRouter
     internal let Requests RequestPipeline
     internal let Queries ServerQueries?
-    internal let Clock TimeProvider
     private var requestShutdown int32 = 0
     internal prop ShutdownPhase RequestShutdownPhase -> RequestShutdownPhase(Volatile.Read(in requestShutdown))
     internal prop Features IReadOnlyList[string] -> Router.Features
@@ -43,29 +45,40 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     private let ownedWork OwnedTaskDomain = OwnedTaskDomain()
     private let sessions HashSet[SessionScope] = HashSet[SessionScope]()
     private let publicSessions Dictionary[string, SessionScope] = Dictionary[string, SessionScope](StringComparer.Ordinal)
+    internal let Connections WeakConnectionIndex = WeakConnectionIndex()
+    // Keep active writers discoverable through the weak routing index during shutdown.
+    private let activeWriters HashSet[ConnectionScope] = HashSet[ConnectionScope]()
     private let connectionDrains HashSet[Task] = HashSet[Task]()
     private let connectionClose TaskCompletionSource[[]Task] =
         TaskCompletionSource[[]Task](TaskCreationOptions.RunContinuationsAsynchronously)
     private let rejectionClose TaskCompletionSource[Task] =
         TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
     private var closed bool = false
+    internal prop IsClosingLocked bool -> closed
     private var direct ConnectionScope? = nil
 
     // Called under the process gate; neither id is observable until both are ready.
     internal init(process ProcessScope, launch LaunchConfiguration, providerGates ProviderGates, router NativeRouter,
-                  servers IdTable[EngineScope], hosts IdTable[EngineScope], clock TimeProvider, requestHooks RequestPipelineHooks?,
-                  queries ServerQueries?) {
+                  servers IdTable[EngineScope], hosts IdTable[EngineScope], clock TimeProvider,
+                  captureHostLogs bool, requestHooks RequestPipelineHooks?, queries ServerQueries?) {
         Process = process
         SetLaunchConfiguration(launch)
         ProviderGates = providerGates
-        Router = router
         Clock = clock
+        Router = router
         Queries = queries
         Requests = RequestPipeline(this, requestHooks ?? RequestPipelineHooks())
         HostId = hosts.Allocate(this)
         try {
             ServerId = servers.Allocate(this)
         } catch (Exception) {
+            let _ = hosts.Release(HostId)
+            rethrow
+        }
+        try {
+            HostEvents = process.HostEvents.Attach(this, captureHostLogs)
+        } catch (Exception) {
+            let _ = servers.Release(ServerId)
             let _ = hosts.Release(HostId)
             rethrow
         }
@@ -96,7 +109,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             if closed {
                 throw ObjectDisposedException("EngineScope")
             }
-            return Process.OpenConnection(this, authenticated, extension, transport, supervisedHost, tokenRequired)
+            let connection = Process.OpenConnection(this, authenticated, extension, transport, supervisedHost, tokenRequired)
+            Connections.Add(connection)
+            return connection
         }
     }
 
@@ -112,6 +127,19 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             direct = connection
             return connection
         }
+    }
+
+    internal func SnapshotConnections() List[ConnectionScope] {
+        lock SessionGate { return Connections.Snapshot() }
+    }
+
+    internal func TrackConnectionWriterLocked(connection ConnectionScope, writer OutboundFrameWriter) {
+        let _ = activeWriters.Add(connection)
+        writer.OnCompleted(() -> {
+            lock SessionGate {
+                let _ = activeWriters.Remove(connection)
+            }
+        })
     }
 
     internal func OpenSession(caller CancellationToken, isExperimentalMode bool = false,
@@ -199,6 +227,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     private func BeginClose() List[SessionScope] {
         let closing = List[SessionScope]()
         var first bool
+        var connections List[ConnectionScope]? = nil
         var directConnection ConnectionScope?
         lock SessionGate {
             first = !closed
@@ -207,12 +236,13 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             directConnection = direct
             direct = nil
             closing.AddRange(sessions)
+            if first { connections = Connections.Snapshot() }
         }
         if first {
             try {
                 rejectionClose.SetResult(Requests.Stop())
                 directConnection?.Dispose()
-                Process.CloseEngine(this)
+                Process.CloseEngine(this, connections!!)
                 connectionClose.SetResult(SnapshotConnectionDrains())
             } catch (ex Exception) {
                 connectionClose.SetException(ex)
@@ -242,7 +272,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         await Task.WhenAll(
             rejectionClose.Task.Unwrap(),
             Task.WhenAll(connections),
-            Task.WhenAll(closing.Select(session -> session.DisposeAsync(clock).AsTask()))
+            Task.WhenAll(closing.Select(session -> session.DisposeAsync(clock).AsTask())),
+            HostEvents.WaitForShutdownAsync(clock)
         ).ConfigureAwait(false)
     }
 }

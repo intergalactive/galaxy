@@ -129,9 +129,9 @@ internal class FrameBuffer {
         count += 1
     }
 
-    internal func AppendSpan(chunk ReadOnlySpan[uint8]) {
+    internal func AppendSpan(chunk ReadOnlySpan[uint8], maximum int32) {
         if chunk.IsEmpty { return }
-        EnsureCapacity(count + chunk.Length, int32.MaxValue)
+        EnsureCapacity(count + chunk.Length, maximum)
         chunk.CopyTo(bytes.AsSpan(count, chunk.Length))
         count += chunk.Length
     }

@@ -40,14 +40,17 @@ public class JsonRpcMessage : IDisposable {
     public prop Id JsonElement
     public prop RawIdUtf8 ReadOnlyMemory[uint8]
     public prop Parameters JsonElement?
+    // Unlike Parameters, this slice keeps the original escapes and explicit null.
+    public let RawParametersUtf8 ReadOnlyMemory[uint8]
 
-    internal init(document JsonDocument, rawUtf8 ReadOnlyMemory[uint8], idStart int32, idLength int32) {
+    internal init(document JsonDocument, rawUtf8 ReadOnlyMemory[uint8], inspection RpcInspection) {
         this.document = document
         Body = document.RootElement
         RawUtf8 = rawUtf8
         let _ = Body.TryGetProperty("id", out let id)
         Id = id
-        RawIdUtf8 = RawUtf8.Slice(idStart, idLength)
+        RawIdUtf8 = RawUtf8.Slice(inspection.IdStart, inspection.IdLength)
+        RawParametersUtf8 = RawUtf8.Slice(inspection.ParamsStart, inspection.ParamsLength)
         if Body.TryGetProperty("params", out let parameters) && parameters.ValueKind != JsonValueKind.Null {
             Parameters = parameters
         }
@@ -128,7 +131,7 @@ public shared class JsonRpcClassifier {
         var transferred = false
         try {
             let body = document.RootElement
-            let message = JsonRpcMessage(document, raw, idStart, idLength)
+            let message = JsonRpcMessage(document, raw, inspection)
             let classified = switch kind {
                 case EnvelopeKind.Request: Request(message, body.GetProperty("method").GetString()!!)
                 case EnvelopeKind.Notification: Notification(message, body.GetProperty("method").GetString()!!)
@@ -147,6 +150,8 @@ public shared class JsonRpcClassifier {
         var id = JsonTokenType.None
         var idStart = 0
         var idLength = 0
+        var paramsStart = 0
+        var paramsLength = 0
         // Read one extra opener so the fatal violation is not confused with invalid JSON.
         var reader = Utf8JsonReader(utf8, JsonReaderOptions{MaxDepth: Limits.MaxJsonNestingDepth + 1})
         if !reader.Read() { throw JsonException("Expected a JSON body.") }
@@ -176,12 +181,18 @@ public shared class JsonRpcClassifier {
                     shape.ValidError = validError
                     continue
                 }
+                case RpcMember.Params {
+                    paramsStart = int32(reader.TokenStartIndex)
+                    if !SkipValue(ref reader) { return RpcInspection(EnvelopeKind.DepthLimit, id, 0, 0) }
+                    paramsLength = int32(reader.BytesConsumed) - paramsStart
+                    continue
+                }
                 default { }
             }
             if !SkipValue(ref reader) { return RpcInspection(EnvelopeKind.DepthLimit, id, 0, 0) }
         }
         let _ = reader.Read()
-        return RpcInspection(shape.Kind, id, idStart, idLength)
+        return RpcInspection(shape.Kind, id, idStart, idLength, paramsStart, paramsLength)
     }
 
     private func SkipValue(ref reader Utf8JsonReader) bool {
@@ -219,6 +230,7 @@ public shared class JsonRpcClassifier {
         if EqualsAscii(name, "method") { return RpcMember.Method }
         if EqualsAscii(name, "result") { return RpcMember.Result }
         if EqualsAscii(name, "error") { return RpcMember.Error }
+        if EqualsAscii(name, "params") { return RpcMember.Params }
         return RpcMember.Other
     }
 
@@ -359,17 +371,22 @@ internal struct RpcInspection {
     internal let IdType JsonTokenType
     internal let IdStart int32
     internal let IdLength int32
+    internal let ParamsStart int32
+    internal let ParamsLength int32
 
-    internal init(kind EnvelopeKind, idType JsonTokenType, idStart int32, idLength int32) {
+    internal init(kind EnvelopeKind, idType JsonTokenType, idStart int32, idLength int32,
+                  paramsStart int32 = 0, paramsLength int32 = 0) {
         Kind = kind
         IdType = idType
         IdStart = idStart
         IdLength = idLength
+        ParamsStart = paramsStart
+        ParamsLength = paramsLength
     }
 }
 
 internal enum EnvelopeKind { Malformed, Invalid, Unknown, Request, Notification, Response, ErrorResponse, DepthLimit, IdLimit }
-internal enum RpcMember { Other, Version, Id, Method, Result, Error }
+internal enum RpcMember { Other, Version, Id, Method, Result, Error, Params }
 internal enum RpcErrorMember { Other, Code, Message }
 
 internal class RpcEnvelopeShape {

@@ -1,4 +1,4 @@
-<Project TreatAsLocalProperty="RuntimeIdentifier;SelfContained;PublishAot;PublishTrimmed;PublishReadyToRun;PublishSingleFile">
+<Project TreatAsLocalProperty="RuntimeIdentifier;SelfContained;PublishAot;PublishTrimmed;PublishReadyToRun;PublishSingleFile;DefineConstants">
   <PropertyGroup>
     <TargetFrameworks>netstandard2.0;net8.0;net10.0;net11.0</TargetFrameworks>
   </PropertyGroup>
@@ -19,6 +19,11 @@
     <AssemblyName>Galaxy.Base</AssemblyName>
     <RootNamespace>Galaxy.Base</RootNamespace>
     <LanguageTargets Condition="'$(TargetFramework)' == ''">$(MSBuildToolsPath)\Microsoft.Common.CrossTargeting.targets</LanguageTargets>
+  </PropertyGroup>
+
+  <!-- Delivery diagnostics use the conditional Trace APIs in all configurations. -->
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net11.0'">
+    <DefineConstants>$(DefineConstants);TRACE</DefineConstants>
   </PropertyGroup>
 
   <!-- SDK consumers need just the portable framing and catalog surface. -->

@@ -23,6 +23,39 @@ import Xunit
 
 public class RequestPipelineTests {
     @Fact
+    public async func RequestsPublishHostEventsInTheirEngineOrigin() Task {
+        let method = "fixture.host"
+        var bus HostEventBus? = nil
+        let process = OpenProcess(registry -> {
+            registry.RegisterServer(method, async (args, _) -> {
+                await Task.Yield()
+                let accepted = bus!!.TryPublish(HostEvent("file_watch", args.GetProperty("value")))
+                return JsonElement.Parse(accepted ? "true" : "false")
+            })
+        })
+        bus = process.HostEvents
+        let routes = []NativeContractRoute{Route(method, "server"), Route("host.event", "clientGlobal", engineHandled: true)}
+        await using let defaultEngine = process.OpenEngine(LaunchConfiguration(), contract: routes)
+        await using let isolated = process.OpenEngine(LaunchConfiguration(), contract: routes)
+        await using let other = process.OpenEngine(LaunchConfiguration(), contract: routes)
+
+        for engine in []EngineScope{defaultEngine, isolated} {
+            using let connection = engine.OpenConnection()
+            await using let host = WireHost(connection)
+            let value = engine == defaultEngine ? 1 : 2
+            await host.SendAsync(RequestBody("1", method, "{\"value\":$value}"))
+            let first = await host.ReadAsync()
+            let second = await host.ReadAsync()
+            let replyFirst = first.TryGetProperty("id", out _)
+            let reply = replyFirst ? first : second
+            let notice = replyFirst ? second : first
+            Assert.True(reply.GetProperty("result").GetBoolean())
+            Assert.Equal("host.event", notice.GetProperty("method").GetString())
+            Assert.Equal(value, notice.GetProperty("params").GetProperty("payload").GetInt32())
+        }
+    }
+
+    @Fact
     public async func ProductionPingAndStatusUseTheEngineClockAndBuildIdentity() Task {
         let clock = ManualTimeProvider(DateTimeOffset(2026, 12, 19, 3, 4, 5, TimeSpan.Zero).AddTicks(1234567L))
         await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration(), clock: clock)
@@ -1191,6 +1224,10 @@ public class RequestPipelineTests {
 
     private func Open(routes []NativeContractRoute, register Action[NativeHandlerRegistry], clock TimeProvider? = nil,
                       hooks RequestPipelineHooks? = nil) EngineScope {
+        return OpenProcess(register).OpenEngine(LaunchConfiguration(), contract: routes, clock: clock, requestHooks: hooks)
+    }
+
+    private func OpenProcess(register Action[NativeHandlerRegistry]) ProcessScope {
         let registry = SeamRegistry()
         let fixture = Fixtures(register)
         registry.SessionConstruction.Register(fixture)
@@ -1200,7 +1237,7 @@ public class RequestPipelineTests {
         registry.LifecycleProvider.Register(fixture)
         registry.NativeHandlerRegistrars.Register(fixture)
         registry.Build()
-        return ProcessScope(registry).OpenEngine(LaunchConfiguration(), contract: routes, clock: clock, requestHooks: hooks)
+        return ProcessScope(registry)
     }
 
     private func RequestBody(id string, method string, args string = "{}") string ->

@@ -20,7 +20,12 @@ public shared class InterfaceStrings {
             "Native runtime process file logging disabled: <error>",
             "Failed to flush native runtime process log: <error>"
         }, "", []SlotBinding{SlotBinding("error", "error")}),
+        StringEntry("S02-003", "Unhandled method <method>", "", []SlotBinding{SlotBinding("method", "method")}),
+        StringEntry("S02-004", "Session not found for sessionId: <id>", "", []SlotBinding{SlotBinding("id", "id")}),
         StringEntry.Alias("S02-007", StringKeys.S01_001),
+        StringEntry("S02-014", "OFFLINE"),
+        StringEntry("S02-018", "<method> needs a local connection: stdio, the user-only local socket, or the connection that started the runtime.",
+            "", []SlotBinding{SlotBinding("method", "method")}),
         StringEntry.Alias("S03-001", StringKeys.S18_019),
         StringEntry.Literal("S06-003", "<tool result has no content this model can read>"),
         StringEntry.Alias("S06-004", "S18-013"),
@@ -47,7 +52,13 @@ public shared class InterfaceStrings {
             }),
         StringEntry("S18-035", "{contract}",
             "Tell the user you're waiting and end this turn without further tool calls. " +
-            "A completion notification starts a new turn, so avoid polling or duplicating the agent's work.")
+            "A completion notification starts a new turn, so avoid polling or duplicating the agent's work."),
+        StringEntry("SX-001", "Request <method> failed with message: <msg>", "",
+            []SlotBinding{SlotBinding("method", "method"), SlotBinding("msg", "msg")}),
+        StringEntry("SX-002", "no live connection <n>", "", []SlotBinding{SlotBinding("n", "n")}),
+        StringEntry("SX-006", "Missing sessionId in <method> request", "", []SlotBinding{SlotBinding("method", "method")}),
+        StringEntry("SX-009", "Request <method> failed unexpectedly without providing any details.", "",
+            []SlotBinding{SlotBinding("method", "method")})
     }
     private let lineAliases Dictionary[string, StringEntry] = Dictionary[string, StringEntry](StringComparer.Ordinal)
     private let byId Dictionary[string, StringEntry] = Build()

@@ -1,0 +1,103 @@
+# ADR-0030: Request Pipeline, Admission, and Error Mapping
+
+- **Status:** Accepted
+- **Date:** 2026-12-18
+
+## Context
+
+[ADR-0027](0027-generated-router-and-native-handler-registry.md) separates
+incoming contract lookup from native invocation. Requests need an admission
+boundary before application code runs, and the response and any deferred
+notifications need to pass through the same writer. The classifier and writer
+from [ADR-0022](0022-protocol-classifier-outbound-writer-and-limits.md) own
+envelope validation and wire ID preservation.
+
+## Decision
+
+Each accepted transport request starts an independent connection-owned task
+and gets a distinct dispatch token, unrelated to the client's request ID. It
+flows in a separate ambient slot alongside the
+[runtime contexts](0018-ids-state-scopes-and-cancellation-flow.md).
+If the transport handed off a body just as the connection closed, the engine
+owns the rejection task. The dispatcher performs these steps:
+
+1. Install the engine's host-event isolation scope and the connection's
+   captured client context for this task.
+2. Verify the connection is still registered with this engine (`-32096`,
+   `SX-002` on failure). Run the token-gate hook, check access in the generated
+   **incoming** contract row, and then run the experimental-gate hook. Neither
+   metadata lookup nor admission invokes a native body.
+3. Check the shutdown latch (`-32000`, `SERVER_SHUTTING_DOWN`). The exceptions
+   are `runtime.shutdown`; `session.detach`, `session.destroy`, and
+   `status.get` during host preparation; supervised-host `session.detach`
+   even after preparation; and session-close settlement callbacks for work
+   already admitted. The latter are not enumerated or implemented at this
+   baseline, so no additional wire names are exempt. The session barrier bypass
+   list does not grant shutdown exceptions.
+4. Strip `token` from `connect` parameters after admission and before dispatch.
+5. Dispatch generated engine-handled leaves first. Until a lifecycle owner
+   supplies the body, these return an unhandled-method error; they do not
+   fall through to native handlers.
+6. Require a bound inbound route. An unknown, unbound, or outbound-only route
+   returns `-32601` (`S02-003`).
+7. Invoke server bodies with the declared parameter arity. After successful
+   `connect`, store the client identity and negotiated client-task support on
+   the connection for subsequent calls.
+8. Recheck access and shutdown before session dispatch. Require a string
+   `sessionId` and remove every occurrence of that top-level member from
+   the handler's parameters. For the three send methods, accept omitted mode,
+   explicit null, `enqueue`, `immediate`, or `interrupt`. Reject any other
+   value with `-32602` before lookup. Resolve the public ID to the live native
+   session scope, dropping stale entries, then take the relevant lifecycle or
+   shared dispatch barrier hook. Recheck liveness and routing under the session
+   gate, and count the accepted request as activity using the engine clock
+   before invoking its body. Owner-only routes still hide unavailable and
+   non-owning sessions behind `-32601`.
+9. Finalize errors and enqueue a response echoing the original ID. On success
+   enqueue only this dispatch token's notifications on the same writer, then
+   run its post-response work. On failure discard staged notifications and
+   work. There is no cross-request ordering or atomic multi-frame batch.
+
+Local authority is a property of the connection transport, not its inputs,
+authentication, or who launched the process. Stdio, user-only local sockets,
+and in-process connections qualify; TCP, WebSocket, and extensions do not.
+A generated `localAuthority` leaf refuses other callers at admission with
+`-32022`, `S02-018`, and only `data.method`. Generated `noExtension` remains
+available for the extension admission owner. Neither requests nor network
+transports can mark a connection as supervised or an attachment as borrowed.
+
+Structured errors preserve code, message, and data, including absent versus
+explicit null. Plain errors use `-32603` and `SX-001`, or `SX-009` when empty.
+Missing and unknown session bindings supply `SX-006` and `S02-004` as plain
+details. An offline refusal uses `-32021`, `S02-014`, and only `data.target`.
+Expected application failures can instead return `{success:false, error}`.
+Rejection diagnostics contain only fixed stages and numeric codes, not values
+from requests or error data.
+
+## Alternatives considered
+
+Invoking the router to probe admission can run a handler before a refusal.
+Duplicating the incoming method table would let access drift from the schema.
+An independent notification writer could deliver a session notification
+before the response that introduced its ID.
+
+## Consequences
+
+Token authentication, experimental checks, lifecycle and barrier locking,
+extension restrictions, and supervised-host provisioning remain with their
+owners. The hooks do not implement those policies. The shutdown fixture
+supplies an engine `status.get` body; no production lifecycle leaves are
+added here.
+
+The shutdown wording names session-close settlement callbacks as a category,
+not a list of wire methods. Until their owners identify them, the gate only
+exempts the names and caller classes listed above. Invalid send mode specifies
+`-32602` but no dedicated wire wording, so the dispatcher uses `Invalid params`
+without data and does not echo the caller's value.
+
+The pinned base has the shared classifier, FIFO writer, and conformance
+pattern matcher, but not the standalone scripted peer or shared stream
+framing. The in-memory duplex test fixture runs request/response scripts with
+the existing conformance matcher over complete JSON-RPC bodies. It exercises
+the real pipeline and writer without a subprocess, a clock delay, or a second
+framer; the independent wire tier can reuse the dispatch seam once available.

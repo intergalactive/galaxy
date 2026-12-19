@@ -10,6 +10,8 @@ Galaxy.Base "Galaxy"
 
 # The Core seam name overlaps the ACP mode label.
 Galaxy.Runtime.Core "Autopilot"
+# The JSON-RPC invalid-params fallback also appears in the host-protocol catalog.
+Galaxy.Runtime.Core "Invalid params"
 
 # JSON source generation records the CLR member names for the model and mode wire fields.
 Galaxy.Contracts "Mode"

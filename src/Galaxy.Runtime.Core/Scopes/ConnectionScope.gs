@@ -7,6 +7,10 @@ import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
+internal enum ConnectionTransport { Tcp, WebSocket, Stdio, LocalSocket, InProcess }
+
+internal data class ConnectedClient(ClientInfo JsonElement?, SupportsClientTasks bool) : IClientRequestContext
+
 internal class SessionAttachment : IDisposable {
     private let connection ConnectionScope
     internal let Session SessionScope
@@ -29,6 +33,12 @@ internal class ConnectionScope : IDisposable {
     internal prop IsDirect bool -> ConnectionId == 0U
     internal let Authenticated bool
     internal let IsExtension bool
+    internal let Transport ConnectionTransport
+    internal let SupervisedHost bool
+    internal prop HasLocalAuthority bool -> !IsExtension &&
+        (Transport is ConnectionTransport.Stdio or ConnectionTransport.LocalSocket or ConnectionTransport.InProcess)
+    private var client ConnectedClient? = nil
+    internal prop Client ConnectedClient? -> Volatile.Read(in client)
     internal let Registry ConnectionRegistry = ConnectionRegistry()
     internal let State ScopeSlots = ScopeSlots()
     internal let Tasks OwnedTaskScope
@@ -38,13 +48,24 @@ internal class ConnectionScope : IDisposable {
     private let closeDrain Task
     private var closed bool = false
 
-    internal init(engine EngineScope, id uint32, authenticated bool, extension bool) {
+    internal init(engine EngineScope, id uint32, authenticated bool, extension bool, transport ConnectionTransport,
+                  supervisedHost bool = false) {
         Engine = engine
         ConnectionId = id
         Authenticated = authenticated
         IsExtension = extension
+        Transport = transport
+        SupervisedHost = supervisedHost
         Tasks = engine.CreateOwnedTaskScope()
         closeDrain = drained.Task.Unwrap()
+    }
+
+    internal func RecordClient(clientInfo JsonElement?, supportsClientTasks bool) {
+        Volatile.Write(ref client, ConnectedClient(clientInfo?.Clone(), supportsClientTasks))
+    }
+
+    internal func IsOpen() bool {
+        lock Engine.SessionGate { return !closed }
     }
 
     // Both front doors converge here after the caller has resolved the session.
@@ -52,7 +73,7 @@ internal class ConnectionScope : IDisposable {
         if let route = Engine.Router.Resolve(this, method, session) {
             return route.Invoke(session, args, token)
         }
-        return NativeUnknown(-32601)
+        return NativeUnknown(RequestErrorCode.MethodNotFound)
     }
 
     internal func AttachSession(session SessionScope, borrowed bool = false) SessionAttachment {

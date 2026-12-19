@@ -12,5 +12,6 @@ internal shared class RuntimeContext {
     internal let HostEventIsolationId AmbientSlot[uint32?] = AmbientSlot[uint32?]()
     internal let PermissionPreApproval AmbientSlot[IPermissionPreApproval?] = AmbientSlot[IPermissionPreApproval?]()
     internal let CurrentClientRequest AmbientSlot[IClientRequestContext?] = AmbientSlot[IClientRequestContext?]()
+    internal let Dispatch AmbientSlot[RequestDispatch?] = AmbientSlot[RequestDispatch?]()
     internal let ProgramCallContext AmbientSlot[IProgramCallContext?] = AmbientSlot[IProgramCallContext?]()
 }

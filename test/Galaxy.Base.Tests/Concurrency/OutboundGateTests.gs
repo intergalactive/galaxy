@@ -543,7 +543,6 @@ public class OutboundGateTests {
             second.CrossNextSample(first, samples, budget)
             release.SetResult()
             await samples.BothEntered.Task.WaitAsync(watchdog)
-            samples.Release()
 
             let results = await Task.WhenAll(firstClose, secondClose).WaitAsync(watchdog)
             for result in results {

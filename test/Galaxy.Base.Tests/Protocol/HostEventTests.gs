@@ -275,7 +275,7 @@ public class HostEventTests {
         let event = HostEvent("file_watch", JsonElement.Parse("1"), nil, connection)
 
         lock engine.SessionGate {
-            let posted = Task.Run(() -> process.HostEvents.TryPublish(event))
+            let posted = TestLiveness.RunDedicated[bool](() -> process.HostEvents.TryPublish(event))
             Assert.True(posted.WaitAsync(watchdog).GetAwaiter().GetResult())
             Assert.False(frames.TryRead(out _))
         }
@@ -1126,7 +1126,8 @@ public class HostEventTests {
         using let host = session.HostEvents.Register(false, true)
         Assert.True(session.TryPublishHostEvent("task_transition", JsonElement.Parse("1")))
         let offer = await NextOffer(host)
-        let retired = HandOffToRetiredConnection(engine, session, offer)
+        let retired = await TestLiveness.RunDedicated[WeakReference](() ->
+            HandOffToRetiredConnection(engine, session, offer)).WaitAsync(watchdog)
         await AssertConnectionCollected(retired)
         Assert.False(session.HostEvents.CanReportIdle)
         let available = Capture(notReady)
@@ -1147,7 +1148,8 @@ public class HostEventTests {
         using let ready = engine.OpenConnection()
         let frames = Capture(ready)
         using let readyAttachment = ready.AttachSession(session)
-        let weak = WaitForWriterOnWeakConnection(engine, session, clock.PositiveArm.Task)
+        let weak = await TestLiveness.RunDedicated[WeakReference](() ->
+            WaitForWriterOnWeakConnection(engine, session, clock.PositiveArm.Task)).WaitAsync(watchdog)
         if quantumMilliseconds > 1000 { Assert.InRange(clock.Deliveries, 1, 24) }
         Assert.Equal(1, (await Next(frames)).GetProperty("payload").GetInt32())
         GC.Collect()
@@ -1282,7 +1284,7 @@ public class HostEventTests {
                                        whileRoutingBlocked Action) Task[SessionHostHandoff] {
         lock engine.SessionGate {
             let admitted = clock.ObserveTimestamp()
-            let pending = Task.Run(() -> offer.Handoff())
+            let pending = TestLiveness.RunDedicated[SessionHostHandoff](() -> offer.Handoff())
             admitted.WaitAsync(watchdog).GetAwaiter().GetResult()
             whileRoutingBlocked()
             return pending

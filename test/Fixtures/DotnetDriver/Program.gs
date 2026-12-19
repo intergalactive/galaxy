@@ -11,15 +11,17 @@ import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
+@assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Conformance.Tests")
+
 async func Main(args []string) Task[int32] {
-    using let client = FixtureClient()
+    await using let client = FixtureClient()
     return await DriverShell.RunEntryAsync(args, driver -> {
         driver.Ops.Register("fixture.echo", (value, token) -> Task.FromResult(value))
         driver.Ops.Register("client.ping", (args, token) -> InvokeHandlerAsync(driver, args, token))
         driver.Ops.Register("client.new", (options, token) -> client.Configure(options))
         driver.Ops.Register("client.start", (options, token) -> client.Start())
         driver.Ops.Register("rpc", (request, token) -> client.CallAsync(request, token))
-        driver.Ops.Register("client.stop", (options, token) -> client.StopAsync())
+        driver.Ops.Register("client.stop", (options, token) -> client.StopAsync(token))
     })
 }
 
@@ -31,7 +33,7 @@ async func InvokeHandlerAsync(driver DriverShell, args JsonElement, token Cancel
 
 // Only the fixture host links this raw client. A stop owns the instance it
 // detaches, even when the next start runs before that instance has exited.
-internal class FixtureClient : IDisposable {
+internal class FixtureClient : IAsyncDisposable {
     private let gate Object = Object()
     private var connection WireConnection? = nil
     private var current PeerInstance? = nil
@@ -62,19 +64,25 @@ internal class FixtureClient : IDisposable {
         }
     }
 
-    internal async func StopAsync() Task[JsonElement] {
+    internal async func StopAsync(token CancellationToken) Task[JsonElement] {
         var instance PeerInstance? = nil
         lock gate {
             instance = current
             current = nil
         }
-        if let peer = instance { await peer.StopAsync() }
+        if let peer = instance { await peer.StopAsync(token) }
         return SuiteJson.Parse("[]")
     }
 
-    public func Dispose() {
+    public async func DisposeAsync() ValueTask {
         lock gate { disposed = true }
-        let _ = StopAsync().GetAwaiter().GetResult()
+        using let shutdown = CancellationTokenSource()
+        shutdown.Cancel()
+        try {
+            let _ = await StopAsync(shutdown.Token)
+        } catch (OperationCanceledException) {
+            // EOF cancels any instance that was not stopped by a command.
+        }
     }
 }
 
@@ -85,6 +93,10 @@ internal class PeerCall {
 
 internal class PeerInstance {
     private let process Process
+    private let stdin StreamWriter
+    private let stdout StreamReader
+    private let stderr StreamReader
+    private let reading CancellationTokenSource = CancellationTokenSource()
     private let drain Task
     private let reader ContentLengthReader
     private let writer ContentLengthWriter
@@ -94,18 +106,31 @@ internal class PeerInstance {
     private var nextId int32 = 0
     private var closed Exception? = nil
 
-    internal init(options WireConnection) {
-        let start = ProcessStartInfo{
-            FileName: options.Path, UseShellExecute: false, CreateNoWindow: true,
-            RedirectStandardInput: true, RedirectStandardOutput: true, RedirectStandardError: true
+    internal convenience init(options WireConnection) {
+        init(Launch(options))
+    }
+
+    shared {
+        private func Launch(options WireConnection) Process {
+            let start = ProcessStartInfo{
+                FileName: options.Path, UseShellExecute: false, CreateNoWindow: true,
+                RedirectStandardInput: true, RedirectStandardOutput: true, RedirectStandardError: true
+            }
+            for arg in options.Args {
+                start.ArgumentList.Add(arg)
+            }
+            return Process.Start(start) ?? throw IOException("peer did not start")
         }
-        for arg in options.Args {
-            start.ArgumentList.Add(arg)
-        }
-        process = Process.Start(start) ?? throw IOException("peer did not start")
-        drain = process.StandardError.BaseStream.CopyToAsync(Stream.Null)
-        reader = ContentLengthReader(process.StandardOutput.BaseStream)
-        writer = ContentLengthWriter(process.StandardInput.BaseStream)
+    }
+
+    internal init(process Process) {
+        this.process = process
+        stdin = process.StandardInput
+        stdout = process.StandardOutput
+        stderr = process.StandardError
+        drain = stderr.BaseStream.CopyToAsync(Stream.Null, reading.Token)
+        reader = ContentLengthReader(stdout.BaseStream)
+        writer = ContentLengthWriter(stdin.BaseStream)
         pump = ReadRepliesAsync()
     }
 
@@ -159,7 +184,7 @@ internal class PeerInstance {
     private async func ReadRepliesAsync() Task {
         try {
             while true {
-                let response = await reader.ReadFrameAsync(CancellationToken.None)
+                let response = await reader.ReadFrameAsync(reading.Token)
                 if response.ValueKind == JsonValueKind.Undefined {
                     throw EndOfStreamException("peer closed its output")
                 }
@@ -192,24 +217,55 @@ internal class PeerInstance {
         }
     }
 
-    internal async func StopAsync() Task {
+    internal async func StopAsync(token CancellationToken) Task {
         using let owned = process
+        using let pumpLifetime = reading
         CloseCalls(IOException("client stopped"))
+        let pumps = Task.WhenAll(drain, pump)
         try {
-            process.StandardInput.Close()
-            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2))
-        } catch (TimeoutException) {
-            // An incomplete script must not leave a peer behind at EOF.
-        } finally {
-            if !process.HasExited {
-                try {
-                    process.Kill(true)
-                } catch (InvalidOperationException) {
-                    // The peer exited between the check and the kill.
-                }
-                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(1))
+            stdin.Dispose()
+            // The runner enforces its step deadline and closes driver stdin on
+            // timeout, cancelling this command. Do not impose a shorter grace.
+            await process.WaitForExitAsync(token)
+            await pumps.WaitAsync(token)
+            if process.ExitCode != 0 {
+                throw IOException("peer exited with code ${process.ExitCode}")
             }
-            await Task.WhenAll(drain, pump).WaitAsync(TimeSpan.FromSeconds(1))
+        } catch (OperationCanceledException) {
+            if token.IsCancellationRequested {
+                await KillAndReapAsync()
+            }
+            rethrow
+        } finally {
+            reading.Cancel()
+            try {
+                stdout.Dispose()
+            } finally {
+                stderr.Dispose()
+            }
+            await ObserveClosedPumpsAsync(pumps)
+        }
+    }
+
+    private async func KillAndReapAsync() Task {
+        if !process.HasExited {
+            try {
+                process.Kill(true)
+            } catch (InvalidOperationException) {
+                if !process.HasExited { rethrow }
+            }
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        }
+    }
+
+    private async func ObserveClosedPumpsAsync(pumps Task) Task {
+        try {
+            await pumps.WaitAsync(TimeSpan.FromSeconds(5))
+        } catch (TimeoutException) {
+            throw IOException("peer read pumps did not stop after closing their streams")
+        } catch (Exception) {
+            // StopAsync already observed clean-path faults; forced teardown
+            // can cancel or close the streams while reads are pending.
         }
     }
 }

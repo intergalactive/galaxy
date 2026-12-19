@@ -1,5 +1,6 @@
 package Galaxy.Conformance.Tests
 
+import DotnetDriverFixture
 import Galaxy.Base.Time
 import Galaxy.Base.Processes
 import Galaxy.Conformance
@@ -7,6 +8,7 @@ import Galaxy.Conformance.Dotnet
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
+import System.Diagnostics
 import System.IO
 import System.Text
 import System.Text.Json
@@ -34,6 +36,12 @@ public class DotnetDriverTests {
 
     private func Supervisor() ContainmentLaunch {
         return ContainmentLaunch(RepoPaths.ResolveDotnetPath(), []string{Path.Combine(AppContext.BaseDirectory, "Galaxy.Conformance.Runner.dll")})
+    }
+
+    private async func RunScenarioAsync(runner ScenarioRunner, driver string, scenario JsonElement,
+                                        dataDirectory string) Task[ScenarioResult] {
+        using let deadline = CancellationTokenSource(TimeSpan.FromMinutes(2))
+        return await runner.RunDriverAsync(Exe(driver), Supervisor(), scenario, dataDirectory, deadline.Token)
     }
 
     @Theory
@@ -144,10 +152,34 @@ public class DotnetDriverTests {
         let scenario = SuiteJson.Parse("{\"id\":\"options-101\",\"title\":\"no fake SDK\",\"tier\":\"wire\"," +
             "\"steps\":[{\"op\":\"client.new\"}]}")
         using let directory = TestTempDirectory("dotnet-driver-unregistered")
-        let result = await ScenarioRunner("dotnet")
-            .RunDriverAsync(Exe("galaxy-conformance-dotnet"), Supervisor(), scenario, directory.ChildPath("data"))
+        let result = await RunScenarioAsync(ScenarioRunner("dotnet"), "galaxy-conformance-dotnet",
+                                           scenario, directory.ChildPath("data"))
         Assert.Null(result.Error)
         Assert.Contains("unmatchable errorKind 'other'", result.Failure!!, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public async func QueuedCommandDoesNotHideEofFromBlockedSynchronousStep() Task {
+        using let output = StringWriter()
+        let driver = Shell("{\"id\":\"blocked\",\"op\":\"wait\"}\n{\"id\":\"queued\",\"op\":\"echo\"}\n", output)
+        let fallback = TaskCompletionSource[JsonElement](TaskCreationOptions.RunContinuationsAsynchronously)
+        driver.Ops.Register("wait", (args, token) -> fallback.Task.WaitAsync(token))
+        driver.Ops.Register("echo", (args, token) -> Task.FromResult(args))
+        let run = driver.RunAsync()
+        try {
+            await run.WaitAsync(TimeSpan.FromSeconds(10))
+        } finally {
+            let _ = fallback.TrySetResult(SuiteJson.Parse("{}"))
+            await run
+        }
+        let lines = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries)
+        Assert.Equal(2, lines.Length)
+        let cancelled = SuiteJson.Parse(lines[0])
+        Assert.Equal("blocked", SuiteJson.Text(cancelled, "step"))
+        Assert.Equal("cancelled", SuiteJson.Text(cancelled, "errorKind"))
+        let queued = SuiteJson.Parse(lines[1])
+        Assert.Equal("queued", SuiteJson.Text(queued, "step"))
+        Assert.Equal("result", SuiteJson.Text(queued, "kind"))
     }
 
     @Fact
@@ -260,9 +292,8 @@ public class DotnetDriverTests {
             "{\"op\":\"observe\",\"args\":{\"expect\":[{\"kind\":\"callback\",\"args\":2},{\"kind\":\"callback.cancelled\",\"name\":\"handler\"}]}}," +
             "{\"op\":\"await\",\"args\":{\"step\":\"slow\"},\"expect\":{\"error\":{\"kind\":\"cancelled\"}}}]}")
         using let directory = TestTempDirectory("dotnet-driver-callback")
-        let result = await ScenarioRunner("dotnet")
-            .RunDriverAsync(Exe("galaxy-conformance-dotnet-fixture"), Supervisor(), scenario, directory.ChildPath("data"))
-            .WaitAsync(TimeSpan.FromSeconds(15))
+        let result = await RunScenarioAsync(ScenarioRunner("dotnet"), "galaxy-conformance-dotnet-fixture",
+                                           scenario, directory.ChildPath("data"))
         Assert.Null(result.Error)
         Assert.True(result.Failure == nil, result.Failure)
     }
@@ -324,11 +355,49 @@ public class DotnetDriverTests {
             ",{\"op\":\"client.stop\",\"expect\":{\"result\":[]}}],\"peer\":" + peer + "}")
         let bundle = Path.Combine(RepoPaths.FindRepoRoot(), "conformance", "selftest", "schema", "bundle.json")
         let options = PeerLaunchOptions(Exe("galaxy-conformance-peer"), bundle)
-        let result = await ScenarioRunner("dotnet", TimeProvider.System, options)
-            .RunDriverAsync(Exe("galaxy-conformance-dotnet-fixture"), Supervisor(), scenario, directory.ChildPath("data"))
-            .WaitAsync(TimeSpan.FromSeconds(20))
+        let result = await RunScenarioAsync(ScenarioRunner("dotnet", TimeProvider.System, options),
+                                           "galaxy-conformance-dotnet-fixture", scenario, directory.ChildPath("data"))
         Assert.Null(result.Error)
         Assert.True(result.Failure == nil, result.Failure)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func PeerStopWaitsForReleaseOrCancellationAndClosesBothReadPipes(cancel bool) Task {
+        using let directory = TestTempDirectory("dotnet-peer-stop")
+        let script = directory.ChildPath("peer.json")
+        let state = directory.ChildPath("state.ndjson")
+        File.WriteAllText(script, "[{\"closeTransport\":{}},{\"wait\":{\"step\":\"release\"}},{\"exit\":{\"code\":0}}]")
+        File.WriteAllText(state, "")
+        let info = ProcessStartInfo{
+            FileName: Exe("galaxy-conformance-peer"), UseShellExecute: false, CreateNoWindow: true,
+            RedirectStandardInput: true, RedirectStandardOutput: true, RedirectStandardError: true
+        }
+        let bundle = Path.Combine(RepoPaths.FindRepoRoot(), "conformance", "selftest", "schema", "bundle.json")
+        for arg in []string{"--script", script, "--state-file", state, "--schema-bundle", bundle} {
+            info.ArgumentList.Add(arg)
+        }
+        let process = Process.Start(info)!!
+        let stdout = process.StandardOutput.BaseStream
+        let stderr = process.StandardError.BaseStream
+        let peer = PeerInstance(process)
+        using let deadline = CancellationTokenSource(TimeSpan.FromMinutes(2))
+        let stopping = peer.StopAsync(deadline.Token)
+        let completedBeforeRelease = stopping.IsCompleted
+        if cancel {
+            deadline.Cancel()
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> stopping)
+        } else {
+            try {
+                File.WriteAllText(state, "{\"step\":\"release\",\"outcome\":{}}\n")
+            } finally {
+                await stopping
+            }
+        }
+        Assert.False(completedBeforeRelease)
+        let _ = Assert.Throws[ObjectDisposedException](() -> stdout.ReadByte())
+        let _ = Assert.Throws[ObjectDisposedException](() -> stderr.ReadByte())
     }
 
     @Fact
@@ -355,9 +424,8 @@ public class DotnetDriverTests {
         let file = Path.Combine(root, "scenarios", "selftest-001.json")
         let scenario = SuiteJson.Read(file)
         let peer = PeerLaunchOptions(Exe("galaxy-conformance-peer"), Path.Combine(root, "schema", "bundle.json"))
-        let result = await ScenarioRunner("dotnet", TimeProvider.System, peer)
-            .RunDriverAsync(Exe("galaxy-conformance-dotnet-fixture"), Supervisor(), scenario, directory.ChildPath("peer dir"))
-            .WaitAsync(TimeSpan.FromSeconds(20))
+        let result = await RunScenarioAsync(ScenarioRunner("dotnet", TimeProvider.System, peer),
+                                           "galaxy-conformance-dotnet-fixture", scenario, directory.ChildPath("peer dir"))
         Assert.Null(result.Error)
         Assert.True(result.Failure == nil, result.Failure)
         let report = directory.ChildPath("report.xml")

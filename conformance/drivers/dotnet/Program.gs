@@ -7,6 +7,7 @@ import System.IO
 import System.Text
 import System.Text.Json
 import System.Threading
+import System.Threading.Channels
 import System.Threading.Tasks
 
 async func Main(args []string) Task[int32] {
@@ -129,58 +130,70 @@ public class DriverShell {
         return CallbackBehaviorInterpreter(name, behavior, Codec, clock)
     }
 
-    public func RunAsync() Task -> FinishRunAsync(ReadCommandsAsync())
-
-    private async func FinishRunAsync(commands Task) Task {
+    public async func RunAsync() Task {
+        using let reading = CancellationTokenSource()
+        let commands = Channel.CreateUnbounded[string](UnboundedChannelOptions{SingleReader: true, SingleWriter: true})
+        let input = PumpInputAsync(commands.Writer, reading.Token)
         try {
-            await commands
+            await DispatchCommandsAsync(commands.Reader, input)
         } finally {
-            await CancelPendingAsync()
+            reading.Cancel()
+            await Task.WhenAll(input, CancelPendingAsync())
         }
         if let failure = transportFailure { throw failure }
     }
 
-    private async func ReadCommandsAsync() Task {
+    private async func PumpInputAsync(commands ChannelWriter[string], token CancellationToken) Task {
+        var failure Exception? = nil
+        try {
+            while let line = await Codec.ReadLineAsync(token) {
+                let _ = commands.TryWrite(line)
+            }
+        } catch (e Exception) {
+            failure = e
+        } finally {
+            let _ = commands.TryComplete(failure)
+        }
+    }
+
+    private async func DispatchCommandsAsync(commands ChannelReader[string], input Task) Task {
         let seen = HashSet[string](StringComparer.Ordinal)
-        var next = Codec.ReadLineAsync(CancellationToken.None)
-        while let line = await next {
-            let command = DriverCommand()
-            let error = command.Decode(line, seen)
-            let completion = if let message = error {
-                WriteErrorAsync(command.Id, ErrorDetails("other", nil, nil), message)
-            } else {
-                Dispatch(command)
-            }
-            if error != nil {
-                await completion
-                next = Codec.ReadLineAsync(CancellationToken.None)
-                continue
-            }
-            // Read one command ahead to notice EOF during a synchronous op.
-            next = Codec.ReadLineAsync(CancellationToken.None)
-            if !command.Background && !await JoinStepOrEofAsync(completion, next) {
-                break
+        while await commands.WaitToReadAsync() {
+            while commands.TryRead(out let line) {
+                let command = DriverCommand()
+                if let message = command.Decode(line, seen) {
+                    await WriteErrorAsync(command.Id, ErrorDetails("other", nil, nil), message)
+                } else {
+                    let step = Dispatch(command)
+                    if !command.Background {
+                        await JoinSynchronousStepAsync(step, input)
+                    }
+                }
             }
         }
     }
 
-    private async func JoinStepOrEofAsync(completion Task, next Task[string?]) Task[bool] {
-        let first = await Task.WhenAny(completion, next)
-        if first == next && await next == nil {
-            return false
+    private async func JoinSynchronousStepAsync(step PendingStep, input Task) Task {
+        let first = await Task.WhenAny(step.Completion, input)
+        if first == input && !step.Completion.IsCompleted {
+            var cancellation Task
+            lock pending { cancellation = step.CancelAsync() }
+            // Buffered commands still wait for this outcome. Background steps
+            // remain available to queued cancel commands until dispatch drains.
+            await DrainAsync(Task.WhenAll(cancellation, step.Completion))
+        } else {
+            await step.Completion
         }
-        await completion
-        return true
     }
 
-    private func Dispatch(command DriverCommand) Task {
+    private func Dispatch(command DriverCommand) PendingStep {
         let step = PendingStep()
         lock pending {
             if let failure = transportFailure { throw failure }
             pending.Add(command.Id, step)
         }
         step.Completion = RunStepAsync(command, step)
-        return step.Completion
+        return step
     }
 
     private func CancelPendingAsync() Task {
@@ -191,8 +204,10 @@ public class DriverShell {
                 drain.Add(step.Completion)
             }
         }
-        return Task.WhenAll(drain).WaitAsync(TimeSpan.FromSeconds(3))
+        return DrainAsync(Task.WhenAll(drain))
     }
+
+    private func DrainAsync(work Task) Task -> work.WaitAsync(TimeSpan.FromSeconds(3), clock)
 
     private async func RunStepAsync(command DriverCommand, step PendingStep) Task {
         await CaptureTransportFailureAsync(ExecuteAsync(command.Id, command.Op, command.Args, step.Source.Token))

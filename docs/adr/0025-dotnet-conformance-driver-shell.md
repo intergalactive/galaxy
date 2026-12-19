@@ -46,7 +46,10 @@ need that observation before it sends `cancel`. The driver cancels the named
 token, not the whole session. Retire each step and dispose its token source
 as soon as both the operation and any cancellation callbacks have finished.
 Only the ID remains for duplicate detection. The runner owns `observe` and
-`await`. At EOF cancel outstanding operations and bound their drain.
+`await`. A separate reader notices EOF even when a synchronous step blocks
+with commands already queued. Cancel the blocked step and finish its outcome
+before dispatching the queue; cancel and drain any remaining background steps
+once the queue is empty.
 The runner remains the process-tree owner under
 [ADR-0040](0040-launch-time-process-containment.md).
 
@@ -80,9 +83,11 @@ backing state; the SDK slice will bind it to the public provider interface.
 The [fixture host](../../test/Fixtures/DotnetDriver/Program.gs) calls the
 same shell entry point with test registrations. Its client uses
 `WireConnection` to pass `connection.path` and each argument unchanged to
-`ProcessStartInfo`, reuses the peer's Content-Length codec, drains stderr,
-and closes or kills and reaps the child on stop or EOF. Each process owns its
-streams, stderr drain, reply pump and request IDs. Cancellation queues
+`ProcessStartInfo`, reuses the peer's Content-Length codec, and owns all three
+redirected streams. An explicit stop closes stdin and waits for clean process
+exit and both read pumps within the runner's step deadline. Cancellation forces
+cleanup and never returns a successful stop outcome. Each process owns its
+stderr drain, reply pump and request IDs. Cancellation queues
 `$/cancelRequest` without interrupting a frame; the pump discards a late
 reply only for a cancelled ID. Stop detaches the old instance before waiting,
 so a restart cannot redirect its drain to a new process. The fixture exercises

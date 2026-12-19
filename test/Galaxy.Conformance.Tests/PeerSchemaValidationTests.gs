@@ -44,14 +44,18 @@ public class PeerSchemaValidationTests {
     @Fact
     public func EmbeddedBundleLoadsByDefaultWithoutOverride() {
         let embedded = ApiSchemaValidator.FromEmbeddedBundle()
-        Assert.False(embedded.HasClientToPeerMethod("connect"))
+        Assert.True(embedded.HasClientToPeerMethod("connect"))
+        Assert.Equal(FrameKind.Request, embedded.ValidateClientToPeer(
+            PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"connect\",\"params\":{}}"),
+            Dictionary[string, string](StringComparer.Ordinal)
+        ))
         let ex = Assert.Throws[InvalidDataException](() ->
             embedded.ValidateClientToPeer(
-                PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"connect\",\"params\":{}}"),
+                PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"connect\",\"params\":{\"supportedTaskKinds\":[\"invalid\"]}}"),
                 Dictionary[string, string](StringComparer.Ordinal)
             )
         )
-        Assert.Contains("unknown method 'connect'", ex.Message, StringComparison.Ordinal)
+        Assert.Contains("failed schema validation", ex.Message, StringComparison.Ordinal)
     }
 
     @Theory

@@ -58,6 +58,7 @@ public class ProcessScope {
         let engineClock = clock ?? TimeProvider.System
         let queries = if Object.ReferenceEquals(routes, NativeRouterTable.All) { ServerQueries(engineClock) } else { nil }
         queries?.Register(registry)
+        if queries != nil { Handshake.Register(registry, Redaction) }
         for route in routes {
             if route.EngineHandled && route.Scope == "clientGlobal" && route.WireName == HostEventWire.Method {
                 registry.RegisterEngineHandled(route.Scope, route.WireName)

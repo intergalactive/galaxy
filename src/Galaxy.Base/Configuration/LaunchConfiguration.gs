@@ -9,6 +9,7 @@ public enum SecretStoreKeyKind { Dpapi, FileDescriptor, File }
 public enum ProxyMode { Environment, Ambient }
 public enum RuntimeLogLevel { None, Error, Warn, Info, Debug, Trace }
 public enum ReplayMode { Replay, Record, Rerecord }
+public enum LaunchFraming { ContentLength, Ndjson, WebSocket }
 
 public sealed class SecretStoreKeySource {
     public let Kind SecretStoreKeyKind
@@ -59,6 +60,7 @@ public sealed class LaunchConfiguration {
     public let AdditionalMcpConfigs ImmutableArray[string]
     public let AdditionalDirectories ImmutableArray[string]
     public let FileLoggingEnabled bool
+    public let Framing LaunchFraming
 
     public init(dataDirectory string? = nil, configSources IEnumerable[string]? = nil,
                 secretStore SecretStoreKind = SecretStoreKind.Memory, secretStoreKey SecretStoreKeySource? = nil,
@@ -69,7 +71,8 @@ public sealed class LaunchConfiguration {
                 keepOwnerlessSessions TimeSpan? = nil, offline bool = false,
                 offlineAllowedHosts IEnumerable[string]? = nil, automationsEnabled bool = false,
                 pluginDirectories IEnumerable[string]? = nil, additionalMcpConfigs IEnumerable[string]? = nil,
-                additionalDirectories IEnumerable[string]? = nil, fileLoggingEnabled bool = false) {
+                additionalDirectories IEnumerable[string]? = nil, fileLoggingEnabled bool = false,
+                framing LaunchFraming = LaunchFraming.ContentLength) {
         DataDirectory = dataDirectory
         ConfigSources = Copy(configSources)
         SecretStore = secretStore
@@ -90,6 +93,7 @@ public sealed class LaunchConfiguration {
         AdditionalMcpConfigs = Copy(additionalMcpConfigs)
         AdditionalDirectories = Copy(additionalDirectories)
         FileLoggingEnabled = fileLoggingEnabled
+        Framing = framing
     }
 
     shared {

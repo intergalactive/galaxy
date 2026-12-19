@@ -23,6 +23,7 @@ internal class RequestPipelineHooks {
     internal prop OnSessionPreparation Action? { get; init; }
     internal prop OnRejected Action[RequestRejection]? { get; init; }
     internal prop OnNotification Func[string, JsonElement?, CancellationToken, Task]? { get; init; }
+    internal prop BeforeHandshakeReply Func[Request, CancellationToken, Task]? { get; init; }
     internal prop OnConnectionClose Func[ConnectionScope, CancellationToken, Task]? { get; init; }
 }
 
@@ -33,6 +34,7 @@ internal class RequestDispatch {
     private let postWork List[Func[CancellationToken, Task]] = List[Func[CancellationToken, Task]]()
     private let preserveResultBytes bool
     private var sealedDispatch bool
+    internal prop HandshakeReply ConnectResult?
 
     internal init(preserveResultBytes bool = false) {
         this.preserveResultBytes = preserveResultBytes
@@ -63,12 +65,23 @@ internal class RequestDispatch {
         }
     }
 
-    internal func CompleteAsync(request JsonRpcMessage, result JsonElement, error RequestErrorEnvelope?,
+    internal func CompleteAsync(connection ConnectionScope, request JsonRpcMessage, result JsonElement, error RequestErrorEnvelope?,
                                 publish Func[ReadOnlyMemory[uint8], IReadOnlyList[ReadOnlyMemory[uint8]]?, bool],
                                 token CancellationToken) Task {
         lock gate { sealedDispatch = true }
-        if !publish(WriteResponse(request, result, error), error == nil ? notifications : nil) ||
-            error != nil { return Task.CompletedTask }
+        var enqueued bool
+        let handshake = HandshakeReply
+        if error == nil && handshake != nil {
+            lock connection.HandshakeReplyGate {
+                let router = connection.Engine.Router
+                handshake.Features = List[string](if connection.HasExperimentalOptIn { router.Features } else { router.StableFeatures })
+                let response = JsonSerializer.SerializeToElement(handshake, RpcJsonContext.Default.ConnectResult)
+                enqueued = publish(WriteResponse(request, response, nil), notifications)
+            }
+        } else {
+            enqueued = publish(WriteResponse(request, result, error), error == nil ? notifications : nil)
+        }
+        if !enqueued || error != nil { return Task.CompletedTask }
         return RunPostWorkAsync(token)
     }
 
@@ -188,6 +201,9 @@ internal class RequestPipeline {
         if route == nil || route.EngineHandled {
             throw StructuredRequestException(RequestAdmission.Unhandled(method))
         }
+        if let refused = RequestAdmission.CheckExperimental(connection, route, args) {
+            throw StructuredRequestException(refused)
+        }
         if route.Scope == "clientSession" && (String.IsNullOrEmpty(sessionId) ||
             !(args.ValueKind is JsonValueKind.Object or JsonValueKind.Undefined or JsonValueKind.Null)) {
             throw ArgumentException("Session callbacks require a session id and object parameters.")
@@ -237,7 +253,10 @@ internal class RequestPipeline {
         var error RequestErrorEnvelope? = nil
         try {
             try {
-                result = await InvokeAsync(connection, request, lifetime, admissionToken, token).ConfigureAwait(false)
+                result = await InvokeAsync(connection, request, dispatch, lifetime, admissionToken, token).ConfigureAwait(false)
+                if dispatch.HandshakeReply != nil && hooks.BeforeHandshakeReply != nil {
+                    await hooks.BeforeHandshakeReply.Invoke(request, token).ConfigureAwait(false)
+                }
             } catch (rejection RequestRejectedException) {
                 error = rejection.Error
                 hooks.OnRejected?.Invoke(RequestRejection(rejection.Stage, rejection.Error.Code))
@@ -261,7 +280,7 @@ internal class RequestPipeline {
                     }
                 }
             }
-            await dispatch.CompleteAsync(request.Message, result, error,
+            await dispatch.CompleteAsync(connection, request.Message, result, error,
                 (body, notifications) -> connection.FinishInbound(id, lifetime, outbound, body, retained, notifications),
                 connection.LifetimeToken).ConfigureAwait(false)
         } finally {
@@ -270,7 +289,7 @@ internal class RequestPipeline {
         }
     }
 
-    private func InvokeAsync(connection ConnectionScope, request Request, lifetime InboundRequestLifetime,
+    private func InvokeAsync(connection ConnectionScope, request Request, dispatch RequestDispatch, lifetime InboundRequestLifetime,
         admission CancellationToken, token CancellationToken) Task[JsonElement] {
         let method = request.Method
         let router = engine.Router
@@ -282,7 +301,9 @@ internal class RequestPipeline {
         Reject(RequestStage.Admission, hooks.TokenGate?.Invoke(connection, request))
         let metadata = router.FindInbound(method)
         Reject(RequestStage.Admission, RequestAdmission.CheckAccess(connection, metadata))
-        if metadata != nil {
+        if metadata != nil && !connection.IsDirect {
+            Reject(RequestStage.Admission, RequestAdmission.CheckExperimental(connection, metadata,
+                request.Message.Parameters ?? default(JsonElement)))
             Reject(RequestStage.Admission, hooks.ExperimentalGate?.Invoke(connection, request, metadata))
         }
         Reject(RequestStage.Shutdown, RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, request))
@@ -296,6 +317,10 @@ internal class RequestPipeline {
             lifetime.EnterHandler(token)
             if method == ServerQueries.StatusMethod && engine.Queries != nil {
                 return engine.Queries.GetStatus(parameters, token)
+            }
+            if method == Handshake.Method && engine.Queries != nil && router.HasInboundBinding(method) {
+                dispatch.HandshakeReply = Handshake.Connect(connection, parameters, token)
+                return Task.FromResult(default(JsonElement))
             }
             if let result = hooks.DispatchLifecycle?.Invoke(connection, method, parameters, token) {
                 return result.Response
@@ -410,7 +435,7 @@ internal class RequestPipeline {
                 if kind.ValueKind == JsonValueKind.String && kind.GetString() == "client" { tasksSupported = true }
             }
         }
-        connection.RecordClient(info, tasksSupported)
+        connection.RecordClient(info, tasksSupported, Handshake.RequestsOptIn(parameters))
         return result
     }
 

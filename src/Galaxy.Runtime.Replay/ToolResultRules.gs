@@ -253,22 +253,18 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
                 if !path.Success {
                     return normalizeFreeText(inner)
                 }
-                var normalizedPath = NormalizeClearedPathsLinear(path.Value, knownPath: true)
-                if normalizedPath == path.Value {
-                    normalizedPath = ReplaceSessionInPath(path.Value, sessionPattern, state.WindowsSessionDirectory)
-                    if normalizedPath == path.Value {
-                        normalizedPath = ReplaceSessionInPath(path.Value, aliasedPattern, state.WindowsSessionDirectory)
-                    }
-                }
+                let normalizedPath = TryReplaceSessionInPath(path.Value, sessionPattern, state.WindowsSessionDirectory) ??
+                    TryReplaceSessionInPath(path.Value, aliasedPattern, state.WindowsSessionDirectory) ??
+                    NormalizeClearedPathsLinear(path.Value, knownPath: true)
                 return normalizeFreeText(inner.Substring(0, path.Index)) + normalizedPath +
                     normalizeFreeText(inner.Substring(path.Index + path.Length))
             })
         }, decodeNestedJson: true)
     }
 
-    private func ReplaceSessionInPath(path string, pattern Regex?, windows bool) string {
+    private func TryReplaceSessionInPath(path string, pattern Regex?, windows bool) string? {
         if pattern == nil {
-            return path
+            return nil
         }
         let quote = ReplayPathTokens.QuoteBefore(path, 1)
         let quoted = quote != '\0' && path.EndsWith(quote)
@@ -279,7 +275,7 @@ internal class ClearedToolResultPathRule : IReplayNormalizationRule {
         if !match.Success || match.Index != start || tailStart > end ||
            (tailStart < end && !ReplayPathTokens.IsSeparator(path[tailStart], windows) &&
             !ReplayPathTokens.IsSeparator(path[tailStart - 1], windows)) {
-            return path
+            return nil
         }
         let tail = path.Substring(tailStart, end - tailStart)
         let normalizedTail = if windows { tail.Replace('\\', '/') } else { tail }

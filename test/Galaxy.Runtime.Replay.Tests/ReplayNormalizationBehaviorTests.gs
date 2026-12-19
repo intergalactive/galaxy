@@ -341,6 +341,23 @@ public class ReplayNormalizationBehaviorTests {
     }
 
     @Fact
+    public func ConfiguredUnixSessionPreservesLiteralBackslashesInClearedOutputPaths() {
+        let session = "/checkout/session-state/s1"
+        for workdir in []string{"", "/checkout"} {
+            let options = ReplayNormalizationOptions(workingDirectory: workdir, sessionDirectory: session)
+            for name in []string{"copy\\1.txt", "copy/1.txt"} {
+                let path = "$session/cleared-results/$name"
+                let raw = InterfaceStrings.Format(StringKeys.S18_061,
+                    []StringSlot{StringSlot("path", path)})
+                let input = "<cleared_tool_result>\n" + raw + "\n</cleared_tool_result>"
+                let json = "{\"messages\":[{\"role\":\"tool\",\"content\":" + JsonValue.Create(input).ToJsonString() + "}]}"
+                Assert.Equal(input.Replace(path, ReplayPlaceholders.ClearedResultsPath + name),
+                    ReplayRequestNormalizer.NormalizeJson(json, options).Messages[0]!!["content"]!!.GetValue[string]())
+            }
+        }
+    }
+
+    @Fact
     public func RunningReadAgentSentencePreservesItsPeriodAfterRemovingADottedModel() {
         let fields = "agent_id: ext-1, agent_type: explore, status: running, description: Scan, elapsed: 3s, total_turns: 1"
         let bare = InterfaceStrings.Format(StringKeys.SX_045, 2, []StringSlot{StringSlot("status_text", fields)})

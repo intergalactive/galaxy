@@ -82,7 +82,9 @@ reflection.
      canonical spill and cleared-result paths and protocol closing tags are
      not treated as absolute input paths. Cleared-result notices recognize a
      configured session directory whether or not its workdir prefix is
-     already aliased. For catalog-shaped spill and cleared-result notices,
+     already aliased. In a cleared-result path slot, prefer the configured
+     session match over the generic matcher so Unix backslashes stay literal.
+     For catalog-shaped spill and cleared-result notices,
      use the complete path slot, including spaces, before token scanning
      or substituting configured session directories in free text.
      Tool arguments are traversed

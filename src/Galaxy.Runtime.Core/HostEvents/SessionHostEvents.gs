@@ -253,20 +253,24 @@ internal class SessionHostEvents : IDisposable {
     }
 
     private func RecheckRouting(retry RoutingRetry) {
-        lock gate {
-            if !Object.ReferenceEquals(routingRetry, retry) || !Object.ReferenceEquals(offered, retry.Attempt) { return }
-            if retry.Arming {
-                retry.FiredDuringArm = true
-                return
+        try {
+            lock gate {
+                if !Object.ReferenceEquals(routingRetry, retry) || !Object.ReferenceEquals(offered, retry.Attempt) { return }
+                if retry.Arming {
+                    retry.FiredDuringArm = true
+                    return
+                }
+                ClearRoutingRetryLocked()
+                if !UpdateDeadlineLocked(retry.Attempt.Delivery.Host) { return }
+                // A live writerless recipient still blocks the head; only GC needs this retry.
+                if !retry.Blocker.TryGetTarget(out _) {
+                    ScheduleLocked()
+                } else {
+                    ArmRoutingRetryLocked(retry.Attempt, retry.Blocker)
+                }
             }
-            ClearRoutingRetryLocked()
-            if !UpdateDeadlineLocked(retry.Attempt.Delivery.Host) { return }
-            // A live writerless recipient still blocks the head; only GC needs this retry.
-            if !retry.Blocker.TryGetTarget(out _) {
-                ScheduleLocked()
-            } else {
-                ArmRoutingRetryLocked(retry.Attempt, retry.Blocker)
-            }
+        } catch (error Exception) {
+            subscriber.ReportDeliveryFailure(error)
         }
     }
 

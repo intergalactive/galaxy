@@ -91,7 +91,9 @@ and the outbound writer and limits in [ADR-0022](0022-protocol-classifier-outbou
   have no outbound writer. Writer installation and attachment changes wake
   automatic session delivery. A coalesced recheck also notices collected writerless
   recipients without extending the deadline. The retry backs off early
-  timer callbacks on coarse clocks. Partial fan-out remembers
+  timer callbacks on coarse clocks. If a recheck callback cannot rearm its
+  timer, it reports the error and leaves the head pending for the next
+  routing change or registration. Partial fan-out remembers
   accepted writes by weak connection identity, so retry, live reattachment or
   re-registration does not duplicate those writes. A disconnected or detached
   connection no longer blocks handoff. Routing locks precede the delivery and

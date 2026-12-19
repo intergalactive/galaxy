@@ -32,11 +32,15 @@
   Scan each unhandled assignment value once for URL authorities, without
   looking for nested assignments in that fallback pass. Advance beyond a
   closing apostrophe only to mask userinfo in an authority that began inside
-  the value.
+  the value. Sweep whitespace- and quote-delimited tokens for missed userinfo
+  when a scheme delimiter, known proxy key or host port indicates a proxy.
+  Mask through the last `@`, even if an earlier match covered only part of the
+  userinfo.
   Union registered-secret and proxy spans before rewriting the text. Recheck
-  escaped process text and diagnostic slots before writing them. Check the
-  complete file and stderr lines for registered spellings that span parts of
-  the formatted record. If a diagnostic slot changes during its recheck, mask
+  escaped process text and diagnostic slots before writing them. The diagnostic
+  recheck only looks for registered spellings, since escaping changes token
+  boundaries. Check complete file and stderr lines for registered spellings
+  that span parts of the formatted record. If a diagnostic slot matches, mask
   it whole so it still decodes as a JSON string. Omit redacted session booleans
   from the structured envelope. If the serialized host payload contains a
   registered secret spelling, drop and count it rather than rewriting the JSON.
@@ -48,6 +52,8 @@
   The generic framing library retains its type-only trace diagnostics for
   callers that do not supply a runtime subscriber. The wrapper uses reviewed
   Core operations on its explicit process owner; it receives no friend access.
+  Standalone cleanup drains the stderr and file sinks it opened, including
+  when file logging is disabled.
 - File logging owns a background writer, startup retention pass and heartbeat.
   Use the directory lock for append, rotation, heartbeat and pruning. Inherit
   only an exact, rooted, canonical active path directly in the chosen directory.

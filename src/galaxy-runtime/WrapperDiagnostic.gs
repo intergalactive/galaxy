@@ -29,7 +29,7 @@ internal class WrapperDiagnostic {
         let text = if let name = slotName {
             let value = RuntimeCore.RedactDiagnostic(RuntimeHost.Process, slotValue)
             let escaped = Escape(value)
-            let safe = if escaped != value && RuntimeCore.RedactDiagnostic(RuntimeHost.Process, escaped) != escaped {
+            let safe = if escaped != value && RuntimeCore.HasRegisteredDiagnosticSecret(RuntimeHost.Process, escaped) {
                 RedactionFilter.Marker
             } else { escaped }
             InterfaceStrings.Format(Id, variant, []StringSlot{StringSlot(name, safe)})

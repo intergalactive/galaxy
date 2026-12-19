@@ -7,10 +7,13 @@ import System.Text.RegularExpressions
 
 internal shared class ProxyLogRedaction {
     private let assignmentNames HashSet[string] = BuildAssignmentNames()
-    private let assignmentPattern string = BuildAssignmentPattern()
+    private let keys string = BuildKeyPattern()
+    private let assignmentPattern string = "\\b" + keys + "\\s*[=:]\\s*" +
+        "(?:\"(?<value>[^\"]*)\"?|'(?<value>[^']*)'?|(?<value>[^\\s\"]*))"
     private let assignments Regex = Regex(assignmentPattern,
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
-    private const authorityPattern string = "(?<scheme>[A-Za-z][A-Za-z0-9+.-]*://)(?<authority>[^/\\s?#\"<>\\\\]*)"
+    private const schemePattern string = "[A-Za-z][A-Za-z0-9+.-]*://"
+    private const authorityPattern string = "(?<scheme>" + schemePattern + ")(?<authority>[^/\\s?#\"<>\\\\]*)"
     // Keep already-processed assignments intact in the authority pass.
     private let urls Regex = Regex(assignmentPattern + "|" + authorityPattern,
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
@@ -21,12 +24,23 @@ internal shared class ProxyLogRedaction {
     private let bare Regex = Regex("[^/\\s?#\"<>\\\\]*@[^/\\s?#\"<>\\\\]*",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
     private let port Regex = Regex(":[0-9]+[),;.!'\\]}]*\\z", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
+    private let tokens Regex = Regex("[^\\s\"']+", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
+    private let credentialPrefix Regex = Regex("\\A(?:" + keys + "=)?(?:;?" + schemePattern + ")?",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
+    // Keep an outer URL and its query key only if no userinfo precedes the nested assignment.
+    private let queryProxyPrefix Regex = Regex("\\A" + schemePattern + "[^@/?#]+/[^@?#]*\\?(?:[^@#]*&)?"
+        + keys + "=(?:" + schemePattern + ")?",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
+    private let hostPort Regex = Regex("\\A@(?:\\[[^\\]\\s]+\\]|[^\\s:/?&#,;@]+):[0-9]+",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
 
     internal func Scan(text string, pass RedactionPass, offset int32) int32 {
         if !text.Contains('@') { return 0 }
         let handled = HashSet[int32]()
         ScanAssignments(text, pass, offset, handled)
-        return ScanAuthorities(text, pass, offset, handled)
+        let fallbackChars = ScanAuthorities(text, pass, offset, handled)
+        SweepTokens(text, pass, offset)
+        return fallbackChars
     }
 
     internal func IsProxyField(name string) bool ->
@@ -46,11 +60,29 @@ internal shared class ProxyLogRedaction {
         return names
     }
 
-    private func BuildAssignmentPattern() string {
-        let keys = List[string]()
-        for name in assignmentNames { keys.Add(Regex.Escape(name)) }
-        return "\\b(?:" + string.Join("|", keys) + ")\\s*[=:]\\s*" +
-            "(?:\"(?<value>[^\"]*)\"?|'(?<value>[^']*)'?|(?<value>[^\\s\"]*))"
+    private func BuildKeyPattern() string {
+        let names = List[string]()
+        for name in assignmentNames { names.Add(Regex.Escape(name)) }
+        return "(?:" + string.Join("|", names) + ")"
+    }
+
+    private func SweepTokens(text string, pass RedactionPass, offset int32) {
+        for match in tokens.Matches(text) {
+            let token = match.Value
+            let at = token.LastIndexOf('@')
+            if at <= 0 { continue }
+            if !token.Contains("://", StringComparison.Ordinal) &&
+                !ContainsProxyKey(token) && !hostPort.IsMatch(MemoryExtensions.AsSpan(token, at)) { continue }
+            let start = Math.Max(credentialPrefix.Match(token).Length, queryProxyPrefix.Match(token).Length)
+            if start < at { pass.Mask(offset + match.Index + start, offset + match.Index + at) }
+        }
+    }
+
+    private func ContainsProxyKey(token string) bool {
+        for name in assignmentNames {
+            if token.Contains(name, StringComparison.OrdinalIgnoreCase) { return true }
+        }
+        return false
     }
 
     private func ScanAssignments(text string, pass RedactionPass, offset int32, handled HashSet[int32]) {

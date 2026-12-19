@@ -13,13 +13,19 @@ public shared class RuntimeCore {
 
     public func RedactDiagnostic(process ProcessScope, text string) string -> process.Redaction.RedactLogText(text)
 
+    public func HasRegisteredDiagnosticSecret(process ProcessScope, text string) bool ->
+        process.Redaction.HasRegisteredMatch(text)
+
     public func OpenStandaloneLogging(process ProcessScope, dataDirectory string, logDirectory string?,
                                       level RuntimeLogLevel?, stderr TextWriter, clock TimeProvider) Func[Task]? {
         let logging = process.Logging
         logging.SetCeiling(RuntimeLogLevels.Resolve(level))
-        let _ = logging.TryRegisterStderr(stderr)
         let _ = logging.TryConfigureFile(dataDirectory, logDirectory, false, EnvironmentKnobRegistry.Process, clock, out let file)
-        if let sink = file { return () -> sink.StopAsync() }
-        return nil
+        let ownsStderr = logging.TryRegisterStderr(stderr)
+        if file == nil && !ownsStderr { return nil }
+        return () -> {
+            let stderrCompletion = if ownsStderr { logging.StopStderrAsync() } else { Task.CompletedTask }
+            return if let sink = file { Task.WhenAll(stderrCompletion, sink.StopAsync()) } else { stderrCompletion }
+        }
     }
 }

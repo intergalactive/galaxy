@@ -127,6 +127,7 @@ public class ProcessLoggingTests {
                 "\"FTP_PROXY\":\"[\\\"ftp-field-canary@ftp.example\\\",[\\\"nested-array-canary@nested-array.example\\\"]]\"," +
                 "\"HTTPS_PROXY\":\"//u:scheme-relative-canary@relative.example\"," +
                 "\"HTTP_PROXY\":\"\\\"decoded-canary@nested.example\\\"\"," +
+                "\"detail\":\"alice:HTTP_PROXY=opaque@field-proxy.example:123\"," +
                 "\"https://u:overlap-pass@overlap-host.field\":\"overlap key\"}")
             logger.Write(RuntimeLogLevel.Info, "test " + secret,
                 "value " + secret + " proxy https://user:pw-canary@proxy.example:123" +
@@ -141,6 +142,7 @@ public class ProcessLoggingTests {
                 " HTTP_PROXY='unset';https://after-assignment-canary@proxy.example" +
                 " HTTP_PROXY='http://unset';https://after-authority-canary@proxy.example" +
                 " FTP_PROXY=http://u:amp&comma,canary@punctuation.example" +
+                " alice:HTTP_PROXY=opaque@proxy.example:123" +
                 " overlap https://u:overlap-pass@overlap-host.message", fields, engine)
             var output string
             if file != nil {
@@ -187,6 +189,10 @@ public class ProcessLoggingTests {
             Assert.Contains("HTTP_PROXY='http://unset';https://******@proxy.example", message)
             Assert.DoesNotContain("after-assignment-canary", message)
             Assert.DoesNotContain("after-authority-canary", message)
+            Assert.Contains(" ******@proxy.example:123", message)
+            Assert.Contains("\"detail\":\"******@field-proxy.example:123\"", output)
+            Assert.DoesNotContain("alice", output)
+            Assert.DoesNotContain("opaque", output)
             Assert.Contains("FTP_PROXY=http://******@punctuation.example", output)
             Assert.Contains("\"ALL_PROXY\":\"http://******@all.example\"", output)
             Assert.Contains("http://******@ftp.example", output)
@@ -214,6 +220,38 @@ public class ProcessLoggingTests {
             Assert.Equal(0, logger.DroppedCount)
             return output
         })
+    }
+
+    @Fact
+    public async func StandaloneCleanupDrainsStderrWithoutAFileSink() Task {
+        using let dir = TestTempDirectory("standalone-stderr")
+        let process = NewProcess()
+        using let release = ManualResetEventSlim()
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let writer = ActionWriter((line string) -> {
+            if line.Contains("first", StringComparison.Ordinal) {
+                let _ = entered.TrySetResult()
+                release.Wait()
+            }
+        })
+        // Disable file setup independently of the launcher environment.
+        let close = RuntimeCore.OpenStandaloneLogging(process, dir.Path, nil, RuntimeLogLevel.None, writer, TimeProvider.System)
+        Assert.NotNull(close)
+        let stop = close!!
+        process.Logging.SetCeiling(RuntimeLogLevel.Info)
+        process.Logging.Write(RuntimeLogLevel.Info, "test", "first")
+        try {
+            await entered.Task.WaitAsync(watchdog)
+            process.Logging.Write(RuntimeLogLevel.Info, "test", "queued")
+            let completion = stop()
+            Assert.False(completion.IsCompleted)
+            release.Set()
+            await completion.WaitAsync(watchdog)
+            Assert.Equal(2, writer.Written)
+        } finally {
+            release.Set()
+            await process.Logging.StopStderrAsync().WaitAsync(watchdog)
+        }
     }
 
     @Fact

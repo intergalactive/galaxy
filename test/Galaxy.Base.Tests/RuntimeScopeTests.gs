@@ -254,10 +254,11 @@ public class RuntimeScopeTests {
         var close Task? = nil
         try {
             await entered.Task.WaitAsync(TestLiveness.Watchdog)
-            session.Dispose()
+            await TestLiveness.RunDedicated(() -> session.Dispose()).WaitAsync(TestLiveness.Watchdog)
             Assert.False(attachment.IsAttached)
             Assert.True(session.Tasks.Token.IsCancellationRequested)
-            close = engine.DisposeAsync(ManualTimeProvider()).AsTask()
+            close = await TestLiveness.RunDedicated[Task](
+                () -> engine.DisposeAsync(ManualTimeProvider()).AsTask()).WaitAsync(TestLiveness.Watchdog)
             Assert.False(close.IsCompleted)
         } finally {
             let _ = release.TrySetResult()

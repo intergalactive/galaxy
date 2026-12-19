@@ -75,10 +75,12 @@ internal class ManualStepWaiter : IStepWaiter {
     private let tcs TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     private let entered TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     internal var RequestedStep string? = nil
+    internal var RequestedToken CancellationToken
     internal prop Requested Task -> entered.Task
 
     public func WaitForStepAsync(step string, token CancellationToken) Task {
         RequestedStep = step
+        RequestedToken = token
         let _ = entered.TrySetResult()
         return tcs.Task.WaitAsync(token)
     }
@@ -608,16 +610,17 @@ public class PeerEntryTests {
         let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> run2)
     }
 
-    private class StepPollClock : TimeProvider {
+    private class TimerObservingClock : TimeProvider {
         internal let Inner ManualTimeProvider = ManualTimeProvider()
-        internal let Armed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let Armed TaskCompletionSource[TimeSpan] =
+            TaskCompletionSource[TimeSpan](TaskCreationOptions.RunContinuationsAsynchronously)
 
         public override prop TimestampFrequency int64 -> Inner.TimestampFrequency
         public override func GetTimestamp() int64 -> Inner.GetTimestamp()
 
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
             let timer = Inner.CreateTimer(callback, state, dueTime, period)
-            let _ = Armed.TrySetResult()
+            let _ = Armed.TrySetResult(dueTime)
             return timer
         }
     }
@@ -628,7 +631,7 @@ public class PeerEntryTests {
         let stateFile = dir.ChildPath("state.ndjson")
         File.WriteAllText(stateFile, "{\"step\":\"other\",\"outcome\":{\"kind\":\"result\",\"step\":\"other\",\"value\":1}}\n")
 
-        let clock = StepPollClock()
+        let clock = TimerObservingClock()
         let pollInterval = TimeSpan.FromMilliseconds(50)
         let tailer = StepStateTailer(stateFile, clock, pollInterval)
         using let harness = InMemoryPeerHarness()
@@ -637,7 +640,7 @@ public class PeerEntryTests {
         using let caller = CancellationTokenSource()
         let run = engine.RunAsync(PeerJson.Parse("[{\"wait\":{\"step\":\"target\"}}]"), caller.Token)
         try {
-            await clock.Armed.Task.WaitAsync(TimeSpan.FromSeconds(30))
+            let _ = await clock.Armed.Task.WaitAsync(TimeSpan.FromSeconds(30))
             Assert.False(run.IsCompleted)
             File.AppendAllText(stateFile, ",\"step\":\"target\",\"value\":2}}\n")
             clock.Inner.Advance(pollInterval)
@@ -1102,20 +1105,24 @@ public class PeerEntryTests {
     public async func WaitStep_ExpiresAtThePeerDeadlineAfterClosingTransport() Task {
         using let harness = InMemoryPeerHarness()
         let waiter = ManualStepWaiter()
-        let clock = ManualTimeProvider()
+        let clock = TimerObservingClock()
         let engine = PeerEngine(FixtureValidator(), harness.Transport, waiter, clock, true)
         let script = PeerJson.Parse("[{\"closeTransport\":{}},{\"wait\":{\"step\":\"stalled\"}}]")
         var watchdogFired = false
-        using let watchdog = clock.CreateTimer(_ -> { watchdogFired = true }, nil,
+        using let watchdog = clock.Inner.CreateTimer(_ -> { watchdogFired = true }, nil,
             Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan)
         let hangGuard = TimeSpan.FromSeconds(30)
         let run = PeerLifetime.RunAsync(engine, script, 200, watchdog, clock)
         try {
             await waiter.Requested.WaitAsync(hangGuard)
             Assert.Equal("stalled", waiter.RequestedStep)
-            clock.Advance(TimeSpan.FromMilliseconds(199))
+            Assert.Equal(TimeSpan.FromMilliseconds(200), await clock.Armed.Task.WaitAsync(hangGuard))
+            Assert.True(waiter.RequestedToken.CanBeCanceled)
+            clock.Inner.Advance(TimeSpan.FromMilliseconds(199))
+            Assert.False(waiter.RequestedToken.IsCancellationRequested)
             Assert.False(run.IsCompleted)
-            clock.Advance(TimeSpan.FromMilliseconds(1))
+            clock.Inner.Advance(TimeSpan.FromMilliseconds(1))
+            Assert.True(waiter.RequestedToken.IsCancellationRequested)
             let error = await Assert.ThrowsAsync[TimeoutException](() -> run).WaitAsync(hangGuard)
             Assert.Contains("peer timed out after 200 ms", error.Message, StringComparison.Ordinal)
             Assert.False(watchdogFired)

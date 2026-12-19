@@ -20,9 +20,11 @@ public class CommitGateTests {
             Assert.Fail("A closed gate ran a new side effect.")
             return Task.CompletedTask
         }
-        let queued = gate.TryCommitAsync(forbidden, CancellationToken.None)
+        var queued Task[bool]
         var wait Task
         try {
+            queued = await TestLiveness.RunDedicated[Task[bool]](
+                () -> gate.TryCommitAsync(forbidden, CancellationToken.None)).WaitAsync(TestLiveness.Watchdog)
             Assert.False(queued.IsCompleted)
             gate.Close()
             gate.Close()

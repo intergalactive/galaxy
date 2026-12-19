@@ -7,6 +7,7 @@ import System.Globalization
 import System.IO
 import System.Text.RegularExpressions
 import System.Threading
+import System.Threading.Tasks
 
 internal class ProcessLogFiles {
     internal const SegmentBytes int32 = 10 * 1024 * 1024
@@ -16,8 +17,10 @@ internal class ProcessLogFiles {
     private let directory string
     private let lockDelay Action[TimeSpan]
     private let inheritedPath string?
+    private let initialized TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var activePath string? = nil
     internal prop ActivePath string -> activePath ?? throw DirectoryNotFoundException()
+    internal prop Initialization Task -> initialized.Task
 
     internal init(dataDirectory string, logDirectory string?, inheritedPath string?, clock TimeProvider,
                   lockDelay Action[TimeSpan]? = nil, createDirectory bool = true) {
@@ -67,6 +70,7 @@ internal class ProcessLogFiles {
         }
         File.SetLastWriteTimeUtc(path, now.UtcDateTime)
         activePath = path
+        initialized.SetResult()
         return true
     }
 

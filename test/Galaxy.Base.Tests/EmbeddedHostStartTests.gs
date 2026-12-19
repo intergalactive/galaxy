@@ -346,6 +346,23 @@ public class EmbeddedHostStartTests {
         }
     }
 
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public async func DisposeDrainsTheLogFromAFailingFinalizer(startWithSyncDispose bool) Task {
+        using let temp = TestTempDirectory("embedded-dispose-logging")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(LoggingFinalizer(fail: true)))
+        using let stderr = StringWriter()
+        let id = await Start(process, []string{"--data-dir=$data"}, stderr)
+        Assert.NotEqual(0U, id)
+        let engine = process.FindServer(id)!!
+        if startWithSyncDispose { engine.Dispose() }
+        let error = await Assert.ThrowsAsync[InvalidOperationException](() -> engine.DisposeAsync().AsTask().WaitAsync(limit))
+        Assert.Equal("embedded finalizer failure", error.Message)
+        Assert.Contains("embedded finalizer log", stderr.ToString(), StringComparison.Ordinal)
+    }
+
     @OsTheory(TestOs.Windows, "Exercises Windows environment key canonicalization.")
     @InlineData("info")
     @InlineData("error")
@@ -474,13 +491,13 @@ public class EmbeddedHostStartTests {
         public func RegisterNativeHandlers(registry NativeHandlerRegistry) -> onRegister()
     }
 
-    private class LoggingFinalizer : SessionHost, IHostProtocolEngine {
+    private class LoggingFinalizer(fail bool = false) : SessionHost, IHostProtocolEngine {
         public prop FeatureId string -> "launch-finalizer-test"
         public func CreateSessionHost() SessionHost -> this
 
         internal override func FinalizeServerShutdownAsync(engine EngineScope) Task {
             engine.Process.Logging.Write(RuntimeLogLevel.Info, "embedded.test", "embedded finalizer log")
-            return Task.CompletedTask
+            return if fail { Task.FromException(InvalidOperationException("embedded finalizer failure")) } else { Task.CompletedTask }
         }
     }
 }

@@ -444,6 +444,31 @@ public class ProcessLoggingTests {
     }
 
     @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func RetentionWaitsForALateLogDirectoryToBeInitialized(append bool) Task {
+        using let dir = TestTempDirectory("logging-retention-late-directory")
+        let clock = ManualTimeProvider(DateTimeOffset.UnixEpoch.AddDays(20))
+        let logDir = dir.ChildPath("logs")
+        let files = ProcessLogFiles(dir.Path, logDir, nil, clock, createDirectory: false)
+        let activation = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let sink = ProcessFileLogSink(files, clock, () -> {}, _ -> false, activation.Task)
+        var old = ""
+        try {
+            Assert.False(Directory.Exists(logDir))
+            let _ = Directory.CreateDirectory(logDir)
+            old = Seed(logDir, "process-1000-4321.log", clock.GetUtcNow().AddDays(-9))
+            activation.SetResult(true)
+            if append { Assert.True(sink.TryOffer("first append\n")) }
+        } finally {
+            let _ = activation.TrySetResult(false)
+            await sink.StopAsync().WaitAsync(TimeSpan.FromSeconds(5))
+        }
+        Assert.Equal(!append, File.Exists(old))
+        if append { Assert.Equal("first append\n", File.ReadAllText(files.ActivePath)) }
+    }
+
+    @Theory
     @InlineData(true)
     @InlineData(false)
     public func OversizedBatchEndsWithTheMarkerInsideTheSegment(multibyte bool) {

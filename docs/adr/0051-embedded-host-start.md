@@ -48,15 +48,17 @@ transport switches or process lifecycle.
   `none`. File-sink setup failures emit S01-027 and startup continues without
   file logging. A missing directory is never created by embedded startup;
   the file sink can initialize when the launcher supplies it. Only a
-  constructed engine publishes the staged sinks and level and enables their
-  background file maintenance. Logging is committed outside the registry lock;
+  constructed engine publishes the staged sinks and level. Retention waits
+  for no-link directory initialization, which can occur on a later append.
+  Logging is committed outside the registry lock;
   lookups hide reserved IDs until that commit completes. Embedded and
   standalone log setup reserve sink slots before doing filesystem work
   outside the logging lock. Failed construction releases sink reservations
   before returning and leaves the previous logger unchanged. Embedded engine
-  cleanup drains the sinks that startup registered. Explicit host shutdown
-  drains them after host finalization and the event flush. The existing executable's
-  serving and shutdown integration remain separate.
+  cleanup drains the sinks that startup registered after host finalization,
+  even on failure. Explicit host shutdown also flushes host events before
+  draining the sinks. The executable's serving and shutdown integration
+  remain separate.
 
 ## Spec gaps and conservative choices
 

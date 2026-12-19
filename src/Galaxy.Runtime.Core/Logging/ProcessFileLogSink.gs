@@ -31,7 +31,6 @@ internal class ProcessFileLogSink {
         this.files = files
         this.clock = clock
         this.dropped = dropped
-        retentionActive = activation == nil
         heartbeat = clock.CreateTimer((_) -> Touch(), nil, heartbeatInterval, heartbeatInterval)
         worker = HostEventWorkers.Start(() -> Task.Run(DrainAsync))
         prune = HostEventWorkers.Start(() -> Task.Run(() -> PruneWhenActiveAsync(pidAlive, activation)))
@@ -65,6 +64,10 @@ internal class ProcessFileLogSink {
 
     private async func PruneWhenActiveAsync(pidAlive Func[int32, bool], activation Task[bool]?) Task {
         if activation != nil && !await activation.ConfigureAwait(false) { return }
+        let initialized = files.Initialization
+        // Stopping a sink that never appended must not wait for a directory to appear.
+        let completed = await Task.WhenAny(initialized, worker).ConfigureAwait(false)
+        if Object.ReferenceEquals(completed, worker) && !initialized.IsCompletedSuccessfully { return }
         Volatile.Write(ref retentionActive, true)
         files.Prune(pidAlive)
     }

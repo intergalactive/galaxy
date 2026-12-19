@@ -38,7 +38,6 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     private let hostLogging StagedHostLogging?
     // Guarded by the process registry gate.
     internal var IsPublished bool = false
-    private var loggingClose Task = Task.CompletedTask
     internal let State ScopeSlots = ScopeSlots()
     internal let SessionGate object = Object()
     private let ownedWork OwnedTaskDomain = OwnedTaskDomain()
@@ -296,13 +295,18 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         rejectionClose.SetResult(Requests.Stop())
         directConnection?.Dispose()
         Process.CloseEngine(this, connections, drainHostEvents: flushHostEvents)
-        if !flushHostEvents { loggingClose = StopLoggingAsync() }
         connectionClose.SetResult(SnapshotConnectionDrains())
         return closing
     }
 
-    private func StopLoggingAsync() Task ->
-        if let registration = hostLogging { Process.Logging.StopHostLoggingAsync(registration) } else { Task.CompletedTask }
+    private func StartLoggingClose() Task {
+        try {
+            if let registration = hostLogging { return Process.Logging.StopHostLoggingAsync(registration) }
+            return Task.CompletedTask
+        } catch (error Exception) {
+            return Task.FromException(error)
+        }
+    }
 
     public func Dispose() {
         if finalizerContext.Value { return }
@@ -341,8 +345,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     private func StartFinalization(sessions List[SessionScope], flushHostEvents bool) Task {
-        if flushHostEvents { return FinishHostCloseAsync(FinalizeHostAsync(sessions)) }
-        return FinalizeHostAsync(sessions)
+        let finalizing = CaptureFinalizationFailureAsync(FinalizeHostAsync(sessions), flushHostEvents)
+        return FinishHostCloseAsync(finalizing)
     }
 
     private func CaptureClose(sessions List[SessionScope], finalization Task) CloseSnapshot {
@@ -368,13 +372,24 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         await Process.SessionHost.FinalizeServerShutdownAsync(this).ConfigureAwait(false)
     }
 
-    private async func FinishHostCloseAsync(finalizing Task) Task {
-        let finalizerFailure = await CaptureCloseFailureAsync(finalizing).ConfigureAwait(false)
-        let flushFailure = await CaptureCloseFailureAsync(ReleaseHostEventsAsync(StartHostEventsFlush())).ConfigureAwait(false)
-        let loggingFailure = await CaptureCloseFailureAsync(StopLoggingAsync()).ConfigureAwait(false)
-        finalizerFailure?.Throw()
-        flushFailure?.Throw()
+    private async func FinishHostCloseAsync(finalizing Task[ExceptionDispatchInfo?]) Task {
+        var failure ExceptionDispatchInfo?
+        var logging Task
+        try {
+            failure = await finalizing.ConfigureAwait(false)
+        } finally {
+            logging = StartLoggingClose()
+        }
+        let loggingFailure = await CaptureCloseFailureAsync(logging).ConfigureAwait(false)
+        failure?.Throw()
         loggingFailure?.Throw()
+    }
+
+    private async func CaptureFinalizationFailureAsync(finalizing Task, flushHostEvents bool) Task[ExceptionDispatchInfo?] {
+        let failure = await CaptureCloseFailureAsync(finalizing).ConfigureAwait(false)
+        if !flushHostEvents { return failure }
+        let flushFailure = await CaptureCloseFailureAsync(ReleaseHostEventsAsync(StartHostEventsFlush())).ConfigureAwait(false)
+        return failure ?? flushFailure
     }
 
     private func StartHostEventsFlush() Task {
@@ -404,7 +419,6 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     private async func JoinCloseDrainsAsync(closing CloseSnapshot, clock TimeProvider) Task {
         let connections = await connectionClose.Task.ConfigureAwait(false)
         await Task.WhenAll(
-            loggingClose,
             rejectionClose.Task.Unwrap(),
             Task.WhenAll(connections),
             Task.WhenAll(closing.Sessions.Select(session -> session.DisposeAsync(clock).AsTask())),

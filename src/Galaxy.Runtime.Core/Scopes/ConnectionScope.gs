@@ -38,6 +38,7 @@ internal class ConnectionScope : IDisposable {
     internal prop IsDirect bool -> ConnectionId == 0U
     internal let Authenticated bool
     internal let TokenRequired bool
+    private prop PassesTokenGate bool -> !TokenRequired || Authenticated
     internal let IsExtension bool
     internal let Transport ConnectionTransport
     internal let SupervisedHost bool
@@ -143,7 +144,7 @@ internal class ConnectionScope : IDisposable {
                 if closed || callbackInputClosed || !framedWriterBound {
                     throw StructuredRequestException(RequestAdmission.Inactive(ConnectionId))
                 }
-                if TokenRequired && !Authenticated {
+                if !PassesTokenGate {
                     throw StructuredRequestException(RequestErrorEnvelope(
                         RequestErrorCode.AuthenticationRequired, "AUTHENTICATION_REQUIRED", nil))
                 }
@@ -433,11 +434,11 @@ internal class ConnectionScope : IDisposable {
     internal prop IsHostEventAddressLive bool -> !IsDirect && !Volatile.Read(in closed)
 
     internal prop CanReceiveHostEvents bool ->
-        IsHostEventAddressLive && Volatile.Read(in writer)?.IsAccepting != false
+        IsHostEventAddressLive && PassesTokenGate && Volatile.Read(in writer)?.IsAccepting != false
 
     internal func EnqueueHostEvent(body ReadOnlyMemory[uint8]) {
         lock Engine.SessionGate {
-            if IsDirect || closed || Engine.IsClosingLocked { return }
+            if IsDirect || closed || Engine.IsClosingLocked || !PassesTokenGate { return }
             if let current = writer {
                 let _ = current.TryEnqueueBestEffort(body)
             } else {
@@ -449,7 +450,7 @@ internal class ConnectionScope : IDisposable {
     // Called with Engine.SessionGate held, so readiness and attachment are tested for the same recipient.
     internal func HandoffHostEventLocked(session SessionScope, body ReadOnlyMemory[uint8], clock TimeProvider?,
                                          start int64) HostEventWriterHandoff {
-        if closed || !attachments.ContainsKey(session) { return HostEventWriterHandoff.NotRecipient }
+        if closed || !PassesTokenGate || !attachments.ContainsKey(session) { return HostEventWriterHandoff.NotRecipient }
         let current = writer
         if current == nil { return HostEventWriterHandoff.BeforeWriter }
         if !current.IsAccepting { return HostEventWriterHandoff.NotRecipient }

@@ -24,7 +24,8 @@ and the outbound writer and limits in [ADR-0022](0022-protocol-classifier-outbou
   publication enforce the same origin rules as the process bus. Scoped
   events also require the owning engine and use live connection/session
   identity, not just public IDs. Retry and handoff continue already-admitted
-  work without consulting the timer or consumer's origin. The pump
+  work without consulting the timer or consumer's origin. Request handlers
+  enter their engine's host-event origin before publishing. The pump
   belongs to the engine's shared task domain. The pump and connection
   writer start without inheriting the caller's request context and install
   the owning engine's origin before running callbacks. If writer context
@@ -41,7 +42,8 @@ and the outbound writer and limits in [ADR-0022](0022-protocol-classifier-outbou
   notification, startup registers it for outbound lookup and feature discovery
   ([ADR-0027](0027-generated-router-and-native-handler-registry.md)).
   Both engine and session queues require that bound route for wire host
-  events. In-process logs do not require a wire route.
+  events. Token-required transports receive wire events only after
+  authentication. In-process logs do not require a wire route or a token.
   Session queues accept only events for their exact owning session. Session
   scope requires an attachment; connection scope addresses one live
   connection. Public session IDs are well-formed Unicode
@@ -80,7 +82,9 @@ and the outbound writer and limits in [ADR-0022](0022-protocol-classifier-outbou
   retains the unsent head and everything after it. Re-registration installs a
   fresh delivery lifetime and reoffers the retained work in order. Stale
   delivery handles cannot hand off retained events. Replacement checks the
-  deadline even if its timer callback has not run. Session cancellation closes
+  deadline even if its timer callback has not run. A watchdog arm or rearm
+  failure is reported and fences only the registration that still owns
+  the pending head. Session cancellation closes
   the offers and fences writer admission without marking a delivery failure.
 - A live addressed connection that has not installed its first writer leaves
   the event pending. The connection buffers its addressed and global events
@@ -99,8 +103,8 @@ and the outbound writer and limits in [ADR-0022](0022-protocol-classifier-outbou
   automatic session delivery. Close reports failed wakeups without interrupting
   detachment or the connection drain. A coalesced recheck also notices
   collected writerless recipients without extending the deadline. The retry
-  backs off early timer callbacks on coarse clocks. If a recheck callback cannot rearm its
-  timer, it reports the error and leaves the head pending for the next
+  backs off early timer callbacks on coarse clocks. If its timer cannot be
+  armed or rearmed, it reports the error and leaves the head pending for the next
   routing change or registration. Partial fan-out remembers
   accepted writes by weak connection identity, so retry, live reattachment or
   re-registration does not duplicate those writes. A disconnected or detached

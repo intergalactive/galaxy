@@ -211,17 +211,21 @@ internal class SessionHostEvents : IDisposable {
 
     private func FailLocked(host SessionHostRegistration) {
         host.Failed = true
-        ClearDeadlineLocked()
-        ClearRoutingRetryLocked()
         host.CloseOffers()
         if let delivery = offered {
             let _ = delivery.State.TryTransition(HostEventAcknowledgement.Disconnected)
         }
+        try {
+            ClearDeadlineLocked()
+        } finally {
+            ClearRoutingRetryLocked()
+        }
     }
 
     private func ClearDeadlineLocked() {
-        deadline?.Dispose()
+        let current = deadline
         deadline = nil
+        current?.Dispose()
     }
 
     private func ClearRoutingRetryLocked() {
@@ -242,9 +246,9 @@ internal class SessionHostEvents : IDisposable {
                 () -> RecheckRouting(retry), onCallbackFailure: error -> HandleRoutingRetryFailure(retry, error))
             retry.Deadline = deadline
             deadline.Arm()
-        } catch (Exception) {
-            if Object.ReferenceEquals(routingRetry, retry) { ClearRoutingRetryLocked() }
-            rethrow
+        } catch (error Exception) {
+            HandleRoutingRetryFailure(retry, error)
+            return
         }
         // A clock advance during Arm can expire the retry before Arm returns.
         retry.Arming = false
@@ -289,13 +293,28 @@ internal class SessionHostEvents : IDisposable {
         subscriber.ReportDeliveryFailure(error)
     }
 
+    private func OwnsPendingHeadLocked(host SessionHostRegistration, entry PendingEvent) bool ->
+        Object.ReferenceEquals(registration, host) && pending.TryPeek(out let head) &&
+        Object.ReferenceEquals(head, entry)
+
     private func CheckDeadline(host SessionHostRegistration, entry PendingEvent) {
         lock gate {
-            if Object.ReferenceEquals(registration, host) && pending.TryPeek(out let head) &&
-               Object.ReferenceEquals(head, entry) {
+            if OwnsPendingHeadLocked(host, entry) {
                 let _ = UpdateDeadlineLocked(host)
             }
         }
+    }
+
+    private func HandleDeadlineFailure(host SessionHostRegistration, entry PendingEvent, error Exception) {
+        try {
+            lock gate {
+                if OwnsPendingHeadLocked(host, entry) && !host.Failed { FailLocked(host) }
+            }
+        } catch (cleanupError Exception) {
+            subscriber.ReportDeliveryFailure(AggregateException(error, cleanupError))
+            return
+        }
+        subscriber.ReportDeliveryFailure(error)
     }
 
     private func UpdateDeadlineLocked(host SessionHostRegistration) bool {
@@ -310,10 +329,15 @@ internal class SessionHostEvents : IDisposable {
                 return false
             }
             if deadline == nil {
-                let timer = BudgetDeadline(clock, start, budget, () -> CheckDeadline(host, entry))
+                let timer = BudgetDeadline(clock, start, budget, () -> CheckDeadline(host, entry),
+                    onCallbackFailure: error -> HandleDeadlineFailure(host, entry, error))
                 deadline = timer
-                timer.Arm()
-                return !host.Failed && !closed
+                try {
+                    timer.Arm()
+                } catch (error Exception) {
+                    HandleDeadlineFailure(host, entry, error)
+                }
+                return !host.Failed && !closed && OwnsPendingHeadLocked(host, entry)
             }
         }
         return true

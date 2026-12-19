@@ -216,6 +216,45 @@ public class HostEventTests {
     }
 
     @Fact
+    public async func WireHostEventsRequireTheTransportTokenButLogsDoNot() Task {
+        let process = NewProcess()
+        await using let engine = process.OpenEngine(Launch(), captureHostLogs: true)
+        using let blocked = engine.OpenConnection(transport: ConnectionTransport.WebSocket)
+        using let tokenless = engine.OpenConnection()
+        using let authorized = engine.OpenConnection(authenticated: true, tokenRequired: true)
+        let event = HostEvent("file_watch", JsonElement.Parse("1"), nil, blocked)
+        Assert.False(process.HostEvents.TryPublish(event))
+        Assert.True(process.HostEvents.TryPublish(HostEvent("file_watch", JsonElement.Parse("2"))))
+        await PumpBarrier(engine)
+
+        let blockedFrames = Capture(blocked)
+        let tokenlessFrames = Capture(tokenless)
+        let authorizedFrames = Capture(authorized)
+        Assert.False(process.HostEvents.TryPublish(event))
+        Assert.True(process.HostEvents.TryPublish(HostEvent("file_watch", JsonElement.Parse("3"))))
+        Assert.True(process.HostEvents.TryPublish(HostEvent("log", JsonElement.Parse("\"record\""), nil, blocked)))
+        let record = await engine.HostEvents.LogRecords!!.ReadAsync().AsTask().WaitAsync(watchdog)
+        Assert.Equal(int64(blocked.ConnectionId), record.Scope.ConnectionId)
+
+        using let session = engine.OpenSession(CancellationToken.None)
+        using let deniedAttachment = blocked.AttachSession(session)
+        using let tokenlessAttachment = tokenless.AttachSession(session)
+        using let authorizedAttachment = authorized.AttachSession(session)
+        using let host = session.HostEvents.Register(false, true)
+        Assert.True(session.TryPublishHostEvent("task_transition", JsonElement.Parse("4")))
+        let offer = await NextOffer(host)
+        Assert.Equal(SessionHostHandoff.Acknowledged, offer.Handoff())
+        let _ = blocked.RequestOutput.Complete()
+        await blocked.RequestOutput.Completion.WaitAsync(watchdog)
+        Assert.False(blockedFrames.TryRead(out _))
+        for frames in []ChannelReader[ReadOnlyMemory[uint8]]{tokenlessFrames, authorizedFrames} {
+            for value in []int32{2, 3, 4} {
+                Assert.Equal(value, (await Next(frames)).GetProperty("payload").GetInt32())
+            }
+        }
+    }
+
+    @Fact
     public async func ConnectionLogRequiresALiveAddressButDoesNotRequireAWriter() Task {
         let process = NewProcess()
         await using let engine = process.OpenEngine(Launch(), captureHostLogs: true)
@@ -881,6 +920,75 @@ public class HostEventTests {
         using let replacement = session.HostEvents.Register(true, true)
         let replay = await NextOffer(replacement)
         Assert.Equal(oversized.GetRawText(), replay.Event.Payload.GetRawText())
+    }
+
+    @Fact
+    public async func FirstRoutingRetryArmFailurePreservesTheHeadAndEarlierFanout() Task {
+        let clock = DeferredTimerClock()
+        let process = NewProcess()
+        await using let engine = process.OpenEngine(Launch(), clock: clock)
+        using let session = engine.OpenSession(CancellationToken.None)
+        using let host = session.HostEvents.Register(false)
+        using let ready = engine.OpenConnection()
+        using let late = engine.OpenConnection()
+        using let readyAttachment = ready.AttachSession(session)
+        using let lateAttachment = late.AttachSession(session)
+        let readyFrames = Capture(ready)
+        var rejected = false
+        clock.BeforeNextTimerCreation(() -> {
+            rejected = true
+            throw InvalidOperationException("Routing retry timer unavailable.")
+        })
+        Assert.True(session.TryPublishHostEvent("task_transition", JsonElement.Parse("1")))
+        await PumpBarrier(engine)
+        Assert.True(rejected)
+        Assert.False(session.HostEvents.CanReportIdle)
+        Assert.Equal(1, (await Next(readyFrames)).GetProperty("payload").GetInt32())
+
+        let lateFrames = Capture(late)
+        Assert.Equal(1, (await Next(lateFrames)).GetProperty("payload").GetInt32())
+        Assert.True(session.TryPublishHostEvent("task_transition", JsonElement.Parse("2")))
+        Assert.Equal(2, (await Next(readyFrames)).GetProperty("payload").GetInt32())
+        Assert.Equal(2, (await Next(lateFrames)).GetProperty("payload").GetInt32())
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func WatchdogTimerFailureFencesTheRegistrationAndRetainsPendingEvents(failOnRearm bool) Task {
+        let clock = DeferredTimerClock()
+        let process = NewProcess()
+        await using let engine = process.OpenEngine(Launch(), clock: clock)
+        using let session = engine.OpenSession(CancellationToken.None)
+        using let connection = engine.OpenConnection()
+        using let attachment = connection.AttachSession(session)
+        let frames = Capture(connection)
+        using let host = session.HostEvents.Register(true, true)
+        var rejected = false
+        let reject Action = () -> {
+            rejected = true
+            throw InvalidOperationException("Watchdog timer unavailable.")
+        }
+        if !failOnRearm { clock.BeforeNextTimerCreation(reject) }
+        Assert.True(session.TryPublishHostEvent("task_transition", JsonElement.Parse("1")))
+        if failOnRearm {
+            let original = await NextOffer(host)
+            clock.BeforeNextTimerChange(reject)
+            clock.AdvanceTimers(Limits.SessionHostEventDeliveryDeadline)
+            Assert.Equal(HostEventAcknowledgement.Disconnected, original.State)
+            Assert.Equal(SessionHostHandoff.Inactive, original.Handoff())
+        }
+        Assert.True(rejected)
+        Assert.True(host.HasFailed)
+        Assert.False(session.HostEvents.CanReportIdle)
+        Assert.True(session.TryPublishHostEvent("task_transition", JsonElement.Parse("2")))
+        using let replacement = session.HostEvents.Register(true, true)
+        for value in []int32{1, 2} {
+            let replay = await NextOffer(replacement)
+            Assert.Equal(SessionHostHandoff.Acknowledged, replay.Handoff())
+            Assert.Equal(value, (await Next(frames)).GetProperty("payload").GetInt32())
+        }
+        Assert.True(session.HostEvents.CanReportIdle)
     }
 
     @Fact

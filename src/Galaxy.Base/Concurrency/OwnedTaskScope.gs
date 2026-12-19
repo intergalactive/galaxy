@@ -354,6 +354,16 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
         }
     }
 
+    public func ShutdownAsync(timeout TimeSpan, clock TimeProvider) Task {
+        ArgumentNullException.ThrowIfNull(clock)
+        if timeout < TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan {
+            throw ArgumentOutOfRangeException("timeout", "Shutdown timeout must be non-negative or Timeout.InfiniteTimeSpan.")
+        }
+        let (shouldCancel, completion) = LatchShutdownAndCaptureCompletion(false)
+        if shouldCancel { TriggerCancelAsync() }
+        return completion.WaitAsync(timeout, clock)
+    }
+
     public async func DisposeAsync() ValueTask {
         ThrowIfReentrantShutdown()
         let (shouldCancel, shutdownCompletion) = LatchShutdownAndCaptureCompletion(true)

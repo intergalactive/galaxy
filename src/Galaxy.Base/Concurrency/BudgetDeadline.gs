@@ -3,7 +3,7 @@ package Galaxy.Base.Concurrency
 import System
 import System.Threading
 
-internal class BudgetDeadline(
+public class BudgetDeadline(
     clock TimeProvider, startTimestamp int64, budget TimeSpan,
     expire Action, inclusiveBoundary bool = false
 ) : IDisposable {
@@ -11,7 +11,9 @@ internal class BudgetDeadline(
         internal let Context ExecutionContext? = context
     }
 
-    private var timer ITimer? = nil
+    private let arming object = Object()
+    private let disposed object = Object()
+    private var timerState object? = nil // nil: new; arming/disposed markers; otherwise the installed timer
     private let minimumRetry TimeSpan = TimeSpan.FromMilliseconds(1)
     private let maximumDue TimeSpan = TimeSpan.FromMilliseconds(4294967294L)
     private let activeDelivery Delivery = Delivery(nil)
@@ -30,14 +32,20 @@ internal class BudgetDeadline(
             remaining + TimeSpan.FromTicks(1)
         } else { remaining }
 
-    // Arm once, before exposing the wait to disposal. Publish before Change:
-    // an injected provider can deliver a timer callback inline.
-    internal func Arm(allowBoundary bool = false) {
+    public func Arm(allowBoundary bool = false) {
+        let prior = Interlocked.CompareExchange(ref timerState, arming, nil)
+        if Object.ReferenceEquals(prior, disposed) { throw ObjectDisposedException("BudgetDeadline") }
+        if prior != nil { throw InvalidOperationException("The deadline has already been armed.") }
+
         let beforeCreation = Remaining()
         if beforeCreation > TimeSpan.Zero || (allowBoundary && beforeCreation == TimeSpan.Zero) {
             let active = clock.CreateTimer((_) -> OnTimer(), nil,
                 Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan)
-            Volatile.Write(ref timer, active)
+            // Dispose can win during CreateTimer. Publish before Change, which may call back inline.
+            if !Object.ReferenceEquals(Interlocked.CompareExchange(ref timerState, active, arming), arming) {
+                active.Dispose()
+                return
+            }
             let remaining = Remaining()
             if remaining > TimeSpan.Zero || (allowBoundary && remaining == TimeSpan.Zero) {
                 Volatile.Write(ref deliveryState, activeDelivery)
@@ -49,7 +57,7 @@ internal class BudgetDeadline(
                 return
             }
         }
-        expire()
+        if !Object.ReferenceEquals(Volatile.Read(in timerState), disposed) { expire() }
     }
 
     private func OnTimer() {
@@ -89,7 +97,7 @@ internal class BudgetDeadline(
 
     private func ProcessDelivery(queuedDuringArm bool) {
         try {
-            if let active = Volatile.Read(in timer) {
+            if Volatile.Read(in timerState) is ITimer active {
                 let remaining = Remaining()
                 if remaining > TimeSpan.Zero || (inclusiveBoundary && remaining == TimeSpan.Zero) {
                     let waitThreshold = if lastDue < minimumRetry { lastDue } else { minimumRetry }
@@ -111,7 +119,7 @@ internal class BudgetDeadline(
                         backoff
                     } else { limit }
                     Change(active, due, remaining)
-                } else if Volatile.Read(in timer) != nil {
+                } else if Object.ReferenceEquals(Volatile.Read(in timerState), active) {
                     expire()
                 }
             }
@@ -127,13 +135,13 @@ internal class BudgetDeadline(
         try {
             let _ = active.Change(cappedDue, Timeout.InfiniteTimeSpan)
         } catch (ex ObjectDisposedException) {
-            if Volatile.Read(in timer) != nil {
+            if Object.ReferenceEquals(Volatile.Read(in timerState), active) {
                 throw ex
             }
         }
     }
 
     public func Dispose() {
-        Interlocked.Exchange(ref timer, nil)?.Dispose()
+        if Interlocked.Exchange(ref timerState, disposed) is ITimer active { active.Dispose() }
     }
 }

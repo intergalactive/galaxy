@@ -17,6 +17,7 @@ public class ProcessScope {
     public let FeatureHooks SeamRegistry
     internal let Redaction RedactionFilter = RedactionFilter(RuntimeCore.CreateDefaultClock())
     internal let Registries ScopeSlots = ScopeSlots()
+    internal let HostEvents HostEventBus = HostEventBus()
     private let gate object = Object()
     private let servers IdTable[EngineScope] = IdTable[EngineScope]()
     private let hosts IdTable[EngineScope] = IdTable[EngineScope]()
@@ -39,16 +40,23 @@ public class ProcessScope {
 
     @ProcessGlobalMutator
     internal func OpenEngine(launch LaunchConfiguration, flagSettings IReadOnlyDictionary[string, bool]? = nil,
-                             contract IReadOnlyList[NativeContractRoute]? = nil) EngineScope {
+                             contract IReadOnlyList[NativeContractRoute]? = nil,
+                             clock TimeProvider? = nil, captureHostLogs bool = false) EngineScope {
         ArgumentNullException.ThrowIfNull(launch)
         let providerGates = FeatureFlagResolver.ResolveProviderGates(flagSettings)
         let registry = NativeHandlerRegistry()
         for registrar in FeatureHooks.NativeHandlerRegistrars.Lookup() {
             registrar.RegisterNativeHandlers(registry)
         }
-        let router = NativeRouter(contract ?? NativeRouterTable.All, registry)
+        let effectiveContract = contract ?? NativeRouterTable.All
+        for route in effectiveContract {
+            if route.EngineHandled && route.Scope == "clientGlobal" && route.WireName == HostEventWire.Method {
+                registry.RegisterEngineHandled(route.Scope, route.WireName)
+            }
+        }
+        let router = NativeRouter(effectiveContract, registry)
         lock gate {
-            return EngineScope(this, launch, providerGates, router, servers, hosts)
+            return EngineScope(this, launch, providerGates, router, servers, hosts, clock ?? TimeProvider.System, captureHostLogs)
         }
     }
 
@@ -119,38 +127,16 @@ public class ProcessScope {
         }
     }
 
-    // Use the weak index rather than letting a session retain its connections.
-    internal func DetachSession(session SessionScope) {
-        let live = List[ConnectionScope]()
-        lock gate {
-            for weak in connections.Values {
-                if weak.TryGetTarget(out let connection) && Object.ReferenceEquals(connection.Engine, session.Engine) {
-                    live.Add(connection)
-                }
-            }
-        }
-        for connection in live {
-            connection.DetachSession(session)
-        }
-    }
-
     @ProcessGlobalMutator
-    internal func CloseEngine(engine EngineScope) {
-        let closing = List[ConnectionScope]()
+    internal func CloseEngine(engine EngineScope, closing List[ConnectionScope]) {
         lock gate {
             if !servers.TryGet(engine.ServerId, out let live) || !Object.ReferenceEquals(live, engine) {
                 return
             }
             let _ = servers.Release(engine.ServerId)
+            HostEvents.Detach(engine.HostEvents)
             let _ = hosts.Release(engine.HostId)
-            for entry in connections {
-                if !entry.Value.TryGetTarget(out let connection) {
-                    let _ = connections.Remove(entry.Key)
-                } else if Object.ReferenceEquals(connection.Engine, engine) {
-                    closing.Add(connection)
-                    let _ = connections.Remove(entry.Key)
-                }
-            }
+            for connection in closing { CloseConnection(connection) }
         }
         beforeClosingConnections?.Invoke()
         for connection in closing {

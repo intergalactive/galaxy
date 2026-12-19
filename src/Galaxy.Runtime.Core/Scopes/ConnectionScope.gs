@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Concurrency
+import Galaxy.Base.Protocol
 import System
 import System.Collections.Generic
 import System.Text.Json
@@ -23,6 +24,8 @@ internal class SessionAttachment : IDisposable {
     public func Dispose() -> connection.DetachSession(Session, this)
 }
 
+internal enum HostEventWriterHandoff { NotRecipient, Queued, BeforeWriter, Expired, Cancelled }
+
 internal class ConnectionScope : IDisposable {
     internal let Engine EngineScope
     internal let ConnectionId uint32
@@ -33,10 +36,12 @@ internal class ConnectionScope : IDisposable {
     internal let State ScopeSlots = ScopeSlots()
     internal let Tasks OwnedTaskScope
     private let attachments Dictionary[SessionScope, SessionAttachment] = Dictionary[SessionScope, SessionAttachment]()
+    private let pendingHostEvents Queue[ReadOnlyMemory[uint8]] = Queue[ReadOnlyMemory[uint8]]()
     private let drained TaskCompletionSource[Task] =
         TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
     private let closeDrain Task
     private var closed bool = false
+    private var writer OutboundFrameWriter? = nil
 
     internal init(engine EngineScope, id uint32, authenticated bool, extension bool) {
         Engine = engine
@@ -78,6 +83,8 @@ internal class ConnectionScope : IDisposable {
         if !attachments.TryAdd(session, handle) {
             throw InvalidOperationException("Session is already attached.")
         }
+        session.Attachments.Add(this)
+        session.HostEvents.RoutingChanged()
         return handle
     }
 
@@ -98,8 +105,64 @@ internal class ConnectionScope : IDisposable {
     internal func DetachSession(session SessionScope, expected SessionAttachment? = nil) {
         lock Engine.SessionGate {
             if expected == nil || (attachments.TryGetValue(session, out let current) && Object.ReferenceEquals(current, expected)) {
-                let _ = attachments.Remove(session)
+                if attachments.Remove(session) {
+                    session.Attachments.Remove(this)
+                    session.HostEvents.RoutingChanged()
+                }
             }
+        }
+    }
+
+    internal func StartWriter(encoder IFrameEncoder, sink IOutboundFrameSink, onFatal Action[Exception]) OutboundFrameWriter {
+        lock Engine.SessionGate {
+            if closed || Engine.IsClosingLocked { throw ObjectDisposedException("ConnectionScope") }
+            if IsDirect { throw InvalidOperationException("The direct connection has no outbound writer.") }
+            if writer != nil { throw InvalidOperationException("The connection already has a writer.") }
+            let created = HostEventWorkers.Start(() ->
+                OutboundFrameWriter(Tasks, encoder, sink, onFatal, enterContext: Engine.HostEvents.EnterOrigin))
+            Volatile.Write(ref writer, created)
+            Engine.TrackConnectionWriterLocked(this, created)
+            while pendingHostEvents.TryDequeue(out let body) {
+                if !created.TryEnqueueBestEffort(body) {
+                    pendingHostEvents.Clear()
+                    break
+                }
+            }
+            for session in attachments.Keys { session.HostEvents.RoutingChanged() }
+            return created
+        }
+    }
+
+    // Producer-side observation only; the pump rechecks under SessionGate.
+    internal prop IsHostEventAddressLive bool -> !IsDirect && !Volatile.Read(in closed)
+
+    internal prop CanReceiveHostEvents bool ->
+        IsHostEventAddressLive && Volatile.Read(in writer)?.IsAccepting != false
+
+    internal func EnqueueHostEvent(body ReadOnlyMemory[uint8]) {
+        lock Engine.SessionGate {
+            if IsDirect || closed || Engine.IsClosingLocked { return }
+            if let current = writer {
+                let _ = current.TryEnqueueBestEffort(body)
+            } else {
+                pendingHostEvents.Enqueue(body)
+            }
+        }
+    }
+
+    // Called with Engine.SessionGate held, so readiness and attachment are tested for the same recipient.
+    internal func HandoffHostEventLocked(session SessionScope, body ReadOnlyMemory[uint8], clock TimeProvider?,
+                                         start int64) HostEventWriterHandoff {
+        if closed || !attachments.ContainsKey(session) { return HostEventWriterHandoff.NotRecipient }
+        let current = writer
+        if current == nil { return HostEventWriterHandoff.BeforeWriter }
+        if !current.IsAccepting { return HostEventWriterHandoff.NotRecipient }
+        return switch current.TryEnqueueForDelivery(body, clock, start, Limits.SessionHostEventDeliveryDeadline,
+                                                     session.CallerCancellation, session.Tasks.Token, bestEffort: true) {
+            case OutboundEnqueueResult.Queued: HostEventWriterHandoff.Queued
+            case OutboundEnqueueResult.Closed: HostEventWriterHandoff.NotRecipient
+            case OutboundEnqueueResult.Cancelled: HostEventWriterHandoff.Cancelled
+            default: HostEventWriterHandoff.Expired
         }
     }
 
@@ -108,7 +171,12 @@ internal class ConnectionScope : IDisposable {
             if closed {
                 return
             }
-            closed = true
+            Volatile.Write(ref closed, true)
+            pendingHostEvents.Clear()
+            for session in attachments.Keys {
+                session.Attachments.Remove(this)
+                session.HostEvents.RoutingChanged()
+            }
             attachments.Clear()
             Engine.TrackConnectionDrainLocked(closeDrain)
         }
@@ -116,6 +184,7 @@ internal class ConnectionScope : IDisposable {
             let completion = Tasks.RequestDisposal()
             if !IsDirect {
                 Engine.Process.CloseConnection(this)
+                lock Engine.SessionGate { Engine.Connections.Remove(this) }
             }
             drained.SetResult(completion)
             if completion.IsCompleted {

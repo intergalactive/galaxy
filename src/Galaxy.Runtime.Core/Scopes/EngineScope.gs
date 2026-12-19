@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
 import Galaxy.Base.Ids
+import Galaxy.Base.Protocol
 import System
 import System.Collections.Generic
 import System.Linq
@@ -28,30 +29,44 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     private let launchConfiguration SetOnce[LaunchConfiguration] = SetOnce[LaunchConfiguration]()
     internal prop LaunchConfiguration LaunchConfiguration -> launchConfiguration.Value
     internal let ProviderGates ProviderGates
+    internal let Clock TimeProvider
+    internal let HostEvents EngineHostEvents
     internal let Router NativeRouter
     internal prop Features IReadOnlyList[string] -> Router.Features
     internal let Environment SetOnce[EnvironmentSnapshot] = SetOnce[EnvironmentSnapshot]()
     internal let State ScopeSlots = ScopeSlots()
     internal let SessionGate object = Object()
     private let ownedWork OwnedTaskDomain = OwnedTaskDomain()
-    private let sessions HashSet[SessionScope] = HashSet[SessionScope]()
+    private let sessions Dictionary[string, SessionScope] = Dictionary[string, SessionScope](StringComparer.Ordinal)
+    internal let Connections WeakConnectionIndex = WeakConnectionIndex()
+    // Keep active writers discoverable through the weak routing index during shutdown.
+    private let activeWriters HashSet[ConnectionScope] = HashSet[ConnectionScope]()
     private let connectionDrains HashSet[Task] = HashSet[Task]()
     private let connectionClose TaskCompletionSource[[]Task] =
         TaskCompletionSource[[]Task](TaskCreationOptions.RunContinuationsAsynchronously)
     private var closed bool = false
+    internal prop IsClosingLocked bool -> closed
     private var direct ConnectionScope? = nil
 
     // Called under the process gate; neither id is observable until both are ready.
     internal init(process ProcessScope, launch LaunchConfiguration, providerGates ProviderGates, router NativeRouter,
-                  servers IdTable[EngineScope], hosts IdTable[EngineScope]) {
+                  servers IdTable[EngineScope], hosts IdTable[EngineScope], clock TimeProvider, captureHostLogs bool) {
         Process = process
         SetLaunchConfiguration(launch)
         ProviderGates = providerGates
+        Clock = clock
         Router = router
         HostId = hosts.Allocate(this)
         try {
             ServerId = servers.Allocate(this)
         } catch (Exception) {
+            let _ = hosts.Release(HostId)
+            rethrow
+        }
+        try {
+            HostEvents = process.HostEvents.Attach(this, captureHostLogs)
+        } catch (Exception) {
+            let _ = servers.Release(ServerId)
             let _ = hosts.Release(HostId)
             rethrow
         }
@@ -69,7 +84,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             if closed {
                 throw ObjectDisposedException("EngineScope")
             }
-            return Process.OpenConnection(this, authenticated, extension)
+            let connection = Process.OpenConnection(this, authenticated, extension)
+            Connections.Add(connection)
+            return connection
         }
     }
 
@@ -87,11 +104,25 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         }
     }
 
+    internal func SnapshotConnections() List[ConnectionScope] {
+        lock SessionGate { return Connections.Snapshot() }
+    }
+
+    internal func TrackConnectionWriterLocked(connection ConnectionScope, writer OutboundFrameWriter) {
+        let _ = activeWriters.Add(connection)
+        writer.OnCompleted(() -> {
+            lock SessionGate {
+                let _ = activeWriters.Remove(connection)
+            }
+        })
+    }
+
     internal func OpenSession(caller CancellationToken, isExperimentalMode bool = false,
                               hostBase IReadOnlyDictionary[string, bool]? = nil,
                               settings IReadOnlyDictionary[string, bool]? = nil,
                               overrides IReadOnlyDictionary[string, bool]? = nil, owner ConnectionScope? = nil,
-                              mirroredState JsonElement = default(JsonElement), localContext LocalSessionContext? = nil) SessionScope {
+                              mirroredState JsonElement = default(JsonElement), localContext LocalSessionContext? = nil,
+                              publicId string? = nil) SessionScope {
         let flags = FeatureFlagResolver.ResolveSession(ProviderGates, isExperimentalMode, hostBase, settings, overrides)
         lock SessionGate {
             if closed {
@@ -102,8 +133,10 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             }
             let connection = if owner?.IsDirect == true { nil } else { owner }
             connection?.RequireCanAttachLocked()
-            let session = SessionScope(this, flags, caller, mirroredState, localContext)
-            let _ = sessions.Add(session)
+            let id = publicId ?? Guid.NewGuid().ToString()
+            if sessions.ContainsKey(id) { throw InvalidOperationException("The session ID is already in use.") }
+            let session = SessionScope(this, flags, caller, mirroredState, localContext, id)
+            sessions.Add(id, session)
             if connection != nil && IsSessionLiveLocked(session) {
                 let _ = connection.AddAttachmentLocked(session, false)
             }
@@ -122,11 +155,12 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     internal func IsSessionLiveLocked(session SessionScope) bool ->
-        !closed && sessions.Contains(session) && !session.IsClosing && !session.Tasks.IsShuttingDown
+        !closed && sessions.TryGetValue(session.PublicId, out let live) && Object.ReferenceEquals(live, session) &&
+        !session.IsClosing && !session.Tasks.IsShuttingDown
 
     internal func RemoveSession(session SessionScope) {
         lock SessionGate {
-            let _ = sessions.Remove(session)
+            let _ = sessions.Remove(session.PublicId)
         }
     }
 
@@ -149,18 +183,20 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     private func BeginClose() List[SessionScope] {
         let closing = List[SessionScope]()
         var first bool
+        var connections List[ConnectionScope]? = nil
         var directConnection ConnectionScope?
         lock SessionGate {
             first = !closed
             closed = true
             directConnection = direct
             direct = nil
-            closing.AddRange(sessions)
+            closing.AddRange(sessions.Values)
+            if first { connections = Connections.Snapshot() }
         }
         if first {
             try {
                 directConnection?.Dispose()
-                Process.CloseEngine(this)
+                Process.CloseEngine(this, connections!!)
                 connectionClose.SetResult(SnapshotConnectionDrains())
             } catch (ex Exception) {
                 connectionClose.SetException(ex)
@@ -189,7 +225,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         let connections = await connectionClose.Task.ConfigureAwait(false)
         await Task.WhenAll(
             Task.WhenAll(connections),
-            Task.WhenAll(closing.Select(session -> session.DisposeAsync(clock).AsTask()))
+            Task.WhenAll(closing.Select(session -> session.DisposeAsync(clock).AsTask())),
+            HostEvents.WaitForShutdownAsync(clock)
         ).ConfigureAwait(false)
     }
 }

@@ -7,7 +7,7 @@ Galaxy Agent Runtime.
 - `src/Galaxy.Base/` — Tier 1 base primitives, compile-time build identity (`BuildIdentity`), controllable clock (`ManualTimeProvider`, `RuntimeClock`), and concurrency primitives ([executors and owned tasks](docs/adr/0008-executors-owned-tasks-and-async-discipline.md), [stale-work fences and closeable gates](docs/adr/0012-concurrency-patterns-p1-to-p5.md)).
 - `src/Galaxy.Base.Strings/` — Tier 1 interface string catalog and typed formatter shared by the SDK and catalog tooling.
 - `src/Galaxy.Contracts/` — Tier 1 embedded contract bundle, document bytes, generated `ContractInfo` constants, DTOs, JSON contexts, admission tables, proxies, and client handlers.
-- `src/Galaxy.Runtime.Core/` — Tier 2 runtime core, session event envelopes, and typed seam registry (references `Galaxy.Base` and `Galaxy.Contracts`).
+- `src/Galaxy.Runtime.Core/` — Tier 2 runtime core, session event envelopes, typed seam registry, and [host-event delivery](docs/adr/0026-host-event-delivery.md) (references `Galaxy.Base` and `Galaxy.Contracts`).
 - `src/Galaxy.Runtime/` — Tier 3 runtime assembly and composition root; explicitly registers hooks from Tier 3 feature leaves as they land.
 - `src/galaxy-runtime/` — Standalone `galaxy-runtime` executable.
 - `src/Galaxy.Cli/` — Standalone `galaxy` CLI executable (references `Galaxy.Base` only).

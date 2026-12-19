@@ -30,6 +30,7 @@ public shared class ContractMetadataTable {
     public func LookupOutgoing(method string) ContractMetadata? -> entries.GetValueOrDefault((method, false))
     private func Create() Dictionary[(string, bool), ContractMetadata] {
         let result = Dictionary[(string, bool), ContractMetadata]()
+        result.Add(("host.event", false), ContractMetadata("experimental", "host", "public", ContractAccess(false, false, false), "engine"))
         return result
     }
 }

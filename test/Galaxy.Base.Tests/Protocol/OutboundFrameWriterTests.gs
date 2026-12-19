@@ -12,6 +12,108 @@ import System.Threading.Tasks
 import Xunit
 
 public class OutboundFrameWriterTests {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func AnEncodingFailureDoesNotDiscardTheNextAdmittedFrame(encoderCancellation bool) Task {
+        await using let tasks = OwnedTaskScope()
+        let received = List[uint8]()
+        let writer = OutboundFrameWriter(tasks, RejectFrameEncoder(1, encoderCancellation), InProcessFrameSink(frame -> {
+            received.Add(frame.Span[0])
+        }), UnexpectedFatal)
+        Assert.True(writer.TryEnqueueBestEffort(Bytes([]uint8{1})))
+        Assert.True(writer.TryEnqueue(Bytes([]uint8{2})))
+        Assert.True(writer.Complete())
+        await writer.Completion.WaitAsync(TimeSpan.FromSeconds(15))
+        Assert.Equal([]uint8{2}, received.ToArray())
+    }
+
+    @Fact
+    public async func RejectedReliableFrameFaultsTheWriter() Task {
+        await using let tasks = OwnedTaskScope()
+        let fatal = TaskCompletionSource[Exception](TaskCreationOptions.RunContinuationsAsynchronously)
+        let writer = OutboundFrameWriter(tasks, RejectFrameEncoder(1, false), InProcessFrameSink(_ -> {
+            throw InvalidOperationException("The rejected frame reached the sink.")
+        }), fatal.SetResult)
+        Assert.True(writer.TryEnqueue(Bytes([]uint8{1})))
+        let failure = await Assert.ThrowsAsync[IOException](() -> writer.Completion.WaitAsync(TimeSpan.FromSeconds(15)))
+        Assert.Same(failure, await fatal.Task.WaitAsync(TimeSpan.FromSeconds(15)))
+        Assert.IsType[InvalidDataException](failure.InnerException)
+        Assert.False(writer.TryEnqueue(Bytes([]uint8{2})))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func RejectedFinalFrameFlushesEarlierWritesAndFaultsCompletion(encoderCancellation bool) Task {
+        await using let tasks = OwnedTaskScope()
+        using let stream = MemoryStream()
+        let sink = GatedStreamSink(stream, TimeProvider.System)
+        let fault = TaskCompletionSource[Exception](TaskCreationOptions.RunContinuationsAsynchronously)
+        let writer = OutboundFrameWriter(tasks, RejectFrameEncoder(2, encoderCancellation), sink, fault.SetResult)
+        Assert.True(writer.TryEnqueue(Bytes([]uint8{1})))
+        try {
+            await sink.FirstWriteStarted.Task.WaitAsync(TimeSpan.FromSeconds(15))
+            Assert.True(writer.CompleteWithFinalFrame(Bytes([]uint8{2})))
+        } finally {
+            sink.ReleaseFirstWrite.SetResult()
+        }
+        let failure = await Assert.ThrowsAsync[IOException](() -> writer.Completion.WaitAsync(TimeSpan.FromSeconds(15)))
+        Assert.Same(failure, await fault.Task.WaitAsync(TimeSpan.FromSeconds(15)))
+        Assert.Equal(encoderCancellation ? typeof(OperationCanceledException) : typeof(InvalidDataException),
+                     failure.InnerException!!.GetType())
+        Assert.Equal([]int32{1}, sink.Batches.ToArray())
+        Assert.Equal([]uint8{1}, stream.ToArray())
+    }
+
+    @Fact
+    public async func CancellationDuringFinalFrameEncodingCancelsTheWriter() Task {
+        await using let tasks = OwnedTaskScope()
+        using let cancellation = CancellationTokenSource()
+        let writer = OutboundFrameWriter(tasks, CancellingEncoder(cancellation), InProcessFrameSink(_ -> {
+            throw InvalidOperationException("The cancelled final frame reached the sink.")
+        }), UnexpectedFatal, cancellation.Token)
+        Assert.True(writer.CompleteWithFinalFrame(Bytes([]uint8{1})))
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> writer.Completion.WaitAsync(TimeSpan.FromSeconds(15)))
+        Assert.True(writer.Completion.IsCanceled)
+    }
+
+    @Fact
+    public async func WriterCancellationClosesAdmissionBeforeAStalledSinkReturns() Task {
+        await using let tasks = OwnedTaskScope()
+        using let cancellation = CancellationTokenSource()
+        using let stream = MemoryStream()
+        let sink = GatedStreamSink(stream, TimeProvider.System)
+        let writer = OutboundFrameWriter(tasks, TaggedEncoder(), sink, UnexpectedFatal, cancellation.Token)
+        let body = Bytes([]uint8{1})
+        Assert.True(writer.TryEnqueue(body))
+        try {
+            await sink.FirstWriteStarted.Task.WaitAsync(TimeSpan.FromSeconds(15))
+            cancellation.Cancel()
+            Assert.False(writer.Completion.IsCompleted)
+            Assert.Equal(OutboundEnqueueResult.Closed, writer.TryEnqueueForDelivery(
+                body, nil, 0L, TimeSpan.Zero, CancellationToken.None, CancellationToken.None))
+            Assert.False(writer.TryEnqueue(body))
+        } finally {
+            sink.ReleaseFirstWrite.SetResult()
+        }
+    }
+
+    @Fact
+    public async func CancellationObservedDuringAdmissionTakesPrecedenceOverExpiration() Task {
+        await using let tasks = OwnedTaskScope()
+        using let caller = CancellationTokenSource()
+        using let stream = MemoryStream()
+        let writer = OutboundFrameWriter(tasks, TaggedEncoder(), StreamFrameSink(stream, TimeProvider.System), UnexpectedFatal)
+        let clock = CancellingClock(caller)
+        let result = writer.TryEnqueueForDelivery(Bytes([]uint8{42}), clock, 0L, TimeSpan.Zero,
+                                                  caller.Token, tasks.Token)
+        Assert.Equal(OutboundEnqueueResult.Cancelled, result)
+        Assert.True(writer.Complete())
+        await writer.Completion
+        Assert.Equal(0L, stream.Length)
+    }
+
     @Fact
     public async func EightProducersNeverInterleaveAndFlushInBoundedBatches() Task {
         let producerCount = 8
@@ -237,6 +339,35 @@ public class OutboundFrameWriterTests {
     }
 
     private func Bytes(bytes []uint8) ReadOnlyMemory[uint8] -> ReadOnlyMemory[uint8](bytes)
+
+    private class RejectFrameEncoder(rejected uint8, encoderCancellation bool) : IFrameEncoder {
+        public func Encode(body ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] {
+            if body.Span[0] == rejected {
+                if encoderCancellation { throw OperationCanceledException() }
+                throw InvalidDataException("Rejected frame.")
+            }
+            return body
+        }
+    }
+
+    private class CancellingEncoder(cancellation CancellationTokenSource) : IFrameEncoder {
+        public func Encode(body ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] {
+            cancellation.Cancel()
+            cancellation.Token.ThrowIfCancellationRequested()
+            return body
+        }
+    }
+
+    private class CancellingClock : TimeProvider {
+        private let caller CancellationTokenSource
+
+        internal init(caller CancellationTokenSource) { this.caller = caller }
+
+        public override func GetTimestamp() int64 {
+            caller.Cancel()
+            return 0L
+        }
+    }
 
     private class TaggedEncoder : IFrameEncoder {
         public func Encode(body ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] {

@@ -219,6 +219,38 @@ internal shared class WindowsAtomicFile {
         }
     }
 
+    internal func CanonicalLockTarget(path string) string {
+        let (resolved, _) = AtomicFileWriter.ResolveWindowsTarget(path)
+        let parentPath = Path.GetDirectoryName(resolved)!!
+        using let parent = PinDirectory(parentPath, false)
+        return Path.Combine(FinalPath(parent, parentPath, true), Path.GetFileName(resolved))
+    }
+
+    internal func TryOpenLease(path string) SafeFileHandle? {
+        let name = Marshal.StringToHGlobalUni(ExtendedPath(path))
+        try {
+            // OPEN_ALWAYS, exclusive data access, and do not follow a lock-file reparse point.
+            let handle = CreateFile(name, 0xC0000000u, 0, IntPtr.Zero, 4, OpenReparsePoint, IntPtr.Zero)
+            if handle.IsInvalid {
+                let error = Marshal.GetLastPInvokeError()
+                handle.Dispose()
+                if error == 32 || error == 33 { return nil }
+                throw Win32Failure("Cannot open the file lease", path, error)
+            }
+            try {
+                if (Attributes(handle, path) & 0x410) != 0 {
+                    throw IOException("The lock entry is not a regular file: '$path'.")
+                }
+                return handle
+            } catch (Exception) {
+                handle.Dispose()
+                rethrow
+            }
+        } finally {
+            Marshal.FreeHGlobal(name)
+        }
+    }
+
     private func ExtendedPath(fullPath string) string {
         if fullPath.StartsWith("\\\\?\\", StringComparison.Ordinal) || fullPath.StartsWith("\\\\.\\", StringComparison.Ordinal) {
             return fullPath

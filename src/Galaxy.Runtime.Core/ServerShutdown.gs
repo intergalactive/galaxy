@@ -77,7 +77,34 @@ internal sealed class ServerShutdown {
             let _ = await CompletesWithinAsync(owner.RequestDisposal(), clock, start, budget, drainExpired).ConfigureAwait(false)
         }
 
+        internal func CompletesBeforeTimeoutAsync(clock TimeProvider, start int64) Task[bool] {
+            let cutoff = ShutdownCutoff(this)
+            let deadline = BudgetDeadline(clock, start, Limits.ServerShutdownTimeout, cutoff.OnDeadline)
+            ArmDeadline(deadline)
+            return ReleaseDeadlineOnCompletion(cutoff.WaitAsync(), deadline)
+        }
+
         internal func Cancel() -> owner.Dispose()
+    }
+
+    private sealed class ShutdownCutoff(attempt Attempt) {
+        private let deadlineDecision TaskCompletionSource[bool] =
+            TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        private var claimed int32
+
+        internal func OnDeadline() {
+            if Interlocked.Exchange(ref claimed, 1) != 0 { return }
+            let completed = attempt.Completion.IsCompleted
+            if !completed { attempt.Cancel() }
+            deadlineDecision.SetResult(completed)
+        }
+
+        internal async func WaitAsync() Task[bool] {
+            if await WorkWonAsync(attempt.Completion, deadlineDecision.Task).ConfigureAwait(false) {
+                if Interlocked.Exchange(ref claimed, 1) == 0 { return true }
+            }
+            return await deadlineDecision.Task.ConfigureAwait(false)
+        }
     }
 
     private let engine EngineScope
@@ -113,12 +140,6 @@ internal sealed class ServerShutdown {
     }
 
     internal prop CurrentAttemptLocked Attempt? -> current
-
-    internal func Stop() {
-        var pending Attempt?
-        lock engine.SessionGate { pending = current }
-        pending?.Cancel()
-    }
 
     private func MarkReplyFlushed() { let _ = replyFlushed.TrySetResult() }
 

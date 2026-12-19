@@ -378,7 +378,7 @@ internal class RequestPipeline {
     }
 
     private func ResolveGuardedSession(connection ConnectionScope, request Request, metadata NativeContractRoute,
-                                      session SessionScope, token CancellationToken, guardLease IDisposable?) (BoundRoute, AdmissionLease) {
+                                      session SessionScope, token CancellationToken, guardLease IDisposable?) (BoundRoute, AdmissionLease?) {
         try {
             return ResolveActiveSession(connection, request, metadata, session, token)
         } catch (Exception) {
@@ -388,7 +388,7 @@ internal class RequestPipeline {
     }
 
     private func ResolveActiveSession(connection ConnectionScope, request Request, metadata NativeContractRoute,
-                                      session SessionScope, token CancellationToken) (BoundRoute, AdmissionLease) {
+                                      session SessionScope, token CancellationToken) (BoundRoute, AdmissionLease?) {
         let method = request.Method
         lock engine.SessionGate {
             token.ThrowIfCancellationRequested()
@@ -408,8 +408,11 @@ internal class RequestPipeline {
                 throw RequestRejectedException(RequestStage.Routing, RequestAdmission.Unhandled(method))
             }
             session.TouchActivityLocked()
-            let admitted = session.TryLeaseRequest() ??
+            let admitted = session.TryLeaseRequest()
+            // A disposer can have outstanding settlements even after ordinary handlers drain.
+            if admitted == nil && !connection.MatchesSettlement(request) {
                 throw RequestRejectedException(RequestStage.Shutdown, RequestAdmission.ShuttingDown())
+            }
             return (bound, admitted)
         }
     }

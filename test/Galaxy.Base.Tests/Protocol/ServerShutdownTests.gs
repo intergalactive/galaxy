@@ -167,44 +167,107 @@ public class ServerShutdownTests {
     }
 
     @Fact
-    public async func SessionShutdownDrainsAnAdmittedHandlerWithoutBlockingItsSettlement() Task {
+    public async func SessionShutdownDrainsHandlersAndAllowsSettlementDuringDisposal() Task {
         let entered = Signal()
         let settled = Signal()
         let release = Signal()
-        let disposed = Signal()
-        let registrar = DrainFixture(entered, settled, release)
+        let disposing = Signal()
+        let disposeSettled = Signal()
+        let registrar = DrainFixture(entered, settled, release, disposeSettled)
         let process = ProcessScope(HostScopeFixture.CreateRegistry(registrar: registrar))
         using let engine = process.OpenEngine(LaunchConfiguration(), contract: []NativeContractRoute{
             NativeContractRoute("fixture.work", "session", "fixture.work", true, nil, ContractAccess(false, false, false), "stable", "fixture", "public", false),
-            NativeContractRoute("fixture.settle", "session", "fixture.settle", true, nil, ContractAccess(false, false, false), "stable", "fixture", "public", false)
+            NativeContractRoute("fixture.settle", "session", "fixture.settle", true, nil, ContractAccess(false, false, false), "stable", "fixture", "public", false),
+            NativeContractRoute("fixture.dispose.settle", "session", "fixture.dispose.settle", true, nil, ContractAccess(false, false, false), "stable", "fixture", "public", false)
         })
-        using let session = engine.OpenSession(CancellationToken.None, publicId: "leased", disposeResource: (_, _) -> {
-            disposed.SetResult()
-            return Task.CompletedTask
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "leased", disposeResource: (_, token) -> {
+            disposing.SetResult()
+            return disposeSettled.Task.WaitAsync(watchdog, token)
         })
         let replies = Channel.CreateUnbounded[JsonElement]()
         let connection = OpenTracked(process, engine, replies.Writer)
         Assert.NotEqual(0U, connection)
-        using let settlement = process.FindConnection(connection)!!.RegisterSettlement("fixture.settle", session.PublicId, JsonElement.Parse("2"))
+        let live = process.FindConnection(connection)!!
+        using let settlement = live.RegisterSettlement("fixture.settle", session.PublicId, JsonElement.Parse("2"))
+        using let disposerSettlement = live.RegisterSettlement("fixture.dispose.settle", session.PublicId, JsonElement.Parse("3"))
         let args = "{\"sessionId\":\"leased\"}"
         try {
             await SendTrackedAsync(process, connection, RequestBody(1, "fixture.work", args))
             await entered.Task.WaitAsync(watchdog)
             engine.FinishShutdownPreparation()
             let shutdown = session.ShutdownAsync(SessionShutdownKind.ServerShutdown, CancellationToken.None)
-            Assert.False(disposed.Task.IsCompleted)
+            Assert.False(disposing.Task.IsCompleted)
 
             await SendTrackedAsync(process, connection, RequestBody(2, "fixture.settle", args))
             Assert.True((await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)).GetProperty("result").GetBoolean())
             Assert.True(settled.Task.IsCompletedSuccessfully)
-            Assert.False(disposed.Task.IsCompleted)
+            Assert.False(disposing.Task.IsCompleted)
             release.SetResult()
-            await shutdown.WaitAsync(watchdog)
-            Assert.True(disposed.Task.IsCompletedSuccessfully)
             Assert.True((await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)).GetProperty("result").GetBoolean())
+            await disposing.Task.WaitAsync(watchdog)
+            Assert.False(shutdown.IsCompleted)
+            await SendTrackedAsync(process, connection, RequestBody(4, "fixture.dispose.settle", args))
+            let rejected = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            Assert.Equal(-32000, rejected.GetProperty("error").GetProperty("code").GetInt32())
+            await SendTrackedAsync(process, connection, RequestBody(3, "fixture.dispose.settle", args))
+            Assert.True((await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)).GetProperty("result").GetBoolean())
+            await shutdown.WaitAsync(watchdog)
             Assert.True(await process.ConnectionCloseAndWaitAsync(connection, 1000U).WaitAsync(watchdog))
         } finally {
             let _ = release.TrySetResult()
+            let _ = disposeSettled.TrySetResult()
+        }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func AllClosePathsRespectTheClaimAndDrainCancellationCallbacks(hostClaimsFirst bool) Task {
+        let started = TaskCompletionSource[CancellationToken](TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseWorker = Signal()
+        let callbackEntered = Signal()
+        let releaseCallback = Signal()
+        let host = RecordingHost(async (token CancellationToken) -> {
+            using let registration = NonblockingCancellationRegistration(token.UnsafeRegister(_ -> {
+                callbackEntered.SetResult()
+                let _ = releaseCallback.Task.Wait(watchdog)
+            }, nil))
+            started.SetResult(token)
+            await releaseWorker.Task.WaitAsync(watchdog)
+        })
+        host.ReleasePreparation.SetResult()
+        let clock = ManualTimeProvider()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        let graceful = process.ServerShutdownAsync(engine.ServerId)
+        let attempt = engine.Shutdown.Start(CancellationToken.None)
+        try {
+            let token = await started.Task.WaitAsync(watchdog)
+            clock.Advance(TimeSpan.FromSeconds(30))
+            Assert.True(token.IsCancellationRequested)
+            await callbackEntered.Task.WaitAsync(watchdog)
+            releaseWorker.SetResult()
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> attempt.Completion.WaitAsync(watchdog))
+
+            var hostClose Task[bool]? = nil
+            if hostClaimsFirst { hostClose = process.HostShutdownAsync(engine.ServerId) }
+            else { engine.Dispose() }
+            let joined = engine.DisposeAsync(clock).AsTask()
+            engine.Dispose()
+            Assert.Same(engine, process.FindServer(engine.ServerId))
+            Assert.DoesNotContain("finalize", host.Calls)
+            Assert.False(joined.IsCompleted)
+            Assert.False(await process.HostShutdownAsync(engine.ServerId).WaitAsync(watchdog))
+
+            releaseCallback.SetResult()
+            if let claimed = hostClose { Assert.True(await claimed.WaitAsync(watchdog)) }
+            await joined.WaitAsync(watchdog)
+            Assert.False(await graceful.WaitAsync(watchdog))
+            Assert.Equal([]string{"prepare", "shutdown", "finalize"}, host.Calls.ToArray())
+            Assert.Null(process.FindServer(engine.ServerId))
+        } finally {
+            let _ = releaseWorker.TrySetResult()
+            let _ = releaseCallback.TrySetResult()
         }
     }
 
@@ -302,7 +365,8 @@ public class ServerShutdownTests {
         Assert.True(await process.ConnectionWriteAsync(connection, bytes).WaitAsync(watchdog))
     }
 
-    private class DrainFixture(entered TaskCompletionSource, settled TaskCompletionSource, release TaskCompletionSource)
+    private class DrainFixture(entered TaskCompletionSource, settled TaskCompletionSource, release TaskCompletionSource,
+                               disposeSettled TaskCompletionSource)
             : INativeHandlerRegistrar {
         public prop FeatureId string -> "fixture"
         public func RegisterNativeHandlers(registry NativeHandlerRegistry) {
@@ -314,6 +378,10 @@ public class ServerShutdownTests {
             })
             registry.RegisterSession("fixture.settle", (_, _, _) -> {
                 settled.SetResult()
+                return Task.FromResult(JsonElement.Parse("true"))
+            })
+            registry.RegisterSession("fixture.dispose.settle", (_, _, _) -> {
+                disposeSettled.SetResult()
                 return Task.FromResult(JsonElement.Parse("true"))
             })
         }

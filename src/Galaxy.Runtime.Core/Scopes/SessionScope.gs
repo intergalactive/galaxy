@@ -94,7 +94,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal func DisposeAsync(clock TimeProvider) ValueTask -> DisposeAsync(TimeSpan.FromSeconds(30), clock)
 
     internal async func ShutdownAsync(kind SessionShutdownKind, token CancellationToken) Task {
-        // Keep settlement requests routable until the last admitted handler releases its lease.
+        // Retire ordinary handler leases; matching settlements remain routable during disposal.
         await requests.RetireWhenIdleAsync(token).ConfigureAwait(false)
         token.ThrowIfCancellationRequested()
         if !IsClosing && disposeResource != nil {

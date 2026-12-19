@@ -54,6 +54,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         TaskCompletionSource[[]Task](TaskCreationOptions.RunContinuationsAsynchronously)
     private let rejectionClose TaskCompletionSource[Task] =
         TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
+    private let hostClose TaskCompletionSource[Task[List[SessionScope]]] =
+        TaskCompletionSource[Task[List[SessionScope]]](TaskCreationOptions.RunContinuationsAsynchronously)
     private var closed bool = false
     internal prop IsClosingLocked bool -> closed
     internal prop IsFinalizationClaimedLocked bool { get; private set; }
@@ -250,53 +252,58 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         }
     }
 
-    private func BeginClose(out first bool, drainHostEvents bool = false) List[SessionScope] {
-        let closing = List[SessionScope]()
-        var connections List[ConnectionScope]? = nil
+    private func BeginClaimedClose(flushHostEvents bool) List[SessionScope] {
+        var closing List[SessionScope]
+        var connections List[ConnectionScope]
         var directConnection ConnectionScope?
         lock SessionGate {
-            first = !closed
-            if !first && drainHostEvents { return closing }
-            if first && drainHostEvents { HostEvents.PreservePendingLogs() }
+            if flushHostEvents { HostEvents.PreservePendingLogs() }
             closed = true
-            FinishShutdownPreparation()
             directConnection = direct
             direct = nil
-            closing.AddRange(sessions)
-            if first { connections = Connections.Snapshot() }
+            closing = List[SessionScope](sessions)
+            connections = Connections.Snapshot()
         }
-        if first {
-            try {
-                Shutdown.Stop()
-                rejectionClose.SetResult(Requests.Stop())
-                directConnection?.Dispose()
-                Process.CloseEngine(this, connections!!, drainHostEvents)
-                connectionClose.SetResult(SnapshotConnectionDrains())
-            } catch (ex Exception) {
-                connectionClose.SetException(ex)
-                let _ = connectionClose.Task.Exception
-                rethrow
-            }
-        }
+        rejectionClose.SetResult(Requests.Stop())
+        directConnection?.Dispose()
+        Process.CloseEngine(this, connections, drainHostEvents: flushHostEvents)
+        connectionClose.SetResult(SnapshotConnectionDrains())
         return closing
     }
 
     public func Dispose() {
-        for session in BeginClose(out _) {
-            session.Dispose()
-        }
+        let _ = TryStartClose(flushHostEvents: false)
     }
 
     internal async func CloseHostAsync() Task[bool] {
         RequireExternalShutdownCaller()
+        if !TryStartClose(flushHostEvents: true) { return false }
+        let _ = await hostClose.Task.Unwrap().ConfigureAwait(false)
+        return true
+    }
+
+    private func TryStartClose(flushHostEvents bool) bool {
         if !TryClaimHostFinalization(out let attempt) { return false }
-        if attempt != nil && !attempt.Completion.IsCompleted {
+        PublishHostClose(RunClaimedCloseAsync(attempt, flushHostEvents))
+        return true
+    }
+
+    private func PublishHostClose(closing Task[List[SessionScope]]) {
+        hostClose.SetResult(closing)
+        closing.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> { let _ = closing.Exception })
+    }
+
+    private async func RunClaimedCloseAsync(attempt ServerShutdown.Attempt?, flushHostEvents bool) Task[List[SessionScope]] {
+        if attempt != nil {
             await attempt.CancelAndDrainAsync(Clock, Clock.GetTimestamp(), Limits.AbortedShutdownDrainTimeout).ConfigureAwait(false)
         }
-        let closing = BeginClose(out let first, drainHostEvents: true)
-        if !first { return false }
-        await FinishHostCloseAsync(FinalizeHostAsync(closing)).ConfigureAwait(false)
-        return true
+        let closing = BeginClaimedClose(flushHostEvents)
+        if flushHostEvents {
+            await FinishHostCloseAsync(FinalizeHostAsync(closing)).ConfigureAwait(false)
+        } else {
+            await FinalizeHostAsync(closing).ConfigureAwait(false)
+        }
+        return closing
     }
 
     private func TryClaimHostFinalization(out attempt ServerShutdown.Attempt?) bool {
@@ -332,11 +339,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     internal async func DisposeAsync(clock TimeProvider) ValueTask {
         ArgumentNullException.ThrowIfNull(clock)
-        ownedWork.ThrowIfReentrantShutdown()
-        let closing = BeginClose(out _)
-        for session in closing {
-            session.Dispose()
-        }
+        RequireExternalShutdownCaller()
+        let _ = TryStartClose(flushHostEvents: false)
+        let closing = await hostClose.Task.Unwrap().ConfigureAwait(false)
         let connections = await connectionClose.Task.ConfigureAwait(false)
         await Task.WhenAll(
             rejectionClose.Task.Unwrap(),

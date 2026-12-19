@@ -118,13 +118,11 @@ public class ProcessScope {
 
     private async func AwaitServerShutdownAsync(attempt ServerShutdown.Attempt, clock TimeProvider, start int64) Task[bool] {
         let completion = attempt.Completion
-        if await ServerShutdown.CompletesWithinAsync(completion, clock, start, Limits.ServerShutdownTimeout).ConfigureAwait(false) {
+        if await attempt.CompletesBeforeTimeoutAsync(clock, start).ConfigureAwait(false) {
             return completion.IsCompletedSuccessfully
         }
-        if !completion.IsCompleted {
-            let budget = Limits.ServerShutdownTimeout + Limits.AbortedShutdownDrainTimeout
-            await attempt.CancelAndDrainAsync(clock, start, budget).ConfigureAwait(false)
-        }
+        let budget = Limits.ServerShutdownTimeout + Limits.AbortedShutdownDrainTimeout
+        await attempt.CancelAndDrainAsync(clock, start, budget).ConfigureAwait(false)
         return false
     }
 

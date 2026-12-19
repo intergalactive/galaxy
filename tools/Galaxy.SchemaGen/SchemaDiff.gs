@@ -65,6 +65,9 @@ internal class SchemaDiffEngine {
         if Errors.Count != priorErrors || Same(baseRoot, candRoot) {
             return
         }
+        if persisted && EventEnvelopeRelocation.ProvesEquivalent(baseRoot, candRoot, baseIndex, candIndex) {
+            return
+        }
         let baseUses = CompatUseSites(baseIndex)
         let candUses = CompatUseSites(candIndex)
         let groups = HashSet[string](StringComparer.Ordinal)
@@ -138,7 +141,7 @@ internal class SchemaDiffEngine {
         }
 
         internal func IsAnnotation(key string) bool ->
-            key is "description" or "title" or "examples" or "$$comment" or "deprecated" or "x-deprecated-since" or "x-replaced-by"
+            key is "description" or "title" or "examples" or "$$comment" or "deprecated" or "x-deprecated-since" or "x-replaced-by" or "x-raw-json"
 
         internal func IsRef(key string) bool -> key is "$$ref" or "$$recursiveRef" or "$$dynamicRef"
 

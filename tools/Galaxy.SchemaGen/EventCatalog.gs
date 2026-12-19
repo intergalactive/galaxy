@@ -15,18 +15,60 @@ func SpecialEventDefinition(root JsonElement, name string) (JsonElement, string,
     return (current, "/$$defs/$name", false)
 }
 
+func EventEnvelopeDefaults() JsonElement -> JsonElement.Parse(
+    "{\"id\":{\"type\":\"string\"},\"timestamp\":{\"type\":\"string\"}," +
+    "\"parentId\":{\"type\":[\"string\",\"null\"]},\"type\":{\"type\":\"string\"},\"data\":{\"x-raw-json\":true}," +
+    "\"ephemeral\":{\"type\":\"boolean\"},\"agentId\":{\"type\":\"string\"}}")
+
+func HasEventDispatch(root JsonElement, dispatch JsonElement, envelope JsonElement) bool ->
+    []JsonElement{root, dispatch, envelope}.Any(container ->
+        !IsRawJson(container) && Field(container, "oneOf").ValueKind == JsonValueKind.Array)
+
+func EventVariantProperties(references ApiReferences, variant JsonElement, envelope JsonElement) JsonElement {
+    if IsRawJson(variant) { return default(JsonElement) }
+    let parts = Field(variant, "allOf")
+    if parts.ValueKind != JsonValueKind.Array || envelope.ValueKind == JsonValueKind.Undefined {
+        return default(JsonElement)
+    }
+    let outer = Field(variant, "properties").ValueKind == JsonValueKind.Object
+    let count = parts.GetArrayLength()
+    if count != (if outer { 1 } else { 2 }) { return default(JsonElement) }
+    for i in Enumerable.Range(0, count) {
+        let part = parts[i]
+        if part.ValueKind == JsonValueKind.Object && part.GetPropertyCount() == 1 &&
+           references.Resolve(part, Field(part, "$$ref"))?.Equals(envelope) == true {
+            return if outer { variant } else { parts[1 - i] }
+        }
+    }
+    return default(JsonElement)
+}
+
+func EventVariantPreservesExtras(references ApiReferences, variant JsonElement, envelope JsonElement) bool {
+    let own = EventVariantProperties(references, variant, envelope)
+    return (Field(variant, "additionalProperties").ValueKind is JsonValueKind.True or JsonValueKind.Object) ||
+           (Field(own, "additionalProperties").ValueKind is JsonValueKind.True or JsonValueKind.Object)
+}
+
+func IsPrivateEventMember(name string) bool ->
+    name.StartsWith("__galaxy", StringComparison.Ordinal) ||
+    name is "galaxyArchive" or "galaxyTranscript" or "galaxyTrajectory"
+
 func EventTag(references ApiReferences, container JsonElement, branch JsonElement, name string) StringLiteralResolution {
     let anchor = references.UpdateDynamicAnchor(container, nil)
     if HasDiscriminatorMapConstraint(references, container, nil, name, skipChoice: true) ||
        HasDiscriminatorMapConstraint(references, branch, anchor, name) {
         return StringLiteralResolution(StringLiteralState.Unsupported, nil)
     }
-    return ResolveDiscriminator(references, ObjectShape(references, container, unconditionalOnly: true),
-        ObjectShape(references, branch, anchor, unconditionalOnly: true), name)
+    return ResolveDiscriminator(references, ProtocolEventShape(references, container, unconditionalOnly: true),
+        ProtocolEventShape(references, branch, anchor, unconditionalOnly: true), name)
 }
 
+func ProtocolEventShape(references ApiReferences, schema JsonElement, anchor JsonElement? = nil,
+                        unconditionalOnly bool = false) ObjectShape ->
+    ObjectShape(references, schema, anchor, unconditionalOnly: unconditionalOnly, protocolAssertions: true)
+
 // Resolve the declarations once so lint and the SDK union see exactly the same cases.
-internal data class PublicEventCase(Payload JsonElement, Anchor JsonElement?, Container JsonElement, ConflictingData bool,
+internal data class PublicEventCase(Payload JsonElement, Anchor JsonElement?, Envelope JsonElement,
                                     Declarations List[(JsonElement, JsonElement, JsonElement?)]? = nil)
 
 internal class EventCatalog {
@@ -46,32 +88,34 @@ internal class EventCatalog {
         let events = Field(root, "events")
         if events.ValueKind == JsonValueKind.Object {
             for item in events.EnumerateObject() {
-                let here = "$path/events/${item.Name}"
+                let here = "$path/events/${SchemaRules.Escape(item.Name)}"
                 CheckCase(references, item.Name, item.Value,
-                    PublicEventCase(item.Value, nil, default(JsonElement), false), nil, here, errors)
+                    PublicEventCase(item.Value, nil, default(JsonElement)), nil, here, errors)
             }
         } else if events.ValueKind != JsonValueKind.Undefined {
             errors.Add("SG031 $path/events: expected an event payload map.")
         }
+        let (envelope, _, _) = SpecialEventDefinition(root, "SessionEventEnvelope")
         for name in []string{"SessionEvent", "SessionEventEnvelope"} {
             let (container, location, duplicate) = SpecialEventDefinition(root, name)
             if duplicate {
                 errors.Add("SG024: Duplicate generated type '$name'.")
                 continue
             }
-            CheckContainer(references, container, "$path$location", errors)
+            CheckContainer(references, container, envelope, "$path$location", errors)
         }
-        let writer = Field(Field(root, "definitions"), "SessionEventWriterEnvelope")
-        CheckNames(ObjectShape(references, writer), "$path/definitions/SessionEventWriterEnvelope", errors)
-        CheckContainer(references, root, path, errors)
+        let (writer, writerLocation, _) = SpecialEventDefinition(root, "SessionEventWriterEnvelope")
+        CheckNames(ProtocolEventShape(references, writer), "$path$writerLocation", errors)
+        CheckContainer(references, root, envelope, path, errors)
     }
 
-    private func CheckContainer(references ApiReferences, container JsonElement, path string, errors List[string]) {
-        CheckBranches(references, container, path, errors)
-        CheckNames(ObjectShape(references, container), path, errors)
+    private func CheckContainer(references ApiReferences, container JsonElement, envelope JsonElement, path string, errors List[string]) {
+        CheckBranches(references, container, envelope, path, errors)
+        CheckNames(ProtocolEventShape(references, container), path, errors)
     }
 
-    private func CheckBranches(references ApiReferences, container JsonElement, path string, errors List[string]) {
+    private func CheckBranches(references ApiReferences, container JsonElement, envelope JsonElement, path string, errors List[string]) {
+        if IsRawJson(container) { return }
         let alternatives = Field(container, "oneOf")
         if alternatives.ValueKind != JsonValueKind.Array { return }
         var index = 0
@@ -80,9 +124,9 @@ internal class EventCatalog {
             index++
             let tag = EventTag(references, container, branch, "type").Value
             let anchor = references.UpdateDynamicAnchor(container, nil)
-            let shape = ObjectShape(references, container, unconditionalOnly: true)
+            let shape = ProtocolEventShape(references, container, unconditionalOnly: true)
             shape.Include(branch, anchor)
-            let branchShape = ObjectShape(references, branch, anchor)
+            let branchShape = ProtocolEventShape(references, branch, anchor)
             let payloadShape = if shape.Fields.ContainsKey("data") { shape } else { branchShape }
             if tag == nil || tag == "" || !payloadShape.Fields.TryGetValue("data", out let payload) {
                 errors.Add("SG031 $here: session event branches require an unambiguous type discriminator and data.")
@@ -90,13 +134,18 @@ internal class EventCatalog {
             }
             CheckNames(shape, here, errors)
             CheckNames(branchShape, here, errors)
-            let found = PublicEventCase(payload, payloadShape.Anchors.GetValueOrDefault("data"), container,
-                shape.RequiresRawField("data") || branchShape.RequiresRawField("data"),
-                payloadShape.Declarations.GetValueOrDefault("data"))
+            let declaration = ResolveSchema(references, branch, anchor)
             if branch.GetPropertyCount() == 1 && Text(branch, "$$ref") != "" {
-                if let target = TryTarget(references, branch, "$$ref", anchor) {
-                    let _ = VariantDefinitions.Add(target)
-                }
+                if let target = TryTarget(references, branch, "$$ref", anchor) { let _ = VariantDefinitions.Add(target) }
+            }
+            let own = EventVariantProperties(references, declaration, envelope)
+            let ownPayload = Field(Field(own, "properties"), "data")
+            let declarations = payloadShape.Declarations.GetValueOrDefault("data")
+            let found = if ownPayload.ValueKind != JsonValueKind.Undefined {
+                let declarationAnchor = references.UpdateDynamicAnchor(declaration, anchor)
+                PublicEventCase(ownPayload, references.UpdateDynamicAnchor(own, declarationAnchor), branch, declarations)
+            } else {
+                PublicEventCase(payload, payloadShape.Anchors.GetValueOrDefault("data"), branch, declarations)
             }
             CheckCase(references, tag, branch, found, shape, here, errors)
         }
@@ -105,8 +154,7 @@ internal class EventCatalog {
     private func CheckNames(shape ObjectShape, path string, errors List[string]) {
         for name, field in shape.Fields {
             // A root $ref can expose the same declaration again.
-            if (name.StartsWith("__galaxy", StringComparison.Ordinal) ||
-                name == "galaxyArchive" || name == "galaxyTranscript" || name == "galaxyTrajectory") && reportedMembers.Add(field) {
+            if IsPrivateEventMember(name) && reportedMembers.Add(field) {
                 errors.Add("SG032 $path/properties/$name: reserved top-level event member.")
             }
         }
@@ -118,8 +166,8 @@ internal class EventCatalog {
             errors.Add("SG031 $path: empty or duplicate event discriminator '$tag'.")
             return
         }
-        AllCases.Add(tag, found)
         let markers = EventMarkers(references, node)
+        AllCases.Add(tag, found)
         if receipts.Contains(tag) && !markers.Internal {
             errors.Add("SG033 $path/visibility: '$tag' requires visibility: 'internal'.")
         } else if markers.Internal {
@@ -157,14 +205,28 @@ internal class EventCatalog {
         if !shape.Declarations.TryGetValue("ephemeral", out let fragments) {
             return (required, false)
         }
-        let markers = fragments.Select(value -> EventMarkers(references, value.Item1, value.Item3)).ToArray()
-        return (required, markers.Any(marker -> marker.TrueConst) && !markers.Any(marker -> marker.ExcludesTrue))
+        var trueConst = false
+        for (schema, _, anchor) in fragments {
+            if (DeclaredTypes.ForWire(references, schema, anchor) & DeclaredTypes.Boolean) == 0 {
+                return (required, false)
+            }
+            for (node, _) in EventSites(references, schema, anchor) {
+                let literal = Field(node, "const")
+                let choices = Field(node, "enum")
+                if (literal.ValueKind != JsonValueKind.Undefined && literal.ValueKind != JsonValueKind.True) ||
+                   (choices.ValueKind == JsonValueKind.Array && !choices.EnumerateArray().Any(item -> item.ValueKind == JsonValueKind.True)) {
+                    return (required, false)
+                }
+                trueConst = trueConst || literal.ValueKind == JsonValueKind.True
+            }
+        }
+        return (required, trueConst)
     }
 
     private func CheckNarrowings(references ApiReferences, tag string, node JsonElement, anchor JsonElement?, path string,
                                 errors List[string], visited HashSet[(JsonElement, JsonElement?)]) {
         if !visited.Add((node, anchor)) { return }
-        let data = ObjectShape(references, node, anchor, unconditionalOnly: true)
+        let data = ProtocolEventShape(references, node, anchor, unconditionalOnly: true)
         if EventProtocolV1.Narrowings.TryGetValue(tag, out let fields) {
             CheckFields(references, tag, data, fields, path, errors)
         }
@@ -235,12 +297,12 @@ internal class EventCatalog {
             }
         }
         if !hasVariants {
-            let shape = ObjectShape(references, default(JsonElement), unconditionalOnly: true)
+            let shape = ProtocolEventShape(references, default(JsonElement), unconditionalOnly: true)
             for (schema, binding) in ancestors {
                 shape.Include(schema, binding)
             }
             let name = if tag == "user.message" { "type" } else { "kind" }
-            let value = IntersectStringLiterals(references, DiscriminatorSites(name, shape), requireLiteral: true).Value ?? ""
+            let value = IntersectProtocolStringLiterals(references, DiscriminatorSites(name, shape)).Value ?? ""
             if tag == "user.message" {
                 if EventProtocolV1.ExperimentalAttachment(value) && !ExperimentalMarker(references, ancestors) {
                     errors.Add("SG030 $path/$value/x-stability: attachment requires x-stability: 'experimental'.")
@@ -274,7 +336,8 @@ internal class EventCatalog {
     }
 }
 
-func EventSites(references ApiReferences, node JsonElement, anchor JsonElement?) List[(JsonElement, JsonElement?)] {
+func EventSites(references ApiReferences, node JsonElement, anchor JsonElement?, opaqueRaw bool = false,
+                requireReferences bool = true) List[(JsonElement, JsonElement?)] {
     let sites = List[(JsonElement, JsonElement?)]()
     let seen = HashSet[(JsonElement, JsonElement?)]()
     let pending = Stack[(JsonElement, JsonElement?)]()
@@ -285,8 +348,16 @@ func EventSites(references ApiReferences, node JsonElement, anchor JsonElement?)
         let binding = references.UpdateDynamicAnchor(site, inherited)
         if !seen.Add((site, binding)) { continue }
         sites.Add((site, binding))
-        let keyword = ReferenceKeyword(site)
-        if keyword != "" { pending.Push((Target(references, site, keyword, binding), binding)) }
+        if opaqueRaw && IsRawJson(site) { continue }
+        for keyword in []string{"$$ref", "$$recursiveRef"} {
+            if Field(site, keyword).ValueKind != JsonValueKind.String { continue }
+            let resolved = if !requireReferences { TryTarget(references, site, keyword, binding) }
+                           else if opaqueRaw { Target(references, site, keyword, binding) }
+                           else { AssertionTarget(references, site, keyword, binding) }
+            if let target = resolved {
+                pending.Push((target, binding))
+            }
+        }
         let allOf = Field(site, "allOf")
         if allOf.ValueKind == JsonValueKind.Array {
             for part in allOf.EnumerateArray() { pending.Push((part, binding)) }
@@ -300,12 +371,8 @@ internal class EventMarkers {
     internal var Internal bool = false
     internal var HasStability bool = false
     internal var Stability string = ""
-    internal var TrueConst bool = false
-    internal var ExcludesTrue bool = false
-
-    internal init(references ApiReferences, schema JsonElement, anchor JsonElement? = nil) {
-        ExcludesTrue = (DeclaredTypes.ForWire(references, schema, anchor) & DeclaredTypes.Boolean) == 0
-        for (node, _) in EventSites(references, schema, anchor) {
+    internal init(references ApiReferences, schema JsonElement) {
+        for (node, _) in EventSites(references, schema, nil, opaqueRaw: true) {
             if node.TryGetProperty("visibility", out _) {
                 let visibility = Text(node, "visibility")
                 if visibility != "internal" && visibility != "public" {
@@ -320,12 +387,6 @@ internal class EventMarkers {
                 HasStability = true
                 Stability = Text(node, "stability")
             }
-            let literal = Field(node, "const")
-            let choices = Field(node, "enum")
-            TrueConst = TrueConst || literal.ValueKind == JsonValueKind.True
-            ExcludesTrue = ExcludesTrue ||
-                (literal.ValueKind != JsonValueKind.Undefined && literal.ValueKind != JsonValueKind.True) ||
-                (choices.ValueKind == JsonValueKind.Array && !choices.EnumerateArray().Any(item -> item.ValueKind == JsonValueKind.True))
         }
     }
 }

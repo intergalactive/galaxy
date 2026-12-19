@@ -1,0 +1,113 @@
+# ADR-0041: Contract Schema Authoring Profile
+
+- **Status:** Accepted
+- **Date:** 2026-12-18
+- **Decision:** [Issue #43](https://github.com/intergalactive/galaxy/issues/43)
+- **Supersedes:** [ADR-0037](0037-conservative-string-literal-codegen.md)
+
+## Context
+
+Valid JSON Schema is broader than the set of schemas that the contract SDK
+can express. The interim generator could infer different types from nearby
+schema spellings or quietly substitute raw JSON. Authors need a common
+contract between lint and code generation.
+
+## Decision
+
+Schema lint checks the three bundled documents and `remote.schema.json` when
+present, including unreferenced definitions and RPC parameter and result
+schemas. Remote RPC groups, including custom groups recognized by the
+compatibility gate, are linted but not bundled. `remote.schema.json` may use
+`x-protocol-version` or `protocolVersion` as integer document metadata. Bundle and SDK generation use
+this same lint gate before writing output. Profile errors name the source file
+and the authored JSON Pointer.
+Draft syntax, protocol-specific lint and compatibility checks still apply.
+
+| Construct | Authoring rule |
+| --- | --- |
+| Object | A schema that uses `properties`, `required` or `additionalProperties` declares `type: "object"`. Typed `additionalProperties` require a map-only object. A DTO with named fields can explicitly allow extra values with `additionalProperties: true` or an opaque extra-value schema. Required keys and keys named by `dependentRequired` must be generated properties or preserved as extension data, including on object references. |
+| String literal | Use a string `const` or a singleton string `enum`. A declared type must be `"string"`. Do not combine a literal with a multi-value enum or intersect it with another shape or choice. |
+| Enumeration | Use a string `enum` with at least two distinct values, or `type: "string"` with `x-extensible-enum` to list known values without restricting the wire to them. |
+| Discriminated union | Use `oneOf` over references to object definitions. Each branch has exactly one required nonempty string literal discriminator, declared in its own properties or inherited from one `allOf` part. Tags must be unique. Session-event dispatch uses `type`; decisions and results use `kind`. A union cannot add a separate set of enclosing property constraints; declare `dependentRequired` on the applicable variants, not on a union alias. |
+| Composition | Use a definition with a single shared base `$ref` and its own object properties. Write the own properties on the definition or in a separate `allOf` part. Do not redeclare a base property. If a composition uses typed `additionalProperties`, it may have only one restricting `additionalProperties` declaration. Put the complete value schema there; explicit `true` elsewhere does not restrict it. |
+| Nullable | Use a primitive type paired with `"null"` in `type`, or `anyOf: [{"$ref": "…"}, {"type": "null"}]` for a reference. Do not narrow a nullable reference choice with outer assertions. Nullable RPC parameters remain unsupported; nullable members and results are supported. |
+| Constraints | Value constraints such as `minimum`, `pattern`, `maxLength`, `format` and `minItems` do not select generated types. The generator does not validate instances. References outside opaque members use same-document pointer fragments. |
+| Opaque member | Use `"x-raw-json": true` for a member or definition with an otherwise unsupported schema. This includes `if`/`then`/`else`, `not`, `dependentSchemas`, `patternProperties`, `unevaluatedProperties`, arbitrary compositions and untyped values. |
+
+G#/.NET is the only generator target today. Opaque members and the values in
+opaque definition wrappers use `JsonElement`, independent of their inner
+schema. Generated event validators also stop at the opaque boundary; the
+schema bundle retains inner constraints for schema validation. Protocol lint
+checks locally available assertions inside opaque schemas without requiring
+external references there to resolve. Opacity does not erase a local protocol
+discriminator literal. For example, the JSON-RPC request ID
+remains string, number or null on the wire,
+but is explicitly opaque to the generator. The validation-only event writer
+definition is opaque because its `propertyNames` constraint uses `not`.
+Its canonical writer constraints do not change.
+The lifecycle `contextTier` fields retain their legacy `JsonElement` API.
+An explicit event check preserves their closed nullable enum on read and
+write without walking the opaque schema.
+
+Declare event members and explicit extension data on `SessionEventEnvelope` or
+the variants, not only at the document root. Lint rejects root members whose
+types, fields, or requiredness are not represented in every applicable
+generated event. The shared `data` marker belongs on `SessionEventEnvelope`;
+declare payload constraints on the variants themselves.
+Event `dependentRequired` may reference extension keys only if every
+applicable projection preserves them. This applies to dispatch variants and
+to the shared envelope used by legacy payload maps. Private event bookkeeping
+is never preserved as envelope extension data; nested payloads do not apply
+that filter.
+
+Two cases deliberately fail closed. Lint does not infer a narrower event set
+from an `if`/`then` tag guard; declare the dependency key on every applicable
+projection or put the dependency on the intended variant. For a legacy
+envelope, declare dependency keys explicitly even if the converter supplies
+them by default (for example, `parentId`).
+
+Every event dispatch branch must use `SessionEventEnvelope` as its single
+`allOf` base reference. The envelope must declare and require `type` and
+`data`. Lint and generation use the composed object's effective required set:
+the envelope's required fields plus the branch's own requirements. Merely
+listing a field as required does not define its wire type; each required field
+must have an inherited or own declaration.
+Variants cannot make an optional shared field required by listing it in
+`required`; the shared DTO would still write that field as optional.
+
+Branches add their own fields. Only the `type` discriminator, variant-specific
+`data`, and boolean `ephemeral` pins may refine inherited properties.
+Lint checks other redeclarations against the shared field's resolved generated
+representation and requiredness before rejecting them at the variant property.
+An explicitly open variant owns its extension
+data even if the shared envelope is also open. Variants with their own
+envelope fields or extension data use their record constructor rather than
+a payload-only event builder. Runtime unknown tags still
+preserve the original payload, and explicitly open DTOs can still
+preserve unrecognized keys as extension data. An omitted `additionalProperties`
+does not opt a named DTO into extension data, and the event writer does not
+export private envelope bookkeeping keys. Neither preservation mode is an inference fallback
+for an authored member. Optional nullable primitive members have a typed
+presence wrapper, so a missing member and an explicit `null` remain distinct.
+
+## Alternatives considered
+
+- **Infer types from arbitrary schemas:** An evaluator for all JSON Schema
+  interactions is beyond code generation, and inference can silently lose
+  fields or choose a conflicting discriminator.
+- **Keep the interim fallback:** Authors cannot tell whether a declaration
+  intentionally exposes untyped JSON or was unsupported. Requiring annotation
+  makes that SDK choice visible in code review.
+
+## Consequences
+
+An unannotated, out-of-profile construct blocks lint, bundle generation and SDK
+generation. Authors can restructure it or make the wire member explicitly
+opaque. The [compatibility gate](0011-schema-compat-and-golden-gates.md) still
+compares its constraints; the annotation alone does not affect wire validity.
+Extend the profile and generator together if another typed form is needed.
+
+The P01.10 dispatch moved the same common envelope assertions into its arms.
+The compatibility gate accepts that refactor only when each arm keeps the
+same effective constraints and no other reference can observe the moved
+constraints on a standalone arm. It still rejects unproved composition edits.

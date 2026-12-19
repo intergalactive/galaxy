@@ -227,6 +227,35 @@ function Verify-BinaryIdentity {
     if ($obj.ciRunId -ne $CiRunId) { throw "ciRunId mismatch: $($obj.ciRunId) != $CiRunId" }
 }
 
+function Verify-WrapperDiagnostic {
+    param([string]$Executable)
+
+    $startInfo = [System.Diagnostics.ProcessStartInfo]::new($Executable)
+    $startInfo.UseShellExecute = $false
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $stdout = [System.IO.MemoryStream]::new()
+    $stderr = [System.IO.MemoryStream]::new()
+    $process = [System.Diagnostics.Process]::Start($startInfo)
+    try {
+        $stdoutTask = $process.StandardOutput.BaseStream.CopyToAsync($stdout)
+        $stderrTask = $process.StandardError.BaseStream.CopyToAsync($stderr)
+        $process.WaitForExit()
+        $stdoutTask.GetAwaiter().GetResult()
+        $stderrTask.GetAwaiter().GetResult()
+        $text = [System.Text.Encoding]::UTF8.GetString($stderr.ToArray())
+        $expected = "galaxy-runtime: --data-dir is required" + [Environment]::NewLine
+        if ($process.ExitCode -ne 1 -or $stdout.Length -ne 0 -or
+            -not [string]::Equals($text, $expected, [StringComparison]::Ordinal)) {
+            throw "$Executable missing --data-dir smoke failed (exit $($process.ExitCode), $($stdout.Length) stdout bytes). stderr=[$text]"
+        }
+    } finally {
+        $process.Dispose()
+        $stdout.Dispose()
+        $stderr.Dispose()
+    }
+}
+
 if ($RunnerMode -eq "native") {
     foreach ($form in @("aot", "r2r")) {
         Verify-BinaryIdentity -Form $form -BinaryName "IdentityProbe"
@@ -235,12 +264,10 @@ if ($RunnerMode -eq "native") {
     }
 
     Write-Host "==> Smoke-running published galaxy-runtime and galaxy executables"
-    & (Join-Path $AotDir "galaxy-runtime-$TargetRid-aot.exe")
-    if ($LASTEXITCODE -ne 0) { throw "galaxy-runtime aot failed with $LASTEXITCODE" }
+    Verify-WrapperDiagnostic (Join-Path $AotDir "galaxy-runtime-$TargetRid-aot.exe")
     & (Join-Path $AotDir "galaxy-$TargetRid-aot.exe")
     if ($LASTEXITCODE -ne 0) { throw "galaxy aot failed with $LASTEXITCODE" }
-    & (Join-Path $R2rDir "galaxy-runtime-$TargetRid-r2r.exe")
-    if ($LASTEXITCODE -ne 0) { throw "galaxy-runtime r2r failed with $LASTEXITCODE" }
+    Verify-WrapperDiagnostic (Join-Path $R2rDir "galaxy-runtime-$TargetRid-r2r.exe")
     & (Join-Path $R2rDir "galaxy-$TargetRid-r2r.exe")
     if ($LASTEXITCODE -ne 0) { throw "galaxy r2r failed with $LASTEXITCODE" }
 }

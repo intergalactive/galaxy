@@ -281,6 +281,22 @@ for k, v in expected.items():
   fi
 }
 
+verify_wrapper_diagnostic() {
+  local form="$1"
+  local exe="artifacts/bin/${TARGET_RID}/${form}/galaxy-runtime-${TARGET_RID}-${form}"
+  local capture="out/wrapper-smoke-${TARGET_RID}-${form}"
+  local status=0
+  "$exe" >"$capture.stdout" 2>"$capture.stderr" || status=$?
+  if [ "$status" -ne 1 ] || [ -s "$capture.stdout" ] ||
+     ! cmp -s "$capture.stderr" <(printf '%s\n' 'galaxy-runtime: --data-dir is required'); then
+    echo "ERROR: galaxy-runtime (${form}) missing --data-dir smoke failed (exit $status)." >&2
+    cat "$capture.stdout" "$capture.stderr" >&2
+    rm -f "$capture.stdout" "$capture.stderr"
+    return 1
+  fi
+  rm -f "$capture.stdout" "$capture.stderr"
+}
+
 if [ "$RUNNER_MODE" = "native" ]; then
   for form in aot r2r; do
     verify_binary_identity "$form" "IdentityProbe"
@@ -289,10 +305,10 @@ if [ "$RUNNER_MODE" = "native" ]; then
   done
 
   echo "==> Smoke-running published galaxy-runtime and galaxy executables"
-  "artifacts/bin/${TARGET_RID}/aot/galaxy-runtime-${TARGET_RID}-aot"
-  "artifacts/bin/${TARGET_RID}/aot/galaxy-${TARGET_RID}-aot"
-  "artifacts/bin/${TARGET_RID}/r2r/galaxy-runtime-${TARGET_RID}-r2r"
-  "artifacts/bin/${TARGET_RID}/r2r/galaxy-${TARGET_RID}-r2r"
+  for form in aot r2r; do
+    verify_wrapper_diagnostic "$form"
+    "artifacts/bin/${TARGET_RID}/${form}/galaxy-${TARGET_RID}-${form}"
+  done
 fi
 
 echo "==> Packaging tar.gz archives preserving Unix executable permissions"

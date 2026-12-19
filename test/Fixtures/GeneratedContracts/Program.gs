@@ -41,9 +41,10 @@ class RecordingTransport : IContractRpcTransport {
 
 func CheckSerialization() {
     let rpc = RpcJsonContext.Default
-    let wire = "{\"sequence\":9007199254740993,\"status\":null,\"data\":{\"count\":18446744073709551615}}"
+    let wire = "{\"sequence\":9007199254740993,\"status\":null,\"data\":{\"count\":18446744073709551615},\"optionalCount\":9007199254740993}"
     let record = JsonSerializer.Deserialize(wire, rpc.FixtureRecord)
-    Check(record.Sequence == 9007199254740993 && JsonSerializer.Serialize(record, rpc.FixtureRecord) == wire,
+    Check(record.Sequence == 9007199254740993 && record.OptionalCount.Present &&
+          record.OptionalCount.Value == 9007199254740993 && JsonSerializer.Serialize(record, rpc.FixtureRecord) == wire,
           "typed and raw integers remain exact")
     let withoutStatus = "{\"sequence\":9007199254740993,\"data\":{\"count\":18446744073709551615}}"
     let omitted = JsonSerializer.Deserialize(withoutStatus, rpc.FixtureRecord)
@@ -64,6 +65,26 @@ func CheckSerialization() {
     let annotated = envelope.Replace("\"id\":", "\"__galaxyOriginatingMessageId\":\"private\",\"id\":")
     Check(JsonSerializer.Serialize(JsonSerializer.Deserialize(annotated, events.SessionEvent), events.SessionEvent) == envelope,
           "external event serialization removes private envelope state")
+    let noticeWire = "{\"type\":\"fixture.notice\",\"data\":{},\"id\":\"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11\"," +
+                     "\"timestamp\":\"2026-12-18T18:00:00.000Z\",\"parentId\":null,\"origin\":\"terminal\",\"trace\":{\"id\":9007199254740993}}"
+    let notice = cast[FixtureNoticeEvent](JsonSerializer.Deserialize(noticeWire, events.SessionEvent))
+    Check(notice.Fields.Origin == "terminal" && notice.AdditionalProperties.Count == 1 &&
+          notice.AdditionalProperties["trace"].GetProperty("id").GetInt64() == 9007199254740993 &&
+          JsonSerializer.Serialize[SessionEvent](notice, events.SessionEvent) == noticeWire,
+          "known events round-trip required fields and extras from the variant envelope")
+    notice.Fields.Origin = "api"
+    notice.AdditionalProperties["origin"] = JsonElement.Parse("\"duplicate\"")
+    notice.AdditionalProperties["id"] = JsonElement.Parse("\"duplicate\"")
+    notice.AdditionalProperties["__galaxyOriginatingMessageId"] = JsonElement.Parse("\"private\"")
+    notice.AdditionalProperties["galaxyArchive"] = JsonElement.Parse("\"private\"")
+    Check(JsonSerializer.Serialize[SessionEvent](notice, events.SessionEvent) == noticeWire.Replace("\"terminal\"", "\"api\""),
+          "variant extras cannot shadow named fields or leak private envelope state")
+    Check(notice.Envelope.AdditionalProperties.Count == 0, "dispatch puts open-variant extras only in the variant")
+    notice.Envelope.AdditionalProperties["trace"] = JsonElement.Parse("\"stale shared copy\"")
+    Check(notice.AdditionalProperties.Remove("trace") &&
+          JsonSerializer.Serialize[SessionEvent](notice, events.SessionEvent) ==
+              noticeWire.Replace("\"terminal\",\"trace\":{\"id\":9007199254740993}", "\"api\""),
+          "open variants own their extras; deleting an extra leaves no stale copy in the shared envelope")
     Check(SessionEventPersistence.IsAlwaysEphemeral("session.idle") && SessionEventPersistence.IsInternal("session.usage_record") &&
           !SessionEventPersistence.IsInternal("user.message"), "event policy remains available with full trimming")
     Console.WriteLine(envelope)

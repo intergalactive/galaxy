@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core.Events
 
 import Galaxy.Contracts
 import System
+import System.Collections.Frozen
 import System.Collections.Generic
 import System.Globalization
 import System.Runtime.CompilerServices
@@ -12,6 +13,19 @@ import System.Text.Json
 // One writer per log, called in emission order. The live envelope can be queued
 // before the durable writer decides to omit its parent.
 public class EventEnvelopeWriter {
+    shared {
+        internal let BridgeDurableTypes FrozenSet[string] = FrozenSet.ToFrozenSet([]string{
+            "system.message", "user.message", "assistant.message", "tool.execution_start",
+            "tool.execution_complete", "skill.invoked", "skill.invoked_ref",
+            "skill.context_delivered", "skill.context_delivered_ref", "hook.start", "hook.end",
+            "session.binary_asset", "subagent.selected", "subagent.deselected", "subagent.started",
+            "subagent.configured", "subagent.completed", "subagent.failed", "session.info",
+            "session.warning", "session.error", "assistant.reasoning", "session.model_change",
+            "session.truncation", "assistant.turn_start", "assistant.turn_end",
+            "abort", "session.context_cleared", "session.compaction_start", "session.compaction_complete"
+        }, StringComparer.Ordinal)
+    }
+
     private const LinkLimit int32 = 1024
     private let clock TimeProvider
     private var latest EventParentLink? = nil
@@ -44,17 +58,7 @@ public class EventEnvelopeWriter {
         ArgumentException.ThrowIfNullOrWhiteSpace(agentId)
         // Admission and payload adjustments belong to the bridge; only the
         // bridge-durable set can retain the child's durability in this log.
-        let durable = switch child.Type {
-            case "system.message" or "user.message" or "assistant.message" or "tool.execution_start" or
-                 "tool.execution_complete" or "tool.shell_output" or "skill.invoked" or "skill.invoked_ref" or
-                 "skill.context_delivered" or "skill.context_delivered_ref" or "hook.start" or "hook.end" or
-                 "session.binary_asset" or "subagent.selected" or "subagent.deselected" or "subagent.started" or
-                 "subagent.configured" or "subagent.completed" or "subagent.failed" or "session.info" or
-                 "session.warning" or "session.error" or "assistant.reasoning" or "session.model_change" or
-                 "session.truncation" or "session.usage_info" or "assistant.turn_start" or "assistant.turn_end" or
-                 "abort" or "session.context_cleared" or "session.compaction_start" or "session.compaction_complete": true
-            default: false
-        }
+        let durable = BridgeDurableTypes.Contains(child.Type)
         return Emit(child.Type, child.Data, nil, if durable { child.Ephemeral } else { true }, agentId)
     }
 

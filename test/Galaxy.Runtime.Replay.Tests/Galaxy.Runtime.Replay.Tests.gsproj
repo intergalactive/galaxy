@@ -1,0 +1,23 @@
+<Project Sdk="Gsharp.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>Galaxy.Runtime.Replay.Tests</AssemblyName>
+    <RootNamespace>Galaxy.Runtime.Replay.Tests</RootNamespace>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Galaxy.Base\Galaxy.Base.gsproj" />
+    <ProjectReference Include="..\..\src\Galaxy.Base.Strings\Galaxy.Base.Strings.gsproj" />
+    <ProjectReference Include="..\..\src\Galaxy.Runtime.Replay\Galaxy.Runtime.Replay.gsproj" />
+    <ProjectReference Include="..\Galaxy.Testing.Common\Galaxy.Testing.Common.gsproj" />
+  </ItemGroup>
+
+</Project>

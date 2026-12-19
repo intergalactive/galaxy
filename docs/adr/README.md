@@ -30,6 +30,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0006](0006-contract-schema-bundle-and-lint.md) | Contract Schema Bundle and Lint | Accepted | 2026-12-17 |
 | [0007](0007-generated-contracts.md) | Generated G# Contracts and Open Wire Unions | Accepted | 2026-12-17 |
 | [0008](0008-executors-owned-tasks-and-async-discipline.md) | Executors, Owned Tasks, and Compiled Async-Discipline Gates | Accepted | 2026-12-17 |
+| [0010](0010-replay-request-normalizers.md) | Replay Request Normalizers | Accepted | 2026-12-17 |
 | [0011](0011-schema-compat-and-golden-gates.md) | Schema Compatibility and Generated-Code Golden Gates | Accepted | 2026-12-17 |
 | [0012](0012-concurrency-patterns-p1-to-p5.md) | Concurrency Patterns P1–P5 | Accepted | 2026-12-17 |
 | [0013](0013-conformance-scenario-format-and-runner.md) | Conformance Scenario Format and Runner | Accepted | 2026-12-17 |

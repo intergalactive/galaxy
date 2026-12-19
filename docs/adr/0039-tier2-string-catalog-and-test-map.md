@@ -31,7 +31,8 @@ verifier and without access to a separate specification at build time.
    tokens and slot spans that overlap literal XML, including attribute values
    and Unicode XML names. Public names start with an ASCII letter and contain
    only ASCII letters, digits, spaces, `_`, `-` and `.`. Active spellings use the
-   same grammar except the exact source token `<m:ss>` (`minutesSeconds`).
+   same grammar except the exact source token `<m:ss>` (`minutesSeconds`)
+   and `<names joined by ", ">` in `S08-001` (`joined names`).
 2. Commit [strings.index.json](../../strings/strings.index.json) as the
    deterministic baseline generated from explicitly supplied Markdown.
    Regeneration carries forward reviewed angle intent by ID; the source

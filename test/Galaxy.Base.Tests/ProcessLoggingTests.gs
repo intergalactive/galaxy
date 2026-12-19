@@ -42,11 +42,11 @@ public class ProcessLoggingTests {
         for (alias, level) in aliases { Assert.Equal(level, RuntimeLogLevels.Parse(alias)) }
         using let dir = TestTempDirectory("logging-options")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        let (plan, error) = WrapperArguments.Parse([]string{"--data-dir", data, "--log-dir="})
+        let (config, error, level) = LaunchArguments.Parse([]string{"--data-dir", data, "--log-dir="})
         Assert.Null(error)
-        Assert.Null(plan!!.LogDirectory)
-        Assert.Equal(RuntimeLogLevel.Info, RuntimeLogLevels.Resolve(plan!!.LogLevel))
-        Assert.Equal(RuntimeLogLevel.Error, RuntimeLogLevels.Resolve(plan!!.LogLevel, "error"))
+        Assert.Null(config!!.LogDirectory)
+        Assert.Equal(RuntimeLogLevel.Info, RuntimeLogLevels.Resolve(level))
+        Assert.Equal(RuntimeLogLevel.Error, RuntimeLogLevels.Resolve(level, "error"))
         Assert.Equal(RuntimeLogLevel.Warn, RuntimeLogLevels.Resolve(RuntimeLogLevel.Warn, "debug"))
 
         let clock = ManualTimeProvider()
@@ -70,9 +70,9 @@ public class ProcessLoggingTests {
         let clock = ManualTimeProvider()
         let process = NewProcess()
         let logger = process.Logging
-        let (plan, error) = WrapperArguments.Parse([]string{"--data-dir", data, "--log-level", "warn"})
+        let (_, error, level) = LaunchArguments.Parse([]string{"--data-dir", data, "--log-level", "warn"})
         Assert.Null(error)
-        logger.SetCeiling(RuntimeLogLevels.Resolve(plan!!.LogLevel))
+        logger.SetCeiling(RuntimeLogLevels.Resolve(level))
         using let stderr = StringWriter()
         Assert.True(logger.TryRegisterStderr(stderr))
         Assert.True(logger.TryConfigureFile(data, nil, false, LogEnv("1", debug: "1"), clock, out let file))

@@ -41,10 +41,15 @@ The marker is exactly `******`.
   find the longest suffix without testing every registered length. A scan
   does amortized linear transition work per shard, including on misses.
   The longest eligible hit at each end preserves the union of overlaps.
-  A second view decodes valid JSON escape sequences, including alternate
-  Unicode spellings, and tracks their source offsets. This provides escaped
-  matching for JSONL without indexing the expanded spellings. The raw view
-  still checks literal backslashes; malformed escapes break the decoded view.
+  Two alignments decode valid JSON escape sequences and track their source
+  offsets. When a pair consumes a backslash, the other alignment can start
+  an escape at that same source position. This preserves overlapping escape starts and
+  alternate Unicode spellings without indexing the expanded spellings.
+  A decoded backslash is data, not a new escape introducer. Malformed escapes
+  break only the affected alignment. If a later run would require a third
+  live interpretation, the filter conservatively masks the displaced prefix
+  through its maximum possible end rather than dropping it or growing the
+  number of simultaneous cursors.
 - Full blocks of 128 registrations are shared permanently. Only the unfinished
   block uses power-of-two shards that merge on additions; at most 14 shards
   are live in one snapshot. Provider changes do not rebuild them. At the
@@ -52,8 +57,9 @@ The marker is exactly `******`.
   19,574,792 states, or 195,747,920 array bytes (186.68 MiB), without any
   prefix sharing. Original values can add 16 MiB of UTF-16 data. One builder
   can overlap up to 127 older registrations in the unfinished block, plus
-  temporary encodings; these payloads together are under 230 MiB before
-  small branch, terminal, and checkpoint metadata. Independently held
+  temporary encodings. The resulting roughly 230 MiB of payload is an
+  estimate, not a measured live-heap or RSS peak; it excludes small branch,
+  terminal, and checkpoint metadata. Independently held
   in-flight snapshots can retain older shard arrays until their scans return.
 - [Aho-Corasick states](../../src/Galaxy.Base/Redaction/PrefixIndex.gs)
   advance forward for disposable literals and
@@ -85,8 +91,9 @@ The marker is exactly `******`.
   at its first character, even when it finishes after disposal, expiry or
   eviction. A retired disposable cursor follows only candidates that started
   before retirement and is dropped as soon as none remain. Client cursors
-  keep scalar state per shard and share one decoded position history, sized
-  by the longest compiled spelling (at most 10,924 code units before rounding).
+  keep scalar state per shard and share a position history per active
+  alignment, each sized by the longest compiled spelling (at most 10,924 code
+  units before rounding).
   Merges map a live state through a surviving spelling and replay at most
   127 units from its nearest checkpoint, without retaining an old automaton.
   Activation offsets reject starts before registration, including mid-escape;

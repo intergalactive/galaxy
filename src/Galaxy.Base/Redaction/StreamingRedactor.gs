@@ -119,7 +119,7 @@ public class StreamingRedactor : IDisposable {
                 j--
             }
             if longest > 0 {
-                hits.Add(StreamMatch(accepted - longest, accepted))
+                hits.Add(StreamMatch(accepted - longest, Math.Max(accepted, clientScan.MatchEnd)))
             }
         }
     }
@@ -131,7 +131,7 @@ public class StreamingRedactor : IDisposable {
         var keep = 0
         for i in 0 ... hits.Count {
             let hit = hits[i]
-            if hit.Start >= drained {
+            if hit.Start >= drained || hit.End > accepted {
                 hits[keep] = hit
                 keep++
             }

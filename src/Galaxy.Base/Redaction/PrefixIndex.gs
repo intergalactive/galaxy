@@ -238,7 +238,8 @@ internal data class MatcherSnapshot(Client ClientMatcher, Rotating PrefixIndex) 
             }
             length = Math.Max(length, Rotating.Hit(rotatingState))
             if length > 0 {
-                pass.Mask(i + 1 - length, i + 1)
+                let end = scan?.MatchEnd ?? (int64(i) + 1)
+                pass.Mask(i + 1 - length, int32(Math.Min(int64(text.Length), end)))
             }
         }
     }

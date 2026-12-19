@@ -327,6 +327,69 @@ public class StreamingTests {
     }
 
     @Fact
+    public func EscapedClientMatchesCanStartAtEitherBackslashParity() {
+        for secret in []string{"🌠-secret", "\\🌠-secret"} {
+            let filter = RedactionFilter(TimeProvider.System)
+            Assert.True(filter.AddClientValues([]string{secret}))
+            let spelling = JsonEncodedText.Encode(secret).ToString()
+            Assert.Contains("\\uD83C\\uDF20", spelling, StringComparison.OrdinalIgnoreCase)
+            let notRecursive = "\\u005cuD83C\\uDF20-secret"
+            Assert.Equal(notRecursive, filter.Redact(notRecursive))
+            for lead in []string{"", "\\", "\\\\", "\\u005c"} {
+                for split in []int32{1, 2, 5, 8, 11} {
+                    let prefix = String('.', 8192 - split)
+                    let suffix = "!end"
+                    let expected = prefix + lead + "******" + suffix
+                    Assert.Equal(expected, filter.Redact(prefix + lead + spelling + suffix))
+                    using let output = StringWriter()
+                    using let stream = filter.CreateStream(output)
+                    stream.Write(prefix)
+                    for c in lead + spelling {
+                        stream.Write(String(c, 1))
+                    }
+                    Assert.StartsWith(prefix.Substring(0, prefix.Length - 192), output.ToString())
+                    stream.Write(suffix)
+                    stream.Complete()
+                    Assert.Equal(expected, output.ToString())
+                }
+            }
+        }
+    }
+
+    @Fact
+    public func DisplacedEscapeAlignmentFailsClosedAcrossDrains() {
+        let filter = RedactionFilter(TimeProvider.System)
+        let body = String('p', 8192 - 12)
+        Assert.True(filter.AddClientValues([]string{"\nA\\u0042/end" + body, "B/end"}))
+        let prefix = String('.', 8187)
+        let collision = "\\\\nA\\\\"
+        let trailing = "u0042/end" + body + String('.', 8192)
+        let safe = filter.Redact(prefix + collision + trailing)
+        Assert.StartsWith(prefix + "\\******", safe)
+        Assert.DoesNotContain("u0042/end", safe)
+        using let output = StringWriter()
+        using let stream = filter.CreateStream(output)
+        stream.Write(prefix + collision)
+        stream.Write(trailing)
+        stream.Complete()
+        Assert.Equal(safe, output.ToString())
+    }
+
+    @Fact
+    public func PendingAlternateKeepsItsActivationAcrossCompaction() {
+        let filter = RedactionFilter(TimeProvider.System)
+        Assert.True(filter.AddClientValues([]string{"🌠-old"}))
+        let spelling = "\\uD83C\\uDF20"
+        using let output = StringWriter()
+        using let stream = filter.CreateStream(output)
+        stream.Write("\\\\uD8")
+        Assert.True(filter.AddClientValues([]string{"🌠-new"}))
+        stream.Write("3C\\uDF20-new \\" + spelling + "-old \\" + spelling + "-new")
+        stream.Complete()
+        Assert.Equal("\\" + spelling + "-new \\****** \\******", output.ToString())
+    }
+
+    @Fact
     public func MergedClientShardSkipsIneligibleSuffixGroups() {
         let filter = RedactionFilter(TimeProvider.System)
         Assert.True(filter.AddClientValues([]string{String('x', 766) + "!"}))

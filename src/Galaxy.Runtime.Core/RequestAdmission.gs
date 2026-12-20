@@ -23,9 +23,14 @@ internal shared class RequestAdmission {
             return if connection.PassesTokenGate { nil } else { AuthenticationRequired() }
         }
         let args = request.Message.Parameters.GetValueOrDefault()
-        let token = if args.ValueKind == JsonValueKind.Object && args.TryGetProperty("token", out let value) &&
-            value.ValueKind == JsonValueKind.String { value.GetString() } else { nil }
+        let value = if args.ValueKind == JsonValueKind.Object && args.TryGetProperty("token", out let member) {
+            member
+        } else { default(JsonElement) }
+        let token = if value.ValueKind == JsonValueKind.String { value.GetString() } else { nil }
         if !connection.TokenRequired {
+            if !(value.ValueKind is JsonValueKind.Undefined or JsonValueKind.String) {
+                return RequestErrorEnvelope(RequestErrorCode.InvalidParams, "Invalid params", nil)
+            }
             return if String.IsNullOrEmpty(token) { nil } else {
                 RequestErrorEnvelope(RequestErrorCode.AuthenticationNotConfigured, "AUTHENTICATION_NOT_CONFIGURED", nil)
             }

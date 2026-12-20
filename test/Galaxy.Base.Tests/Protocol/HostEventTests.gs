@@ -229,7 +229,7 @@ public class HostEventTests {
     @Fact
     public async func WireHostEventsRequireTheTransportTokenButLogsDoNot() Task {
         let process = NewProcess()
-        await using let engine = process.OpenEngine(Launch(), captureHostLogs: true, connectionToken: "t")
+        await using let engine = process.OpenEngine(Launch(), captureHostLogs: true, connectionToken: ConnectionToken("t"))
         using let blocked = engine.OpenConnection()
         using let tokenless = engine.OpenConnection(transport: ConnectionTransport.Stdio)
         using let authorized = engine.OpenConnection()

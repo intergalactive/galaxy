@@ -141,6 +141,7 @@ internal shared class WrapperCommand {
         using let installed = signals
         using let clock = WrapperProbe.CreateClock()
         let runtime = StandaloneRuntime(RuntimeHost.Process, clock.Clock, stderr ?? Console.Error, connectionToken)
+        connectionToken = nil
         let serverId = WrapperProbe.StartHost(runtime, Encoding.UTF8.GetBytes(plan.ArgvJson), knobs.ReadRuntimeProcessFileLogging())
         if serverId == 0U { return Report(WrapperDiagnostic("S01-008"), stderr) }
         WrapperProbe.HostStarted(RuntimeHost.Process, serverId)

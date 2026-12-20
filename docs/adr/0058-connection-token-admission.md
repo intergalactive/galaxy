@@ -14,17 +14,21 @@ secret from the environment before starting the host
 
 ## Decision
 
-- Pass the extracted token privately to the engine, outside launch settings
-  and the child environment. Choose whether to gate each connection at open.
+- Hash the extracted token once at startup and pass only its digest to
+  the engine, outside launch settings and the child environment. Do not retain
+  the plaintext. Choose whether to gate each connection at open.
   TCP is gated only with a non-empty configured token. Stdio, local-socket,
   in-process, and extension connections are ungated. WebSocket remains
   gated; its listener is not part of this change.
 - A gated connection starts unauthenticated. The request admission step
   checks the token before access, experimental, shutdown, or routing
   checks. Non-`connect` requests get `-32001`; a wrong or missing token
-  gets the cataloged `-32002` error. Use `CryptographicOperations.FixedTimeEquals`
-  on the decoded string's code units (the primitive can distinguish lengths).
-  An ungated connection refuses a non-empty token with `-32003`.
+  gets the cataloged `-32002` error. Hash the decoded token's code units
+  with SHA-256 and compare fixed-size digests with
+  `CryptographicOperations.FixedTimeEquals`. An ungated connection refuses
+  a non-empty string token with `-32003` and a present non-string token
+  with `-32602`; a gated connection treats a non-string token as invalid
+  credentials (`-32002`).
 - Commit negotiated client state and activate the connection only when a
   successful `connect` reply is queued. A failed handshake neither opens
   the gate nor publishes identity or experimental opt-in. Before activation,
@@ -38,16 +42,15 @@ secret from the environment before starting the host
   This includes being able to call `runtime.shutdown` without first
   handshaking on stdio.
 
-## Unspecified cases
+## Spec gap
 
 - A repeat `connect` on gated connections still needs the correct token;
   refusing a repeat attempt does not revoke a previous successful admission.
-- A non-string token supplies no credential. A WebSocket connection opened
-  internally without a configured token cannot authenticate; the future
-  listener must reject such a launch.
 
 ## Consequences
 
 TCP-class in-memory connections exercise the same admission and frame
-paths as stdio without opening a socket. Listener configuration, non-loopback
-binding policy, and WebSocket startup enforcement remain separate.
+paths as stdio without opening a socket. A WebSocket connection opened
+internally without a token fails closed. The future listener must refuse
+to start without a configured token. Listener configuration and non-loopback
+binding policy remain separate.

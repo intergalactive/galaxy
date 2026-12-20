@@ -70,7 +70,7 @@ public class ProcessScope {
                              requestHooks RequestPipelineHooks? = nil, captureHostLogs bool = false,
                              environment EnvironmentSnapshot? = nil, runtimeInstanceId Guid? = nil,
                              hostLogging StagedHostLogging? = nil, prepared EngineSettings? = nil,
-                             connectionToken string? = nil) EngineScope {
+                             connectionToken ConnectionToken? = nil) EngineScope {
         ArgumentNullException.ThrowIfNull(launch)
         let settings = prepared ?? PrepareSettings(launch)
         let providerGates = FeatureFlagResolver.ResolveProviderGates(

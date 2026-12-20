@@ -27,7 +27,7 @@ public class ServerShutdownTests {
             request.Message.Id.GetInt32() == 3 ? Task.FromException(InvalidOperationException("connect reply failed")) :
                 Task.CompletedTask}
         using let engine = process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory), requestHooks: hooks,
-            connectionToken: "t")
+            connectionToken: ConnectionToken("t"))
         using let connection = engine.OpenConnection()
         let replies = Channel.CreateUnbounded[JsonElement]()
         let pipe = Pipe()
@@ -665,7 +665,8 @@ public class ServerShutdownTests {
     public func AuthenticatedAttachmentStartsANewOwnershipPeriod() {
         let host = RecordingHost()
         let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
-        using let engine = process.OpenEngine(LaunchConfiguration(keepOwnerlessSessions: TimeSpan.FromMinutes(1)), connectionToken: "t")
+        using let engine = process.OpenEngine(LaunchConfiguration(keepOwnerlessSessions: TimeSpan.FromMinutes(1)),
+            connectionToken: ConnectionToken("t"))
         using let first = engine.OpenConnection(authenticated: true, transport: ConnectionTransport.Stdio)
         using let session = engine.OpenSession(CancellationToken.None, owner: first)
         first.Dispose()

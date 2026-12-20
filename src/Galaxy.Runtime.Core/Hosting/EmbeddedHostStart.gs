@@ -20,7 +20,7 @@ internal shared class EmbeddedHostStart {
     internal func Start(process ProcessScope, argvJson ReadOnlyMemory[uint8]?, envJson ReadOnlyMemory[uint8]?,
                         options uint32, stderr TextWriter, knobs EnvironmentKnobRegistry, clock TimeProvider,
                         processEnvironment IEnumerable[KeyValuePair[string, string]]? = nil, standalone bool = false,
-                        connectionToken string? = nil) uint32 {
+                        connectionToken ConnectionToken? = nil) uint32 {
         if (options & ~KnownOptions) != 0U || ManagedConnection.InCallback { return 0U }
         let windows = OperatingSystem.IsWindows()
         let argv = List[string]()
@@ -110,7 +110,7 @@ internal shared class EmbeddedHostStart {
     private func StartValidated(process ProcessScope, launch LaunchConfiguration, overrides IReadOnlyDictionary[string, string],
                                 options uint32, stderr TextWriter, knobs EnvironmentKnobRegistry, clock TimeProvider,
                                 windows bool, processEnvironment IEnumerable[KeyValuePair[string, string]], standalone bool,
-                                connectionToken string?) uint32 {
+                                connectionToken ConnectionToken?) uint32 {
         let duplicateKeys = List[string]()
         let environment = EnvironmentSnapshot.Create(processEnvironment, overrides, windows, duplicateKeys.Add)
         let data = launch.DataDirectory!!

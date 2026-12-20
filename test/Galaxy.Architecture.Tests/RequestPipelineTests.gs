@@ -34,7 +34,7 @@ public class RequestPipelineTests {
             return Task.CompletedTask
         }}
         await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory),
-            requestHooks: hooks, connectionToken: "t")
+            requestHooks: hooks, connectionToken: ConnectionToken("t"))
         using let connection = engine.OpenConnection(authenticated: true)
         await using let host = WireHost(connection)
         Assert.Equal(ConnectionPhase.Unauthenticated, connection.Phase)
@@ -46,7 +46,7 @@ public class RequestPipelineTests {
         Error(await host.ReadAsync(), "2", -32001, "AUTHENTICATION_REQUIRED")
         let authenticationFailed = InterfaceStrings.Format("S02-006")
         var id = 2
-        for args in []string{"{\"token\":\"u\"}", "{}", "{\"token\":123}"} {
+        for args in []string{"{\"token\":\"u\"}", "{}"} {
             id++
             await host.SendAsync(RequestBody("$id", "connect", args))
             Error(await host.ReadAsync(), "$id", -32002, authenticationFailed)
@@ -72,7 +72,7 @@ public class RequestPipelineTests {
     @InlineData(nil)
     @InlineData("")
     public async func TcpWithoutANonEmptyConfiguredTokenIsUngated(token string?) Task {
-        await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration(), connectionToken: token)
+        await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration(), connectionToken: ConnectionToken.From(token))
         using let connection = engine.OpenConnection()
         await using let host = WireHost(connection)
         Assert.Equal(ConnectionPhase.Active, connection.Phase)
@@ -81,10 +81,25 @@ public class RequestPipelineTests {
     }
 
     @Theory
+    @InlineData(false, -32602)
+    @InlineData(true, -32002)
+    public async func ConnectRejectsPresentNonStringTokens(gated bool, code int32) Task {
+        let token = if gated { ConnectionToken("t") } else { nil }
+        await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory),
+            connectionToken: token)
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection)
+        await host.SendAsync(RequestBody("1", "connect", "{\"token\":null}"))
+        Error(await host.ReadAsync(), "1", code, gated ? InterfaceStrings.Format("S02-006") : "Invalid params")
+    }
+
+    @Theory
     @InlineData("t", true)
     @InlineData("u", false)
     @InlineData("tt", false)
-    public func ConnectionTokenMatchesOnlyTheExactValue(candidate string, expected bool) {
+    public func ConnectionTokenComparesFixedSizeDigests(candidate string, expected bool) {
+        Assert.Equal(32, ConnectionToken.Hash("t").Length)
+        Assert.Equal(32, ConnectionToken.Hash(candidate).Length)
         Assert.Equal(expected, ConnectionToken("t").Matches(candidate))
     }
 
@@ -1226,7 +1241,7 @@ public class RequestPipelineTests {
     public async func UnauthenticatedTcpRejectsRuntimeCallbacksWithoutWriting() Task {
         let method = "fixture.callback"
         await using let engine = OpenProcess(registry -> registry.RegisterOutbound("clientSession", method)).OpenEngine(
-            LaunchConfiguration(), contract: []NativeContractRoute{Route(method, "clientSession")}, connectionToken: "t")
+            LaunchConfiguration(), contract: []NativeContractRoute{Route(method, "clientSession")}, connectionToken: ConnectionToken("t"))
         using let gated = engine.OpenConnection()
         await using let gatedHost = WireHost(gated)
         await CallbackError(Call(gated, method), -32001, "AUTHENTICATION_REQUIRED")
@@ -1878,7 +1893,7 @@ public class RequestPipelineTests {
                 Assert.Equal(attachmentEdges.Contains((from, to)), ConnectionLifecycle.Allows(from, to))
             }
         }
-        using let engine = OpenProcess(_ -> {}).OpenEngine(LaunchConfiguration(), connectionToken: "t")
+        using let engine = OpenProcess(_ -> {}).OpenEngine(LaunchConfiguration(), connectionToken: ConnectionToken("t"))
         using let tcp = engine.OpenConnection()
         using let ws = engine.OpenConnection(authenticated: true, transport: ConnectionTransport.WebSocket)
         using let stdio = engine.OpenConnection(transport: ConnectionTransport.Stdio)

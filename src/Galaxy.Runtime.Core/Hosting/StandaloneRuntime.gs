@@ -12,7 +12,7 @@ public sealed class StandaloneRuntime {
     private let process ProcessScope
     private let clock TimeProvider
     private let stderr TextWriter
-    private let connectionToken string?
+    private let connectionToken ConnectionToken?
 
     public convenience init(process ProcessScope, clock TimeProvider, stderr TextWriter) {
         init(process, clock, stderr, nil)
@@ -22,7 +22,7 @@ public sealed class StandaloneRuntime {
         this.process = process
         this.clock = clock
         this.stderr = stderr
-        this.connectionToken = connectionToken
+        this.connectionToken = ConnectionToken.From(connectionToken)
     }
 
     public func HostStartWithOptions(argv ReadOnlyMemory[uint8], fileLogging bool) uint32 ->

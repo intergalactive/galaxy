@@ -76,7 +76,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                   captureHostLogs bool, requestHooks RequestPipelineHooks?, queries ServerQueries?,
                   environment EnvironmentSnapshot?, runtimeInstanceId Guid, hostLogging StagedHostLogging?,
                   settingsResolution SettingsResolution, runtimeSettings SettingsSnapshot,
-                  policySources ImmutableArray[(string?, string)], connectionToken string?) {
+                  policySources ImmutableArray[(string?, string)], connectionToken ConnectionToken?) {
         Process = process
         SetLaunchConfiguration(launch)
         RuntimeInstanceId = runtimeInstanceId
@@ -98,7 +98,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         Clock = clock
         Router = router
         Queries = queries
-        Token = if connectionToken != nil && connectionToken.Length > 0 { ConnectionToken(connectionToken) } else { nil }
+        Token = connectionToken
         Requests = RequestPipeline(this, requestHooks ?? RequestPipelineHooks())
         Shutdown = ServerShutdown(this)
         HostId = hosts.Allocate(this)

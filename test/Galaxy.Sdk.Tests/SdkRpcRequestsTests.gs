@@ -197,13 +197,15 @@ public class SdkRpcRequestsTests {
     }
 
     @Theory
-    @InlineData(FramingKind.ContentLength)
-    @InlineData(FramingKind.Ndjson)
-    public async func ASerializationFailureDoesNotWriteOrFailOtherRequests(framing FramingKind) Task {
-        let peer = RequestPeer(framing)
+    @InlineData(FramingKind.ContentLength, false)
+    @InlineData(FramingKind.Ndjson, false)
+    @InlineData(FramingKind.ContentLength, true)
+    public async func ALocalMessageFailureDoesNotWriteOrFailOtherRequests(framing FramingKind, overCap bool) Task {
+        let peer = RequestPeer(framing, maxOutboundBodyBytes: overCap ? 128 : Limits.MaxContentLengthBodyBytes)
         try {
-            using let parameters = JsonDocument.Parse(String('[', 64) + "0" + String(']', 64))
-            let invalid = peer.Requests.CallAsync("badDepth", parameters.RootElement, CancellationToken.None)
+            using let parameters = JsonDocument.Parse(overCap ? "{\"blob\":\"" + String('x', 128) + "\"}" :
+                String('[', 64) + "0" + String(']', 64))
+            let invalid = peer.Requests.CallAsync("invalid", parameters.RootElement, CancellationToken.None)
             let valid = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
             let _ = await Assert.ThrowsAsync[JsonException](() -> invalid.WaitAsync(peer.Deadline))
             let request = await peer.ReadAsync()
@@ -234,10 +236,11 @@ internal class RequestPeer {
                   beforeEnvelopeLookup Action[JsonElement, string]? = nil,
                   beforeMemberCompare Action[JsonProperty]? = nil,
                   flushGate SdkFlushGate? = nil,
-                  connectionStop CancellationToken = default(CancellationToken)) {
+                  connectionStop CancellationToken = default(CancellationToken),
+                  maxOutboundBodyBytes int32 = Limits.MaxContentLengthBodyBytes) {
         wire = SdkJsonTransport(requests.Reader, replies.Writer, framing)
         let output PipeWriter = flushGate == nil ? requests.Writer : GatedSdkPipeWriter(requests.Writer, flushGate)
-        Requests = SdkRpcRequests(SdkJsonTransport(replies.Reader, output, framing, decoder), dispatch, serializer,
+        Requests = SdkRpcRequests(SdkJsonTransport(replies.Reader, output, framing, decoder, maxOutboundBodyBytes), dispatch, serializer,
             callbackSerializer, scheduleCallback, logger, beforeEnvelopeLookup, beforeMemberCompare)
         run = Requests.RunAsync(connectionStop)
     }
@@ -290,6 +293,12 @@ internal class RequestPeer {
     internal async func SendAsync(json string) Task {
         using let document = JsonDocument.Parse(json)
         let _ = await wire.WriteAsync(document.RootElement, Deadline)
+    }
+
+    internal async func SendRawAsync(framing FramingKind, json string) Task {
+        let frame = framing == FramingKind.Ndjson ? json + "\n" :
+            "Content-Length: ${Encoding.UTF8.GetByteCount(json)}\r\n\r\n" + json
+        let _ = await replies.Writer.WriteAsync(ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(frame)), Deadline)
     }
 
     internal async func EndWithUnterminatedLineAsync() Task {

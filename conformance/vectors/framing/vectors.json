@@ -23,6 +23,22 @@
       "terminal": "eof"
     },
     {
+      "name": "content-length-over-runtime-body-limit",
+      "framing": "content-length",
+      "wire": "Content-Length: 268435457\r\n\r\n",
+      "frames": [],
+      "terminal": "fatal",
+      "message": "Content-Length exceeds the decoder's body limit."
+    },
+    {
+      "name": "content-length-at-runtime-body-limit-accepts-header",
+      "framing": "content-length",
+      "wire": "Content-Length: 268435456\r\n\r\n",
+      "frames": [],
+      "terminal": "fatal",
+      "message": "Unexpected end of stream in the Content-Length body."
+    },
+    {
       "name": "negative-length",
       "framing": "content-length",
       "wire": "Content-Length: -1\r\n\r\n",
@@ -140,12 +156,44 @@
       "terminal": "eof"
     },
     {
+      "name": "ndjson-unterminated-whitespace-tail",
+      "framing": "ndjson",
+      "wire": "{}\n \t\r  ",
+      "frames": [{"body": "{}", "encoding": "json"}],
+      "terminal": "eof"
+    },
+    {
+      "name": "ndjson-truncated-stream-bom",
+      "framing": "ndjson",
+      "wireHex": "efbb",
+      "frames": [],
+      "terminal": "fatal"
+    },
+    {
       "name": "ndjson-truncated-line",
       "framing": "ndjson",
-      "wire": "{}",
+      "wire": "{} \t",
       "frames": [],
       "terminal": "fatal"
     }
+  ],
+  "rpcClassification": [
+    {"body": "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1,\"result\":null}", "rpcError": -32600},
+    {"body": "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"result\":false}", "rpcError": -32600},
+    {"body": "{\"jsonrpc\":\"2.0\",\"method\":null,\"id\":1,\"result\":true}", "rpcError": -32600},
+    {"body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-1,\"message\":\"failure\"},\"method\":\"ping\"}", "rpcError": -32600},
+    {"body": "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":{},\"error\":true}", "rpcError": -32600},
+    {"body": "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1,\"error\":\"\\uD800\"}", "rpcError": -32600},
+    {"body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":null,\"method\":\"ping\"}", "replyId": "1"},
+    {"body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":false,\"method\":\"ping\"}", "replyId": "1"},
+    {"body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":-0.00e100,\"method\":\"ping\"}", "replyId": "1"},
+    {"body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":\"\",\"method\":\"ping\"}", "replyId": "1"}
+  ],
+  "rpcEcho": [
+    {"framing": "content-length", "body": "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1.0}", "replyId": "1.0"},
+    {"framing": "ndjson", "body": "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":1e2}", "replyId": "1e2"},
+    {"framing": "content-length", "body": "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":\"\\u0061\u2028\\uD800\"}", "replyId": "\"\\u0061\u2028\\uD800\""},
+    {"framing": "ndjson", "body": "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":\"\\u0061\u2028\u2029\\uD800\"}", "replyId": "\"\\u0061\\u2028\\u2029\\uD800\""}
   ],
   "encode": [
     {"framing": "content-length", "body": "{\"value\":\"é\"}", "wire": "Content-Length: 14\r\n\r\n{\"value\":\"é\"}"},

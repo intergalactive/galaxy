@@ -4,7 +4,6 @@ import Galaxy.Base.Protocol
 import Microsoft.Extensions.Logging
 import System
 import System.Collections.Generic
-import System.Globalization
 import System.IO
 import System.Text
 import System.Text.Json
@@ -195,16 +194,19 @@ internal class SdkRpcRequests {
                     default { }
                 }
             }
-            var bytes []uint8
+            var frame ReadOnlyMemory[uint8]
             var request SdkRequestWrite? = nil
             switch work {
                 case outbound is RequestWrite {
-                    if !TryPrepareRequest(outbound.Work, out bytes) { continue }
+                    if !TryPrepareRequest(outbound.Work, out frame) { continue }
                     request = outbound.Work
                 }
-                case response is CallbackWrite { bytes = PrepareReply(response.Reply, response.Method) }
-                case _ is ParseErrorWrite { bytes = parseError }
-                case _ is InvalidRequestWrite { bytes = invalidRequest }
+                case response is CallbackWrite {
+                    if let prepared = PrepareReply(response.Reply) { frame = prepared }
+                    else { continue }
+                }
+                case _ is ParseErrorWrite { frame = transport.PrepareFrame(parseError) }
+                case _ is InvalidRequestWrite { frame = transport.PrepareFrame(invalidRequest) }
                 default { throw InvalidOperationException("Unknown SDK writer item.") }
             }
             // Claim a prepared write against close, without holding the gate during I/O.
@@ -217,7 +219,7 @@ internal class SdkRpcRequests {
                 }
             }
             stop.Token.ThrowIfCancellationRequested()
-            let flush = await transport.WriteJsonAsync(bytes, stop.Token).ConfigureAwait(false)
+            let flush = await transport.WriteFrameAsync(frame, stop.Token).ConfigureAwait(false)
             if flush.IsCompleted || flush.IsCanceled {
                 let error = GalaxyProtocolException("The SDK request output closed.")
                 if Close(stop, error) { throw error }
@@ -226,14 +228,16 @@ internal class SdkRpcRequests {
         }
     }
 
-    private func TryPrepareRequest(work SdkRequestWrite, out bytes []uint8) bool {
+    private func TryPrepareRequest(work SdkRequestWrite, out frame ReadOnlyMemory[uint8]) bool {
         let call = work.Call
-        bytes = Array.Empty[uint8]()
+        frame = ReadOnlyMemory[uint8].Empty
         lock gate { if !IsPending(call) || CancelBeforeAdmissionLocked(call) { return false } }
         if let request = work.Request {
             try {
-                if let serializer = serializeRequest { bytes = serializer.Invoke(request) }
-                else { bytes = JsonSerializer.SerializeToUtf8Bytes(request, SdkJsonContext.Outgoing.SdkOutboundRequest) }
+                let serializer = serializeRequest
+                let bytes = serializer != nil ? serializer.Invoke(request) :
+                    JsonSerializer.SerializeToUtf8Bytes(request, SdkJsonContext.Outgoing.SdkOutboundRequest)
+                frame = transport.PrepareFrame(bytes)
             } catch (ex Exception) {
                 if !IsSerializationFailure(ex) { rethrow }
                 FailRequest(call, ex)
@@ -242,26 +246,31 @@ internal class SdkRpcRequests {
             return true
         }
         let notification = SdkOutboundCancellation(SdkCancellationId(call.Id))
-        bytes = JsonSerializer.SerializeToUtf8Bytes(notification, SdkJsonContext.Outgoing.SdkOutboundCancellation)
+        frame = transport.PrepareFrame(JsonSerializer.SerializeToUtf8Bytes(notification, SdkJsonContext.Outgoing.SdkOutboundCancellation))
         return true
     }
 
-    private func PrepareReply(reply SdkCallbackReply, method string) []uint8 {
+    private func PrepareReply(reply SdkCallbackReply) ReadOnlyMemory[uint8]? {
         let info = SdkJsonContext.Outgoing.SdkCallbackReply
         try {
-            if reply.Error == nil {
-                if let serializer = serializeCallbackResult { return serializer.Invoke(reply) }
-            }
-            return JsonSerializer.SerializeToUtf8Bytes(reply, info)
+            let serializer = serializeCallbackResult
+            let bytes = reply.Error == nil && serializer != nil ? serializer.Invoke(reply) :
+                JsonSerializer.SerializeToUtf8Bytes(reply, info)
+            return transport.PrepareFrame(bytes)
         } catch (ex Exception) {
             if !IsSerializationFailure(ex) { rethrow }
-            return JsonSerializer.SerializeToUtf8Bytes(SdkCallbackReply.Failure(reply.Id, method), info)
+        }
+        try {
+            return transport.PrepareFrame(JsonSerializer.SerializeToUtf8Bytes(SdkCallbackReply.SerializationFailure(reply.Id), info))
+        } catch (ex Exception) {
+            if !IsSerializationFailure(ex) { rethrow }
+            return nil
         }
     }
 
     private func IsSerializationFailure(error Exception) bool ->
         error is JsonException || error is InvalidOperationException || error is ArgumentException ||
-            error is NotSupportedException
+            error is NotSupportedException || error is InvalidDataException
 
     private async func ReadLoopAsync(stop CancellationTokenSource) Task {
         try {
@@ -301,6 +310,12 @@ internal class SdkRpcRequests {
         try {
             if message.ValueKind != JsonValueKind.Object { return IgnoreEnvelope{} }
             let members = SdkRpcMembers.Scan(message, SdkRpcObjectKind.Envelope, beforeMemberCompare)
+            if members.Method != nil {
+                if members.Result != nil { return InvalidInboundRequest{} }
+                if let error = members.Error {
+                    if IsTruthy(error) { return InvalidInboundRequest{} }
+                }
+            }
             let methodState = InspectEnvelopeMember(message, "method", members.Method, out let rawMethod)
             let idState = InspectEnvelopeMember(message, "id", members.Id, out let id)
             if idState == SdkEnvelopeMember.Unreadable { return IgnoreEnvelope{} }
@@ -313,7 +328,7 @@ internal class SdkRpcRequests {
             }
             let hasId = idState == SdkEnvelopeMember.Present
             recognizedRequest = hasId && (id.ValueKind == JsonValueKind.String || id.ValueKind == JsonValueKind.Number)
-            let key = recognizedRequest ? CallbackKey(id) : nil
+            let key = recognizedRequest ? SdkCallbackId.ComparisonKey(id) : nil
             if recognizedRequest && key == nil { return InvalidInboundRequest{} }
             let method = rawMethod.GetString()!!
             if !HasVersion(message, members.Version) { return recognizedRequest ? InvalidInboundRequest{} : IgnoreEnvelope{} }
@@ -322,7 +337,7 @@ internal class SdkRpcRequests {
                 if !hasId && hasParams && parameters.ValueKind == JsonValueKind.Object {
                     let cancellation = SdkRpcMembers.Scan(parameters, SdkRpcObjectKind.Cancellation, beforeMemberCompare)
                     if LookupScannedMember(parameters, "id", cancellation.Id, out let target) {
-                        if let targetKey = CallbackKey(target) { return InboundCancellation(targetKey) }
+                        if let targetKey = SdkCallbackId.ComparisonKey(target) { return InboundCancellation(targetKey) }
                     }
                 }
                 return IgnoreEnvelope{}
@@ -415,7 +430,7 @@ internal class SdkRpcRequests {
         lock gate {
             if callbacks.TryGetValue(call.Key, out let active) && Object.ReferenceEquals(call, active) {
                 let _ = callbacks.Remove(call.Key)
-                let _ = Enqueue(CallbackWrite(reply, call.Method))
+                let _ = Enqueue(CallbackWrite(reply))
             }
         }
     }
@@ -427,25 +442,9 @@ internal class SdkRpcRequests {
             call = active
             let _ = callbacks.Remove(key)
             call.Abandon()
-            let _ = Enqueue(CallbackWrite(SdkCallbackReply(call.Id, nil, SdkCallbackError(-32800, SdkErrorMessages.RequestCancelled())), call.Method))
+            let _ = Enqueue(CallbackWrite(SdkCallbackReply(call.Id, nil, SdkCallbackError(-32800, SdkErrorMessages.RequestCancelled()))))
         }
         call.SignalCancellation()
-    }
-
-    private func CallbackKey(id JsonElement) string? {
-        if id.ValueKind == JsonValueKind.Number && id.TryGetInt64(out let number) {
-            return "n:" + number.ToString(CultureInfo.InvariantCulture)
-        }
-        if id.ValueKind == JsonValueKind.String &&
-            Encoding.UTF8.GetByteCount(id.GetRawText()) <= Limits.MaxRawRequestIdBytes {
-            if let text = ReadString(id) {
-                // A reply must also fit after the JSON writer escapes the string.
-                if JsonSerializer.SerializeToUtf8Bytes(id, SdkJsonContext.Outgoing.JsonElement).Length <= Limits.MaxRawRequestIdBytes {
-                    return "s:" + text
-                }
-            }
-        }
-        return nil
     }
 
     private func ReadString(value JsonElement) string? {
@@ -517,7 +516,7 @@ internal enum SdkIncomingEnvelope {
 
 internal enum SdkWireWrite {
     RequestWrite(Work SdkRequestWrite);
-    CallbackWrite(Reply SdkCallbackReply, Method string);
+    CallbackWrite(Reply SdkCallbackReply);
     ParseErrorWrite;
     InvalidRequestWrite
 }

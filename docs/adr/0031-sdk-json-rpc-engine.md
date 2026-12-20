@@ -70,8 +70,10 @@ same lock that removes calls on cancellation or close, then invokes the
 application outside the lock. If removal wins before the start claim, the
 worker skips dispatch. Callback dispatch runs off the reader, and replies
 use the same FIFO writer as outbound requests. An expected serialization
-failure before writing a callback result produces `-32603` without affecting
-other calls; a pipe failure remains terminal. Callback
+or size failure before writing a callback result produces `-32603` with
+the catalog's generic no-details text, a fixed `callback` label, and the
+original ID, without affecting other calls. A pipe
+failure remains terminal. Callback
 completion and peer cancellation compete for the same inbound entry: the
 winner removes it and queues one reply. Peer cancellation queues `-32800`;
 close abandons the entry without a reply. Both signal the handler's token
@@ -80,11 +82,14 @@ token registration continues. Late results are discarded and late faults
 observed. Handler self-cancellation is an ordinary `-32603` failure;
 unhandled methods return `-32601`.
 
-A recognizable callback request with an invalid version or an ID the SDK
-cannot echo within the wire limit receives
-`-32600` with `id: null` through the same writer. A wrong-version notification
-does not get a reply, and malformed responses still only settle a matched
-outbound call rather than generating a response.
+A recognizable callback request with an invalid version or an inbound ID token
+over 4,096 bytes receives `-32600` with `id: null` through the same writer.
+Replies to valid callbacks echo the original token as specified in
+[ADR-0024](0024-content-length-and-ndjson-framing.md). The callback map
+compares string IDs by exact UTF-16 code units and numeric IDs by exact
+decimal value, independently of their token spelling. A wrong-version
+notification does not get a reply, and malformed responses still only settle
+a matched outbound call rather than generating a response.
 Classify envelopes before changing request ownership or scheduling callbacks.
 Expected access or decoding errors become the same invalid-request reply only
 after a request shape is known; unclassified messages and notifications stay
@@ -92,8 +97,7 @@ silent. An outbound ID is claimed only with an independently readable
 response marker: a present `result` (including `null`) or a truthy `error`.
 An ID-only message leaves the call pending. If a separate lookup fails on an
 identifiable response, fail only the matched call, without a wire reply.
-A confirmed string `method` still takes the inbound method path. Matched
-response validation remains in the call's settlement path.
+Matched response validation remains in the call's settlement path.
 Scan only allowlisted protocol member names, one object pass at a time, and
 keep the last occurrence of each member. An unreadable name cannot hide
 later members; the scan does not materialize unrelated property names.
@@ -158,6 +162,14 @@ the current echo, and a separate worker requests echo cancellation.
 Shutdown does not wait for the detached echo, its cancellation callbacks,
 or the queued warning. The echo token source stays valid until its workers
 finish; late failures do not turn an overrun into a stop error.
+
+## Amendment — 2026-12-19 ([#82](https://github.com/intergalactive/galaxy/issues/82))
+
+The SDK no longer prefers method dispatch when an envelope also has a
+`result` key or a truthy `error`. A `method` key of any type makes that
+combination invalid, regardless of the ID. The ordered writer sends
+`-32600` with `id: null`; no handler is scheduled, no pending call settles,
+and the connection remains open. A falsy `error` does not count.
 
 ## Alternatives Considered
 

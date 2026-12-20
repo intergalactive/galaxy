@@ -396,11 +396,12 @@ internal class RpcEnvelopeShape {
     private var integerId bool
     private var hasResult bool
     private var hasError bool
+    private var truthyError bool
     private var valid bool = true
     internal var ValidError bool
     internal prop HasRequestShape bool -> method == JsonTokenType.String && id != JsonTokenType.None
     internal func HasReplyShape(member RpcMember) bool ->
-        method == JsonTokenType.None && (hasResult || hasError || member == RpcMember.Result || member == RpcMember.Error)
+        method == JsonTokenType.None && (hasResult || truthyError || member == RpcMember.Result)
 
     internal func Record(member RpcMember, token JsonTokenType, value ReadOnlySpan[uint8]) {
         switch member {
@@ -424,6 +425,7 @@ internal class RpcEnvelopeShape {
             case RpcMember.Error {
                 valid = valid && !hasError
                 hasError = true
+                truthyError = IsTruthy(token, value)
             }
             default { }
         }
@@ -433,7 +435,7 @@ internal class RpcEnvelopeShape {
         get {
             if !valid || !versionSeen || (hasResult && hasError) { return EnvelopeKind.Invalid }
             if method != JsonTokenType.None {
-                if method != JsonTokenType.String || hasResult || hasError { return EnvelopeKind.Invalid }
+                if method != JsonTokenType.String || hasResult || truthyError { return EnvelopeKind.Invalid }
                 if id == JsonTokenType.None { return EnvelopeKind.Notification }
                 return id == JsonTokenType.String || integerId ? EnvelopeKind.Request : EnvelopeKind.Invalid
             }
@@ -446,6 +448,19 @@ internal class RpcEnvelopeShape {
             if hasResult { return EnvelopeKind.Response }
             return ValidError ? EnvelopeKind.ErrorResponse : EnvelopeKind.Invalid
         }
+    }
+
+    private func IsTruthy(token JsonTokenType, value ReadOnlySpan[uint8]) bool {
+        if token == JsonTokenType.False || token == JsonTokenType.Null { return false }
+        if token == JsonTokenType.String { return !value.IsEmpty }
+        if token == JsonTokenType.Number {
+            for digit in value {
+                if digit == uint8('e') || digit == uint8('E') { break }
+                if digit >= uint8('1') && digit <= uint8('9') { return true }
+            }
+            return false
+        }
+        return true
     }
 }
 

@@ -6,17 +6,21 @@ import System.Globalization
 import System.Linq
 import System.Text.Json
 
-internal enum CompatDirection { Request, Response, Invariant }
+internal enum CompatDirection { Request, Response, Invariant, Persisted }
 
 internal class SchemaDiffEngine {
     private let hasBreakOk bool
     private let asOf DateTimeOffset
     private let findings List[CompatFinding] = List[CompatFinding]()
+    private let baseBundle CompatSchemaSet
+    private let candidateBundle CompatSchemaSet
     internal let Errors List[string] = List[string]()
 
-    internal init(hasBreakOk bool, asOf DateTimeOffset) {
+    internal init(hasBreakOk bool, asOf DateTimeOffset, baseBundle CompatSchemaSet, candidateBundle CompatSchemaSet) {
         this.hasBreakOk = hasBreakOk
         this.asOf = asOf
+        this.baseBundle = baseBundle
+        this.candidateBundle = candidateBundle
     }
 
     internal func Finish() []CompatFinding ->
@@ -49,8 +53,8 @@ internal class SchemaDiffEngine {
 
     private func DiffDocument(file string, baseRoot JsonElement, candRoot JsonElement, api bool, remote bool, persisted bool,
                                bumped bool, remoteIncrease (CompatRemoteVersion, CompatRemoteVersion)? = nil) {
-        let baseIndex = CompatSchemaIndex(baseRoot)
-        let candIndex = CompatSchemaIndex(candRoot)
+        let baseIndex = CompatSchemaIndex(baseRoot, file, baseBundle)
+        let candIndex = CompatSchemaIndex(candRoot, file, candidateBundle)
         if api {
             baseIndex.RegisterApiGroups(remote)
             candIndex.RegisterApiGroups(remote)
@@ -75,22 +79,36 @@ internal class SchemaDiffEngine {
             groups.UnionWith(CompatSchemaIndex.ApiGroupNames(baseRoot, remote))
             groups.UnionWith(CompatSchemaIndex.ApiGroupNames(candRoot, remote))
         }
-        AddUses(baseRoot, baseUses, groups, persisted)
-        AddUses(candRoot, candUses, groups, persisted)
+        if SchemaBundle.IsBundleSchema(file) {
+            AddBundleUses(baseBundle, baseUses)
+            AddBundleUses(candidateBundle, candUses)
+        } else {
+            AddUses(baseRoot, baseUses, groups, persisted)
+            AddUses(candRoot, candUses, groups, persisted)
+        }
         let policy = DocumentProof(this, file, baseUses, candUses, persisted, bumped, remoteIncrease)
         policy.CompareRoot(baseRoot, candRoot, groups)
     }
 
-    private func AddUses(root JsonElement, uses CompatUseSites, groups HashSet[string], persisted bool) {
+    private func AddBundleUses(bundle CompatSchemaSet, uses CompatUseSites) {
+        let noGroups = Array.Empty[string]()
+        if let events = bundle.SessionEvents {
+            AddUses(events, uses, noGroups, true)
+            AddPersistedUses(events, uses)
+        }
+        if let api = bundle.Api {
+            AddUses(api, uses, CompatSchemaIndex.ApiGroupNames(api, false), false)
+        }
+        if let diagnostics = bundle.LifecycleDiagnostics {
+            AddUses(diagnostics, uses, noGroups, false)
+        }
+    }
+
+    private func AddUses(root JsonElement, uses CompatUseSites, groups IEnumerable[string], persisted bool) {
         let excluded = HashSet[string](groups, StringComparer.Ordinal)
         if persisted {
             let _ = excluded.Add("events")
-            uses.RegisterEventUnion(root)
-            for key in []string{"definitions", "$$defs"} {
-                let declarations = Field(root, key)
-                uses.RegisterEventUnion(Field(declarations, "SessionEvent"))
-                uses.RegisterEventUnion(Field(declarations, "SessionEventEnvelope"))
-            }
+            RegisterEventUnions(root, uses)
         }
         uses.AddRoot(root, false, CompatDirection.Invariant, excluded)
         uses.AddDeclarationUses(root)
@@ -100,6 +118,32 @@ internal class SchemaDiffEngine {
         if persisted && Field(root, "events").ValueKind == JsonValueKind.Object {
             for entry in Field(root, "events").EnumerateObject() {
                 uses.AddRoot(entry.Value, false, CompatDirection.Invariant)
+            }
+        }
+    }
+
+    private func RegisterEventUnions(root JsonElement, uses CompatUseSites) {
+        uses.RegisterEventUnion(root)
+        for key in []string{"definitions", "$$defs"} {
+            let declarations = Field(root, key)
+            uses.RegisterEventUnion(Field(declarations, "SessionEvent"))
+            uses.RegisterEventUnion(Field(declarations, "SessionEventEnvelope"))
+        }
+    }
+
+    private func AddPersistedUses(events JsonElement, uses CompatUseSites) {
+        RegisterEventUnions(events, uses)
+        uses.AddRoot(events, false, CompatDirection.Persisted, HashSet[string](StringComparer.Ordinal){"events"})
+        for key in []string{"definitions", "$$defs"} {
+            let declarations = Field(events, key)
+            for name in []string{"SessionEvent", "SessionEventEnvelope"} {
+                uses.AddRoot(Field(declarations, name), false, CompatDirection.Persisted)
+            }
+        }
+        let payloads = Field(events, "events")
+        if payloads.ValueKind == JsonValueKind.Object {
+            for entry in payloads.EnumerateObject() {
+                uses.AddRoot(entry.Value, false, CompatDirection.Persisted)
             }
         }
     }

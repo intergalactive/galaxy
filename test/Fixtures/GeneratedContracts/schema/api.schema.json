@@ -2,6 +2,8 @@
   "$schema": "https://json-schema.org/draft/2019-09/schema",
   "definitions": {
     "RequestId": { "type": ["string", "number", "null"], "x-raw-json": true },
+    "FixtureSignedCounter": { "type": "integer" },
+    "FixtureUnsignedCounter": { "type": "integer", "x-type": "uint64" },
     "PreviewPayload": { "type": "object", "properties": { "note": { "type": "string" } } },
     "FixtureCosts": {
       "type": "object",
@@ -18,7 +20,11 @@
         "sequence": { "type": "integer" },
         "status": { "type": ["string", "null"] },
         "data": { "x-raw-json": true },
-        "optionalCount": { "type": ["integer", "null"] }
+        "optionalCount": { "type": ["integer", "null"] },
+        "event": { "$ref": "session-events.schema.json#/definitions/SessionEvent" },
+        "sharedLists": { "$ref": "session-events.schema.json#/definitions/FixtureSharedLists" },
+        "diagnosticSignedCount": { "$ref": "lifecycle-diagnostics.schema.json#/definitions/FixtureDiagnosticSignedCount" },
+        "diagnosticUnsignedCount": { "$ref": "lifecycle-diagnostics.schema.json#/definitions/FixtureDiagnosticUnsignedCount" }
       }
     }
   },

@@ -11,9 +11,11 @@ import System.Text.Json
 internal class EventBuilderEmitter {
     private let source Source = Source()
     private let session WireEmitter
+    private let peer WireEmitter?
 
-    internal init(session WireEmitter) {
+    internal init(session WireEmitter, peer WireEmitter? = nil) {
         this.session = session
+        this.peer = peer
         source.Line("import System")
         source.Line("import System.Collections.Generic")
         source.Line("import System.Globalization")
@@ -49,10 +51,10 @@ internal class EventBuilderEmitter {
 
         // 3. Emit per-event writer builders.
         for ev in session.EmittedEvents {
-            if session.EmittedObjects.TryGetValue(ev.PayloadName, out let objInfo) {
+            if knownObjects.TryGetValue(ev.PayloadName, out let objInfo) {
                 session.Reserve("${ev.VariantName}Builder")
                 EmitObjectBuilder(ev, objInfo, nestedBuilders)
-            } else if session.EmittedScalars.TryGetValue(ev.PayloadName, out let scalarKind) {
+            } else if let scalarKind = ScalarKind(ev.PayloadName) {
                 session.Reserve("${ev.VariantName}Builder")
                 EmitScalarBuilder(ev, scalarKind)
             } else if ev.PayloadName == "JsonElement" {
@@ -67,8 +69,13 @@ internal class EventBuilderEmitter {
 
     private func AssignmentObjects() SortedDictionary[string, EmittedObjectInfo] {
         let objects = SortedDictionary[string, EmittedObjectInfo](StringComparer.Ordinal)
-        for name, info in session.EmittedObjects {
-            if name != "SessionEventEnvelope" { objects.Add(name, info) }
+        for name, info in session.AssignmentObjects {
+            objects.Add(name, info)
+        }
+        if let foreign = peer {
+            for name, info in foreign.AssignmentObjects {
+                objects.Add(name, info)
+            }
         }
         return objects
     }
@@ -114,14 +121,20 @@ internal class EventBuilderEmitter {
     private func NullableElement(kind string) string? ->
         if kind.EndsWith("?", StringComparison.Ordinal) { kind.Substring(0, kind.Length - 1) } else { nil }
 
+    private func ScalarKind(kind string) string? ->
+        session.EmittedScalars.GetValueOrDefault(kind) ?? peer?.EmittedScalars.GetValueOrDefault(kind)
+
+    private func OptionalKind(kind string) string? ->
+        session.OptionalReferenceKinds.GetValueOrDefault(kind) ?? peer?.OptionalReferenceKinds.GetValueOrDefault(kind)
+
     private func HasNestedDto(kind string) bool {
         let visited = HashSet[string](StringComparer.Ordinal)
         var current = kind
         while visited.Add(current) {
             if Primitive(current) || current is "JsonElement" or "OptionalMoney" { return false }
-            if session.EmittedObjects.ContainsKey(current) && current != "SessionEventEnvelope" { return true }
-            let inner = NullableElement(current) ?? session.OptionalReferenceKinds.GetValueOrDefault(current) ??
-                        session.EmittedScalars.GetValueOrDefault(current) ?? CollectionElement(current, "List[") ??
+            if session.AssignmentObjects.ContainsKey(current) || peer?.AssignmentObjects.ContainsKey(current) == true { return true }
+            let inner = NullableElement(current) ?? OptionalKind(current) ??
+                        ScalarKind(current) ?? CollectionElement(current, "List[") ??
                         CollectionElement(current, "Dictionary[string, ")
             if inner == nil {
                 throw InvalidDataException("Required-assignment checks cannot traverse emitted type '$current'.")
@@ -143,7 +156,7 @@ internal class EventBuilderEmitter {
             EmitNestedAssignmentCheck(underlying, expr, path, indent, depth, true)
             return
         }
-        if session.OptionalReferenceKinds.TryGetValue(kind, out let wrapped) {
+        if let wrapped = OptionalKind(kind) {
             EmitNestedAssignmentCheck(wrapped, "$expr.Value", path, indent, depth, true)
             return
         }
@@ -152,7 +165,7 @@ internal class EventBuilderEmitter {
         } else {
             source.Line("${indent}if $expr == nil { return \"Missing required object at '\" + $path + \"'.\" }")
         }
-        if session.EmittedScalars.TryGetValue(kind, out let scalar) {
+        if let scalar = ScalarKind(kind) {
             EmitNestedAssignmentCheck(scalar, "$value.Value", path, body, depth + 1, false)
         } else if let item = CollectionElement(kind, "List[") {
             let index = "index$suffix"

@@ -51,8 +51,19 @@ public class ApiSchemaValidator {
     private let schemaRoot JsonSchema
     private let emptyObject JsonElement = PeerJson.Parse("{}")
 
-    public init(apiSchema JsonElement) {
-        schemaRoot = JsonSchema.Build(apiSchema, buildOptions)
+    public convenience init(apiSchema JsonElement) { init(apiSchema, default(JsonElement), default(JsonElement)) }
+
+    private init(apiSchema JsonElement, sessionEvents JsonElement, diagnostics JsonElement) {
+        let apiUri = Uri("https://contracts.invalid/api.schema.json")
+        for (file, document) in [](string, JsonElement){
+            ("session-events.schema.json", sessionEvents), ("lifecycle-diagnostics.schema.json", diagnostics)
+        } {
+            if document.ValueKind == JsonValueKind.Object {
+                let uri = Uri(apiUri, file)
+                buildOptions.SchemaRegistry.Register(JsonElementBaseDocument(document, uri))
+            }
+        }
+        schemaRoot = JsonSchema.Build(apiSchema, buildOptions, apiUri)
         let definitions = if apiSchema.TryGetProperty("definitions", out let d) && d.ValueKind == JsonValueKind.Object {
             d
         } else { JsonElement() }
@@ -103,7 +114,9 @@ public class ApiSchemaValidator {
                 throw InvalidDataException("Schema bundle must be a JSON object.")
             }
             if root.TryGetProperty("api", out let api) && api.ValueKind == JsonValueKind.Object {
-                return ApiSchemaValidator(api)
+                let _ = root.TryGetProperty("sessionEvents", out let events)
+                let _ = root.TryGetProperty("lifecycleDiagnostics", out let diagnostics)
+                return ApiSchemaValidator(api, events, diagnostics)
             }
             if root.TryGetProperty("server", out _) && root.TryGetProperty("session", out _) &&
                root.TryGetProperty("clientSession", out _) && root.TryGetProperty("clientGlobal", out _) {

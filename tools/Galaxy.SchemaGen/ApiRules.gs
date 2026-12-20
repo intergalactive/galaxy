@@ -20,7 +20,7 @@ internal class ApiRules {
         this.document = ApiPosition(rootPath, rootPath)
     }
 
-    internal func Check() {
+    internal func Register() {
         let rootPath = document.Path
         schemas.Check(api, rootPath, document)
         for group in []string{"server", "session", "clientSession", "clientGlobal", "definitions"} {
@@ -31,8 +31,9 @@ internal class ApiRules {
                 Walk(node, "$rootPath/$group", group, "", direction)
             }
         }
-        // Resolve only after all schema positions, including later API leaves, are indexed.
-        schemas.Api.CheckLocalTargets(errors)
+    }
+
+    internal func CheckReferences() {
         for check in pending {
             check()
         }

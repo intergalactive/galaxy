@@ -50,6 +50,10 @@ internal class SchemaRules {
             let here = "$path/${Escape(key)}"
             let kind = value.ValueKind
             var valid = true
+            if Api.ContractProfile && (key is "$$id" or "$$anchor" or "$$recursiveRef" or "$$recursiveAnchor") {
+                errors.Add("SG026 $here: '$key' is not allowed in contract schemas.")
+                continue
+            }
             switch key {
                 case "properties" or "patternProperties" or "definitions" or "$$defs" or "dependentSchemas" or
                      "dependencies" or "dependentRequired" or "$$vocabulary" {

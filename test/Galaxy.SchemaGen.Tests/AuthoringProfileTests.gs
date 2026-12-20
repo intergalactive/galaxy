@@ -18,11 +18,11 @@ public class AuthoringProfileTests {
     @InlineData("\"type\":[\"string\",\"null\"],\"if\":{\"type\":\"null\"},\"then\":false")
     public func AnnotatedReferencedBranchesMustDeclareANonNullType(assertion string) {
         using let fixture = SchemaFixture()
-        fixture.Api["$$defs"] = JsonNode.Parse(
-            "{\"OpaquePreview\":{\"x-raw-json\":true,\"x-stability\":\"experimental\"," + assertion + "}}")
+        fixture.Api["definitions"]!!["OpaquePreview"] = JsonNode.Parse(
+            "{\"x-raw-json\":true,\"x-stability\":\"experimental\"," + assertion + "}")
         let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
         leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"preview\":{\"anyOf\":[" +
-            "{\"$$ref\":\"#/$$defs/OpaquePreview\"},{\"type\":\"null\"}]}}}")
+            "{\"$$ref\":\"#/definitions/OpaquePreview\"},{\"type\":\"null\"}]}}}")
         fixture.Save()
         Assert.Equal("SG028 api.schema.json#/server/session.choose/params/properties/preview/anyOf/0: $AdmissionBranchDiagnostic",
             Assert.Single(SchemaLint.Check(fixture.Dir)))
@@ -44,63 +44,38 @@ public class AuthoringProfileTests {
     @InlineData("object")
     public func NestedAnnotationsRequireNonNullTypesOnAllEnclosingArms(type string) {
         using let fixture = SchemaFixture()
-        fixture.Api["$$defs"] = JsonNode.Parse(
-            "{\"Wrapper\":{\"x-raw-json\":true,\"allOf\":[{\"oneOf\":[" +
-            "{\"type\":\"$type\",\"x-feature\":\"sessions\"},{\"type\":\"string\"}]}]}}")
+        fixture.Api["definitions"]!!["Wrapper"] = JsonNode.Parse(
+            "{\"x-raw-json\":true,\"allOf\":[{\"oneOf\":[" +
+            "{\"type\":\"$type\",\"x-feature\":\"sessions\"},{\"type\":\"string\"}]}]}")
         let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
         leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"preview\":{\"anyOf\":[" +
-            "{\"$$ref\":\"#/$$defs/Wrapper\"},{\"type\":\"null\"}]}}}")
+            "{\"$$ref\":\"#/definitions/Wrapper\"},{\"type\":\"null\"}]}}}")
         fixture.Save()
         let errors = SchemaLint.Check(fixture.Dir)
         Assert.Contains("SG028 api.schema.json#/server/session.choose/params/properties/preview/anyOf/0: $AdmissionBranchDiagnostic",
             errors)
         if type == "null" {
             Assert.Equal(2, errors.Length)
-            Assert.Contains("SG028 api.schema.json#/$$defs/Wrapper/allOf/0/oneOf/0: $AdmissionBranchDiagnostic", errors)
+            Assert.Contains("SG028 api.schema.json#/definitions/Wrapper/allOf/0/oneOf/0: $AdmissionBranchDiagnostic", errors)
         } else {
             Assert.Single(errors)
         }
     }
 
     @Theory
-    @InlineData("https://example.test/preview.json", false)
-    @InlineData("preview.json", true)
-    public func UnionArmsCannotReferenceInBundleResourceIds(id string, viaLocalTarget bool) {
-        using let fixture = SchemaFixture()
-        let defs = JsonNode.Parse(
-            "{\"Preview\":{\"$$id\":\"$id\",\"x-raw-json\":true,\"type\":\"object\",\"x-stability\":\"experimental\"}}")!!
-        fixture.Api["$$defs"] = defs
-        let uriRef = "{\"$$ref\":\"$id\"}"
-        if viaLocalTarget {
-            defs["Wrapper"] = JsonNode.Parse("{\"x-raw-json\":true,\"allOf\":[$uriRef]}")
-        }
-        let arm = if viaLocalTarget { "{\"$$ref\":\"#/$$defs/Wrapper\"}" } else { uriRef }
-        let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
-        leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"preview\":{\"x-raw-json\":true," +
-            "\"anyOf\":[$arm,{\"type\":\"null\"}]}}}")
-        fixture.Save()
-        let path = if viaLocalTarget { "#/$$defs/Wrapper/allOf/0" }
-            else { "#/server/session.choose/params/properties/preview/anyOf/0" }
-        Assert.Equal("SG028 api.schema.json$path/$$ref: use a local fragment reference in union arms",
-            Assert.Single(SchemaLint.Check(fixture.Dir)))
-    }
-
-    @Theory
-    @InlineData("$$recursiveRef", "\"#/$$defs/Preview\"")
-    @InlineData("$$dynamicRef", "\"#/$$defs/Preview\"")
-    @InlineData("$$recursiveAnchor", "true")
+    @InlineData("$$dynamicRef", "\"#/definitions/Preview\"")
     @InlineData("$$dynamicAnchor", "\"preview\"")
-    public func UnionArmsRejectRecursiveAndDynamicKeywordsBehindLocalReferences(keyword string, value string) {
+    public func UnionArmsRejectDynamicKeywordsBehindLocalReferences(keyword string, value string) {
         using let fixture = SchemaFixture()
-        fixture.Api["$$defs"] = JsonNode.Parse(
-            "{\"Wrapper\":{\"x-raw-json\":true,\"allOf\":[{\"$keyword\":$value}]}," +
-            "\"Preview\":{\"type\":\"object\"}}")
+        fixture.Api["definitions"]!!["Wrapper"] = JsonNode.Parse(
+            "{\"x-raw-json\":true,\"allOf\":[{\"$keyword\":$value}]}")
+        fixture.Api["definitions"]!!["Preview"] = JsonNode.Parse("{\"type\":\"object\"}")
         let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
         leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"preview\":{\"anyOf\":[" +
-            "{\"$$ref\":\"#/$$defs/Wrapper\"},{\"type\":\"null\"}]}}}")
+            "{\"$$ref\":\"#/definitions/Wrapper\"},{\"type\":\"null\"}]}}}")
         fixture.Save()
-        Assert.Equal("SG028 api.schema.json#/$$defs/Wrapper/allOf/0/$keyword: " +
-            "recursive and dynamic references and anchors are not allowed in union arms",
+        Assert.Equal("SG028 api.schema.json#/definitions/Wrapper/allOf/0/$keyword: " +
+            "dynamic references and anchors are not allowed in union arms",
             Assert.Single(SchemaLint.Check(fixture.Dir)))
     }
 
@@ -118,21 +93,6 @@ public class AuthoringProfileTests {
     }
 
     @Fact
-    public func ParameterDictionaryValuesCannotReferenceInBundleResourceIds() {
-        using let fixture = SchemaFixture()
-        fixture.Api["$$defs"] = JsonNode.Parse(
-            "{\"Preview\":{\"$$id\":\"https://example.test/preview.json\",\"x-raw-json\":true,\"type\":\"string\",\"x-stability\":\"experimental\"}," +
-            "\"Entries\":{\"type\":\"object\",\"x-raw-json\":true," +
-            "\"additionalProperties\":{\"$$ref\":\"https://example.test/preview.json\"}}}")
-        let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
-        leaf["params"] = JsonNode.Parse(
-            "{\"type\":\"object\",\"properties\":{\"entries\":{\"$$ref\":\"#/$$defs/Entries\"}}}")
-        fixture.Save()
-        Assert.Equal("SG028 api.schema.json#/$$defs/Entries/additionalProperties/$$ref: " +
-            "use a local fragment reference in parameter admission", Assert.Single(SchemaLint.Check(fixture.Dir)))
-    }
-
-    @Fact
     public func AdditionalPropertyValuesCannotHideReferencedAdmissionAnnotations() {
         using let fixture = SchemaFixture()
         fixture.Api["definitions"]!!["PreviewValue"] = JsonNode.Parse("{\"type\":\"string\",\"x-feature\":\"sessions\"}")
@@ -147,14 +107,14 @@ public class AuthoringProfileTests {
     @Fact
     public func PatternPropertiesCannotReuseAnAnnotationEmittedOnAnotherPath() {
         using let fixture = SchemaFixture()
-        fixture.Api["$$defs"] = JsonNode.Parse(
-            "{\"Preview\":{\"type\":\"string\",\"x-stability\":\"experimental\"}}")
+        fixture.Api["definitions"]!!["Preview"] = JsonNode.Parse(
+            "{\"type\":\"string\",\"x-stability\":\"experimental\"}")
         let leaf = fixture.Leaf("server", "session.choose", "session.choose", "experimental", "session")
         leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"x-raw-json\":true," +
-            "\"properties\":{\"preview\":{\"$$ref\":\"#/$$defs/Preview\"}}," +
-            "\"patternProperties\":{\"^preview-\":{\"$$ref\":\"#/$$defs/Preview\"}}}")
+            "\"properties\":{\"preview\":{\"$$ref\":\"#/definitions/Preview\"}}," +
+            "\"patternProperties\":{\"^preview-\":{\"$$ref\":\"#/definitions/Preview\"}}}")
         fixture.Save()
-        Assert.Equal("SG028 api.schema.json#/$$defs/Preview/x-stability: $UnenforcedAdmissionDiagnostic",
+        Assert.Equal("SG028 api.schema.json#/definitions/Preview/x-stability: $UnenforcedAdmissionDiagnostic",
             Assert.Single(SchemaLint.Check(fixture.Dir)))
     }
 
@@ -316,49 +276,23 @@ public class AuthoringProfileTests {
     }
 
     @Theory
-    @InlineData("$$ref")
-    @InlineData("$$recursiveRef")
-    public func MissingLocalEventDependencyTargetsFailAllLintGates(keyword string) {
+    @InlineData("#/definitions/Missing")
+    @InlineData("lifecycle-diagnostics.schema.json#/definitions/Missing")
+    public func MissingEventDependencyTargetsFailAllLintGates(reference string) {
         using let fixture = SchemaFixture()
         let path = Path.Combine(fixture.Dir, "session-events.schema.json")
         let root = EnvelopeFixture(path)
         root["$$ref"] = JsonValue.Create("#/definitions/OpaqueRecord")
         root["definitions"]!!["OpaqueRecord"] = JsonNode.Parse(
-            "{\"x-raw-json\":true,\"allOf\":[{\"$keyword\":\"#/definitions/Missing\"}]}")
+            "{\"x-raw-json\":true,\"allOf\":[{\"$$ref\":\"$reference\"}]}")
         File.WriteAllText(path, root.ToJsonString())
-        let expected = "SG023 session-events.schema.json#/definitions/OpaqueRecord/allOf/0/$keyword: " +
-            "unresolved local schema reference '#/definitions/Missing'."
+        let expected = "SG023 session-events.schema.json#/definitions/OpaqueRecord/allOf/0/$$ref: " +
+            "unresolved contract schema reference '$reference'."
         let output = Path.Combine(fixture.Dir, "generated")
         Assert.Equal(expected, Assert.Single(SchemaLint.Check(fixture.Dir)))
         Assert.Equal(expected, Assert.Single(ContractGenerator.Generate(fixture.Dir, output)))
         Assert.Equal(expected, Assert.Single(SchemaBundle.Generate(fixture.Dir, "0.1.0", output)))
         Assert.False(Directory.Exists(output))
-    }
-
-    @Theory
-    @InlineData(false)
-    @InlineData(true)
-    public func EventDependenciesFollowSiblingRecursiveRefsWithTheirDynamicAnchor(outerAnchor bool) {
-        using let fixture = SchemaFixture()
-        let path = Path.Combine(fixture.Dir, "session-events.schema.json")
-        let root = EnvelopeFixture(path)
-        root["$$ref"] = JsonValue.Create("#/definitions/OpaqueRecord")
-        let opaque = JsonNode.Parse(
-            "{\"x-raw-json\":true,\"$$id\":\"urn:outer\",\"$$ref\":\"#/$$defs/Inner/$$defs/Probe\"," +
-            "\"$$defs\":{\"Inner\":{\"$$id\":\"urn:inner\",\"$$recursiveAnchor\":true," +
-            "\"dependentRequired\":{\"type\":[\"galaxyArchive\"]},\"$$defs\":{\"Safe\":{\"type\":\"object\"}," +
-            "\"Probe\":{\"$$ref\":\"#/$$defs/Safe\",\"$$recursiveRef\":\"#\"}}}}}")!!
-        opaque["$$recursiveAnchor"] = JsonValue.Create(outerAnchor)
-        root["definitions"]!!["OpaqueRecord"] = opaque
-        File.WriteAllText(path, root.ToJsonString())
-
-        let errors = SchemaLint.Check(fixture.Dir)
-        if outerAnchor {
-            Assert.Empty(errors)
-        } else {
-            Assert.StartsWith("SG028 session-events.schema.json#/definitions/OpaqueRecord/$$defs/Inner/dependentRequired/type:",
-                Assert.Single(errors), StringComparison.Ordinal)
-        }
     }
 
     @Theory
@@ -369,7 +303,8 @@ public class AuthoringProfileTests {
         let path = Path.Combine(fixture.Dir, "remote.schema.json")
         let leafPath = "$group/system/ping"
         let root = JsonNode.Parse("{\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\"," +
-            "\"$group\":{\"system\":{\"ping\":{\"rpcMethod\":\"system.ping\",\"params\":{\"$$ref\":\"#/$leafPath/result\"}," +
+            "\"definitions\":{\"Ping\":{\"type\":\"object\"}}," +
+            "\"$group\":{\"system\":{\"ping\":{\"rpcMethod\":\"system.ping\",\"params\":{\"$$ref\":\"#/definitions/Ping\"}," +
             "\"result\":{\"type\":\"object\",\"properties\":{\"count\":{\"type\":\"integer\"}}}}}}}")!!
         root[versionKey] = JsonValue.Create(2)
         File.WriteAllText(path, root.ToJsonString())

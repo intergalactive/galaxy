@@ -50,6 +50,11 @@ func CheckSerialization() {
     let omitted = JsonSerializer.Deserialize(withoutStatus, rpc.FixtureRecord)
     Check(omitted.Sequence == int64.MaxValue && JsonSerializer.Serialize(omitted, rpc.FixtureRecord) == withoutStatus,
           "the maximum signed integer stays exact and an absent status stays absent")
+    let diagnosticWire = "{\"sequence\":1,\"data\":{},\"diagnosticSignedCount\":-1e0,\"diagnosticUnsignedCount\":1e0}"
+    let diagnosticCounts = JsonSerializer.Deserialize(diagnosticWire, rpc.FixtureRecord)
+    Check(diagnosticCounts.DiagnosticSignedCount?.Value == -1 && diagnosticCounts.DiagnosticUnsignedCount?.Value == 1 &&
+          JsonSerializer.Serialize(diagnosticCounts, rpc.FixtureRecord) == diagnosticWire.Replace("1e0", "1"),
+          "RPC-only diagnostics scalar wrappers round-trip integral exponents")
 
     let costs = "{\"costUsd\":\"pending\",\"maxSessionCostUsd\":9007199254740993.25}"
     let decodedCosts = JsonSerializer.Deserialize(costs, rpc.FixtureCosts)
@@ -67,6 +72,18 @@ func CheckSerialization() {
     let decoded = JsonSerializer.Deserialize(envelope, events.SessionEvent)
     Check(decoded is UnknownSessionEvent && JsonSerializer.Serialize(decoded, events.SessionEvent) == envelope,
           "unknown event preserves opaque data")
+    let crossDocument = "{\"sequence\":1,\"data\":{},\"event\":$envelope}"
+    let withEvent = JsonSerializer.Deserialize(crossDocument, rpc.FixtureRecord)
+    Check(withEvent.Event is UnknownSessionEvent && JsonSerializer.Serialize(withEvent, rpc.FixtureRecord) == crossDocument,
+          "the RPC context round-trips the shared event type without a second declaration")
+    let crossDocumentLists = "{\"sequence\":1,\"data\":{},\"sharedLists\":[[{\"diagnostic\":{\"message\":\"test\"},\"count\":1}]]}"
+    for number in []string{"1.0", "1e0"} {
+        let withLists = JsonSerializer.Deserialize(crossDocumentLists.Replace("\"count\":1", "\"count\":$number"), rpc.FixtureRecord)
+        Check(JsonSerializer.Serialize(withLists, rpc.FixtureRecord) == crossDocumentLists,
+              "the RPC context round-trips shared collections and their unsigned integer converter dependencies")
+    }
+    let sharedModel = FixtureSharedModelBuilder(LifecycleDiagnostic{Message: "test"}).Build()
+    Check(sharedModel.Diagnostic?.Message == "test", "event builders use the shared diagnostics DTO")
     let annotated = envelope.Replace("\"id\":", "\"__galaxyOriginatingMessageId\":\"private\",\"id\":")
     Check(JsonSerializer.Serialize(JsonSerializer.Deserialize(annotated, events.SessionEvent), events.SessionEvent) == envelope,
           "external event serialization removes private envelope state")
@@ -93,6 +110,22 @@ func CheckSerialization() {
     Check(SessionEventPersistence.IsAlwaysEphemeral("session.idle") && SessionEventPersistence.IsInternal("session.usage_record") &&
           !SessionEventPersistence.IsInternal("user.message"), "event policy remains available with full trimming")
     Console.WriteLine(envelope)
+}
+
+func CheckForeignIntegerPayloads() {
+    let signed = "fixture.signed_counter"
+    let unsigned = "fixture.unsigned_counter"
+    for number in []string{"1.0", "1e0"} {
+        let signedData = JsonElement.Parse("-$number")
+        let unsignedData = JsonElement.Parse(number)
+        Check(SessionEventRecordValidator.ValidatePayload(signed, signedData).IsValid &&
+              SessionEventRecordValidator.ValidatePayload(unsigned, unsignedData).IsValid,
+              "event validation accepts integral JSON numbers")
+        let signedEvent = cast[FixtureSignedCounterEvent](SessionEvent.FromEnvelope(SessionEventEnvelope{Type: signed, Data: signedData}))
+        let unsignedEvent = cast[FixtureUnsignedCounterEvent](SessionEvent.FromEnvelope(SessionEventEnvelope{Type: unsigned, Data: unsignedData}))
+        Check(signedEvent.Data.Value == -1 && unsignedEvent.Data.Value == 1,
+              "foreign signed and unsigned scalar payloads bind exactly the numbers that event validation accepts")
+    }
 }
 
 func CheckCancellationIds() {
@@ -214,6 +247,7 @@ func CheckLateTransportFaultIsObserved() {
 
 func Main() {
     CheckSerialization()
+    CheckForeignIntegerPayloads()
     CheckCancellationIds()
     CheckNativeRouterTable()
     CheckExperimentalMetadata()

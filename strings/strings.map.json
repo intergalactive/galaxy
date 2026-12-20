@@ -299,6 +299,12 @@
     "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
     "testMethod": "AgentNotificationCatalogTextsAndRecognizerPreserveStatesAndTails"
   },
+  "S13-001": {
+    "sliceId": "P02.22",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.PersistenceTests",
+    "testMethod": "NoNamedSourceUsesExactDiagnosticAndWritesNothing"
+  },
   "S14-018": {
     "sliceId": "P24.25",
     "testAssembly": "Galaxy.StringCatalog.Tests",

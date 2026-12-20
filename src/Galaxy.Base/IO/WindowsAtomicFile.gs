@@ -14,12 +14,13 @@ import System.Security.Principal
 internal shared class WindowsAtomicFile {
     internal func Write(path string, temporaryName string, durable bool,
                         write Action[FileStream], flush Action[FileStream, bool], delay Action[TimeSpan],
-                        inspectStage Action[SafeFileHandle]?) {
+                        inspectStage Action[SafeFileHandle]?, expectation AtomicFileExpectation?) {
         let (resolved, exists) = AtomicFileWriter.ResolveWindowsTarget(path)
         let parentPath = Path.GetDirectoryName(resolved)!!
         using let parent = PinDirectory(parentPath, false)
         let directory = FinalPath(parent, parentPath, true)
         let target = Path.Combine(directory, Path.GetFileName(resolved))
+        expectation?.CheckTarget(target)
         let temporary = Path.Combine(directory, temporaryName)
         if exists && !SupportsAcls(parent, parentPath) {
             throw IOException("Cannot atomically replace '$path': the volume does not support a private staging DACL.")
@@ -36,6 +37,7 @@ internal shared class WindowsAtomicFile {
             }
             ValidateTarget(path, resolved, target, parent, identity, access)
             let validate = () -> {
+                expectation?.CheckBaseline(target)
                 ValidateTarget(path, resolved, target, parent, identity, access)
                 // Legacy Windows replacement cannot overwrite an open target, even with delete sharing.
                 original?.Dispose()
@@ -219,6 +221,38 @@ internal shared class WindowsAtomicFile {
         }
     }
 
+    internal func CanonicalLockTarget(path string) string {
+        let (resolved, _) = AtomicFileWriter.ResolveWindowsTarget(path)
+        let parentPath = Path.GetDirectoryName(resolved)!!
+        using let parent = PinDirectory(parentPath, false)
+        return Path.Combine(FinalPath(parent, parentPath, true), Path.GetFileName(resolved))
+    }
+
+    internal func TryOpenLease(path string) SafeFileHandle? {
+        let name = Marshal.StringToHGlobalUni(ExtendedPath(path))
+        try {
+            // OPEN_ALWAYS, exclusive data access, and do not follow a lock-file reparse point.
+            let handle = CreateFile(name, 0xC0000000u, 0, IntPtr.Zero, 4, OpenReparsePoint, IntPtr.Zero)
+            if handle.IsInvalid {
+                let error = Marshal.GetLastPInvokeError()
+                handle.Dispose()
+                if error == 32 || error == 33 { return nil }
+                throw Win32Failure("Cannot open the file lease", path, error)
+            }
+            try {
+                if (Attributes(handle, path) & 0x410) != 0 {
+                    throw IOException("The lock entry is not a regular file: '$path'.")
+                }
+                return handle
+            } catch (Exception) {
+                handle.Dispose()
+                rethrow
+            }
+        } finally {
+            Marshal.FreeHGlobal(name)
+        }
+    }
+
     private func ExtendedPath(fullPath string) string {
         if fullPath.StartsWith("\\\\?\\", StringComparison.Ordinal) || fullPath.StartsWith("\\\\.\\", StringComparison.Ordinal) {
             return fullPath
@@ -313,7 +347,7 @@ internal shared class WindowsAtomicFile {
         }
     }
 
-    private func Identity(handle SafeFileHandle, path string) (int64, int64, int64) {
+    internal func Identity(handle SafeFileHandle, path string) (int64, int64, int64) {
         let buffer = Marshal.AllocHGlobal(52)
         try {
             if GetFileInfo(handle, 18, buffer, 24) != 0 {

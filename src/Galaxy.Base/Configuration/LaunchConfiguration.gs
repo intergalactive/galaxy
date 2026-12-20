@@ -48,6 +48,8 @@ public sealed class LaunchConfiguration {
     public let SessionDefaultsPath string?
     public let ProxyMode ProxyMode
     public let LogLevel RuntimeLogLevel
+    internal let ExplicitProxyMode ProxyMode?
+    internal let ExplicitLogLevel RuntimeLogLevel?
     public let LogDirectory string?
     public let SessionIdleTimeout TimeSpan?
     public let ReplayRecordingPath string?
@@ -65,7 +67,7 @@ public sealed class LaunchConfiguration {
     public init(dataDirectory string? = nil, configSources IEnumerable[string]? = nil,
                 secretStore SecretStoreKind = SecretStoreKind.Memory, secretStoreKey SecretStoreKeySource? = nil,
                 secretStoreNewKey SecretStoreKeySource? = nil, sessionDefaultsPath string? = nil,
-                proxyMode ProxyMode = ProxyMode.Environment, logLevel RuntimeLogLevel = RuntimeLogLevel.Info,
+                proxyMode ProxyMode? = nil, logLevel RuntimeLogLevel? = nil,
                 logDirectory string? = nil, sessionIdleTimeout TimeSpan? = nil,
                 replayRecordingPath string? = nil, replayMode ReplayMode = ReplayMode.Replay,
                 keepOwnerlessSessions TimeSpan? = nil, offline bool = false,
@@ -79,8 +81,10 @@ public sealed class LaunchConfiguration {
         SecretStoreKey = secretStoreKey
         SecretStoreNewKey = secretStoreNewKey
         SessionDefaultsPath = sessionDefaultsPath
-        ProxyMode = proxyMode
-        LogLevel = logLevel
+        ProxyMode = proxyMode ?? ProxyMode.Environment
+        LogLevel = logLevel ?? RuntimeLogLevel.Info
+        ExplicitProxyMode = proxyMode
+        ExplicitLogLevel = logLevel
         LogDirectory = if string.IsNullOrEmpty(logDirectory) { nil } else { logDirectory }
         SessionIdleTimeout = if sessionIdleTimeout == TimeSpan.Zero { nil } else { sessionIdleTimeout }
         ReplayRecordingPath = replayRecordingPath

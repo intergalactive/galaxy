@@ -141,8 +141,8 @@ public shared class LaunchArguments {
             return (nil, LaunchDiagnostic("S01-074", "value", logLevel), nil)
         }
         return (LaunchConfiguration(absoluteData, configs,
-            proxyMode: if proxyMode == "ambient" { ProxyMode.Ambient } else { ProxyMode.Environment },
-            logLevel: level ?? RuntimeLogLevel.Info, logDirectory: logDir, offline: offline, offlineAllowedHosts: allowedHosts), nil, level)
+            proxyMode: if proxyMode == nil { nil } else if proxyMode == "ambient" { ProxyMode.Ambient } else { ProxyMode.Environment },
+            logLevel: level, logDirectory: logDir, offline: offline, offlineAllowedHosts: allowedHosts), nil, level)
     }
 
     private func NormalizeHost(value string) string? {

@@ -34,6 +34,7 @@ public shared class StringKeys {
     public let S16_026 string = "S16-026"
     public let S16_029 string = "S16-029"
     public let S16_030 string = "S16-030"
+    public let S16_031 string = "S16-031"
     public prop S18_019 string -> "S18-019"
     public let S18_029 string = "S18-029"
     public let S18_061 string = "S18-061"
@@ -188,6 +189,8 @@ public shared class InterfaceStrings {
             "Cannot start the runtime: the open descriptors cannot be listed",
             "Cannot start the runtime: key descriptor <n> is at or above the soft descriptor limit"
         }, "", []SlotBinding{SlotBinding("n", "n")}),
+        StringEntry(StringKeys.S16_031, "[galaxy-runtime] <n> bytes of runtime stderr were dropped",
+            "", []SlotBinding{SlotBinding("n", "n")}),
         StringEntry.Literal("S18-013", "<an image attachment was omitted from this request because image input is unavailable for the current model>"),
         StringEntry(StringKeys.S18_019, "The execution of this tool, or a previous tool was interrupted."),
         StringEntry("S18-027", "<Kind> too large to read at once (<size>). Saved to: <path>\n{contract}\n\n" +

@@ -216,14 +216,18 @@ internal data class MatcherSnapshot(Client ClientMatcher, Rotating PrefixIndex) 
         }
     }
 
-    // A raw match touching syntax, including any part of an escape,
-    // cannot safely be replaced by rewriting just the decoded leaves.
+    // Raw matches cannot touch escapes; no match can touch structure. These
+    // spans cannot safely be replaced by rewriting just the decoded leaves.
     internal func SpansJsonSyntax(text string) bool {
         if Client.Count == 0 && Rotating.Longest == 0 {
             return false
         }
-        let scan = RawScan(this)
+        let scan RegisteredScan? = if text.Contains('\\') { RegisteredScan() } else { nil }
+        scan?.Prepare(this, maxLength: text.Length)
+        let raw RawScan? = if scan == nil { RawScan(this) } else { nil }
+        let structureAt = if scan == nil { []int32{} } else { [RegisteredScan.RecentEnds]int32 }
         var syntax = -1
+        var structure = -1
         var quoted = false
         var escapeEnd = 0
         for i in 0 ... text.Length {
@@ -233,21 +237,39 @@ internal data class MatcherSnapshot(Client ClientMatcher, Rotating PrefixIndex) 
             } else if c == '"' {
                 quoted = !quoted
                 syntax = i
+                structure = i
             } else if !quoted {
                 syntax = i
+                structure = i
             } else if c == '\\' {
                 escapeEnd = i + (if i + 1 < text.Length && text[i + 1] == 'u' { 6 } else { 2 })
                 syntax = i
             }
-            // Decoded matches are handled in their leaves. Raw spellings can
-            // instead overlap syntax and require masking the owning string.
-            let length = scan.Step(c)
-            if length > 0 && i + 1 - length <= syntax {
-                return true
+            if let decoded = scan {
+                // A failed escape may emit a match ending before this
+                // character, so check the structure as of its actual end.
+                structureAt[i % structureAt.Length] = structure
+                for hit in decoded.Step(Client, c, int64(i) + 1) {
+                    if TouchesStructure(hit, structureAt) { return true }
+                }
+                if decoded.RawLength > 0 && i + 1 - decoded.RawLength <= syntax {
+                    return true
+                }
+            } else {
+                let length = raw!!.Step(c)
+                if length > 0 && i + 1 - length <= syntax { return true }
+            }
+        }
+        if let decoded = scan {
+            for hit in decoded.Finish(Client) {
+                if TouchesStructure(hit, structureAt) { return true }
             }
         }
         return false
     }
+
+    private func TouchesStructure(hit RegisteredMatch, structureAt []int32) bool ->
+        hit.Start <= structureAt[int32(hit.End - 1) % structureAt.Length]
 
     internal func Redact(text string, budget MatchBudget, scanTokens bool = true) string {
         return RedactionPass().Run(this, text, text.Length, budget, scanTokens: scanTokens)

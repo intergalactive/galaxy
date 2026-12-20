@@ -228,4 +228,6 @@ No match is required when the spelling starts inside another escape (for
 example `41private` plus a newline within `\u0041private\n`), or when decoding
 would require more than two rounds. Extra matches are allowed. JSON still
 checks individual string values, with the existing depth-eight and match
-limits and fail-closed behavior.
+limits. A match in either decoded round that touches an embedded document's
+structural syntax masks the owning string, while a leaf-local match can be
+rewritten in that leaf.

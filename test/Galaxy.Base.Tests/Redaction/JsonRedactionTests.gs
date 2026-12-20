@@ -64,6 +64,14 @@ public class JsonRedactionTests {
     }
 
     @Fact
+    public func SecondRoundMatchCrossingJsonDelimitersMasksTheOwningString() {
+        using let document = filter.Register("{\"a\":\"s\",\"b\":\"drop\"}")
+        using let leaf = filter.Register("drop")
+        let embedded = "{\"a\":\"\\\\u0073\",\"b\":\"drop\"}"
+        Assert.Equal("******", Extract(filter.RedactJson(Wrap(embedded))))
+    }
+
+    @Fact
     public func SerializedEscapeLiteralCannotBeIgnoredByDecodedLeaves() {
         using let lease = filter.Register("\\u0041")
         let embedded = "{\"text\":\"\\u0041\"}"

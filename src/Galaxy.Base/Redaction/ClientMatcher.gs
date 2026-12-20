@@ -275,8 +275,9 @@ internal data struct EscapeUnit(Character char, Start int64, End int64)
 // Each round receives units already mapped to the original input. Buffer only
 // an unfinished escape so malformed escapes can be emitted unchanged.
 internal class EscapeDecoder {
-    private let pending []EscapeUnit = [6]EscapeUnit
-    internal let Output []EscapeUnit = [6]EscapeUnit
+    internal const MaxEscapeLength int32 = 6
+    private let pending []EscapeUnit = [MaxEscapeLength]EscapeUnit
+    internal let Output []EscapeUnit = [MaxEscapeLength]EscapeUnit
     internal var Count int32 = 0
     private var held int32 = 0
     private var value int32 = 0
@@ -325,7 +326,7 @@ internal class EscapeDecoder {
                 else if c >= 'A' && c <= 'F' { int32(c) - int32('A') + 10 } else { -1 }
             if digit >= 0 {
                 value = (value << 4) + digit
-                if held == 5 {
+                if held == MaxEscapeLength - 1 {
                     Emit(char(value), unit.End)
                 } else {
                     pending[held] = unit
@@ -413,6 +414,9 @@ internal class LiteralCursor {
 internal data struct RegisteredMatch(Start int64, End int64)
 
 internal class RegisteredScan {
+    // Each pending escape can delay an end by at most five input units.
+    // Round one can also expand each round-two input unit to six source units.
+    internal const RecentEnds int32 = EscapeDecoder.MaxEscapeLength * EscapeDecoder.MaxEscapeLength
     private const Raw int32 = 0
     private const Decoded int32 = 1
     private const Second int32 = 2
@@ -432,6 +436,7 @@ internal class RegisteredScan {
     internal prop Capacity int32 -> decoded.Capacity
     internal prop CursorCount int32 -> cursors.Count
     internal prop LiteralSteps int64 -> literalSteps
+    internal var RawLength int32 = 0
     internal prop HasPending bool -> decoded.Decoder.PendingStart != int64.MaxValue ||
         second.Decoder.PendingStart != int64.MaxValue
 
@@ -668,6 +673,7 @@ internal class RegisteredScan {
         let raw = EscapeUnit(c, end - 1, end)
         var start = end - StepRaw(matcher, c, end)
         start = Math.Min(start, AdvanceRotating(raw, nil, Raw))
+        RawLength = int32(end - start)
         Mask(start, end)
         decoded.Decoder.Feed(raw)
         FeedDecoded(matcher, raw)

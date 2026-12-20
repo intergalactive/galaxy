@@ -34,9 +34,12 @@ children. Embedded callers retain control of their own environment.
   directory through its handle: use mode `0700` on Unix or a protected
   owner/SYSTEM/Administrators DACL on Windows whose grants are inheritable.
   On ordinary exit, remove only the empty original directory using the
-  pinned parent on Unix or the child handle on Windows. The exported `TMPDIR`
-  remains a path; its integrity relies on the validated data directory's
-  privacy and the path continuing to name that directory.
+  pinned parent on Unix or a delete handle reopened from the metadata
+  handle and identity-checked on Windows. The exported `TMPDIR` remains a
+  path; its integrity relies on the validated data directory's privacy and
+  the path continuing to name that directory. The exported path has the same
+  integrity as the validated data-directory path, which launch checks already
+  rely on.
 - Display only a parsed proxy origin with userinfo masked; omit the path,
   query and fragment, and redact the entire value when it cannot be parsed
   safely. Preserve the original value in the environment. Treat blank saved

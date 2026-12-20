@@ -20,19 +20,33 @@ internal shared class UnixFilePermissions {
 
     internal func OpenDarwinSearchDirectory(path string) SafeFileHandle -> OpenDirectory(path, true)
 
-    internal func OpenDirectoryAt(directory SafeFileHandle, name string) SafeFileHandle {
+    internal func TryOpenDirectoryAt(directory SafeFileHandle, name string) SafeFileHandle? {
         let input = Marshal.StringToCoTaskMemUTF8(name)
         try {
             let fd = OpenAt(directory, input, OpenCloseOnExec | OpenNoFollow | OpenDirectoryOnly, 0)
-            if fd == IntPtr(-1) { throw IOException("Cannot pin the new directory.") }
+            if fd == IntPtr(-1) {
+                if Marshal.GetLastPInvokeError() == 13 { return nil } // EACCES
+                throw IOException("Cannot pin the new directory.")
+            }
             return SafeFileHandle(fd, true)
         } finally {
             Marshal.FreeCoTaskMem(input)
         }
     }
 
+    internal func OpenLinuxPathDirectoryAt(directory SafeFileHandle, name string) SafeFileHandle {
+        // arm64 and x64 encode O_DIRECTORY and O_NOFOLLOW differently.
+        let directoryNoFollow = if RuntimeInformation.ProcessArchitecture == Architecture.Arm64 { 0xC000 } else { 0x30000 }
+        let fd = LinuxOpenAt(directory, name, 0x280000 | directoryNoFollow) // O_PATH | O_CLOEXEC
+        if fd < 0 { throw IOException("Cannot pin the mode-restricted directory.") }
+        return SafeFileHandle(IntPtr(fd), true)
+    }
+
     @DllImport("System.Native", EntryPoint: "SystemNative_OpenAt", SetLastError: true)
     private func OpenAt(directory SafeFileHandle, name nint, flags int32, mode int32) nint;
+
+    @DllImport("libc", EntryPoint: "openat", CharSet: CharSet.Ansi, ExactSpelling: true)
+    private func LinuxOpenAt(directory SafeFileHandle, name string, flags int32) int32;
 
     private func OpenDirectory(path string, searchOnly bool) SafeFileHandle {
         let input = Marshal.StringToCoTaskMemUTF8(path)

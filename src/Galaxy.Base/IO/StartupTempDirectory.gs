@@ -33,7 +33,7 @@ internal sealed class StartupTempDirectory : IDisposable {
         if disposed { return }
         disposed = true
         if OperatingSystem.IsWindows() {
-            WindowsAtomicFile.ClosePrivateDirectory(entry)
+            WindowsAtomicFile.ClosePrivateDirectory(entry, Path)
         } else {
             let directory = parent!!
             try {
@@ -51,6 +51,8 @@ internal sealed class StartupTempDirectory : IDisposable {
     }
 
     shared {
+        private const OwnerMode UnixFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+
         private func OpenUnix(root string, name string) (SafeFileHandle, SafeFileHandle) {
             let mac = OperatingSystem.IsMacOS()
             let directory = if mac { UnixFilePermissions.OpenDarwinSearchDirectory(root) }
@@ -60,15 +62,17 @@ internal sealed class StartupTempDirectory : IDisposable {
                     (mac && UnixFilePermissions.HasUnsafeDarwinDirectoryAcl(directory)) {
                     throw IOException("The pinned data directory is not private.")
                 }
-                let result = if mac { DarwinMakeDirectory(directory, name, 0x1C0) }
-                    else { LinuxMakeDirectory(directory, name, 0x1C0u) }
+                let result = if mac { DarwinMakeDirectory(directory, name, uint16(OwnerMode)) }
+                    else { LinuxMakeDirectory(directory, name, uint32(OwnerMode)) }
                 if result != 0 { throw IOException("Cannot create the temporary directory.") }
                 var child SafeFileHandle? = nil
                 try {
-                    child = UnixFilePermissions.OpenDirectoryAt(directory, name)
+                    child = OpenUnixChild(directory, name)
+                    RequirePrivateUnixDirectory(UnixFilePermissions.Read(child))
+                    File.SetUnixFileMode(child, OwnerMode)
                     let status = UnixFilePermissions.Read(child)
-                    if LaunchDirectory.CheckUnixPermissions(status) != LaunchDirectoryStatus.Valid ||
-                        (status.Mode & 0xFFF) != 0x1C0 ||
+                    RequirePrivateUnixDirectory(status)
+                    if status.PermissionBits != OwnerMode ||
                         (mac && UnixFilePermissions.HasUnsafeDarwinDirectoryAcl(child)) {
                         throw IOException("The new temporary directory is not private.")
                     }
@@ -84,6 +88,36 @@ internal sealed class StartupTempDirectory : IDisposable {
             }
         }
 
+        private func OpenUnixChild(directory SafeFileHandle, name string) SafeFileHandle {
+            if let child = UnixFilePermissions.TryOpenDirectoryAt(directory, name) { return child }
+            // A restrictive umask can prevent the initial read-open.
+            if OperatingSystem.IsMacOS() {
+                guard let status = UnixFilePermissions.ReadAt(directory, name) else {
+                    throw IOException("The new temporary directory is missing.")
+                }
+                RequirePrivateUnixDirectory(status)
+                // AT_SYMLINK_NOFOLLOW, relative to the already-validated parent.
+                if DarwinChangeModeAt(directory, name, uint16(OwnerMode), 0x20) != 0 {
+                    throw IOException("Cannot restore the temporary directory's owner permissions.")
+                }
+            } else {
+                using let pinned = UnixFilePermissions.OpenLinuxPathDirectoryAt(directory, name)
+                RequirePrivateUnixDirectory(UnixFilePermissions.Read(pinned))
+                // fchmod rejects O_PATH; this procfs link refers to the pinned inode.
+                File.SetUnixFileMode("/proc/self/fd/${pinned.DangerousGetHandle()}", OwnerMode)
+            }
+            guard let child = UnixFilePermissions.TryOpenDirectoryAt(directory, name) else {
+                throw IOException("Cannot open the new temporary directory.")
+            }
+            return child
+        }
+
+        private func RequirePrivateUnixDirectory(status UnixFileStatus) {
+            if LaunchDirectory.CheckUnixPermissions(status) != LaunchDirectoryStatus.Valid {
+                throw IOException("The new temporary directory is not private.")
+            }
+        }
+
         private func RemoveUnix(directory SafeFileHandle, name string) {
             let _ = if OperatingSystem.IsMacOS() { DarwinUnlink(directory, name, 0x80) }
                 else { LinuxUnlink(directory, name, 0x200) } // AT_REMOVEDIR
@@ -94,6 +128,9 @@ internal sealed class StartupTempDirectory : IDisposable {
 
         @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "mkdirat", CharSet: CharSet.Ansi, ExactSpelling: true)
         private func DarwinMakeDirectory(directory SafeFileHandle, name string, mode uint16) int32;
+
+        @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "fchmodat", CharSet: CharSet.Ansi, ExactSpelling: true)
+        private func DarwinChangeModeAt(directory SafeFileHandle, name string, mode uint16, flags int32) int32;
 
         @DllImport("libc", EntryPoint: "unlinkat", CharSet: CharSet.Ansi, ExactSpelling: true)
         private func LinuxUnlink(directory SafeFileHandle, name string, flags int32) int32;

@@ -1049,6 +1049,21 @@ public class ProcessUmaskCollection {}
 
 @Collection("Process umask")
 public class AtomicFileWriterUmaskTests {
+    @OsFact(TestOs.Unix, "Uses a restrictive process umask to exercise private startup temp creation.")
+    public func StartupTempDirectoryRestoresOwnerAccessUnderRestrictiveUmask() {
+        using let dir = TestTempDirectory("startup-restrictive-umask")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        let previous = SetUmask(0x1C0u) // Mask all owner access, including read.
+        try {
+            using let temp = StartupTempDirectory(data)
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+                File.GetUnixFileMode(temp.Path))
+        } finally {
+            let _ = SetUmask(previous)
+        }
+        Assert.Empty(Directory.GetFileSystemEntries(data))
+    }
+
     @OsFact(TestOs.Unix, "Requires a restrictive umask and an injected Unix chmod failure.")
     public func CleansUpAModeZeroStageWhenChmodFails() {
         using let dir = TestTempDirectory("atomic-restrictive-umask")

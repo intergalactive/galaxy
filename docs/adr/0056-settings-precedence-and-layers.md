@@ -43,10 +43,10 @@ Runtime-scope flags must be decided before the first session exists.
 | `deniedUrls`, `disabledMcpServers`, `disabledSkills` | Higher list wins | Union |
 | `enabledPlugins`, `extraKnownMarketplaces` | Union by entry, higher wins | Union by entry, then restamp managed entries |
 | `hooks` | Append event lists, low to high | Append repository lists to base lists |
-| `permissions` | Merge fields | Merge fields; any present `disableBypassPermissionsMode`, including an unrecognized value, disables bypass |
+| `permissions.disableBypassPermissionsMode`, `permissions.disableAssistedPermissionsMode` | Merge allowlisted fields only | Merge fields; any present `disableBypassPermissionsMode`, including an unrecognized value, disables bypass |
 | `strictKnownMarketplaces` | Higher wins | Base wins if present |
 | `verifier.rules`, `verifier.formatters` | Higher list replaces, including an empty list | Union by name, base entries first |
-| `skillDirectories`, `agentDirectories`, `instructionDirectories`, `hookDirectories` | Most specific file that supplies each list wins | Append checkout-relative paths, rejecting absolute and lexically escaping paths |
+| `skillDirectories`, `agentDirectories`, `instructionDirectories`, `hookDirectories` | Most specific file that supplies each list wins | Append checkout-relative paths, rejecting malformed Unicode, absolute paths and lexical escapes |
 
 Repository and local write targets are `.galaxy/settings.json` and
 `.galaxy/settings.local.json`. Model and effort shadowing report the path of
@@ -66,11 +66,14 @@ anything. Settings changes after startup are not an implicit runtime reload.
 The optional `DiscoveryManagedSettingsProvider` seam supplies an already
 resolved machine snapshot and the sources found. Each engine snapshots the
 source descriptors and reports them in `connect.runtimeConfiguration`.
-Machine values win client conflicts by field, with intersections for
-allowlists and composition for cumulative restrictions. Managed plugin and
-marketplace entries, strict marketplaces, shell shortcut, registry URL and
-GitHub pre-approval are restamped, including empty values. IFC sink patterns
-and content-exclusion policies accumulate. The sandbox composes a floor:
+Machine values win client conflicts by field; flags, plugins and marketplaces
+merge by entry. Managed URL and MCP allowlists, permission allow/limit
+rules, strict marketplaces and GitHub pre-approval narrow by intersection
+between machine and client, then take precedence over ordinary settings.
+Managed URL and MCP denials and permission ask/deny rules accumulate and are
+reapplied, as are IFC sink patterns, path additions and content exclusions.
+Managed plugin and marketplace entries, shell shortcut and registry URL are
+restamped, including empty values. The sandbox composes a floor:
 force-on bits use OR, permission bits use AND, path grants intersect and
 denials union; process egress prefers `none`, then `devRegistries`, then `open`.
 An empty host list produced by intersecting restrictive lists denies all

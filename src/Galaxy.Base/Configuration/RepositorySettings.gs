@@ -63,23 +63,18 @@ internal shared class RepositorySettingsResolver {
                         continue
                     }
                     var value = entry.Value
-                    if entry.Key == "permissions" && value.ValueKind == JsonValueKind.Object {
-                        for field in value.EnumerateObject() {
-                            let key = "permissions." + field.Name
-                            if SettingsMerge.IsManagedOnly(key) { Unsupported(problems, path, key) }
-                        }
-                    }
-                    if entry.Key == "verifier" {
+                    if entry.Key is "permissions" or "verifier" {
                         if value.ValueKind != JsonValueKind.Object {
-                            Unsupported(problems, path, entry.Key)
+                            if entry.Key == "verifier" { Unsupported(problems, path, entry.Key) }
                             continue
                         }
-                        let fields = PersistenceJson.CopyObject(value)
+                        let fields = OrderedDictionary[string, JsonElement](StringComparer.Ordinal)
                         for field in value.EnumerateObject() {
-                            if !(field.Name is "rules" or "formatters") {
-                                Unsupported(problems, path, "verifier." + field.Name)
-                                let _ = fields.Remove(field.Name)
-                            }
+                            let allowed = if entry.Key == "permissions" {
+                                field.Name is "disableBypassPermissionsMode" or "disableAssistedPermissionsMode"
+                            } else { field.Name is "rules" or "formatters" }
+                            if allowed { fields.Add(field.Name, field.Value) }
+                            else { Unsupported(problems, path, entry.Key + "." + field.Name) }
                         }
                         if fields.Count == 0 { continue }
                         value = SettingsInput.EncodeObject(fields)
@@ -124,8 +119,8 @@ internal shared class RepositorySettingsResolver {
             writer.WriteStartArray()
             for entry in value.EnumerateArray() {
                 if entry.ValueKind == JsonValueKind.String {
-                    let relative = entry.GetString()!!
-                    if relative.Length != 0 && !relative.Contains('\0') && !Path.IsPathRooted(relative) {
+                    let relative = PersistenceJson.DecodeString(entry)
+                    if relative.Length != 0 && !relative.Contains('\0') && IsWellFormed(relative) && !Path.IsPathRooted(relative) {
                         let full = WithinRoot(root, relative)
                         if full != nil {
                             writer.WriteStringValue(full)
@@ -137,6 +132,15 @@ internal shared class RepositorySettingsResolver {
             }
             writer.WriteEndArray()
         })
+    }
+
+    private func IsWellFormed(value string) bool {
+        for var index = 0; index < value.Length; index++ {
+            if !char.IsSurrogate(value[index]) { continue }
+            if !char.IsSurrogatePair(value, index) { return false }
+            index++
+        }
+        return true
     }
 
     private func WithinRoot(root string, relative string) string? {

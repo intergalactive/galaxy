@@ -35,7 +35,6 @@ internal shared class SettingsMerge {
         }
         if path == "strictKnownMarketplaces" && kind == SettingsMergeKind.RepositoryFold { return lower ?? upper }
         if path is "enabledPlugins" or "extraKnownMarketplaces" or "enabledFeatureFlags" {
-            if kind == SettingsMergeKind.ClientPolicy { return upper }
             if upper.ValueKind != JsonValueKind.Object { return lower }
             let entries = ObjectOrEmpty(lower)
             for entry in PersistenceJson.CopyObject(upper) { entries[entry.Key] = entry.Value }
@@ -54,12 +53,13 @@ internal shared class SettingsMerge {
             return if upper.ValueKind == JsonValueKind.Array { Union(lower, upper) } else { lower }
         }
         if kind is SettingsMergeKind.ClientPolicy or SettingsMergeKind.ManagedControls {
-            if path is "contentExclusions" or "ifc.sinkTools" or "protectedPaths.add" or "credentialPaths.add" or
+            if path is "deniedMcpServers" or "deniedUrls" or "contentExclusions" or "ifc.sinkTools" or
+                      "protectedPaths.add" or "credentialPaths.add" or
                       "permissions.ask" or "permissions.deny" or "sandbox.userPolicy.filesystem.deniedPaths" or
                       "sandbox.userPolicy.network.blockedHosts" {
                 return Union(lower, upper)
             }
-            if path is "strictKnownMarketplaces" or "allowedMcpServers" or "allowedUrls" or "permissions.allow" or
+            if path is "strictKnownMarketplaces" or "allowedMcpServers" or "allowedUrls" or "github.mergePreApproval" or "permissions.allow" or
                       "permissions.limitTo" or "sandbox.userPolicy.filesystem.readwritePaths" or
                       "sandbox.userPolicy.filesystem.readonlyPaths" or "sandbox.userPolicy.filesystem.enumeratePaths" {
                 return if kind == SettingsMergeKind.ClientPolicy || path.StartsWith("sandbox.", StringComparison.Ordinal) {
@@ -194,6 +194,6 @@ internal shared class SettingsMerge {
         let names = HashSet[string](StringComparer.Ordinal)
         return ArrayValue(ArrayItems(first).Concat(ArrayItems(second)).Where(item ->
             item.ValueKind == JsonValueKind.Object && item.TryGetProperty("name", out let name) &&
-            name.ValueKind == JsonValueKind.String && names.Add(name.GetString()!!)))
+            name.ValueKind == JsonValueKind.String && names.Add(PersistenceJson.DecodeString(name))))
     }
 }

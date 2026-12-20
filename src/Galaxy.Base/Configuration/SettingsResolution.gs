@@ -111,6 +111,7 @@ internal sealed class SettingsResolution(user SettingsSnapshot, machine JsonElem
             for key in []string{"enabledPlugins", "extraKnownMarketplaces", "strictKnownMarketplaces", "shellShortcut",
                 "mcpRegistryUrl", "ifc", "sandbox", "permissions", "communication", "contentExclusions",
                 "protectedPaths", "credentialPaths", "disableAutomations", "allowedMcpServers", "deniedMcpServers",
+                "allowedUrls", "deniedUrls",
                 "allowManagedHooksOnly", "allowManagedMcpServersOnly", "telemetry", "github"} {
                 if !managed.TryGetValue(key, out var control) { continue }
                 if key is "ifc" or "github" {

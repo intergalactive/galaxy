@@ -228,6 +228,98 @@ public class SettingsLayerTests {
     private func VerifierSettings(list string) string ->
         "{\"verifier\":{\"rules\":" + list + ",\"formatters\":" + list + "}}"
 
+    @Fact
+    public func ManagedMcpDenialsAccumulateAcrossPolicySources() {
+        let machine = MachinePolicy("{\"deniedMcpServers\":[{\"serverName\":\"machine\"},{\"serverName\":\"shared\"}]}")
+        using let engine = Process(nil, machine).OpenEngine(LaunchConfiguration())
+        using let session = engine.OpenSession(CancellationToken.None,
+            clientManagedSettings: JsonElement.Parse("{\"deniedMcpServers\":[{\"serverName\":\"client\"},{\"serverName\":\"shared\"}]}"),
+            settingsOptions: JsonElement.Parse("{\"deniedMcpServers\":[]}"))
+        let names = session.Settings.Get("deniedMcpServers")!!.EnumerateArray().Select(item -> item.GetProperty("serverName").GetString())
+        Assert.Equal([]string{"client", "shared", "machine"}, names)
+    }
+
+    @Fact
+    public func ManagedUrlAndMergeControlsSurviveOrdinaryOverlays() {
+        using let dir = TestTempDirectory()
+        File.WriteAllText(dir.ChildPath("settings.json"),
+            "{\"allowedUrls\":[\"user.example\"],\"deniedUrls\":[\"user-deny.example\"],\"github\":{\"mergePreApproval\":[\"github.com/org/user\"]}}")
+        let machine = MachinePolicy("{\"allowedUrls\":[\"machine.example\",\"common.example\"],\"deniedUrls\":[\"machine-deny.example\"]," +
+            "\"github\":{\"mergePreApproval\":[\"github.com/org/machine\",\"github.com/org/common\"]}}")
+        using let engine = Process(nil, machine).OpenEngine(LaunchConfiguration(configSources: []string{dir.Path}))
+        Assert.Equal(2, engine.RuntimeSettings.Get("allowedUrls")!!.GetArrayLength())
+        using let session = engine.OpenSession(CancellationToken.None,
+            clientManagedSettings: JsonElement.Parse("{\"allowedUrls\":[\"common.example\",\"client.example\"],\"deniedUrls\":[\"client-deny.example\"]," +
+                "\"github\":{\"mergePreApproval\":[\"github.com/org/common\"]}}"),
+            settingsOptions: JsonElement.Parse("{\"allowedUrls\":[\"session.example\"],\"github\":{\"mergePreApproval\":[\"github.com/org/session\"]}}"))
+        let settings = session.Settings
+        Assert.Equal("common.example", settings.Get("allowedUrls")!!.EnumerateArray().Single().GetString())
+        Assert.Equal([]string{"user-deny.example", "client-deny.example", "machine-deny.example"},
+            settings.Get("deniedUrls")!!.EnumerateArray().Select(item -> item.GetString()))
+        Assert.Equal("github.com/org/common", settings.Get("github")!!.GetProperty("mergePreApproval").EnumerateArray().Single().GetString())
+    }
+
+    @Fact
+    public func RepositoryPermissionsKeepOnlyAllowlistedSwitches() {
+        using let dir = TestTempDirectory()
+        let repo = RecordingReader()
+        repo.Set(".galaxy/settings.json",
+            "{\"permissions\":{\"futureControl\":true,\"allow\":[\"Shell\"],\"disable-bypass-permissions-mode\":\"disable\"}}")
+        using let engine = Process(repo, nil).OpenEngine(LaunchConfiguration())
+        using let session = engine.OpenSession(CancellationToken.None, cwd: dir.Path, enableConfigDiscovery: true, trusted: true)
+        let permission = session.Settings.Get("permissions")!!.EnumerateObject().Single()
+        Assert.Equal("disableBypassPermissionsMode", permission.Name)
+        Assert.Equal("disable", permission.Value.GetString())
+        Assert.Equal([]string{"permissions.futureControl", "permissions.allow"},
+            session.Settings.Problems.Where(p -> p.Code == ConfigurationProblemCodes.UnsupportedRepoKey).Select(p -> p.Key))
+    }
+
+    @Fact
+    public func RepositoryDirectoryListSkipsOnlyMalformedUnicodeEntries() {
+        using let dir = TestTempDirectory()
+        let repo = RecordingReader()
+        repo.Set(".galaxy/settings.json", "{\"skillDirectories\":[\"broken\\ud800\",\"valid-\\ud83c\\udf0c\"]}")
+        using let engine = Process(repo, nil).OpenEngine(LaunchConfiguration())
+        using let session = engine.OpenSession(CancellationToken.None, cwd: dir.Path, enableConfigDiscovery: true, trusted: true)
+        Assert.Equal(dir.ChildPath("valid-🌌"), session.Settings.Get("skillDirectories")!!.EnumerateArray().Single().GetString())
+        let problem = Assert.Single(session.Settings.Problems)
+        Assert.Equal(ConfigurationProblemCodes.InvalidValue, problem.Code)
+        Assert.Equal("skillDirectories", problem.Key)
+    }
+
+    @Fact
+    public func ManagedMapsPreserveClientEntriesAndMachineWinsCollisions() {
+        let machine = MachinePolicy("{\"enabledFeatureFlags\":{\"MCP_APPS\":true,\"BUILTIN_TOOL_DEFERRAL\":false}," +
+            "\"enabledPlugins\":{\"fixed\":false},\"extraKnownMarketplaces\":{\"fixed\":{\"source\":\"machine\"}}}")
+        using let engine = Process(nil, machine).OpenEngine(LaunchConfiguration())
+        using let session = engine.OpenSession(CancellationToken.None, clientManagedSettings: JsonElement.Parse(
+            "{\"enabledFeatureFlags\":{\"TOOL_SEARCH\":true,\"galaxy_builtin_tool_deferral\":true}," +
+            "\"enabledPlugins\":{\"fixed\":true,\"extra\":true}," +
+            "\"extraKnownMarketplaces\":{\"fixed\":{\"source\":\"client\"},\"extra\":{\"source\":\"client\"}}}"))
+        let flags = session.FeatureFlags.Snapshot()
+        Assert.True(flags.IsEnabled("TOOL_SEARCH"))
+        Assert.True(flags.IsEnabled("MCP_APPS"))
+        Assert.False(flags.IsEnabled("BUILTIN_TOOL_DEFERRAL"))
+        let plugins = session.Settings.Get("enabledPlugins")!!
+        Assert.True(plugins.GetProperty("extra").GetBoolean())
+        Assert.False(plugins.GetProperty("fixed").GetBoolean())
+        let marketplaces = session.Settings.Get("extraKnownMarketplaces")!!
+        Assert.Equal("client", marketplaces.GetProperty("extra").GetProperty("source").GetString())
+        Assert.Equal("machine", marketplaces.GetProperty("fixed").GetProperty("source").GetString())
+    }
+
+    @Fact
+    public func VerifierNamedUnionPreservesIsolatedSurrogateNames() {
+        using let dir = TestTempDirectory()
+        File.WriteAllText(dir.ChildPath("settings.json"), VerifierSettings("[{\"name\":\"\\uD800\",\"origin\":\"user\"}]"))
+        let repo = RecordingReader()
+        repo.Set(".galaxy/settings.json", VerifierSettings("[{\"name\":\"\\ud800\",\"origin\":\"duplicate\"},{\"name\":\"\\ud801\",\"origin\":\"repo\"}]"))
+        using let engine = Process(repo, nil).OpenEngine(LaunchConfiguration(configSources: []string{dir.Path}))
+        using let session = engine.OpenSession(CancellationToken.None, cwd: dir.Path, enableConfigDiscovery: true, trusted: true)
+        Assert.Equal([]string{"user", "repo"}, session.Settings.Get("verifier")!!.GetProperty("rules")
+            .EnumerateArray().Select(item -> item.GetProperty("origin").GetString()))
+    }
+
     private func Process(reader RecordingReader?, machine MachinePolicy?) ProcessScope {
         let registry = SeamRegistry()
         let required = RequiredHooks()

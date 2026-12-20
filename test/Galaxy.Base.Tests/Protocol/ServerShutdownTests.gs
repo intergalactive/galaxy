@@ -26,8 +26,9 @@ public class ServerShutdownTests {
         let hooks = RequestPipelineHooks{BeforeHandshakeReply: (request, _) ->
             request.Message.Id.GetInt32() == 3 ? Task.FromException(InvalidOperationException("connect reply failed")) :
                 Task.CompletedTask}
-        using let engine = process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory), requestHooks: hooks)
-        using let connection = engine.OpenConnection(tokenRequired: true)
+        using let engine = process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory), requestHooks: hooks,
+            connectionToken: ConnectionToken.From("t"))
+        using let connection = engine.OpenConnection()
         let replies = Channel.CreateUnbounded[JsonElement]()
         let pipe = Pipe()
         let sink = GatedSink(replies.Writer, -1, Signal(), Signal())
@@ -36,21 +37,20 @@ public class ServerShutdownTests {
             let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(1, "runtime.shutdown") + "\n")).AsTask().WaitAsync(watchdog)
             let denied = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
             Assert.Equal(-32001, denied.GetProperty("error").GetProperty("code").GetInt32())
-            connection.MarkAuthenticated()
-            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(2, "runtime.shutdown") + "\n")).AsTask().WaitAsync(watchdog)
-            let beforeConnect = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
-            Assert.Equal(-32001, beforeConnect.GetProperty("error").GetProperty("code").GetInt32())
             Assert.Equal(RequestShutdownPhase.Running, engine.ShutdownPhase)
             Assert.Empty(host.Calls)
-            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(3, "connect") + "\n")).AsTask().WaitAsync(watchdog)
+            let args = "{\"token\":\"t\"}"
+            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(
+                RequestBody(3, "connect", "{\"token\":\"t\",\"experimental\":true}") + "\n")).AsTask().WaitAsync(watchdog)
             let failedConnect = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
             Assert.Equal(-32603, failedConnect.GetProperty("error").GetProperty("code").GetInt32())
+            Assert.Null(connection.Client)
             let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(4, "runtime.shutdown") + "\n")).AsTask().WaitAsync(watchdog)
             let afterFailedConnect = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
             Assert.Equal(-32001, afterFailedConnect.GetProperty("error").GetProperty("code").GetInt32())
             Assert.Equal(RequestShutdownPhase.Running, engine.ShutdownPhase)
             Assert.Empty(host.Calls)
-            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(5, "connect") + "\n")).AsTask().WaitAsync(watchdog)
+            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(5, "connect", args) + "\n")).AsTask().WaitAsync(watchdog)
             let connected = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
             Assert.True(connected.GetProperty("result").GetProperty("ok").GetBoolean())
             let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(6, "runtime.shutdown") + "\n")).AsTask().WaitAsync(watchdog)
@@ -665,13 +665,14 @@ public class ServerShutdownTests {
     public func AuthenticatedAttachmentStartsANewOwnershipPeriod() {
         let host = RecordingHost()
         let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
-        using let engine = process.OpenEngine(LaunchConfiguration(keepOwnerlessSessions: TimeSpan.FromMinutes(1)))
-        using let first = engine.OpenConnection(authenticated: true)
+        using let engine = process.OpenEngine(LaunchConfiguration(keepOwnerlessSessions: TimeSpan.FromMinutes(1)),
+            connectionToken: ConnectionToken.From("t"))
+        using let first = engine.OpenConnection(authenticated: true, transport: ConnectionTransport.Stdio)
         using let session = engine.OpenSession(CancellationToken.None, owner: first)
         first.Dispose()
         Assert.Equal([]string{"orphaned", "closed"}, host.Calls.ToArray())
 
-        using let replacement = engine.OpenConnection(tokenRequired: true)
+        using let replacement = engine.OpenConnection()
         let _ = replacement.AttachSession(session)
         Assert.False(replacement.HasOwningAttachment(session))
         replacement.MarkAuthenticated()

@@ -18,6 +18,27 @@ internal shared class RequestAdmission {
     internal func AuthenticationRequired() RequestErrorEnvelope ->
         RequestErrorEnvelope(RequestErrorCode.AuthenticationRequired, "AUTHENTICATION_REQUIRED", nil)
 
+    internal func CheckToken(connection ConnectionScope, request Request) RequestErrorEnvelope? {
+        if request.Method != Handshake.Method {
+            return if connection.PassesTokenGate { nil } else { AuthenticationRequired() }
+        }
+        let args = request.Message.Parameters.GetValueOrDefault()
+        let value = if args.ValueKind == JsonValueKind.Object && args.TryGetProperty("token", out let member) {
+            member
+        } else { default(JsonElement) }
+        let token = if value.ValueKind == JsonValueKind.String { value.GetString() } else { nil }
+        if !connection.TokenRequired {
+            if !(value.ValueKind is JsonValueKind.Undefined or JsonValueKind.String) {
+                return RequestErrorEnvelope(RequestErrorCode.InvalidParams, "Invalid params", nil)
+            }
+            return if String.IsNullOrEmpty(token) { nil } else {
+                RequestErrorEnvelope(RequestErrorCode.AuthenticationNotConfigured, "AUTHENTICATION_NOT_CONFIGURED", nil)
+            }
+        }
+        if token != nil && connection.Engine.Token?.Matches(token) == true { return nil }
+        return RequestErrorEnvelope(RequestErrorCode.AuthenticationFailed, InterfaceStrings.Format("S02-006"), nil)
+    }
+
     internal func CheckShutdownCaller(connection ConnectionScope) RequestErrorEnvelope? ->
         if connection.PassesShutdownTokenGate { nil } else { AuthenticationRequired() }
 

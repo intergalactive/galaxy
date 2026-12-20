@@ -227,6 +227,12 @@
     "testType": "Galaxy.Architecture.Tests.RequestPipelineTests",
     "testMethod": "SessionRequestsValidateAndStripTheirBindingBeforeInvocation"
   },
+  "S02-006": {
+    "sliceId": "P02.26",
+    "testAssembly": "Galaxy.Architecture.Tests",
+    "testType": "Galaxy.Architecture.Tests.RequestPipelineTests",
+    "testMethod": "TcpTokenAdmissionRequiresASuccessfulConnect"
+  },
   "S02-007": {
     "sliceId": "P02.27",
     "testAssembly": "Galaxy.StringCatalog.Tests",

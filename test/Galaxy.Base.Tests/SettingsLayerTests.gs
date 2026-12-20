@@ -122,7 +122,7 @@ public class SettingsLayerTests {
         Assert.Equal(0, sandbox.GetProperty("userPolicy").GetProperty("network").GetProperty("allowedHosts").GetArrayLength())
         Assert.True(sandbox.GetProperty("network").GetProperty("emptyAllowlistDeniesAll").GetBoolean())
         let connection = engine.OpenConnection()
-        let result = Handshake.Connect(connection, JsonElement.Parse("{}"), CancellationToken.None)
+        let result = Handshake.Connect(connection, JsonElement.Parse("{}"), CancellationToken.None).Result
         let source = Assert.Single(result.RuntimeConfiguration!!.ManagedPolicySources!!)
         Assert.Equal("mdm", source.Kind!!.Value)
         Assert.Equal("test-policy", source.Location)

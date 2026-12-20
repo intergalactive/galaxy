@@ -165,13 +165,15 @@ public class FramedJsonRpcConnection {
     // Reserve requests in the reader before processing any later cancellation.
     // Notifications, including cancellation, share the same serial worker.
     internal func RunDispatchedAsync(dispatch Action[InboundJsonRpcMessage, CancellationToken],
-        prepare Func[Notification, Action?], notify Func[InboundJsonRpcMessage, CancellationToken, Task], onReady Action[OutboundFrameWriter],
+        acceptNotification Func[bool], prepare Func[Notification, Action?],
+        notify Func[InboundJsonRpcMessage, CancellationToken, Task], onReady Action[OutboundFrameWriter],
         isDuplicate Func[JsonRpcIdToken, bool], onFatalClose Action, teardown ConnectionTeardown,
         cancellationToken CancellationToken) Task {
         let notifications = NotificationWorker(tasks, notify)
         return RunCoreAsync((message, token) -> {
             if let notification = message.Classification as Notification {
-                notifications.Enqueue(message, prepare(notification))
+                if acceptNotification.Invoke() { notifications.Enqueue(message, prepare(notification)) }
+                else { message.Dispose() }
             } else {
                 dispatch.Invoke(message, token)
             }

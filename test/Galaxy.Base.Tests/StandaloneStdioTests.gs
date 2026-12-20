@@ -174,6 +174,10 @@ public class StandaloneStdioTests {
         let reply = await child.RequestAsync(1, "connect")
         let result = JsonElement.Parse(reply).GetProperty("result")
         Assert.True(result.GetProperty("ok").GetBoolean())
+        let (connect, _) = await child.ExchangeAsync(2, "connect", "{\"token\":\"x\"}")
+        let refused = connect.GetProperty("error")
+        Assert.Equal(-32003, refused.GetProperty("code").GetInt32())
+        Assert.Equal("AUTHENTICATION_NOT_CONFIGURED", refused.GetProperty("message").GetString())
         if OperatingSystem.IsLinux() {
             let limits = File.ReadLines("/proc/${child.Pid}/limits").Single(line -> line.StartsWith("Max open files", StringComparison.Ordinal))
             let columns = limits.Substring("Max open files".Length).Split(' ', StringSplitOptions.RemoveEmptyEntries)
@@ -248,13 +252,18 @@ public class StandaloneStdioTests {
     }
 
     @Fact
-    public async func FlushedShutdownExitsWithStdinOpenAndDisposesOnce() Task {
+    public async func UngatedStdioServesBeforeConnectAndFlushedShutdownDisposesOnce() Task {
         using let dir = TestTempDirectory("stdio-shutdown")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
         using let child = StdioChild.Start([]string{"--data-dir", data, "--framing", "ndjson",
             "--test-wrapper-fault=count-dispose"}, observe: true)
-        let _ = await child.RequestAsync(1, "connect")
-        let reply = await child.RequestAsync(2, "runtime.shutdown")
+        let ping = JsonElement.Parse(await child.RequestAsync(1, "ping"))
+        Assert.Equal("pong", ping.GetProperty("result").GetProperty("message").GetString())
+        let (experimental, _) = await child.ExchangeAsync(2, "secrets.addFilterValues", "{\"values\":[]}")
+        let restricted = experimental.GetProperty("error")
+        Assert.Equal(-32020, restricted.GetProperty("code").GetInt32())
+        Assert.Equal(InterfaceStrings.Format("S02-013"), restricted.GetProperty("message").GetString())
+        let reply = await child.RequestAsync(3, "runtime.shutdown")
         Assert.True(JsonElement.Parse(reply).TryGetProperty("result", out _))
         await child.ExpectStageAsync("dispose")
         // No clock advance or stdin close is needed after a successful finalization.

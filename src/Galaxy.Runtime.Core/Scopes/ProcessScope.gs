@@ -69,7 +69,8 @@ public class ProcessScope {
                              contract IReadOnlyList[NativeContractRoute]? = nil, clock TimeProvider? = nil,
                              requestHooks RequestPipelineHooks? = nil, captureHostLogs bool = false,
                              environment EnvironmentSnapshot? = nil, runtimeInstanceId Guid? = nil,
-                             hostLogging StagedHostLogging? = nil, prepared EngineSettings? = nil) EngineScope {
+                             hostLogging StagedHostLogging? = nil, prepared EngineSettings? = nil,
+                             connectionToken ConnectionToken? = nil) EngineScope {
         ArgumentNullException.ThrowIfNull(launch)
         let settings = prepared ?? PrepareSettings(launch)
         let providerGates = FeatureFlagResolver.ResolveProviderGates(
@@ -96,7 +97,7 @@ public class ProcessScope {
         lock gate {
             engine = EngineScope(this, launch, providerGates, router, servers, hosts, engineClock,
                 captureHostLogs, requestHooks, queries, environment, runtimeInstanceId ?? Guid.NewGuid(), hostLogging,
-                settings.Resolution, settings.Snapshot, settings.Sources)
+                settings.Resolution, settings.Snapshot, settings.Sources, connectionToken)
             if hostLogging == nil { engine.IsPublished = true }
         }
         if hostLogging != nil {
@@ -173,7 +174,7 @@ public class ProcessScope {
 
     @ProcessGlobalMutator
     internal func OpenConnection(engine EngineScope, authenticated bool, extension bool, transport ConnectionTransport,
-                                 supervisedHost bool, tokenRequired bool) ConnectionScope {
+                                 supervisedHost bool) ConnectionScope {
         lock gate {
             if !engine.IsPublished || !servers.TryGet(engine.ServerId, out let live) || !Object.ReferenceEquals(live, engine) {
                 throw ObjectDisposedException("EngineScope")
@@ -193,7 +194,7 @@ public class ProcessScope {
                 id = ids.Next()
             }
 
-            let connection = ConnectionScope(engine, id, authenticated, extension, transport, supervisedHost, tokenRequired)
+            let connection = ConnectionScope(engine, id, authenticated, extension, transport, supervisedHost)
             connections.Add(id, WeakReference[ConnectionScope](connection))
             return connection
         }

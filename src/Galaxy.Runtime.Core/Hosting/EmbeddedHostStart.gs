@@ -19,7 +19,8 @@ internal shared class EmbeddedHostStart {
 
     internal func Start(process ProcessScope, argvJson ReadOnlyMemory[uint8]?, envJson ReadOnlyMemory[uint8]?,
                         options uint32, stderr TextWriter, knobs EnvironmentKnobRegistry, clock TimeProvider,
-                        processEnvironment IEnumerable[KeyValuePair[string, string]]? = nil, standalone bool = false) uint32 {
+                        processEnvironment IEnumerable[KeyValuePair[string, string]]? = nil, standalone bool = false,
+                        connectionToken ConnectionToken? = nil) uint32 {
         if (options & ~KnownOptions) != 0U || ManagedConnection.InCallback { return 0U }
         let windows = OperatingSystem.IsWindows()
         let argv = List[string]()
@@ -36,7 +37,7 @@ internal shared class EmbeddedHostStart {
                 ThreadStart(() -> {
                     try {
                         result = StartValidated(process, launch!!, overrides, options, stderr, knobs, clock, windows,
-                            processEnvironment ?? EnvironmentSnapshot.ReadProcess(), standalone)
+                            processEnvironment ?? EnvironmentSnapshot.ReadProcess(), standalone, connectionToken)
                     } catch (error Exception) {
                         if !standalone { ReportFailure(stderr, SafeSlot(process, error.Message)) }
                     }
@@ -108,7 +109,8 @@ internal shared class EmbeddedHostStart {
 
     private func StartValidated(process ProcessScope, launch LaunchConfiguration, overrides IReadOnlyDictionary[string, string],
                                 options uint32, stderr TextWriter, knobs EnvironmentKnobRegistry, clock TimeProvider,
-                                windows bool, processEnvironment IEnumerable[KeyValuePair[string, string]], standalone bool) uint32 {
+                                windows bool, processEnvironment IEnumerable[KeyValuePair[string, string]], standalone bool,
+                                connectionToken ConnectionToken?) uint32 {
         let duplicateKeys = List[string]()
         let environment = EnvironmentSnapshot.Create(processEnvironment, overrides, windows, duplicateKeys.Add)
         let data = launch.DataDirectory!!
@@ -138,7 +140,7 @@ internal shared class EmbeddedHostStart {
                 logDirectory: logDirectory, offline: launch.Offline, offlineAllowedHosts: launch.OfflineAllowedHosts,
                 fileLoggingEnabled: staged.File != nil)
             return process.OpenEngine(config, clock: clock, environment: environment, runtimeInstanceId: instanceId,
-                hostLogging: staged, prepared: settings).ServerId
+                hostLogging: staged, prepared: settings, connectionToken: connectionToken).ServerId
         } catch (Exception) {
             let cleanup = logging.AbortHostLoggingAsync(staged)
             cleanup.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {

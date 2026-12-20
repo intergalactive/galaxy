@@ -45,6 +45,9 @@ internal class ConnectionScope : IDisposable {
     private var authenticated bool
     internal let TokenRequired bool
     private prop PassesTokenGateLocked bool -> !TokenRequired || authenticated
+    internal prop PassesTokenGate bool {
+        get { lock Engine.SessionGate { return PassesTokenGateLocked } }
+    }
     internal prop PassesShutdownTokenGate bool {
         get {
             if !TokenRequired { return true }
@@ -57,7 +60,9 @@ internal class ConnectionScope : IDisposable {
     internal prop HasLocalAuthority bool -> !IsExtension &&
         (Transport is ConnectionTransport.Stdio or ConnectionTransport.LocalSocket or ConnectionTransport.InProcess)
     private var client ConnectedClient? = nil
-    internal prop Client ConnectedClient? -> Volatile.Read(in client)
+    internal prop Client ConnectedClient? {
+        get { lock Engine.SessionGate { return client } }
+    }
     private var handshakeCompleted bool
     internal prop HasExperimentalOptIn bool -> Client?.Experimental == true
     internal prop WireFraming string {
@@ -106,31 +111,27 @@ internal class ConnectionScope : IDisposable {
     private prop closed bool -> phase is ConnectionPhase.Closing or ConnectionPhase.Closed
 
     internal init(engine EngineScope, id uint32, authenticated bool, extension bool, transport ConnectionTransport,
-                  supervisedHost bool = false, tokenRequired bool = false) {
+                  supervisedHost bool = false) {
         Engine = engine
         ConnectionId = id
-        TokenRequired = (transport == ConnectionTransport.Tcp && tokenRequired) || transport == ConnectionTransport.WebSocket
-        this.authenticated = authenticated && transport != ConnectionTransport.WebSocket
+        TokenRequired = !extension && (transport == ConnectionTransport.WebSocket ||
+            (transport == ConnectionTransport.Tcp && engine.Token != nil))
+        this.authenticated = authenticated && !TokenRequired
         IsExtension = extension
         Transport = transport
         SupervisedHost = supervisedHost
         MoveTo(TokenRequired ? ConnectionPhase.Unauthenticated : ConnectionPhase.Active)
-        if TokenRequired && this.authenticated { MoveTo(ConnectionPhase.Active) }
         Tasks = engine.CreateOwnedTaskScope()
         LifetimeToken = lifetime.Token
         closeDrain = drained.Task.Unwrap()
-    }
-
-    internal func RecordHandshakeClient(info JsonElement?, kinds []string, purpose string?, optIn bool) {
-        RecordClient(info, Array.IndexOf(kinds, "client") >= 0, optIn, purpose, Array.AsReadOnly(kinds))
     }
 
     internal func RecordClient(info JsonElement?, supportsClientTasks bool, optIn bool, purpose string? = nil,
                                kinds IReadOnlyList[string]? = nil) {
         lock Engine.SessionGate {
             if closed { throw StructuredRequestException(RequestAdmission.Inactive(ConnectionId)) }
-            let experimental = optIn || HasExperimentalOptIn
-            Volatile.Write(ref client, ConnectedClient(info?.Clone(), supportsClientTasks, purpose, experimental, kinds))
+            let experimental = optIn || client?.Experimental == true
+            client = ConnectedClient(info?.Clone(), supportsClientTasks, purpose, experimental, kinds)
         }
     }
 
@@ -208,7 +209,7 @@ internal class ConnectionScope : IDisposable {
                         ReceiveReply(owned.Classification)
                     }
                 }
-            }, message -> Engine.Requests.PrepareNotification(this, message), Engine.Requests.NotifyAsync,
+            }, () -> PassesTokenGate, message -> Engine.Requests.PrepareNotification(this, message), Engine.Requests.NotifyAsync,
                 output -> {
                     BindWriter(output)
                     onWriter?.Invoke(output)
@@ -371,12 +372,17 @@ internal class ConnectionScope : IDisposable {
 
     internal func FinishInbound(id (JsonValueKind, string), request InboundRequestLifetime,
         output OutboundFrameWriter, body ReadOnlyMemory[uint8], retained InboundJsonRpcMessage?,
-        notifications IReadOnlyList[ReadOnlyMemory[uint8]]?, onFlushed Action?, handshakeReply bool) bool {
+        notifications IReadOnlyList[ReadOnlyMemory[uint8]]?, onFlushed Action?, handshakeClient ConnectedClient?) bool {
         request.Settle()
         lock Engine.SessionGate {
             RemoveInboundLocked(id, request)
             let queued = output.TryEnqueueReply(body, retained, notifications, onFlushed)
-            if queued && handshakeReply { handshakeCompleted = true }
+            if queued && handshakeClient != nil && closeReason == nil {
+                RecordClient(handshakeClient.ClientInfo, handshakeClient.SupportsClientTasks, handshakeClient.Experimental,
+                    handshakeClient.Purpose, handshakeClient.SupportedTaskKinds)
+                handshakeCompleted = true
+                MarkAuthenticated()
+            }
             return queued
         }
     }

@@ -13,7 +13,7 @@ The suite is test infrastructure, not a runtime dependency.
 ## Decision
 
 Keep the suite under [`conformance/`](../../conformance/). One
-[scenario](../../conformance/scenarios/options/options-001.json) lives at
+[scenario](../../conformance/scenarios/options/options-002.json) lives at
 `scenarios/<area>/<area>-<nnn>.json`. Keep withdrawn IDs in
 [`retired-ids.json`](../../conformance/retired-ids.json) forever. Use `wire`
 with an optional `peer` script or `runtime` with an optional `golden` sequence
@@ -56,6 +56,8 @@ and IDs ordinally, deduplicate IDs and emit UTF-8 with LF. The solution test
 checks the committed bytes in CI. `validate --write-coverage` is the explicit
 update path. Missing required sections are report-only until the three-SDK
 gate in P12; `--strict-coverage` enables that failure now.
+The [wire suite](0064-wire-scenarios-and-idle-start.md) also uses local
+interface string IDs and named contract groups declared in the tables.
 
 ### Execution
 

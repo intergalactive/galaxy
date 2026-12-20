@@ -57,11 +57,25 @@ internal shared class ExplicitConfigurationGuard {
                         if IsForbidden(target, baseType, caller, callerSignature, instruction.OpCode) {
                             violations.Add("${assembly.Name}: ${typeName}::$caller accesses ${target.FullKey()}")
                         }
+                        if IsEagerDirectoryScan(assembly.Name, typeName, target) {
+                            violations.Add("${assembly.Name}: ${typeName}::$caller scans a directory in a bootstrap layer")
+                        }
                     }
                 }
             }
         }
         return violations.ToArray()
+    }
+
+    private func IsEagerDirectoryScan(assembly string, owner string, target CallTarget) bool {
+        if !((assembly is "galaxy-runtime" or "Galaxy.Runtime.Core") ||
+            owner.StartsWith("Galaxy.Base.Configuration.", System.StringComparison.Ordinal)) {
+            return false
+        }
+        if target.DeclaringType == "System.IO.Enumeration.FileSystemEnumerable`1" { return true }
+        return (target.DeclaringType is "System.IO.Directory" or "System.IO.DirectoryInfo") &&
+            (target.MethodName is "EnumerateFiles" or "EnumerateDirectories" or "EnumerateFileSystemEntries" or
+                "EnumerateFileSystemInfos" or "GetFiles" or "GetDirectories" or "GetFileSystemEntries" or "GetFileSystemInfos")
     }
 
     private func CheckNativeImport(metadata MetadataReader, method MethodDefinition, baseType string,

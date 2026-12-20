@@ -332,6 +332,9 @@ internal class Execution {
         writer.WriteString("op", op)
         writer.WriteBoolean("async", step.TryGetProperty("async", out let start) && start.GetBoolean())
         writer.WriteStartObject("args")
+        if op == "wire.open" {
+            writer.WriteString("dataDirectory", dataDirectory)
+        }
         if op == "client.new" && !args.ContainsKey("dataDirectory") {
             let external = args.TryGetValue("connection", out let conn) && conn.ValueKind == JsonValueKind.Object &&
                            conn.TryGetProperty("kind", out let kind) && kind.ValueKind == JsonValueKind.String &&

@@ -47,7 +47,9 @@
             "client.onRuntimeRecovery", "client.onLifecycle",
             "session.send", "session.sendAndWait", "session.abort", "session.disconnect",
             "session.setTools", "session.setModel", "session.getEvents", "session.previewRequest", "session.on",
-            "rpc", "cancel", "await", "observe"
+            "rpc", "cancel", "await", "observe",
+            "wire.open", "wire.send", "wire.read", "wire.blocked", "wire.release",
+            "peer.read", "peer.write", "peer.notification", "peer.exit", "peer.advance", "peer.teardown"
           ]
         },
         "args": { "type": "object", "default": {} },
@@ -63,6 +65,25 @@
         }
       },
       "allOf": [
+        {
+          "if": { "properties": { "op": { "const": "wire.open" } } },
+          "then": {
+            "required": ["args"],
+            "properties": {
+              "args": { "required": ["mode"], "additionalProperties": false,
+                "properties": { "mode": { "enum": ["fixture", "tcp", "features"] } } }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "op": { "enum": ["wire.send", "peer.write"] } } },
+          "then": {
+            "required": ["args"],
+            "properties": {
+              "args": { "required": ["body"], "additionalProperties": false, "properties": { "body": { "type": "string" } } }
+            }
+          }
+        },
         {
           "if": { "properties": { "op": { "enum": ["await", "cancel"] } } },
           "then": {

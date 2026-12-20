@@ -1,0 +1,15 @@
+{
+  "id": "sessions-001",
+  "title": "A session binding is required on the wire and removed before invocation",
+  "tier": "wire",
+  "covers": ["SX-006", "Wire session routing"],
+  "steps": [
+    { "op": "wire.open", "args": { "mode": "fixture" } },
+    { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session.send\"}" } },
+    { "op": "wire.read", "expect": { "result": { "jsonrpc": "2.0", "id": 1, "error": {
+      "$exact": true, "code": -32603, "message": "Request session.send failed with message: Missing sessionId in session.send request"
+    } } } },
+    { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session.send\",\"params\":{\"sessionId\":\"fixture\",\"mode\":null}}" } },
+    { "op": "wire.read", "expect": { "result": { "jsonrpc": "2.0", "id": 2, "result": { "$exact": true, "mode": null } } } }
+  ]
+}

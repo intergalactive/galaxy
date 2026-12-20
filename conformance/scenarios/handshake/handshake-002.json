@@ -1,0 +1,24 @@
+{
+  "id": "handshake-002",
+  "title": "Experimental and local authority gates reject before handler side effects",
+  "tier": "wire",
+  "covers": ["Wire admission", "S02-013", "S02-018"],
+  "steps": [
+    { "op": "wire.open", "args": { "mode": "tcp" } },
+    { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"fixture.experimental\",\"params\":{}}" } },
+    { "op": "wire.read", "expect": { "result": { "id": 1, "error": {
+      "code": -32020, "message": "EXPERIMENTAL_NOT_ENABLED", "data": { "method": "fixture.experimental" }
+    } } } },
+    { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"fixture.local\",\"params\":{}}" } },
+    { "op": "wire.read", "expect": { "result": { "id": 2, "error": {
+      "code": -32022, "message": "fixture.local needs a local connection: stdio, the user-only local socket, or the connection that started the runtime.",
+      "data": { "method": "fixture.local" }
+    } } } },
+    { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"fixture.field\",\"params\":{\"preview\":true}}" } },
+    { "op": "wire.read", "expect": { "result": { "id": 4, "error": {
+      "code": -32020, "message": "EXPERIMENTAL_NOT_ENABLED", "data": { "method": "fixture.field", "field": "preview" }
+    } } } },
+    { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"fixture.effectCount\",\"params\":{}}" } },
+    { "op": "wire.read", "expect": { "result": { "id": 3, "result": 0 } } }
+  ]
+}

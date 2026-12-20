@@ -1,0 +1,15 @@
+{
+  "id": "handshake-001",
+  "title": "Overlapping connect replies cannot shrink features in wire order",
+  "tier": "wire",
+  "covers": ["Wire feature negotiation"],
+  "steps": [
+    { "op": "wire.open", "args": { "mode": "features" } },
+    { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"connect\",\"params\":{}}" } },
+    { "op": "wire.blocked" },
+    { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"connect\",\"params\":{\"experimental\":true}}" } },
+    { "op": "wire.read", "expect": { "result": { "id": 2, "result": { "features": ["host", "secrets"] } } } },
+    { "op": "wire.release" },
+    { "op": "wire.read", "expect": { "result": { "id": 1, "result": { "features": ["host", "secrets"] } } } }
+  ]
+}

@@ -37,6 +37,36 @@ public class WireTierIntegrationTests {
     }
 
     @Fact
+    public async func CheckedInWireScenariosRunAgainstDotnetDriver() Task {
+        using let dir = TestTempDirectory("wire-dotnet")
+        let root = Path.Combine(RepoPaths.FindRepoRoot(), "conformance")
+        let suite = ConformanceSuite(root)
+        let driver = OperatingSystem.IsWindows() ? "galaxy-conformance-dotnet.exe" : "galaxy-conformance-dotnet"
+        let peer = OperatingSystem.IsWindows() ? "galaxy-conformance-peer.exe" : "galaxy-conformance-peer"
+        let report = dir.ChildPath("wire.xml")
+        let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        options.WorkingDirectory = dir.Path
+        options.Timeout = TimeSpan.FromSeconds(60)
+        options.Arguments.AddRange([]string{
+            Path.Combine(AppContext.BaseDirectory, "Galaxy.Conformance.Runner.dll"), "run",
+            "--root", root, "--sdk", "dotnet", "--tier", "wire", "--junit", report,
+            "--driver", Path.Combine(AppContext.BaseDirectory, driver), "--peer", Path.Combine(AppContext.BaseDirectory, peer)
+        })
+        let result = await ChildProcessRunner.RunAsync(options)
+        let xml = File.Exists(report) ? File.ReadAllText(report) : ""
+        Assert.True(result.ExitCode == 0, result.StdoutUtf8 + "\n" + result.StderrUtf8 + "\n" + xml)
+        let doc = XmlDocument()
+        doc.LoadXml(xml)
+        var wireCount = 0
+        for scenario in suite.Scenarios.Values {
+            if SuiteJson.Text(scenario, "tier") == "wire" { wireCount += 1 }
+        }
+        Assert.True(wireCount > 0)
+        Assert.Equal(wireCount, doc.SelectNodes("//testcase")!!.Count)
+        Assert.Empty(doc.SelectNodes("//testcase/skipped | //testcase/error | //testcase/failure")!!)
+    }
+
+    @Fact
     public func IncarnationStore_AtomicallyAdvancesAcrossSequentialAndParallelClaims() {
         using let dir = TestTempDirectory("incarnation-store")
         let counterFile = dir.ChildPath("incarnation")

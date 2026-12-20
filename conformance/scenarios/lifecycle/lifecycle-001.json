@@ -1,0 +1,11 @@
+{
+  "id": "lifecycle-001",
+  "title": "Teardown suppresses writes and disposal rejects requests still pending",
+  "tier": "wire",
+  "covers": ["SDK teardown"],
+  "steps": [
+    { "op": "peer.teardown", "expect": { "result": {
+      "pendingUntilDisposal": true, "pendingFailures": ["The SDK connection was stopped.", "The SDK connection was stopped."]
+    } } }
+  ]
+}

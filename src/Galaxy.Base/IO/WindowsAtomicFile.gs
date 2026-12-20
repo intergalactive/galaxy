@@ -127,12 +127,10 @@ internal shared class WindowsAtomicFile {
                             write Action[FileStream], flush Action[FileStream, bool], delay Action[TimeSpan], validate Action,
                             inspectStage Action[SafeFileHandle]?, applyDacl Action[SafeFileHandle]?) {
         let stageRights = FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.Synchronize |
-            FileSystemRights.ReadPermissions
-        let securityRights = if exists { FileSystemRights.ChangePermissions }
-            else { FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership }
+            FileSystemRights.ChangePermissions | FileSystemRights.ReadPermissions
+        let rights = if exists { stageRights } else { stageRights | FileSystemRights.TakeOwnership }
         let privateAcl = PrivateStageDescriptor()
-        // Creation can be denied WRITE_DAC by an inheritable OWNER RIGHTS ACE even with an explicit descriptor.
-        using let handle = CreateStage(parent, temporary, uint32(stageRights), durable, privateAcl)
+        using let handle = CreateStage(parent, temporary, uint32(rights), durable, privateAcl)
         var renamed = false
         var committed = false
         try {
@@ -143,14 +141,13 @@ internal shared class WindowsAtomicFile {
                 !SameAces(initial.DiscretionaryAcl, privateAcl.DiscretionaryAcl) {
                 throw IOException("Staged file '$temporary' was not created with its protected current-user DACL.")
             }
-            using let security = OpenStageSecurity(handle, temporary, uint32(securityRights))
             inspectStage?.Invoke(handle)
             {
                 using let borrowed = SafeFileHandle(handle.DangerousGetHandle(), false)
                 using let stream = FileStream(borrowed, FileAccess.Write)
                 if access != nil {
                     if applyDacl != nil { applyDacl(handle) }
-                    else { PreserveDacl(security, temporary, access) }
+                    else { PreserveDacl(handle, temporary, access) }
                 }
                 write(stream)
                 flush(stream, durable)
@@ -172,7 +169,7 @@ internal shared class WindowsAtomicFile {
             let finalSecurity = inherited
             if finalSecurity != nil {
                 applyDacl?.Invoke(handle)
-                ApplyDefaultFileSecurity(security, target, finalSecurity)
+                ApplyDefaultFileSecurity(handle, target, finalSecurity)
             }
             committed = true
             if durable && FlushFile(handle) == 0 {
@@ -368,27 +365,6 @@ internal shared class WindowsAtomicFile {
         } finally {
             GC.KeepAlive(parent)
             Marshal.FreeHGlobal(descriptor)
-            Marshal.FreeHGlobal(text)
-            Marshal.FreeHGlobal(characters)
-        }
-    }
-
-    private func OpenStageSecurity(stage SafeFileHandle, path string, access uint32) SafeFileHandle {
-        // An empty name relative to the stage reopens the same file without a pathname lookup.
-        // The access check uses the verified private descriptor, and security rights bypass share modes.
-        let characters = Marshal.StringToHGlobalUni("")
-        let text = Marshal.AllocHGlobal(Marshal.SizeOf[WindowsUnicodeName]())
-        try {
-            Marshal.StructureToPtr[WindowsUnicodeName](WindowsUnicodeName{Length: 0, Capacity: 2, Buffer: characters}, text, false)
-            let attributes = WindowsObjectAttributes{Length: uint32(Marshal.SizeOf[WindowsObjectAttributes]()),
-                Root: stage.DangerousGetHandle(), Name: text, Flags: 0x40}
-            // READ_CONTROL | SYNCHRONIZE; FILE_OPEN; FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT.
-            let status = NtCreateFile(out let handle, access | 0x120000u, in attributes, out _, IntPtr.Zero,
-                                      0, 7, 1, OpenReparsePoint | 0x60u, IntPtr.Zero, 0)
-            if status < 0 { throw Win32Failure("Cannot open the staging file for security updates", path, NtError(status)) }
-            return SafeFileHandle(handle, true)
-        } finally {
-            GC.KeepAlive(stage)
             Marshal.FreeHGlobal(text)
             Marshal.FreeHGlobal(characters)
         }

@@ -1034,11 +1034,8 @@ public class AtomicFileWriterTests {
         let parent = DirectoryInfo(dir.Path)
         let acl = FileSystemAclExtensions.GetAccessControl(parent, AccessControlSections.Access)
         let creator = SecurityIdentifier(WellKnownSidType.CreatorOwnerSid, nil)
-        let ownerRights = SecurityIdentifier("S-1-3-4")
         acl.AddAccessRule(FileSystemAccessRule(creator, FileSystemRights.FullControl, InheritanceFlags.ObjectInherit,
             PropagationFlags.InheritOnly, AccessControlType.Allow))
-        acl.AddAccessRule(FileSystemAccessRule(ownerRights, FileSystemRights.ChangePermissions, InheritanceFlags.ObjectInherit,
-            PropagationFlags.InheritOnly, AccessControlType.Deny))
         FileSystemAclExtensions.SetAccessControl(parent, acl)
         let ordinary = dir.ChildPath("ordinary")
         let atomic = dir.ChildPath("atomic")
@@ -1049,14 +1046,7 @@ public class AtomicFileWriterTests {
         let actual = FileSystemAclExtensions.GetAccessControl(FileInfo(atomic), sections)
         Assert.Equal[IdentityReference](owner, expected.GetOwner(typeof(SecurityIdentifier)))
         Assert.Equal[IdentityReference](owner, actual.GetOwner(typeof(SecurityIdentifier)))
-        let rules = actual.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast[FileSystemAccessRule]()
-        Assert.Contains(rules, rule -> rule.IsInherited && rule.IdentityReference.Equals(ownerRights) &&
-            rule.AccessControlType == AccessControlType.Deny && (rule.FileSystemRights & FileSystemRights.ChangePermissions) != FileSystemRights(0))
         AssertDaclEntries(expected.GetSecurityDescriptorSddlForm(AccessControlSections.Access), actual)
-        let (handle, error) = WindowsAtomicTestPaths.OpenMetadata(atomic, FileSystemRights.ChangePermissions)
-        using let writeDacl = handle
-        Assert.True(writeDacl.IsInvalid)
-        Assert.Equal(5, error)
     }
 
     private func AssertDaclEntries(expectedSddl string, actual FileSecurity) {

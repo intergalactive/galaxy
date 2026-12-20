@@ -95,7 +95,7 @@ then removes the staging name. Where that operation is unavailable, Linux
 uses `renameat2`/`RENAME_NOREPLACE`; macOS uses `renameatx_np`/`RENAME_EXCL`.
 Both Windows modes rename by the original staging handle with
 `SetFileInformationByHandle`; a new name does not set the replace flag.
-The writer never reopens the stage by pathname or falls back to a source pathname.
+The writer never reopens the stage or falls back to a source pathname.
 Name-based commits use a random, exclusively created staging name in the
 pinned directory. Those commits are not a kernel binding to the staged
 handle; mutation of the protected staging name by the same user is out of
@@ -178,15 +178,10 @@ and the DACL inherited from the pinned parent in one security-descriptor
 update on the same exclusive handle. The share mode alone cannot prevent
 security-only opens. The combined update prevents the new owner from
 obtaining implicit `WRITE_DAC` before an inherited `OWNER RIGHTS` ACE
-takes effect.
-
-The stage is created without `WRITE_DAC` or `WRITE_OWNER`. An inheritable
-`OWNER RIGHTS` deny in the parent can refuse those rights at creation even
-though the explicit private descriptor grants them. After verifying the
-private descriptor, the writer opens a security-only handle relative to the
-stage handle with an empty name. That access check uses the private
-descriptor, and security-only access is not subject to the stage's
-exclusive share mode. All DACL and owner updates use this handle.
+takes effect. Creating a new file still fails when the parent has an
+inheritable `OWNER RIGHTS` deny of `WRITE_DAC` and the token's default owner
+differs from the user
+([#241](https://github.com/intergalactive/galaxy/issues/241)).
 
 If applying or verifying that security fails, the writer deletes the newly
 named file by handle with POSIX disposition so the name is freed when the

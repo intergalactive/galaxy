@@ -12,8 +12,9 @@ internal shared class WrapperProbe {
     internal func StartHost(runtime StandaloneRuntime, argv ReadOnlyMemory[uint8], fileLogging bool) uint32 ->
         runtime.HostStartWithOptions(argv, fileLogging)
     internal func OpenConnection(runtime StandaloneRuntime, serverId uint32, framing FramingKind,
-                                 deliver Action[ReadOnlyMemory[uint8]], replyFlushed Action[int64]) uint32 ->
-        runtime.ConnectionOpenTracked(serverId, framing, deliver, replyFlushed)
+                                 deliver Action[ReadOnlyMemory[uint8]], replyFlushed Action[int64],
+                                 inputEnded Action, completed Action) uint32 ->
+        runtime.ConnectionOpenTracked(serverId, framing, deliver, replyFlushed, inputEnded, completed)
     internal func BeforeRead() { }
     internal func BeforeFirstRead() { }
     internal func BeforeWrite() { }

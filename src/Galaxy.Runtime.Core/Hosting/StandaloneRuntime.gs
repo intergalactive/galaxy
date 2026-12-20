@@ -25,11 +25,11 @@ public sealed class StandaloneRuntime {
             stderr, EnvironmentKnobRegistry.Process, clock, standalone: true)
 
     public func ConnectionOpenTracked(serverId uint32, framing FramingKind, deliver Action[ReadOnlyMemory[uint8]],
-                                      replyFlushed Action[int64]) uint32 {
+                                      replyFlushed Action[int64], inputEnded Action, completed Action) uint32 {
         guard let engine = process.FindServer(serverId) else { return 0U }
         try {
             engine.Shutdown.ObserveStandaloneReply(replyFlushed)
-            return process.ConnectionOpenTracked(serverId, deliver, ConnectionTransport.Stdio, framing)
+            return process.ConnectionOpenTracked(serverId, deliver, ConnectionTransport.Stdio, framing, inputEnded, completed)
         } catch (Exception) {
             return 0U
         }
@@ -37,6 +37,8 @@ public sealed class StandaloneRuntime {
 
     public func ConnectionWriteAsync(connectionId uint32, bytes ReadOnlyMemory[uint8]) Task[bool] ->
         process.ConnectionWriteAsync(connectionId, bytes)
+
+    public func ConnectionCompleteInput(connectionId uint32) { process.ConnectionCompleteInput(connectionId) }
 
     public func ConnectionCloseAndWaitAsync(connectionId uint32, timeoutMs uint32) Task[bool] ->
         process.ConnectionCloseAndWaitAsync(connectionId, timeoutMs)

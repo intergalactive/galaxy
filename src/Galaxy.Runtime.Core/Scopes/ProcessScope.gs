@@ -183,14 +183,15 @@ public class ProcessScope {
     @ProcessGlobalMutator
     internal func ConnectionOpenTracked(serverId uint32, deliver Action[ReadOnlyMemory[uint8]]?,
                                         transport ConnectionTransport = ConnectionTransport.InProcess,
-                                        framing FramingKind = FramingKind.ContentLength) uint32 {
+                                        framing FramingKind = FramingKind.ContentLength,
+                                        inputEnded Action? = nil, completed Action? = nil) uint32 {
         if deliver == nil || ManagedConnection.InCallback { return 0U }
         guard let engine = FindServer(serverId) else { return 0U }
         try {
             lock engine.SessionGate {
                 let connection = engine.OpenConnection(authenticated: true, transport: transport)
                 try {
-                    let entry = ManagedConnection(connection, deliver, framing)
+                    let entry = ManagedConnection(connection, deliver, framing, inputEnded, completed)
                     if !managed.TryAdd(connection.ConnectionId, entry) {
                         throw InvalidOperationException("Managed connection id already exists.")
                     }
@@ -209,6 +210,8 @@ public class ProcessScope {
         if let entry = FindManaged(id) { return entry.WriteAsync(bytes) }
         return Task.FromResult(false)
     }
+
+    internal func ConnectionCompleteInput(id uint32) { FindManaged(id)?.CompleteInput() }
 
     internal func ConnectionCloseAsync(id uint32) Task[bool] -> ReportCloseAsync(id, false, Limits.CAbiCloseQuiesceTimeout)
 

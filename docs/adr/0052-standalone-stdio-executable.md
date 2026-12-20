@@ -22,6 +22,12 @@ work. An embedded host must not inherit the executable's exit policy.
   failures for the supervisor; no readiness line or diagnostic goes to
   stdout. Use a raw borrowed descriptor on Unix to observe broken pipes.
   On Windows duplicate redirected stdout to an unbuffered binary file stream.
+  Stdio pauses input handoff at 1 MiB of unread pipe data and resumes below
+  512 KiB; the codecs consume prefixes of larger frames. Stdin EOF completes
+  input without sealing output. Give dispatched requests up to 25 ms to reply
+  before starting normal connection teardown. The framed connection drains
+  pending replies and wakes the supervisor on completion, even if stdin
+  remains open after a fatal framing fault.
 - Unix `SIGINT`/`SIGTERM` handlers suppress the default action and set a flag.
   A native Windows console handler handles Ctrl-C, Ctrl-Break and Close the
   same way. The main thread polls at most every 250 ms and gives the reader
@@ -37,11 +43,10 @@ work. An embedded host must not inherit the executable's exit policy.
   without changing inherited stream modes or waiting for pending I/O.
   The in-process host has no process-exit deadline.
 - S01-011 delivery is guaranteed when stderr is writable and the handoff runs within the reserved final 100 ms; if teardown is starved past that window, or the pipe is full, delivery is best-effort and the exit deadline wins.
-- On Linux, both .NET 11 CoreCLR and NativeAOT raise an inherited 1,024 soft
-  limit to the hard limit (524,288 on the test host). Do not set it again.
-  On macOS, read the current limits and raise only if below the target;
-  binary search when Darwin rejects higher values. Use 2²⁰ for an unlimited
-  hard limit.
+- On Linux and macOS, read the current file limits and raise the soft limit
+  only if below the target. Linux glibc builds may already raise it during
+  .NET initialization, but musl builds can leave it unchanged. Binary
+  search when Darwin rejects higher values. Use 2²⁰ for an unlimited hard limit.
 
 ## Alternatives considered
 
@@ -64,6 +69,10 @@ initialization and miss Darwin's per-process ceiling.
 - The S01-022 worker-failure diagnostic names TCP even for a stdio reader
   failure. Keep the exact catalog text rather than adding a variant
   ([#150](https://github.com/intergalactive/galaxy/issues/150)).
+- A fatal framing fault that successfully drains is reported by the final
+  protocol error frame, not a second stderr diagnostic. Exit 0 if teardown
+  succeeds. A write failure or a connection that does not drain still fails
+  the transport.
 - Ungated stdio accepts `runtime.shutdown` before `connect`; admission before the handshake remains open in [#152](https://github.com/intergalactive/galaxy/issues/152).
 - The full-pipe regression is Linux-only: the fixture cannot reliably establish a pending synchronous inherited-pipe write on Windows without changing the handle.
 

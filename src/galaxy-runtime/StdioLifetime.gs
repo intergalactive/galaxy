@@ -12,6 +12,8 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
     private let wake AutoResetEvent = AutoResetEvent(false)
     private let reply ShutdownReply = ShutdownReply()
     private var readerDone int32
+    private var inputEnded int32
+    private var connectionDone int32
     private var readerError WrapperDiagnostic?
     private var writeError WrapperDiagnostic?
     private var stopped int32
@@ -22,7 +24,8 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
         var failure WrapperDiagnostic?
         try {
             let output = StandalonePlatform.OpenStdout()
-            connectionId = WrapperProbe.OpenConnection(runtime, serverId, framing, bytes -> Write(output, bytes), OnReplyFlushed)
+            connectionId = WrapperProbe.OpenConnection(runtime, serverId, framing, bytes -> Write(output, bytes),
+                OnReplyFlushed, () -> Volatile.Write(ref inputEnded, 1), OnConnectionDone)
             if connectionId == 0U {
                 failure = WrapperDiagnostic("S01-017")
             } else {
@@ -60,17 +63,18 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
 
     private func Supervise() WrapperDiagnostic? {
         var first = true
-        while !reply.HasArrived && Volatile.Read(in readerDone) == 0 && !ProcessSignals.Requested {
+        while !reply.HasArrived && Volatile.Read(in connectionDone) == 0 && !ProcessSignals.Requested {
+            if let error = Volatile.Read(in readerError) { return error }
             if let error = Volatile.Read(in writeError) { return error }
             WaitForWake(if first { "supervising" } else { nil })
             first = false
         }
         if reply.HasArrived { return nil }
-        if ProcessSignals.Requested && Volatile.Read(in readerDone) == 0 {
+        if ProcessSignals.Requested && Volatile.Read(in readerDone) == 0 && Volatile.Read(in connectionDone) == 0 {
             Volatile.Write(ref stopped, 1)
             WaitForWake("reader-grace")
         }
-        return if Volatile.Read(in readerDone) != 0 { readerError } else { nil }
+        return Volatile.Read(in readerError)
     }
 
     private func WaitForWake(stage string?) {
@@ -81,6 +85,11 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
 
     private func OnReplyFlushed(timestamp int64) {
         reply.Mark(timestamp)
+        let _ = wake.Set()
+    }
+
+    private func OnConnectionDone() {
+        Volatile.Write(ref connectionDone, 1)
         let _ = wake.Set()
     }
 
@@ -96,7 +105,11 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
                     WrapperProbe.BeforeFirstRead()
                 }
                 let count = input.Read(buffer, 0, buffer.Length)
-                if count == 0 || !MayRead() { break }
+                if !MayRead() { break }
+                if count == 0 {
+                    runtime.ConnectionCompleteInput(connectionId)
+                    break
+                }
                 if !WrapperProbe.WriteInputAsync(runtime, connectionId, ReadOnlyMemory[uint8](buffer, 0, count)).Result {
                     if MayRead() { failure = WrapperDiagnostic("S01-018") }
                     break
@@ -107,13 +120,14 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
         } catch (Exception) {
             failure = WrapperDiagnostic("S01-022")
         } finally {
-            readerError = failure
+            Volatile.Write(ref readerError, failure)
             Volatile.Write(ref readerDone, 1)
             let _ = wake.Set()
         }
     }
 
-    private func MayRead() bool -> Volatile.Read(in stopped) == 0 && !ProcessSignals.Requested && !reply.HasArrived
+    private func MayRead() bool ->
+        Volatile.Read(in stopped) == 0 && Volatile.Read(in inputEnded) == 0 && !ProcessSignals.Requested && !reply.HasArrived
 
     private func Write(output Stream, bytes ReadOnlyMemory[uint8]) {
         try {
@@ -123,6 +137,7 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
         } catch (error IOException) {
             let _ = Interlocked.CompareExchange(ref writeError, IoFailure(error), nil)
             WrapperProbe.Stage("write-error")
+            let _ = wake.Set()
             rethrow
         }
     }

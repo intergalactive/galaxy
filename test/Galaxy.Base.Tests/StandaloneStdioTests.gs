@@ -39,6 +39,35 @@ public class StandaloneStdioTests {
     }
 
     @Fact
+    public async func ConnectFollowedImmediatelyByEofStillGetsAReply() Task {
+        using let dir = TestTempDirectory("stdio-connect-eof")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let child = StdioChild.Start([]string{"--data-dir", data}, observe: true)
+        await child.SendAsync(1, "connect")
+        child.CloseInput()
+        let frame = Assert.IsType[Frame](await child.ReadNextAsync())
+        let reply = JsonElement.Parse(frame.Body.Span)
+        Assert.Equal(1, reply.GetProperty("id").GetInt32())
+        Assert.True(reply.GetProperty("result").GetProperty("ok").GetBoolean())
+        await child.AssertExitAsync(0, "")
+        Assert.IsType[EndOfStream](await child.ReadNextAsync())
+    }
+
+    @Fact
+    public async func FatalFramingFlushesParseErrorAndExitsWithStdinOpen() Task {
+        using let dir = TestTempDirectory("stdio-fatal-frame")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let child = StdioChild.Start([]string{"--data-dir", data})
+        await child.SendWireAsync("Content-Length: abc\r\n\r\n")
+        let frame = Assert.IsType[Frame](await child.ReadNextAsync())
+        let reply = JsonElement.Parse(frame.Body.Span)
+        Assert.Equal(JsonValueKind.Null, reply.GetProperty("id").ValueKind)
+        Assert.Equal(-32700, reply.GetProperty("error").GetProperty("code").GetInt32())
+        await child.AssertExitAsync(0, "")
+        Assert.IsType[EndOfStream](await child.ReadNextAsync())
+    }
+
+    @Fact
     public async func PrintSchemaMatchesWireBytesAndDoesNotTouchDataDirectory() Task {
         using let dir = TestTempDirectory("stdio-schema")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
@@ -181,7 +210,6 @@ public class StandaloneStdioTests {
             if fault == "output" {
                 await child.SendAsync(1, "connect")
                 await child.ExpectStageAsync("write-error")
-                await child.AdvanceAsync(TimeSpan.FromMilliseconds(250))
             }
             await child.AssertDiagnosticAsync(id, text)
             if fault == "connection-close" { await child.ExpectStageAsync(nil) }
@@ -259,9 +287,13 @@ internal sealed class StdioChild : IDisposable {
         return bytes.ToArray()
     }
 
-    internal async func SendAsync(id int32, method string, args string = "{}") Task {
+    internal func SendAsync(id int32, method string, args string = "{}") Task {
         let body = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$args}"
         let wire = if framing == FramingKind.Ndjson { body + "\n" } else { "Content-Length: ${body.Length}\r\n\r\n$body" }
+        return SendWireAsync(wire)
+    }
+
+    internal async func SendWireAsync(wire string) Task {
         let input = process.StandardInput.BaseStream
         await input.WriteAsync(Encoding.UTF8.GetBytes(wire), watchdog.Token)
         await input.FlushAsync(watchdog.Token)
@@ -320,7 +352,7 @@ internal sealed class StdioChild : IDisposable {
             observer = client
             events = StreamReader(client.GetStream())
         }
-        while let stage = await events!!.ReadLineAsync(watchdog.Token) {
+        while let stage = await ReadStageAsync(wanted == nil) {
             if stage == "reader-ready" { readerReady = true }
             if stage == wanted { return }
             // These routine checkpoints are not relevant to all scenarios.
@@ -329,6 +361,16 @@ internal sealed class StdioChild : IDisposable {
             }
         }
         Assert.Null(wanted)
+    }
+
+    private async func ReadStageAsync(expectEnd bool) Task[string?] {
+        try {
+            return await events!!.ReadLineAsync(watchdog.Token)
+        } catch (error IOException) when expectEnd && OperatingSystem.IsWindows() &&
+                error.InnerException is SocketException socket && socket.SocketErrorCode == SocketError.ConnectionReset {
+            // Windows can reset the observer on process exit after all required stages were read.
+            return nil
+        }
     }
 
     internal async func SignalAsync() Task {

@@ -63,8 +63,11 @@ internal shared class WrapperProbe {
         if Fails("host-start") { 0U } else { runtime.HostStartWithOptions(argv, fileLogging) }
 
     internal func OpenConnection(runtime StandaloneRuntime, serverId uint32, framing FramingKind,
-                                 deliver Action[ReadOnlyMemory[uint8]], replyFlushed Action[int64]) uint32 ->
-        if Fails("connection-open") { 0U } else { runtime.ConnectionOpenTracked(serverId, framing, deliver, replyFlushed) }
+                                 deliver Action[ReadOnlyMemory[uint8]], replyFlushed Action[int64],
+                                 inputEnded Action, completed Action) uint32 ->
+        if Fails("connection-open") { 0U } else {
+            runtime.ConnectionOpenTracked(serverId, framing, deliver, replyFlushed, inputEnded, completed)
+        }
 
     internal func BeforeRead() {
         if Fails("worker") { throw InvalidOperationException() }

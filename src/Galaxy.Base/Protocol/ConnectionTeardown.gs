@@ -19,6 +19,7 @@ internal class ConnectionTeardown {
     internal prop Complete Action?
     internal prop Report Action[TeardownDiagnostic]?
     internal prop PreserveWriterDrain Func[bool]?
+    internal prop StdioHalfClose bool
     internal prop EnterWriterContext Func[IDisposable]?
     internal prop ReportBestEffortFailure Action[Exception]?
 

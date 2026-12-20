@@ -95,7 +95,8 @@ method Public Galaxy.Runtime.Core.SingleRequired`1::Lookup():!0
 method Public Galaxy.Runtime.Core.SingleRequired`1::Register(!0):Void
 method Public Galaxy.Runtime.Core.StandaloneRuntime::.ctor(Galaxy.Runtime.Core.ProcessScope, [System.Runtime]System.TimeProvider, [System.Runtime]System.IO.TextWriter):Void
 method Public Galaxy.Runtime.Core.StandaloneRuntime::ConnectionCloseAndWaitAsync(UInt32, UInt32):[System.Runtime]System.Threading.Tasks.Task`1<Boolean>
-method Public Galaxy.Runtime.Core.StandaloneRuntime::ConnectionOpenTracked(UInt32, [Galaxy.Base]Galaxy.Base.Protocol.FramingKind, [System.Runtime]System.Action`1<[System.Runtime]System.ReadOnlyMemory`1<Byte>>, [System.Runtime]System.Action`1<Int64>):UInt32
+method Public Galaxy.Runtime.Core.StandaloneRuntime::ConnectionCompleteInput(UInt32):Void
+method Public Galaxy.Runtime.Core.StandaloneRuntime::ConnectionOpenTracked(UInt32, [Galaxy.Base]Galaxy.Base.Protocol.FramingKind, [System.Runtime]System.Action`1<[System.Runtime]System.ReadOnlyMemory`1<Byte>>, [System.Runtime]System.Action`1<Int64>, [System.Runtime]System.Action, [System.Runtime]System.Action):UInt32
 method Public Galaxy.Runtime.Core.StandaloneRuntime::ConnectionWriteAsync(UInt32, [System.Runtime]System.ReadOnlyMemory`1<Byte>):[System.Runtime]System.Threading.Tasks.Task`1<Boolean>
 method Public Galaxy.Runtime.Core.StandaloneRuntime::HostShutdownAsync(UInt32):[System.Runtime]System.Threading.Tasks.Task`1<Boolean>
 method Public Galaxy.Runtime.Core.StandaloneRuntime::HostStartWithOptions([System.Runtime]System.ReadOnlyMemory`1<Byte>, Boolean):UInt32

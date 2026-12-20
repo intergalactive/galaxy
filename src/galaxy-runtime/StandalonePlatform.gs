@@ -59,7 +59,8 @@ internal unsafe sealed class ProcessSignals : IDisposable {
 internal shared class StandalonePlatform {
     private const StdOutputHandle int32 = -11
     private const DuplicateSameAccess uint32 = 2U
-    private const OpenFiles int32 = 8 // Darwin RLIMIT_NOFILE
+    private const MacOpenFiles int32 = 8
+    private const LinuxOpenFiles int32 = 7
     private const UnlimitedTarget uint64 = 1048576UL
 
     @StructLayout(LayoutKind.Sequential)
@@ -73,6 +74,12 @@ internal shared class StandalonePlatform {
 
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "setrlimit")
     private func MacSetLimit(resource int32, in limits FileLimits) int32;
+
+    @DllImport("libc", EntryPoint: "getrlimit")
+    private func LinuxGetLimit(resource int32, out limits FileLimits) int32;
+
+    @DllImport("libc", EntryPoint: "setrlimit")
+    private func LinuxSetLimit(resource int32, in limits FileLimits) int32;
 
     @DllImport("kernel32.dll", SetLastError: true)
     private func GetStdHandle(kind int32) nint;
@@ -106,19 +113,27 @@ internal shared class StandalonePlatform {
     }
 
     internal func RaiseFileLimitIfNeeded() {
-        // On Linux .NET already lifts the limit during runtime initialization.
         var limits FileLimits
-        if !OperatingSystem.IsMacOS() || MacGetLimit(OpenFiles, out limits) != 0 { return }
+        if OperatingSystem.IsLinux() {
+            if LinuxGetLimit(LinuxOpenFiles, out limits) != 0 { return }
+            let target = limits.Hard == uint64.MaxValue ? UnlimitedTarget : limits.Hard
+            if limits.Soft < target {
+                limits.Soft = target
+                let _ = LinuxSetLimit(LinuxOpenFiles, in limits)
+            }
+            return
+        }
+        if !OperatingSystem.IsMacOS() || MacGetLimit(MacOpenFiles, out limits) != 0 { return }
         let target = if limits.Hard == uint64(int64.MaxValue) { UnlimitedTarget } else { limits.Hard }
         var low = limits.Soft
         if low >= target { return }
         limits.Soft = target
-        if MacSetLimit(OpenFiles, in limits) == 0 { return }
+        if MacSetLimit(MacOpenFiles, in limits) == 0 { return }
         var high = target - 1UL
         while low < high {
             let candidate = low + (high - low + 1UL) / 2UL
             limits.Soft = candidate
-            if MacSetLimit(OpenFiles, in limits) == 0 { low = candidate }
+            if MacSetLimit(MacOpenFiles, in limits) == 0 { low = candidate }
             else { high = candidate - 1UL }
         }
     }

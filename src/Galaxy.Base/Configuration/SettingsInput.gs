@@ -8,25 +8,47 @@ internal shared class SettingsInput {
     internal func IsPrototypeKey(key string) bool ->
         key == "__proto__" || key == "constructor" || key == "prototype"
 
-    internal func Prepare(value JsonElement, repository bool) JsonElement {
+    internal func PrepareRepository(value JsonElement) JsonElement {
         if value.ValueKind != JsonValueKind.Object && value.ValueKind != JsonValueKind.Array { return value }
-        return Encode(writer -> WritePrepared(writer, value, repository))
+        return Encode(writer -> WriteRepository(writer, value))
     }
 
-    private func WritePrepared(writer Utf8JsonWriter, value JsonElement, repository bool) {
+    internal func PrepareUserSchema(value JsonElement, root SettingsNode) JsonElement {
+        if value.ValueKind != JsonValueKind.Object { return value }
+        return Encode(writer -> WriteUserShape(writer, value, root))
+    }
+
+    private func WriteUserShape(writer Utf8JsonWriter, value JsonElement, node SettingsNode?) {
+        let leaf = node?.Leaf
+        if value.ValueKind != JsonValueKind.Object || node == nil ||
+            (node.Path.Length != 0 && node.Description == nil) ||
+            (leaf != nil && leaf.Kind != SettingKind.BooleanMap) {
+            WriteRaw(writer, value)
+            return
+        }
+        // Only schema-declared object fields and dictionary entries affect validation.
+        writer.WriteStartObject()
+        for member in PersistenceJson.CopyObject(value) {
+            writer.WritePropertyName(member.Key)
+            WriteUserShape(writer, member.Value, if leaf == nil { node.Find(member.Key) } else { nil })
+        }
+        writer.WriteEndObject()
+    }
+
+    private func WriteRepository(writer Utf8JsonWriter, value JsonElement) {
         switch value.ValueKind {
             case JsonValueKind.Object: {
                 writer.WriteStartObject()
                 for member in PersistenceJson.CopyObject(value) {
-                    if repository && IsPrototypeKey(member.Key) { continue }
+                    if IsPrototypeKey(member.Key) { continue }
                     writer.WritePropertyName(member.Key)
-                    WritePrepared(writer, member.Value, repository)
+                    WriteRepository(writer, member.Value)
                 }
                 writer.WriteEndObject()
             }
             case JsonValueKind.Array: {
                 writer.WriteStartArray()
-                for item in value.EnumerateArray() { WritePrepared(writer, item, repository) }
+                for item in value.EnumerateArray() { WriteRepository(writer, item) }
                 writer.WriteEndArray()
             }
             default: WriteRaw(writer, value)

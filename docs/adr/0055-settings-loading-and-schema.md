@@ -55,9 +55,10 @@ named file, not how the runtime discovers, trusts, or combines settings sources.
   not make `null` an admissible input. The same schema describes both sources
   after JSONC parsing and exact-duplicate reduction, and describes repository
   inputs after prototype stripping. `SettingsArtifacts.PrepareSchemaInput`
-  applies that preprocessing for schema validators. User settings skip
-  stripping; in a user feature-flag map even these names must have boolean
-  values. A static editor checking the raw repository text may therefore flag
+  applies that preprocessing for schema validators. In user mode it leaves
+  subtrees that cannot affect shape checks untouched, without decoding their
+  property names. User settings skip stripping; in a user feature-flag map
+  even these names must have boolean values. A static editor checking the raw repository text may therefore flag
   an entry the repository loader discards.
 - Both artifacts use ordinal ordering, fixed UTF-8 formatting and LF, no
   clock/environment inputs, and a reflection-free JSON writer. The existing

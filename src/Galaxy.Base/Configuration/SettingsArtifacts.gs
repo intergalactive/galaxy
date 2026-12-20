@@ -13,7 +13,8 @@ public shared class SettingsArtifacts {
     public func GenerateSchema() []uint8 -> GenerateSchema(SettingsRegistry.Product)
 
     public func PrepareSchemaInput(value JsonElement, repository bool = false) JsonElement ->
-        SettingsInput.Prepare(value, repository)
+        if repository { SettingsInput.PrepareRepository(value) }
+        else { SettingsInput.PrepareUserSchema(value, SettingsRegistry.Product.Root) }
 
     internal func GenerateSchema(metadata SettingsMetadata) []uint8 -> Render(writer -> {
         writer.WriteStartObject()

@@ -110,6 +110,7 @@ public class SettingsTests {
     @InlineData("{\"MCP_REGISTRY_URL\":\"example\",\"EXTENSIONS\":{\"DISABLED_EXTENSIONS\":[\"id\"]},\"DYNAMIC_RETRIEVAL\":{\"MCP\":true}}", "{\"mcpRegistryUrl\":\"example\",\"extensions\":{\"disabledExtensions\":[\"id\"]},\"dynamicRetrieval\":{\"mcp\":true}}")
     @InlineData("{\"SESSION_RETENTION\":{\"MAX_SESSIONS\":5},\"SCREEN_MODE\":\"inline\",\"FOOTER\":{\"SHOW_PULL_REQUEST\":false}}", "{\"sessionRetention\":{\"maxSessions\":5},\"screenMode\":\"inline\",\"footer\":{\"showPullRequest\":false}}")
     @InlineData("{\"DECISIONS\":{\"CONSUMERS\":{\"Custom_Id\":{\"DEADLINE-MS\":3}}},\"COMPLETION_CHECKS\":[{\"TIMEOUT_SECONDS\":5}]}", "{\"decisions\":{\"consumers\":{\"Custom_Id\":{\"deadlineMs\":3}}},\"completionChecks\":[{\"timeoutSeconds\":5}]}")
+    @InlineData("{\"hooks\":{\"sessionEnd\":[{\"async\":true},{\"ASYNC\":false}]}}", "{\"hooks\":{\"sessionEnd\":[{\"async\":true},{\"async\":false}]}}")
     public async func DocumentedNamesAreReservedWithoutValidationOrDefaults(input string, canonical string) Task {
         using let dir = TestTempDirectory()
         let path = dir.ChildPath("settings.json")
@@ -173,6 +174,7 @@ public class SettingsTests {
     @InlineData("{\"telemetry\":{\"CAPTURE\":{\"tool-output\":true,\"other\":2},\"HEADERS-PROVIDER\":{\"path\":\"command\",\"args\":[\"x\"],\"REFRESH_INTERVAL_MS\":1200}}}", true)
     @InlineData("{\"ENABLED-FEATURE-FLAGS\":{\"FLAG_Name\":false},\"log_level\\n\":12}", true)
     @InlineData("{\"logLevel\":\"verbose\"}", false)
+    @InlineData("{\"logLevel\":{\"\\ud800\":1}}", false)
     @InlineData("{\"log-level\":0,\"logLevel\":\"info\"}", false)
     @InlineData("{\"PROXY_MODE\":\"system\"}", false)
     @InlineData("{\"ENABLED-FEATURE-FLAGS\":{\"FLAG_Name\":\"false\"}}", false)
@@ -190,6 +192,26 @@ public class SettingsTests {
             SettingsArtifacts.PrepareSchemaInput(JsonElement.Parse(input, jsonc))).IsValid)
         Assert.Equal(accepted, !loaded.Problems.Any(p -> p.Code == ConfigurationProblemCodes.InvalidValue ||
             p.Code == ConfigurationProblemCodes.MalformedFile))
+    }
+
+    @Theory
+    @InlineData("{\"future\":{\"\\ud800\":1}}", "future", "future")
+    @InlineData("{\"TELEMETRY\":{\"CAPTURE\":{\"future\":{\"\\ud800\":1}}}}", "TELEMETRY.CAPTURE.future", "telemetry.capture.future")
+    public async func UserSchemaLeavesOpaquePropertyNamesUndecoded(input string, memberPath string, diagnosticKey string) Task {
+        using let dir = TestTempDirectory()
+        let path = dir.ChildPath("settings.json")
+        File.WriteAllText(path, input)
+        let loaded = await SettingsFile(path, TimeProvider.System).ReadAsync(token)
+        let problem = Assert.Single(loaded.Problems)
+        Assert.Equal(ConfigurationProblemCodes.UnknownKey, problem.Code)
+        Assert.Equal(diagnosticKey, problem.Key)
+
+        let prepared = SettingsArtifacts.PrepareSchemaInput(JsonElement.Parse(input))
+        let schema = ParseSchema(File.ReadAllText(Path.Combine(RepoPaths.FindRepoRoot(), "schemas", SettingsArtifacts.SchemaFile)))
+        Assert.True(schema.Evaluate(prepared).IsValid)
+        var opaque = prepared
+        for name in memberPath.Split('.') { opaque = opaque.GetProperty(name) }
+        Assert.Equal("{\"\\ud800\":1}", opaque.GetRawText())
     }
 
     @Theory

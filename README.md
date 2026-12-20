@@ -90,7 +90,8 @@ The [settings metadata](schemas/settings.metadata.json) lists registered
 leaves, not every reserved configuration name.
 
 For schema checks, parse JSONC and keep the last value for duplicate
-property names. For repository settings only, remove exact `__proto__`,
+property names in objects the schema checks. In user settings, unchecked
+subtrees are left untouched. For repository settings only, remove exact `__proto__`,
 `constructor`, and `prototype` property names recursively before checking
 the schema. The same names remain subject to normal validation in user settings.
 

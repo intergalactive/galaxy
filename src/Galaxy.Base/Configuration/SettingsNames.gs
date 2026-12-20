@@ -81,7 +81,7 @@ internal shared class SettingsNames {
             root.Add(path).ArrayItems = true
             for name in []string{"type", "bash", "powershell", "command", "windows", "linux", "osx", "exec", "args",
                 "cwd", "env", "timeoutSec", "timeout", "matcher", "url", "headers", "allowedEnvVars", "prompt",
-                "server", "tool", "arguments", "hooks"} {
+                "server", "tool", "arguments", "async", "hooks"} {
                 let _ = root.Add(path + "." + name)
             }
         }

@@ -60,11 +60,11 @@ public sealed class SettingsFile {
                     let _ = values.Remove(entry)
                     let _ = touched.Add(entry)
                 } else if repository {
-                    values[entry] = SettingsInput.Prepare(values[entry], true)
+                    values[entry] = SettingsInput.PrepareRepository(values[entry])
                 }
             }
             if value != nil && !(repository && SettingsInput.IsPrototypeKey(name)) {
-                values[name] = if repository { SettingsInput.Prepare(value.Value, true) } else { value.Value.Clone() }
+                values[name] = if repository { SettingsInput.PrepareRepository(value.Value) } else { value.Value.Clone() }
             }
             let _ = touched.Add(name)
             return touched
@@ -167,7 +167,7 @@ public sealed class SettingsFile {
         return SettingsInput.Encode(writer -> WriteObject(writer, result))
     }
 
-    private func Opaque(value JsonElement) JsonElement -> if repository { SettingsInput.Prepare(value, true) } else { value }
+    private func Opaque(value JsonElement) JsonElement -> if repository { SettingsInput.PrepareRepository(value) } else { value }
 
     private func Join(location string, key string) string -> if location.Length == 0 { key } else { location + "." + key }
 

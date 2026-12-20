@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://galaxy.intergalactive.dev/docs/schemas/settings/1.schema.json",
-  "$comment": "Validate parsed settings after resolving duplicate names (last value wins). For repository settings, first remove exact __proto__, constructor, and prototype property names recursively.",
+  "$comment": "Validate parsed settings after resolving duplicate names (last value wins) in objects checked by the schema. For repository settings, first remove exact __proto__, constructor, and prototype property names recursively.",
   "type": "object",
   "properties": {
     "$schema": {

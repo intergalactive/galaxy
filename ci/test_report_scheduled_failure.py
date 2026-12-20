@@ -45,16 +45,43 @@ class ScheduledFailureTests(unittest.TestCase):
         self.previous_jobs = []
         self.assertEqual("P1", self.report()[1][0][1]["labels"][-1])
 
+    def test_priority_matches_job_before_it_moved_to_a_reusable_workflow(self):
+        self.jobs[0]["name"] = "Run benchmarks / linux-x64 (report only)"
+        self.previous_jobs = [{"name": "linux-x64 (report only)", "conclusion": "success"}]
+        _, [(_, payload)] = self.report()
+        self.assertEqual("P0", payload["labels"][-1])
+        self.assertIn(self.jobs[0]["name"], payload["body"])
+
+    def test_priority_does_not_match_an_ambiguous_reusable_job(self):
+        self.jobs[0]["name"] = "New caller / linux-x64"
+        self.previous_jobs = [
+            {"name": "First caller / linux-x64", "conclusion": "success"},
+            {"name": "Second caller / linux-x64", "conclusion": "failure"},
+        ]
+        self.assertEqual("P1", self.report()[1][0][1]["labels"][-1])
+
     def test_distinct_tool_diagnostics_with_same_runner_exit_have_distinct_fingerprints(self):
         markers = set()
         for diagnostic in ("galaxy-bench: fixture quit before handshake", "galaxy-bench: invalid report header",
-                           "galaxy-stringcatalog: unknown string key", "another-tool: malformed input"):
+                           "galaxy-stringcatalog: unknown string key"):
             with self.subTest(diagnostic=diagnostic):
-                self.logs["13"] = f"{diagnostic}\n##[error]Process completed with exit code 1."
+                self.logs["13"] = (
+                    "dotnet-install: Downloading SDK\n"
+                    "another-tool: setup complete\n"
+                    f"{diagnostic}\n##[error]Process completed with exit code 1."
+                )
                 _, [(_, payload)] = self.report()
                 self.assertIn(f"First error:\n\n    {diagnostic}\n", payload["body"])
                 markers.add(payload["body"].splitlines()[0])
-        self.assertEqual(4, len(markers))
+        self.assertEqual(3, len(markers))
+
+    def test_fallback_ignores_installer_and_progress_output_before_error(self):
+        self.logs["13"] = ("##[error]dotnet-install: download failed; retrying\n"
+                           "Download progress: previous attempt failed\n"
+                           "another-tool: setup complete\n"
+                           "FAIL: report file was not created\n")
+        _, [(_, payload)] = self.report()
+        self.assertIn("First error:\n\n    FAIL: report file was not created\n", payload["body"])
 
     def test_deduplicates_changed_numbers_without_modifying_existing_labels(self):
         issue = self.report()[1][0][1] | {"number": 78}

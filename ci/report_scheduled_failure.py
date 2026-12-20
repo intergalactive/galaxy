@@ -2,6 +2,7 @@
 """Report red Actions jobs. --fixture PATH --dry-run exercises the same logic offline."""
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -15,9 +16,10 @@ LABEL = "scheduled-failure"
 RED = {"failure", "timed_out", "startup_failure", "action_required"}
 LOG_PREFIX = re.compile(r"^\d{4}-\d\d-\d\dT\S+\s+")
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
-ERROR = re.compile(r"##\[error\]|(?:^|\s)(?:error|failed|failure|exception)(?:[ :!]|$)", re.I)
-TOOL_DIAGNOSTIC = re.compile(r"^(?:[a-z][a-z0-9]*(?:[-.][a-z0-9]+)+|driver):\s+\S", re.I)
-RUNNER_EXIT = re.compile(r"^(?:error:\s*)?Process completed with exit code -?\d+\b", re.I)
+ERROR = re.compile(r"##\[error\]|(?:^|[\s\[])(?:error|fail(?:ed|ure|ing|s)?|exception)\b", re.I)
+TOOL_DIAGNOSTIC = re.compile(r"^galaxy-[a-z0-9]+(?:-[a-z0-9]+)*:\s*\S", re.I)
+LOG_NOISE = re.compile(r"^(?:error:\s*)?(?:Process completed with exit code -?\d+\b|"
+                       r"dotnet-install(?:\.sh)?:|(?:download\s+)?progress:|##\[(?:group|endgroup|debug)\])", re.I)
 VOLATILE_NUMBER = re.compile(r"(?<![\w])\d+(?:[.,]\d+)*(?![\w])")
 
 
@@ -27,7 +29,7 @@ def job_error(job, log):
     first = next((text for _, text in diagnostics if TOOL_DIAGNOSTIC.match(text)), None)
     if not first:
         first = next((text for line, text in diagnostics
-                      if text and ERROR.search(line) and not RUNNER_EXIT.match(text)), None)
+                      if text and ERROR.search(line) and not LOG_NOISE.match(text)), None)
     if not first:
         step = next((step["name"] for step in job.get("steps", []) if step.get("conclusion") in RED), None)
         first = f"Step failed: {step}" if step else f"Job conclusion: {job['conclusion']}"
@@ -54,11 +56,19 @@ def previous_scheduled_run(run, history):
                key=lambda candidate: candidate["run_number"], default=None)
 
 
+def normalized_job_name(name):
+    return name.split(" / ", 1)[-1]
+
+
 def plan(run, jobs, logs, previous_jobs, issues, ref):
     if run.get("conclusion") == "cancelled" or any(job["conclusion"] == "cancelled" for job in jobs):
         return "Run cancelled; no issues filed.", []
 
-    previous_passes = {job["name"] for job in previous_jobs if job["conclusion"] == "success"}
+    previous_results = {job["name"]: job["conclusion"] for job in previous_jobs}
+    previous_counts = Counter(map(normalized_job_name, previous_results))
+    current_counts = Counter(normalized_job_name(job["name"]) for job in jobs)
+    previous_aliases = {normalized_job_name(name): result for name, result in previous_results.items()
+                        if previous_counts[normalized_job_name(name)] == 1}
     summary = [f"## {run['name']} failure report", run["html_url"]]
     writes = []
     seen = set()
@@ -82,9 +92,13 @@ def plan(run, jobs, logs, previous_jobs, issues, ref):
         else:
             log_block = "\n".join(f"    {line}" for line in (tail or "(log unavailable)").splitlines())
             title = f"{run['name']}: {name} failed"
+            alias = normalized_job_name(name)
+            # Different reusable callers can have the same child job name.
+            alias_result = previous_aliases.get(alias) if current_counts[alias] == 1 else None
+            previous_result = previous_results.get(name, alias_result)
             writes.append(("issues", {
                 "title": title[:240],
-                "labels": [LABEL, "bug", "P0" if name in previous_passes else "P1"],
+                "labels": [LABEL, "bug", "P0" if previous_result == "success" else "P1"],
                 "body": f"{marker}\n{details}\n\nFirst error:\n\n    {first}\n\nLog tail:\n\n{log_block}\n",
             }))
     if len(summary) == 2:

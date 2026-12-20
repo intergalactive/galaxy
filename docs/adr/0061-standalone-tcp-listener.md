@@ -18,20 +18,24 @@ authentication, subscriptions, callbacks, budgets and server shutdown
   IPv6 address to IPv4. For a non-loopback bound address, require the digest
   of a configured connection token before listening or writing to stdout.
   Remove the token from the environment as for stdio. Publish and flush
-  S01-001 once; thereafter stdout is unused.
+  S01-001 once via raw stdout so a broken pipe fails startup; thereafter
+  stdout is unused.
 - The entry thread accepts without blocking, waits 20 ms when idle, and
   reaps workers. At 128 live workers, close extra sockets without sending
   bytes. Each admitted socket has a named reader thread with a 100 ms
   read poll and the same bounded input handoff as stdio. All peers use
   one engine, with separate tracked connections and per-peer admission.
-- The ordered outbound writer submits one frame at a time. A cancellable
+- The ordered outbound writer awaits the TCP frame sink directly, without
+  blocking a pool worker on socket I/O. A cancellable
   socket send can make partial progress; resume at the first unsent byte.
   Retry an explicit would-block or timeout after 5 ms, within a single
   15-second deadline per frame on the runtime clock. A zero-byte send or
   deadline closes that peer; never send another frame on a truncated stream.
-- Ignore transient accept errors. Open and peer I/O/drain failures go to
-  stderr without ending the listener. S01-022 is transport-neutral as
-  decided in [#149](https://github.com/intergalactive/galaxy/issues/149).
+- Ignore transient accept errors. A dedicated best-effort reporter writes
+  open and peer I/O/drain failures to stderr. Its bounded queue drops new
+  diagnostics on overflow, and teardown never waits for delivery.
+  S01-022 is transport-neutral as decided in
+  [#149](https://github.com/intergalactive/galaxy/issues/149).
   EOF ends only that connection. A signal, fatal accept error or flushed
   shutdown reply stops the listener; then readers stop, drain, close and
   join. Reuse the standalone server and host teardown. Close the listening

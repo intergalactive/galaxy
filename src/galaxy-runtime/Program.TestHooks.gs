@@ -147,6 +147,11 @@ internal shared class WrapperProbe {
     }
 
     internal func TcpConnectionCheckpoint(stage string, id int64) {
+        if id == 1L && Fails("tcp-full-stderr") && stage == "tcp-read" {
+            FillStderrPipe()
+            Stage("tcp-stderr-full")
+            throw IOException("injected read failure")
+        }
         if id == 1L && Fails("tcp-peer-faults") && stage == "tcp-open" {
             throw IOException("injected open failure")
         }

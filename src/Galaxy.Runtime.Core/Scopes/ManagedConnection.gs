@@ -18,6 +18,7 @@ internal class ManagedConnection {
 
     private let gate object = Object()
     private let clock TimeProvider
+    private let asyncSink bool
     private let quiesced TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var quiescedAt int64
     private var input PipeWriter?
@@ -28,9 +29,10 @@ internal class ManagedConnection {
     private var draining bool
     private var fenced bool
 
-    internal init(connection ConnectionScope, callback Action[ReadOnlyMemory[uint8]], framing FramingKind,
-                  inputEnded Action?, completed Action?) {
+    internal init(connection ConnectionScope, callback Action[ReadOnlyMemory[uint8]]?, framing FramingKind,
+                  inputEnded Action?, completed Action?, sink IOutboundFrameSink?) {
         clock = connection.Engine.Clock
+        asyncSink = sink != nil
         deliver = callback
         // The stream codecs consume scanned prefixes, even for frames larger than this window.
         let bounded = connection.Transport is ConnectionTransport.Stdio or ConnectionTransport.Tcp
@@ -42,7 +44,7 @@ internal class ManagedConnection {
             inputEnded?.Invoke()
             RuntimeInputEnded()
         }
-        let running = connection.RunFramedAsync(pipe.Reader, framing, InProcessFrameSink(Deliver),
+        let running = connection.RunFramedAsync(pipe.Reader, framing, sink ?? InProcessFrameSink(Deliver),
             clock, end, CancellationToken.None, onInputEnd: end, onWriter: BindWriter,
             preserveWriterDrain: PreserveDrain)
         running.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {
@@ -145,7 +147,8 @@ internal class ManagedConnection {
     private func FenceLocked() {
         fenced = true
         deliver = nil
-        if callbackThread == 0 && phase != ManagedConnectionPhase.Quiesced {
+        // A TCP send can still be completing after Stop cancels the writer.
+        if callbackThread == 0 && (!asyncSink || writer == nil) && phase != ManagedConnectionPhase.Quiesced {
             phase = ManagedConnectionPhase.Quiesced
             Volatile.Write(ref quiescedAt, clock.GetTimestamp())
             quiesced.SetResult()

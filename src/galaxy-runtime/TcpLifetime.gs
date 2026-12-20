@@ -5,11 +5,14 @@ import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Core
 import System
+import System.Collections.Concurrent
 import System.Collections.Generic
+import System.ComponentModel
 import System.Globalization
 import System.IO
 import System.Net
 import System.Net.Sockets
+import System.Text
 import System.Threading
 import System.Threading.Tasks
 
@@ -31,8 +34,9 @@ internal sealed class TcpLifetime {
         shutdown = StandaloneShutdown(runtime, clock, reply)
     }
 
-    internal func Run(serverId uint32, plan WrapperLaunch, port int32, stdout TextWriter) WrapperDiagnostic? {
-        let failure = Listen(serverId, plan, port, stdout)
+    internal func Run(serverId uint32, plan WrapperLaunch, port int32) WrapperDiagnostic? {
+        using let diagnostics = TcpPeerDiagnostics(stderr)
+        let failure = Listen(serverId, plan, port, diagnostics)
         stopping.Cancel()
         for worker in workers {
             if WaitForWorker(worker) { worker.Join() }
@@ -53,7 +57,7 @@ internal sealed class TcpLifetime {
         return 1
     }
 
-    private func Listen(serverId uint32, plan WrapperLaunch, port int32, stdout TextWriter) WrapperDiagnostic? {
+    private func Listen(serverId uint32, plan WrapperLaunch, port int32, diagnostics TcpPeerDiagnostics) WrapperDiagnostic? {
         let (socket, bindError) = Bind(plan.Host, port)
         if socket == nil { return bindError }
         using let listener = socket
@@ -80,14 +84,14 @@ internal sealed class TcpLifetime {
             return WrapperDiagnostic("S01-016", "error", error.Message)
         }
         try {
+            using let stdout = StreamWriter(StandalonePlatform.OpenStdout(), UTF8Encoding(false, true))
             stdout.WriteLine(InterfaceStrings.Format(StringKeys.S01_001, 0,
                 []StringSlot{StringSlot("port", bound.Port.ToString(CultureInfo.InvariantCulture))}))
-            stdout.Flush()
-        } catch (error IOException) {
+        } catch (error Exception) when error is IOException or Win32Exception {
             return WrapperDiagnostic("S01-020", "error", error.Message)
         }
         WrapperProbe.Stage("tcp-ready")
-        return Serve(listener, serverId, plan.Framing)
+        return Serve(listener, serverId, plan.Framing, diagnostics)
     }
 
     private func Bind(host string, port int32) (Socket?, WrapperDiagnostic?) {
@@ -110,7 +114,7 @@ internal sealed class TcpLifetime {
     private func CanonicalAddress(address IPAddress) IPAddress ->
         if address.IsIPv4MappedToIPv6 { address.MapToIPv4() } else { address }
 
-    private func Serve(listener Socket, serverId uint32, framing FramingKind) WrapperDiagnostic? {
+    private func Serve(listener Socket, serverId uint32, framing FramingKind, diagnostics TcpPeerDiagnostics) WrapperDiagnostic? {
         while !StopRequested() {
             Reap()
             var client Socket?
@@ -130,13 +134,13 @@ internal sealed class TcpLifetime {
                 client.Dispose()
             } else {
                 nextId++
-                let worker = TcpConnection(client, nextId, serverId, framing, runtime, clock, shutdown, stopping.Token, StopRequested, stderr)
+                let worker = TcpConnection(client, nextId, serverId, framing, runtime, clock, shutdown, stopping.Token, StopRequested, diagnostics)
                 try {
                     worker.Start()
                     workers.Add(worker)
                 } catch (error Exception) {
                     client.Dispose()
-                    worker.Report(WrapperDiagnostic("S01-023", "error", error.Message))
+                    diagnostics.Offer(WrapperDiagnostic("S01-023", "error", error.Message))
                 }
             }
         }
@@ -163,8 +167,8 @@ internal sealed class TcpLifetime {
 
 internal sealed class TcpConnection(
     socket Socket, id int64, serverId uint32, framing FramingKind, runtime StandaloneRuntime, clock TimeProvider,
-    shutdown StandaloneShutdown, stopToken CancellationToken, stopRequested Func[bool], stderr TextWriter?
-) {
+    shutdown StandaloneShutdown, stopToken CancellationToken, stopRequested Func[bool], diagnostics TcpPeerDiagnostics
+) : IOutboundFrameSink {
     private let completion TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     private var thread Thread?
     private var inputEnded int32
@@ -187,7 +191,7 @@ internal sealed class TcpConnection(
             socket.ReceiveTimeout = 100
             socket.NoDelay = true
             WrapperProbe.ConfigureTcpPeer(socket, id)
-            connectionId = runtime.TcpConnectionOpenTracked(serverId, framing, Write, () -> Volatile.Write(ref inputEnded, 1))
+            connectionId = runtime.TcpConnectionOpenTracked(serverId, framing, this, () -> Volatile.Write(ref inputEnded, 1))
             if connectionId == 0U { throw IOException("The runtime refused the connection.") }
             WrapperProbe.Stage("tcp-opened")
             Read(connectionId)
@@ -210,7 +214,7 @@ internal sealed class TcpConnection(
                 failure ??= WrapperDiagnostic("S01-022")
             } finally {
                 Disconnect()
-                if failure != nil { Report(failure) }
+                if failure != nil { diagnostics.Offer(failure) }
                 completion.SetResult(true)
             }
         }
@@ -240,22 +244,28 @@ internal sealed class TcpConnection(
 
     private func MayRead() bool -> Volatile.Read(in inputEnded) == 0 && !stopToken.IsCancellationRequested && !stopRequested()
 
-    private func Write(bytes ReadOnlyMemory[uint8]) {
+    public async func WriteFrameAsync(frame ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask {
+        using let expired = CancellationTokenSource(TimeSpan.FromSeconds(15), clock)
+        using let linked = CancellationTokenSource.CreateLinkedTokenSource(expired.Token, cancellationToken)
         try {
-            WriteAsync(bytes).GetAwaiter().GetResult()
+            await WriteAsync(frame, linked.Token).ConfigureAwait(false)
         } catch (error Exception) {
+            Volatile.Write(ref inputEnded, 1)
+            if error is OperationCanceledException && !expired.IsCancellationRequested && cancellationToken.IsCancellationRequested {
+                Disconnect()
+                rethrow
+            }
             let failure = if error is OperationCanceledException { IOException("The write exceeded its 15-second deadline.", error) }
                 else { IOException(error.Message, error) }
             Volatile.Write(ref outputError, failure)
-            Volatile.Write(ref inputEnded, 1)
             Disconnect()
             throw failure
         }
     }
 
-    private async func WriteAsync(bytes ReadOnlyMemory[uint8]) Task {
-        using let expired = CancellationTokenSource(TimeSpan.FromSeconds(15), clock)
-        let token = expired.Token
+    public func FlushAsync(cancellationToken CancellationToken) ValueTask -> ValueTask.CompletedTask
+
+    private async func WriteAsync(bytes ReadOnlyMemory[uint8], token CancellationToken) Task {
         var offset = 0
         while offset < bytes.Length {
             token.ThrowIfCancellationRequested()
@@ -275,9 +285,29 @@ internal sealed class TcpConnection(
     }
 
     private func ConnectionFailure(reason string) WrapperDiagnostic -> WrapperDiagnostic("S01-024", "error", reason)
+}
 
-    internal func Report(failure WrapperDiagnostic) {
-        try { let _ = failure.ReportTo(stderr) }
-        catch (Exception) { }
+internal sealed class TcpPeerDiagnostics : IDisposable {
+    private let queue BlockingCollection[WrapperDiagnostic] = BlockingCollection[WrapperDiagnostic](32)
+    private let stderr TextWriter?
+
+    internal init(stderr TextWriter?) {
+        this.stderr = stderr
+        try { let _ = DedicatedThreadFactory.Start("runtime-tcp-diagnostics", ThreadStart(Report)) }
+        catch (Exception) { queue.CompleteAdding() }
+    }
+
+    internal func Offer(failure WrapperDiagnostic) {
+        try { let _ = queue.TryAdd(failure) }
+        catch (InvalidOperationException) { }
+    }
+
+    public func Dispose() { queue.CompleteAdding() }
+
+    private func Report() {
+        for failure in queue.GetConsumingEnumerable() {
+            try { let _ = failure.ReportTo(stderr) }
+            catch (Exception) { }
+        }
     }
 }

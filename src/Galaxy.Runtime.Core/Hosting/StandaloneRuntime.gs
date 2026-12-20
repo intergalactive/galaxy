@@ -37,9 +37,9 @@ public sealed class StandaloneRuntime {
         process.FindServer(serverId)!!.Shutdown.ObserveStandaloneReply(replyFlushed)
     }
 
-    public func TcpConnectionOpenTracked(serverId uint32, framing FramingKind, deliver Action[ReadOnlyMemory[uint8]],
+    public func TcpConnectionOpenTracked(serverId uint32, framing FramingKind, sink IOutboundFrameSink,
                                          inputEnded Action) uint32 ->
-        process.ConnectionOpenTracked(serverId, deliver, ConnectionTransport.Tcp, framing, inputEnded)
+        process.TcpConnectionOpenTracked(serverId, sink, framing, inputEnded)
 
     public func ConnectionOpenTracked(serverId uint32, framing FramingKind, deliver Action[ReadOnlyMemory[uint8]],
                                       replyFlushed Action[int64], inputEnded Action, completed Action) uint32 {

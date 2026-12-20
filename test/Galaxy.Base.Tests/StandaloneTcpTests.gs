@@ -65,7 +65,7 @@ public class StandaloneTcpTests {
         first.CompleteInput()
         await first.AssertNoBytesAsync()
         await VerifyAuthAsync(second)
-        await tcp.SendSignalAsync()
+        tcp.RequestSignal()
         await tcp.AssertExitAsync(0, "")
         Assert.Null(await tcp.ReadStdoutLineAsync())
     }
@@ -120,6 +120,23 @@ public class StandaloneTcpTests {
         using let working = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
         await AssertShutdownAsync(working)
         await tcp.AssertExitAsync(0, "")
+    }
+
+    @OsFact(TestOs.Linux, "Uses Linux pipe readiness to fill stderr without reading it.")
+    public async func FullStderrDoesNotHoldPeerOrSignalShutdown() Task {
+        using let dir = TestTempDirectory("tcp-full-stderr")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let tcp = StdioChild.Start([]string{"--data-dir", data, "--port=0", "--test-wrapper-fault=tcp-full-stderr"},
+            observe: true, drainStderr: false, connectionToken: nil)
+        let port = await ReadyAsync(tcp)
+        await tcp.ExpectStageAsync("tcp-ready")
+        using let broken = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        await tcp.ExpectStageAsync("tcp-stderr-full")
+        await broken.AssertNoBytesAsync()
+        using let working = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        await AssertPongAsync(working, 1)
+        tcp.RequestSignal()
+        await tcp.AssertExitCodeAsync(0)
     }
 
     @Fact

@@ -154,7 +154,7 @@ internal shared class WrapperCommand {
         WrapperProbe.HostStarted(RuntimeHost.Process, serverId)
         if plan.Port != nil {
             let tcp = TcpLifetime(runtime, clock.Clock, stderr)
-            let failure = tcp.Run(serverId, plan, plan.Port.Value, stdout)
+            let failure = tcp.Run(serverId, plan, plan.Port.Value)
             return if failure == nil { 0 } else { tcp.ReportFailure(failure) }
         }
         let lifetime = StdioLifetime(runtime, clock.Clock)

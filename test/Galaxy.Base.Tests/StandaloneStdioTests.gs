@@ -401,11 +401,15 @@ internal sealed class StdioChild : IDisposable {
     }
 
     internal async func SendSignalAsync() Task {
+        RequestSignal()
+        await ExpectStageAsync("signal")
+    }
+
+    internal func RequestSignal() {
         if OperatingSystem.IsWindows() { observer!!.GetStream().WriteByte(1) }
         else {
             Assert.Equal(0, if OperatingSystem.IsMacOS() { MacKill(Pid, 15) } else { LinuxKill(Pid, 15) })
         }
-        await ExpectStageAsync("signal")
     }
 
     internal async func AdvanceAsync(delta TimeSpan) Task {

@@ -204,14 +204,23 @@ public class ProcessScope {
     internal func ConnectionOpenTracked(serverId uint32, deliver Action[ReadOnlyMemory[uint8]]?,
                                         transport ConnectionTransport = ConnectionTransport.InProcess,
                                         framing FramingKind = FramingKind.ContentLength,
-                                        inputEnded Action? = nil, completed Action? = nil) uint32 {
-        if deliver == nil || ManagedConnection.InCallback { return 0U }
+                                        inputEnded Action? = nil, completed Action? = nil) uint32 ->
+        if deliver == nil { 0U } else { OpenTrackedConnection(serverId, transport, framing, inputEnded, completed, deliver, nil) }
+
+    @ProcessGlobalMutator
+    internal func TcpConnectionOpenTracked(serverId uint32, sink IOutboundFrameSink, framing FramingKind, inputEnded Action) uint32 ->
+        OpenTrackedConnection(serverId, ConnectionTransport.Tcp, framing, inputEnded, nil, nil, sink)
+
+    private func OpenTrackedConnection(serverId uint32, transport ConnectionTransport, framing FramingKind,
+                                       inputEnded Action?, completed Action?, deliver Action[ReadOnlyMemory[uint8]]?,
+                                       sink IOutboundFrameSink?) uint32 {
+        if ManagedConnection.InCallback { return 0U }
         guard let engine = FindServer(serverId) else { return 0U }
         try {
             lock engine.SessionGate {
                 let connection = engine.OpenConnection(authenticated: true, transport: transport)
                 try {
-                    let entry = ManagedConnection(connection, deliver, framing, inputEnded, completed)
+                    let entry = ManagedConnection(connection, deliver, framing, inputEnded, completed, sink)
                     if !managed.TryAdd(connection.ConnectionId, entry) {
                         throw InvalidOperationException("Managed connection id already exists.")
                     }

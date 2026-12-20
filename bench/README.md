@@ -1,10 +1,16 @@
 # Galaxy benchmarks
 
-`galaxy-bench` is a G# executable and referenceable library. The
-[nightly/manual workflow](../.github/workflows/bench.yml) runs a **JIT echo
-fixture**, not the product, on the eight native [runners](../ci/runners.md).
-Each `bench-<rid>` artifact contains `report.json`. These are smoke measurements,
-not S7 evidence or performance gates.
+`galaxy-bench` measures both the real runtime through the .NET stdio SDK and
+the JIT echo fixture. Pull requests that already run the
+[product matrix](../.github/workflows/ci.yml) publish advisory
+`startup-probe-<rid>` reports from its existing Release outputs. There is no
+separate PR benchmark matrix. Probes run after required uploads, have a
+90-second process deadline, and skip when the product job is near its deadline.
+Manual runs publish full advisory `bench-<rid>`
+reports for all eight native [targets](../ci/runners.md).
+The [nightly workflow](../.github/workflows/bench.yml) runs the full suite on
+pinned x64 hosts and enforces only the cold-start tolerance when a matching
+baseline exists.
 
 ## Run and compare
 
@@ -13,6 +19,16 @@ From the repository root with the [pinned SDKs](../global.json):
 ```bash
 dotnet build Galaxy.slnx -c Release
 bench=bench/Galaxy.Bench/bin/Release/net11.0/galaxy-bench.dll
+runtime=src/galaxy-runtime/bin/Release/net11.0/galaxy-runtime # add .exe on Windows
+dotnet run --project bench/Galaxy.Bench/Galaxy.Bench.gsproj -c Release --no-build -- \
+  run bench/echo.json report.json --runtime "$runtime" --n 30 --commit "$(git rev-parse HEAD)"
+dotnet "$bench" compare-startup report.json bench/baselines bench/tolerances.json --mode report
+
+# Lightweight PR-style measurement (no echo fixture)
+dotnet run --project bench/Galaxy.Bench/Galaxy.Bench.gsproj -c Release --no-build -- \
+  startup "$runtime" startup.json --n 3 --commit "$(git rev-parse HEAD)"
+
+# Standalone fixture comparison (unchanged, never gates)
 dotnet "$bench" run bench/echo.json baseline.json --commit "$(git rev-parse HEAD)"
 dotnet "$bench" run bench/echo.json candidate.json --warmup 1 --n 10 --commit "$(git rev-parse HEAD)"
 dotnet "$bench" compare baseline.json candidate.json --ms 200 --percent 10
@@ -36,16 +52,21 @@ the **target**. Defaults are `jit`, host RID, `local` and `GITHUB_SHA` or
 an increase in median of at least 200 ms **or** 10% by default. The absolute
 threshold only applies to `ms`. Missing, unavailable or differently measured
 values are not compared. Diagnostics, including comparison input errors, never
-change its zero exit code. Performance gates start in P02.
+change its zero exit code. This command is separate from `compare-startup`.
 
 ## Measurements
 
-One warmup trial and ten measured trials are the defaults. Each trial starts
-two fresh processes; it does not clear the OS disk cache.
+One warmup trial and ten measured trials are the defaults. The PR probe
+measures three startup trials; manual and nightly runs measure thirty.
+Each SDK trial starts a fresh runtime with a private data directory, responds
+to `connect` and then `ping`, and stops through the SDK. It does not clear the
+OS disk cache. Harness/SDK setup, fixture traffic, builds and teardown are
+outside the SDK timing samples.
 
 | Metric | Measurement |
 | --- | --- |
-| `startup.cold_to_connect` | Start of process launch to first matching reply. |
+| `startup.cold_to_connect` | With `--runtime`: SDK child launch to receipt of the `connect` response. Legacy fixture-only reports use this key for launch to first matching echo. |
+| `startup.time_to_first_response` | With `--runtime`: the same launch to the response to the first post-connect request (`ping`). Advisory only. |
 | `recovery.crash_to_first_response` | Terminate the cold process tree, wait for the root to exit, relaunch and await the first matching reply. This includes tree enumeration and simulates recovery until P04. |
 | `transport.per_frame_overhead.stdio` | Mean round trip over 32 serial probe/reply exchanges on the replacement process. Includes target handling; use an echo probe to minimize it. `socket` and `inprocess` are unavailable until P22. |
 | `memory.rss_idle`, `memory.rss_load` | Resident bytes after connection without outstanding requests, then while a separate loop continuously exchanges probes. |
@@ -66,17 +87,53 @@ the middle pair for even counts) and nearest-rank p95. The executable uses
 they validate CLI and library reports against the checked-in Draft 2020-12
 schema and reject deliberately corrupted examples.
 
+## Record baselines and compare
+
+[Baseline inventory](baselines/README.md) lists the expected RIDs. Baselines
+are reviewed snapshots of CI `report.json` artifacts, not automatically
+refreshed. Download from the run you intend to use (for example
+`gh run download RUN_ID -n bench-pinned-linux-x64 -D downloaded`), then run:
+
+```bash
+dotnet "$bench" record-startup-baseline downloaded/report.json bench/baselines
+git status --short -- bench/baselines
+```
+
+The command takes the RID from the report and writes `<rid>.json`. Review
+and commit that file. Keep baseline and candidate build form and warmup count
+identical, and use the same sample count for enforcement. Use the
+`bench-pinned-<rid>` artifacts for the
+enforced x64 baselines; the other targets can use their hosted artifacts for
+advisory comparison. Do not mix hosts for enforcement. Re-record after a
+deliberate change of hardware, runner image or methodology.
+
+The comparison reports p50 (the report's `median`) and p95 in milliseconds.
+[Both startup metrics](report.schema.json) must have exactly `n` finite,
+nonnegative samples and summaries that agree with the recomputed percentiles.
+[Tolerances](tolerances.json) allow up to +10% p50 and +15% p95 on each OS.
+Exceeding either is a regression. The default `--mode report` prints findings
+and exits successfully; `--mode enforce` exits `1` for regressions and `2` for
+invalid comparison inputs. A missing baseline is report-only for a valid
+candidate. Advisory probes compare both percentiles even when sample counts
+differ, but mark p95 as low confidence when the candidate has fewer samples:
+with three trials, nearest-rank p95 is just the slowest trial. Different
+build forms or warmup counts still prevent comparison.
+The pinned runners are pending [#214](https://github.com/intergalactive/galaxy/issues/214);
+nightly jobs cannot run until they are registered. Each runner needs Bash
+(Git Bash on Windows) and access to the pinned .NET SDK and build dependencies. See
+[ADR-0063](../docs/adr/0063-pinned-startup-benchmarks.md).
+
 ## Hot paths
 
 Pass a [HotPathSuite](Galaxy.Bench/HotPathSuite.gs) to `BenchmarkRunner.Run`:
 
-```gsharp
+```text
 let suite = HotPathSuite()
 suite.Register("diff", () -> RunDiffFixture())
 let json = BenchmarkRunner.Run(target, options, suite).ToJson()
 ```
 
-The host accepts the eleven exact, case-sensitive 00 §7.1 IDs and two
+The host accepts eleven exact, case-sensitive hot-path IDs and two
 report-only redaction baselines. Each action runs `warmup` times and
 then once per sample. Only measured invocations appear under `hotPath`;
 passing `nil` omits the section.
@@ -95,7 +152,7 @@ includes milliseconds and `medianMiBPerSecond` (1,000 divided by median ms).
 This measures the benchmark host, independent of the child target's build form.
 
 **BenchmarkDotNet probe (Linux x64, 2026-12-17):** With .NET SDK 11.0.101 and
-Gsharp.NET.Sdk 0.6.85, BenchmarkDotNet 0.15.8 rejected a default sealed G#
+compiler version 0.6.85, BenchmarkDotNet 0.15.8 rejected a default sealed
 benchmark class. An `open` class with one `@Benchmark` method completed one
 `Job.Dry.WithToolchain(InProcessNoEmitToolchain.Instance)` benchmark on .NET
 11.0.1 despite a non-fatal priority warning. The isolated Release output was
@@ -123,7 +180,7 @@ fences in `spikes/S7-build-form/VERDICT.md`:
 - `Recommended Form`: exactly `aot` or `r2r`.
 
 The S11 entry in [Toolchain checks](../.github/workflows/toolchain-checks.yml)
-collects S7 evidence on the same native RIDs, separate from the nightly echo fixture. See the
+collects S7 evidence on the same native RIDs, separate from the startup benchmark. See the
 [verdict](../spikes/S7-build-form/VERDICT.md) for reproduction, limitations,
 current evidence and the open build-form and packaging decision.
 Use the S7 artifact's `completion.json` for combined S8–S11 deployment sizes;

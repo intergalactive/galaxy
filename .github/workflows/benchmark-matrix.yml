@@ -76,13 +76,20 @@ jobs:
         with:
           dotnet-version: "11.0.101"
 
-      - name: Benchmark stdio fixture on native host
+      - name: Benchmark SDK startup and stdio fixture on native host
         if: ${{ !matrix.alpine }}
+        shell: bash
         run: |
+          runtime=src/galaxy-runtime/bin/Release/net11.0/galaxy-runtime
+          if [[ "$RUNNER_OS" == 'Windows' ]]; then runtime+=.exe; fi
+          dotnet build src/galaxy-runtime/galaxy-runtime.gsproj -c Release
           dotnet build bench/Galaxy.Bench.Fixture/Galaxy.Bench.Fixture.gsproj -c Release
-          dotnet run --project bench/Galaxy.Bench/Galaxy.Bench.gsproj -c Release -- run bench/echo.json report.json --rid "${{ matrix.rid }}" --runner-label "${{ matrix.runner }}"
+          dotnet run --project bench/Galaxy.Bench/Galaxy.Bench.gsproj -c Release -- \
+            run bench/echo.json report.json --runtime "$runtime" --rid "${{ matrix.rid }}" --runner-label "${{ matrix.runner }}" --n 30
+          dotnet bench/Galaxy.Bench/bin/Release/net11.0/galaxy-bench.dll \
+            compare-startup report.json bench/baselines bench/tolerances.json --mode report --summary "$GITHUB_STEP_SUMMARY"
 
-      - name: Benchmark stdio fixture on native musl
+      - name: Benchmark SDK startup and stdio fixture on native musl
         if: ${{ matrix.alpine }}
         shell: bash
         env:
@@ -97,9 +104,15 @@ jobs:
               curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --version 11.0.101 --install-dir /usr/local/dotnet
               export DOTNET_ROOT=/usr/local/dotnet
               export PATH="$DOTNET_ROOT:$PATH"
+              dotnet build src/galaxy-runtime/galaxy-runtime.gsproj -c Release
               dotnet build bench/Galaxy.Bench.Fixture/Galaxy.Bench.Fixture.gsproj -c Release
-              dotnet run --project bench/Galaxy.Bench/Galaxy.Bench.gsproj -c Release -- run bench/echo.json report.json --rid "$BENCH_RID" --runner-label "$BENCH_LABEL"
+              dotnet run --project bench/Galaxy.Bench/Galaxy.Bench.gsproj -c Release -- \
+                run bench/echo.json report.json --runtime src/galaxy-runtime/bin/Release/net11.0/galaxy-runtime \
+                --rid "$BENCH_RID" --runner-label "$BENCH_LABEL" --n 30
+              dotnet bench/Galaxy.Bench/bin/Release/net11.0/galaxy-bench.dll \
+                compare-startup report.json bench/baselines bench/tolerances.json --mode report --summary bench-startup-summary.md
             '
+          if [[ -f bench-startup-summary.md ]]; then cat bench-startup-summary.md >> "$GITHUB_STEP_SUMMARY"; fi
 
       - name: Upload benchmark report
         uses: actions/upload-artifact@v4

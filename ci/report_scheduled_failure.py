@@ -72,7 +72,7 @@ def normalized_job_name(name):
 
 
 def plan(run, jobs, logs, previous_jobs, issues, ref):
-    if run.get("conclusion") == "cancelled" or any(job["conclusion"] == "cancelled" for job in jobs):
+    if run.get("conclusion") == "cancelled":
         return "Run cancelled; no issues filed.", []
 
     previous_results = {job["name"]: job["conclusion"] for job in previous_jobs}
@@ -137,8 +137,7 @@ def collect(repo, run_id, ref):
     run = json.loads(gh(repo, run_path))
     jobs = list(pages(repo, f"{run_path}/jobs?filter=latest&per_page=100", "jobs"))
     logs, previous_jobs, issues = {}, [], []
-    if (run.get("conclusion") == "cancelled" or any(job["conclusion"] == "cancelled" for job in jobs)
-            or not any(job["conclusion"] in RED for job in jobs)):
+    if run.get("conclusion") == "cancelled" or not any(job["conclusion"] in RED for job in jobs):
         return run, jobs, logs, previous_jobs, issues
 
     for job in jobs:

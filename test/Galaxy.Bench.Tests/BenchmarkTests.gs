@@ -10,6 +10,7 @@ import System.Diagnostics
 import System.IO
 import System.Text
 import System.Text.Json
+import System.Text.Json.Nodes
 import System.Threading
 import System.Threading.Tasks
 import Xunit
@@ -112,6 +113,188 @@ public class BenchmarkTests {
             Assert.Equal("P22", metric.GetProperty("enablingPhase").GetString())
             Assert.False(string.IsNullOrWhiteSpace(metric.GetProperty("reason").GetString()))
         }
+    }
+
+    @Fact
+    public func RunWithStartup_DoesNotPostToTheCallingThreadsContext() {
+        let exe = OperatingSystem.IsWindows() ? "BenchStartupRuntime.exe" : "BenchStartupRuntime"
+        let runtime = Path.Combine(AppContext.BaseDirectory, exe)
+        let previous = SynchronizationContext.Current
+        let context = RecordingSynchronizationContext()
+        var report BenchmarkReport
+        SynchronizationContext.SetSynchronizationContext(context)
+        try {
+            report = BenchmarkRunner.Run(Fixture(), options with { Warmup = 0, N = 1 }, nil, runtime)
+        } finally {
+            SynchronizationContext.SetSynchronizationContext(previous)
+        }
+        Assert.False(context.WasPostedTo, "The benchmark posted to its blocked caller's synchronization context.")
+        using let doc = JsonDocument.Parse(report.ToJson())
+        let first = doc.RootElement.GetProperty("metrics").GetProperty("startup.time_to_first_response")
+        Assert.Equal("ok", first.GetProperty("status").GetString())
+        Assert.Single(first.GetProperty("samples").EnumerateArray())
+    }
+
+    private class RecordingSynchronizationContext : SynchronizationContext {
+        private var posted int32 = 0
+        internal prop WasPostedTo bool -> Volatile.Read(in posted) != 0
+
+        public override func Post(d SendOrPostCallback, state object?) {
+            Volatile.Write(ref posted, 1)
+            // Let the test fail without deadlocking if a continuation would need the blocked thread.
+            base.Post(d, state)
+        }
+    }
+
+    @Fact
+    public async func DelayedStartupFixture_ReportsRegressionInBothCliModesButFailsOnlyInEnforceMode() Task {
+        using let temp = TestTempDirectory("bench-delay")
+        let exe = OperatingSystem.IsWindows() ? "BenchStartupRuntime.exe" : "BenchStartupRuntime"
+        let runtime = Path.Combine(AppContext.BaseDirectory, exe)
+        let original = temp.ChildPath("original.json")
+        let shortBaseline = temp.ChildPath("short-baseline.json")
+        let delayed = temp.ChildPath("delayed.json")
+        let baselines = temp.ChildPath("baselines")
+        let tolerances = Path.Combine(RepoPaths.FindRepoRoot(), "bench", "tolerances.json")
+        let undelayed = await RunBench([]string{"startup", runtime, original, "--rid", "linux-x64",
+            "--runner-label", "galaxy-bench-pinned", "--warmup", "1", "--n", "30"})
+        Assert.True(undelayed.ExitCode == 0, undelayed.StderrUtf8)
+        let recorded = await RunBench([]string{"record-startup-baseline", original, baselines})
+        Assert.True(recorded.ExitCode == 0, recorded.StderrUtf8)
+        let measured = await RunBench([]string{"startup", runtime, delayed, "--rid", "linux-x64",
+            "--runner-label", "hosted-test", "--warmup", "1", "--n", "3"}, true)
+        Assert.True(measured.ExitCode == 0, measured.StderrUtf8)
+        let json = File.ReadAllText(delayed)
+        Assert.True(ValidateSchema(json), json)
+        Assert.False(ValidateSchema(json.Replace("\"startup.time_to_first_response\"", "\"unknown\"")))
+        using let report = JsonDocument.Parse(json)
+        let metrics = report.RootElement.GetProperty("metrics")
+        let connect = metrics.GetProperty("startup.cold_to_connect").GetProperty("median").GetDouble()
+        Assert.True(connect >= 500, "The delay was outside the connect interval.")
+        Assert.True(metrics.GetProperty("startup.time_to_first_response").GetProperty("median").GetDouble() >= connect)
+        let advisory = await RunBench([]string{"compare-startup", delayed, baselines, tolerances, "--mode", "report"})
+        Assert.Equal(0, advisory.ExitCode)
+        Assert.Contains("candidate 3, baseline 30", advisory.StdoutUtf8)
+        Assert.Contains("Runner labels differ", advisory.StdoutUtf8)
+        Assert.Contains("p95 (low confidence", advisory.StdoutUtf8)
+        Assert.Contains("REGRESSION (report only)", advisory.StdoutUtf8)
+        let mismatched = await RunBench([]string{"compare-startup", delayed, baselines, tolerances, "--mode", "enforce"})
+        Assert.Equal(2, mismatched.ExitCode)
+        Assert.Contains("differ in 'n'", mismatched.StderrUtf8)
+        let matched = await RunBench([]string{"startup", runtime, shortBaseline, "--rid", "linux-x64",
+            "--runner-label", "hosted-test", "--warmup", "1", "--n", "3"})
+        Assert.True(matched.ExitCode == 0, matched.StderrUtf8)
+        let rerecorded = await RunBench([]string{"record-startup-baseline", shortBaseline, baselines})
+        Assert.True(rerecorded.ExitCode == 0, rerecorded.StderrUtf8)
+        let enforced = await RunBench([]string{"compare-startup", delayed, baselines, tolerances, "--mode", "enforce"})
+        Assert.True(enforced.ExitCode == 1, enforced.StdoutUtf8 + enforced.StderrUtf8)
+        Assert.Contains("REGRESSION (enforced)", enforced.StdoutUtf8)
+    }
+
+    private func RunBench(args []string, delay bool = false) Task[ChildProcessResult] {
+        let command = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        command.Arguments.Add(typeof(BenchmarkRunner).Assembly.Location)
+        command.Arguments.AddRange(args)
+        command.EnvironmentVariables["GALAXY_TEST_DELAY_STARTUP"] = delay ? "1" : nil
+        return ChildProcessRunner.RunAsync(command)
+    }
+
+    @Theory
+    @InlineData(110.0, 115.0, true, 0, "PASS")
+    @InlineData(111.0, 115.0, true, 1, "REGRESSION (enforced)")
+    @InlineData(110.0, 116.0, true, 1, "REGRESSION (enforced)")
+    @InlineData(600.0, 600.0, true, 1, "REGRESSION (enforced)")
+    @InlineData(600.0, 600.0, false, 0, "REGRESSION (report only)")
+    public func StartupComparison_UsesBothPercentilesAndOnlyEnforcesWhenRequested(
+        median float64, p95 float64, enforce bool, expected int32, message string
+    ) {
+        using let temp = TestTempDirectory("bench-startup")
+        let candidate = temp.ChildPath("report.json")
+        let baseline = temp.ChildPath("source.json")
+        let baselines = temp.ChildPath("baselines")
+        let tolerances = Path.Combine(RepoPaths.FindRepoRoot(), "bench", "tolerances.json")
+        File.WriteAllText(baseline, StartupReport(100, 100, 120))
+        File.WriteAllText(candidate, StartupReport(median, p95, 900))
+        StartupComparison.Record(baseline, baselines, TextWriter.Null)
+        using let summary = StringWriter()
+        Assert.Equal(expected, StartupComparison.Compare(candidate, baselines, tolerances, enforce, summary))
+        Assert.Contains(message, summary.ToString())
+        Assert.Contains("startup.time_to_first_response", summary.ToString())
+    }
+
+    @Fact
+    public func StartupComparison_MissingBaselineIsReportOnlyEvenWhenEnforcing() {
+        using let temp = TestTempDirectory("bench-missing-baseline")
+        let candidate = temp.ChildPath("report.json")
+        let baselines = temp.ChildPath("baselines")
+        let _ = Directory.CreateDirectory(baselines)
+        File.WriteAllText(candidate, StartupReport(600, 600, 900))
+        using let summary = StringWriter()
+        Assert.Equal(0, StartupComparison.Compare(candidate, baselines, "", true, summary))
+        Assert.Contains("No recorded baseline for linux-x64; report only.", summary.ToString())
+    }
+
+    @Fact
+    public func StartupComparison_ShortProbeStillReportsWhenSampleCountDiffers() {
+        using let temp = TestTempDirectory("bench-short-probe")
+        let report = temp.ChildPath("report.json")
+        let baselines = temp.ChildPath("baselines")
+        File.WriteAllText(report, StartupReport(100, 100, 120))
+        StartupComparison.Record(report, baselines, TextWriter.Null)
+        let probe = BenchmarkReport(options with { Rid = "linux-x64", N = 1 }, Array.Empty[Trial](), nil,
+            []StartupTrial{StartupTrial(100, 120)})
+        File.WriteAllText(report, probe.ToJson())
+        using let summary = StringWriter()
+        let tolerances = Path.Combine(RepoPaths.FindRepoRoot(), "bench", "tolerances.json")
+        Assert.Equal(0, StartupComparison.Compare(report, baselines, tolerances, false, summary))
+        Assert.Contains("p50:", summary.ToString())
+        Assert.Contains("p95 (low confidence", summary.ToString())
+        Assert.Contains("PASS", summary.ToString())
+    }
+
+    @Theory
+    @InlineData("startup.cold_to_connect", "[]", false, "Expected 2 samples")
+    @InlineData("startup.time_to_first_response", "[-1,120]", false, "finite nonnegative")
+    @InlineData("startup.cold_to_connect", "[1e400,100]", false, "finite nonnegative")
+    @InlineData("startup.cold_to_connect", "[101,101]", true, "percentiles disagree")
+    @InlineData("startup.time_to_first_response", "[120]", true, "Expected 2 samples")
+    public async func StartupComparison_RejectsInvalidCandidateOrBaselineSamples(
+        metric string, samples string, tamperBaseline bool, diagnostic string
+    ) Task {
+        using let temp = TestTempDirectory("bench-invalid-startup")
+        let report = temp.ChildPath("report.json")
+        let baselines = temp.ChildPath("baselines")
+        let tolerances = Path.Combine(RepoPaths.FindRepoRoot(), "bench", "tolerances.json")
+        let validReport = StartupReport(100, 100, 120)
+        let node = JsonNode.Parse(validReport)!!
+        let invalid = node["metrics"]!![metric]!!.AsObject()
+        invalid["samples"] = JsonNode.Parse(samples)
+        let malformed = node.ToJsonString()
+        if tamperBaseline {
+            let _ = Directory.CreateDirectory(baselines)
+            File.WriteAllText(Path.Combine(baselines, "linux-x64.json"), malformed)
+            File.WriteAllText(report, validReport)
+        } else {
+            File.WriteAllText(report, malformed)
+        }
+        let result = await RunBench([]string{"compare-startup", report, baselines, tolerances, "--mode", "enforce"})
+        Assert.Equal(2, result.ExitCode)
+        Assert.Contains(diagnostic, result.StderrUtf8)
+    }
+
+    @Fact
+    public func RecordingStartupBaseline_RejectsFixtureOnlyReports() {
+        using let temp = TestTempDirectory("bench-fixture-baseline")
+        let source = temp.ChildPath("report.json")
+        let trial = Trial(1, 1, 1, 1, 1, 1, 1)
+        File.WriteAllText(source, BenchmarkReport(options, []Trial{trial, trial}, nil).ToJson())
+        let _ = Assert.Throws[InvalidDataException](() -> StartupComparison.Record(source, temp.ChildPath("baselines"), TextWriter.Null))
+    }
+
+    private func StartupReport(median float64, p95 float64, first float64) string {
+        let startup []StartupTrial = []StartupTrial{StartupTrial(2 * median - p95, first), StartupTrial(p95, first)}
+        let trial = Trial(1, 1, 1, 1, 1, 1, 1)
+        return BenchmarkReport(options with { Rid = "linux-x64" }, []Trial{trial, trial}, nil, startup).ToJson()
     }
 
     @Fact

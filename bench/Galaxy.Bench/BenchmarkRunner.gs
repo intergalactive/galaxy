@@ -21,7 +21,7 @@ public shared class BenchmarkRunner {
     private const ShutdownBudgetMs int32 = 5000
     private const TimeoutMs int32 = 15000
 
-    public func Run(target TargetAdapter, options RunOptions, hotPath HotPathSuite?) BenchmarkReport {
+    public func Run(target TargetAdapter, options RunOptions, hotPath HotPathSuite?, runtimePath string? = nil) BenchmarkReport {
         options.Validate()
         let info = target.CreateStartInfo()
         let trials = [options.N]Trial
@@ -31,7 +31,8 @@ public shared class BenchmarkRunner {
                 trials[i] = trial
             }
         }
-        return BenchmarkReport(options, trials, hotPath?.Measure(options))
+        let startup = if let path = runtimePath { StartupSuite.Measure(path, options) } else { nil }
+        return BenchmarkReport(options, trials, hotPath?.Measure(options), startup)
     }
 
     private func Measure(target TargetAdapter, info ProcessStartInfo) Trial {

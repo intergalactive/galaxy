@@ -98,3 +98,12 @@ same-run consistency checks still apply. Other spikes keep their own verdicts.
 PR authors get narrower feedback. A packaging regression outside the publish
 inputs may first surface on `main`; update the list when adding a build input
 or entry point. Use manual dispatch to request full validation before merge.
+
+## Amendment — 2026-12-19
+
+[ADR-0054](0054-ci-gate-phase-exit-and-scheduled-failures.md) makes `gate` the
+single CI result. It checks the matrix, OS coverage, runner and verdict checks,
+Schema and Wire conformance, along with evidence from exited phases.
+Docs-only PRs still get `gate` without the product matrix. Classification now
+selects Wire conformance and treats the Toolchain checks caller as lightweight.
+The benchmark schedule, publishing rules and runner scopes are unchanged.

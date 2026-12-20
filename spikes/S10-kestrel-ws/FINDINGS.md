@@ -109,8 +109,8 @@ currency after acquiring the writer, and cancels ping work before
 - **8-RID native CI baseline:** All eight native targets (`linux-x64`,
   `linux-arm64`, `linux-musl-x64`, `linux-musl-arm64`, `osx-x64`, `osx-arm64`,
   `win-x64`, `win-arm64`) passed **28/28** tests with 0 warnings and 0 errors
-  in [`.github/workflows/spike-s10.yml`](../../.github/workflows/spike-s10.yml)
-  run [`50096543608`](https://github.com/intergalactive/galaxy/actions/runs/50096543608);
+  in the original spike workflow run
+  [`50096543608`](https://github.com/intergalactive/galaxy/actions/runs/50096543608);
   see [VERDICT.md](VERDICT.md) for the per-target verdict table.
 - **Subsequent 29-test hardening:** After the 28-test CI baseline, `IdleStream`
   gained idle-episode supersession tracking with a 29th regression test

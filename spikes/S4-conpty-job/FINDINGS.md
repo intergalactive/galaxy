@@ -91,7 +91,7 @@ also compare quoting and environment encoding to the [test harness](../../test/G
 
 ## Windows checks
 
-The [S4 workflow](../../.github/workflows/spike-s4.yml) uses the shared
+The S4 entry in [Toolchain checks](../../.github/workflows/toolchain-checks.yml) uses the shared
 [matrix](../../ci/runners.md). Each [Windows test](Spike.S4.Tests/CliTests.gs)
 launches both a trimmed self-contained JIT apphost and a `PublishAot=true`
 executable on the host RID. The harness checks the reported architecture and

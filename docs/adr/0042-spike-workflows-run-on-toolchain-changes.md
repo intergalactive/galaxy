@@ -1,6 +1,6 @@
 # ADR-0042: Spike workflows run on toolchain changes, not product changes
 
-- **Status:** Accepted
+- **Status:** Accepted; superseded in part by [ADR-0054](0054-ci-gate-phase-exit-and-scheduled-failures.md)
 - **Date:** 2026-12-18
 
 ## Context
@@ -60,3 +60,10 @@ can only break a spike's build.
 - PRs that change only lightweight paths skip the product matrix
   ([ADR-0004](0004-ci-minute-discipline-and-pr-gating.md)), so they also
   skip the compile-only step. Those PRs run the matching spike workflow.
+
+## Amendment — 2026-12-19
+
+[ADR-0054](0054-ci-gate-phase-exit-and-scheduled-failures.md) consolidates the
+remaining probes into Toolchain checks, removes push triggers, adds a weekly
+run, and retires the S1/S2 workflows without deleting their sources or evidence.
+The compile-only step and the exclusion of product paths are unchanged.

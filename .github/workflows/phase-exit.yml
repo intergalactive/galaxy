@@ -1,0 +1,71 @@
+name: Phase exit
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: Phase to verify on main
+        required: true
+        type: choice
+        options:
+          - P00
+          - P01
+
+permissions:
+  contents: read
+
+jobs:
+  verify-ref:
+    name: Verify release branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require main
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Dispatch phase exit on main."
+            exit 1
+          fi
+
+  ci:
+    name: CI
+    needs: verify-ref
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/ci.yml
+
+  benchmarks:
+    name: Benchmarks
+    needs: verify-ref
+    if: ${{ inputs.phase == 'P00' }}
+    uses: ./.github/workflows/benchmark-matrix.yml
+
+  evidence:
+    name: Verify exit evidence
+    if: ${{ always() }}
+    needs: [verify-ref, ci, benchmarks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PHASE: ${{ inputs.phase }}
+      REF_RESULT: ${{ needs.verify-ref.result }}
+      CI_RESULT: ${{ needs.ci.result }}
+      BENCH_RESULT: ${{ needs.benchmarks.result }}
+    steps:
+      - name: Require evidence on the dispatched main commit
+        run: |
+          {
+            echo "## $PHASE exit evidence"
+            echo "Commit: \`$GITHUB_SHA\`"
+            echo "- Release branch: $REF_RESULT"
+            echo "- CI (including verdicts, schema, and wire test reports): $CI_RESULT"
+            echo "- Benchmarks: $BENCH_RESULT"
+          } >> "$GITHUB_STEP_SUMMARY"
+          test "$REF_RESULT" = success
+          test "$CI_RESULT" = success
+          case "$PHASE" in
+            P00) test "$BENCH_RESULT" = success ;;
+            P01) test "$BENCH_RESULT" = skipped ;;
+            *) exit 1 ;;
+          esac

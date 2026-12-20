@@ -26,16 +26,18 @@ env:
 
 jobs:
   changes:
+    name: Classify changes
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      # Skipped (non-PR), missing, or failed classification always means full CI.
-      run_product_matrix: ${{ steps.diff.outcome == 'success' && steps.diff.outputs.run_product_matrix || 'true' }}
-      run_publish: ${{ steps.diff.outcome == 'success' && steps.diff.outputs.run_publish || 'true' }}
+      # Only PRs can opt out of the product matrix. Missing diffs fail open to checks.
+      run_product_matrix: ${{ github.event_name == 'pull_request' && steps.diff.outcome == 'success' && steps.diff.outputs.run_product_matrix || 'true' }}
+      run_publish: ${{ github.event_name == 'pull_request' && steps.diff.outcome == 'success' && steps.diff.outputs.run_publish || 'true' }}
+      run_wire: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && (steps.diff.outcome == 'success' && steps.diff.outputs.run_wire || 'true') || 'false' }}
     steps:
-      - name: Fetch PR history for merge-base comparison
+      - name: Fetch history for change classification
         id: checkout
-        if: ${{ github.event_name == 'pull_request' }}
+        if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         continue-on-error: true
         uses: actions/checkout@v4
         with:
@@ -47,8 +49,8 @@ jobs:
         if: ${{ steps.checkout.outcome == 'success' }}
         continue-on-error: true
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python3 ci/classify_changes.py
 
   build-and-test:
@@ -204,6 +206,22 @@ jobs:
           overwrite: true
           retention-days: 14
 
+      - name: Pack the existing Linux wire executables
+        if: ${{ matrix.rid == 'linux-x64' && needs.changes.outputs.run_wire == 'true' }}
+        run: |
+          tar -czf artifacts/wire-tools.tar.gz \
+            conformance/{runner,selftest,peer}/bin/Release/net11.0
+
+      - name: Upload wire executables
+        if: ${{ matrix.rid == 'linux-x64' && needs.changes.outputs.run_wire == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: wire-tools
+          path: artifacts/wire-tools.tar.gz
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
       - name: Compile spike projects (compile only)
         if: ${{ matrix.rid == 'linux-x64' }}
         shell: bash
@@ -242,7 +260,7 @@ jobs:
           retention-days: 14
 
   os-coverage:
-    name: os-coverage
+    name: OS coverage
     needs: [changes, build-and-test]
     if: ${{ !cancelled() && needs.changes.outputs.run_product_matrix == 'true' && (needs.build-and-test.result == 'success' || needs.build-and-test.result == 'failure') }}
     runs-on: ubuntu-24.04
@@ -268,7 +286,7 @@ jobs:
           dotnet run --project tools/Galaxy.OsCoverage/Galaxy.OsCoverage.gsproj -c Release -- --trx-dir trx-results
 
   spikecheck:
-    name: spikecheck
+    name: Runner and verdict checks
     if: ${{ github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -287,11 +305,51 @@ jobs:
           dotnet run --project tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj -c Release -- \
             --repo-root . \
             --check-workflow .github/workflows/ci.yml \
-            --check-workflow .github/workflows/spike.yml
+            --check-workflow .github/workflows/spike.yml \
+            --check-workflow .github/workflows/benchmark-matrix.yml
+
+      - name: Require P00 verdict inventory, target coverage, and blockers
+        run: dotnet run --project tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj -c Release --no-build -- --p00-exit --repo-root .
+
+  wire:
+    name: Wire conformance
+    needs: [changes, build-and-test]
+    if: ${{ needs.changes.outputs.run_wire == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.101"
+      - uses: actions/download-artifact@v4
+        with:
+          name: wire-tools
+      - name: Verify the wire CLI using the product build
+        run: |
+          tar -xzf wire-tools.tar.gz
+          runner=conformance/runner/bin/Release/net11.0/Galaxy.Conformance.Runner.dll
+          dotnet "$runner" validate --root conformance
+          mkdir -p artifacts
+          dotnet "$runner" selftest --root conformance \
+            --driver conformance/selftest/bin/Release/net11.0/galaxy-conformance-selftest-driver \
+            --peer conformance/peer/bin/Release/net11.0/galaxy-conformance-peer \
+            --junit artifacts/conformance-wire-selftest.xml
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: junit-conformance-wire
+          path: artifacts/conformance-wire-selftest.xml
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
 
   schema-gates:
-    name: schema-gates
+    name: Schema
     needs: changes
+    if: ${{ needs.changes.outputs.run_product_matrix == 'true' }}
     permissions:
       contents: read
       pull-requests: read
@@ -299,10 +357,10 @@ jobs:
     with:
       checkpoint: ${{ needs.changes.outputs.run_product_matrix == 'true' && (github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/')) }}
 
-  checkpoint-p01:
-    name: checkpoint-p01
-    needs: [changes, build-and-test, schema-gates]
-    if: ${{ !cancelled() && (github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/')) }}
+  gate:
+    name: gate
+    needs: [changes, build-and-test, os-coverage, spikecheck, wire, schema-gates]
+    if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -310,29 +368,66 @@ jobs:
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           BUILD_RESULT: ${{ needs.build-and-test.result }}
+          OS_RESULT: ${{ needs.os-coverage.result }}
+          VERDICTS_RESULT: ${{ needs.spikecheck.result }}
+          WIRE_RESULT: ${{ needs.wire.result }}
           SCHEMA_RESULT: ${{ needs.schema-gates.result }}
           SCHEMA_CHECKPOINT_VERIFIED: ${{ needs.schema-gates.outputs.checkpoint_verified }}
           RUN_PRODUCT_MATRIX: ${{ needs.changes.outputs.run_product_matrix }}
+          RUN_WIRE: ${{ needs.changes.outputs.run_wire }}
+          RELEASE_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
         run: |
-          test "$CHANGES_RESULT" = success
-          test "$SCHEMA_RESULT" = success
-          if [ "$RUN_PRODUCT_MATRIX" = false ]; then
-            test "$BUILD_RESULT" = skipped
-            echo "Product checks not applicable to this lightweight PR."
+          {
+            echo '## CI results'
+            echo "- Classification: $CHANGES_RESULT"
+            echo "- Build and test: $BUILD_RESULT"
+            echo "- OS coverage: $OS_RESULT"
+            echo "- Runner and verdict checks: $VERDICTS_RESULT"
+            echo "- Wire conformance: $WIRE_RESULT"
+            echo "- Schema: $SCHEMA_RESULT"
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+          require() {
+            if [ "$2" != "$3" ]; then
+              echo "::error::$1: expected $3, got $2"
+              return 1
+            fi
+          }
+          require 'Change classification' "$CHANGES_RESULT" success
+          if [ "$RELEASE_TAG" = true ]; then
+            require 'Runner and verdict checks' "$VERDICTS_RESULT" skipped
           else
-            test "$BUILD_RESULT" = success
-            test "$SCHEMA_CHECKPOINT_VERIFIED" = true
+            require 'Runner and verdict checks' "$VERDICTS_RESULT" success
+          fi
+          if [ "$RUN_WIRE" = true ]; then
+            require 'Wire conformance' "$WIRE_RESULT" success
+          else
+            require 'Wire conformance' "$WIRE_RESULT" skipped
+          fi
+          if [ "$RUN_PRODUCT_MATRIX" = true ] && [ "$RELEASE_TAG" = false ]; then
+            require 'Build and test' "$BUILD_RESULT" success
+            require 'OS coverage' "$OS_RESULT" success
+            require 'Schema' "$SCHEMA_RESULT" success
+            require 'Schema evidence' "$SCHEMA_CHECKPOINT_VERIFIED" true
+          else
+            require 'Build and test' "$BUILD_RESULT" skipped
+            require 'OS coverage' "$OS_RESULT" skipped
+            if [ "$RELEASE_TAG" = true ]; then
+              require 'Schema' "$SCHEMA_RESULT" success
+            else
+              require 'Schema' "$SCHEMA_RESULT" skipped
+              echo "Product checks not applicable to this lightweight PR."
+            fi
           fi
 
       - name: Download the three OS reports
-        if: ${{ needs.changes.outputs.run_product_matrix == 'true' }}
+        if: ${{ needs.changes.outputs.run_product_matrix == 'true' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) }}
         uses: actions/download-artifact@v4
         with:
           pattern: checkpoint-p01-*
           path: checkpoint-reports
 
       - name: Require Linux, macOS, and Windows JUnit evidence
-        if: ${{ needs.changes.outputs.run_product_matrix == 'true' }}
+        if: ${{ needs.changes.outputs.run_product_matrix == 'true' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) }}
         run: |
           python3 - <<'PY'
           from xml.etree import ElementTree

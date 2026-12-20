@@ -38,10 +38,8 @@ public class WorkflowGateTests {
         let gateText = string.Join("\n", ExtractJobSection(schema, "schema-checks"))
         Assert.Contains("runs-on: ubuntu-24.04", gateText, StringComparison.Ordinal)
 
-        // Must detect schema/, tools/Galaxy.SchemaGen/, and committed goldens changes.
-        Assert.Contains("schema/", gateText, StringComparison.Ordinal)
-        Assert.Contains("tools/Galaxy.SchemaGen/", gateText, StringComparison.Ordinal)
-        Assert.Contains("src/Galaxy.Contracts/Generated/", gateText, StringComparison.Ordinal)
+        Assert.Contains("needs.changes.outputs.run_product_matrix", string.Join("\n", gateJob), StringComparison.Ordinal)
+        Assert.Contains("python3 ci/classify_changes.py --schema-paths", gateText, StringComparison.Ordinal)
 
         // Must run lint, compat (with merge-base on PRs, github.event.before on main, prior v* tag on tags),
         // exact label membership (never CSV join spoofing), and golden --check.

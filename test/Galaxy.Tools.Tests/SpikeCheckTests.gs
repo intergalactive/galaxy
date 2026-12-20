@@ -399,7 +399,7 @@ public class SpikeCheckTests {
         let spikeErrors = WorkflowMatrixValidator.ValidateFile(spikePath, runners)
         Assert.True(spikeErrors.Length == 0, string.Join("\n", spikeErrors))
 
-        let benchErrors = WorkflowMatrixValidator.ValidateFile(Path.Combine(root, ".github", "workflows", "bench.yml"), runners)
+        let benchErrors = WorkflowMatrixValidator.ValidateFile(Path.Combine(root, ".github", "workflows", "benchmark-matrix.yml"), runners)
         Assert.True(benchErrors.Length == 0, string.Join("\n", benchErrors))
 
         let driftedYaml = File.ReadAllText(ciPath).Replace("runner: windows-2025", "runner: windows-2022")
@@ -582,11 +582,12 @@ public class SpikeCheckTests {
         let root = RepoPaths.FindRepoRoot()
         let runners = RunnerRecordParser.ParseFile(Path.Combine(root, "ci", "runners.md"))
         let path = Path.Combine(root, ".github", "workflows", "spike-s5.yml")
-        let yaml = File.ReadAllText(path)
-        let valid = WorkflowMatrixValidator.ValidateFile(path, runners)
+        let yaml = File.ReadAllText(Path.Combine(Path.GetDirectoryName(path)!!, "benchmark-matrix.yml"))
+            .Replace("  bench:", "  spike:")
+        let valid = WorkflowMatrixValidator.ValidateYaml(yaml, path, runners)
         Assert.True(valid.Length == 0, string.Join("\n", valid))
 
-        let missing = WorkflowMatrixValidator.ValidateFile(path, runners, "spike-s5")
+        let missing = WorkflowMatrixValidator.ValidateYaml(yaml, path, runners, "spike-s5")
         Assert.Contains(missing, e -> e.Contains("could not find expected matrix job 'spike-s5'", StringComparison.Ordinal))
         let both = yaml + "\n  spike-s5:\n    uses: ./.github/workflows/unrelated.yml\n"
         let invalid = WorkflowMatrixValidator.ValidateYaml(both, path, runners)
@@ -599,7 +600,8 @@ public class SpikeCheckTests {
         let workflows = Path.Combine(root, ".github", "workflows")
         let runners = RunnerRecordParser.ParseFile(Path.Combine(root, "ci", "runners.md"))
         let path = Path.Combine(workflows, "spike-s3.yml")
-        let caller = File.ReadAllText(path)
+        let caller = "jobs:\n  spike-s3:\n    uses: ./.github/workflows/spike.yml\n" +
+            "    with:\n      spike_id: S3\n      os_scope: unix\n"
         let valid = WorkflowMatrixValidator.ValidateYaml(caller, path, runners)
         Assert.True(valid.Length == 0, string.Join("\n", valid))
 

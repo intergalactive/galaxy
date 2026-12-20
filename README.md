@@ -31,6 +31,8 @@ and [launch-time process containment](docs/adr/0040-launch-time-process-containm
 
 ## Building and Testing
 
+See [Contributing](CONTRIBUTING.md) for CI guidance and bug priorities.
+
 Requires `.NET SDK 11.0.101` (pinned in `global.json`) and `Gsharp.NET.Sdk 0.6.85`:
 
 ```bash

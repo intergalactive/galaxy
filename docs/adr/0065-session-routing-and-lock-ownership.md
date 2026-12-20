@@ -1,0 +1,55 @@
+# ADR-0065: Session Routing and Lock Ownership
+
+- **Status:** Accepted
+- **Date:** 2026-12-20
+
+## Context
+
+Session requests must resolve to the correct in-process session even when the
+same public ID is reused. Lifecycle operations must serialize without blocking
+answers needed to settle already-admitted work.
+
+## Decision
+
+- Public and native IDs are ordinal, case-sensitive ASCII path segments. Create
+  allocates a lowercase UUIDv4 for an absent, null, or empty ID; lookup never
+  normalizes or generates an ID. A new root must match its public and native
+  IDs. An explicitly aliased registration keeps both IDs.
+- The engine owns both directions of the routing registry. Its existing
+  transaction gate coordinates route mutation with attachment changes; the map
+  uses the recursive-read lock from [ADR-0015](0015-concurrency-patterns-p6-to-p10.md).
+  Map guards are synchronous and never span a host callback or an await.
+  Async work carries a registry key and checks it at the point of mutation.
+  Updating a retained route descriptor keeps that key. Disposal reserves both
+  IDs until teardown and registration admissions finish.
+- Lifecycle locks are pinned by route registrations and by active or waiting
+  operations. Create can alias its request reservation to the final ID before
+  publishing the route. An occupied alias cannot be redirected to a different
+  lock. An authorized nested resume receives the parent operation explicitly;
+  the parent drains all counted nested resumes before releasing its guards.
+- Resume holds the dispatch barrier exclusively. Ordinary requests hold it
+  shared, after taking the lifecycle lock when required. Settlement methods
+  and forward event-log long polls bypass the barrier. A request rechecks
+  liveness after acquiring its guards. The session state lock and managed
+  settings mutex are separate; an event publisher must drop the state write
+  guard before publishing.
+- Active references and retention prevent ordinary retirement. A refused
+  retirement leaves admissions open and returns a release notification so the
+  caller can retry within its teardown deadline. Explicit scope disposal may
+  override retention but does not remove a route with admissions outstanding.
+
+## Alternatives Considered
+
+Removing a route before teardown would make stale continuations ambiguous.
+Using independent locks for request and public IDs would allow lifecycle work
+to overlap at publication. Making every request wait on the dispatch barrier
+could prevent the very callback or tool response that a resume is waiting for.
+
+## Consequences
+
+The registry key is available to the event core and cleanup consumers, and the
+session state lock supplies the bounded write path. Lifecycle RPC handlers can
+use the ID helpers and lifecycle operation API as they are registered. Until
+those handlers supply lifecycle metadata, the optional generation and route
+generation fields have no default policy; neither substitutes for the
+registry key.

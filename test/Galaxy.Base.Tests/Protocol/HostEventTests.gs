@@ -118,18 +118,12 @@ public class HostEventTests {
         await using let engine = process.OpenEngine(Launch())
         using let connection = engine.OpenConnection()
         let frames = Capture(connection)
-        let replacement = Char.ConvertFromUtf32(0xfffd)
-        using let existing = engine.OpenSession(CancellationToken.None, publicId: replacement)
-        for value in []char{char(0xd800), char(0xdc00)} {
-            let _ = Assert.Throws[ArgumentException]("publicId",
-                () -> engine.OpenSession(CancellationToken.None, publicId: String(value, 1)))
-        }
-        let supplementary = Char.ConvertFromUtf32(0x1f680)
-        using let session = engine.OpenSession(CancellationToken.None, publicId: supplementary)
+        using let existing = engine.OpenSession(CancellationToken.None, publicId: "alpha_1")
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "Alpha_1")
         using let attachment = connection.AttachSession(session)
         using let host = session.HostEvents.Register(false)
         Assert.True(session.TryPublishHostEvent("task_transition", JsonElement.Parse("1")))
-        Assert.Equal(supplementary, (await Next(frames)).GetProperty("scope").GetProperty("sessionId").GetString())
+        Assert.Equal("Alpha_1", (await Next(frames)).GetProperty("scope").GetProperty("sessionId").GetString())
     }
 
     @Fact

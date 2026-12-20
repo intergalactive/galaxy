@@ -21,11 +21,13 @@ internal class SessionAttachment : IDisposable {
     internal let Connection ConnectionScope
     internal let Session SessionScope
     internal let Borrowed bool
+    internal let Reference SessionRouteReference?
 
-    internal init(connection ConnectionScope, session SessionScope, borrowed bool) {
+    internal init(connection ConnectionScope, session SessionScope, borrowed bool, reference SessionRouteReference?) {
         Connection = connection
         Session = session
         Borrowed = borrowed
+        Reference = reference
     }
 
     internal prop IsAttached bool -> Connection.IsAttached(this)
@@ -484,7 +486,6 @@ internal class ConnectionScope : IDisposable {
 
     private func DispatchResolvedSession(method string, args JsonElement, session SessionScope, token CancellationToken) NativeDispatch {
         var bound BoundRoute
-        var lease AdmissionLease
         lock Engine.SessionGate {
             token.ThrowIfCancellationRequested()
             if closed { throw StructuredRequestException(RequestAdmission.Inactive(ConnectionId)) }
@@ -500,14 +501,26 @@ internal class ConnectionScope : IDisposable {
             }
             if route.Handler == nil { return NativeEngine(route.Metadata!!) }
             bound = route
+        }
+        return NativeResult(SessionDispatch.InvokeAsync[JsonElement](session, method, args, token,
+            () -> InvokeLeasedAsync(bound, method, session, args, token)))
+    }
+
+    private async func InvokeLeasedAsync(route BoundRoute, method string, session SessionScope, args JsonElement,
+                                        token CancellationToken) Task[JsonElement] {
+        var lease AdmissionLease
+        lock Engine.SessionGate {
+            token.ThrowIfCancellationRequested()
+            if closed { throw StructuredRequestException(RequestAdmission.Inactive(ConnectionId)) }
+            if let error = RequestAdmission.CheckShutdown(Engine.ShutdownPhase, this, method) {
+                throw StructuredRequestException(error)
+            }
+            if !Engine.IsSessionLiveLocked(session) {
+                throw StructuredRequestException(SessionPreparation.UnknownSession(method, session.PublicId))
+            }
             session.TouchActivityLocked()
             lease = session.TryLeaseRequest(false) ?? throw StructuredRequestException(RequestAdmission.ShuttingDown())
         }
-        return NativeResult(InvokeLeasedAsync(bound, session, args, token, lease))
-    }
-
-    private async func InvokeLeasedAsync(route BoundRoute, session SessionScope, args JsonElement,
-                                        token CancellationToken, lease AdmissionLease) Task[JsonElement] {
         using let held = lease
         let result = (route.Invoke(this, session, args, token) as NativeResult)!!
         return await result.Response.ConfigureAwait(false)
@@ -531,10 +544,14 @@ internal class ConnectionScope : IDisposable {
     }
 
     internal func AddAttachmentLocked(session SessionScope, borrowed bool) SessionAttachment {
-        let handle = SessionAttachment(this, session, borrowed)
-        if !attachments.TryAdd(session, handle) {
+        if attachments.ContainsKey(session) {
             throw InvalidOperationException("Session is already attached.")
         }
+        let reference = if borrowed || IsExtension { nil } else {
+            Engine.Routes.TryReference(session.Route!!.Key) ?? throw ObjectDisposedException("SessionScope")
+        }
+        let handle = SessionAttachment(this, session, borrowed, reference)
+        attachments.Add(session, handle)
         session.Attachments.Add(this)
         if !borrowed && CanOwnForCleanupLocked() { session.OrphanNotifiedLocked = false }
         session.HostEvents.RoutingChanged()
@@ -579,6 +596,7 @@ internal class ConnectionScope : IDisposable {
         lock Engine.SessionGate {
             if expected == nil || (attachments.TryGetValue(session, out let current) && Object.ReferenceEquals(current, expected)) {
                 if attachments.Remove(session, out let removed) {
+                    removed.Reference?.Dispose()
                     session.Attachments.Remove(this)
                     session.HostEvents.RoutingChanged()
                     if !removed.Borrowed && (CanOwnForCleanupLocked() || couldOwnAtClose) && IsOrphanedLocked(session) {
@@ -737,6 +755,7 @@ internal class ConnectionScope : IDisposable {
             pendingHostEvents.Clear()
             for entry in former {
                 try {
+                    entry.Reference?.Dispose()
                     entry.Session.Attachments.Remove(this)
                     entry.Session.HostEvents.RoutingChanged()
                 } catch (error Exception) {
@@ -771,7 +790,8 @@ internal class ConnectionScope : IDisposable {
 
     private func ReapOrphanOnCloseLocked(session SessionScope) {
         if !SupervisedHost && Engine.ShutdownPhase == RequestShutdownPhase.Running &&
-            Engine.LaunchConfiguration.KeepOwnerlessSessions <= TimeSpan.Zero {
+            Engine.LaunchConfiguration.KeepOwnerlessSessions <= TimeSpan.Zero &&
+            !Engine.Routes.HasReferences(session.Route!!.Key) {
             session.Dispose()
         }
     }

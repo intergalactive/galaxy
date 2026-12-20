@@ -125,6 +125,8 @@ public shared class InterfaceStrings {
         StringEntry("S02-022", "Session host effect not implemented."),
         StringEntry("S02-023", "runtime.shutdown cannot be called from inside work of the runtime it would shut down."),
         StringEntry.Alias(StringKeys.S03_001, StringKeys.S18_019),
+        StringEntry("S04-001", "Rejected session.create request with invalid sessionId: <id>", "",
+            []SlotBinding{SlotBinding("id", "id")}),
         StringEntry(StringKeys.S05_001, "Tool '<tool name>' does not exist.", "",
             []SlotBinding{SlotBinding("tool name", "tool name")}),
         StringEntry(StringKeys.S05_006, []string{"Request was aborted.", "Error: Request was aborted."}),
@@ -222,6 +224,8 @@ public shared class InterfaceStrings {
         StringEntry("SX-005", "Invalid <label> '<value>'. Supported values are: <values>.", "",
             []SlotBinding{SlotBinding("label", "label"), SlotBinding("value", "value"), SlotBinding("values", "values")}),
         StringEntry("SX-006", "Missing sessionId in <method> request", "", []SlotBinding{SlotBinding("method", "method")}),
+        StringEntry("SX-007", []string{"Rejected session.create request with invalid sessionId: <id>", "Invalid sessionId"},
+            "", []SlotBinding{SlotBinding("id", "id")}),
         StringEntry("SX-009", "Request <method> failed unexpectedly without providing any details.", "",
             []SlotBinding{SlotBinding("method", "method")}),
         StringEntry(StringKeys.SX_045, []string{

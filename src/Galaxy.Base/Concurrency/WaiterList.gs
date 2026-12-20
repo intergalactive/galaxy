@@ -298,7 +298,7 @@ public class LockOwnerScope : IDisposable {
             return frame
         }
 
-        internal func ResetForIndependentWork() IDisposable {
+        public func ResetForIndependentWork() IDisposable {
             let reset = ResetFrame(ambient.Value)
             ambient.Value = nil
             return reset

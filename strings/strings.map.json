@@ -335,6 +335,12 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "InterruptionAliasesShareResource"
   },
+  "S04-001": {
+    "sliceId": "P03.01",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.SessionKernelTests",
+    "testMethod": "CreateAndDeleteUseExactSessionIdErrors"
+  },
   "S05-001": {
     "sliceId": "P01.14",
     "testAssembly": "Galaxy.Runtime.Replay.Tests",
@@ -616,6 +622,12 @@
     "testAssembly": "Galaxy.Architecture.Tests",
     "testType": "Galaxy.Architecture.Tests.RequestPipelineTests",
     "testMethod": "SessionRequestsValidateAndStripTheirBindingBeforeInvocation"
+  },
+  "SX-007": {
+    "sliceId": "P03.01",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.SessionKernelTests",
+    "testMethod": "CreateAndDeleteUseExactSessionIdErrors"
   },
   "SX-009": {
     "sliceId": "P02.04",

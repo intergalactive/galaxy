@@ -30,7 +30,7 @@ internal shared class SessionPreparation {
             }
         }
 
-        let session = ownedSession ?? resolveSession(publicId)
+        let session = if SessionId.IsValid(publicId) { ownedSession ?? resolveSession(publicId) } else { nil }
         if session == nil {
             return SessionPreparationResult(nil, UnknownSession(request.Method, publicId))
         }
@@ -40,7 +40,7 @@ internal shared class SessionPreparation {
     internal func ReadPublicId(parameters JsonElement) string? {
         if parameters.ValueKind == JsonValueKind.Object &&
            parameters.TryGetProperty("sessionId", out let binding) && binding.ValueKind == JsonValueKind.String {
-            return binding.GetString()
+            return SessionId.ReadString(binding)
         }
         return nil
     }

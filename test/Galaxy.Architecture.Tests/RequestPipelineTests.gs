@@ -453,7 +453,7 @@ public class RequestPipelineTests {
         }, clock: clock)
         using let connection = engine.OpenConnection()
         using let session = engine.OpenSession(CancellationToken.None, publicId: "public", nativeId: "native",
-            mirroredState: JsonElement.Parse("\"native-state\""))
+            mirroredState: JsonElement.Parse("\"native-state\""), allowNativeAlias: true)
         clock.Advance(TimeSpan.FromSeconds(1))
         let initialActivity = session.LastActivity
 
@@ -728,6 +728,43 @@ public class RequestPipelineTests {
         using let connection = engine.OpenConnection()
         let replies = await PlayAsync(connection, []string{RequestBody("1", method)})
         Error(Assert.Single[JsonElement](replies), "1", -32042, "fixture detail", data)
+    }
+
+    @Fact
+    public async func SettlementBypassesAnExclusiveResumeButOrdinaryDispatchWaits() Task {
+        let answer = "session.tools.handlePendingToolCall"
+        let ordinary = "fixture.guarded"
+        let routes = []NativeContractRoute{Route(answer, "session"), Route(ordinary, "session")}
+        let resumed = Signal()
+        let release = Signal()
+        await using let engine = Open(routes, registry -> {
+            for route in routes {
+                registry.RegisterSession(route.WireName, (_, _, _) -> Task.FromResult(JsonElement.Parse("true")))
+            }
+        })
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "public")
+        using let connection = engine.OpenConnection()
+        using let direct = engine.OpenDirectConnection()
+        await using let host = WireHost(connection)
+        let resume = engine.Routes.Lifecycle.RunSessionAsync[bool]("public", true, false, async (_) -> {
+            resumed.SetResult()
+            await release.Task
+            return true
+        }, CancellationToken.None)
+        await resumed.Task.WaitAsync(HangLimit)
+        let pending = Assert.IsType[NativeResult](direct.Dispatch(
+            ordinary, default(JsonElement), session, CancellationToken.None)).Response
+        try {
+            Assert.False(pending.IsCompleted)
+            await host.SendAsync(RequestBody("2", answer, "{\"sessionId\":\"public\"}"))
+            let reply = await host.ReadAsync()
+            Assert.Equal(2, reply.GetProperty("id").GetInt32())
+            Assert.True(reply.GetProperty("result").GetBoolean())
+        } finally {
+            release.SetResult()
+            let _ = await resume.WaitAsync(HangLimit)
+        }
+        Assert.True((await pending.WaitAsync(HangLimit)).GetBoolean())
     }
 
     @Theory

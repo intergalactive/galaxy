@@ -540,7 +540,7 @@ public class RunnerTests {
             "\"steps\":[{\"op\":\"client.ping\",\"args\":{\"echo\":7},\"expect\":{\"result\":8}}]," +
             "\"peer\":{\"incarnations\":[[],[],[]]}}")
         using let peer = PeerRunSession(PeerLaunchOptions(DriverPath(), nil), scenario, directory.Path)
-        let log = PeerResultLog(peer.VerdictsDirectory, clock)
+        let log = PeerResultLog(peer.VerdictsDirectory)
         await log.WriteStartedAsync(0)
         await log.WriteStartedAsync(1)
         await log.WriteFailedAsync(0)
@@ -576,7 +576,7 @@ public class RunnerTests {
     @InlineData(-1)
     @InlineData(0)
     @InlineData(1)
-    public async func PeerVerdictMustBePublishedByCutoff(offsetTicks int32) Task {
+    public async func PeerVerdictMustBeObservedByCutoff(offsetTicks int32) Task {
         using let directory = TestTempDirectory("conformance-peer-cutoff")
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
         let clock = ManualTimeProvider()
@@ -585,34 +585,22 @@ public class RunnerTests {
         let scenario = SuiteJson.Parse("{\"id\":\"grace-cutoff\",\"title\":\"peer verdict cutoff\",\"tier\":\"wire\"," +
             "\"steps\":[{\"op\":\"client.ping\",\"args\":{\"echo\":7},\"expect\":{\"result\":7}}],\"peer\":[{\"exit\":{\"code\":0}}]}")
         using let peer = PeerRunSession(PeerLaunchOptions(DriverPath(), nil), scenario, directory.Path)
-        let log = PeerResultLog(peer.VerdictsDirectory, clock)
+        let log = PeerResultLog(peer.VerdictsDirectory)
         await log.WriteStartedAsync(0)
         let armed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        let cleanupEntered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        let releaseCleanup = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseObservation = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let start = clock.GetTimestamp()
-        let driver = DriverProcess(child, clock, grace -> {
-            let _ = cleanupEntered.TrySetResult()
-            return TerminateAfterGateAsync(child, grace, releaseCleanup.Task)
-        }, beforeTerminate: () -> {
-            let wait = runner.AwaitPeerCompletionAsync(peer, start, watchdog.Token, _ -> Task.FromResult(true))
+        let driver = DriverProcess(child, clock, beforeTerminate: () -> {
             let _ = armed.TrySetResult()
-            return wait
+            return ObserveAfterGateAsync(runner, peer, clock, start, releaseObservation.Task, watchdog.Token)
         })
         let retained = RetainedDrivers()
         let run = runner.RunDriverAsync(driver, scenario, directory.Path, start, retained, watchdog.Token, peer)
         try {
             await armed.Task.WaitAsync(watchdog.Token)
-            clock.Advance(Execution.Budget() + TimeSpan.FromTicks(offsetTicks))
-            if offsetTicks >= 0 {
-                await cleanupEntered.Task.WaitAsync(watchdog.Token)
-            }
             await log.WriteCompletedAsync(0, 0)
-            if offsetTicks < 0 {
-                clock.Advance(TimeSpan.FromTicks(-offsetTicks))
-            }
-            await cleanupEntered.Task.WaitAsync(watchdog.Token)
-            releaseCleanup.SetResult()
+            clock.Advance(Execution.Budget() + TimeSpan.FromTicks(offsetTicks))
+            releaseObservation.SetResult()
             let result = await run.WaitAsync(watchdog.Token)
             Assert.Null(result.Error)
             if offsetTicks <= 0 {
@@ -621,16 +609,21 @@ public class RunnerTests {
                 Assert.Equal("peer incarnation 0: verdict published after the scenario deadline", result.Failure)
             }
         } finally {
-            let _ = releaseCleanup.TrySetResult()
+            let _ = releaseObservation.TrySetResult()
             watchdog.Cancel()
             let _ = await run
             await retained.FinishAsync()
         }
     }
 
-    private async func TerminateAfterGateAsync(child ProcessContainment, grace TimeSpan, gate Task) Task {
-        await gate
-        await child.TerminateAsync(grace)
+    private async func ObserveAfterGateAsync(runner ScenarioRunner, peer PeerRunSession, clock ManualTimeProvider,
+                                             start int64, gate Task, token CancellationToken) Task {
+        await gate.WaitAsync(token)
+        await runner.AwaitPeerCompletionAsync(peer, start, token, _ -> {
+            // The on-time observation must survive both a later scan and final verification.
+            clock.Advance(TimeSpan.FromTicks(2))
+            return Task.FromResult(false)
+        })
     }
 
     @Fact

@@ -29,6 +29,8 @@ public class PeerRunSession : IDisposable {
 
     private let ownedDirectory string?
     private let stateGate Object = Object()
+    // The grace loop owns observations until cleanup joins it.
+    private let verdictObservations Dictionary[string, int64] = Dictionary[string, int64](StringComparer.Ordinal)
     private var disposed int32 = 0
     private var outcomesEnded bool = false
 
@@ -137,11 +139,15 @@ public class PeerRunSession : IDisposable {
         }
     }
 
-    internal func Verify(hadDriverError bool, cutoff int64) string? {
+    internal func ObserveVerdicts(clock TimeProvider) {
+        ReadVerdicts(Dictionary[int32, bool](), Dictionary[int32, bool](), List[string](), clock)
+    }
+
+    internal func Verify(hadDriverError bool, clock TimeProvider, cutoff int64) string? {
         let started = Dictionary[int32, bool]()
         let completed = Dictionary[int32, bool]()
         let failures = List[string]()
-        ReadVerdicts(started, completed, failures, cutoff)
+        ReadVerdicts(started, completed, failures, clock, cutoff)
         return VerifyVerdicts(hadDriverError, started, completed, failures)
     }
 
@@ -192,6 +198,7 @@ public class PeerRunSession : IDisposable {
         started Dictionary[int32, bool],
         completed Dictionary[int32, bool],
         failures List[string],
+        observationClock TimeProvider? = nil,
         cutoff int64? = nil
     ) {
         if !Directory.Exists(VerdictsDirectory) {
@@ -255,16 +262,21 @@ public class PeerRunSession : IDisposable {
             }
             let label = if idx >= 0 { "peer incarnation $idx" } else { "peer startup" }
             let failure = if idx >= 0 { "$label: script failed" } else { "peer startup failed" }
-            if let deadline = cutoff {
-                let diagnostic = if status == "failed" { failure + "; " } else { "" }
-                if !entry.TryGetProperty("publishedAt", out let field) || field.ValueKind != JsonValueKind.Number ||
-                   !field.TryGetInt64(out let publishedAt) {
-                    failures.Add("$diagnostic$label: verdict publication time is missing or invalid")
-                    continue
+            if let clock = observationClock {
+                // A 'started' record is replaced in place; only a terminal record
+                // establishes the observation time for this file.
+                if !verdictObservations.TryGetValue(file, out var observedAt) {
+                    observedAt = clock.GetTimestamp()
+                    verdictObservations.Add(file, observedAt)
                 }
-                if publishedAt > deadline {
-                    failures.Add("$diagnostic$label: verdict published after the scenario deadline")
-                    continue
+                if let deadline = cutoff {
+                    if observedAt > deadline {
+                        if status == "failed" {
+                            failures.Add(failure)
+                        }
+                        failures.Add("$label: verdict published after the scenario deadline")
+                        continue
+                    }
                 }
             }
             if status == "failed" {

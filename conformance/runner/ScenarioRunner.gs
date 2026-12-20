@@ -121,6 +121,7 @@ public class ScenarioRunner {
         // before execution returns to the runner to signal EOF.
         session.SignalEndOfScenario()
         let cutoff = PeerCutoff(start)
+        session.ObserveVerdicts(clock)
         let remaining = clock.GetElapsedTime(clock.GetTimestamp(), cutoff)
         if remaining <= TimeSpan.Zero {
             return
@@ -129,14 +130,20 @@ public class ScenarioRunner {
         using let deadline = CancellationTokenSource(TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds)), clock)
         using let linked = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, token)
         using let snapshots = PeriodicTimer(TimeSpan.FromMilliseconds(25), clock)
-        while !linked.IsCancellationRequested && clock.GetTimestamp() < cutoff {
-            // Each peer publishes its verdict before exiting. Ignore unlaunched
-            // incarnations here: the remaining steps may never have started them.
-            let live = await hasLiveProcesses(linked.Token).ConfigureAwait(false)
-            if clock.GetTimestamp() >= cutoff || !live {
-                return
+        try {
+            while !linked.IsCancellationRequested && clock.GetTimestamp() < cutoff {
+                // Each peer publishes its verdict before exiting. Ignore unlaunched
+                // incarnations here: the remaining steps may never have started them.
+                let live = await hasLiveProcesses(linked.Token).ConfigureAwait(false)
+                if clock.GetTimestamp() >= cutoff || !live {
+                    return
+                }
+                let _ = await snapshots.WaitForNextTickAsync(linked.Token).ConfigureAwait(false)
+                session.ObserveVerdicts(clock)
             }
-            let _ = await snapshots.WaitForNextTickAsync(linked.Token).ConfigureAwait(false)
+        } finally {
+            // Catch verdicts that arrived during the last containment observation.
+            session.ObserveVerdicts(clock)
         }
     }
 
@@ -155,7 +162,7 @@ public class ScenarioRunner {
         } else { result.Error }
         var failure = result.Failure
         if let session = peerSession {
-            let peerFailure = DriverProcess.Combine(stateFailure, session.Verify(error != nil || failure != nil, PeerCutoff(start)))
+            let peerFailure = DriverProcess.Combine(stateFailure, session.Verify(error != nil || failure != nil, clock, PeerCutoff(start)))
             if let detail = peerFailure {
                 if error == nil {
                     failure = DriverProcess.Combine(failure, detail)

@@ -212,15 +212,9 @@ public shared class IncarnationStore {
 
 public class PeerResultLog {
     private let verdictsDir string
-    private let clock TimeProvider
 
-    public convenience init(verdictsDir string) {
-        init(verdictsDir, TimeProvider.System)
-    }
-
-    internal init(verdictsDir string, clock TimeProvider) {
+    public init(verdictsDir string) {
         this.verdictsDir = Path.GetFullPath(verdictsDir)
-        this.clock = clock
     }
 
     shared {
@@ -236,26 +230,19 @@ public class PeerResultLog {
     }
 
     public func WriteCompletedAsync(incarnation int32, exitCode int32) Task {
-        return WriteTerminalAsync(VerdictFilePath(incarnation), incarnation, "ok", exitCode, nil)
+        return WriteAtomicAsync(VerdictFilePath(incarnation), EncodeVerdict(incarnation, "ok", exitCode, nil))
     }
 
     public func WriteFailedAsync(incarnation int32) Task {
-        return WriteTerminalAsync(VerdictFilePath(incarnation), incarnation, "failed", nil, "scriptFailed")
+        return WriteAtomicAsync(VerdictFilePath(incarnation), EncodeVerdict(incarnation, "failed", nil, "scriptFailed"))
     }
 
     public func WriteStartupFailureAsync() Task {
         let path = Path.Combine(verdictsDir, "startup-${Environment.ProcessId}-${Guid.NewGuid():N}.verdict.json")
-        return WriteTerminalAsync(path, -1, "failed", nil, "startupFailed")
+        return WriteAtomicAsync(path, EncodeVerdict(-1, "failed", nil, "startupFailed"))
     }
 
-    private async func WriteTerminalAsync(path string, incarnation int32, status string, exitCode int32?, reason string?) Task {
-        // Timestamp only after the outcome is visible. A stalled or retried rename
-        // must not give an unpublished outcome an earlier timestamp.
-        let publishedAt = await WriteAtomicAsync(path, EncodeVerdict(incarnation, status, exitCode, reason)).ConfigureAwait(false)
-        let _ = await WriteAtomicAsync(path, EncodeVerdict(incarnation, status, exitCode, reason, publishedAt)).ConfigureAwait(false)
-    }
-
-    private func EncodeVerdict(incarnation int32, status string, exitCode int32?, reason string?, publishedAt int64? = nil) []uint8 {
+    private func EncodeVerdict(incarnation int32, status string, exitCode int32?, reason string?) []uint8 {
         using let ms = MemoryStream()
         using let writer = Utf8JsonWriter(ms)
         writer.WriteStartObject()
@@ -267,9 +254,6 @@ public class PeerResultLog {
         if let category = reason {
             writer.WriteString("reason", category)
         }
-        if let timestamp = publishedAt {
-            writer.WriteNumber("publishedAt", timestamp)
-        }
         writer.WriteEndObject()
         writer.Flush()
         ms.WriteByte(10)
@@ -278,7 +262,7 @@ public class PeerResultLog {
 
     // Write each incarnation's verdict to its own file via temp+flush+move so concurrent
     // incarnations never overwrite or interleave each other's records on any OS.
-    private async func WriteAtomicAsync(targetPath string, bytes []uint8) Task[int64] {
+    private async func WriteAtomicAsync(targetPath string, bytes []uint8) Task {
         let _ = Directory.CreateDirectory(verdictsDir)
         let tempPath = Path.Combine(verdictsDir, ".${Path.GetFileName(targetPath)}.${Guid.NewGuid():N}.tmp")
         try {
@@ -297,7 +281,7 @@ public class PeerResultLog {
         while true {
             try {
                 File.Move(tempPath, targetPath, true)
-                return clock.GetTimestamp()
+                return
             } catch (IOException) {
                 if DateTimeOffset.UtcNow >= deadline {
                     try { if File.Exists(tempPath) { File.Delete(tempPath) } } catch (Exception) { }

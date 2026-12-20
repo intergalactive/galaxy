@@ -5,9 +5,9 @@ import System.Collections.Generic
 import System.Diagnostics
 import System.Globalization
 import System.IO
+import System.Runtime.InteropServices
 import System.Text.RegularExpressions
 import System.Threading
-import System.Threading.Tasks
 
 internal class ProcessLogFiles {
     internal const SegmentBytes int32 = 10 * 1024 * 1024
@@ -17,13 +17,11 @@ internal class ProcessLogFiles {
     private let directory string
     private let lockDelay Action[TimeSpan]
     private let inheritedPath string?
-    private let initialized TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-    private var activePath string? = nil
-    internal prop ActivePath string -> activePath ?? throw DirectoryNotFoundException()
-    internal prop Initialization Task -> initialized.Task
+    internal let ActivePath string
+    internal prop DirectoryPath string -> directory
 
     internal init(dataDirectory string, logDirectory string?, inheritedPath string?, clock TimeProvider,
-                  lockDelay Action[TimeSpan]? = nil, createDirectory bool = true) {
+                  lockDelay Action[TimeSpan]? = nil) {
         if !Directory.Exists(dataDirectory) {
             throw DirectoryNotFoundException()
         }
@@ -32,34 +30,12 @@ internal class ProcessLogFiles {
         this.lockDelay = lockDelay ?? WaitForDirectoryLock
         directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(
             if string.IsNullOrEmpty(logDirectory) { Path.Combine(dataDirectory, "logs") } else { logDirectory }))
-        if createDirectory {
-            if OperatingSystem.IsWindows() {
-                let _ = Directory.CreateDirectory(directory)
-            } else {
-                let _ = Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
-            }
-        }
-        if !TryInitialize() && createDirectory { throw DirectoryNotFoundException() }
+        EnsureDirectory(directory)
+        ActivePath = Initialize()
     }
 
-    private func ValidateDirectory() bool {
-        var current FileAttributes?
-        try {
-            current = Attributes(directory)
-        } catch (DirectoryNotFoundException) {
-            return false
-        }
-        guard let attributes = current else { return false }
-        if (attributes & FileAttributes.ReparsePoint) != 0 {
-            throw IOException("The log directory must not be a link.")
-        }
-        if (attributes & FileAttributes.Directory) == 0 { throw IOException("The log directory is not a directory.") }
-        return true
-    }
-
-    private func TryInitialize() bool {
-        if activePath != nil { return true }
-        if !ValidateDirectory() { return false }
+    private func Initialize() string {
+        if !ValidateDirectory(directory) { throw DirectoryNotFoundException() }
         using let held = LockDirectoryWithRetry()
         let inherited = InheritedPath(inheritedPath)
         let now = clock.GetUtcNow()
@@ -74,16 +50,13 @@ internal class ProcessLogFiles {
             using let stream = Open(path, if Attributes(path) == nil { FileMode.CreateNew } else { FileMode.Append }, FileShare.Read)
         }
         File.SetLastWriteTimeUtc(path, now.UtcDateTime)
-        activePath = path
-        initialized.SetResult()
-        return true
+        return path
     }
 
     internal func Append(batch ReadOnlySpan[uint8]) {
         if batch.IsEmpty { return }
         if batch.Length > SegmentBytes { throw ArgumentOutOfRangeException(nameof(batch)) }
         lock gate {
-            if !TryInitialize() { throw DirectoryNotFoundException() }
             using let held = LockDirectoryWithRetry()
             let attributes = Attributes(ActivePath)
             if attributes != nil {
@@ -103,7 +76,6 @@ internal class ProcessLogFiles {
 
     internal func Heartbeat() {
         lock gate {
-            if activePath == nil { return }
             using let held = LockDirectory()
             if let attributes = Attributes(ActivePath) {
                 EnsureRegular(ActivePath, attributes)
@@ -113,60 +85,7 @@ internal class ProcessLogFiles {
     }
 
     internal func Prune(pidAlive Func[int32, bool]) {
-        lock gate {
-            try {
-                if !ValidateDirectory() { return }
-                using let held = LockDirectory()
-                PruneLocked(pidAlive)
-            } catch (Exception) {
-                // Retention must never prevent logging or startup.
-            }
-        }
-    }
-
-    private func PruneLocked(pidAlive Func[int32, bool]) {
-        let now = clock.GetUtcNow().UtcDateTime
-        let files = List[LogEntry]()
-        let protectedOwners = HashSet[string](StringComparer.Ordinal)
-        let liveness = Dictionary[int32, bool]()
-        // Recheck before enumeration; #146 tracks directory-relative, no-follow pruning.
-        if !ValidateDirectory() { return }
-        for path in Directory.EnumerateFiles(directory, "process-*.log") {
-            let match = names.Match(Path.GetFileName(path))
-            if !IsCanonical(match) { continue }
-            try {
-                let attributes = File.GetAttributes(path)
-                EnsureRegular(path, attributes)
-                let entry = LogEntry(path, match.Groups["owner"].Value, match.Groups["sidecar"].Success,
-                    match.Groups["archive"].Success, File.GetLastWriteTimeUtc(path))
-                files.Add(entry)
-                if !entry.Archive && !entry.Sidecar && now - entry.Modified <= TimeSpan.FromHours(1) {
-                    let pidText = match.Groups["pid"].Value
-                    var alive = pidText == "unknown"
-                    if !alive && int32.TryParse(pidText, NumberStyles.None, CultureInfo.InvariantCulture, out let pid) {
-                        if !liveness.TryGetValue(pid, out alive) {
-                            alive = pidAlive(pid)
-                            liveness.Add(pid, alive)
-                        }
-                    }
-                    if alive { let _ = protectedOwners.Add(entry.Owner) }
-                }
-            } catch (Exception) {}
-        }
-        files.Sort((a, b) -> {
-            let order = b.Modified.CompareTo(a.Modified)
-            return if order != 0 { order } else { StringComparer.Ordinal.Compare(a.Path, b.Path) }
-        })
-        var kept = 0
-        for entry in files {
-            if !entry.Archive && protectedOwners.Contains(entry.Owner) {
-                kept++
-            } else if now - entry.Modified > TimeSpan.FromDays(7) || kept >= 50 {
-                try { File.Delete(entry.Path) } catch (Exception) {}
-            } else {
-                kept++
-            }
-        }
+        lock gate { PruneDirectory(directory, clock, pidAlive) }
     }
 
     private func InheritedPath(value string?) string? {
@@ -216,6 +135,100 @@ internal class ProcessLogFiles {
     }
 
     shared {
+        internal func EnsureDirectory(directory string) {
+            if ValidateDirectory(directory) { return }
+            let created = if OperatingSystem.IsWindows() {
+                CreateDirectoryWindows(directory, IntPtr.Zero) != 0
+            } else { CreateDirectoryUnix(directory, 0x1C0) == 0 } // 0700
+            let error = Marshal.GetLastPInvokeError()
+            if !created && !ValidateDirectory(directory) {
+                throw IOException("Cannot create log directory '$directory' (OS error $error).")
+            }
+        }
+
+        private func ValidateDirectory(directory string) bool {
+            var current FileAttributes?
+            try {
+                current = Attributes(directory)
+            } catch (DirectoryNotFoundException) {
+                return false
+            }
+            guard let attributes = current else { return false }
+            if (attributes & FileAttributes.ReparsePoint) != 0 {
+                throw IOException("The log directory must not be a link.")
+            }
+            if (attributes & FileAttributes.Directory) == 0 { throw IOException("The log directory is not a directory.") }
+            return true
+        }
+
+        internal func PruneDirectory(directory string, clock TimeProvider, pidAlive Func[int32, bool]) {
+            try {
+                if !ValidateDirectory(directory) { return }
+                using let held = Open(Path.Combine(directory, ".galaxy-log.lock"), FileMode.OpenOrCreate, FileShare.None)
+                PruneLocked(directory, clock.GetUtcNow().UtcDateTime, pidAlive)
+            } catch (Exception) {
+                // Retention must never prevent logging or startup.
+            }
+        }
+
+        private func PruneLocked(directory string, now DateTime, pidAlive Func[int32, bool]) {
+            let files = List[LogEntry]()
+            let owners = HashSet[string](StringComparer.Ordinal)
+            let protectedOwners = HashSet[string](StringComparer.Ordinal)
+            let liveness = Dictionary[int32, bool]()
+            // Recheck before enumeration; #146 tracks directory-relative, no-follow pruning.
+            if !ValidateDirectory(directory) { return }
+            for path in Directory.EnumerateFiles(directory, "process-*.log") {
+                let match = names.Match(Path.GetFileName(path))
+                if !IsCanonical(match) { continue }
+                try {
+                    let attributes = File.GetAttributes(path)
+                    EnsureRegular(path, attributes)
+                    let owner = match.Groups["owner"].Value
+                    let sidecar = match.Groups["sidecar"]
+                    let entry = LogEntry(path, owner, sidecar.Value.StartsWith("-ext-", StringComparison.Ordinal),
+                        match.Groups["archive"].Success, File.GetLastWriteTimeUtc(path), match.Groups["pid"].Value)
+                    files.Add(entry)
+                    if !entry.Archive && !sidecar.Success {
+                        let _ = owners.Add(owner)
+                        if IsLive(entry, now, liveness, pidAlive) { let _ = protectedOwners.Add(owner) }
+                    }
+                } catch (Exception) {}
+            }
+            files.Sort((a, b) -> {
+                let order = b.Modified.CompareTo(a.Modified)
+                return if order != 0 { order } else { StringComparer.Ordinal.Compare(a.Path, b.Path) }
+            })
+            var kept = 0
+            for entry in files {
+                if !entry.Archive && (protectedOwners.Contains(entry.Owner) ||
+                    (entry.ExtensionSidecar && !owners.Contains(entry.Owner) && IsLive(entry, now, liveness, pidAlive))) {
+                    kept++
+                } else if now - entry.Modified > TimeSpan.FromDays(7) || kept >= 50 {
+                    try { File.Delete(entry.Path) } catch (Exception) {}
+                } else {
+                    kept++
+                }
+            }
+        }
+
+        private func IsLive(entry LogEntry, now DateTime, liveness Dictionary[int32, bool], pidAlive Func[int32, bool]) bool {
+            if now - entry.Modified > TimeSpan.FromHours(1) { return false }
+            if entry.Pid == "unknown" { return true }
+            let pid = int32.Parse(entry.Pid, CultureInfo.InvariantCulture)
+            if !liveness.TryGetValue(pid, out var alive) {
+                alive = pidAlive(pid)
+                liveness.Add(pid, alive)
+            }
+            return alive
+        }
+
+        @DllImport("System.Native", EntryPoint: "SystemNative_MkDir", CharSet: CharSet.Ansi, SetLastError: true)
+        private func CreateDirectoryUnix(path string, mode int32) int32;
+
+        @DllImport("kernel32.dll", EntryPoint: "CreateDirectoryW", CharSet: CharSet.Unicode, ExactSpelling: true, SetLastError: true)
+        private func CreateDirectoryWindows(path string, securityAttributes IntPtr) int32;
+
         private func WaitForDirectoryLock(delay TimeSpan) { Thread.Sleep(delay) }
 
         private let names Regex = Regex(
@@ -272,4 +285,4 @@ internal class ProcessLogFiles {
     }
 }
 
-internal data class LogEntry(Path string, Owner string, Sidecar bool, Archive bool, Modified DateTime)
+internal data class LogEntry(Path string, Owner string, ExtensionSidecar bool, Archive bool, Modified DateTime, Pid string)

@@ -140,6 +140,9 @@ public shared class LaunchArguments {
         if logLevel != nil && (level == nil || logLevel == "default") {
             return (nil, LaunchDiagnostic("S01-074", "value", logLevel), nil)
         }
+        if !string.IsNullOrEmpty(logDir) && !Path.IsPathFullyQualified(logDir) {
+            return (nil, LaunchDiagnostic("S01-075"), nil)
+        }
         return (LaunchConfiguration(absoluteData, configs,
             proxyMode: if proxyMode == "ambient" { ProxyMode.Ambient } else { ProxyMode.Environment },
             logLevel: level, logDirectory: logDir, offline: offline, offlineAllowedHosts: allowedHosts), nil, level)

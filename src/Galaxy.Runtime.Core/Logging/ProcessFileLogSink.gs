@@ -19,21 +19,20 @@ internal class ProcessFileLogSink {
     private let files ProcessLogFiles
     private let clock TimeProvider
     private let dropped Action
-    private let queue Channel[string] = Channel.CreateBounded[string](BoundedChannelOptions(256))
+    private let queue Channel[(string?, TaskCompletionSource?)] =
+        Channel.CreateBounded[(string?, TaskCompletionSource?)](BoundedChannelOptions(256))
     private let worker Task
     private let prune Task
     private let heartbeat ITimer
     private var queuedChars int64
-    private var retentionActive bool
-
-    internal init(files ProcessLogFiles, clock TimeProvider, dropped Action, pidAlive Func[int32, bool],
-                  activation Task[bool]? = nil) {
+    internal init(files ProcessLogFiles, clock TimeProvider, dropped Action, startPruning Func[Task]? = nil) {
         this.files = files
         this.clock = clock
         this.dropped = dropped
         heartbeat = clock.CreateTimer((_) -> Touch(), nil, heartbeatInterval, heartbeatInterval)
         worker = HostEventWorkers.Start(() -> Task.Run(DrainAsync))
-        prune = HostEventWorkers.Start(() -> Task.Run(() -> PruneWhenActiveAsync(pidAlive, activation)))
+        if startPruning != nil { prune = startPruning() }
+        else { prune = Task.CompletedTask }
     }
 
     internal prop ActivePath string -> files.ActivePath
@@ -46,7 +45,7 @@ internal class ProcessFileLogSink {
         } else { line }
         let length = int64(candidate.Length)
         let total = Interlocked.Add(ref queuedChars, length)
-        if total <= 2 * ProcessLogFiles.SegmentBytes && queue.Writer.TryWrite(candidate) { return true }
+        if total <= 2 * ProcessLogFiles.SegmentBytes && queue.Writer.TryWrite((candidate, nil)) { return true }
         let _ = Interlocked.Add(ref queuedChars, -length)
         return false
     }
@@ -57,19 +56,22 @@ internal class ProcessFileLogSink {
         return Task.WhenAll(worker, prune)
     }
 
-    private func Touch() {
-        if !Volatile.Read(in retentionActive) { return }
-        try { files.Heartbeat() } catch (Exception) {}
+    internal async func FlushAsync() Task {
+        let flushed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let accepted = queue.Writer.WriteAsync((nil, flushed))
+        try {
+            await accepted.ConfigureAwait(false)
+        } catch (ChannelClosedException) {
+            // The worker still drains all queued records when the writer is closed.
+        }
+        let next = Task.WhenAny(flushed.Task, worker)
+        let finished = await next.ConfigureAwait(false)
+        await finished.ConfigureAwait(false)
+        await prune.ConfigureAwait(false)
     }
 
-    private async func PruneWhenActiveAsync(pidAlive Func[int32, bool], activation Task[bool]?) Task {
-        if activation != nil && !await activation.ConfigureAwait(false) { return }
-        let initialized = files.Initialization
-        // Stopping a sink that never appended must not wait for a directory to appear.
-        let completed = await Task.WhenAny(initialized, worker).ConfigureAwait(false)
-        if Object.ReferenceEquals(completed, worker) && !initialized.IsCompletedSuccessfully { return }
-        Volatile.Write(ref retentionActive, true)
-        files.Prune(pidAlive)
+    private func Touch() {
+        try { files.Heartbeat() } catch (Exception) {}
     }
 
     private async func DrainAsync() Task {
@@ -78,11 +80,17 @@ internal class ProcessFileLogSink {
             using let batch = MemoryStream()
             var overflow = false
             var count = 0
+            var barrier TaskCompletionSource? = nil
             while true {
-                if queue.Reader.TryRead(out let line) {
-                    let _ = Interlocked.Add(ref queuedChars, -int64(line.Length))
+                if queue.Reader.TryRead(out let entry) {
+                    let (line, flush) = entry
+                    if flush != nil {
+                        barrier = flush
+                        break
+                    }
+                    let _ = Interlocked.Add(ref queuedChars, -int64(line!!.Length))
                     if !overflow {
-                        overflow = !TryAddLine(batch, line, ref count)
+                        overflow = !TryAddLine(batch, line!!, ref count)
                         if !overflow { count++ }
                     }
                     if overflow { dropped() }
@@ -98,6 +106,7 @@ internal class ProcessFileLogSink {
             } catch (Exception) {
                 for var i = 0; i < count; i++ { dropped() }
             }
+            barrier?.SetResult()
         }
     }
 

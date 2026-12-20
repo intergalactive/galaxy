@@ -44,7 +44,8 @@ public class EmbeddedHostStartTests {
             ("S01-047", []string{dataArg, "--proxy-mode=loud", "--offline-allow-host=example.org"}, "invalid --proxy-mode 'loud'; expected environment or ambient"),
             ("S01-062", []string{dataArg, "--offline-allow-host=example.org", "--log-level=loud"}, "invalid --offline-allow-host 'example.org'; it needs --offline and a host name or IP literal with an optional port"),
             ("S01-062", []string{dataArg, "--offline", "--offline-allow-host=[::1]:65536", "--log-level=loud"}, "invalid --offline-allow-host '[::1]:65536'; it needs --offline and a host name or IP literal with an optional port"),
-            ("S01-074", []string{dataArg, "--log-level=loud"}, "invalid --log-level 'loud'; expected none, error, warn, info, debug or trace")
+            ("S01-074", []string{dataArg, "--log-level=loud", "--log-dir=relative"}, "invalid --log-level 'loud'; expected none, error, warn, info, debug or trace"),
+            ("S01-075", []string{dataArg, "--log-dir=relative"}, "--log-dir requires an absolute path")
         }
         let before = TreeDigest(data)
         let process = NewProcess()
@@ -137,46 +138,81 @@ public class EmbeddedHostStartTests {
         Assert.Null(process.FindHost(engine.HostId))
     }
 
-    @Fact
-    public async func EngineConstructionFailurePreservesLoggingAndAllowsFileLoggingOnRetry() Task {
-        using let temp = TestTempDirectory("embedded-construction-failure")
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func OverlappingStartsPublishTheFirstSuccessfulLoggingSettings(firstFails bool) Task {
+        using let temp = TestTempDirectory("embedded-start-overlap")
         let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let firstPath = temp.ChildPath("first")
+        let secondPath = temp.ChildPath("second")
+        using let releaseFirst = ManualResetEventSlim()
+        using let releaseSecond = ManualResetEventSlim()
+        let firstEntered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let secondEntered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         var attempts = 0
         let process = ProcessScope(HostScopeFixture.CreateRegistry(RuntimeCore.CreateStandaloneHostProtocolEngine(),
             StartRegistrar(() -> {
-                attempts++
-                if attempts == 1 { throw InvalidOperationException("injected engine failure") }
+                if Interlocked.Increment(ref attempts) == 1 {
+                    firstEntered.SetResult()
+                    if !releaseFirst.Wait(limit) { throw TimeoutException("first start gate") }
+                    if firstFails { throw InvalidOperationException("injected engine failure") }
+                } else {
+                    secondEntered.SetResult()
+                    if !releaseSecond.Wait(limit) { throw TimeoutException("second start gate") }
+                }
             })))
         using let errors = StringWriter()
-        Assert.Equal(0U, await Start(process, []string{"--data-dir=$data", "--log-level=error"}, errors,
-            options: EmbeddedHostStart.FileLoggingOption))
-        Assert.Equal("Failed to configure standalone runtime: injected engine failure" + Environment.NewLine, errors.ToString())
-        Assert.Null(process.FindServer(1U))
-        Assert.Null(process.FindHost(1U))
-        using let processLog = StringWriter()
-        Assert.True(process.Logging.TryRegisterStderr(processLog))
-        process.Logging.Write(RuntimeLogLevel.Info, "embedded.test", "prior info ceiling remains")
+        let first = Start(process, []string{"--data-dir=$data", "--log-level=debug", "--log-dir=$firstPath"}, errors,
+            options: EmbeddedHostStart.FileLoggingOption)
+        var firstId = 0U
+        var secondId = 0U
         try {
-            using let retryErrors = StringWriter()
-            let id = await Start(process, []string{"--data-dir=$data"}, retryErrors, options: EmbeddedHostStart.FileLoggingOption)
-            Assert.NotEqual(0U, id)
-            let engine = process.FindServer(id)!!
-            let logDirectory = Path.Combine(data, "logs")
-            try {
-                Assert.Equal("", retryErrors.ToString())
-                let config = await Connect(process, id)
-                Assert.True(config.GetProperty("logging").GetProperty("fileLogging").GetBoolean())
-                let _ = Directory.CreateDirectory(logDirectory)
-                process.Logging.Write(RuntimeLogLevel.Info, "embedded.test", "file logger started on retry")
-            } finally {
-                await engine.DisposeAsync().AsTask().WaitAsync(limit)
+            await firstEntered.Task.WaitAsync(limit)
+            let second = Start(process, []string{"--data-dir=$data", "--log-level=warn", "--log-dir=$secondPath"}, errors,
+                options: if firstFails { EmbeddedHostStart.FileLoggingOption } else { 0U })
+            await secondEntered.Task.WaitAsync(limit)
+            Assert.False(Directory.Exists(firstPath))
+            Assert.False(Directory.Exists(secondPath))
+            releaseFirst.Set()
+            firstId = await first
+            Assert.Equal(firstFails, firstId == 0U)
+            if !firstFails { process.Logging.SetCeiling(RuntimeLogLevel.Error) }
+            releaseSecond.Set()
+            secondId = await second
+            Assert.NotEqual(0U, secondId)
+            let expectedPath = if firstFails { secondPath } else { firstPath }
+            let expectedLevel = if firstFails { "warn" } else { "debug" }
+            let reported = (await Connect(process, secondId)).GetProperty("logging")
+            Assert.Equal(expectedPath, reported.GetProperty("directory").GetString())
+            Assert.Equal(expectedLevel, reported.GetProperty("level").GetString())
+            Assert.True(reported.GetProperty("fileLogging").GetBoolean())
+            if !firstFails {
+                let original = (await Connect(process, firstId)).GetProperty("logging")
+                Assert.Equal(original.GetRawText(), reported.GetRawText())
+                await process.FindServer(firstId)!!.DisposeAsync().AsTask().WaitAsync(limit)
             }
-            let log = Assert.Single(Directory.GetFiles(logDirectory, "process-*.log"))
-            Assert.Contains("file logger started on retry", File.ReadAllText(log), StringComparison.Ordinal)
+            Assert.False(Directory.Exists(if firstFails { firstPath } else { secondPath }))
+            process.Logging.Write(RuntimeLogLevel.Warn, "embedded.test", "runtime ceiling respected")
+            process.Logging.Write(RuntimeLogLevel.Error, "embedded.test", "winner sink still writes")
         } finally {
-            await process.Logging.StopStderrAsync().WaitAsync(limit)
+            releaseFirst.Set()
+            releaseSecond.Set()
+            if let engine = process.FindServer(firstId) { await engine.DisposeAsync().AsTask().WaitAsync(limit) }
+            if let engine = process.FindServer(secondId) { await engine.DisposeAsync().AsTask().WaitAsync(limit) }
         }
-        Assert.Contains("prior info ceiling remains", processLog.ToString(), StringComparison.Ordinal)
+        let output = errors.ToString()
+        if firstFails {
+            Assert.Contains("Failed to configure standalone runtime: injected engine failure", output, StringComparison.Ordinal)
+            Assert.DoesNotContain("ignoring differences", output, StringComparison.Ordinal)
+        } else {
+            Assert.Equal("Warning: Using the process logging settings; ignoring differences in --log-level, --log-dir, fileLogging." +
+                Environment.NewLine, output)
+        }
+        let log = Assert.Single(Directory.GetFiles(if firstFails { secondPath } else { firstPath }, "process-*.log"))
+        let contents = File.ReadAllText(log)
+        Assert.Contains("winner sink still writes", contents, StringComparison.Ordinal)
+        if !firstFails { Assert.DoesNotContain("runtime ceiling respected", contents, StringComparison.Ordinal) }
     }
 
     @Fact
@@ -222,11 +258,9 @@ public class EmbeddedHostStartTests {
     }
 
     @Theory
-    @InlineData(false, false)
-    @InlineData(false, true)
-    @InlineData(true, false)
-    @InlineData(true, true)
-    public async func ConnectReportsResolvedLoggingDirectoryAndNormalizedOfflineHosts(files bool, explicitDirectory bool) Task {
+    @InlineData(false)
+    @InlineData(true)
+    public async func ConnectReportsResolvedLoggingDirectoryAndNormalizedOfflineHosts(explicitDirectory bool) Task {
         using let temp = TestTempDirectory("embedded-connect")
         let data = WrapperArgumentTests.PrivateDataDirectory(temp)
         let path = if explicitDirectory { temp.ChildPath(Path.Combine("missing-parent", "custom-logs")) } else { Path.Combine(data, "logs") }
@@ -235,11 +269,10 @@ public class EmbeddedHostStartTests {
             "--offline-allow-host=BÜCHER.example:8081", "--offline-allow-host=[::1]:443", "--log-level=warning",
             "--proxy-mode=ambient", "--config-source=${temp.Path}", "--config-source=$data"
         }
-        if explicitDirectory { args.Add("--log-dir=$path") }
-        let options = if files { EmbeddedHostStart.FileLoggingOption } else { 0U }
+        args.Add(if explicitDirectory { "--log-dir=$path" } else { "--log-dir=" })
         let process = NewProcess()
         using let errors = StringWriter()
-        let id = await Start(process, args.ToArray(), errors, options: options)
+        let id = await Start(process, args.ToArray(), errors)
         Assert.NotEqual(0U, id)
         let engine = process.FindServer(id)!!
         try {
@@ -255,7 +288,7 @@ public class EmbeddedHostStartTests {
             let logging = config.GetProperty("logging")
             Assert.Equal(path, logging.GetProperty("directory").GetString())
             Assert.Equal("warn", logging.GetProperty("level").GetString())
-            Assert.Equal(files, logging.GetProperty("fileLogging").GetBoolean())
+            Assert.False(logging.GetProperty("fileLogging").GetBoolean())
             Assert.False(Directory.Exists(path))
         } finally {
             await engine.DisposeAsync().AsTask().WaitAsync(limit)
@@ -304,7 +337,7 @@ public class EmbeddedHostStartTests {
     }
 
     @Fact
-    public async func FileLoggerUsesDirectoryAfterLauncherCreatesIt() Task {
+    public async func FileLoggerCreatesMissingDirectoryWithPrivateUnixPermissions() Task {
         using let temp = TestTempDirectory("embedded-existing-logs")
         let data = WrapperArgumentTests.PrivateDataDirectory(temp)
         let path = Path.Combine(data, "logs")
@@ -314,14 +347,54 @@ public class EmbeddedHostStartTests {
         Assert.NotEqual(0U, id)
         let engine = process.FindServer(id)!!
         try {
-            Assert.False(Directory.Exists(path))
-            let _ = Directory.CreateDirectory(path)
+            Assert.True(Directory.Exists(path))
+            if !OperatingSystem.IsWindows() {
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(path))
+            }
             process.Logging.Write(RuntimeLogLevel.Info, "embedded.test", "from embedded host")
         } finally {
             await engine.DisposeAsync().AsTask().WaitAsync(limit)
         }
         let log = Assert.Single(Directory.GetFiles(path, "process-*.log"))
         Assert.Contains("from embedded host", File.ReadAllText(log), StringComparison.Ordinal)
+    }
+
+    @Fact
+    public async func MissingLogDirectoryParentDisablesFileLoggingWithoutCreatingAncestors() Task {
+        using let temp = TestTempDirectory("embedded-missing-log-parent")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let parent = temp.ChildPath("missing")
+        let path = Path.Combine(parent, "logs")
+        let process = NewProcess()
+        using let errors = StringWriter()
+        let id = await Start(process, []string{"--data-dir=$data", "--log-dir=$path"}, errors,
+            options: EmbeddedHostStart.FileLoggingOption)
+        Assert.NotEqual(0U, id)
+        let engine = process.FindServer(id)!!
+        try {
+            let logging = (await Connect(process, id)).GetProperty("logging")
+            Assert.Equal(path, logging.GetProperty("directory").GetString())
+            Assert.False(logging.GetProperty("fileLogging").GetBoolean())
+            Assert.StartsWith("Native runtime process file logging disabled: ", errors.ToString())
+            Assert.False(Directory.Exists(parent))
+        } finally {
+            await engine.DisposeAsync().AsTask().WaitAsync(limit)
+        }
+        let retryPath = temp.ChildPath("retry")
+        using let retryErrors = StringWriter()
+        let retry = await Start(process, []string{"--data-dir=$data", "--log-dir=$retryPath"}, retryErrors,
+            options: EmbeddedHostStart.FileLoggingOption)
+        Assert.NotEqual(0U, retry)
+        try {
+            let logging = (await Connect(process, retry)).GetProperty("logging")
+            Assert.Equal(path, logging.GetProperty("directory").GetString())
+            Assert.False(logging.GetProperty("fileLogging").GetBoolean())
+            Assert.False(Directory.Exists(retryPath))
+        } finally {
+            await process.FindServer(retry)!!.DisposeAsync().AsTask().WaitAsync(limit)
+        }
+        Assert.Equal("Warning: Using the process logging settings; ignoring differences in --log-dir, fileLogging." +
+            Environment.NewLine, retryErrors.ToString())
     }
 
     @Fact

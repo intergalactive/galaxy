@@ -414,6 +414,9 @@ public class ProcessLoggingTests {
         let oldDead = Seed(logDir, "process-1000-4321.log", clock.GetUtcNow().AddDays(-9))
         let recentLive = Seed(logDir, "process-1001-1234.log", clock.GetUtcNow().AddMinutes(-30))
         let protectedSidecar = Seed(logDir, "process-1001-1234-ext-vendor.example.log", clock.GetUtcNow().AddDays(-9))
+        let liveOrphan = Seed(logDir, "process-1002-1234-ext-live.log", clock.GetUtcNow().AddMinutes(-40))
+        let staleOrphan = Seed(logDir, "process-1002-1234-ext-stale.log", clock.GetUtcNow().AddHours(-2))
+        let deadOrphan = Seed(logDir, "process-1003-4321-ext-dead.log", clock.GetUtcNow().AddMinutes(-40))
         let archive = Seed(logDir, "process-1001-1234.1.log", clock.GetUtcNow().AddMinutes(-31))
         let untouched = Seed(logDir, "keep-me.log", clock.GetUtcNow().AddDays(-15))
         for var i = 0; i < 50; i++ {
@@ -429,6 +432,9 @@ public class ProcessLoggingTests {
         Assert.False(File.Exists(archive))
         Assert.True(File.Exists(recentLive))
         Assert.True(File.Exists(protectedSidecar))
+        Assert.True(File.Exists(liveOrphan))
+        Assert.False(File.Exists(staleOrphan))
+        Assert.False(File.Exists(deadOrphan))
         Assert.True(File.Exists(untouched))
         let created = clock.GetUtcNow().UtcDateTime
         clock.Advance(TimeSpan.FromMinutes(14))
@@ -443,29 +449,19 @@ public class ProcessLoggingTests {
         Assert.NotEqual(archive, rotated.ActivePath)
     }
 
-    @Theory
-    @InlineData(false)
-    @InlineData(true)
-    public async func RetentionWaitsForALateLogDirectoryToBeInitialized(append bool) Task {
-        using let dir = TestTempDirectory("logging-retention-late-directory")
+    @Fact
+    public async func RetentionCanRunOnceWithoutCreatingAProcessLog() Task {
+        using let dir = TestTempDirectory("logging-retention-without-writer")
         let clock = ManualTimeProvider(DateTimeOffset.UnixEpoch.AddDays(20))
         let logDir = dir.ChildPath("logs")
-        let files = ProcessLogFiles(dir.Path, logDir, nil, clock, createDirectory: false)
-        let activation = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
-        let sink = ProcessFileLogSink(files, clock, () -> {}, _ -> false, activation.Task)
-        var old = ""
-        try {
-            Assert.False(Directory.Exists(logDir))
-            let _ = Directory.CreateDirectory(logDir)
-            old = Seed(logDir, "process-1000-4321.log", clock.GetUtcNow().AddDays(-9))
-            activation.SetResult(true)
-            if append { Assert.True(sink.TryOffer("first append\n")) }
-        } finally {
-            let _ = activation.TrySetResult(false)
-            await sink.StopAsync().WaitAsync(TimeSpan.FromSeconds(5))
-        }
-        Assert.Equal(!append, File.Exists(old))
-        if append { Assert.Equal("first append\n", File.ReadAllText(files.ActivePath)) }
+        let _ = Directory.CreateDirectory(logDir)
+        let old = Seed(logDir, "process-1000-4321.log", clock.GetUtcNow().AddDays(-9))
+        let logger = NewProcess().Logging
+        await logger.PruneOnceAsync(logDir, clock, _ -> false).WaitAsync(watchdog)
+        Assert.Empty(Directory.GetFiles(logDir, "process-*.log"))
+        let _ = Seed(logDir, Path.GetFileName(old), clock.GetUtcNow().AddDays(-9))
+        await logger.PruneOnceAsync(logDir, clock, _ -> false).WaitAsync(watchdog)
+        Assert.True(File.Exists(old))
     }
 
     @OsFact(TestOs.Unix, "Uses a Unix directory symlink.")
@@ -494,7 +490,7 @@ public class ProcessLoggingTests {
         let clock = ManualTimeProvider()
         let files = ProcessLogFiles(dir.Path, nil, nil, clock)
         var discarded = 0
-        let sink = ProcessFileLogSink(files, clock, () -> { discarded++ }, _ -> true)
+        let sink = ProcessFileLogSink(files, clock, () -> { discarded++ })
         let marker = "\n[oversized log batch truncated]\n"
         let prefix = String('x', ProcessLogFiles.SegmentBytes - marker.Length - 1)
         let line = if multibyte { prefix + "😀" + String('x', 256) } else { String('x', ProcessLogFiles.SegmentBytes) }
@@ -518,7 +514,7 @@ public class ProcessLoggingTests {
         let sink = ProcessFileLogSink(files, clock, () -> {
             clock.Advance(TimeSpan.FromMilliseconds(25))
             let _ = truncated.TrySetResult()
-        }, _ -> true)
+        })
         Assert.True(sink.TryOffer(String('x', ProcessLogFiles.SegmentBytes - marker.Length)))
         Assert.True(sink.TryOffer(String('x', marker.Length + 1)))
         Finish(truncated.Task)
@@ -566,7 +562,7 @@ public class ProcessLoggingTests {
             held!!.Dispose()
         })
         var dropped = 0
-        let sink = ProcessFileLogSink(second, clock, () -> { dropped++ }, _ -> true)
+        let sink = ProcessFileLogSink(second, clock, () -> { dropped++ })
         Finish(sink.RetentionCompletion)
         using let lockFile = FileStream(Path.Combine(logDir, ".galaxy-log.lock"), FileMode.Open, FileAccess.ReadWrite, FileShare.None)
         held = lockFile

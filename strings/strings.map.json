@@ -197,6 +197,12 @@
     "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
     "testMethod": "LaunchValidationReportsFirstFailureInContractOrder"
   },
+  "S01-075": {
+    "sliceId": "P02.14",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.EmbeddedHostStartTests",
+    "testMethod": "ValidationUsesExactDiagnosticsInOrderAndDoesNotWrite"
+  },
   "S02-003": {
     "sliceId": "P02.04",
     "testAssembly": "Galaxy.Architecture.Tests",

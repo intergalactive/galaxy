@@ -41,7 +41,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal prop ShutdownPhase RequestShutdownPhase -> RequestShutdownPhase(Volatile.Read(in requestShutdown))
     internal prop Features IReadOnlyList[string] -> Router.Features
     internal let Environment SetOnce[EnvironmentSnapshot] = SetOnce[EnvironmentSnapshot]()
-    private let hostLogging StagedHostLogging?
+    private let completeHostLaunch bool
+    internal var OwnedStderr StderrLogSink? = nil
     // Guarded by the process registry gate.
     internal var IsPublished bool = false
     internal let State ScopeSlots = ScopeSlots()
@@ -74,11 +75,12 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal init(process ProcessScope, launch LaunchConfiguration, providerGates ProviderGates, router NativeRouter,
                   servers IdTable[EngineScope], hosts IdTable[EngineScope], clock TimeProvider,
                   captureHostLogs bool, requestHooks RequestPipelineHooks?, queries ServerQueries?,
-                  environment EnvironmentSnapshot?, runtimeInstanceId Guid, hostLogging StagedHostLogging?,
+                  environment EnvironmentSnapshot?, runtimeInstanceId Guid, completeHostLaunch bool,
                   settingsResolution SettingsResolution, runtimeSettings SettingsSnapshot,
                   policySources ImmutableArray[(string?, string)], connectionToken ConnectionToken?) {
         Process = process
-        SetLaunchConfiguration(launch)
+        this.completeHostLaunch = completeHostLaunch
+        if !completeHostLaunch { SetLaunchConfiguration(launch) }
         RuntimeInstanceId = runtimeInstanceId
         if let data = launch.DataDirectory {
             SessionStateRoot = Path.Combine(data, PersistenceLayout.SessionState)
@@ -90,7 +92,6 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             GlobalState = nil
         }
         if environment != nil { Environment.SetOrThrow(environment) }
-        this.hostLogging = hostLogging
         ProviderGates = providerGates
         this.settingsResolution = settingsResolution
         RuntimeSettings = runtimeSettings
@@ -327,7 +328,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     private func StartLoggingClose() Task {
         try {
-            if let registration = hostLogging { return Process.Logging.StopHostLoggingAsync(registration) }
+            if completeHostLaunch { return Process.Logging.FlushHostLoggingAsync(OwnedStderr) }
             return Task.CompletedTask
         } catch (error Exception) {
             return Task.FromException(error)

@@ -67,3 +67,12 @@ child. A replacement `start()` fails before spawning with S16-034. A later
 `stop()` or `forceStop()` confirms exit or retries termination without
 repeating transport cleanup, releasing ownership only once exit is
 confirmed. A new start can then proceed.
+
+## Amendment — 2026-12-20 ([#185](https://github.com/intergalactive/galaxy/issues/185))
+
+This supersedes the first-stop-wins decision above. A `forceStop()` during
+`stop()` interrupts the remaining graceful RPCs and waits and requests
+hard termination of the owned child without waiting for a graceful
+deadline. A `stop()` during `forceStop()` sends no RPCs. Overlapping calls
+join one teardown; each `stop()` returns that teardown's error list. The
+ownership rule in the previous amendment still applies.

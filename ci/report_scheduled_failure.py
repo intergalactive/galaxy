@@ -17,7 +17,9 @@ RED = {"failure", "timed_out", "startup_failure", "action_required"}
 LOG_PREFIX = re.compile(r"^\d{4}-\d\d-\d\dT\S+\s+")
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 ERROR = re.compile(r"##\[error\]|(?:^|[\s\[])(?:error|fail(?:ed|ure|ing|s)?|exception)\b", re.I)
-TOOL_DIAGNOSTIC = re.compile(r"^galaxy-[a-z0-9]+(?:-[a-z0-9]+)*:\s*\S", re.I)
+TOOL_DIAGNOSTIC = re.compile(r"^galaxy-[a-z0-9]+(?:-[a-z0-9]+)*:\s*(\S.*)", re.I)
+SUMMARY_FIELD = r"""[a-z][\w-]*=(?:'[^']*'|"[^"]*"|[^,\s]+)"""
+TOOL_SUMMARY = re.compile(rf"{SUMMARY_FIELD}(?:,\s*{SUMMARY_FIELD})+\.?", re.I)
 LOG_NOISE = re.compile(r"^(?:error:\s*)?(?:Process completed with exit code -?\d+\b|"
                        r"dotnet-install(?:\.sh)?:|(?:download\s+)?progress:|##\[(?:group|endgroup|debug)\])", re.I)
 VOLATILE_NUMBER = re.compile(r"(?<![\w])\d+(?:[.,]\d+)*(?![\w])")
@@ -25,11 +27,20 @@ VOLATILE_NUMBER = re.compile(r"(?<![\w])\d+(?:[.,]\d+)*(?![\w])")
 
 def job_error(job, log):
     lines = [LOG_PREFIX.sub("", line).strip() for line in ANSI.sub("", log).splitlines()]
-    diagnostics = [(line, line.removeprefix("##[error]").strip()) for line in lines]
-    first = next((text for _, text in diagnostics if TOOL_DIAGNOSTIC.match(text)), None)
-    if not first:
-        first = next((text for line, text in diagnostics
-                      if text and ERROR.search(line) and not LOG_NOISE.match(text)), None)
+    tool_errors, errors, tool_messages = [], [], []
+    for line in lines:
+        text = line.removeprefix("##[error]").strip()
+        if not text or LOG_NOISE.match(text):
+            continue
+        tool = TOOL_DIAGNOSTIC.match(text)
+        if tool and TOOL_SUMMARY.fullmatch(tool[1]):
+            continue
+        marked = line.startswith("##[error]") or ERROR.search(tool[1] if tool else text)
+        if marked:
+            (tool_errors if tool else errors).append(text)
+        elif tool:
+            tool_messages.append(text)
+    first = next(iter(tool_errors or errors or tool_messages), None)
     if not first:
         step = next((step["name"] for step in job.get("steps", []) if step.get("conclusion") in RED), None)
         first = f"Step failed: {step}" if step else f"Job conclusion: {job['conclusion']}"

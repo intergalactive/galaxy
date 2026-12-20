@@ -83,6 +83,27 @@ class ScheduledFailureTests(unittest.TestCase):
         _, [(_, payload)] = self.report()
         self.assertIn("First error:\n\n    FAIL: report file was not created\n", payload["body"])
 
+    def test_spikecheck_fingerprints_use_errors_instead_of_the_summary(self):
+        headline = "galaxy-spikecheck: runners='./ci/runners.md', verdicts=11, results=8, errors=1."
+        markers = set()
+        for error in ("[ERROR] Missing verdict for linux-x64", "[ERROR] Unknown owner in verdict"):
+            with self.subTest(error=error):
+                self.logs["13"] = f"{headline}\n  {error}\n##[error]Process completed with exit code 1."
+                _, [(_, payload)] = self.report()
+                self.assertIn(f"First error:\n\n    {error}\n", payload["body"])
+                markers.add(payload["body"].splitlines()[0])
+        self.assertEqual(2, len(markers))
+
+    def test_marked_tool_error_beats_generic_error_and_summary(self):
+        diagnostic = "galaxy-spikecheck: failed to load runner record"
+        self.logs["13"] = (
+            "galaxy-spikecheck: runners='failed attempt/ci/runners.md', verdicts=0, results=0, errors=1.\n"
+            "[ERROR] Unable to validate inputs\n"
+            f"{diagnostic}\n"
+        )
+        _, [(_, payload)] = self.report()
+        self.assertIn(f"First error:\n\n    {diagnostic}\n", payload["body"])
+
     def test_deduplicates_changed_numbers_without_modifying_existing_labels(self):
         issue = self.report()[1][0][1] | {"number": 78}
         self.previous_jobs = []

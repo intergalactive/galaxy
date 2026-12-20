@@ -43,8 +43,9 @@ toolchain probes and report-only benchmarks from product checks.
   API for individual matrix failures. Cancelled runs produce no issues; other
   refs get summaries without issue credentials. Each issue records the job,
   run and log excerpt. The reporter matches the exact hidden SHA-1 marker in
-  open `scheduled-failure` issues, using workflow, job and the first `galaxy-` tool
-  diagnostic (or a non-generic error) with volatile numbers removed. A repeat
+  open `scheduled-failure` issues, using workflow, job and the failure diagnostic
+  with volatile numbers removed. The reporter favors marked `galaxy-` errors
+  over other error lines and ignores tool counters and runner boilerplate. A repeat
   adds a “Still failing” comment and leaves its existing priority intact. A new
   failure gets `P0` if the same job passed on the workflow's previous completed
   scheduled run on `main`, otherwise `P1`. An unambiguous match may ignore a

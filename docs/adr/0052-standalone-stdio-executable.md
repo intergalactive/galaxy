@@ -130,6 +130,8 @@ cannot hold the process open.
 
 The flushed `runtime.shutdown` reply and bounded Windows console Close still
 use their existing single overall deadlines, with no extra host budget.
+An overall deadline can replace an in-progress host budget only if its trigger
+precedes the host cutoff; a later trigger cannot revive expired work.
 The [TCP listener](0061-standalone-tcp-listener.md) shares this finalization
 step after a signal or fatal listener error. EOF from one TCP peer still only
 ends that connection. Embedded hosts do not inherit this executable policy.

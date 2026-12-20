@@ -63,7 +63,7 @@ internal class WrapperDiagnostic {
 
     internal func ReportHostTimeoutAndExit(stderr TextWriter?) {
         // The outcome is fixed. Give writable stderr a bounded handoff without running exit-time cleanup.
-        try { let _ = StartShutdownReport(stderr)?.Join(100) }
+        try { let _ = StartShutdownReport(stderr)?.Join(WrapperProbe.HostTimeoutDiagnosticWaitMilliseconds(100)) }
         finally { StandalonePlatform.ExitImmediately(1) }
     }
 

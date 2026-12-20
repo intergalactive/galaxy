@@ -62,6 +62,8 @@ internal shared class WrapperProbe {
     private func HostFinalizerHangs() bool ->
         Fails("hung-host") || Fails("hung-host-after-reply") || Fails("hung-host-after-io") || CloseDuringHostShutdown()
     private func HostFinalizerControlled() bool -> HostFinalizerHangs() || Fails("release-host")
+    private func StderrIsFull() bool ->
+        Fails("full-stderr") || Fails("full-stderr-at-cutoff") || Fails("full-stderr-after-eof")
 
     internal func CreateClock() RuntimeClockScope -> RuntimeClock.CreateForProcess()
 
@@ -146,8 +148,12 @@ internal shared class WrapperProbe {
 
     internal func HostShutdownWaitStarted() {
         if HostFinalizerControlled() { StageWhenReady("host-shutdown", ref finalizerReady) }
-        if Fails("full-stderr") || Fails("full-stderr-at-cutoff") { StageWhenReady("stderr-full", ref finalizerReady) }
+        if StderrIsFull() { StageWhenReady("stderr-full", ref finalizerReady) }
     }
+
+    // The test watchdog bounds writable-stderr assertions without racing the production handoff window.
+    internal func HostTimeoutDiagnosticWaitMilliseconds(bound int32) int32 ->
+        if events != nil && HostFinalizerHangs() { Timeout.Infinite } else { bound }
 
     // The worker and its supervising wait can reach their checkpoints in either order.
     private func StageWhenReady(stage string, ref ready int32) {
@@ -168,10 +174,10 @@ internal shared class WrapperProbe {
             AwaitObserverRelease()
             return runtime.HostShutdownAsync(serverId)
         }
-        if Fails("full-stderr") || Fails("full-stderr-at-cutoff") {
+        if StderrIsFull() {
             FillStderrPipe()
             StageWhenReady("stderr-full", ref finalizerReady)
-            return if Fails("full-stderr-at-cutoff") { TaskCompletionSource[bool]().Task } else { Task.FromResult(false) }
+            return if Fails("full-stderr") { Task.FromResult(false) } else { TaskCompletionSource[bool]().Task }
         }
         return runtime.HostShutdownAsync(serverId)
     }

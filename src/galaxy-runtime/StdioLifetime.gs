@@ -149,12 +149,18 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
 
 internal sealed class ShutdownCutoff(started int64, budget TimeSpan) {
     shared {
-        internal func Evaluate(clock TimeProvider, close ShutdownCutoff?, reply ShutdownCutoff?, timestamp int64) (ShutdownCutoff?, bool) {
+        internal func Evaluate(clock TimeProvider, close ShutdownCutoff?, reply ShutdownCutoff?, timestamp int64,
+                               host ShutdownCutoff? = nil) (ShutdownCutoff?, bool) {
             let closeTime = close?.Remaining(clock, timestamp) ?? TimeSpan.MaxValue
             let replyTime = reply?.Remaining(clock, timestamp) ?? TimeSpan.MaxValue
-            return if closeTime <= replyTime { (close, closeTime > TimeSpan.Zero) }
-                   else { (reply, replyTime > TimeSpan.Zero) }
+            // An overall deadline may take over only if its trigger preceded the host cutoff.
+            let keepHost = host != nil && !TriggeredBefore(clock, close, host) && !TriggeredBefore(clock, reply, host)
+            let active = if keepHost { host } else if closeTime <= replyTime { close } else { reply }
+            return (active, active == nil || active.Remaining(clock, timestamp) > TimeSpan.Zero)
         }
+
+        private func TriggeredBefore(clock TimeProvider, trigger ShutdownCutoff?, cutoff ShutdownCutoff) bool ->
+            trigger != nil && cutoff.Remaining(clock, trigger.Started) > TimeSpan.Zero
     }
 
     internal let Started int64 = started
@@ -266,8 +272,7 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
             for {
                 let close = signals.CloseCutoff
                 let flushed = reply.Cutoff
-                let (overall, _) = ShutdownCutoff.Evaluate(clock, close, flushed, clock.GetTimestamp())
-                let cutoff = overall ?? hostCutoff
+                let (cutoff, _) = ShutdownCutoff.Evaluate(clock, close, flushed, clock.GetTimestamp(), hostCutoff)
                 let expired = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
                 using let timer = if cutoff != nil {
                     BudgetDeadline(clock, cutoff.Started, cutoff.Budget, () -> { let _ = expired.TrySetResult() })
@@ -281,12 +286,8 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
                 let _ = await Task.WhenAny(pending).ConfigureAwait(false)
                 // Observe completion and its timestamp together, independently of notification order.
                 let (completed, succeeded, timestamp) = completion.Observe()
-                let (active, _) = ShutdownCutoff.Evaluate(clock, signals.CloseCutoff, reply.Cutoff, timestamp)
-                if let limit = active ?? hostCutoff {
-                    if limit.Remaining(clock, timestamp) <= TimeSpan.Zero {
-                        return (false, active == nil)
-                    }
-                }
+                let (active, before) = ShutdownCutoff.Evaluate(clock, signals.CloseCutoff, reply.Cutoff, timestamp, hostCutoff)
+                if !before { return (false, Object.ReferenceEquals(active, hostCutoff)) }
                 if completed { return (succeeded, false) }
                 // Re-arm if a cutoff arrived while waiting.
             }

@@ -359,6 +359,36 @@ public class StandaloneStdioTests {
         Assert.Equal(timely, accepted)
     }
 
+    @Theory
+    @InlineData(4999, true)
+    @InlineData(5000, false)
+    @InlineData(5001, false)
+    public func CloseCannotReplaceAnExpiredHostCutoff(closeAt int32, closeWins bool) {
+        let clock = ManualTimeProvider()
+        let start = clock.GetTimestamp()
+        let host = ShutdownCutoff(start, TimeSpan.FromSeconds(5))
+        clock.Advance(TimeSpan.FromMilliseconds(closeAt))
+        let close = ShutdownCutoff(clock.GetTimestamp(), TimeSpan.FromMilliseconds(4500))
+        let (armed, _) = ShutdownCutoff.Evaluate(clock, close, nil, clock.GetTimestamp(), host)
+        Assert.Same(if closeWins { close } else { host }, armed)
+        clock.Advance(TimeSpan.FromMilliseconds(5002 - closeAt))
+        let (cutoff, accepted) = ShutdownCutoff.Evaluate(clock, close, nil, clock.GetTimestamp(), host)
+        Assert.Same(armed, cutoff)
+        Assert.Equal(closeWins, accepted)
+    }
+
+    @Fact
+    public func CloseCanShortenTheOverallDeadlineAfterATimelyReplySupersedesTheHostCutoff() {
+        let clock = ManualTimeProvider()
+        let start = clock.GetTimestamp()
+        let host = ShutdownCutoff(start, TimeSpan.FromSeconds(5))
+        let reply = ShutdownCutoff(start + TimeSpan.FromMilliseconds(4999).Ticks, ShutdownReply.TeardownBudget)
+        let close = ShutdownCutoff(start + TimeSpan.FromMilliseconds(5001).Ticks, TimeSpan.FromMilliseconds(4500))
+        let (cutoff, accepted) = ShutdownCutoff.Evaluate(clock, close, reply, close.Started, host)
+        Assert.Same(close, cutoff)
+        Assert.True(accepted)
+    }
+
     @Fact
     public async func CloseDuringHostShutdownRearmsEarlierThanFlushedReplyCutoff() Task {
         using let dir = TestTempDirectory("stdio-close-during-shutdown")
@@ -474,6 +504,18 @@ public class StandaloneStdioTests {
         let _ = Assert.Single(Directory.GetDirectories(data, "tmp-*"))
         await child.AdvanceAsync(TimeSpan.FromMilliseconds(100))
         await child.AssertExitAsync(1, "")
+    }
+
+    @OsFact(TestOs.Linux, "Uses Linux pipe readiness to fill stderr without reading it.")
+    public async func FullStderrDoesNotDelayExitAfterTheHostTimeout() Task {
+        using let dir = TestTempDirectory("stdio-host-timeout-full-stderr")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-fault=full-stderr-after-eof"},
+            observe: true, drainStderr: false)
+        child.CloseInput()
+        await child.ExpectStageAsync("stderr-full")
+        await child.AdvanceAsync(TimeSpan.FromSeconds(5))
+        await child.AssertExitCodeAsync(1)
     }
 
     @OsTheory(TestOs.Linux, "Uses Linux pipe readiness to fill stderr without reading it.")

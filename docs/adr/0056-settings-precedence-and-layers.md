@@ -33,8 +33,8 @@ Runtime-scope flags must be decided before the first session exists.
    budgets, budget policy and merge pre-approval.
 5. Reapply managed controls. Explicit launch or session options override
    ordinary defaults, not managed controls or binding managed model defaults.
-   Embedded startup resolves proxy mode and logging from this same snapshot
-   before staging sinks, so an omitted switch does not mask a file setting.
+   Embedded startup resolves logging before staging sinks. Proxy mode is
+   launch-only and defaults to `environment`; the runtime ignores file values.
 
 | Allowlist | Between repository files | When folding into the base |
 | --- | --- | --- |
@@ -45,7 +45,7 @@ Runtime-scope flags must be decided before the first session exists.
 | `hooks` | Append event lists, low to high | Append repository lists to base lists |
 | `permissions` | Merge fields | Merge fields; any present `disableBypassPermissionsMode`, including an unrecognized value, disables bypass |
 | `strictKnownMarketplaces` | Higher wins | Base wins if present |
-| `verifier.rules`, `verifier.formatters` | Union by name, higher wins | Union by name, base entries first |
+| `verifier.rules`, `verifier.formatters` | Higher list replaces, including an empty list | Union by name, base entries first |
 | `skillDirectories`, `agentDirectories`, `instructionDirectories`, `hookDirectories` | Most specific file that supplies each list wins | Append checkout-relative paths, rejecting absolute and lexically escaping paths |
 
 Repository and local write targets are `.galaxy/settings.json` and
@@ -80,8 +80,11 @@ being independent defaults; enforcement binds that model and its paired
 values. Machine discovery and the policy consumers remain separate.
 
 The runtime passes boolean settings to the existing catalog evaluator after
-mapping the memory, tool-search and context-management settings.
-`enabledFeatureFlags` takes precedence over those mappings, and explicit
+mapping the memory, tool-search and context-management settings. Bare boolean
+`memory` is shorthand for `memory.enabled`. Flag names are canonicalized in
+each settings layer before merging. Within one layer a canonical name beats
+its aliases; between layers only precedence matters. `enabledFeatureFlags`
+takes precedence over the mappings, and explicit
 session flag overrides apply last. The runtime provider gates are evaluated
 once per engine from defaults and the merged startup settings only; session
 and environment overrides cannot change them.

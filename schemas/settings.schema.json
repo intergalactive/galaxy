@@ -31,6 +31,17 @@
         "default"
       ]
     },
+    "memory": {
+      "description": "Agentic memory settings. A boolean sets memory.enabled.",
+      "default": null,
+      "type": [
+        "object",
+        "boolean"
+      ],
+      "properties": {},
+      "patternProperties": {},
+      "additionalProperties": true
+    },
     "proxyKerberosServicePrincipal": {
       "description": "Service principal override for Negotiate proxy authentication.",
       "default": null,
@@ -168,6 +179,9 @@
     },
     "^[lL][oO][gG][-_]?[lL][eE][vV][eE][lL](?![\\s\\S])": {
       "$ref": "#/properties/logLevel"
+    },
+    "^[mM][eE][mM][oO][rR][yY](?![\\s\\S])": {
+      "$ref": "#/properties/memory"
     },
     "^[pP][rR][oO][xX][yY][-_]?[kK][eE][rR][bB][eE][rR][oO][sS][-_]?[sS][eE][rR][vV][iI][cC][eE][-_]?[pP][rR][iI][nN][cC][iI][pP][aA][lL](?![\\s\\S])": {
       "$ref": "#/properties/proxyKerberosServicePrincipal"

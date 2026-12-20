@@ -115,7 +115,6 @@ internal shared class EmbeddedHostStart {
         let logDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(launch.LogDirectory ?? Path.Combine(data, "logs")))
         let settings = process.PrepareSettings(launch)
         let level = RuntimeLogLevels.Resolve(launch.ExplicitLogLevel, settings.Snapshot.Get("logLevel")?.GetString())
-        let proxy = if settings.Snapshot.Get("proxyMode")?.GetString() == "ambient" { ProxyMode.Ambient } else { ProxyMode.Environment }
         let logging = process.Logging
         let staged = StagedHostLogging(level)
         try {
@@ -135,7 +134,7 @@ internal shared class EmbeddedHostStart {
                 }
             }
             let instanceId = Guid.NewGuid()
-            let config = LaunchConfiguration(data, launch.ConfigSources, proxyMode: proxy, logLevel: level,
+            let config = LaunchConfiguration(data, launch.ConfigSources, proxyMode: launch.ProxyMode, logLevel: level,
                 logDirectory: logDirectory, offline: launch.Offline, offlineAllowedHosts: launch.OfflineAllowedHosts,
                 fileLoggingEnabled: staged.File != nil)
             return process.OpenEngine(config, clock: clock, environment: environment, runtimeInstanceId: instanceId,

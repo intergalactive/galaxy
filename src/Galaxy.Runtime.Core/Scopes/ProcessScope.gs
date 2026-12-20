@@ -10,6 +10,7 @@ import System
 import System.Collections.Concurrent
 import System.Collections.Generic
 import System.Collections.Immutable
+import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
@@ -56,7 +57,8 @@ public class ProcessScope {
         let provider = FeatureHooks.DiscoveryManagedSettingsProvider.Lookup()
         let (machine, sources) = if provider.IsCompiledOut { (nil, Array.Empty[ManagedPolicySource]()) }
                                  else { provider.Provider.ReadSettings() }
-        let resolution = SettingsResolution(SettingsResolution.ReadUsers(launch.ConfigSources), machine, launch)
+        let normalizeFlags Func[JsonElement, JsonElement] = FeatureFlagResolver.NormalizeSettingsFlags
+        let resolution = SettingsResolution(SettingsResolution.ReadUsers(launch.ConfigSources, normalizeFlags), machine, launch, normalizeFlags)
         let policySources = ImmutableArray.CreateBuilder[(string?, string)](sources.Count)
         for source in sources { policySources.Add((source.Kind?.Value, source.Location)) }
         return EngineSettings(resolution, resolution.Resolve(), policySources.MoveToImmutable())

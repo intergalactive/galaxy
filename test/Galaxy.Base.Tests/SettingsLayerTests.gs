@@ -149,15 +149,16 @@ public class SettingsLayerTests {
     }
 
     @Theory
-    @InlineData(false, "warning", "ambient")
-    @InlineData(true, "none", "environment")
+    @InlineData(false, "warning", "environment")
+    @InlineData(true, "none", "ambient")
     public func ExplicitStartupOptionsOverrideFileSettings(explicitOptions bool, level string, proxy string) {
         using let dir = TestTempDirectory()
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        File.WriteAllText(Path.Combine(data, "settings.json"), "{\"logLevel\":\"warning\",\"proxyMode\":\"ambient\"}")
+        let fileProxy = if explicitOptions { "environment" } else { "ambient" }
+        File.WriteAllText(Path.Combine(data, "settings.json"), "{\"logLevel\":\"warning\",\"proxyMode\":\"" + fileProxy + "\"}")
         let host = Process(nil, nil)
         let argv = if explicitOptions {
-            []string{"--data-dir=" + data, "--config-source=" + data, "--log-level=none", "--proxy-mode=environment"}
+            []string{"--data-dir=" + data, "--config-source=" + data, "--log-level=none", "--proxy-mode=ambient"}
         } else {
             []string{"--data-dir=" + data, "--config-source=" + data}
         }
@@ -168,9 +169,64 @@ public class SettingsLayerTests {
         Assert.NotEqual(0U, id)
         using let engine = host.FindServer(id)!!
         Assert.Equal(level, engine.RuntimeSettings.Get("logLevel")!!.GetString())
+        Assert.Null(engine.RuntimeSettings.Get("proxyMode"))
         Assert.Equal(proxy, engine.LaunchConfiguration.ProxyMode.ToString().ToLowerInvariant())
         Assert.Equal(if explicitOptions { RuntimeLogLevel.None } else { RuntimeLogLevel.Warn }, engine.LaunchConfiguration.LogLevel)
     }
+
+    @Theory
+    @InlineData("false")
+    @InlineData("{\"enabled\":false}")
+    public func MemorySettingsFormsBothDisableAgenticMemory(value string) {
+        using let dir = TestTempDirectory()
+        File.WriteAllText(dir.ChildPath("settings.json"), "{\"memory\":" + value + "}")
+        using let engine = Process(nil, nil).OpenEngine(LaunchConfiguration(configSources: []string{dir.Path}))
+        using let session = engine.OpenSession(CancellationToken.None)
+        Assert.True(session.FeatureFlags.Snapshot().IsEnabled("galaxy-feature-agentic-memory-disabled"))
+    }
+
+    @Theory
+    @InlineData("\"galaxy_builtin_tool_deferral\":true", true)
+    @InlineData("\"BUILTIN_TOOL_DEFERRAL\":false,\"galaxy_builtin_tool_deferral\":true", false)
+    public func SourceOrderBeatsSpellingButCanonicalEntryWinsWithinASource(deferral string, enabled bool) {
+        using let dir = TestTempDirectory()
+        let first = Directory.CreateDirectory(dir.ChildPath("first")).FullName
+        let second = Directory.CreateDirectory(dir.ChildPath("second")).FullName
+        let third = Directory.CreateDirectory(dir.ChildPath("third")).FullName
+        File.WriteAllText(Path.Combine(first, "settings.json"), "{\"enabledFeatureFlags\":{\"TOOL_SEARCH\":false," + deferral + "}}")
+        File.WriteAllText(Path.Combine(second, "settings.json"), "{\"enabledFeatureFlags\":{\"tool_search\":true,\"BUILTIN_TOOL_DEFERRAL\":false}}")
+        File.WriteAllText(Path.Combine(third, "settings.json"), "{\"enabledFeatureFlags\":{\"TOOL_SEARCH\":false}}")
+        using let engine = Process(nil, nil).OpenEngine(LaunchConfiguration(configSources: []string{first, second, third}))
+        using let session = engine.OpenSession(CancellationToken.None, isExperimentalMode: true)
+        let flags = session.FeatureFlags.Snapshot()
+        Assert.False(flags.IsEnabled("TOOL_SEARCH"))
+        Assert.Equal(enabled, flags.IsEnabled("BUILTIN_TOOL_DEFERRAL"))
+    }
+
+    @Theory
+    @InlineData("[]", false)
+    @InlineData("[{\"name\":\"duplicate\",\"origin\":\"local\"},{\"name\":\"local\",\"origin\":\"local\"}]", true)
+    public func RepositoryVerifierListsReplaceSharedListsThenFoldUserFirst(local string, hasLocal bool) {
+        using let dir = TestTempDirectory()
+        let user = "[{\"name\":\"duplicate\",\"origin\":\"user\"}]"
+        let sharedRules = "[{\"name\":\"shared\",\"origin\":\"shared\"}]"
+        File.WriteAllText(dir.ChildPath("settings.json"), VerifierSettings(user))
+        let repo = RecordingReader()
+        repo.Set(".galaxy/settings.json", VerifierSettings(sharedRules))
+        repo.Set(".galaxy/settings.local.json", VerifierSettings(local))
+        using let engine = Process(repo, nil).OpenEngine(LaunchConfiguration(configSources: []string{dir.Path}))
+        using let session = engine.OpenSession(CancellationToken.None, cwd: dir.Path, enableConfigDiscovery: true, trusted: true)
+        let verifier = session.Settings.Get("verifier")!!
+        for field in []string{"rules", "formatters"} {
+            let entries = verifier.GetProperty(field).EnumerateArray().ToArray()
+            Assert.Equal(if hasLocal { 2 } else { 1 }, entries.Length)
+            Assert.Equal("user", entries[0].GetProperty("origin").GetString())
+            if hasLocal { Assert.Equal("local", entries[1].GetProperty("name").GetString()) }
+        }
+    }
+
+    private func VerifierSettings(list string) string ->
+        "{\"verifier\":{\"rules\":" + list + ",\"formatters\":" + list + "}}"
 
     private func Process(reader RecordingReader?, machine MachinePolicy?) ProcessScope {
         let registry = SeamRegistry()

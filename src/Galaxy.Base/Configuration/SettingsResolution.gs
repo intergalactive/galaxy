@@ -6,7 +6,8 @@ import System.Collections.Generic
 import System.IO
 import System.Text.Json
 
-internal sealed class SettingsResolution(user SettingsSnapshot, machine JsonElement?, launch LaunchConfiguration? = nil) {
+internal sealed class SettingsResolution(user SettingsSnapshot, machine JsonElement?, launch LaunchConfiguration,
+                                        normalizeFlags Func[JsonElement, JsonElement]) {
     private let baseline SettingsSnapshot = ReadPolicy(machine, "machine")
 
     internal func Resolve(repository RepositorySettings? = nil, options JsonElement? = nil,
@@ -16,7 +17,10 @@ internal sealed class SettingsResolution(user SettingsSnapshot, machine JsonElem
         problems.AddRange(client.Problems)
         problems.AddRange(user.Problems)
         let managed = OrderedDictionary[string, JsonElement](client.Values, StringComparer.Ordinal)
-        SettingsMerge.Apply(managed, baseline.Values, SettingsMergeKind.ClientPolicy)
+        if managed.TryGetValue("enabledFeatureFlags", out let flags) {
+            managed["enabledFeatureFlags"] = normalizeFlags(flags)
+        }
+        ApplyLayer(managed, baseline, SettingsMergeKind.ClientPolicy, normalizeFlags)
         if baseline.Values.ContainsKey("model") {
             for key in []string{"effortLevel", "contextTier"} {
                 if !baseline.Values.ContainsKey(key) { let _ = managed.Remove(key) }
@@ -40,10 +44,7 @@ internal sealed class SettingsResolution(user SettingsSnapshot, machine JsonElem
         }
         ApplyControls(values, managed)
 
-        if let proxy = launch?.ExplicitProxyMode {
-            values["proxyMode"] = JsonElement.Parse(if proxy == ProxyMode.Ambient { "\"ambient\"" } else { "\"environment\"" })
-        }
-        if let level = launch?.ExplicitLogLevel {
+        if let level = launch.ExplicitLogLevel {
             values["logLevel"] = JsonElement.Parse(switch level {
                 case RuntimeLogLevel.Warn: "\"warning\""
                 case RuntimeLogLevel.Trace: "\"all\""
@@ -53,7 +54,7 @@ internal sealed class SettingsResolution(user SettingsSnapshot, machine JsonElem
         let explicit = if options != nil { SettingsProjection("", SettingsRegistry.Product, "option").ReadObject(options.Value) } else { nil }
         if explicit != nil {
             problems.AddRange(explicit.Problems)
-            SettingsMerge.Apply(values, explicit.Values, SettingsMergeKind.UnmanagedOverlay)
+            ApplyLayer(values, explicit, SettingsMergeKind.UnmanagedOverlay, normalizeFlags)
             ApplyControls(values, managed)
         }
         if managed.TryGetValue("model", out let model) && model.ValueKind == JsonValueKind.String {
@@ -68,11 +69,12 @@ internal sealed class SettingsResolution(user SettingsSnapshot, machine JsonElem
                 }
             }
         }
+        let _ = values.Remove("proxyMode")
         return SettingsSnapshot(values, problems)
     }
 
     shared {
-        internal func ReadUsers(sources IReadOnlyList[string]) SettingsSnapshot {
+        internal func ReadUsers(sources IReadOnlyList[string], normalizeFlags Func[JsonElement, JsonElement]) SettingsSnapshot {
             let values = OrderedDictionary[string, JsonElement](StringComparer.Ordinal)
             let problems = List[ConfigurationProblem]()
             let snapshots = List[SettingsSnapshot]()
@@ -87,9 +89,17 @@ internal sealed class SettingsResolution(user SettingsSnapshot, machine JsonElem
             }
             for snapshot in snapshots { problems.AddRange(snapshot.Problems) }
             for var index = snapshots.Count - 1; index >= 0; index-- {
-                SettingsMerge.Apply(values, snapshots[index].Values, SettingsMergeKind.UnmanagedOverlay)
+                ApplyLayer(values, snapshots[index], SettingsMergeKind.UnmanagedOverlay, normalizeFlags)
             }
             return SettingsSnapshot(values, problems)
+        }
+
+        private func ApplyLayer(target OrderedDictionary[string, JsonElement], source SettingsSnapshot,
+                               kind SettingsMergeKind, normalizeFlags Func[JsonElement, JsonElement]) {
+            for entry in source.Values {
+                let value = if entry.Key == "enabledFeatureFlags" { normalizeFlags(entry.Value) } else { entry.Value }
+                SettingsMerge.Add(target, entry.Key, value, kind)
+            }
         }
 
         private func ReadPolicy(value JsonElement?, source string) SettingsSnapshot {

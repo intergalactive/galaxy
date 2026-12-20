@@ -43,6 +43,7 @@ internal shared class SettingsMerge {
         }
         if path is "verifier.rules" or "verifier.formatters" {
             if upper.ValueKind != JsonValueKind.Array { return lower }
+            if kind == SettingsMergeKind.RepositoryStack { return upper }
             return if kind == SettingsMergeKind.RepositoryFold { NamedUnion(lower, upper) } else { NamedUnion(upper, lower) }
         }
         if path.StartsWith("hooks.", StringComparison.Ordinal) {

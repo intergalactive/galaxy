@@ -71,14 +71,27 @@ internal shared class FeatureFlagResolver {
         if IsBoolean(subagents) { flags["CONTEXT_MANAGEMENT_TOOLS_SUBAGENTS"] = subagents.GetBoolean() }
         let enabled = settings.Get("enabledFeatureFlags")
         if enabled?.ValueKind == JsonValueKind.Object {
-            let entries = Dictionary[string, bool](StringComparer.Ordinal)
-            for entry in enabled.Value.EnumerateObject() {
-                if IsBoolean(entry.Value) { entries[entry.Name] = entry.Value.GetBoolean() }
-            }
-            Apply(flags, entries, true)
+            Apply(flags, ReadSettingsFlags(enabled.Value), true)
         }
         Apply(flags, overlay, true)
         return flags.ToImmutable()
+    }
+
+    internal func NormalizeSettingsFlags(layer JsonElement) JsonElement {
+        let canonical = ImmutableDictionary.CreateBuilder[string, bool](StringComparer.Ordinal)
+        Apply(canonical, ReadSettingsFlags(layer), true)
+        let entries = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
+        let disabled = JsonElement.Parse("false")
+        for flag in canonical { entries.Add(flag.Key, if flag.Value { SettingsMerge.True } else { disabled }) }
+        return SettingsInput.EncodeObject(entries)
+    }
+
+    private func ReadSettingsFlags(layer JsonElement) IReadOnlyDictionary[string, bool] {
+        let entries = Dictionary[string, bool](StringComparer.Ordinal)
+        for entry in layer.EnumerateObject() {
+            if IsBoolean(entry.Value) { entries[entry.Name] = entry.Value.GetBoolean() }
+        }
+        return entries
     }
 
     private func IsBoolean(value JsonElement) bool ->

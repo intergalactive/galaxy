@@ -126,7 +126,8 @@ internal class EngineHostEvents : IDisposable {
         if captureLogs {
             logs = HostLogMailbox()
         }
-        tasks = engine.CreateOwnedTaskScope()
+        // The pump is infrastructure. RunWork gives each callback its own engine lifetime.
+        tasks = OwnedTaskScope()
         pump = HostEventWorkers.Start(() -> tasks.Spawn(PumpAsync))
     }
 
@@ -197,6 +198,7 @@ internal class EngineHostEvents : IDisposable {
     }
 
     private func RunWork(work Action) {
+        using let invocation = engine.EnterWork()
         try {
             work()
         } catch (error Exception) {

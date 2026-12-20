@@ -8,7 +8,7 @@ import System.Text.Json
 internal class CompatSchemaIndex {
     private let root JsonElement
     private let references ApiReferences = ApiReferences()
-    private let position ApiPosition = ApiPosition("#", "#")
+    private let position ApiPosition
     private let registrationErrors List[string] = List[string]()
     private let targets HashSet[JsonElement] = HashSet[JsonElement]()
     private let positionalTargets HashSet[JsonElement] = HashSet[JsonElement]()
@@ -75,15 +75,41 @@ internal class CompatSchemaIndex {
         }
     }
 
-    internal init(root JsonElement) {
+    internal init(root JsonElement, file string = "", bundle CompatSchemaSet? = nil) {
         this.root = root
+        let path = "$file#"
+        position = ApiPosition(path, path)
         rules = SchemaRules(registrationErrors, references, true)
-        rules.Check(root, "#", position)
+        rules.Check(root, path, position)
+        if SchemaBundle.IsBundleSchema(file) {
+            if let documents = bundle {
+                RegisterBundlePeer(file, "api.schema.json", documents.Api)
+                RegisterBundlePeer(file, "session-events.schema.json", documents.SessionEvents)
+                RegisterBundlePeer(file, "lifecycle-diagnostics.schema.json", documents.LifecycleDiagnostics)
+            }
+        }
+    }
+
+    private func RegisterBundlePeer(file string, peer string, document JsonElement?) {
+        if file == peer || document == nil { return }
+        let path = "$peer#"
+        let parent = ApiPosition(path, path)
+        rules.Check(document.Value, path, parent)
+        if peer == "api.schema.json" {
+            for group in ApiGroupNames(document.Value, false) {
+                VisitApiGroup(Field(document.Value, group), "$path/${SchemaRules.Escape(group)}",
+                    (schema, here) -> rules.Check(schema, here, parent))
+            }
+        } else if peer == "session-events.schema.json" && Field(document.Value, "events").ValueKind == JsonValueKind.Object {
+            for entry in Field(document.Value, "events").EnumerateObject() {
+                rules.Check(entry.Value, "$path/events/${SchemaRules.Escape(entry.Name)}", parent)
+            }
+        }
     }
 
     private func Register(schema JsonElement, path string) {
         if schema.ValueKind == JsonValueKind.Object || SchemaRules.IsBoolean(schema) {
-            rules.Check(schema, "#$path", position)
+            rules.Check(schema, position.Path + path, position)
         }
     }
 
@@ -103,7 +129,7 @@ internal class CompatSchemaIndex {
     }
 
     internal func Validate(file string, errors List[string]) {
-        references.CheckCompatTargets(file, errors, targets, positionalTargets)
+        references.CheckCompatTargets(file, position.Path, errors, targets, positionalTargets)
         for error in registrationErrors {
             if error.EndsWith("duplicate anchor in this schema resource.", StringComparison.Ordinal) {
                 errors.Add("COMPAT $file $error")

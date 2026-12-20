@@ -17,13 +17,13 @@ public class GenerationTests {
     @Fact
     public func NativeAdmissionMetadataIncludesAnnotatedReferencedUnionMembers() {
         using let schema = SchemaFixture()
-        schema.Api["$$defs"] = JsonNode.Parse(
+        AddApiDefinitions(schema,
             "{\"Normal\":{\"type\":\"object\",\"required\":[\"kind\"],\"properties\":{\"kind\":{\"const\":\"normal\"}}}," +
             "\"Preview\":{\"type\":\"object\",\"required\":[\"kind\"],\"x-stability\":\"experimental\",\"x-feature\":\"sessions\"," +
             "\"properties\":{\"kind\":{\"const\":\"preview\"}}}}")
         let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
         leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"options\":{\"oneOf\":[" +
-            "{\"$$ref\":\"#/$$defs/Normal\"},{\"$$ref\":\"#/$$defs/Preview\"}]}}}")
+            "{\"$$ref\":\"#/definitions/Normal\"},{\"$$ref\":\"#/definitions/Preview\"}]}}}")
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
@@ -76,11 +76,11 @@ public class GenerationTests {
         using let schema = SchemaFixture()
         AddApiDefinitions(schema, "{\"NullablePreview\":{\"type\":[\"string\",\"null\"],\"x-stability\":\"experimental\"}," +
             "\"PreviewAlias\":{\"$$ref\":\"#/definitions/NullablePreview\"}}")
-        schema.Api["$$defs"] = JsonNode.Parse("{\"PreviewText\":{\"type\":\"string\",\"x-stability\":\"experimental\"}}")
+        AddApiDefinitions(schema, "{\"PreviewText\":{\"type\":\"string\",\"x-stability\":\"experimental\"}}")
         let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
         leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{" +
             "\"nullablePreview\":{\"$$ref\":\"#/definitions/PreviewAlias\"}," +
-            "\"optionalPreview\":{\"anyOf\":[{\"$$ref\":\"#/$$defs/PreviewText\"},{\"type\":\"null\"}]}}}")
+            "\"optionalPreview\":{\"anyOf\":[{\"$$ref\":\"#/definitions/PreviewText\"},{\"type\":\"null\"}]}}}")
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
@@ -97,12 +97,12 @@ public class GenerationTests {
     @Fact
     public func NativeAdmissionMetadataUsesExplicitOpaqueBranchTypeDespiteOtherAssertions() {
         using let schema = SchemaFixture()
-        schema.Api["$$defs"] = JsonNode.Parse(
+        AddApiDefinitions(schema,
             "{\"OpaquePreview\":{\"x-raw-json\":true,\"x-stability\":\"experimental\",\"type\":\"object\"," +
             "\"allOf\":[{\"not\":{\"type\":\"null\"}}]}}")
         let leaf = schema.Leaf("server", "session.choose", "session.choose", "experimental", "session")
         leaf["params"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{" +
-            "\"opaquePreview\":{\"anyOf\":[{\"$$ref\":\"#/$$defs/OpaquePreview\"},{\"type\":\"null\"}]}}}")
+            "\"opaquePreview\":{\"anyOf\":[{\"$$ref\":\"#/definitions/OpaquePreview\"},{\"type\":\"null\"}]}}}")
         schema.Save()
         let output = Path.Combine(schema.Dir, "generated")
         Assert.Empty(ContractGenerator.Generate(schema.Dir, output))
@@ -119,7 +119,8 @@ public class GenerationTests {
     public func ExplicitRawMembersIgnoreEvenRecognizableInnerTypes() {
         using let schema = SchemaFixture()
         AddApiDefinitions(schema,
-            "{\"Opaque\":{\"x-raw-json\":true,\"type\":\"object\",\"properties\":{\"shadow\":{\"$$ref\":\"external.json\"}}," +
+            "{\"Opaque\":{\"x-raw-json\":true,\"type\":\"object\",\"properties\":{\"shadow\":" +
+            "{\"$$ref\":\"lifecycle-diagnostics.schema.json#/definitions/LifecycleDiagnostic\"}}," +
             "\"if\":{\"properties\":{\"shadow\":{\"const\":\"tag\"}}},\"then\":{\"not\":{\"type\":\"number\"}}}," +
             "\"Holder\":{\"type\":\"object\",\"properties\":{\"direct\":{\"x-raw-json\":true,\"type\":\"string\",\"const\":\"before\"}," +
             "\"alias\":{\"$$ref\":\"#/definitions/Opaque\"},\"items\":{\"type\":\"array\",\"items\":{\"x-raw-json\":true}}}}}"
@@ -143,7 +144,7 @@ public class GenerationTests {
         let path = Path.Combine(schema.Dir, "session-events.schema.json")
         let root = JsonNode.Parse(File.ReadAllText(path))!!
         root["definitions"]!!["OpaqueEvent"] = JsonNode.Parse(
-            "{\"x-raw-json\":true,\"$$ref\":\"https://example.test/opaque\",\"allOf\":[{\"visibility\":\"internal\"}]}")
+            "{\"x-raw-json\":true,\"$$ref\":\"#/definitions/PrivateOpaqueEvent\",\"allOf\":[{\"visibility\":\"internal\"}]}")
         root["definitions"]!!["PrivateOpaqueEvent"] = JsonNode.Parse("{\"x-raw-json\":true,\"visibility\":\"internal\"}")
         File.WriteAllText(path, root.ToJsonString())
         let output = Path.Combine(schema.Dir, "generated")

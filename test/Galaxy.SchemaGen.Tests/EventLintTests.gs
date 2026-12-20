@@ -130,9 +130,10 @@ public class EventLintTests {
     @InlineData("anyOf")
     public func PermissionVariantsCheckFieldsBesideTheChoice(keyword string) {
         using let fixture = SchemaFixture()
-        let schema = "\"events\":{\"permission.requested\":{\"stability\":\"stable\",\"properties\":{" +
+        let schema = "\"definitions\":{\"Shell\":{\"type\":\"string\"}}," +
+            "\"events\":{\"permission.requested\":{\"stability\":\"stable\",\"properties\":{" +
             "\"permissionRequest\":{\"x-raw-json\":true,\"allOf\":[{\"properties\":{\"stdinFor\":{}}}," +
-            "{\"$keyword\":[{\"properties\":{\"kind\":{\"x-raw-json\":true,\"const\":\"shell\",\"$$ref\":\"external.json\"}}}]}]}}}}"
+            "{\"$keyword\":[{\"properties\":{\"kind\":{\"x-raw-json\":true,\"const\":\"shell\",\"$$ref\":\"#/definitions/Shell\"}}}]}]}}}}"
         Write(fixture, schema)
         fixture.Reject("SG030", "shell/stdinFor")
         Write(fixture, schema.Replace("\"stdinFor\":{}", "\"stdinFor\":{\"x-stability\":\"experimental\"}"))
@@ -140,14 +141,18 @@ public class EventLintTests {
     }
 
     @Fact
-    public func OpaqueExternalReferencesKeepLocalEventAssertions() {
+    public func OpaqueBundleReferencesKeepEventAssertions() {
         using let fixture = SchemaFixture()
         let file = Path.Combine(fixture.Dir, "session-events.schema.json")
         let root = JsonNode.Parse(File.ReadAllText(file))!!
         let definitions = root["definitions"]!!
         root["$$ref"] = JsonValue.Create("#/definitions/OpaqueRoot")
-        definitions["OpaqueRoot"] = JsonNode.Parse(
-            "{\"x-raw-json\":true,\"$$ref\":\"https://example.test/envelope\"}")
+        definitions["OpaqueRoot"] = JsonNode.Parse("{\"x-raw-json\":true," +
+            "\"$$ref\":\"lifecycle-diagnostics.schema.json#/definitions/OpaqueProbe\"}")
+        let diagnosticsFile = Path.Combine(fixture.Dir, "lifecycle-diagnostics.schema.json")
+        let diagnostics = JsonNode.Parse(File.ReadAllText(diagnosticsFile))!!
+        diagnostics["definitions"]!!["OpaqueProbe"] = JsonNode.Parse("{\"x-raw-json\":true}")
+        File.WriteAllText(diagnosticsFile, diagnostics.ToJsonString())
         definitions["SessionErrorRecord"]!!["properties"]!!["data"] = JsonNode.Parse(
             "{\"x-raw-json\":true,\"anyOf\":[{\"allOf\":[{\"type\":\"object\"}," +
             "{\"properties\":{\"url\":{\"type\":\"string\"}}}]}]}")
@@ -160,13 +165,9 @@ public class EventLintTests {
         Assert.Empty(SchemaLint.Check(fixture.Dir))
         let bundle = Path.Combine(fixture.Dir, "bundle")
         Assert.Empty(SchemaBundle.Generate(fixture.Dir, "0.1.0", bundle))
-        Assert.Contains("https://example.test/envelope", File.ReadAllText(Path.Combine(bundle, "bundle.json")), StringComparison.Ordinal)
+        Assert.Contains("lifecycle-diagnostics.schema.json#/definitions/OpaqueProbe",
+            File.ReadAllText(Path.Combine(bundle, "bundle.json")), StringComparison.Ordinal)
         Assert.Empty(ContractGenerator.Generate(fixture.Dir, Path.Combine(fixture.Dir, "generated")))
-
-        let _ = definitions["OpaqueRoot"]!!.AsObject().Remove("x-raw-json")
-        File.WriteAllText(file, root.ToJsonString())
-        Assert.StartsWith("SG026 session-events.schema.json#/definitions/OpaqueRoot/$$ref:",
-            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
     }
 
     @Fact
@@ -182,12 +183,11 @@ public class EventLintTests {
     }
 
     @Fact
-    public func StableFieldNarrowingsUseTheBranchResource() {
+    public func StableFieldNarrowingsFollowReferencedPayloads() {
         using let fixture = SchemaFixture()
-        Write(fixture, "\"definitions\":{\"Outer\":{\"$$anchor\":\"body\",\"properties\":{\"reasoningBlocks\":{\"x-stability\":\"experimental\"}}}}," +
-            "\"oneOf\":[{\"$$id\":\"event-case\",\"stability\":\"stable\"," +
-            "\"$$defs\":{\"Inner\":{\"$$anchor\":\"body\",\"properties\":{\"reasoningBlocks\":{\"type\":\"string\"}}}}," +
-            "\"properties\":{\"type\":{\"const\":\"assistant.message\"},\"data\":{\"$$ref\":\"#body\"}}}]")
+        Write(fixture, "\"definitions\":{\"Body\":{\"properties\":{\"reasoningBlocks\":{\"type\":\"string\"}}}}," +
+            "\"oneOf\":[{\"stability\":\"stable\"," +
+            "\"properties\":{\"type\":{\"const\":\"assistant.message\"},\"data\":{\"$$ref\":\"#/definitions/Body\"}}}]")
         fixture.Reject("SG030", "reasoningBlocks")
     }
 

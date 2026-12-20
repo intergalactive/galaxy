@@ -9,13 +9,13 @@ internal enum SessionDeclaration { Missing, Declared, Unresolved, Visiting }
 internal class ApiPosition {
     internal let Path string
     internal let Resource string
-    internal let InOpaqueSchema bool
+    internal let Opaque bool
     internal let Children List[(string, JsonElement)] = List[(string, JsonElement)]()
 
-    internal init(path string, resource string, inOpaqueSchema bool = false) {
+    internal init(path string, resource string, opaque bool = false) {
         Path = path
         Resource = resource
-        InOpaqueSchema = inOpaqueSchema
+        Opaque = opaque
     }
 }
 
@@ -36,11 +36,18 @@ internal class MemberStability {
 // Index only the positions visited by the schema walker. A fragment is relative
 // to the resource containing the reference, not necessarily the API document.
 internal class ApiReferences {
+    internal let ContractProfile bool
     private let positions Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
     private let anchors Dictionary[(string, string), JsonElement] = Dictionary[(string, string), JsonElement]()
     private let schemas Dictionary[JsonElement, ApiPosition] = Dictionary[JsonElement, ApiPosition]()
     private let booleanSchemas HashSet[JsonElement] = HashSet[JsonElement]()
+    private let eventDependencies HashSet[JsonElement] = HashSet[JsonElement]()
+    private let sharedDefinitions HashSet[JsonElement] = HashSet[JsonElement]()
     internal let ContractRoots List[(JsonElement, string)] = List[(JsonElement, string)]()
+
+    internal init(contractProfile bool = false) {
+        ContractProfile = contractProfile
+    }
 
     shared {
         internal func IsLocalReference(text string) bool -> text.Length == 0 || text.StartsWith('#')
@@ -48,13 +55,13 @@ internal class ApiReferences {
 
     internal func Register(node JsonElement, path string, parent ApiPosition, errors List[string]) ApiPosition {
         positions[path] = node
-        let nested = node.ValueKind == JsonValueKind.Object && node.TryGetProperty("$$id", out _)
+        let nested = !ContractProfile && node.ValueKind == JsonValueKind.Object && node.TryGetProperty("$$id", out _)
         let resource = if nested { path } else { parent.Resource }
-        let position = ApiPosition(path, resource, parent.InOpaqueSchema || IsRawJson(node))
+        let position = ApiPosition(path, resource, parent.Opaque || IsRawJson(node))
         if node.ValueKind == JsonValueKind.Object {
             schemas[node] = position
             parent.Children.Add((path.Substring(parent.Path.Length), node))
-            if node.TryGetProperty("$$anchor", out let anchor) && anchor.ValueKind == JsonValueKind.String &&
+            if !ContractProfile && node.TryGetProperty("$$anchor", out let anchor) && anchor.ValueKind == JsonValueKind.String &&
                !anchors.TryAdd((resource, anchor.GetString()!!), node) {
                 errors.Add("SG003 $path/$$anchor: duplicate anchor in this schema resource.")
             }
@@ -64,23 +71,77 @@ internal class ApiReferences {
         return position
     }
 
-    internal func CheckLocalTargets(errors List[string], validateRecursiveTargets bool = false) {
+    internal func CheckContractTargets(errors List[string]) {
         for entry in schemas {
-            let node = entry.Key
-            for keyword in []string{"$$ref", "$$recursiveRef"} {
-                if node.TryGetProperty(keyword, out let reference) && reference.ValueKind == JsonValueKind.String {
-                    let text = reference.GetString()!!
-                    if IsLocalReference(text) && UriReference.IsValid(text) {
-                        let target = if validateRecursiveTargets && keyword == "$$recursiveRef" {
-                            ResolveRecursive(node, reference, nil)
-                        } else { Resolve(node, reference) }
-                        if target == nil {
-                            errors.Add("SG023 ${entry.Value.Path}/$keyword: unresolved local schema reference '$text'.")
-                        }
+            let reference = Field(entry.Key, "$$ref")
+            if reference.ValueKind != JsonValueKind.String || !UriReference.IsValid(reference.GetString()!!) {
+                continue
+            }
+            let text = reference.GetString()!!
+            let location = "${entry.Value.Path}/$$ref"
+            if let target = ContractTargetPath(entry.Value.Resource, text) {
+                if !positions.TryGetValue(target, out let resolved) {
+                    errors.Add("SG023 $location: unresolved contract schema reference '$text'.")
+                } else if !entry.Value.Opaque && !IsLocalReference(text) {
+                    let _ = sharedDefinitions.Add(resolved)
+                    if entry.Value.Resource == "session-events.schema.json#" {
+                        AddEventDependency(resolved)
                     }
+                }
+            } else {
+                errors.Add("SG026 $location: expected a top-level definitions pointer in this document or another bundled schema (remote.schema.json must remain self-contained).")
+            }
+        }
+    }
+
+    private func AddEventDependency(node JsonElement) {
+        if node.ValueKind != JsonValueKind.Object || !eventDependencies.Add(node) || IsRawJson(node) {
+            return
+        }
+        if let target = Resolve(node, Field(node, "$$ref")) {
+            AddEventDependency(target)
+        }
+        for (path, child) in SchemaChildren(node) {
+            if !path.StartsWith("/definitions/", StringComparison.Ordinal) &&
+               !path.StartsWith("/$$defs/", StringComparison.Ordinal) {
+                AddEventDependency(child)
+            }
+        }
+    }
+
+    internal func IsEventDependency(node JsonElement) bool -> eventDependencies.Contains(node)
+    internal prop HasEventDependencies bool -> eventDependencies.Count > 0
+    internal func IsSharedDefinition(node JsonElement) bool -> sharedDefinitions.Contains(node)
+
+    private func ContractTargetPath(resource string, text string) string? {
+        let hash = text.IndexOf('#')
+        if hash < 0 || !text.Substring(hash).StartsWith("#/definitions/", StringComparison.Ordinal) {
+            return nil
+        }
+        let file = text.Substring(0, hash)
+        if file != "" && (!SchemaBundle.IsBundleSchema(file) || !SchemaBundle.IsBundleSchema(resource.TrimEnd('#')) || resource == "$file#") {
+            return nil
+        }
+        let token = Uri.UnescapeDataString(text.Substring(hash + "#/definitions/".Length))
+        let name = token.Replace("~1", "/").Replace("~0", "~")
+        if SchemaRules.Escape(name) != token {
+            return nil
+        }
+        let targetResource = if file == "" { resource } else { "$file#" }
+        return "$targetResource/definitions/$token"
+    }
+
+    internal func DefinitionName(node JsonElement) string? {
+        if schemas.TryGetValue(node, out let position) {
+            let prefix = position.Resource + "/definitions/"
+            if position.Path.StartsWith(prefix, StringComparison.Ordinal) {
+                let token = position.Path.Substring(prefix.Length)
+                if !token.Contains('/') {
+                    return token.Replace("~1", "/").Replace("~0", "~")
                 }
             }
         }
+        return nil
     }
 
     internal func Resolve(node JsonElement, reference JsonElement) JsonElement? {
@@ -88,7 +149,15 @@ internal class ApiReferences {
             return nil
         }
         let text = reference.GetString()!!
-        if !IsLocalReference(text) || !schemas.TryGetValue(node, out let position) {
+        if !schemas.TryGetValue(node, out let position) {
+            return nil
+        }
+        if ContractProfile || !IsLocalReference(text) {
+            if let path = ContractTargetPath(position.Resource, text) {
+                if positions.TryGetValue(path, out let contract) {
+                    return contract
+                }
+            }
             return nil
         }
         let resource = position.Resource
@@ -115,9 +184,6 @@ internal class ApiReferences {
 
     internal func SchemaChildren(node JsonElement) IReadOnlyList[(string, JsonElement)] -> schemas[node].Children
 
-    internal func AllowsUnavailableReference(node JsonElement, text string) bool ->
-        !IsLocalReference(text) && schemas.TryGetValue(node, out let position) && position.InOpaqueSchema
-
     internal func AddContractRoot(path string) {
         if positions.TryGetValue(path, out let node) {
             ContractRoots.Add((node, path))
@@ -137,11 +203,15 @@ internal class ApiReferences {
         return targets
     }
 
-    internal func CheckCompatTargets(file string, errors List[string], targets HashSet[JsonElement],
+    internal func CheckCompatTargets(file string, rootPath string, errors List[string], targets HashSet[JsonElement],
                                      positionalTargets HashSet[JsonElement]) {
         for entry in schemas {
+            let path = entry.Value.Path
+            let owned = path.StartsWith(rootPath, StringComparison.Ordinal)
             if Field(entry.Key, "$$dynamicRef").ValueKind != JsonValueKind.Undefined {
-                errors.Add("COMPAT $file${entry.Value.Path}/$$dynamicRef: dynamic references are unsupported.")
+                if owned {
+                    errors.Add("COMPAT $file#${path.Substring(rootPath.Length)}/$$dynamicRef: dynamic references are unsupported.")
+                }
             }
             for keyword in []string{"$$ref", "$$recursiveRef"} {
                 let reference = Field(entry.Key, keyword)
@@ -149,20 +219,22 @@ internal class ApiReferences {
                     continue
                 }
                 let text = reference.GetString()!!
-                let location = "$file${entry.Value.Path}/$keyword"
-                if !IsLocalReference(text) {
-                    errors.Add("COMPAT $location: external references are unsupported.")
-                } else if let target = Resolve(entry.Key, reference) {
+                if let target = Resolve(entry.Key, reference) {
                     let _ = targets.Add(target)
-                    if text.StartsWith('#') && Uri.UnescapeDataString(text.Substring(1)).StartsWith('/') {
+                    if !IsLocalReference(text) || (text.StartsWith('#') && Uri.UnescapeDataString(text.Substring(1)).StartsWith('/')) {
                         let _ = positionalTargets.Add(target)
                     }
                     // A dynamic binding can change when a reusable fragment is reached from another resource.
-                    if keyword == "$$recursiveRef" && HasRecursiveAnchor(target) {
-                        errors.Add("COMPAT $location: dynamic recursive references cannot establish compatibility.")
+                    if owned && keyword == "$$recursiveRef" && HasRecursiveAnchor(target) {
+                        errors.Add("COMPAT $file#${path.Substring(rootPath.Length)}/$keyword: dynamic recursive references cannot establish compatibility.")
                     }
-                } else {
-                    errors.Add("COMPAT $location: unresolved scoped schema reference '$text'.")
+                } else if owned {
+                    let location = "$file#${path.Substring(rootPath.Length)}/$keyword"
+                    if !IsLocalReference(text) && ContractTargetPath(rootPath, text) == nil {
+                        errors.Add("COMPAT $location: external references are unsupported.")
+                    } else {
+                        errors.Add("COMPAT $location: unresolved scoped schema reference '$text'.")
+                    }
                 }
             }
         }
@@ -245,13 +317,6 @@ internal class ApiReferences {
             }
             if let resolved = target {
                 CheckExperimental(resolved, "$path -> ${reference.GetString()}", errors, anchor, seen, reported)
-            } else if reference.ValueKind == JsonValueKind.String {
-                let text = reference.GetString()!!
-                if !AllowsUnavailableReference(node, text) &&
-                   UriReference.IsValid(text) && (!IsLocalReference(text) || Resolve(node, reference) != nil) &&
-                   reported.Add("$nodePath/$keyword") {
-                    errors.Add("SG023 $path/$keyword: cannot resolve '$text' to check experimental leaf.")
-                }
             }
         }
         if node.TryGetProperty("x-stability", out let marker) && marker.ValueKind == JsonValueKind.String &&
@@ -433,16 +498,7 @@ internal class ApiShape {
             }
             return Inspect(resolved, "$path -> ${reference.GetString()}", dynamicAnchor)
         }
-        // CheckLocalTargets already reports missing fragments; SG003 covers invalid URIs.
-        if reference.ValueKind == JsonValueKind.String && api.AllowsUnavailableReference(schema, reference.GetString()!!) {
-            return SessionDeclaration.Missing
-        }
-        if stableMembers != nil && reference.ValueKind == JsonValueKind.String {
-            let text = reference.GetString()!!
-            if UriReference.IsValid(text) && (!ApiReferences.IsLocalReference(text) || api.Resolve(schema, reference) != nil) {
-                errors.Add("SG023 $path/$keyword: cannot resolve '$text' to check '$method' members.")
-            }
-        }
+        // The reference profile reports invalid or unresolved references at their authored sites.
         return SessionDeclaration.Unresolved
     }
 
@@ -570,15 +626,6 @@ internal class ApiShape {
                 return existing
             }
             return InspectMember(resolved, "$path -> ${reference.GetString()}", dynamicAnchor, states)
-        }
-        if reference.ValueKind == JsonValueKind.String {
-            let text = reference.GetString()!!
-            if api.AllowsUnavailableReference(schema, text) {
-                return MemberStability(false, false, false, false)
-            }
-            if UriReference.IsValid(text) && (!ApiReferences.IsLocalReference(text) || api.Resolve(schema, reference) != nil) {
-                errors.Add("SG023 $path/$keyword: cannot resolve '$text' to check '$method' member.")
-            }
         }
         return MemberStability(false, false, false, true)
     }

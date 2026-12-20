@@ -183,7 +183,7 @@ internal partial class WireEmitter {
             }
             let payload = if raw { "JsonElement" } else if events { stem + "Data" } else { variant + "Payload" }
             if !raw {
-                let reference = ReferenceName(root, schema, anchor)
+                let reference = ReferenceName(schema, anchor)
                 if reference == "" {
                     Emit(root, payload, schema, false, anchor)
                 } else {

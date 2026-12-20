@@ -184,15 +184,45 @@ internal class PrefixIndex {
 }
 
 internal data class MatcherSnapshot(Client ClientMatcher, Rotating PrefixIndex) {
+    // A complete string has one registration snapshot and no stream history.
+    private class RawScan {
+        private let snapshot MatcherSnapshot
+        private let states []int32
+        private var rotatingState int32 = 0
+        private var steps int64 = 0
+
+        internal init(snapshot MatcherSnapshot) {
+            this.snapshot = snapshot
+            states = [snapshot.Client.Shards.Length]int32
+        }
+
+        internal func Step(c char) int32 {
+            var length = 0
+            if snapshot.Rotating.Longest != 0 {
+                rotatingState = snapshot.Rotating.Step(rotatingState, c)
+                length = snapshot.Rotating.Hit(rotatingState)
+            }
+            let shards = snapshot.Client.Shards
+            for i in 0 ... shards.Length {
+                let index = shards[i].Index
+                let state = index.Step(states[i], c, ref steps)
+                states[i] = state
+                let hit = index.Output(state)
+                if hit != 0 {
+                    length = Math.Max(length, index.Depth(index.Term(hit).State))
+                }
+            }
+            return length
+        }
+    }
+
     // A raw match touching syntax, including any part of an escape,
     // cannot safely be replaced by rewriting just the decoded leaves.
     internal func SpansJsonSyntax(text string) bool {
         if Client.Count == 0 && Rotating.Longest == 0 {
             return false
         }
-        let scan RegisteredScan? = if Client.Count == 0 { nil } else { RegisteredScan() }
-        scan?.PrepareClient(Client)
-        var state = 0
+        let scan = RawScan(this)
         var syntax = -1
         var quoted = false
         var escapeEnd = 0
@@ -209,10 +239,9 @@ internal data class MatcherSnapshot(Client ClientMatcher, Rotating PrefixIndex) 
                 escapeEnd = i + (if i + 1 < text.Length && text[i + 1] == 'u' { 6 } else { 2 })
                 syntax = i
             }
-            state = Rotating.Step(state, c)
             // Decoded matches are handled in their leaves. Raw spellings can
             // instead overlap syntax and require masking the owning string.
-            let length = Math.Max(Rotating.Hit(state), scan?.StepRaw(Client, c, int64(i) + 1) ?? 0)
+            let length = scan.Step(c)
             if length > 0 && i + 1 - length <= syntax {
                 return true
             }
@@ -237,6 +266,11 @@ internal data class MatcherSnapshot(Client ClientMatcher, Rotating PrefixIndex) 
         if Client.Count == 0 && Rotating.Longest == 0 {
             return false
         }
+        // Without escape introducers both decoded views are identical to the
+        // source. This test is only valid for a complete string, not a chunk.
+        if !text.Contains('\\') {
+            return ScanRaw(text, pass)
+        }
         let scan = RegisteredScan()
         scan.Prepare(this, maxLength: text.Length)
         var matched = false
@@ -251,6 +285,20 @@ internal data class MatcherSnapshot(Client ClientMatcher, Rotating PrefixIndex) 
             if pass == nil { return true }
             pass.Mask(int32(hit.Start), int32(hit.End))
             matched = true
+        }
+        return matched
+    }
+
+    private func ScanRaw(text string, pass RedactionPass?) bool {
+        let scan = RawScan(this)
+        var matched = false
+        for i in 0 ... text.Length {
+            let length = scan.Step(text[i])
+            if length != 0 {
+                if pass == nil { return true }
+                pass.Mask(i + 1 - length, i + 1)
+                matched = true
+            }
         }
         return matched
     }

@@ -470,7 +470,7 @@ internal class RegisteredScan {
         Retire()
     }
 
-    internal func PrepareClient(matcher ClientMatcher, accepted int64 = 0, pending StringBuilder? = nil) {
+    private func PrepareClient(matcher ClientMatcher, accepted int64, pending StringBuilder?) {
         if matcher.Count == count {
             return
         }
@@ -567,7 +567,7 @@ internal class RegisteredScan {
         return index.Depth(index.Term(eligible).State)
     }
 
-    internal func StepRaw(matcher ClientMatcher, c char, end int64) int32 {
+    private func StepRaw(matcher ClientMatcher, c char, end int64) int32 {
         var longest = 0
         for i in 0 ... cursors.Count {
             let cursor = cursors[i]

@@ -219,6 +219,11 @@ one UTF-16 code unit per slot. A live prefix holds at most 36 source code units
 per decoded unit (six per round), apart from incomplete escapes and the
 existing stream lookahead.
 
+For complete text without backslashes, both decoded views equal the source.
+Scan only the raw and Base64 index in that case, with the same match budget.
+Do not apply this shortcut to individual stream writes: later text may extend
+a decoded match that starts in an earlier chunk.
+
 No match is required when the spelling starts inside another escape (for
 example `41private` plus a newline within `\u0041private\n`), or when decoding
 would require more than two rounds. Extra matches are allowed. JSON still

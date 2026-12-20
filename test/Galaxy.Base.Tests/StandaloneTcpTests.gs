@@ -222,10 +222,27 @@ public class StandaloneTcpTests {
     }
 
     @Fact
+    public async func SignalBoundsHungHostFinalization() Task {
+        using let dir = TestTempDirectory("tcp-signal-host-timeout")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let tcp = StdioChild.Start([]string{"--data-dir", data, "--port=0", "--test-wrapper-watch-signal",
+            "--test-wrapper-fault=hung-host"}, observe: true, connectionToken: nil)
+        let _ = await ReadyAsync(tcp)
+        await tcp.ExpectStageAsync("tcp-ready")
+        tcp.RequestSignal()
+        await tcp.ExpectStageAsync("host-shutdown")
+        await tcp.AdvanceAsync(TimeSpan.FromMilliseconds(4999))
+        Assert.False(tcp.HasExited)
+        await tcp.AdvanceAsync(TimeSpan.FromMilliseconds(1))
+        await tcp.AssertDiagnosticAsync("S01-011",
+            "runtime shutdown failed: server_shutdown_succeeded=true, host_shutdown_succeeded=false")
+    }
+
+    @Fact
     public async func FlushedShutdownClosesListenerAndBoundsHungHostFinalization() Task {
         using let dir = TestTempDirectory("tcp-hung-host")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let tcp = StdioChild.Start([]string{"--data-dir", data, "--port=0", "--test-wrapper-fault=tcp-hung-host"},
+        using let tcp = StdioChild.Start([]string{"--data-dir", data, "--port=0", "--test-wrapper-fault=hung-host"},
             observe: true, drainStderr: false, connectionToken: nil)
         let port = await ReadyAsync(tcp)
         await tcp.ExpectStageAsync("tcp-ready")

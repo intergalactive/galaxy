@@ -54,27 +54,37 @@ internal class WrapperDiagnostic {
         using let cutoff = BudgetDeadline(clock, started, budget, () -> { let _ = expired.TrySetResult() })
         try {
             cutoff.Arm()
-            try {
-                let text = Render()
-                let _ = DedicatedThreadFactory.Start("runtime-shutdown-diagnostic", ThreadStart(() -> {
-                    try {
-                        WrapperProbe.Stage("shutdown-diagnostic")
-                        if stderr == nil {
-                            using let output = StreamWriter(Console.OpenStandardError(), UTF8Encoding(false, true), 1024, true)
-                            output.WriteLine(text)
-                        } else {
-                            stderr.WriteLine(text)
-                            stderr.Flush()
-                        }
-                    } catch (Exception) {
-                        // The decided exit code does not depend on stderr.
-                    }
-                }))
-            } catch (Exception) { }
+            let _ = StartShutdownReport(stderr)
             expired.Task.GetAwaiter().GetResult()
         } catch (Exception) {
             // A deadline setup failure must not change the process exit code.
         }
+    }
+
+    internal func ReportHostTimeoutAndExit(stderr TextWriter?) {
+        // The outcome is fixed. Give writable stderr a bounded handoff without running exit-time cleanup.
+        try { let _ = StartShutdownReport(stderr)?.Join(100) }
+        finally { StandalonePlatform.ExitImmediately(1) }
+    }
+
+    private func StartShutdownReport(stderr TextWriter?) Thread? {
+        try {
+            let text = Render()
+            return DedicatedThreadFactory.Start("runtime-shutdown-diagnostic", ThreadStart(() -> {
+                try {
+                    WrapperProbe.Stage("shutdown-diagnostic")
+                    if stderr == nil {
+                        using let output = StreamWriter(Console.OpenStandardError(), UTF8Encoding(false, true), 1024, true)
+                        output.WriteLine(text)
+                    } else {
+                        stderr.WriteLine(text)
+                        stderr.Flush()
+                    }
+                } catch (Exception) {
+                    // The decided exit code does not depend on stderr.
+                }
+            }))
+        } catch (Exception) { return nil }
     }
 
     shared {
@@ -182,7 +192,7 @@ internal shared class WrapperCommand {
             return if failure == nil { 0 } else { tcp.ReportFailure(failure) }
         }
         let lifetime = StdioLifetime(runtime, clock.Clock, signals)
-        let failure = lifetime.Run(serverId, plan.Framing)
+        let failure = lifetime.Run(serverId, plan.Framing, stderr)
         // Windows can terminate the process as soon as the Close callback returns.
         if signals.CloseCutoff != nil { startupTemp.Dispose() }
         WrapperProbe.CompleteShutdown(signals)

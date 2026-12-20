@@ -61,13 +61,12 @@ initialization and miss Darwin's per-process ceiling.
 
 ## Spec gaps and conservative choices
 
-- No overall host-finalization timeout is specified for stdin EOF, SIGINT,
+- Originally, no host-finalization timeout was specified for stdin EOF, SIGINT,
   or SIGTERM without a flushed `runtime.shutdown` reply. The 30-second
-  server-shutdown timeout and five-second cancellation drain do not apply
-  to host finalization. A hung finalizer can therefore keep the process
-  alive on these paths. Keep the specified shutdown sequence rather than
-  choosing a cutoff for it
-  ([#168](https://github.com/intergalactive/galaxy/issues/168)).
+  server-shutdown timeout and five-second cancellation drain did not apply
+  to host finalization. A hung finalizer could therefore keep the process
+  alive on these paths. The original implementation did not choose a cutoff
+  (superseded by the #168 amendment below).
 - Windows console Close uses a flag-only handler.
   [Windows terminates the process when the console Close callback
   returns](https://learn.microsoft.com/windows/console/handlerroutine#remarks).
@@ -115,3 +114,22 @@ not the native Close callback registration: `GenerateConsoleCtrlEvent`
 cannot send Close. The idle test checks the executable's own zero exit
 status, not the exit status Windows chooses if it terminates the process
 first.
+
+## Amendment — 2026-12-20: host finalization without an overall deadline
+
+Per [#168](https://github.com/intergalactive/galaxy/issues/168), after stdin
+EOF, fatal transport I/O, SIGINT/SIGTERM, or Ctrl-C/Ctrl-Break, the executable
+gives `host_shutdown` five seconds from the start of that step. A completion
+must precede the monotonic cutoff, irrespective of wakeup order. At the
+cutoff, the executable treats the step as failed, reports S01-011 with
+`host_shutdown_succeeded=false` even if an earlier transport error triggered
+shutdown, and exits 1. The background worker retains ownership of finalization;
+exit does not join it or run startup-directory cleanup. Diagnostic delivery is
+best-effort: a dedicated writer gets a bounded handoff so blocked stderr
+cannot hold the process open.
+
+The flushed `runtime.shutdown` reply and bounded Windows console Close still
+use their existing single overall deadlines, with no extra host budget.
+The [TCP listener](0061-standalone-tcp-listener.md) shares this finalization
+step after a signal or fatal listener error. EOF from one TCP peer still only
+ends that connection. Embedded hosts do not inherit this executable policy.

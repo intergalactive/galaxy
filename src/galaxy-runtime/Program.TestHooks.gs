@@ -59,7 +59,9 @@ internal shared class WrapperProbe {
 
     private func Fails(stage string) bool -> fault == stage
     private func CloseDuringHostShutdown() bool -> Fails("close-during-host-shutdown")
-    private func HostFinalizerHangs() bool -> Fails("hung-host") || Fails("tcp-hung-host") || CloseDuringHostShutdown()
+    private func HostFinalizerHangs() bool ->
+        Fails("hung-host") || Fails("hung-host-after-reply") || Fails("hung-host-after-io") || CloseDuringHostShutdown()
+    private func HostFinalizerControlled() bool -> HostFinalizerHangs() || Fails("release-host")
 
     internal func CreateClock() RuntimeClockScope -> RuntimeClock.CreateForProcess()
 
@@ -108,6 +110,7 @@ internal shared class WrapperProbe {
 
     internal func BeforeRead() {
         if Fails("worker") { throw InvalidOperationException() }
+        if Fails("hung-host-after-io") { throw IOException("injected read failure") }
     }
 
     internal func BeforeFirstRead() {
@@ -122,7 +125,7 @@ internal shared class WrapperProbe {
         if Fails("connection-write") { Task.FromResult(false) } else { runtime.ConnectionWriteAsync(connectionId, bytes) }
 
     internal async func CloseConnectionAsync(runtime StandaloneRuntime, connectionId uint32, interval uint32, clock TimeProvider) Task[bool] {
-        if Fails("connection-close") || Fails("hung-host") || Fails("full-stderr-at-cutoff") {
+        if Fails("connection-close") || Fails("hung-host-after-reply") || Fails("full-stderr-at-cutoff") {
             let delay = Task.Delay(TimeSpan.FromMilliseconds(interval), clock)
             Stage("connection-close")
             await delay.ConfigureAwait(false)
@@ -142,7 +145,7 @@ internal shared class WrapperProbe {
     }
 
     internal func HostShutdownWaitStarted() {
-        if HostFinalizerHangs() { StageWhenReady("host-shutdown", ref finalizerReady) }
+        if HostFinalizerControlled() { StageWhenReady("host-shutdown", ref finalizerReady) }
         if Fails("full-stderr") || Fails("full-stderr-at-cutoff") { StageWhenReady("stderr-full", ref finalizerReady) }
     }
 
@@ -159,6 +162,11 @@ internal shared class WrapperProbe {
         if HostFinalizerHangs() {
             StageWhenReady("host-shutdown", ref finalizerReady)
             return TaskCompletionSource[bool]().Task
+        }
+        if Fails("release-host") {
+            StageWhenReady("host-shutdown", ref finalizerReady)
+            AwaitObserverRelease()
+            return runtime.HostShutdownAsync(serverId)
         }
         if Fails("full-stderr") || Fails("full-stderr-at-cutoff") {
             FillStderrPipe()

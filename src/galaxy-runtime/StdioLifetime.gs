@@ -20,7 +20,7 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
     private var stopped int32
     private let poll TimeSpan = TimeSpan.FromMilliseconds(250)
 
-    internal func Run(serverId uint32, framing FramingKind) WrapperDiagnostic? {
+    internal func Run(serverId uint32, framing FramingKind, stderr TextWriter?) WrapperDiagnostic? {
         var connectionId = 0U
         var failure WrapperDiagnostic?
         try {
@@ -46,7 +46,8 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
         }
 
         let shutdown = StandaloneShutdown(runtime, clock, reply, signals)
-        let (drained, serverStopped, hostStopped) = shutdown.RunAsync(serverId, connectionId).Result
+        let (drained, serverStopped, hostStopped, hostTimedOut) = shutdown.RunAsync(serverId, connectionId).Result
+        if hostTimedOut { WrapperDiagnostic.ShutdownFailure(serverStopped, false).ReportHostTimeoutAndExit(stderr) }
         if !reply.HasArrived {
             failure ??= Volatile.Read(in writeError)
             if failure == nil && !drained { failure = WrapperDiagnostic("S01-019") }
@@ -182,19 +183,44 @@ internal sealed class ShutdownReply {
 }
 
 internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimeProvider, reply ShutdownReply, signals ProcessSignals) {
-    private let closeBudget TimeSpan = TimeSpan.FromSeconds(30)
+    private sealed class Completion(clock TimeProvider) {
+        private let gate object = Object()
+        private let finished TaskCompletionSource[(bool, int64)] =
+            TaskCompletionSource[(bool, int64)](TaskCreationOptions.RunContinuationsAsynchronously)
+        internal prop Notification Task -> finished.Task
 
-    internal async func RunAsync(serverId uint32, connectionId uint32) Task[(bool, bool, bool)] {
+        internal func Publish(succeeded bool) {
+            lock gate { finished.SetResult((succeeded, clock.GetTimestamp())) }
+        }
+
+        internal func Observe() (bool, bool, int64) {
+            lock gate {
+                if finished.Task.IsCompletedSuccessfully {
+                    let (succeeded, timestamp) = finished.Task.Result
+                    return (true, succeeded, timestamp)
+                }
+                return (false, false, clock.GetTimestamp())
+            }
+        }
+    }
+
+    private let closeBudget TimeSpan = TimeSpan.FromSeconds(30)
+    private let hostBudget TimeSpan = TimeSpan.FromSeconds(5)
+
+    internal async func RunAsync(serverId uint32, connectionId uint32) Task[(bool, bool, bool, bool)] {
         let drained = connectionId == 0U || await DrainAsync(connectionId).ConfigureAwait(false)
         // The core runs the shared server attempt on its worker and applies the ordinary 30 s + 5 s budget.
         let stopping = WaitAsync(runtime.ServerShutdownAsync(serverId))
         WrapperProbe.ServerShutdownArmed()
         let stopped = await stopping.ConfigureAwait(false)
         if !stopped { let _ = runtime.ServerBeginShutdown(serverId) }
-        let finalizing = WaitAsync(StartFinalizer(serverId))
+        let hostCutoff = if reply.Cutoff == nil && signals.CloseCutoff == nil {
+            ShutdownCutoff(clock.GetTimestamp(), hostBudget)
+        } else { nil }
+        let finalizing = WaitForCompletionAsync(StartFinalizer(serverId), hostCutoff)
         WrapperProbe.HostShutdownWaitStarted()
-        let finalized = await finalizing.ConfigureAwait(false)
-        return (drained, stopped, finalized)
+        let (finalized, hostTimedOut) = await finalizing.ConfigureAwait(false)
+        return (drained, stopped, finalized, hostTimedOut)
     }
 
     internal async func DrainAsync(connectionId uint32) Task[bool] {
@@ -209,31 +235,39 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
         return false
     }
 
-    private func StartFinalizer(serverId uint32) Task[bool] {
-        let completion = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
-        // Never let a synchronous prefix in a host disposer hold the process past the reply deadline.
+    private func StartFinalizer(serverId uint32) Completion {
+        let completion = Completion(clock)
+        // The background worker owns finalization even if the supervisor times out.
         try {
             let _ = DedicatedThreadFactory.Start("runtime-host-shutdown", ThreadStart(() -> FinalizeHost(serverId, completion)))
         } catch (Exception) {
-            completion.SetResult(false)
+            completion.Publish(false)
         }
-        return completion.Task
+        return completion
     }
 
-    private func FinalizeHost(serverId uint32, completion TaskCompletionSource[bool]) {
+    private func FinalizeHost(serverId uint32, completion Completion) {
         try {
-            let stopped = WrapperProbe.FinalizeHostAsync(runtime, serverId).Result
-            completion.SetResult(stopped)
-        } catch (Exception) { completion.SetResult(false) }
+            StampCompletionAsync(WrapperProbe.FinalizeHostAsync(runtime, serverId), completion).GetAwaiter().GetResult()
+        } catch (Exception) {
+            completion.Publish(false)
+        }
     }
 
     internal async func WaitAsync(work Task[bool]) Task[bool] {
+        let completion = Completion(clock)
+        let _ = StampCompletionAsync(work, completion)
+        let (succeeded, _) = await WaitForCompletionAsync(completion, nil).ConfigureAwait(false)
+        return succeeded
+    }
+
+    private async func WaitForCompletionAsync(completion Completion, hostCutoff ShutdownCutoff?) Task[(bool, bool)] {
         try {
-            let finished = StampCompletionAsync(work)
             for {
                 let close = signals.CloseCutoff
                 let flushed = reply.Cutoff
-                let (cutoff, _) = ShutdownCutoff.Evaluate(clock, close, flushed, clock.GetTimestamp())
+                let (overall, _) = ShutdownCutoff.Evaluate(clock, close, flushed, clock.GetTimestamp())
+                let cutoff = overall ?? hostCutoff
                 let expired = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
                 using let timer = if cutoff != nil {
                     BudgetDeadline(clock, cutoff.Started, cutoff.Budget, () -> { let _ = expired.TrySetResult() })
@@ -243,28 +277,30 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
                 let pending = List[Task]{expired.Task}
                 if close == nil { pending.Add(signals.CloseArrival) }
                 if flushed == nil { pending.Add(reply.Arrival) }
-                pending.Add(finished)
-                let winner = await Task.WhenAny(pending).ConfigureAwait(false)
-                // A timer wakeup and work completion can be delivered out of order.
-                if finished.IsCompleted {
-                    let (succeeded, timestamp) = await finished.ConfigureAwait(false)
-                    return succeeded && BeforeCutoff(timestamp)
+                pending.Add(completion.Notification)
+                let _ = await Task.WhenAny(pending).ConfigureAwait(false)
+                // Observe completion and its timestamp together, independently of notification order.
+                let (completed, succeeded, timestamp) = completion.Observe()
+                let (active, _) = ShutdownCutoff.Evaluate(clock, signals.CloseCutoff, reply.Cutoff, timestamp)
+                if let limit = active ?? hostCutoff {
+                    if limit.Remaining(clock, timestamp) <= TimeSpan.Zero {
+                        return (false, active == nil)
+                    }
                 }
-                if Object.ReferenceEquals(winner, expired.Task) { return false }
-                // A newly published cutoff may be earlier than the one we armed.
+                if completed { return (succeeded, false) }
+                // Re-arm if a cutoff arrived while waiting.
             }
         } catch (Exception) {
-            return false
+            return (false, false)
         }
     }
 
-    private async func StampCompletionAsync(work Task[bool]) Task[(bool, int64)] {
+    private async func StampCompletionAsync(work Task[bool], completion Completion) Task {
+        var succeeded = false
         try {
-            let succeeded = await work.ConfigureAwait(false)
-            return (succeeded, clock.GetTimestamp())
-        } catch (Exception) {
-            return (false, 0L)
-        }
+            succeeded = await work.ConfigureAwait(false)
+        } catch (Exception) { }
+        completion.Publish(succeeded)
     }
 
     private func BeforeCutoff(timestamp int64) bool {

@@ -419,10 +419,44 @@ public class StandaloneStdioTests {
     }
 
     @Fact
+    public async func HostFinalizationFinishesJustBeforeTheEofCutoff() Task {
+        using let dir = TestTempDirectory("stdio-host-release")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-fault=release-host"}, observe: true)
+        child.CloseInput()
+        await child.ExpectStageAsync("host-shutdown")
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(4999))
+        child.ReleaseObserverCheckpoint()
+        await child.AssertExitAsync(0, "")
+    }
+
+    @Theory
+    @InlineData("eof")
+    @InlineData("signal")
+    @InlineData("io")
+    public async func HungHostFinalizationTimesOutWithoutAnOverallDeadline(trigger string) Task {
+        using let dir = TestTempDirectory("stdio-host-timeout")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        let args = List[string]{ "--data-dir", data,
+            if trigger == "io" { "--test-wrapper-fault=hung-host-after-io" } else { "--test-wrapper-fault=hung-host" } }
+        if trigger == "signal" { args.Add("--test-wrapper-watch-signal") }
+        using let child = StdioChild.Start(args.ToArray(), observe: true)
+        if trigger == "eof" { child.CloseInput() }
+        if trigger == "signal" { await child.SignalAsync() }
+        await child.ExpectStageAsync("host-shutdown")
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(4999))
+        Assert.False(child.HasExited)
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(1))
+        await child.AssertDiagnosticAsync("S01-011",
+            "runtime shutdown failed: server_shutdown_succeeded=true, host_shutdown_succeeded=false")
+        let _ = Assert.Single(Directory.GetDirectories(data, "tmp-*"))
+    }
+
+    @Fact
     public async func HungHostReportsExactDiagnosticDuringTheReservedSlice() Task {
         using let dir = TestTempDirectory("stdio-hung-host")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-fault=hung-host"},
+        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-fault=hung-host-after-reply"},
             observe: true, drainStderr: false)
         let _ = await child.RequestAsync(1, "connect")
         let reply = await child.RequestAsync(2, "runtime.shutdown")
@@ -656,7 +690,7 @@ internal sealed class StdioChild : IDisposable {
             if stage == "reader-ready" { readerReady = true }
             if stage == wanted { return }
             // These routine checkpoints are not relevant to all scenarios.
-            if stage is not ("supervising" or "token-removed" or "reader-ready" or "tcp-opened") {
+            if stage is not ("supervising" or "token-removed" or "reader-ready" or "tcp-opened" or "signal") {
                 Assert.Fail("Expected checkpoint '$wanted', got '$stage'.")
             }
         }

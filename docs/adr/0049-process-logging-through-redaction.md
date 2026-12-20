@@ -63,7 +63,7 @@
 - Prefer the explicit level over a supplied `logLevel` setting, then `info`.
   The debug knobs set the file ceiling to `debug` only and never override
   `none`. The standalone wrapper retains the narrower `--log-level` spellings
-  of 01 §11.2 and S01-074; the shared resolver accepts `default` from 13 §7.1.
+  documented by `S01-074`; the shared resolver also accepts `default`.
   Allow a daemon launcher to request files through the logging seam; do not
   accept `--daemon` yet, because this slice does not implement daemon transport.
 

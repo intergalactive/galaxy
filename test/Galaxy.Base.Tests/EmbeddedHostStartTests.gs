@@ -303,6 +303,29 @@ public class EmbeddedHostStartTests {
         }
     }
 
+    @OsTheory(TestOs.Unix, "Uses the Unix process environment snapshot.")
+    @InlineData(false)
+    @InlineData(true)
+    public async func UnixSnapshotDropsInheritedReplacementCharacterButKeepsJsonOverride(fromJson bool) Task {
+        using let temp = TestTempDirectory("embedded-unix-environment")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let key = "GALAXY_EMBEDDED_TEST_${Guid.NewGuid():N}"
+        let value = "a\uFFFDb"
+        let process = NewProcess()
+        using let errors = StringWriter()
+        Environment.SetEnvironmentVariable(key, value)
+        try {
+            let env ReadOnlyMemory[uint8]? = if fromJson { Utf8("{\"$key\":\"$value\"}") } else { nil }
+            let id = await Start(process, []string{"--data-dir=$data"}, errors, env: env)
+            Assert.NotEqual(0U, id)
+            await using let engine = process.FindServer(id)!!
+            Assert.Equal(fromJson, engine.Environment.Value.TryGet(key, out let captured))
+            if fromJson { Assert.Equal(value, captured) }
+        } finally {
+            Environment.SetEnvironmentVariable(key, nil)
+        }
+    }
+
     @Fact
     public async func FileLoggerUsesDirectoryAfterLauncherCreatesIt() Task {
         using let temp = TestTempDirectory("embedded-existing-logs")
@@ -372,6 +395,8 @@ public class EmbeddedHostStartTests {
         using let errors = StringWriter()
         Assert.Equal(0U, await Start(NewProcess(), []string{"--data-dir=$data"}, errors,
             env: Utf8("{\"PATH\":\"x\",\"Path\":\"y\"}")))
+        Assert.Equal(0U, await Start(NewProcess(), []string{"--data-dir=$data"}, errors,
+            env: Utf8("{\"é\":\"1\"}")))
         Assert.Equal("", errors.ToString())
         let processValues = []KeyValuePair[string, string]{
             KeyValuePair[string, string]("Path", "collision-value-mixed"),
@@ -379,7 +404,9 @@ public class EmbeddedHostStartTests {
             KeyValuePair[string, string]("PATH", "collision-value-upper"),
             KeyValuePair[string, string]("COLLISION_SECRET", "collision-value-secret-upper"),
             KeyValuePair[string, string]("Collision_Secret", "collision-value-secret-mixed"),
-            KeyValuePair[string, string]("Overridden", "process")
+            KeyValuePair[string, string]("Overridden", "process"),
+            KeyValuePair[string, string]("café", "lower-accent"),
+            KeyValuePair[string, string]("cafÉ", "upper-accent")
         }
         let process = NewProcess()
         using let secret = process.Redaction.Register("COLLISION_SECRET")
@@ -393,6 +420,10 @@ public class EmbeddedHostStartTests {
             Assert.Equal("collision-value-upper", path)
             Assert.True(snapshot.TryGet("OVERRIDDEN", out let overridden))
             Assert.Equal("override", overridden)
+            Assert.True(snapshot.TryGet("CAFé", out let lowerAccent))
+            Assert.Equal("lower-accent", lowerAccent)
+            Assert.True(snapshot.TryGet("CAFÉ", out let upperAccent))
+            Assert.Equal("upper-accent", upperAccent)
         } finally {
             await engine.DisposeAsync().AsTask().WaitAsync(limit)
         }

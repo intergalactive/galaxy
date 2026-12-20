@@ -88,6 +88,7 @@ internal shared class EmbeddedHostStart {
                 if root.ValueKind == JsonValueKind.Object {
                     for item in root.EnumerateObject() {
                         if item.Value.ValueKind != JsonValueKind.String { return false }
+                        if windows && !Ascii.IsValid(item.Name.AsSpan()) { return false }
                         let name = EnvironmentSnapshot.CanonicalKey(item.Name, windows)
                         let value = item.Value.GetString()!!
                         if windows {

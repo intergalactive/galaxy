@@ -21,7 +21,8 @@ answers needed to settle already-admitted work.
   Map guards are synchronous and never span a host callback or an await.
   Async work carries a registry key and checks it at the point of mutation.
   Updating a retained route descriptor keeps that key. Disposal reserves both
-  IDs until teardown and registration admissions finish.
+  IDs until teardown and registration admissions finish. A canceled open that
+  has not published releases both IDs immediately.
 - Lifecycle locks are pinned by route registrations and by active or waiting
   operations. Create can alias its request reservation to the final ID before
   publishing the route. An occupied alias cannot be redirected to a different
@@ -37,6 +38,10 @@ answers needed to settle already-admitted work.
   retirement leaves admissions open and returns a release notification so the
   caller can retry within its teardown deadline. Explicit scope disposal may
   override retention but does not remove a route with admissions outstanding.
+  Only attachments eligible to keep a session alive hold connection references;
+  collected connections release theirs when the weak index is pruned. On
+  disconnect, orphan retirement takes the lifecycle and close locks outside
+  the engine transaction and rechecks the route, references, and admissions.
 
 ## Alternatives Considered
 

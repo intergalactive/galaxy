@@ -240,6 +240,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                               includeClaudeSettings bool = true, clientManagedSettings JsonElement? = nil,
                               enforceManagedModelDefaults bool = false, settingsOptions JsonElement? = nil,
                               allowNativeAlias bool = false, routeMetadata SessionRouteMetadata? = nil) SessionScope {
+        caller.ThrowIfCancellationRequested()
         let id = publicId ?? nativeId ?? SessionId.Mint()
         let native = nativeId ?? id
         if !SessionId.IsValid(id) { throw ArgumentException("Invalid session id.", "publicId") }
@@ -273,18 +274,21 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             Routes.RequireAvailable(id, native)
             let session = SessionScope(this, flags, caller, mirroredState, localContext, id, native, disposeResource, resolved, repo)
             session.Route = Routes.Insert(session, startedAt, routeMetadata ?? SessionRouteMetadata())
+            if !IsSessionLiveLocked(session) || caller.IsCancellationRequested {
+                session.AbortUnpublished()
+                caller.ThrowIfCancellationRequested()
+                throw ObjectDisposedException("SessionScope")
+            }
             using let admission = Routes.TryAdmit(session.Route!!.Key)!!
-            if IsSessionLiveLocked(session) {
-                if connection != nil {
-                    let _ = connection.AddAttachmentLocked(session, false)
-                }
-                try {
-                    using let work = EnterWork()
-                    Process.SessionHost.SessionRouteRegistered(session)
-                } catch (Exception) {
-                    session.Dispose()
-                    rethrow
-                }
+            if connection != nil {
+                let _ = connection.AddAttachmentLocked(session, false)
+            }
+            try {
+                using let work = EnterWork()
+                Process.SessionHost.SessionRouteRegistered(session)
+            } catch (Exception) {
+                session.Dispose()
+                rethrow
             }
             return session
         }

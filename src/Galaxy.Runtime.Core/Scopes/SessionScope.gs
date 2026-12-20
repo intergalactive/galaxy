@@ -11,6 +11,8 @@ import System.Threading.Tasks
 internal enum SessionShutdownKind { ServerShutdown }
 
 internal class SessionScope : IDisposable, IAsyncDisposable {
+    private data class OrphanRetirementWait(Released Task)
+
     internal let Engine EngineScope
     internal let CallerCancellation CancellationToken
     internal let HostEvents SessionHostEvents
@@ -97,6 +99,45 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
                                 trackClose Action[Task]? = nil) Task ->
         Engine.Routes.Lifecycle.RunSessionAsync[bool](PublicId, false, true,
             _ -> ShutdownUnderLifecycleAsync(kind, token, checkActive, trackClose), token)
+
+    internal async func RetireOrphanAsync() Task {
+        let token = Tasks.Token
+        let key = Route!!.Key
+        try {
+            for {
+                let attempt = Engine.Routes.Lifecycle.RunSessionAsync[OrphanRetirementWait?](PublicId, false, true,
+                    _ -> TryRetireOrphanAsync(key, token), token)
+                let pending = await attempt.ConfigureAwait(false)
+                if pending == nil { return }
+                // Do not hold the lifecycle locks while an admitted operation drains.
+                await pending.Released.WaitAsync(token).ConfigureAwait(false)
+            }
+        } catch (OperationCanceledException) {
+            if !token.IsCancellationRequested { rethrow }
+        }
+    }
+
+    private async func TryRetireOrphanAsync(key RegistryKey, token CancellationToken) Task[OrphanRetirementWait?] {
+        lock Engine.SessionGate {
+            token.ThrowIfCancellationRequested()
+            if Engine.ShutdownPhase != RequestShutdownPhase.Running ||
+                !Engine.IsSessionLiveLocked(this) || Engine.Routes.HasReferences(key) { return nil }
+            let admitted = Task.WhenAll(requests.WaitForDrainAsync(token), settlements.WaitForDrainAsync(token))
+            if !admitted.IsCompletedSuccessfully { return OrphanRetirementWait(admitted) }
+            let retirement = Engine.Routes.TryBeginRetirement(key, out let released)
+            if retirement == SessionRetirement.AdmissionBusy { return OrphanRetirementWait(released!!) }
+            if retirement != SessionRetirement.Started { return nil }
+        }
+        BeginClose()
+        await disposal.ConfigureAwait(false)
+        return nil
+    }
+
+    internal func AbortUnpublished() {
+        BeginClose()
+        // No callback, attachment, or admission has seen this registration.
+        Engine.Routes.CompleteDisposal(Route!!.Key)
+    }
 
     private async func ShutdownUnderLifecycleAsync(kind SessionShutdownKind, token CancellationToken, checkActive Action?,
                                                    trackClose Action[Task]?) Task[bool] {

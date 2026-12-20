@@ -77,6 +77,35 @@ public class SessionKernelTests {
         Assert.Same(replacement, engine.FindSession("Public"))
     }
 
+    private class CancelOnOpenClock : TimeProvider {
+        internal var Caller CancellationTokenSource? = nil
+
+        public override func GetUtcNow() DateTimeOffset {
+            Caller?.Cancel()
+            return DateTimeOffset.UnixEpoch
+        }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func CanceledOpenDoesNotReserveEitherId(preCanceled bool) {
+        let clock = CancelOnOpenClock()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        using let caller = CancellationTokenSource()
+        if preCanceled { caller.Cancel() } else { clock.Caller = caller }
+
+        let failure = Assert.Throws[OperationCanceledException](() -> engine.OpenSession(caller.Token,
+            publicId: "public", nativeId: "native", allowNativeAlias: true))
+        Assert.Equal(caller.Token, failure.CancellationToken)
+        Assert.Empty(engine.SnapshotSessionsForShutdown())
+        using let retry = engine.OpenSession(CancellationToken.None,
+            publicId: "public", nativeId: "native", allowNativeAlias: true)
+        Assert.Same(retry, engine.FindSession("public"))
+        Assert.Same(retry, engine.Routes.FindByNative("native")!!.Scope)
+    }
+
     @Fact
     public async func RetirementRefusesReferencesAndAdmissionsWithoutSealing() Task {
         let process = ProcessScope(HostScopeFixture.CreateRegistry())

@@ -157,6 +157,7 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider) {
 
     internal func HasReferences(expected RegistryKey) bool {
         lock transaction {
+            PruneCollectedOwners(expected)
             using let owner = LockOwnerScope.Enter()
             using let read = mapLock.TryAcquireRead()!!
             let entry = Match(expected)
@@ -166,16 +167,22 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider) {
 
     internal func TryBeginRetirement(expected RegistryKey, out nextRelease Task?) SessionRetirement {
         lock transaction {
+            PruneCollectedOwners(expected)
             using let owner = LockOwnerScope.Enter()
             using let write = mapLock.TryAcquireWrite("retire session")!!
             nextRelease = nil
             let entry = Match(expected)
-            if entry == nil || entry.Retiring { return SessionRetirement.Stale }
+            if entry == nil || entry.Retiring || entry.Scope.IsClosing { return SessionRetirement.Stale }
             if entry.ActiveReferences != 0 || entry.Retentions != 0 { return SessionRetirement.Referenced }
             if !entry.Lifetime.TryRetireIfIdle(out nextRelease) { return SessionRetirement.AdmissionBusy }
             entry.Retiring = true
             return SessionRetirement.Started
         }
+    }
+
+    private func PruneCollectedOwners(expected RegistryKey) {
+        let entry = Find(expected.Id)
+        if entry?.Key.Generation == expected.Generation { entry!!.Scope.Attachments.PruneCollected() }
     }
 
     // Scope disposal is explicit and may override retention, but never outstanding admissions.

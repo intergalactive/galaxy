@@ -1,5 +1,6 @@
 package Galaxy.Conformance.Tests
 
+import Galaxy.Base.Configuration
 import Galaxy.Base.Processes
 import Galaxy.Base.Time
 import Galaxy.Conformance
@@ -10,6 +11,8 @@ import System.ComponentModel
 import System.Diagnostics
 import System.Globalization
 import System.IO
+import System.Security.AccessControl
+import System.Security.Principal
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
@@ -62,22 +65,42 @@ internal class ScriptDriver : IDriver {
 }
 
 public class RunnerTests {
+    @Fact
+    public func ScenarioDataDirectoryMeetsRuntimeLaunchPolicy() {
+        using let dir = TestTempDirectory("scenario-data")
+        if OperatingSystem.IsWindows() {
+            let parent = DirectoryInfo(dir.Path)
+            let access = FileSystemAclExtensions.GetAccessControl(parent)
+            access.AddAccessRule(FileSystemAccessRule(SecurityIdentifier(WellKnownSidType.WorldSid, nil),
+                FileSystemRights.ReadAndExecute, InheritanceFlags.ContainerInherit, PropagationFlags.None, AccessControlType.Allow))
+            FileSystemAclExtensions.SetAccessControl(parent, access)
+            let inherited = Directory.CreateDirectory(dir.ChildPath("inherited"))
+            Assert.Equal(LaunchDirectoryStatus.Unsafe, LaunchDirectory.Check(inherited.FullName))
+        }
+        let path = Path.Combine(dir.Path, "artifacts", "scenario")
+        ScenarioDataDirectory.Create(path)
+        Assert.Equal(LaunchDirectoryStatus.Valid, LaunchDirectory.Check(path))
+    }
+
     private func Scenario(steps string) JsonElement {
         return SuiteJson.Parse("{\"id\":\"framing-001\",\"title\":\"A < B & C\",\"tier\":\"wire\"," +
                                "\"covers\":[\"16 §5.1\"],\"steps\":[$steps]}")
     }
 
     @Theory
-    @InlineData("", 5000)
-    @InlineData(",\"withinMs\":37", 37)
-    @InlineData(",\"withinMs\":5.0", 5)
-    @InlineData(",\"withinMs\":5e0", 5)
-    public async func ObservationDeadlineUsesOnlyInjectedTime(option string, limit int32) Task {
+    @InlineData("", 5000, 0)
+    @InlineData(",\"withinMs\":37", 37, 0)
+    @InlineData(",\"withinMs\":5.0", 5, 0)
+    @InlineData(",\"withinMs\":5e0", 5, 0)
+    @InlineData(",\"withinMs\":360000", 360000, 0)
+    @InlineData(",\"withinMs\":360000", 300000, 300000)
+    public async func ObservationDeadlineUsesOnlyInjectedTime(option string, limit int32, explicitTimeoutMs int32) Task {
         let clock = ManualTimeProvider()
         let driver = ScriptDriver("{\"kind\":\"callback.cancelled\",\"name\":\"first\"}")
         driver.Wait = true
         let scenario = Scenario("{\"op\":\"observe\",\"args\":{\"expect\":[{\"name\":\"first\"},{\"name\":\"last\"}]$option}}")
-        let run = ScenarioRunner("dotnet", clock).RunAsync(scenario, driver, ".")
+        let stepTimeout TimeSpan? = explicitTimeoutMs == 0 ? nil : TimeSpan.FromMilliseconds(explicitTimeoutMs)
+        let run = ScenarioRunner("dotnet", clock, stepTimeout: stepTimeout).RunAsync(scenario, driver, ".")
         clock.Advance(TimeSpan.FromMilliseconds(limit - 1))
         Assert.False(run.IsCompleted)
         clock.Advance(TimeSpan.FromMilliseconds(1))
@@ -264,6 +287,30 @@ public class RunnerTests {
         let scenario = Scenario("{\"op\":\"client.start\",\"id\":\"s\",\"expect\":{\"error\":{\"kind\":\"$kind\",$expected}}}")
         let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, ".")
         Assert.True(result.Failure == nil, result.Failure)
+    }
+
+    @Theory
+    @InlineData("2", "out:ooEND", true)
+    @InlineData("2.0", "out:ooEND", true)
+    @InlineData("2e0", "out:ooEND", true)
+    @InlineData("2", "out:oEND", false)
+    @InlineData("2", "out:ooEND-extra", false)
+    public async func RepeatedMessagePartsMatchWholeText(count string, actual string, matches bool) Task {
+        let driver = ScriptDriver("{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"startupFailed\",\"message\":\"$actual\"}")
+        let scenario = Scenario("{\"op\":\"client.start\",\"id\":\"s\",\"expect\":{\"error\":{\"kind\":\"startupFailed\"," +
+                                "\"message\":[\"out:\",{\"repeat\":\"o\",\"count\":$count},\"END\"]}}}")
+        let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, ".")
+        if matches { Assert.Null(result.Failure) }
+        else { Assert.Contains("error message differs", result.Failure!!, StringComparison.Ordinal) }
+    }
+
+    @Fact
+    public async func ErrorMessageMismatchShowsEscapedExcerpts() Task {
+        let driver = ScriptDriver("{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"startupFailed\",\"message\":\"line\\r\\nnext\"}")
+        let scenario = Scenario("{\"op\":\"client.start\",\"id\":\"s\",\"expect\":{\"error\":{\"kind\":\"startupFailed\"," +
+                                "\"message\":\"line\\nnext\"}}}")
+        let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, ".")
+        Assert.Contains("character 4: expected \"line\\nnext\", received \"line\\r\\nnext\"", result.Failure!!, StringComparison.Ordinal)
     }
 
     @Theory
@@ -627,7 +674,7 @@ public class RunnerTests {
     }
 
     @Theory
-    @InlineData(false, "tree (client.ping): driver operation timed out")
+    @InlineData(false, "framing-001: tree (client.ping): driver operation timed out")
     @InlineData(true, "tree (client.ping): run cancelled")
     public async func DeadlineAndCancellationCleanUpLiveDriverTree(cancel bool, diagnostic string) Task {
         using let directory = TestTempDirectory("conformance-tree-stop")
@@ -635,7 +682,7 @@ public class RunnerTests {
         using let stop = CancellationTokenSource.CreateLinkedTokenSource(watchdog.Token)
         let ready = directory.ChildPath("ready")
         let clock = ManualTimeProvider()
-        let run = ScenarioRunner("dotnet", clock).RunDriverAsync(DriverPath(), Supervisor(), TreeScenario(ready, false),
+        let run = ScenarioRunner("dotnet", clock, stepTimeout: TimeSpan.FromSeconds(5)).RunDriverAsync(DriverPath(), Supervisor(), TreeScenario(ready, false),
                                                                 directory.Path, stop.Token)
         try {
             using let timer = PeriodicTimer(TimeSpan.FromMilliseconds(20))
@@ -647,7 +694,7 @@ public class RunnerTests {
             if cancel {
                 stop.Cancel()
             } else {
-                clock.Advance(TimeSpan.FromMinutes(5))
+                clock.Advance(TimeSpan.FromSeconds(5))
             }
             let result = await run
             if cancel {

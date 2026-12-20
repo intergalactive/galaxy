@@ -29,8 +29,7 @@ internal shared class WrapperStartupEnvironment {
     }
 
     internal func Resolve(configuration LaunchConfiguration, tempDirectory string) StartupEnvironmentChanges ->
-        StandaloneStartupEnvironment.Resolve(configuration.ConfigSources, tempDirectory,
-            OperationalKnobEnvironment.ReadStartupVariable)
+        StandaloneStartupEnvironment.Resolve(configuration.ConfigSources, tempDirectory)
 
     internal func Apply(changes StartupEnvironmentChanges?, write Action[string, string?],
                         stderr TextWriter?) (StartupEnvironmentFailure?, Thread?) {

@@ -5,6 +5,8 @@ import System
 import System.Collections.Generic
 import System.Globalization
 import System.IO
+import System.Security.AccessControl
+import System.Security.Principal
 import System.Text
 import System.Text.Json
 import System.Threading
@@ -127,7 +129,8 @@ public shared class JUnit {
 }
 
 async func RunSuite(suite ConformanceSuite, driver string, supervisor ContainmentLaunch,
-                    sdk string, report string, peer PeerLaunchOptions?, tier string?, token CancellationToken) Task[int32] {
+                    sdk string, report string, peer PeerLaunchOptions?, tier string?, token CancellationToken,
+                    stepTimeout TimeSpan?) Task[int32] {
     let skips = suite.Skips[sdk]
     let selected = List[KeyValuePair[string, JsonElement]]()
     for id, scenario in suite.Scenarios {
@@ -139,7 +142,7 @@ async func RunSuite(suite ConformanceSuite, driver string, supervisor Containmen
         }
         selected.Add(KeyValuePair[string, JsonElement](id, scenario))
     }
-    return await RunSelectedAsync(selected, skips, driver, supervisor, sdk, report, peer, token)
+    return await RunSelectedAsync(selected, skips, driver, supervisor, sdk, report, peer, token, stepTimeout)
 }
 
 async func RunSelfTest(scenarioPath string, root string, driver string, supervisor ContainmentLaunch, report string,
@@ -151,10 +154,10 @@ async func RunSelfTest(scenarioPath string, root string, driver string, supervis
 
 async func RunSelectedAsync(scenarios List[KeyValuePair[string, JsonElement]], skips Dictionary[string, string],
                             driver string, supervisor ContainmentLaunch, sdk string, report string,
-                            peer PeerLaunchOptions?, token CancellationToken) Task[int32] {
+                            peer PeerLaunchOptions?, token CancellationToken, stepTimeout TimeSpan? = nil) Task[int32] {
     let cases = List[ScenarioResult]()
     let clock = TimeProvider.System
-    let runner = ScenarioRunner(sdk, clock, peer)
+    let runner = ScenarioRunner(sdk, clock, peer, stepTimeout)
     let retained = RetainedDrivers()
     await RunCasesAsync(CollectCasesAsync(scenarios, skips, runner, driver, supervisor, cases, retained, token), retained)
     let unsuccessful = JUnit.Write(report, sdk, cases)
@@ -188,17 +191,14 @@ async func CollectCasesAsync(scenarios List[KeyValuePair[string, JsonElement]], 
         let result = await ReportDriverAsync(RunDriver(runner, driver, supervisor, scenario, directory, retained, token), scenario,
                                              TimeProvider.System.GetTimestamp())
         cases.Add(result)
+        if let failure = result.Failure { Console.Error.WriteLine(failure) }
     }
 }
 
 async func RunDriver(runner ScenarioRunner, driver string, supervisor ContainmentLaunch,
                      scenario System.Text.Json.JsonElement, directory string, retained RetainedDrivers,
                      token CancellationToken) Task[ScenarioResult] {
-    if OperatingSystem.IsWindows() {
-        let _ = Directory.CreateDirectory(directory)
-    } else {
-        let _ = Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
-    }
+    ScenarioDataDirectory.Create(directory)
     let start = TimeProvider.System.GetTimestamp()
     let result = await ReportDriverAsync(runner.RunDriverAsync(driver, supervisor, scenario, directory, retained, token), scenario, start)
     try {
@@ -210,6 +210,28 @@ async func RunDriver(runner ScenarioRunner, driver string, supervisor Containmen
         }
     }
     return result
+}
+
+internal shared class ScenarioDataDirectory {
+    internal func Create(path string) {
+        if !OperatingSystem.IsWindows() {
+            let _ = Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
+            return
+        }
+        let directory = DirectoryInfo(path)
+        directory.Parent!!.Create()
+        using let user = WindowsIdentity.GetCurrent()
+        let owner = user.User!!
+        let security = DirectorySecurity()
+        security.SetOwner(owner)
+        security.SetAccessRuleProtection(true, false)
+        for principal in []SecurityIdentifier{owner, SecurityIdentifier(WellKnownSidType.LocalSystemSid, nil),
+            SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, nil)} {
+            security.AddAccessRule(FileSystemAccessRule(principal, FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow))
+        }
+        FileSystemAclExtensions.Create(directory, security)
+    }
 }
 
 async func ReportDriverAsync(run Task[ScenarioResult], scenario System.Text.Json.JsonElement, start int64) Task[ScenarioResult] {

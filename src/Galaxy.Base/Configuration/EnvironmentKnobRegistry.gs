@@ -114,6 +114,9 @@ public class EnvironmentKnobRegistry {
         private let tmpDir EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             "TMPDIR", "unset", "Sandbox-granted private temporary directory."
         )
+        private let proxySpn EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "GALAXY_PROXY_KERBEROS_SPN", "unset", "Explicit Kerberos service principal for the standalone proxy."
+        )
         private let testClock EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             RuntimeClock.HookEnvironmentVariable, "unset = system clock",
             "Child clock hook endpoint; rejected when test hooks are not compiled in.", EnvironmentKnobQualifier.TestHook
@@ -121,7 +124,7 @@ public class EnvironmentKnobRegistry {
 
         public let Entries ImmutableArray[EnvironmentKnobDefinition] = ImmutableArray.CreateRange(
             []EnvironmentKnobDefinition{connectionToken, fileLogging, processLogFile, debug, agentDebug,
-                httpsProxy, httpProxy, tmpDir, testClock}
+                httpsProxy, httpProxy, tmpDir, proxySpn, testClock}
         )
         private let lookup Dictionary[string, EnvironmentKnobDefinition] = BuildLookup()
 

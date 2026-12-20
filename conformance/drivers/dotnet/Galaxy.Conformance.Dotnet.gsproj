@@ -7,5 +7,8 @@
   <ItemGroup>
     <ProjectReference Include="../../patterns/Galaxy.Conformance.Patterns.gsproj" />
     <ProjectReference Include="../../protocol/Galaxy.Conformance.Protocol.gsproj" />
+    <ProjectReference Include="../../../src/Galaxy.Runtime/Galaxy.Runtime.gsproj" />
+    <ProjectReference Include="../../../src/Galaxy.Sdk/Galaxy.Sdk.gsproj" />
+    <ProjectReference Include="../../../src/galaxy-runtime/galaxy-runtime.gsproj" />
   </ItemGroup>
 </Project>

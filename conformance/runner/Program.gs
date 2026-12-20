@@ -3,6 +3,7 @@ package Galaxy.Conformance
 import Galaxy.Base.Processes
 import System
 import System.Collections.Generic
+import System.Globalization
 import System.IO
 import System.Threading
 import System.Threading.Tasks
@@ -27,7 +28,8 @@ async func Main(args []string) Task[int32] {
         if (!selftest && key == "--strict-coverage") || (args[0] == "validate" && key == "--write-coverage") {
             options.Add(key, "")
         } else if (key == "--root" ||
-                   (run && (key == "--driver" || key == "--sdk" || key == "--junit" || key == "--peer" || key == "--tier")) ||
+                   (run && (key == "--driver" || key == "--sdk" || key == "--junit" || key == "--peer" ||
+                            key == "--tier" || key == "--step-timeout-ms")) ||
                    (selftest && (key == "--driver" || key == "--peer" || key == "--junit" || key == "--scenario" || key == "--schema-bundle"))) &&
                   i < args.Length && !string.IsNullOrWhiteSpace(args[i]) && !args[i].StartsWith("--", StringComparison.Ordinal) {
             options.Add(key, args[i])
@@ -69,7 +71,13 @@ async func Main(args []string) Task[int32] {
         return Usage()
     }
     let peer = if options.TryGetValue("--peer", out let path) { PeerLaunchOptions(path, nil) } else { nil }
-    return await RunWithCancellationAsync(token -> RunSuite(suite, driver, supervisor, sdk, report, peer, tier, token))
+    var stepTimeout TimeSpan? = nil
+    if options.TryGetValue("--step-timeout-ms", out let rawTimeout) {
+        if !int32.TryParse(rawTimeout, NumberStyles.None, CultureInfo.InvariantCulture, out let milliseconds) ||
+           milliseconds <= 0 { return Usage() }
+        stepTimeout = TimeSpan.FromMilliseconds(milliseconds)
+    }
+    return await RunWithCancellationAsync(token -> RunSuite(suite, driver, supervisor, sdk, report, peer, tier, token, stepTimeout))
 }
 
 func ResolveSupervisor(executable string?) ContainmentLaunch? {
@@ -133,7 +141,7 @@ async func ReportExitAsync(run Task[int32]) Task[int32] {
 
 func Usage() int32 {
     Console.Error.WriteLine("validate [--root conformance] [--write-coverage] [--strict-coverage]")
-    Console.Error.WriteLine("run [--root conformance] [--strict-coverage] --driver <path> --sdk <dotnet|python|typescript> [--peer <path>] [--tier <wire|runtime>] --junit <file>")
+    Console.Error.WriteLine("run [--root conformance] [--strict-coverage] --driver <path> --sdk <dotnet|python|typescript> [--peer <path>] [--tier <wire|runtime>] [--step-timeout-ms <ms>] --junit <file>")
     Console.Error.WriteLine("selftest [--root conformance] --driver <path> --peer <path> [--scenario <path>] [--schema-bundle <path>] --junit <file>")
     return 2
 }

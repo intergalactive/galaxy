@@ -86,7 +86,7 @@ func ProbeStartupEnvironment(source string) int32 {
         return Fail("The probe did not inherit the blank proxy in both environments.")
     }
     using let temp = StartupTempDirectory(source)
-    let changes = StandaloneStartupEnvironment.Resolve([]string{source}, temp.Path, OperationalKnobEnvironment.ReadStartupVariable)
+    let changes = StandaloneStartupEnvironment.Resolve([]string{source}, temp.Path)
     for name in changes.Remove!! { OperationalKnobEnvironment.WriteStartupVariable(name, nil) }
     for entry in changes.Values!! { OperationalKnobEnvironment.WriteStartupVariable(entry.Key, entry.Value) }
 

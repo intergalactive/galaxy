@@ -16,6 +16,7 @@ import System.Threading.Tasks
 
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Base.Tests")
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("SeamHost")
+@assembly: System.Runtime.CompilerServices.InternalsVisibleTo("galaxy-conformance-dotnet")
 
 internal data class EngineSettings(Resolution SettingsResolution, Snapshot SettingsSnapshot,
                                    Sources ImmutableArray[(string?, string)])

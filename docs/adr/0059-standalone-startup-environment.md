@@ -22,25 +22,28 @@ children. Embedded callers retain control of their own environment.
   defined on case-sensitive platforms.
 - Validate the entire typed change set before applying it, removing names
   before setting values. Update both the managed and Unix native process
-  environments. Emit S01-025 on stderr only after applying a saved proxy.
+  environments. Emit S01-025 on stderr on a best-effort basis, only after
+  applying a saved proxy. A diagnostic sink failure does not fail startup.
   On failure, emit S01-009 with an S01-028 reason and exit 1 before starting
   the host. Do not include an exception or an environment value in the error.
 
-## Spec gaps and conservative choices
+## Choices within the spec
 
-- The temporary directory's location and lifetime are unspecified. Use a
-  fresh directory under the validated private data directory, not an
-  inherited temp location. Create it with mode `0700` on Unix or a protected,
-  inheritable owner/SYSTEM/Administrators DACL on Windows. Remove it on
-  ordinary exit if empty; do not recursively delete a child's files.
-- The diagnostic specifies credential redaction but not its rendering.
-  Display only a parsed proxy origin with userinfo masked; omit the path,
+- Create a fresh directory relative to the data-directory handle, after
+  validating that handle's ownership and privacy. Verify the created
+  directory through its handle: use mode `0700` on Unix or a protected
+  owner/SYSTEM/Administrators DACL on Windows whose grants are inheritable.
+  On ordinary exit, remove only the empty original directory using the
+  pinned parent on Unix or the child handle on Windows. The exported `TMPDIR`
+  remains a path; its integrity relies on the validated data directory's
+  privacy and the path continuing to name that directory.
+- Display only a parsed proxy origin with userinfo masked; omit the path,
   query and fragment, and redact the entire value when it cannot be parsed
   safely. Preserve the original value in the environment. Treat blank saved
   strings as absent; only the HTTP(S) proxy variables have a blank-removal rule.
-- No dedicated error reason exists for directory creation or OS environment
-  writes. Report the generic resolution rejection without exposing OS error
-  text. A write failure exits without starting a host or attempting rollback.
+- Use the generic resolution rejection for directory creation or OS
+  environment write failures, without exposing OS error text. A write
+  failure exits without starting a host or attempting rollback.
 
 ## Consequences
 

@@ -1,11 +1,10 @@
 package Galaxy.Runtime.Host
 
 import Galaxy.Base.Configuration
+import Galaxy.Base.IO
 import Galaxy.Base.Strings
 import System
 import System.IO
-import System.Security.AccessControl
-import System.Security.Principal
 
 internal enum StartupEnvironmentFailure {
     Rejected, MissingRemovalList, MissingValues, InvalidName, InvalidValue
@@ -52,7 +51,8 @@ internal shared class WrapperStartupEnvironment {
             return StartupEnvironmentFailure.Rejected
         }
         if let proxy = changes.AppliedProxyForLog {
-            WrapperDiagnostic.ReportAppliedProxy(proxy, stderr)
+            try { WrapperDiagnostic.ReportAppliedProxy(proxy, stderr) }
+            catch (Exception) { } // The environment is already applied; this note is best-effort.
         }
         return nil
     }
@@ -62,38 +62,4 @@ internal shared class WrapperStartupEnvironment {
 
     internal func Diagnostic(failure StartupEnvironmentFailure) WrapperDiagnostic ->
         WrapperDiagnostic("S01-009", "reason", InterfaceStrings.Format("S01-028", int32(failure)))
-}
-
-internal sealed class StartupTempDirectory : IDisposable {
-    internal let Path string
-
-    internal init(parent string) {
-        Path = System.IO.Path.Combine(parent, "tmp-${Guid.NewGuid():N}")
-        if OperatingSystem.IsWindows() {
-            using let identity = WindowsIdentity.GetCurrent()
-            let owner = identity.User!!
-            let security = DirectorySecurity()
-            security.SetOwner(owner)
-            security.SetAccessRuleProtection(true, false)
-            for principal in []SecurityIdentifier{owner, SecurityIdentifier(WellKnownSidType.LocalSystemSid, nil),
-                SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, nil)} {
-                security.AddAccessRule(FileSystemAccessRule(principal, FileSystemRights.FullControl,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow))
-            }
-            let _ = FileSystemAclExtensions.CreateDirectory(security, Path)
-        } else {
-            let ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
-            let _ = Directory.CreateDirectory(Path, ownerOnly)
-            try { File.SetUnixFileMode(Path, ownerOnly) }
-            catch (Exception) {
-                Dispose()
-                rethrow
-            }
-        }
-    }
-
-    public func Dispose() {
-        try { Directory.Delete(Path, false) }
-        catch (error Exception) when (error is IOException or UnauthorizedAccessException) { }
-    }
 }

@@ -1,6 +1,7 @@
 package Galaxy.Base.Tests
 
 import Galaxy.Base.Configuration
+import Galaxy.Base.IO
 import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Base.Time
@@ -79,6 +80,44 @@ public class StandaloneStdioTests {
         }
         let unnamed = StandaloneStartupEnvironment.Resolve(Array.Empty[string](), temp.Path, _ -> nil)
         Assert.Equal("TMPDIR", Assert.Single(unnamed.Values!!).Key)
+    }
+
+    @Fact
+    public func TempCleanupStaysWithThePinnedUnixDataDirectory() {
+        if OperatingSystem.IsWindows() { return }
+        using let dir = TestTempDirectory("startup-temp-rename")
+        let parent = WrapperArgumentTests.PrivateDataDirectory(dir)
+        let moved = dir.ChildPath("moved")
+        using let temp = StartupTempDirectory(parent)
+        Directory.Move(parent, moved)
+        let original = Path.Combine(moved, Path.GetFileName(temp.Path))
+        let replacement = temp.Path
+        let _ = Directory.CreateDirectory(replacement)
+        Assert.True(Directory.Exists(original))
+        temp.Dispose()
+        Assert.False(Directory.Exists(original))
+        Assert.True(Directory.Exists(replacement))
+    }
+
+    @Fact
+    public func ProxyNoteWriterFailureDoesNotFailEnvironmentApplication() {
+        let snapshot = Dictionary[string, string]()
+        let values = Dictionary[string, string]()
+        values.Add("HTTPS_PROXY", "http://proxy:8080")
+        let changes = StartupEnvironmentChanges(values, Array.Empty[string](), values["HTTPS_PROXY"])
+        using let stderr = FailingStartupWriter()
+        Assert.Null(WrapperStartupEnvironment.Apply(changes, (name, value) -> UpdateSnapshot(snapshot, name, value), stderr))
+        Assert.True(stderr.Attempted)
+        Assert.Equal("http://proxy:8080", snapshot["HTTPS_PROXY"])
+    }
+
+    private sealed class FailingStartupWriter : StringWriter {
+        internal var Attempted bool
+
+        public override func WriteLine(value string?) {
+            Attempted = true
+            throw IOException("The diagnostic sink is unavailable.")
+        }
     }
 
     @Fact

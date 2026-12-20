@@ -20,6 +20,20 @@ internal shared class UnixFilePermissions {
 
     internal func OpenDarwinSearchDirectory(path string) SafeFileHandle -> OpenDirectory(path, true)
 
+    internal func OpenDirectoryAt(directory SafeFileHandle, name string) SafeFileHandle {
+        let input = Marshal.StringToCoTaskMemUTF8(name)
+        try {
+            let fd = OpenAt(directory, input, OpenCloseOnExec | OpenNoFollow | OpenDirectoryOnly, 0)
+            if fd == IntPtr(-1) { throw IOException("Cannot pin the new directory.") }
+            return SafeFileHandle(fd, true)
+        } finally {
+            Marshal.FreeCoTaskMem(input)
+        }
+    }
+
+    @DllImport("System.Native", EntryPoint: "SystemNative_OpenAt", SetLastError: true)
+    private func OpenAt(directory SafeFileHandle, name nint, flags int32, mode int32) nint;
+
     private func OpenDirectory(path string, searchOnly bool) SafeFileHandle {
         let input = Marshal.StringToCoTaskMemUTF8(path)
         try {

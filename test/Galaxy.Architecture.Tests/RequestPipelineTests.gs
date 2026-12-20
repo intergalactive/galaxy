@@ -34,7 +34,7 @@ public class RequestPipelineTests {
             return Task.CompletedTask
         }}
         await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory),
-            requestHooks: hooks, connectionToken: ConnectionToken("t"))
+            requestHooks: hooks, connectionToken: ConnectionToken.From("t"))
         using let connection = engine.OpenConnection(authenticated: true)
         await using let host = WireHost(connection)
         Assert.Equal(ConnectionPhase.Unauthenticated, connection.Phase)
@@ -84,7 +84,7 @@ public class RequestPipelineTests {
     @InlineData(false, -32602)
     @InlineData(true, -32002)
     public async func ConnectRejectsPresentNonStringTokens(gated bool, code int32) Task {
-        let token = if gated { ConnectionToken("t") } else { nil }
+        let token = if gated { ConnectionToken.From("t") } else { nil }
         await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory),
             connectionToken: token)
         using let connection = engine.OpenConnection()
@@ -100,7 +100,7 @@ public class RequestPipelineTests {
     public func ConnectionTokenComparesFixedSizeDigests(candidate string, expected bool) {
         Assert.Equal(32, ConnectionToken.Hash("t").Length)
         Assert.Equal(32, ConnectionToken.Hash(candidate).Length)
-        Assert.Equal(expected, ConnectionToken("t").Matches(candidate))
+        Assert.Equal(expected, ConnectionToken.From("t")!!.Matches(candidate))
     }
 
     @Fact
@@ -1241,7 +1241,7 @@ public class RequestPipelineTests {
     public async func UnauthenticatedTcpRejectsRuntimeCallbacksWithoutWriting() Task {
         let method = "fixture.callback"
         await using let engine = OpenProcess(registry -> registry.RegisterOutbound("clientSession", method)).OpenEngine(
-            LaunchConfiguration(), contract: []NativeContractRoute{Route(method, "clientSession")}, connectionToken: ConnectionToken("t"))
+            LaunchConfiguration(), contract: []NativeContractRoute{Route(method, "clientSession")}, connectionToken: ConnectionToken.From("t"))
         using let gated = engine.OpenConnection()
         await using let gatedHost = WireHost(gated)
         await CallbackError(Call(gated, method), -32001, "AUTHENTICATION_REQUIRED")
@@ -1893,7 +1893,7 @@ public class RequestPipelineTests {
                 Assert.Equal(attachmentEdges.Contains((from, to)), ConnectionLifecycle.Allows(from, to))
             }
         }
-        using let engine = OpenProcess(_ -> {}).OpenEngine(LaunchConfiguration(), connectionToken: ConnectionToken("t"))
+        using let engine = OpenProcess(_ -> {}).OpenEngine(LaunchConfiguration(), connectionToken: ConnectionToken.From("t"))
         using let tcp = engine.OpenConnection()
         using let ws = engine.OpenConnection(authenticated: true, transport: ConnectionTransport.WebSocket)
         using let stdio = engine.OpenConnection(transport: ConnectionTransport.Stdio)

@@ -7,7 +7,7 @@ import System.Security.Cryptography
 internal sealed class ConnectionToken {
     private let digest []uint8
 
-    internal init(value string) {
+    private init(value string) {
         digest = Hash(value)
     }
 

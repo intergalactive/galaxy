@@ -62,6 +62,15 @@ launch roots or loading settings layers. Publication uses the existing
   User-scope mutation targets the first named config source; no data-dir
   fallback is allowed.
 
+## Revision — 2026-12-19
+
+On macOS, the lease follows the parent inheritance check described in the
+[#81 revision to ADR-0032](0032-shared-atomic-file-writer.md#revision--2026-12-19).
+It removes safe inherited entries from a temporary sibling before publishing
+the sidecar with an atomic no-replace rename. A competing writer opens the
+winner instead of replacing its inode. Existing sidecars with extended ACLs
+are still refused.
+
 ## Open items
 
 - Same-value revision tracking across processes, Windows 8.3 aliases, and

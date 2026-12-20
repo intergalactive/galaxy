@@ -38,7 +38,7 @@ user. Set-ID and sticky bits, ACLs, and extended attributes are not copied.
 An existing Unix target with an extended access ACL is rejected before
 staging. On Linux, its group mode bits are the ACL mask; copying the mask
 into an ACL-less file can grant the owning group access it did not have.
-This is the interim policy pending a decision on extended ACL handling.
+The interim Unix ACL policy is superseded by the revision below.
 The writer removes a Linux staging file's inherited ACL before raising
 permissions; creation at `0600` initially masks all non-owner entries.
 On macOS, the writer rejects a parent with inheritable entries before
@@ -68,9 +68,10 @@ If the private descriptor or destination ACL cannot be honored, the
 replacement fails before any payload is written. Verification preserves
 meaningful ACE order but does not depend on the serialized ACL header,
 padding, or ordering within a run of ordinary allows or denies.
-New files keep default inheritance, including on volumes without persistent
-ACLs; Windows queries this capability with `FileFsAttributeInformation`
-on local and SMB volumes, and fails closed if it cannot establish support.
+New files keep default inheritance; the revision below extends protected
+staging to those writes too. Windows queries persistent ACL support with
+`FileFsAttributeInformation` on local and SMB volumes, and fails closed if
+it cannot establish support.
 The writer does not copy the destination owner or system audit ACL. The staging handle
 denies sharing for data reads, writes and deletion through publication and
 retains delete access for cleanup regardless of the final ACL.
@@ -80,8 +81,8 @@ creation, cleanup, and commit. On filesystems with Unix permissions, the
 resolved directory must be owned by the effective user or root. A directory
 that permits group or other users to traverse and write requires the sticky
 bit; the writer does not infer privacy from ancestor permissions. `fstatat` with
-`AT_SYMLINK_NOFOLLOW` checks entries without opening them for data, including
-mode-`0000` targets and stages. Windows pins the directory and its canonical
+`AT_SYMLINK_NOFOLLOW` checks entry identity without opening entries for data.
+Windows pins the directory and its canonical
 ancestors with `FILE_LIST_DIRECTORY` access and without delete sharing.
 Staging uses handle-relative creation, or exclusive creation on the pinned,
 verified path if the Windows redirector does not support a relative open.
@@ -128,6 +129,43 @@ async-discipline allowlist entry and holds no managed lock. A failure cleans
 up the temporary file; if deletion also fails, both errors are reported.
 The Unix implementation uses the pinned .NET runtime's portable open flags
 and native stat layout; verify those shims when upgrading .NET.
+
+## Revision — 2026-12-19
+
+[#81](https://github.com/intergalactive/galaxy/issues/81) replaces the Unix
+ACL refusal with exact preservation. Before writing any bytes, the stage
+receives the existing target's group, permission bits (`0777`), and ACL:
+Linux `system.posix_acl_access` or macOS `ACL_TYPE_EXTENDED`, including
+inherited flags. Linux applies the ACL and its associated mode together;
+exposing the mask as ordinary group mode bits would transiently grant access.
+No other extended attributes are copied. The writer refuses a target
+owned by another user and fails closed if it cannot apply or verify its
+metadata, including on filesystems that cannot honor Unix permissions.
+It checks the stage metadata before writing and after flushing, and
+includes the target ACL in commit-time revalidation. Each snapshot binds
+the ACL to the target identity, mode, owner and group, without following
+the final component and relative to the pinned directory. On Linux,
+these are read through a file descriptor; an unreadable target can be
+pinned with `O_PATH` and inspected through its procfs descriptor link.
+On macOS, `getattrlistat` returns the metadata and extended security
+from one lookup. This requires metadata access, not payload read access,
+so mode `0000` and write-only files remain replaceable.
+
+Unix stages are created with at most `0600` permissions, and any inherited
+ACL is removed before setting the final metadata. New files are `0600`
+with no ACL, and replacements of ACL-less files keep no ACL. On macOS,
+an inheritable allow entry on the parent is refused unless it names only
+the current user; non-inheritable entries and deny entries do not by
+themselves prevent staging. The writer also refuses an unexpected inherited
+grant to another principal found on the open stage: removing it could not
+revoke rights already obtained through an open handle.
+
+Windows creates both replacement and new-file stages with a protected
+owner-only DACL. Replacements still receive the target DACL before any
+bytes are written. New files get the Windows default DACL, derived from
+the pinned parent and the current token, just before publication while
+the stage remains exclusively open. The writer verifies the applied DACL
+and restores the private DACL if the rename fails.
 
 ## Alternatives considered
 

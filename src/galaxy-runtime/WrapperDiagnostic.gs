@@ -35,7 +35,8 @@ internal class WrapperDiagnostic {
 
     private func Render() string {
         let slots = if let name = slotName { []StringSlot{SafeSlot(name, slotValue)} } else { prepared }
-        return "galaxy-runtime: " + InterfaceStrings.Format(Id, variant, slots)
+        let text = InterfaceStrings.Format(Id, variant, slots)
+        return if Id is "S01-023" or "S01-024" { text } else { "galaxy-runtime: " + text }
     }
 
     internal func ReportToProcess() int32 -> ReportUtf8(Console.OpenStandardError())
@@ -77,6 +78,12 @@ internal class WrapperDiagnostic {
     }
 
     shared {
+        internal func TcpBindFailure(host string, port string, reason string) WrapperDiagnostic {
+            let diagnostic = WrapperDiagnostic("S01-013")
+            diagnostic.prepared = []StringSlot{SafeSlot("host", host), SafeSlot("port", port), SafeSlot("error", reason)}
+            return diagnostic
+        }
+
         internal func QueueAppliedProxy(proxy string, stderr TextWriter?) Thread? {
             try {
                 let line = InterfaceStrings.Format("S01-025", 0, []StringSlot{SafeSlot("proxyUrl", proxy)})
@@ -129,7 +136,7 @@ internal shared class WrapperCommand {
         let schemaInvocation = (args.Length is 1 or 2) &&
             (args[0] == "--print-schema" || args[0].StartsWith("--print-schema=", StringComparison.Ordinal))
         if !schemaInvocation { StandalonePlatform.RaiseFileLimitIfNeeded() }
-        let (launch, diagnostic) = WrapperArguments.Parse(args, out let configuration)
+        let (launch, diagnostic, configuration) = WrapperArguments.ParseWithConfiguration(args)
         if diagnostic != nil {
             return Report(diagnostic, stderr)
         }
@@ -156,7 +163,7 @@ internal shared class WrapperCommand {
         }
         using let clock = WrapperProbe.CreateClock()
         var signals ProcessSignals
-        try { signals = WrapperProbe.InstallSignals(clock.Clock) }
+        try { signals = WrapperProbe.InstallSignals(clock.Clock, plan.Port == nil) }
         catch (Exception) { return Report(WrapperDiagnostic("S01-021"), stderr) }
         using let installed = signals
         let (temp, settingsFailure) = WrapperStartupEnvironment.Start(configuration!!, stderr)
@@ -169,6 +176,11 @@ internal shared class WrapperCommand {
         let serverId = WrapperProbe.StartHost(runtime, Encoding.UTF8.GetBytes(plan.ArgvJson), knobs.ReadRuntimeProcessFileLogging())
         if serverId == 0U { return Report(WrapperDiagnostic("S01-008"), stderr) }
         WrapperProbe.HostStarted(RuntimeHost.Process, serverId, signals)
+        if plan.Port != nil {
+            let tcp = TcpLifetime(runtime, clock.Clock, stderr, signals)
+            let failure = tcp.Run(serverId, plan, plan.Port.Value)
+            return if failure == nil { 0 } else { tcp.ReportFailure(failure) }
+        }
         let lifetime = StdioLifetime(runtime, clock.Clock, signals)
         let failure = lifetime.Run(serverId, plan.Framing)
         WrapperProbe.CompleteShutdown(signals)

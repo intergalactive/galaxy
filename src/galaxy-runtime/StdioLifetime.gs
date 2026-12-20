@@ -197,7 +197,7 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
         return (drained, stopped, finalized)
     }
 
-    private async func DrainAsync(connectionId uint32) Task[bool] {
+    internal async func DrainAsync(connectionId uint32) Task[bool] {
         let started = clock.GetTimestamp()
         for var attempt = 0; attempt < 30; attempt++ {
             let available = closeBudget - clock.GetElapsedTime(started)
@@ -227,7 +227,7 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
         } catch (Exception) { completion.SetResult(false) }
     }
 
-    private async func WaitAsync(work Task[bool]) Task[bool] {
+    internal async func WaitAsync(work Task[bool]) Task[bool] {
         try {
             let finished = StampCompletionAsync(work)
             for {

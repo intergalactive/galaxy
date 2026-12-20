@@ -29,6 +29,16 @@ Galaxy Agent Runtime.
 [shared byte-stream framing](docs/adr/0024-content-length-and-ndjson-framing.md)
 and [launch-time process containment](docs/adr/0040-launch-time-process-containment.md).
 
+## Standalone transport
+
+`galaxy-runtime --data-dir <private-directory>` serves JSON-RPC on stdio by
+default. Pass `--port 0` instead to listen on an OS-assigned TCP port, printed
+once on stdout. TCP defaults to `127.0.0.1`; set `--host <ip-address>` with
+`--port` to choose another bind address. A non-loopback bind requires
+`GALAXY_CONNECTION_TOKEN`. When set, TCP clients must supply that token in
+`connect`. TCP is plaintext; use a TLS-terminating proxy for remote access.
+See [ADR-0061](docs/adr/0061-standalone-tcp-listener.md).
+
 ## Building and Testing
 
 See [Contributing](CONTRIBUTING.md) for CI guidance and bug priorities.

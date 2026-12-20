@@ -204,14 +204,23 @@ public class ProcessScope {
     internal func ConnectionOpenTracked(serverId uint32, deliver Action[ReadOnlyMemory[uint8]]?,
                                         transport ConnectionTransport = ConnectionTransport.InProcess,
                                         framing FramingKind = FramingKind.ContentLength,
-                                        inputEnded Action? = nil, completed Action? = nil) uint32 {
-        if deliver == nil || ManagedConnection.InCallback { return 0U }
+                                        inputEnded Action? = nil, completed Action? = nil) uint32 ->
+        if deliver == nil { 0U } else { OpenTrackedConnection(serverId, transport, framing, inputEnded, completed, deliver, nil) }
+
+    @ProcessGlobalMutator
+    internal func TcpConnectionOpenTracked(serverId uint32, sink IOutboundFrameSink, framing FramingKind, inputEnded Action) uint32 ->
+        OpenTrackedConnection(serverId, ConnectionTransport.Tcp, framing, inputEnded, nil, nil, sink)
+
+    private func OpenTrackedConnection(serverId uint32, transport ConnectionTransport, framing FramingKind,
+                                       inputEnded Action?, completed Action?, deliver Action[ReadOnlyMemory[uint8]]?,
+                                       sink IOutboundFrameSink?) uint32 {
+        if ManagedConnection.InCallback { return 0U }
         guard let engine = FindServer(serverId) else { return 0U }
         try {
             lock engine.SessionGate {
                 let connection = engine.OpenConnection(authenticated: true, transport: transport)
                 try {
-                    let entry = ManagedConnection(connection, deliver, framing, inputEnded, completed)
+                    let entry = ManagedConnection(connection, deliver, framing, inputEnded, completed, sink)
                     if !managed.TryAdd(connection.ConnectionId, entry) {
                         throw InvalidOperationException("Managed connection id already exists.")
                     }
@@ -226,8 +235,9 @@ public class ProcessScope {
         }
     }
 
-    internal func ConnectionWriteAsync(id uint32, bytes ReadOnlyMemory[uint8]) Task[bool] {
-        if let entry = FindManaged(id) { return entry.WriteAsync(bytes) }
+    internal func ConnectionWriteAsync(id uint32, bytes ReadOnlyMemory[uint8],
+                                       cancellationToken CancellationToken = default(CancellationToken)) Task[bool] {
+        if let entry = FindManaged(id) { return entry.WriteAsync(bytes, cancellationToken) }
         return Task.FromResult(false)
     }
 
@@ -266,13 +276,22 @@ public class ProcessScope {
 
     private func FindManaged(id uint32) ManagedConnection? -> managed.GetValueOrDefault(id)
 
+    internal func RetireTcpConnection(id uint32) {
+        if let entry = FindManaged(id) {
+            entry.OnTcpQuiesced(() -> { let _ = RemoveManaged(id, entry) })
+        }
+    }
+
     private async func ReportCloseAsync(id uint32, drain bool, budget TimeSpan) Task[bool] {
         if let entry = FindManaged(id) {
             if !(await entry.CloseAsync(drain, budget).ConfigureAwait(false)) { return false }
-            return managed.TryRemove(KeyValuePair[uint32, ManagedConnection](id, entry))
+            return RemoveManaged(id, entry)
         }
         return false
     }
+
+    private func RemoveManaged(id uint32, entry ManagedConnection) bool ->
+        managed.TryRemove(KeyValuePair[uint32, ManagedConnection](id, entry))
 
     internal func FindConnectionEngine(id uint32) EngineScope? -> FindConnection(id)?.Engine
 

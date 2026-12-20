@@ -359,15 +359,15 @@ public class StandaloneStdioTests {
         Assert.Equal(timely, accepted)
     }
 
-    @OsFact(TestOs.Windows, "Runs the Windows console Close dispatch path during an active shutdown wait.")
-    public async func CloseDuringServerShutdownRearmsEarlierThanFlushedReplyCutoff() Task {
+    @Fact
+    public async func CloseDuringHostShutdownRearmsEarlierThanFlushedReplyCutoff() Task {
         using let dir = TestTempDirectory("stdio-close-during-shutdown")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-watch-signal",
-            "--test-wrapper-fault=hung-session"}, observe: true)
+        using let child = StdioChild.Start([]string{"--data-dir", data,
+            "--test-wrapper-fault=close-during-host-shutdown"}, observe: true)
         let reply = await child.RequestAsync(1, "runtime.shutdown")
         Assert.True(JsonElement.Parse(reply).TryGetProperty("result", out _))
-        await child.ExpectStageAsync("dispose")
+        await child.ExpectStageAsync("host-shutdown")
         child.SendClose()
         await child.ExpectStageAsync("close-armed")
         await child.ExpectStageAsync("close-and-reply-armed")
@@ -480,7 +480,7 @@ public class StandaloneStdioTests {
             ("connection-close", "S01-019", "runtime connection did not drain before the shutdown deadline"),
             ("output", "S01-020", "transport I/O failed: injected write failure"),
             ("signals", "S01-021", "failed to install process signal handlers"),
-            ("worker", "S01-022", "a TCP connection worker panicked")
+            ("worker", "S01-022", "a connection worker failed unexpectedly")
         }
         for (fault, id, text) in rows {
             using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-fault=" + fault},
@@ -522,8 +522,9 @@ internal sealed class StdioChild : IDisposable {
 
     internal prop Pid int32 -> process.Id
     internal prop HasExited bool -> process.HasExited
+    internal prop Watchdog CancellationToken -> watchdog.Token
 
-    private init(args []string, observe bool, lowFileLimit bool, cwd string?, drainStderr bool) {
+    private init(args []string, observe bool, lowFileLimit bool, cwd string?, drainStderr bool, connectionToken string?) {
         let dotnet = RepoPaths.ResolveDotnetPath()
         let lower = lowFileLimit && OperatingSystem.IsLinux()
         let info = ProcessStartInfo{
@@ -537,7 +538,8 @@ internal sealed class StdioChild : IDisposable {
         info.ArgumentList.Add(ClockHookTests.FixtureDll("galaxy-runtime"))
         for arg in args { info.ArgumentList.Add(arg) }
         framing = if args.Contains("ndjson") { FramingKind.Ndjson } else { FramingKind.ContentLength }
-        info.Environment["GALAXY_CONNECTION_TOKEN"] = "stdio-test-token"
+        let _ = info.Environment.Remove("GALAXY_CONNECTION_TOKEN")
+        if connectionToken != nil { info.Environment["GALAXY_CONNECTION_TOKEN"] = connectionToken }
         info.Environment["GALAXY_RUNTIME_PROCESS_FILE_LOGGING"] = "0"
         let _ = info.Environment.Remove(RuntimeClock.HookEnvironmentVariable)
         if observe {
@@ -556,8 +558,8 @@ internal sealed class StdioChild : IDisposable {
 
     shared {
         internal func Start(args []string, observe bool = false, lowFileLimit bool = false, cwd string? = nil,
-                            drainStderr bool = true) StdioChild ->
-            StdioChild(args, observe, lowFileLimit, cwd, drainStderr)
+                            drainStderr bool = true, connectionToken string? = "stdio-test-token") StdioChild ->
+            StdioChild(args, observe, lowFileLimit, cwd, drainStderr, connectionToken)
 
         @DllImport("libc", EntryPoint: "kill")
         private func LinuxKill(pid int32, signal int32) int32;
@@ -567,6 +569,10 @@ internal sealed class StdioChild : IDisposable {
     }
 
     internal func CloseInput() { process.StandardInput.Close() }
+
+    internal func CloseOutput() { process.StandardOutput.Close() }
+
+    internal func ReadStdoutLineAsync() ValueTask[string?] -> process.StandardOutput.ReadLineAsync(watchdog.Token)
 
     internal async func ReadUnframedAsync() Task[[]uint8] {
         using let bytes = MemoryStream()
@@ -614,8 +620,10 @@ internal sealed class StdioChild : IDisposable {
 
     internal async func AssertDiagnosticLineAsync(id string, text string) Task {
         Assert.StartsWith("S01-", id)
-        Assert.Equal("galaxy-runtime: " + text, await process.StandardError.ReadLineAsync(watchdog.Token))
+        Assert.Equal("galaxy-runtime: " + text, await ReadStderrLineAsync())
     }
+
+    internal func ReadStderrLineAsync() ValueTask[string?] -> process.StandardError.ReadLineAsync(watchdog.Token)
 
     internal async func AssertExitAsync(code int32, diagnostic string) Task {
         await AssertExitCodeAsync(code)
@@ -643,12 +651,19 @@ internal sealed class StdioChild : IDisposable {
             if stage == "reader-ready" { readerReady = true }
             if stage == wanted { return }
             // These routine checkpoints are not relevant to all scenarios.
-            if stage != "supervising" && stage != "token-removed" && stage != "reader-ready" {
+            if stage is not ("supervising" or "token-removed" or "reader-ready" or "tcp-opened") {
                 Assert.Fail("Expected checkpoint '$wanted', got '$stage'.")
             }
         }
         Assert.Null(wanted)
     }
+
+    internal async func ReadStageValueAsync(wanted string) Task[string] {
+        await ExpectStageAsync(wanted)
+        return Assert.IsType[string](await ReadStageAsync(false))
+    }
+
+    internal func ReleaseObserverCheckpoint() { observer!!.GetStream().WriteByte(1) }
 
     private async func ReadStageAsync(expectEnd bool) Task[string?] {
         try {
@@ -663,19 +678,30 @@ internal sealed class StdioChild : IDisposable {
     internal async func SignalAsync(close bool = false) Task {
         await ExpectStageAsync("supervising")
         if !readerReady { await ExpectStageAsync("reader-ready") }
-        if OperatingSystem.IsWindows() {
-            if close { SendClose() } else { observer!!.GetStream().WriteByte(1) }
+        if close {
+            SendClose()
+            await ExpectStageAsync("close-armed")
+        } else {
+            await SendSignalAsync()
         }
-        else {
-            Assert.Equal(0, if OperatingSystem.IsMacOS() { MacKill(Pid, 15) } else { LinuxKill(Pid, 15) })
-        }
-        await ExpectStageAsync(if close { "close-armed" } else { "signal" })
         await AdvanceAsync(TimeSpan.FromMilliseconds(250))
         await ExpectStageAsync("reader-grace")
         await AdvanceAsync(TimeSpan.FromMilliseconds(250))
     }
 
     internal func SendClose() { observer!!.GetStream().WriteByte(2) }
+
+    internal async func SendSignalAsync() Task {
+        RequestSignal()
+        await ExpectStageAsync("signal")
+    }
+
+    internal func RequestSignal() {
+        if OperatingSystem.IsWindows() { ReleaseObserverCheckpoint() }
+        else {
+            Assert.Equal(0, if OperatingSystem.IsMacOS() { MacKill(Pid, 15) } else { LinuxKill(Pid, 15) })
+        }
+    }
 
     internal async func AdvanceAsync(delta TimeSpan) Task {
         Assert.True(await clockServer!!.WaitForClientConnectedAsync().WaitAsync(watchdog.Token))

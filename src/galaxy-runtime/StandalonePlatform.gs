@@ -30,6 +30,7 @@ internal unsafe sealed class ProcessSignals : IDisposable {
     private let interrupt PosixSignalRegistration?
     private let terminate PosixSignalRegistration?
     private let clock TimeProvider
+    private let boundedClose bool
     private let closeWait Func[Task[int64], int64, TimeSpan, bool]?
     private let completed TaskCompletionSource[int64] = TaskCompletionSource[int64](TaskCreationOptions.RunContinuationsAsynchronously)
     private let closeArrived TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -39,8 +40,9 @@ internal unsafe sealed class ProcessSignals : IDisposable {
     internal prop CloseCutoff ShutdownCutoff? -> Volatile.Read(in closeCutoff)
     internal prop CloseArrival Task -> closeArrived.Task
 
-    internal init(clock TimeProvider, closeWait Func[Task[int64], int64, TimeSpan, bool]? = nil) {
+    internal init(clock TimeProvider, boundedClose bool, closeWait Func[Task[int64], int64, TimeSpan, bool]? = nil) {
         this.clock = clock
+        this.boundedClose = boundedClose
         this.closeWait = closeWait
         if OperatingSystem.IsWindows() {
             Volatile.Write(ref active, this)
@@ -66,9 +68,9 @@ internal unsafe sealed class ProcessSignals : IDisposable {
         Volatile.Write(ref requested, 1)
     }
 
-    private func RequestConsoleSignal(kind uint32) int32 {
+    internal func RequestConsoleSignal(kind uint32) int32 {
         if kind > ConsoleClose { return 0 }
-        if kind != ConsoleClose {
+        if kind != ConsoleClose || !boundedClose {
             Volatile.Write(ref requested, 1)
             return 1
         }

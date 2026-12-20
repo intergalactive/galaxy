@@ -1,8 +1,12 @@
-name: Spike Matrix
+name: Toolchain matrix
 
 on:
   workflow_call:
     inputs:
+      enabled:
+        description: Whether change classification selected this check
+        default: true
+        type: boolean
       spike_id:
         description: "Spike identifier (e.g. S1, S3, S5)."
         required: true
@@ -46,7 +50,8 @@ env:
 
 jobs:
   preflight:
-    name: Validate spike workflow inputs
+    name: Validate check inputs
+    if: ${{ inputs.enabled }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -84,7 +89,7 @@ jobs:
         run: python3 -m unittest discover -s spikes/S7-build-form -p 'test_*.py'
 
   spike:
-    name: ${{ inputs.spike_id }} / ${{ matrix.rid }} (${{ matrix.runner_mode }})
+    name: ${{ matrix.rid }} (${{ matrix.runner_mode }})
     needs: preflight
     strategy:
       fail-fast: false
@@ -155,7 +160,7 @@ jobs:
       benchmark_s11: ${{ inputs.benchmark_s11 }}
 
   validate-verdicts:
-    name: validate-verdicts
+    name: Validate verdicts
     needs: [preflight, spike]
     if: ${{ !cancelled() && needs.preflight.result == 'success' }}
     runs-on: ubuntu-24.04

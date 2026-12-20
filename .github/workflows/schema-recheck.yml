@@ -1,9 +1,9 @@
-name: Schema recheck
+name: Schema
 
 on:
   pull_request:
     # After changing schema-break-ok, re-run CI for this PR's head: failed jobs
-    # if the schema job failed, otherwise all jobs. Only CI refreshes checkpoint-p01.
+    # if the schema job failed, otherwise all jobs. Only CI refreshes gate.
     types: [labeled, unlabeled]
   workflow_call:
     inputs:
@@ -26,6 +26,8 @@ env:
 
 jobs:
   schema-checks:
+    name: Validate schemas
+    if: ${{ (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == 'schema-break-ok' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
@@ -50,9 +52,6 @@ jobs:
           CHECKPOINT: ${{ inputs.checkpoint == true }}
         run: |
           set -euo pipefail
-          schema_paths=(schema/ tools/Galaxy.SchemaGen/ src/Galaxy.Contracts/Generated/ .gitattributes
-            .github/workflows/ci.yml .github/workflows/schema-recheck.yml
-            Directory.Build.props Directory.Build.targets Directory.Packages.props global.json)
           if [ "$EVENT_NAME" = "pull_request" ]; then
             if ! git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
               git fetch --no-tags origin "$PR_BASE_SHA"
@@ -60,12 +59,11 @@ jobs:
             MERGE_BASE="$(git merge-base "$PR_BASE_SHA" HEAD)"
             echo "base_ref=$MERGE_BASE" >> "$GITHUB_OUTPUT"
 
-            CHANGED="$(git diff --name-only "$MERGE_BASE" HEAD -- "${schema_paths[@]}")"
-            if [ "$CHECKPOINT" = true ] || [ -n "$CHANGED" ]; then
-              echo "run=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "run=false" >> "$GITHUB_OUTPUT"
+            CHANGED=true
+            if [ "$CHECKPOINT" != true ]; then
+              CHANGED="$(git diff --name-only --no-renames -z "$MERGE_BASE" HEAD | python3 ci/classify_changes.py --schema-paths)"
             fi
+            echo "run=$CHANGED" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -90,8 +88,8 @@ jobs:
           fi
           echo "base_ref=$BASE_REF" >> "$GITHUB_OUTPUT"
           if [ "$CHECKPOINT" != true ] && [ "$EVENT_NAME" = "push" ] && [[ "$GITHUB_REF_NAME_FULL" != refs/tags/* ]] && [ -n "$BASE_REF" ]; then
-            CHANGED="$(git diff --name-only "$BASE_REF" HEAD -- "${schema_paths[@]}")"
-            if [ -z "$CHANGED" ]; then
+            CHANGED="$(git diff --name-only --no-renames -z "$BASE_REF" HEAD | python3 ci/classify_changes.py --schema-paths)"
+            if [ "$CHANGED" = false ]; then
               echo "run=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi

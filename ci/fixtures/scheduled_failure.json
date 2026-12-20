@@ -1,0 +1,20 @@
+{
+  "run": {
+    "name": "Benchmarks",
+    "run_number": 12,
+    "event": "workflow_dispatch",
+    "head_branch": "main",
+    "html_url": "https://github.com/example/galaxy/actions/runs/400"
+  },
+  "jobs": [
+    {"id": 13, "name": "Run benchmarks / linux-x64", "conclusion": "failure"},
+    {"id": 14, "name": "Run benchmarks / win-x64", "conclusion": "success"}
+  ],
+  "logs": {
+    "13": "2026-12-19T13:02:21.0123456Z Run benchmark\n2026-12-19T13:02:22.0123456Z ##[error]Fixture exited with status 17 at line 210\n2026-12-19T13:02:23.0123456Z benchmark cleanup"
+  },
+  "previous_jobs": [
+    {"name": "Run benchmarks / linux-x64", "conclusion": "success"},
+    {"name": "Run benchmarks / win-x64", "conclusion": "failure"}
+  ]
+}

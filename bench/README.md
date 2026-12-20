@@ -122,19 +122,15 @@ fences in `spikes/S7-build-form/VERDICT.md`:
   even when no target row fails.
 - `Recommended Form`: exactly `aot` or `r2r`.
 
-The [S11 workflow](../.github/workflows/spike-s11.yml) collects S7 evidence on
-the same native RIDs, separate from the nightly echo fixture. See the
+The S11 entry in [Toolchain checks](../.github/workflows/toolchain-checks.yml)
+collects S7 evidence on the same native RIDs, separate from the nightly echo fixture. See the
 [verdict](../spikes/S7-build-form/VERDICT.md) for reproduction, limitations,
 current evidence and the open build-form and packaging decision.
 Use the S7 artifact's `completion.json` for combined S8–S11 deployment sizes;
 the v1 benchmark report records timings and memory, not package bytes.
 
-The [draft P00 exit workflow](../.github/workflows/p00-exit.yml) runs
-`galaxy-spikecheck --p00-exit` before the full CI and smoke benchmark matrices
-on the same `main` commit. It uses the
-[JSON verdict files](../spikes/README.md) to check acceptance and blockers
-and cross-checks target coverage against the verdict tables.
-
-The draft is manual-only and is not configured as a required check. It does
-not collect S7 measurements or verify that linked upstream issues are fixed;
-confirm those separately before recording exit.
+Dispatch [Phase exit](../.github/workflows/phase-exit.yml) with `phase=P00`
+to collect the full CI and smoke benchmark evidence on one `main` commit.
+CI uses the [JSON verdict files](../spikes/README.md) to check acceptance and
+blockers and cross-checks target coverage against the verdict tables. This
+dispatch does not collect S7 measurements or check linked upstream issues.

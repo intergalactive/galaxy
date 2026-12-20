@@ -61,7 +61,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0039](0039-tier2-string-catalog-and-test-map.md) | Tier-2 String Catalog and Test Map | Accepted | 2026-12-17 |
 | [0040](0040-launch-time-process-containment.md) | Launch-time process containment | Accepted | 2026-12-18 |
 | [0041](0041-contract-schema-authoring-profile.md) | Contract Schema Authoring Profile | Accepted | 2026-12-18 |
-| [0042](0042-spike-workflows-run-on-toolchain-changes.md) | Spike workflows run on toolchain changes, not product changes | Accepted | 2026-12-18 |
+| [0042](0042-spike-workflows-run-on-toolchain-changes.md) | Spike workflows run on toolchain changes, not product changes | Accepted; superseded in part by ADR-0054 | 2026-12-18 |
 | [0043](0043-connection-teardown-and-quiescence.md) | Connection teardown and callback quiescence | Accepted | 2026-12-19 |
 | [0044](0044-core-server-queries.md) | Core server queries | Accepted | 2026-12-19 |
 | [0046](0046-connection-handshake.md) | Connection handshake and experimental admission | Accepted | 2026-12-19 |
@@ -71,6 +71,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0050](0050-server-shutdown.md) | Engine server shutdown | Accepted | 2026-12-19 |
 | [0051](0051-embedded-host-start.md) | Embedded host start and launch validation | Accepted | 2026-12-19 |
 | [0053](0053-advisory-lock-and-global-state.md) | Advisory file locks and GlobalState | Accepted | 2026-12-19 |
+| [0054](0054-ci-gate-phase-exit-and-scheduled-failures.md) | One CI gate, phase exits, and scheduled failure reporting | Accepted | 2026-12-19 |
 
 ## Template
 

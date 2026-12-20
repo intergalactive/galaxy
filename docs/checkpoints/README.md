@@ -6,20 +6,18 @@ with accepted exceptions and outstanding decisions.
 | Phase | Result | Tested commit | Evidence |
 | --- | --- | --- | --- |
 | [P00 — Bootstrap](P00.md) | Passed 2026-12-18 (UTC) | [`b0f023f`](https://github.com/intergalactive/galaxy/commit/b0f023fd04c567568ced0bc8abc6592ef82fd1ea) | [Exit run 50241232444](https://github.com/intergalactive/galaxy/actions/runs/50241232444) |
-| [P01 — Contract and foundations](P01.md) | Hosted verification pending | [`2748a48`](https://github.com/intergalactive/galaxy/commit/2748a48e70015318c78fe72fce6353e5a561f292) (Linux source base) | [CI](../../.github/workflows/ci.yml) |
+| [P01 — Contract and foundations](P01.md) | Passed 2026-12-19 (UTC) | [`c5d6217`](https://github.com/intergalactive/galaxy/commit/c5d6217b37b9967bb2df097c439d71006c6e6771) | [CI run 50489704413](https://github.com/intergalactive/galaxy/actions/runs/50489704413) |
 
 ## Required checks
 
-P01's check name is **`checkpoint-p01`** in the CI workflow. It requires the
-existing build/test matrix, explicit evidence that lint, compatibility,
-golden and byte-identical regeneration checks ran, and passing JUnit
-reports from the existing wire integration test on `linux-x64`, `osx-arm64`
-and `win-x64`. PR label changes run only the isolated schema recheck. A
-lightweight PR can satisfy the check without running the product matrix;
-that is not phase-exit evidence. Record the verdict from the merge commit
-on `main` in a follow-up.
+The CI check is **`gate`**. It requires the selected product jobs and evidence
+from exited phases: structured verdicts, schema lint, compatibility, golden and
+byte-identical regeneration, and passing JUnit from the wire integration test
+on `linux-x64`, `osx-arm64` and `win-x64`. A lightweight PR can satisfy `gate`
+without the product matrix; that is not phase-exit evidence.
 
-Adding or removing `schema-break-ok` does not refresh `checkpoint-p01`.
+Adding or removing `schema-break-ok` runs only the isolated schema recheck
+and does not refresh `gate`.
 Once **CI** finishes for the PR's current head SHA, re-run that workflow.
 Use **Re-run failed jobs**
 (`gh run rerun <run-id> --failed`) if the schema job failed; otherwise use
@@ -28,3 +26,10 @@ The compatibility gate reads the current PR labels on every attempt.
 
 The workflow publishes the check; it does not change branch protection.
 See [the phase-exit policy issue](https://github.com/intergalactive/galaxy/issues/49).
+
+## Reproduce an exit
+
+Dispatch [Phase exit](../../.github/workflows/phase-exit.yml) on `main` with
+the desired phase (`P00` or `P01`). Record the exact SHA, verdict, and run and
+artifact links from the exit. P00 includes the benchmark matrix; P01 uses
+the full CI evidence without benchmarking.

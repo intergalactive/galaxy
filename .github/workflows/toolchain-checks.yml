@@ -1,0 +1,129 @@
+name: Toolchain checks
+
+on:
+  pull_request:
+    paths:
+      - global.json
+      - 'Directory.Build.*'
+      - Directory.Packages.props
+      - version.props
+      - 'spikes/**'
+      - 'bench/Galaxy.Bench/**'
+      - 'tools/Galaxy.SpikeCheck/**'
+      - ci/runners.md
+      - ci/classify_changes.py
+      - ci/report_scheduled_failure.py
+      - .github/workflows/toolchain-checks.yml
+      - .github/workflows/spike.yml
+      - .github/workflows/spike-target.yml
+  schedule:
+    - cron: "23 8 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: Classify toolchain changes
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      spikes: ${{ steps.diff.outputs.spikes }}
+    steps:
+      - uses: actions/checkout@v4
+        id: checkout
+        continue-on-error: true
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select affected checks
+        id: diff
+        if: ${{ steps.checkout.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 ci/classify_changes.py --toolchain
+
+  checks:
+    name: ${{ matrix.subject }}
+    needs: changes
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: S3
+            subject: Unix pseudoterminal
+            directory: S3-unix-pty
+            scope: unix
+          - id: S4
+            subject: Windows pseudoconsole
+            directory: S4-conpty-job
+            scope: windows
+          - id: S5
+            subject: OS keychains
+            directory: S5-keychain
+            scope: all
+          - id: S6
+            subject: Native C ABI
+            directory: S6-cabi
+            scope: all
+          - id: S8
+            subject: Tree-sitter
+            directory: S8-tree-sitter
+            scope: all
+          - id: S9
+            subject: QuickJS
+            directory: S9-quickjs
+            scope: all
+          - id: S10
+            subject: TLS and WebSockets
+            directory: S10-kestrel-ws
+            scope: all
+          - id: S11
+            subject: SQLite and YAML build forms
+            directory: S11-sqlite-yaml
+            scope: all
+    uses: ./.github/workflows/spike.yml
+    with:
+      enabled: ${{ needs.changes.outputs.spikes == '' || contains(fromJSON(needs.changes.outputs.spikes || '[]'), matrix.id) }}
+      spike_id: ${{ matrix.id }}
+      project_path: ${{ format('spikes/{0}/Spike.{1}.Tests/Spike.{1}.Tests.gsproj', matrix.directory, matrix.id) }}
+      os_scope: ${{ matrix.scope }}
+      benchmark_s11: ${{ matrix.id == 'S11' }}
+
+  report:
+    name: Report scheduled failures
+    needs: [changes, checks]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (needs.checks.result == 'failure' || needs.changes.result == 'failure') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: scheduled-failure-toolchain-checks
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Report red jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ci/report_scheduled_failure.py
+
+  summary:
+    name: Summarize toolchain checks
+    needs: checks
+    if: ${{ !cancelled() && github.ref != 'refs/heads/main' && needs.checks.result == 'failure' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Report results without writing issues
+        run: echo "Toolchain checks failed. Issues are filed only on main." >> "$GITHUB_STEP_SUMMARY"

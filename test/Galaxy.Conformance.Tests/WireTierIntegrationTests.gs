@@ -12,7 +12,6 @@ import System.IO
 import System.IO.Pipelines
 import System.Text
 import System.Text.Json
-import System.Text.RegularExpressions
 import System.Threading
 import System.Threading.Tasks
 import System.Xml
@@ -707,29 +706,16 @@ public class WireTierIntegrationTests {
     }
 
     @Fact
-    public func CiWorkflow_WireTierJobTriggersOnSchemaPeerSdkAndConformancePathsOnly() {
-        let ciPath = Path.Combine(RepoPaths.FindRepoRoot(), ".github", "workflows", "conformance-wire.yml")
+    public func CiWorkflow_WireTierUsesExistingLinuxBuild() {
+        let ciPath = Path.Combine(RepoPaths.FindRepoRoot(), ".github", "workflows", "ci.yml")
         let yaml = File.ReadAllText(ciPath).Replace("\r\n", "\n")
-        let triggers = Regex.Match(yaml, "(?m)^on:\\n((?: +[^\\n]*\\n)+)").Groups[1].Value
-        Assert.Equal(2, Regex.Matches(triggers, "(?m)^  [a-z_]+:").Count)
-        let events = Regex.Matches(triggers, "(?m)^  ([a-z_]+):\\n((?: {4,}[^\\n]*\\n)+)")
-        Assert.Equal(2, events.Count)
-        Assert.Equal("push", events[0].Groups[1].Value)
-        Assert.Equal("pull_request", events[1].Groups[1].Value)
-        Assert.Contains("    branches: [main]", events[0].Groups[2].Value, StringComparison.Ordinal)
-        for event in events {
-            let paths = Regex.Match(event.Groups[2].Value, "(?m)^    paths:\\n((?:      - [^\\n]*\\n)+)").Groups[1].Value
-            Assert.Equal(3, Regex.Matches(paths, "(?m)^      - ").Count)
-            for pattern in []string{"schema/**", "conformance/**", "src/Galaxy.Sdk*/**"} {
-                Assert.Contains("      - '$pattern'\n", paths, StringComparison.Ordinal)
-            }
-        }
-        Assert.DoesNotContain("tags:", triggers, StringComparison.Ordinal)
-        let jobs = yaml.Split("\njobs:\n")[1]
-        Assert.Equal(1, Regex.Matches(jobs, "(?m)^  [a-z-]+:$").Count)
-        Assert.Contains("  conformance-wire:\n    runs-on: ubuntu-24.04", jobs, StringComparison.Ordinal)
-        Assert.DoesNotContain("matrix:", jobs, StringComparison.Ordinal)
-        Assert.Contains("validate --root conformance", jobs, StringComparison.Ordinal)
-        Assert.Contains("selftest --root conformance", jobs, StringComparison.Ordinal)
+        let wire = yaml.Split("\n  wire:\n")[1].Split("\n  schema-gates:\n")[0]
+        Assert.Contains("needs: [changes, build-and-test]", wire, StringComparison.Ordinal)
+        Assert.Contains("needs.changes.outputs.run_wire == 'true'", wire, StringComparison.Ordinal)
+        Assert.Contains("name: wire-tools", wire, StringComparison.Ordinal)
+        Assert.DoesNotContain("dotnet build", wire, StringComparison.Ordinal)
+        Assert.DoesNotContain("dotnet test", wire, StringComparison.Ordinal)
+        Assert.Contains("validate --root conformance", wire, StringComparison.Ordinal)
+        Assert.Contains("selftest --root conformance", wire, StringComparison.Ordinal)
     }
 }

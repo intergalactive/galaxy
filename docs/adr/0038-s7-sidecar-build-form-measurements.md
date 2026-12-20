@@ -11,7 +11,7 @@ a Release NativeAOT sidecar across the eight native RIDs.
 
 ## Decision
 
-The [S11 caller](../../.github/workflows/spike-s11.yml) opts into S7 on its
+The S11 entry in [Toolchain checks](../../.github/workflows/toolchain-checks.yml) opts into S7 on its
 existing matrix. Each job uses one composed Release NativeAOT publish for
 both S11 RPC tests and S7 and adds one composed Release self-contained
 ReadyToRun publish. The musl jobs do both inside the existing Alpine container.

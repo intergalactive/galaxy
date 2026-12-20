@@ -6,7 +6,7 @@
 
 - `spikes/S5-keychain/Spike.S5.Keychain/` — Product-analyzer-enforced (`GalaxyEnforceProductAnalyzers=true`, `IsAotCompatible=true`, `IsTrimmable=true`, `JsonSerializerIsReflectionEnabledByDefault=false`) library and CLI executable supporting `--mode os-keychain --data-dir <dir> --action probe|put|get|delete` (plus `--fake-hang` for process-level clock-hook testing).
 - `spikes/S5-keychain/Spike.S5.Tests/` — xUnit 2 test suite covering ABI struct layouts, deterministic 5 s `ManualTimeProvider` timeouts & process-wide lock serialization, and JIT + NativeAOT OS keychain round-trip and no-fallback verification across Linux, macOS, and Windows.
-- `.github/workflows/spike-s5.yml` — Authoritative 8-RID keyring-provisioned matrix emitting validated spike result JSON artifacts (Ubuntu `dbus-x11` + `gnome-keyring` + `libsecret-1-0` + `libsecret-tools` + `libglib2.0-bin`, Alpine `dbus` + `gnome-keyring` + `libsecret` + `glib`, macOS temporary unlocked keychain with parent-process state restoration, Windows Credential Manager) plus `validate-verdicts` enforcement via `galaxy-spikecheck`.
+- S5 in [Toolchain checks](../../.github/workflows/toolchain-checks.yml) — Eight-target keyring-provisioned matrix emitting validated spike result JSON artifacts (Ubuntu `dbus-x11` + `gnome-keyring` + `libsecret-1-0` + `libsecret-tools` + `libglib2.0-bin`, Alpine `dbus` + `gnome-keyring` + `libsecret` + `glib`, macOS temporary unlocked keychain with parent-process state restoration, Windows Credential Manager) plus `validate-verdicts` enforcement via `galaxy-spikecheck`.
 
 ## Empirical Findings (Local `linux-x64`)
 

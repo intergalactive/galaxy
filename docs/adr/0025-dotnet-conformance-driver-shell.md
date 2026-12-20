@@ -102,7 +102,7 @@ the [trivial wire scenario](../../conformance/selftest/scenarios/selftest-001.js
 and interleavings without adding SDK coverage.
 The [integration tests](../../test/Galaxy.Conformance.Tests/DotnetDriverTests.gs)
 check JIT execution and JUnit output.
-The [wire CI job](../../.github/workflows/conformance-wire.yml) runs the
-focused driver and callback tests alongside the existing self-test. No new
-job, matrix or NativeAOT publish is needed there. SDK-specific methods,
-errors and runtime replay remain separate work.
+The [product CI matrix](../../.github/workflows/ci.yml) runs the driver and
+callback tests. The Wire conformance job uses the Linux product build
+for its CLI self-test, without an additional build or NativeAOT publish.
+SDK-specific methods, errors and runtime replay remain separate work.

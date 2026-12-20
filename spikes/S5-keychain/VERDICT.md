@@ -11,7 +11,7 @@ account for the credential size limit.
 
 ## Target Verdicts
 
-All eight [workflow](../../.github/workflows/spike-s5.yml) artifacts reported
+All eight artifacts from the original keychain workflow reported
 `runnerMode: native`, `status: pass` and exit code `0` on 2026-12-17 UTC at
 commit `9d6a85cca8b3114fb9718772453ab0792bf270ea`. The counts below describe
 that run, before the review regressions listed below were added.

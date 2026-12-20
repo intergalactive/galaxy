@@ -116,16 +116,18 @@
     "audience": "public",
     "options": [],
     "managedOnly": false,
-    "default": null
+    "default": []
   },
   {
     "path": "telemetry.headersProvider.path",
     "kind": "string",
-    "description": "Executable for the headers provider.",
+    "description": "Absolute path to the headers provider executable.",
     "audience": "public",
     "options": [],
     "managedOnly": false,
-    "default": null
+    "default": null,
+    "required": true,
+    "absolutePath": true
   },
   {
     "path": "telemetry.headersProvider.refreshIntervalMs",
@@ -134,6 +136,8 @@
     "audience": "public",
     "options": [],
     "managedOnly": false,
-    "default": null
+    "default": 900000,
+    "clampMin": 60000,
+    "clampMax": 86400000
   }
 ]

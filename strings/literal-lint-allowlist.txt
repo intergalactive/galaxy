@@ -21,3 +21,6 @@ Galaxy.Contracts "plan"
 
 # The JSON-RPC 2.0 standard -32700 message overlaps the ACP parse-error label.
 Galaxy.Base "Parse error"
+
+# The settings metadata and JSON Schema use a structural key, not interface prose.
+Galaxy.Base "required"

@@ -171,7 +171,7 @@ public class SettingsTests {
     @InlineData("{/*comment*/\"log_level\":\"debug\",}", true)
     @InlineData("{\"$$schema\":\"https://example.test\",\"log_level\":\"debug\",\"unknown_key\":{\"Later\":1}}", true)
     @InlineData("{\"LOG-LEVEL\":\"warning\",\"PROXYMODE\":\"ambient\",\"proxy_kerberosService-PRINCIPAL\":\"SPN\"}", true)
-    @InlineData("{\"telemetry\":{\"CAPTURE\":{\"tool-output\":true,\"other\":2},\"HEADERS-PROVIDER\":{\"path\":\"command\",\"args\":[\"x\"],\"REFRESH_INTERVAL_MS\":1200}}}", true)
+    @InlineData("{\"telemetry\":{\"CAPTURE\":{\"tool-output\":true,\"other\":2}}}", true)
     @InlineData("{\"ENABLED-FEATURE-FLAGS\":{\"FLAG_Name\":false},\"log_level\\n\":12}", true)
     @InlineData("{\"MEMORY\":false}", true)
     @InlineData("{\"logLevel\":\"verbose\"}", false)
@@ -180,8 +180,7 @@ public class SettingsTests {
     @InlineData("{\"PROXY_MODE\":\"system\"}", false)
     @InlineData("{\"ENABLED-FEATURE-FLAGS\":{\"FLAG_Name\":\"false\"}}", false)
     @InlineData("{\"telemetry\":{\"capture\":{\"tool_arguments\":0}}}", false)
-    @InlineData("{\"TELEMETRY\":{\"HEADERS_PROVIDER\":{\"args\":[\"valid\",42]}}}", false)
-    @InlineData("{\"telemetry\":{\"headersProvider\":{\"refreshIntervalMs\":1.5}}}", false)
+    @InlineData("{\"telemetry\":{\"headersProvider\":false}}", false)
     @InlineData("{\"telemetry\":[],\"$$schema\":false}", false)
     @InlineData("{\"memory\":\"false\"}", false)
     public async func CommittedSchemaAndLoaderAgreeOnShapes(input string, accepted bool) Task {
@@ -194,6 +193,50 @@ public class SettingsTests {
             SettingsArtifacts.PrepareSchemaInput(JsonElement.Parse(input, jsonc))).IsValid)
         Assert.Equal(accepted, !loaded.Problems.Any(p -> p.Code == ConfigurationProblemCodes.InvalidValue ||
             p.Code == ConfigurationProblemCodes.MalformedFile))
+    }
+
+    @Theory
+    @InlineData("\"PATH\":\"<absolute>\"", 0, nil, true)
+    @InlineData("\"path\":\"<absolute>\",\"args\":[\"x\"],\"REFRESH_INTERVAL_MS\":1200", 60000, "[\"x\"]", true)
+    @InlineData("\"path\":\"<absolute>\",\"refreshIntervalMs\":99999999", 86400000, nil, true)
+    @InlineData("\"path\":\"<absolute>\",\"refreshIntervalMs\":900000.0", 900000, nil, true)
+    @InlineData("\"path\":\"relative\",\"PATH\":\"<absolute>\"", 0, nil, false)
+    @InlineData("\"args\":[]", -1, nil, false)
+    @InlineData("\"path\":\"relative/headers\"", -1, nil, false)
+    @InlineData("\"path\":\"<absolute>\",\"args\":[\"valid\",42]", -1, nil, false)
+    @InlineData("\"path\":\"<absolute>\",\"refreshIntervalMs\":1.5", -1, nil, false)
+    @InlineData("\"path\":\"<absolute>\",\"unexpected\":true", -1, nil, false)
+    public func HeadersProviderIsValidatedAsAWhole(fields string, expectedInterval int32, expectedArgs string?, accepted bool) {
+        let path = Path.GetFullPath("headers-provider")
+        let encoded = JsonEncodedText.Encode(path).ToString()
+        let members = fields.Replace("<absolute>", encoded, StringComparison.Ordinal)
+        let input = JsonElement.Parse("{\"TELEMETRY\":{\"HEADERS-PROVIDER\":{$members}}}")
+        let schema = ParseSchema(File.ReadAllText(Path.Combine(RepoPaths.FindRepoRoot(), "schemas", SettingsArtifacts.SchemaFile)))
+        Assert.Equal(accepted, schema.Evaluate(SettingsArtifacts.PrepareSchemaInput(input)).IsValid)
+        for defaults in []bool{false, true} {
+            let projection = SettingsProjection("", SettingsRegistry.Product, ConfigurationSource.User, includeDefaults: defaults)
+            let absent = projection.Read(nil).Get("telemetry")
+            Assert.False(absent?.TryGetProperty("headersProvider", out _) == true)
+            let loaded = projection.ReadObject(input)
+            let telemetry = loaded.Get("telemetry")!!
+            let present = telemetry.TryGetProperty("headersProvider", out let provider)
+            Assert.Equal(expectedInterval >= 0, present)
+            if accepted { Assert.Empty(loaded.Problems) }
+            else {
+                let problem = Assert.Single(loaded.Problems)
+                Assert.Equal(ConfigurationProblemCodes.InvalidValue, problem.Code)
+                Assert.Equal("telemetry.headersProvider", problem.Key)
+            }
+            if present {
+                Assert.Equal(path, provider.GetProperty("path").GetString())
+                let hasInterval = provider.TryGetProperty("refreshIntervalMs", out let interval)
+                Assert.Equal(defaults || expectedInterval != 0, hasInterval)
+                if hasInterval { Assert.Equal(if expectedInterval == 0 { 900000 } else { expectedInterval }, interval.GetInt32()) }
+                let hasArgs = provider.TryGetProperty("args", out let args)
+                Assert.Equal(defaults || expectedArgs != nil, hasArgs)
+                if hasArgs { Assert.True(JsonElement.DeepEquals(JsonElement.Parse(expectedArgs ?? "[]"), args)) }
+            }
+        }
     }
 
     @Theory
@@ -216,6 +259,24 @@ public class SettingsTests {
         Assert.Equal("{\"\\ud800\":1}", opaque.GetRawText())
     }
 
+    @OsTheory(TestOs.Windows, "Windows UNC paths require both a server and a share.")
+    @InlineData("//server/share/provider.exe", true)
+    @InlineData("//server", false)
+    @InlineData("//server/", false)
+    @InlineData("\\\\server\\share\\provider.exe", true)
+    @InlineData("\\\\server", false)
+    @InlineData("\\\\server\\", false)
+    @InlineData("\\\\?\\UNC\\server\\share\\provider.exe", true)
+    @InlineData("\\\\?\\UNC\\server\\", false)
+    public func WindowsHeadersProviderRequiresACompleteUncPath(path string, accepted bool) {
+        let encoded = JsonEncodedText.Encode(path).ToString()
+        let input = JsonElement.Parse("{\"telemetry\":{\"headersProvider\":{\"path\":\"$encoded\"}}}")
+        let loaded = SettingsProjection("", SettingsRegistry.Product, ConfigurationSource.User).ReadObject(input)
+        Assert.Equal(accepted, loaded.Get("telemetry")!!.TryGetProperty("headersProvider", out _))
+        if accepted { Assert.Empty(loaded.Problems) }
+        else { Assert.Equal(ConfigurationProblemCodes.InvalidValue, Assert.Single(loaded.Problems).Code) }
+    }
+
     @Theory
     @InlineData(0, 0, true)
     @InlineData(1000, 536870912, false)
@@ -225,7 +286,7 @@ public class SettingsTests {
             SettingLeaf("budgetBytes", SettingKind.Integer, "Test budget", JsonElement.Parse("536870912"), zeroOrAtLeast: 16777216),
             SettingLeaf("maxConcurrency", SettingKind.Integer, "Test clamp", clampMin: 1, clampMax: 128),
             SettingLeaf("feature.enabled", SettingKind.Boolean, "Test switch")
-        }, [](string, string, bool){("feature", "Test branch", true)})
+        }, []SettingGroup{SettingGroup("feature", "Test branch", booleanAlias: true)})
         using let dir = TestTempDirectory()
         let path = dir.ChildPath("settings.json")
         let input = "{\"budget_bytes\":$budget,\"MAX_CONCURRENCY\":500,\"feature\":false}"

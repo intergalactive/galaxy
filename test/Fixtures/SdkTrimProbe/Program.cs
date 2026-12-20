@@ -450,8 +450,7 @@ static int ProbeSpawnRefusesDescriptors()
 
     CheckRefusal(() => launch.SpawnUnix(outputFd, outputFd, useLinuxCloseFrom: false,
         linuxDescriptorDirectory: "/proc/thread-self/fd/unlistable"));
-    if (!SdkUnixSpawn.LinuxUsesGlibc())
-        return 0;
+    bool glibc = SdkUnixSpawn.LinuxUsesGlibc();
 
     Exception failure = null;
     var thread = new Thread(() =>
@@ -466,19 +465,52 @@ static int ProbeSpawnRefusesDescriptors()
             if (highFd < 0)
                 throw new InvalidOperationException("Could not open an inheritable descriptor above the new soft limit.");
             using var inherited = new SafeFileHandle((IntPtr)highFd, ownsHandle: true);
+            var keyed = new SdkProcessLaunch("/bin/true", [], false, keyFd: highFd);
+            using var pinnedKey = keyed.PinKeyDescriptor();
+            var client = new GalaxyClient(new GalaxyClientOptions
+            {
+                DataDirectory = AppContext.BaseDirectory,
+                SecretStore = new SecretStore(SecretStoreKind.EncryptedFile,
+                    new SecretStoreKey(SecretStoreKeyKind.FileDescriptor, highFd)),
+                Connection = RuntimeConnection.ForStdio(path: "/bin/true"),
+            });
             const int openFileLimit = 7;
             if (UnixProbe.GetLimit(openFileLimit, out var limits) != 0)
                 throw new InvalidOperationException("Could not read the probe's descriptor limits.");
-            limits.Current = 128;
+            limits.Current = (nuint)highFd;
             if (UnixProbe.SetLimit(openFileLimit, ref limits) != 0)
-                throw new InvalidOperationException("Could not lower the probe's soft descriptor limit to 128.");
+                throw new InvalidOperationException("Could not lower the probe's soft descriptor limit to the descriptor number.");
 
             Console.WriteLine(highFd.ToString(CultureInfo.InvariantCulture));
-            CheckRefusal(() => launch.SpawnUnix(outputFd, outputFd, useLinuxCloseFrom: false));
+            if (glibc)
+                CheckRefusal(() => launch.SpawnUnix(outputFd, outputFd, useLinuxCloseFrom: false));
 
-            var keyed = new SdkProcessLaunch("/bin/true", [], false, keyFd: highFd);
-            using var pinnedKey = keyed.PinKeyDescriptor();
             CheckRefusal(() => keyed.SpawnUnix(outputFd, outputFd, keySource: pinnedKey));
+            CheckRefusal(() => WithLowLimit(pinOnly: true));
+            CheckRefusal(() => WithLowLimit(pinOnly: false));
+
+            int WithLowLimit(bool pinOnly)
+            {
+                var low = limits;
+                low.Current = 4; // Pinning the key requires a duplicate at descriptor 4 or higher.
+                if (UnixProbe.SetLimit(openFileLimit, ref low) != 0)
+                    throw new InvalidOperationException("Could not lower the descriptor limit below the pinning range.");
+                try
+                {
+                    if (pinOnly)
+                    {
+                        using var key = keyed.PinKeyDescriptor();
+                        throw new InvalidOperationException("Pinning unexpectedly accepted the key descriptor.");
+                    }
+                    using var child = client.SpawnStdio();
+                    return child.Id;
+                }
+                finally
+                {
+                    if (UnixProbe.SetLimit(openFileLimit, ref limits) != 0)
+                        throw new InvalidOperationException("Could not restore the descriptor limit after the launch attempt.");
+                }
+            }
         }
         catch (Exception error) { failure = error; }
     });

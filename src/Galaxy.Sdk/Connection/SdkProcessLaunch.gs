@@ -56,7 +56,9 @@ internal class SdkProcessLaunch {
     internal func PinKeyDescriptor() SafeFileHandle? {
         guard let fd = keyFd else { return nil }
         if fd < 3 { throw ArgumentException("The secret-store key descriptor cannot replace child stdio.") }
-        let minimum = RuntimeInformation.IsOSPlatform(OSPlatform.Linux) ? LinuxKeyStagingFd + 1 : 3
+        let linux = RuntimeInformation.IsOSPlatform(OSPlatform.Linux)
+        if linux { SdkUnixSpawn.ValidateLinuxKeyDestination(fd) }
+        let minimum = linux ? LinuxKeyStagingFd + 1 : 3
         return SafeFileHandle(nint(SdkUnixSpawn.DuplicateCloseOnExec(fd, minimum: minimum)), true)
     }
 
@@ -236,8 +238,8 @@ internal shared class SdkUnixSpawn {
 
     internal func ValidateLinuxKeyDestination(fd int32) {
         if uint64(fd) >= LinuxSoftFileLimit() {
-            let number = fd.ToString(CultureInfo.InvariantCulture)
-            throw GalaxyStartupException("Cannot start the runtime: secret-store key descriptor $number is at or above the soft open-file limit and cannot be preserved.")
+            throw GalaxyStartupException(InterfaceStrings.Format(StringKeys.S16_030, 2,
+                []StringSlot{StringSlot("n", fd.ToString(CultureInfo.InvariantCulture))}))
         }
     }
 

@@ -85,11 +85,15 @@ On Linux, file actions stage the key at fd 3 after mapping stdio, isolate
 descriptors starting at 4, then restore the key's configured number and close
 fd 3 if it was only temporary. This preserves the number in `fd:<n>` without
 scheduling a close for every lower descriptor. If the key's number is at or
-above the current soft open-file limit, launch refuses with a
-`GalaxyStartupException` that identifies the key descriptor: the final
-duplication cannot target that number. The SDK does not change the limit.
-[Issue #162](https://github.com/intergalactive/galaxy/issues/162) tracks the
-open question of whether to keep this restriction.
+above the current soft `RLIMIT_NOFILE`, the SDK refuses before pinning the
+key or allocating pipes. It rechecks at pinning and during spawn setup
+because the limit may change before either duplication. The SDK never changes
+the application's descriptor limits or flags. The decision in
+[issue #162](https://github.com/intergalactive/galaxy/issues/162) keeps this
+refusal and gives `GalaxyStartupException` the third S16-030 form:
+`Cannot start the runtime: key descriptor <n> is at or above the soft descriptor limit`.
+The first two forms still report an inheritable descriptor that cannot be
+closed in the child and failure to list the open descriptors, respectively.
 
 Resolve descriptor isolation before registering the child working directory.
 If libc lacks the spawn working-directory action, report a

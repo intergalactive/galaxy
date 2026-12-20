@@ -3,6 +3,7 @@ package Galaxy.Base.Configuration
 import Galaxy.Base.Strings
 import System
 import System.Buffers
+import System.Linq
 import System.Text.Json
 
 public shared class SettingsArtifacts {
@@ -37,6 +38,8 @@ public shared class SettingsArtifacts {
             WriteOptions(writer, "options", leaf.Options)
             writer.WriteBoolean("managedOnly", leaf.ManagedOnly)
             WriteDefault(writer, leaf.DefaultValue)
+            if leaf.Required { writer.WriteBoolean("required", true) }
+            if leaf.AbsolutePath { writer.WriteBoolean("absolutePath", true) }
             if leaf.ClampMin != nil { writer.WriteNumber("clampMin", leaf.ClampMin.Value) }
             if leaf.ClampMax != nil { writer.WriteNumber("clampMax", leaf.ClampMax.Value) }
             if leaf.ZeroOrAtLeast != nil { writer.WriteNumber("zeroOrAtLeast", leaf.ZeroOrAtLeast.Value) }
@@ -83,7 +86,37 @@ public shared class SettingsArtifacts {
             writer.WriteEndObject()
         }
         writer.WriteEndObject()
-        writer.WriteBoolean("additionalProperties", true)
+        writer.WriteBoolean("additionalProperties", !node.ClosedObject)
+        let required = node.Children.Values.Where(child -> child.Leaf?.Required == true).ToArray()
+        if required.Length != 0 {
+            writer.WriteStartArray("allOf")
+            for child in required {
+                writer.WriteStartObject()
+                WriteRequired(writer, child)
+                writer.WriteEndObject()
+            }
+            writer.WriteEndArray()
+        }
+    }
+
+    private func WriteRequired(writer Utf8JsonWriter, child SettingsNode) {
+        // JSON Schema's required keyword only accepts exact names. Also allow a matching alias.
+        writer.WriteStartArray("anyOf")
+        writer.WriteStartObject()
+        writer.WriteStartArray("required")
+        writer.WriteStringValue(child.Name)
+        writer.WriteEndArray()
+        writer.WriteEndObject()
+        writer.WriteStartObject()
+        writer.WriteStartObject("not")
+        writer.WriteStartObject("propertyNames")
+        writer.WriteStartObject("not")
+        writer.WriteString("pattern", child.AliasPattern())
+        writer.WriteEndObject()
+        writer.WriteEndObject()
+        writer.WriteEndObject()
+        writer.WriteEndObject()
+        writer.WriteEndArray()
     }
 
     private func WriteLeaf(writer Utf8JsonWriter, leaf SettingLeaf) {
@@ -93,6 +126,7 @@ public shared class SettingsArtifacts {
             default: KindName(leaf.Kind)
         })
         if leaf.Options.Length != 0 { WriteOptions(writer, "enum", leaf.Options) }
+        if leaf.AbsolutePath { writer.WriteString("pattern", SettingLeaf.AbsolutePathPattern) }
         if leaf.Kind == SettingKind.StringArray {
             writer.WriteStartObject("items")
             writer.WriteString("type", "string")
@@ -103,6 +137,11 @@ public shared class SettingsArtifacts {
             writer.WriteEndObject()
         }
         // Clamps change effective values, not the set of valid inputs.
+        if leaf.ClampMin != nil && leaf.ClampMax != nil {
+            let min = leaf.ClampMin.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            let max = leaf.ClampMax.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            writer.WriteString("$$comment", "Effective values are clamped to $min–$max.")
+        }
         if leaf.ZeroOrAtLeast != nil {
             writer.WriteStartArray("anyOf")
             writer.WriteStartObject()

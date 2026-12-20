@@ -8,11 +8,26 @@ import System.Text.Json
 internal enum SettingsMergeKind { Overlay, UnmanagedOverlay, RepositoryStack, RepositoryFold, ClientPolicy, ManagedControls }
 
 internal shared class SettingsMerge {
+    internal const HeadersProviderPath string = "telemetry.headersProvider"
+    // Keep an invalid provider distinct from an absent one until all layers have merged.
+    internal let DisabledHeadersProvider JsonElement = JsonElement.Parse("null")
     internal let True JsonElement = JsonElement.Parse("true")
     private let False JsonElement = JsonElement.Parse("false")
     private let Disable JsonElement = JsonElement.Parse("\"disable\"")
     private let EmptyArray JsonElement = JsonElement.Parse("[]")
     private let EmptyObject JsonElement = JsonElement.Parse("{}")
+
+    internal func EffectiveValues(values IReadOnlyDictionary[string, JsonElement]) IReadOnlyDictionary[string, JsonElement] {
+        if !values.TryGetValue("telemetry", out let telemetry) || telemetry.ValueKind != JsonValueKind.Object ||
+            !telemetry.TryGetProperty("headersProvider", out let provider) || provider.ValueKind != JsonValueKind.Null {
+            return values
+        }
+        let fields = PersistenceJson.CopyObject(telemetry)
+        let _ = fields.Remove("headersProvider")
+        let effective = OrderedDictionary[string, JsonElement](values, StringComparer.Ordinal)
+        effective["telemetry"] = SettingsInput.EncodeObject(fields)
+        return System.Collections.ObjectModel.ReadOnlyDictionary[string, JsonElement](effective)
+    }
 
     internal func Apply(target OrderedDictionary[string, JsonElement], source IReadOnlyDictionary[string, JsonElement],
                         kind SettingsMergeKind) {
@@ -29,6 +44,7 @@ internal shared class SettingsMerge {
         if (kind is SettingsMergeKind.UnmanagedOverlay or SettingsMergeKind.RepositoryStack) && IsManagedOnly(path) {
             return lower
         }
+        if path == HeadersProviderPath && upper.ValueKind == JsonValueKind.Null { return upper }
         if path == "permissions.disableBypassPermissionsMode" { return Disable }
         if path == "respectGitignore" && kind == SettingsMergeKind.RepositoryFold {
             return if lower?.ValueKind == JsonValueKind.False && upper.ValueKind != JsonValueKind.True { False } else { True }

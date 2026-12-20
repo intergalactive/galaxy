@@ -405,7 +405,7 @@
     "sliceId": "P02.19",
     "testAssembly": "Galaxy.Sdk.Tests",
     "testType": "Galaxy.Sdk.Tests.SdkProcessLaunchTests",
-    "testMethod": "LinuxDescriptorIsolationRefusesUnsafeLaunch"
+    "testMethod": "LinuxDescriptorIsolationRefusesUnsafeLaunchWithCatalogForms"
   },
   "S18-013": {
     "sliceId": "P03.43",

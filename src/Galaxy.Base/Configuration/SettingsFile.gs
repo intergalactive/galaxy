@@ -12,9 +12,11 @@ import System.Threading.Tasks
 public sealed class SettingsSnapshot : IConfigSection {
     public let Values IReadOnlyDictionary[string, JsonElement]
     public let Problems IReadOnlyList[ConfigurationProblem]
+    internal let LayerValues IReadOnlyDictionary[string, JsonElement]
 
     internal init(values OrderedDictionary[string, JsonElement], problems List[ConfigurationProblem]) {
-        Values = ReadOnlyDictionary[string, JsonElement](values)
+        LayerValues = ReadOnlyDictionary[string, JsonElement](values)
+        Values = SettingsMerge.EffectiveValues(LayerValues)
         Problems = problems.AsReadOnly()
     }
 
@@ -157,6 +159,9 @@ internal sealed class SettingsProjection(path string, metadata SettingsMetadata,
         if leaf != nil {
             let valid = leaf.Validate(Opaque(raw))
             if valid != nil { return valid }
+        } else if node.ClosedObject {
+            let valid = ProjectClosedObject(raw, node, problems, location)
+            if valid != nil { return valid }
         } else {
             if node.ArrayItems && raw.ValueKind == JsonValueKind.Array {
                 return SettingsInput.Encode(writer -> {
@@ -188,7 +193,45 @@ internal sealed class SettingsProjection(path string, metadata SettingsMetadata,
             if node.Description == nil { return Opaque(raw) }
         }
         Report(problems, ConfigurationProblemCodes.InvalidValue, location)
+        if node.Path == SettingsMerge.HeadersProviderPath { return SettingsMerge.DisabledHeadersProvider }
         return Fallback(node)
+    }
+
+    private func ProjectClosedObject(raw JsonElement, node SettingsNode,
+                                     problems List[ConfigurationProblem], location string) JsonElement? {
+        if raw.ValueKind != JsonValueKind.Object { return nil }
+        let fields = CopyClosedObject(raw)
+        if fields == nil { return nil }
+        let members = OrderedDictionary[string, JsonElement?](StringComparer.Ordinal)
+        var invalidSpelling = false
+        for member in fields {
+            if repository && SettingsInput.IsPrototypeKey(member.Key) { continue }
+            let child = node.Find(member.Key)
+            let leaf = child?.Leaf
+            if child == nil || leaf == nil { return nil }
+            let valid = leaf.Validate(member.Value)
+            if valid == nil { invalidSpelling = true }
+            members[child.Name] = valid
+        }
+        let result = OrderedDictionary[string, JsonElement](StringComparer.Ordinal)
+        for child in node.Children.Values {
+            let leaf = child.Leaf
+            if leaf == nil { continue }
+            if members.TryGetValue(child.Name, out let value) {
+                if value == nil { return nil }
+                result.Add(child.Name, value.Value)
+            } else {
+                if leaf.Required { return nil }
+                if includeDefaults && leaf.DefaultValue != nil { result.Add(child.Name, leaf.DefaultValue.Value) }
+            }
+        }
+        if invalidSpelling { Report(problems, ConfigurationProblemCodes.InvalidValue, location) }
+        return SettingsInput.EncodeObject(result)
+    }
+
+    private func CopyClosedObject(raw JsonElement) OrderedDictionary[string, JsonElement]? {
+        try { return PersistenceJson.CopyObject(raw) }
+        catch (InvalidOperationException) { return nil }
     }
 
     private func ProjectMap(raw JsonElement, entry SettingsNode, problems List[ConfigurationProblem], location string) JsonElement {
@@ -207,7 +250,7 @@ internal sealed class SettingsProjection(path string, metadata SettingsMetadata,
     private func Join(location string, key string) string -> if location.Length == 0 { key } else { location + "." + key }
 
     private func Fallback(node SettingsNode) JsonElement? {
-        if !includeDefaults { return nil }
+        if !includeDefaults || node.ClosedObject { return nil }
         let leaf = node.Leaf
         if leaf != nil { return leaf.DefaultValue }
         let defaults = OrderedDictionary[string, JsonElement](StringComparer.Ordinal)

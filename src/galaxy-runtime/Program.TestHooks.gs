@@ -82,7 +82,7 @@ internal shared class WrapperProbe {
         if Fails("connection-write") { Task.FromResult(false) } else { runtime.ConnectionWriteAsync(connectionId, bytes) }
 
     internal async func CloseConnectionAsync(runtime StandaloneRuntime, connectionId uint32, interval uint32, clock TimeProvider) Task[bool] {
-        if Fails("connection-close") || Fails("failed-host") || Fails("full-stderr-at-cutoff") {
+        if Fails("connection-close") || Fails("hung-host") || Fails("full-stderr-at-cutoff") {
             let delay = Task.Delay(TimeSpan.FromMilliseconds(interval), clock)
             Stage("connection-close")
             await delay.ConfigureAwait(false)
@@ -91,11 +91,10 @@ internal shared class WrapperProbe {
         return await runtime.ConnectionCloseAndWaitAsync(connectionId, interval).ConfigureAwait(false)
     }
 
-    internal func FinalizeHostAsync(runtime StandaloneRuntime, serverId uint32, clock TimeProvider) Task[bool] {
-        if Fails("failed-host") {
-            let delay = Task.Delay(TimeSpan.FromSeconds(3), clock)
+    internal func FinalizeHostAsync(runtime StandaloneRuntime, serverId uint32) Task[bool] {
+        if Fails("hung-host") {
             Stage("host-shutdown")
-            return FailAfterAsync(delay)
+            return TaskCompletionSource[bool]().Task
         }
         if Fails("full-stderr") || Fails("full-stderr-at-cutoff") {
             FillStderrPipe()
@@ -103,11 +102,6 @@ internal shared class WrapperProbe {
             return if Fails("full-stderr-at-cutoff") { TaskCompletionSource[bool]().Task } else { Task.FromResult(false) }
         }
         return runtime.HostShutdownAsync(serverId)
-    }
-
-    private async func FailAfterAsync(delay Task) Task[bool] {
-        await delay.ConfigureAwait(false)
-        return false
     }
 
     private func FillStderrPipe() {

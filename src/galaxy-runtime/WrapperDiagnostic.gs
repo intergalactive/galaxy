@@ -49,30 +49,30 @@ internal class WrapperDiagnostic {
         if stderr == nil { ReportToProcess() } else { Report(stderr) }
 
     internal func ReportUntil(stderr TextWriter?, clock TimeProvider, started int64, budget TimeSpan) {
-        let finished = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        using let cutoff = BudgetDeadline(clock, started, budget, () -> { let _ = finished.TrySetResult() })
+        let expired = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let cutoff = BudgetDeadline(clock, started, budget, () -> { let _ = expired.TrySetResult() })
         try {
             cutoff.Arm()
-            let text = Render()
-            let _ = DedicatedThreadFactory.Start("runtime-shutdown-diagnostic", ThreadStart(() -> {
-                try {
-                    WrapperProbe.Stage("shutdown-diagnostic")
-                    if stderr == nil {
-                        using let output = StreamWriter(Console.OpenStandardError(), UTF8Encoding(false, true), 1024, true)
-                        output.WriteLine(text)
-                    } else {
-                        stderr.WriteLine(text)
-                        stderr.Flush()
+            try {
+                let text = Render()
+                let _ = DedicatedThreadFactory.Start("runtime-shutdown-diagnostic", ThreadStart(() -> {
+                    try {
+                        WrapperProbe.Stage("shutdown-diagnostic")
+                        if stderr == nil {
+                            using let output = StreamWriter(Console.OpenStandardError(), UTF8Encoding(false, true), 1024, true)
+                            output.WriteLine(text)
+                        } else {
+                            stderr.WriteLine(text)
+                            stderr.Flush()
+                        }
+                    } catch (Exception) {
+                        // The decided exit code does not depend on stderr.
                     }
-                } catch (Exception) {
-                    // The exit code is already decided, even if stderr is broken or blocked.
-                } finally {
-                    let _ = finished.TrySetResult()
-                }
-            }))
-            if clock.GetElapsedTime(started) < budget { finished.Task.GetAwaiter().GetResult() }
+                }))
+            } catch (Exception) { }
+            expired.Task.GetAwaiter().GetResult()
         } catch (Exception) {
-            // A reporting failure must not change the process exit code.
+            // A deadline setup failure must not change the process exit code.
         }
     }
 

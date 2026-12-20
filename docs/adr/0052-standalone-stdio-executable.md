@@ -32,10 +32,11 @@ work. An embedded host must not inherit the executable's exit policy.
   drain. A successfully flushed `runtime.shutdown` reply instead stamps one
   monotonic five-second deadline for all remaining steps and immediately
   stops stdio input. Host finalization and the blocking diagnostic write
-  run off the supervising thread. Hand off the final diagnostic even at
-  the deadline, but wait only for the time left. Then use native process
-  exit with the decided status, without changing inherited stream modes
-  or waiting for pending I/O. The in-process host has no process-exit deadline.
+  run off the supervising thread. End teardown waits at the start of the
+  diagnostic slice and use native process exit at the five-second deadline
+  without changing inherited stream modes or waiting for pending I/O.
+  The in-process host has no process-exit deadline.
+- Reserve the final 100 ms for S01-011: delivery is guaranteed with writable stderr and best-effort with a full pipe.
 - On Linux, both .NET 11 CoreCLR and NativeAOT raise an inherited 1,024 soft
   limit to the hard limit (524,288 on the test host). Do not set it again.
   On macOS, read the current limits and raise only if below the target;

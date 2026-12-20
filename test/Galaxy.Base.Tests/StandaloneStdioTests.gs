@@ -100,20 +100,25 @@ public class StandaloneStdioTests {
     }
 
     @Fact
-    public async func FailedHostReportsExactDiagnosticBeforeTheReplyDeadline() Task {
-        using let dir = TestTempDirectory("stdio-failed-host")
+    public async func HungHostReportsExactDiagnosticDuringTheReservedSlice() Task {
+        using let dir = TestTempDirectory("stdio-hung-host")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-fault=failed-host"}, observe: true)
+        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-fault=hung-host"},
+            observe: true, drainStderr: false)
         let _ = await child.RequestAsync(1, "connect")
         let reply = await child.RequestAsync(2, "runtime.shutdown")
         Assert.True(JsonElement.Parse(reply).TryGetProperty("result", out _))
         await child.ExpectStageAsync("connection-close")
         await child.AdvanceAsync(TimeSpan.FromSeconds(1))
         await child.ExpectStageAsync("host-shutdown")
-        await child.AdvanceAsync(TimeSpan.FromSeconds(2))
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(3899))
         Assert.False(child.HasExited)
-        await child.AdvanceAsync(TimeSpan.FromSeconds(1))
-        await child.AssertDiagnosticAsync("S01-011", "runtime shutdown failed: server_shutdown_succeeded=true, host_shutdown_succeeded=false")
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(1))
+        Assert.Equal("galaxy-runtime: runtime shutdown failed: server_shutdown_succeeded=true, host_shutdown_succeeded=false",
+            await child.ReadStderrLineAsync())
+        Assert.False(child.HasExited)
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(100))
+        await child.AssertExitAsync(1, "")
     }
 
     @OsTheory(TestOs.Linux, "Uses Linux pipe readiness to fill stderr without reading it.")
@@ -133,9 +138,10 @@ public class StandaloneStdioTests {
         }
         await child.ExpectStageAsync("stderr-full")
         if fault == "full-stderr" { await child.ExpectStageAsync("shutdown-diagnostic") }
-        await child.AdvanceAsync(TimeSpan.FromSeconds(if fault == "full-stderr" { 4 } else { 3 }))
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(if fault == "full-stderr" { 4900 } else { 3900 }))
+        if fault == "full-stderr-at-cutoff" { await child.ExpectStageAsync("shutdown-diagnostic") }
         Assert.False(child.HasExited)
-        await child.AdvanceAsync(TimeSpan.FromSeconds(1))
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(100))
         await child.AssertExitCodeAsync(1)
     }
 
@@ -287,9 +293,12 @@ internal sealed class StdioChild : IDisposable {
         return bytes
     }
 
+    internal func ReadStderrLineAsync() ValueTask[string?] -> process.StandardError.ReadLineAsync(watchdog.Token)
+
     internal async func AssertExitAsync(code int32, diagnostic string) Task {
         await AssertExitCodeAsync(code)
-        Assert.Equal(diagnostic, await stderr!!)
+        let output = if stderr != nil { stderr } else { process.StandardError.ReadToEndAsync(watchdog.Token) }
+        Assert.Equal(diagnostic, await output)
     }
 
     internal async func AssertExitCodeAsync(code int32) Task {

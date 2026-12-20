@@ -340,23 +340,76 @@ internal shared class WindowsAtomicFile {
         }
     }
 
-    private func RenameHandle(stage SafeFileHandle, target string, replace bool) int32 {
+    private func RenameHandle(stage SafeFileHandle, target string, replace bool, parent SafeFileHandle? = nil) int32 {
         // FILE_RENAME_INFO: BOOLEAN, aligned RootDirectory, DWORD, inline UTF-16.
-        let characters = ExtendedPath(target).ToCharArray()
+        let characters = (if parent == nil { ExtendedPath(target) } else { target }).ToCharArray()
         let lengthOffset = 2 * IntPtr.Size
         let nameOffset = lengthOffset + 4
         let size = nameOffset + characters.Length * 2 + 2
         let buffer = Marshal.AllocHGlobal(size)
         try {
             Marshal.WriteIntPtr(buffer, if replace { IntPtr(1) } else { IntPtr.Zero })
-            Marshal.WriteIntPtr(buffer, IntPtr.Size, IntPtr.Zero)
+            Marshal.WriteIntPtr(buffer, IntPtr.Size, parent?.DangerousGetHandle() ?? IntPtr.Zero)
             Marshal.WriteInt32(buffer, lengthOffset, characters.Length * 2)
             Marshal.Copy(characters, 0, IntPtr.Add(buffer, nameOffset), characters.Length)
             Marshal.WriteInt16(buffer, nameOffset + characters.Length * 2, 0)
+            if parent != nil {
+                let result = NtSetInformationFile(stage, out _, buffer, uint32(size), 10) // FileRenameInformation
+                return if result >= 0 { 0 } else { NtError(result) }
+            }
             return if SetRename(stage, 3, buffer, uint32(size)) != 0 { 0 } else { Marshal.GetLastPInvokeError() }
         } finally {
+            GC.KeepAlive(parent)
             Marshal.FreeHGlobal(buffer)
         }
+    }
+
+    internal func PinLogDirectory(path string) SafeFileHandle {
+        let handle = PinDirectory(path, true)
+        try {
+            if (Attributes(handle, path) & 0x410) != 0x10 {
+                throw IOException("The log directory must be a directory and must not be a link.")
+            }
+            return handle
+        } catch (Exception) {
+            handle.Dispose()
+            rethrow
+        }
+    }
+
+    internal func OpenLogEntry(parent SafeFileHandle, name string, disposition uint32,
+                               access uint32, share uint32) SafeFileHandle? {
+        let characters = Marshal.StringToHGlobalUni(name)
+        let text = Marshal.AllocHGlobal(Marshal.SizeOf[WindowsUnicodeName]())
+        try {
+            let length = uint16(name.Length * 2)
+            Marshal.StructureToPtr[WindowsUnicodeName](WindowsUnicodeName{Length: length, Capacity: uint16(length + 2), Buffer: characters}, text, false)
+            let attributes = WindowsObjectAttributes{Length: uint32(Marshal.SizeOf[WindowsObjectAttributes]()),
+                Root: parent.DangerousGetHandle(), Name: text, Flags: 0x40}
+            // Open synchronously, with SYNCHRONIZE, and inspect any reparse point rather than following it.
+            let result = NtCreateFile(out let handle, access | 0x100000u, in attributes, out _, IntPtr.Zero,
+                0x80, share, disposition, OpenReparsePoint | 0x20, IntPtr.Zero, 0)
+            if result >= 0 { return SafeFileHandle(handle, true) }
+            let error = NtError(result)
+            if disposition == 1 && (error == 2 || error == 3) { return nil }
+            throw Win32Failure("Cannot open the log entry", name, error)
+        } finally {
+            GC.KeepAlive(parent)
+            Marshal.FreeHGlobal(text)
+            Marshal.FreeHGlobal(characters)
+        }
+    }
+
+    internal func CheckLogEntry(handle SafeFileHandle, name string) {
+        if (Attributes(handle, name) & 0x450) != 0 { throw IOException("A log file must be a regular file.") }
+    }
+
+    internal func RotateLogEntry(parent SafeFileHandle, source string, target string) {
+        using let handle = OpenLogEntry(parent, source, 1, 0x10080, 7) // DELETE | FILE_READ_ATTRIBUTES
+        if handle == nil { return }
+        CheckLogEntry(handle, source)
+        let error = RenameHandle(handle, target, true, parent)
+        if error != 0 { throw Win32Failure("Cannot rotate the log entry", source, error) }
     }
 
     private func ValidateTarget(path string, resolved string, target string, parent SafeFileHandle,
@@ -696,6 +749,8 @@ internal shared class WindowsAtomicFile {
     private func NtCreateFile(out handle nint, access uint32, in attributes WindowsObjectAttributes,
                               out io WindowsIoStatus, allocation nint, fileAttributes uint32, sharing uint32,
                               disposition uint32, options uint32, extendedAttributes nint, extendedSize uint32) int32;
+    @DllImport("ntdll.dll")
+    private func NtSetInformationFile(handle SafeFileHandle, out io WindowsIoStatus, buffer nint, size uint32, kind int32) int32;
     @DllImport("ntdll.dll", EntryPoint: "RtlNtStatusToDosError")
     private func NtError(status int32) int32;
     @DllImport("ntdll.dll")

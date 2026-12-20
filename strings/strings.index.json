@@ -818,6 +818,15 @@
       ]
     },
     {
+      "id": "S01-075",
+      "slots": {},
+      "parts": [
+        {
+          "text": "--log-dir requires an absolute path"
+        }
+      ]
+    },
+    {
       "id": "S02-001",
       "slots": {},
       "parts": [

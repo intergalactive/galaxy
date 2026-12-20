@@ -71,6 +71,8 @@ reference resolution.
 The compatibility gate follows references across the bundle in both
 revisions. Definitions inherit the strictest use-site stability, including
 RPC parameters and results. Persisted event uses also prevent a waiver.
+Shared integer types retain the exact integer binding used by event
+validation, including integral JSON numbers written as decimals or exponents.
 
 Schema retrieval preserves the authored `$ref` strings. This rule does not
 change how `contractDigest` is computed.

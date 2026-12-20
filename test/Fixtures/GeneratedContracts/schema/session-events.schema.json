@@ -2,7 +2,11 @@
   "$schema": "https://json-schema.org/draft/2019-09/schema",
   "definitions": {
     "SessionEvent": {
-      "oneOf": [{ "$ref": "#/definitions/FixtureNoticeWire" }]
+      "oneOf": [
+        { "$ref": "#/definitions/FixtureNoticeWire" },
+        { "$ref": "#/definitions/FixtureSignedCounterWire" },
+        { "$ref": "#/definitions/FixtureUnsignedCounterWire" }
+      ]
     },
     "FixtureSharedLists": {
       "type": "array",
@@ -16,7 +20,8 @@
       "type": "object",
       "required": ["diagnostic"],
       "properties": {
-        "diagnostic": { "$ref": "lifecycle-diagnostics.schema.json#/definitions/LifecycleDiagnostic" }
+        "diagnostic": { "$ref": "lifecycle-diagnostics.schema.json#/definitions/LifecycleDiagnostic" },
+        "count": { "type": "integer", "x-type": "uint64" }
       }
     },
     "FixtureNoticeWire": {
@@ -29,6 +34,24 @@
         "type": { "const": "fixture.notice" },
         "origin": { "type": "string" },
         "data": { "x-raw-json": true }
+      }
+    },
+    "FixtureSignedCounterWire": {
+      "type": "object",
+      "stability": "experimental",
+      "allOf": [{ "$ref": "#/definitions/SessionEventEnvelope" }],
+      "properties": {
+        "type": { "const": "fixture.signed_counter" },
+        "data": { "$ref": "api.schema.json#/definitions/FixtureSignedCounter" }
+      }
+    },
+    "FixtureUnsignedCounterWire": {
+      "type": "object",
+      "stability": "experimental",
+      "allOf": [{ "$ref": "#/definitions/SessionEventEnvelope" }],
+      "properties": {
+        "type": { "const": "fixture.unsigned_counter" },
+        "data": { "$ref": "api.schema.json#/definitions/FixtureUnsignedCounter" }
       }
     },
     "SessionEventEnvelope": {

@@ -71,10 +71,12 @@ func CheckSerialization() {
     let withEvent = JsonSerializer.Deserialize(crossDocument, rpc.FixtureRecord)
     Check(withEvent.Event is UnknownSessionEvent && JsonSerializer.Serialize(withEvent, rpc.FixtureRecord) == crossDocument,
           "the RPC context round-trips the shared event type without a second declaration")
-    let crossDocumentLists = "{\"sequence\":1,\"data\":{},\"sharedLists\":[[{\"diagnostic\":{\"message\":\"test\"}}]]}"
-    let withLists = JsonSerializer.Deserialize(crossDocumentLists, rpc.FixtureRecord)
-    Check(JsonSerializer.Serialize(withLists, rpc.FixtureRecord) == crossDocumentLists,
-          "the RPC context round-trips shared collections and their nested converter dependencies")
+    let crossDocumentLists = "{\"sequence\":1,\"data\":{},\"sharedLists\":[[{\"diagnostic\":{\"message\":\"test\"},\"count\":1}]]}"
+    for number in []string{"1.0", "1e0"} {
+        let withLists = JsonSerializer.Deserialize(crossDocumentLists.Replace("\"count\":1", "\"count\":$number"), rpc.FixtureRecord)
+        Check(JsonSerializer.Serialize(withLists, rpc.FixtureRecord) == crossDocumentLists,
+              "the RPC context round-trips shared collections and their unsigned integer converter dependencies")
+    }
     let sharedModel = FixtureSharedModelBuilder(LifecycleDiagnostic{Message: "test"}).Build()
     Check(sharedModel.Diagnostic?.Message == "test", "event builders use the shared diagnostics DTO")
     let annotated = envelope.Replace("\"id\":", "\"__galaxyOriginatingMessageId\":\"private\",\"id\":")
@@ -103,6 +105,22 @@ func CheckSerialization() {
     Check(SessionEventPersistence.IsAlwaysEphemeral("session.idle") && SessionEventPersistence.IsInternal("session.usage_record") &&
           !SessionEventPersistence.IsInternal("user.message"), "event policy remains available with full trimming")
     Console.WriteLine(envelope)
+}
+
+func CheckForeignIntegerPayloads() {
+    let signed = "fixture.signed_counter"
+    let unsigned = "fixture.unsigned_counter"
+    for number in []string{"1.0", "1e0"} {
+        let signedData = JsonElement.Parse("-$number")
+        let unsignedData = JsonElement.Parse(number)
+        Check(SessionEventRecordValidator.ValidatePayload(signed, signedData).IsValid &&
+              SessionEventRecordValidator.ValidatePayload(unsigned, unsignedData).IsValid,
+              "event validation accepts integral JSON numbers")
+        let signedEvent = cast[FixtureSignedCounterEvent](SessionEvent.FromEnvelope(SessionEventEnvelope{Type: signed, Data: signedData}))
+        let unsignedEvent = cast[FixtureUnsignedCounterEvent](SessionEvent.FromEnvelope(SessionEventEnvelope{Type: unsigned, Data: unsignedData}))
+        Check(signedEvent.Data.Value == -1 && unsignedEvent.Data.Value == 1,
+              "foreign signed and unsigned scalar payloads bind exactly the numbers that event validation accepts")
+    }
 }
 
 func CheckCancellationIds() {
@@ -224,6 +242,7 @@ func CheckLateTransportFaultIsObserved() {
 
 func Main() {
     CheckSerialization()
+    CheckForeignIntegerPayloads()
     CheckCancellationIds()
     CheckNativeRouterTable()
     CheckExperimentalMetadata()

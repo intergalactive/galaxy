@@ -105,9 +105,16 @@ internal partial class WireEmitter {
             let _ = metadata.Add(name)
         }
         let collections = SortedSet[string](StringComparer.Ordinal)
+        let converters = SortedSet[string](StringComparer.Ordinal)
+        if context == "RpcJsonContext" || context == "SessionEventsJsonContext" {
+            let _ = converters.Add("ContractInt64Converter")
+        }
+        if context == "SessionEventsJsonContext" {
+            let _ = converters.Add("ContractUInt64Converter")
+        }
         let seen = HashSet[string](StringComparer.Ordinal)
         for name in List[string](metadata) {
-            CollectMetadata(name, peer, metadata, collections, seen)
+            CollectMetadata(name, peer, metadata, collections, converters, seen)
         }
         // gsgen 0.6.85 cannot parse a constructed generic in JsonSerializable.
         // Root collections used only inside converters through ordinary props.
@@ -132,12 +139,11 @@ internal partial class WireEmitter {
             // Match Limits.MaxJsonNestingDepth without a product reference.
             source.Line("    MaxDepth = 1000,")
         }
-        let converterList = switch context {
-            case "SessionEventsJsonContext": ", typeof(ContractInt64Converter), typeof(ContractUInt64Converter)"
-            case "RpcJsonContext": ", typeof(ContractInt64Converter)"
-            default: ""
+        let converterTypes = List[string]{"typeof(ContractRawJsonConverter)"}
+        for converter in converters {
+            converterTypes.Add("typeof($converter)")
         }
-        source.Line("    GenerationMode = JsonSourceGenerationMode.Metadata, Converters = []Type{typeof(ContractRawJsonConverter)$converterList})")
+        source.Line("    GenerationMode = JsonSourceGenerationMode.Metadata, Converters = []Type{${string.Join(", ", converterTypes)}})")
         source.Line("@JsonSerializable(typeof(JsonElement))")
         for name in metadata {
             source.Line("@JsonSerializable(typeof($name))")
@@ -147,12 +153,16 @@ internal partial class WireEmitter {
     }
 
     private func CollectMetadata(kind string, peer WireEmitter?, metadata SortedSet[string],
-                                 collections SortedSet[string], seen HashSet[string]) {
+                                 collections SortedSet[string], converters SortedSet[string], seen HashSet[string]) {
         let name = kind.TrimEnd('?')
         if !seen.Add(name) { return }
+        if name == "uint64" {
+            let _ = converters.Add("ContractUInt64Converter")
+            return
+        }
         for prefix in []string{"List[", "Dictionary[string, "} {
             if name.StartsWith(prefix, StringComparison.Ordinal) {
-                CollectMetadata(name.Substring(prefix.Length, name.Length - prefix.Length - 1), peer, metadata, collections, seen)
+                CollectMetadata(name.Substring(prefix.Length, name.Length - prefix.Length - 1), peer, metadata, collections, converters, seen)
                 return
             }
         }
@@ -161,7 +171,7 @@ internal partial class WireEmitter {
         let _ = metadata.Add(name)
         if emitter.memberKinds.TryGetValue(name, out let members) {
             for member in members {
-                CollectMetadata(member, peer, metadata, collections, seen)
+                CollectMetadata(member, peer, metadata, collections, converters, seen)
             }
         }
         let optional = emitter.OptionalReferenceKinds.GetValueOrDefault(name)
@@ -170,7 +180,9 @@ internal partial class WireEmitter {
             if value.Contains('[') || (optional != nil && Primitive(value)) {
                 let _ = collections.Add(value)
             }
-            CollectMetadata(value, peer, metadata, collections, seen)
+            if optional != nil || !Primitive(value) {
+                CollectMetadata(value, peer, metadata, collections, converters, seen)
+            }
         }
     }
 
@@ -667,12 +679,13 @@ internal partial class WireEmitter {
             source.Line("    public override prop HandleNull bool -> true")
         }
         source.Line("    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) $name {")
+        let eventNumbers = context == "SessionEventsJsonContext" || trackForeignAssignments
         let read = switch kind {
             case "string": "reader.GetString() ?? throw JsonException()"
             case "bool": "reader.GetBoolean()"
             case "decimal": "reader.GetDecimal()"
-            case "int64": if context == "SessionEventsJsonContext" { "ContractValidation.ReadInt64(ref reader)" } else { "reader.GetInt64()" }
-            case "uint64": if context == "SessionEventsJsonContext" { "ContractValidation.ReadUInt64(ref reader)" } else { "reader.GetUInt64()" }
+            case "int64": if eventNumbers { "ContractValidation.ReadInt64(ref reader)" } else { "reader.GetInt64()" }
+            case "uint64": if eventNumbers { "ContractValidation.ReadUInt64(ref reader)" } else { "reader.GetUInt64()" }
             case "float64": "reader.GetDouble()"
             case "JsonElement": "JsonElement.ParseValue(ref reader)"
             default: "JsonSerializer.Deserialize(ref reader, ContractWire.Info[$kind](options)) ?? throw JsonException()"

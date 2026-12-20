@@ -181,8 +181,7 @@ internal class ConnectionScope : IDisposable {
         report Action[TeardownDiagnostic]? = nil, onInputEnd Action? = nil, onWriter Action[OutboundFrameWriter]? = nil,
         preserveWriterDrain Func[bool]? = nil) Task {
         let transport = FramedJsonRpcConnection(input, framing, sink, Tasks, clock, closeTransport,
-            budget: budget, tryAcceptResponse: MayAcceptReply, mayAcceptResponse: MayAcceptReply,
-            failOversizedResponse: FailOversizedReply)
+            budget: budget, tryAcceptResponse: MayAcceptReply, mayAcceptResponse: MayAcceptReply)
         lock Engine.SessionGate {
             if closed { throw ObjectDisposedException("ConnectionScope") }
             if transportStarted || writer != nil { throw InvalidOperationException("The connection already has a writer or running transport.") }
@@ -331,15 +330,9 @@ internal class ConnectionScope : IDisposable {
         } else { return }
         let id = JsonRpcIdToken(JsonTokenType.Number, message.RawIdUtf8)
         if id.TryGetPositiveInt64(out let number) {
-            let reply = if error { CallbackFailed(CallbackFailure(message.Body.GetProperty("error").Clone(), nil, nil)) }
+            let reply = if error { CallbackFailed(CallbackFailure(message.Body.GetProperty("error").Clone(), nil)) }
                         else { CallbackResult(message.Body.GetProperty("result").Clone()) }
             SettleReply(number, reply)
-        }
-    }
-
-    private func FailOversizedReply(id JsonRpcIdToken, code int32) {
-        if id.TryGetPositiveInt64(out let number) {
-            SettleReply(number, CallbackFailed(CallbackFailure(nil, nil, code)))
         }
     }
 

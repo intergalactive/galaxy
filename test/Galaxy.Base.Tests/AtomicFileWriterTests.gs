@@ -773,6 +773,7 @@ public class AtomicFileWriterTests {
         if !inherit { access.SetAccessRuleProtection(true, false) }
         access.AddAccessRule(FileSystemAccessRule(user, FileSystemRights.FullControl, AccessControlType.Allow))
         access.AddAccessRule(FileSystemAccessRule(reader, FileSystemRights.Read, AccessControlType.Allow))
+        if !inherit { access.AddAccessRule(FileSystemAccessRule(reader, FileSystemRights.ExecuteFile, AccessControlType.Deny)) }
         FileSystemAclExtensions.SetAccessControl(info, access)
         let expected = FileSystemAclExtensions.GetAccessControl(info, AccessControlSections.Access)
             .GetSecurityDescriptorSddlForm(AccessControlSections.Access)

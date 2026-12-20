@@ -137,7 +137,12 @@ public class NdjsonCodec : IFrameCodec {
             return TooLong()
         }
         if completed {
-            if rawLength == 0L && (!atStart || bomPrefix == 0) { return FrameProbe(prologue, EndOfStream{}) }
+            if rawLength > maxLineBytes { return TooLong() }
+            if (!atStart || bomPrefix == 0) && blank && IsBlank(remaining) {
+                admission?.SkipFrame()
+                ResetLine()
+                return FrameProbe(buffer.Length, EndOfStream{})
+            }
             ResetLine()
             return FrameProbe(0L, FatalError("Unexpected end of stream in an NDJSON line."))
         }

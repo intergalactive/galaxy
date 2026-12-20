@@ -56,15 +56,6 @@ dependency. Both framings use the envelope rules, writer and limits from
   reader queues refusals and other recoverable errors in writer order without
   waiting for any flush. Only terminal paths (fatal errors and clean EOF)
   wait for the writer within their existing drain deadlines.
-- On the runtime Content-Length path, a body with a declared length over
-  256 MiB is scanned without staging. The scanner validates the entire
-  envelope independently of contiguous storage. After validation, an
-  over-cap request gets `-32603` with its exact ID, an over-cap reply that
-  claims a pending ID fails that local call with `-32603`, and an over-cap
-  notification is dropped. None of those outcomes closes the connection.
-  [intergalactive/galaxy#93](https://github.com/intergalactive/galaxy/issues/93)
-  tracks the protocol specification gap. This staging limit is not a
-  Content-Length syntax limit and does not change the NDJSON line limit.
 - A validated reply is handed off only if its one-time pending-ID claim
   succeeds; otherwise it is dropped. Replies and notifications have no
   separate size budget beyond decoder and protocol limits. Cancellation
@@ -113,9 +104,22 @@ callback reply consumes the request budget or prevents dispatch of cancellation.
 Refusals can accumulate in the outbound queue behind a stalled writer, but
 only their error envelopes are queued, not the refused request bodies.
 
-Two wire details need clarification: whether duplicate framing headers
-should be tolerated (this decoder rejects duplicates of recognized headers),
-and whether required NDJSON line-separator escaping overrides exact echo
-when the input ID contains a *raw* U+2028 or U+2029 (this encoder preserves
-the decoded ID and escapes the separator). An incomplete final frame,
-including an NDJSON line without LF, is treated as a framing fault.
+## Amendment — 2026-12-19 ([#93](https://github.com/intergalactive/galaxy/issues/93))
+
+The interim scan-only handling for oversized Content-Length bodies is
+withdrawn. At the end of the header block, the runtime faults on a declared
+body length greater than 256 MiB, before reading any body bytes. The exact
+limit is allowed. Earlier frames are dispatched; the runtime writes one
+`-32700` with `id: null`, waits up to five seconds for flush and closes.
+The retained-request budget and the NDJSON line limit are unchanged.
+SDK writes over the body cap fail only the associated call or answer locally.
+The SDK does not apply the runtime's Content-Length body cap to reads.
+
+## Amendment — 2026-12-19 ([#86](https://github.com/intergalactive/galaxy/issues/86))
+
+Replies echo the received ID token byte for byte, including number spelling
+and existing escapes. NDJSON alone replaces raw U+2028 and U+2029 with their
+JSON escapes. The 4,096-byte ID limit applies to inbound tokens, not replies.
+Duplicate Content-Length or Content-Type headers still fault, regardless of
+case or value; other headers may repeat. EOF within a frame still faults,
+except for a whitespace-only NDJSON tail, which closes cleanly.

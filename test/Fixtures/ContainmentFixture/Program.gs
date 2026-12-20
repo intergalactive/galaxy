@@ -1,11 +1,16 @@
 package ContainmentFixture
 
+import Galaxy.Base.Configuration
+import Galaxy.Base.IO
 import Galaxy.Base.Processes
+import Galaxy.Base.Time
 import System
+import System.Collections.Generic
 import System.Diagnostics
 import System.IO
 import System.IO.Pipes
 import System.Runtime.InteropServices
+import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
@@ -23,6 +28,79 @@ async func Main(args []string) Task[int32] {
     }
     if args[0] == "exit" {
         return 42
+    }
+    if args[0] == "persistence-hold" {
+        using let lease = await AdvisoryFileLock.AcquireAsync(args[1], ManualTimeProvider(), CancellationToken.None)
+        Console.WriteLine("ready")
+        let _ = await Console.In.ReadLineAsync()
+        return 0
+    }
+    if args[0] == "persistence-write" {
+        let store = JsonFileStore(args[1], ManualTimeProvider(), bool.Parse(args[2]), () -> {
+            Console.WriteLine("after-read")
+            if Console.ReadLine() != "publish" { throw InvalidOperationException("The publication barrier was not released.") }
+        })
+        let value = JsonElement.Parse("true")
+        let edits = Dictionary[string, JsonElement?](StringComparer.Ordinal)
+        for i in 0 ... 1000 { edits.Add("child-$i", value) }
+        let _ = await store.WriteKeysAsync(edits, CancellationToken.None)
+        return 0
+    }
+    if args[0] == "persistence-swap-fifo" {
+        let path = args[1]
+        let duringPublication = bool.Parse(args[2])
+        let clock = ManualTimeProvider()
+        let token = CancellationToken.None
+        let target = AdvisoryFileLock.Resolve(path)
+        let swap = () -> {
+            File.Delete(target)
+            FixtureNative.MakeFifo(target)
+        }
+        try {
+            using let lease = await AdvisoryFileLock.AcquireAsync(path, clock, token)
+            if duringPublication {
+                let baseline = AtomicFileRead.Capture(lease.TargetPath)
+                AtomicFileWriter.WriteCore(path, false, stream -> stream.WriteByte(42), (stream, durable) -> {
+                    stream.Flush(durable)
+                    swap()
+                }, _ -> {}, expectation: AtomicFileExpectation(lease.TargetPath, baseline))
+            } else {
+                swap()
+                let _ = await AtomicFileRead.CaptureAsync(lease.TargetPath, clock, token)
+            }
+            return 3
+        } catch (e IOException) when (e.Message == AtomicFileWriter.DestinationChanged(target).Message) {
+            File.Move(target, target + ".fifo")
+            let reacquiring = AdvisoryFileLock.AcquireAsync(path, clock, token)
+            if !reacquiring.IsCompletedSuccessfully { return 4 }
+            using let recovered = await reacquiring
+            return 0
+        }
+    }
+    if args[0] == "persistence-reflection-free" {
+        if JsonSerializer.IsReflectionEnabledByDefault { return 5 }
+        let expected = "quoted \"value\"\n"
+        let environment = EnvironmentConfigSection(key -> if key == "example" { expected } else { nil })
+        if environment.Get("example")?.GetString() != expected || environment.Get("missing") != nil { return 6 }
+        let path = args[1]
+        let token = CancellationToken.None
+        let store = JsonFileStore(path, ManualTimeProvider(), true)
+        let state = await store.ReadAsync(token)
+        if !state.CanWrite || state.Problems.Count != 0 { return 7 }
+        let tokens = state.Values["authTokens"]
+        let account = tokens.GetProperty("account")
+        if account.GetProperty("token").GetString() != "sample" || !account.GetProperty("extra").GetBoolean() { return 8 }
+        let marketplace = state.Values["defaultMarketplace"]
+        if marketplace.GetProperty("registeredAt").GetString() != "sample-date" { return 9 }
+        let surrogate = "\"\\ud800\""
+        if account.GetProperty("id").GetInt64() != 9007199254740992L ||
+            tokens.GetProperty("sibling").GetProperty("label").GetRawText() != surrogate { return 10 }
+        let _ = await store.WriteKeyAsync("sandboxOnboardingShown", JsonElement.Parse("true"), token)
+        using let published = JsonDocument.Parse(File.ReadAllText(path))
+        let persisted = published.RootElement.GetProperty("authTokens")
+        if persisted.GetProperty("account").GetProperty("id").GetInt64() != 9007199254740992L ||
+            persisted.GetProperty("sibling").GetProperty("label").GetRawText() != surrogate { return 11 }
+        return 0
     }
     if args[0] == "orphan" {
         let start = Self()
@@ -102,8 +180,22 @@ func Self() ProcessStartInfo {
 }
 
 internal shared class FixtureNative {
+    internal func MakeFifo(path string) {
+        let input = Marshal.StringToCoTaskMemUTF8(path)
+        try {
+            let result = if OperatingSystem.IsMacOS() { MacMkFifo(input, uint16(0x180)) } else { LinuxMkFifo(input, 0x180u) }
+            if result != 0 { throw IOException("Cannot create FIFO at '$path' (errno ${Marshal.GetLastPInvokeError()}).") }
+        } finally {
+            Marshal.FreeCoTaskMem(input)
+        }
+    }
+
     @DllImport("libc", EntryPoint: "setsid")
     internal func LinuxSetSid() int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "setsid")
     internal func MacSetSid() int32;
+    @DllImport("libc", EntryPoint: "mkfifo", SetLastError: true)
+    private func LinuxMkFifo(path nint, mode uint32) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "mkfifo", SetLastError: true)
+    private func MacMkFifo(path nint, mode uint16) int32;
 }

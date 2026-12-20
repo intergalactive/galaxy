@@ -147,7 +147,6 @@ public class ContentLengthCodec : IFrameCodec {
                 if bodyLength >= 0 { return "Duplicate Content-Length header." }
                 bodyLength = ParseLength(value)
                 if bodyLength < 0 || bodyLength > int64.MaxValue - int64(headerLength) { return "Invalid Content-Length header." }
-                if bodyLength > maxBodyBytes { return "Content-Length exceeds the decoder's body limit." }
             } else if string.Equals(name, "Content-Type", StringComparison.OrdinalIgnoreCase) {
                 if value == "application/msgpack" {
                     bodyEncoding = FrameEncoding.MessagePack
@@ -159,6 +158,7 @@ public class ContentLengthCodec : IFrameCodec {
             }
         }
         if bodyLength < 0 { return "Missing Content-Length header." }
+        if bodyLength > maxBodyBytes { return "Content-Length exceeds the decoder's body limit." }
         return nil
     }
 

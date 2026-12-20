@@ -21,7 +21,8 @@ public class FramingCodecTests {
             let kind = ReadFraming(vector)
             using let stream = MemoryStream(wire)
             let pipe = PipeReader.Create(stream)
-            let codec = FramingSelector.Create(kind, pipe)
+            let codec IFrameCodec = kind == FramingKind.ContentLength ?
+                ContentLengthCodec(pipe, Limits.MaxContentLengthBodyBytes) : FramingSelector.Create(kind, pipe)
             try {
                 for expected in vector.GetProperty("frames").EnumerateArray() {
                     let result = await codec.ReadNextAsync(CancellationToken.None)
@@ -85,7 +86,7 @@ public class FramingCodecTests {
 
     @Theory
     @InlineData(FramingKind.ContentLength, "Content-Length: +2\r\n\r\n{}Content-Length: 2suffix\r\n\r\n[]")
-    @InlineData(FramingKind.Ndjson, "\ufeff\r\n{}\r\n \t\n[]\n")
+    @InlineData(FramingKind.Ndjson, "\ufeff\r\n{}\r\n \t\n[]\n \t\r  ")
     public async func ByteAtATimeWithPipeBackpressure(framing FramingKind, wire string) Task {
         let pipe = Pipe(PipeOptions(pauseWriterThreshold: 1L, resumeWriterThreshold: 1L))
         let codec = FramingSelector.Create(framing, pipe.Reader)
@@ -106,6 +107,26 @@ public class FramingCodecTests {
         } finally {
             pipe.Writer.Complete()
             pipe.Reader.Complete()
+        }
+    }
+
+    @Theory
+    @InlineData(" \r", false)
+    @InlineData("  \r", true)
+    public async func CompletedNdjsonWhitespaceTailHonorsTheLineLimit(tail string, overCap bool) Task {
+        let pipe = Pipe()
+        try {
+            let _ = await pipe.Writer.WriteAsync(ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(tail)))
+            pipe.Writer.Complete()
+            let result = await NdjsonCodec(pipe.Reader, 2).ReadNextAsync(CancellationToken.None)
+            if overCap {
+                Assert.Contains("byte limit", Assert.IsType[FatalError](result).Message)
+            } else {
+                Assert.IsType[EndOfStream](result)
+            }
+        } finally {
+            pipe.Reader.Complete()
+            pipe.Writer.Complete()
         }
     }
 

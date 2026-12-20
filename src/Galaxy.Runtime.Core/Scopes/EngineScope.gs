@@ -22,6 +22,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let RuntimeInstanceId Guid
     internal let SessionStateRoot string?
     internal let CacheDirectory string?
+    internal let GlobalState JsonFileStore?
     private let launchConfiguration SetOnce[LaunchConfiguration] = SetOnce[LaunchConfiguration]()
     internal prop LaunchConfiguration LaunchConfiguration -> launchConfiguration.Value
     internal let ProviderGates ProviderGates
@@ -73,11 +74,13 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         SetLaunchConfiguration(launch)
         RuntimeInstanceId = runtimeInstanceId
         if let data = launch.DataDirectory {
-            SessionStateRoot = Path.Combine(data, "session-state")
-            CacheDirectory = Path.Combine(data, "cache")
+            SessionStateRoot = Path.Combine(data, PersistenceLayout.SessionState)
+            CacheDirectory = Path.Combine(data, PersistenceLayout.Cache)
+            GlobalState = PersistenceLayout.OpenGlobalState(data, clock)
         } else {
             SessionStateRoot = nil
             CacheDirectory = nil
+            GlobalState = nil
         }
         if environment != nil { Environment.SetOrThrow(environment) }
         this.hostLogging = hostLogging

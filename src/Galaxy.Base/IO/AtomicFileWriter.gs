@@ -10,9 +10,17 @@ import System.Text
 import System.Threading
 
 public shared class AtomicFileWriter {
+    internal const WindowsRetryCount int32 = 3
+
     public func Write(path string, contents ReadOnlyMemory[uint8], durable bool = false) {
         WriteCore(path, durable, stream -> stream.Write(contents.Span),
             (stream, toDisk) -> stream.Flush(toDisk), WaitForWindowsRetry)
+    }
+
+    internal func WriteObserved(path string, expectedTarget string, baseline AtomicFileBaseline?, contents ReadOnlyMemory[uint8]) {
+        WriteCore(path, false, stream -> stream.Write(contents.Span),
+            (stream, toDisk) -> stream.Flush(toDisk), WaitForWindowsRetry,
+            expectation: AtomicFileExpectation(expectedTarget, baseline))
     }
 
     internal func WriteCore(path string, durable bool, write Action[FileStream],
@@ -21,15 +29,16 @@ public shared class AtomicFileWriter {
                             syncUnixDirectory Action[SafeFileHandle]? = nil,
                             setUnixMode Action[SafeFileHandle, UnixFileMode]? = nil,
                             statUnixStage Func[SafeFileHandle, UnixFileStatus]? = nil,
-                            inspectWindowsStage Action[SafeFileHandle]? = nil) {
+                            inspectWindowsStage Action[SafeFileHandle]? = nil,
+                            expectation AtomicFileExpectation? = nil) {
         ArgumentException.ThrowIfNullOrEmpty(path)
         if path.Contains('\0') { throw ArgumentException("File paths cannot contain NUL.", "path") }
         let temporary = ".galaxy-${Guid.NewGuid():N}"
         if OperatingSystem.IsWindows() {
-            WindowsAtomicFile.Write(path, temporary, durable, write, flush, delay, inspectWindowsStage)
+            WindowsAtomicFile.Write(path, temporary, durable, write, flush, delay, inspectWindowsStage, expectation)
         } else if OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() {
             let absolute = if Path.IsPathRooted(path) { path } else { Path.Combine(Directory.GetCurrentDirectory(), path) }
-            UnixAtomicFile.Write(absolute, path, temporary, durable, write, flush, setUnixGroup, syncUnixDirectory, setUnixMode, statUnixStage)
+            UnixAtomicFile.Write(absolute, path, temporary, durable, write, flush, setUnixGroup, syncUnixDirectory, setUnixMode, statUnixStage, expectation)
         } else {
             throw PlatformNotSupportedException("The platform does not provide the required atomic file operations.")
         }
@@ -206,10 +215,11 @@ public shared class AtomicFileWriter {
                 replace()
                 return
             } catch (e Exception) {
-                if !windows || retries == 3 || !IsRetryableWindowsError(e.HResult) { rethrow }
+                if !windows || retries == WindowsRetryCount ||
+                    (e.HResult != -2147024891 && !IsWindowsSharingError(e.HResult)) { rethrow }
             }
             retries++
-            delay(TimeSpan.FromMilliseconds(50 * retries))
+            delay(WindowsRetryDelay(retries))
         }
     }
 
@@ -217,8 +227,8 @@ public shared class AtomicFileWriter {
         Thread.Sleep(duration)
     }
 
-    private func IsRetryableWindowsError(hresult int32) bool {
-        // HRESULT_FROM_WIN32 for access denied (5), sharing violation (32), and lock violation (33).
-        return hresult == -2147024891 || hresult == -2147024864 || hresult == -2147024863
-    }
+    internal func WindowsRetryDelay(attempt int32) TimeSpan -> TimeSpan.FromMilliseconds(50 * attempt)
+
+    internal func IsWindowsSharingError(hresult int32) bool ->
+        hresult == -2147024864 || hresult == -2147024863 // Sharing violation (32) and lock violation (33).
 }

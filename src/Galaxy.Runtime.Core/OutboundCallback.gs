@@ -18,7 +18,7 @@ internal sealed class CallbackFailed : CallbackReply {
 
 internal sealed class CallbackClosed : CallbackReply {}
 
-internal data class CallbackFailure(Error JsonElement?, DecodeError JsonException?, RefusalCode int32?) {
+internal data class CallbackFailure(Error JsonElement?, DecodeError JsonException?) {
     internal prop Message string -> "callback failed"
 }
 

@@ -53,16 +53,20 @@ public class StandaloneStdioTests {
         Assert.IsType[EndOfStream](await child.ReadNextAsync())
     }
 
-    @Fact
-    public async func FatalFramingFlushesParseErrorAndExitsWithStdinOpen() Task {
+    @Theory
+    @InlineData("abc", "Invalid Content-Length header.")
+    @InlineData("268435457", "Content-Length exceeds the decoder's body limit.")
+    public async func FatalFramingFlushesParseErrorAndExitsWithStdinOpen(length string, message string) Task {
         using let dir = TestTempDirectory("stdio-fatal-frame")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
         using let child = StdioChild.Start([]string{"--data-dir", data})
-        await child.SendWireAsync("Content-Length: abc\r\n\r\n")
+        await child.SendWireAsync("Content-Length: $length\r\n\r\n")
         let frame = Assert.IsType[Frame](await child.ReadNextAsync())
         let reply = JsonElement.Parse(frame.Body.Span)
         Assert.Equal(JsonValueKind.Null, reply.GetProperty("id").ValueKind)
-        Assert.Equal(-32700, reply.GetProperty("error").GetProperty("code").GetInt32())
+        let error = reply.GetProperty("error")
+        Assert.Equal(-32700, error.GetProperty("code").GetInt32())
+        Assert.Equal(message, error.GetProperty("message").GetString())
         await child.AssertExitAsync(0, "")
         Assert.IsType[EndOfStream](await child.ReadNextAsync())
     }

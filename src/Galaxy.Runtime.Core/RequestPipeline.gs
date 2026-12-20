@@ -203,7 +203,7 @@ internal class RequestPipeline {
         switch reply {
             case result is CallbackResult {
                 try { return decode(result.Value) }
-                catch (ex JsonException) { return fallback(CallbackFailure(nil, ex, nil)) }
+                catch (ex JsonException) { return fallback(CallbackFailure(nil, ex)) }
             }
             case failure is CallbackFailed { return fallback(failure.Failure) }
             case _ { throw OutboundCallback.ClosedError() }

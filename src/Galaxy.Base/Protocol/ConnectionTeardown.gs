@@ -2,6 +2,7 @@ package Galaxy.Base.Protocol
 
 import Galaxy.Base.Concurrency
 import System
+import System.Collections.Generic
 import System.Diagnostics
 import System.Threading
 import System.Threading.Tasks
@@ -11,6 +12,8 @@ import System.Threading.Tasks
 internal data class TeardownDiagnostic(Phase string, Warning bool = false, Failure Exception? = nil)
 
 internal class ConnectionTeardown {
+    private let writerDiagnostics Queue[(TeardownDiagnostic, bool)] = Queue[(TeardownDiagnostic, bool)]()
+    private var publishingWriterDiagnostics bool
     internal prop Begin Action[bool]?
     internal prop WriterFailed Action?
     internal prop Cleanup Func[CancellationToken, Task]?
@@ -32,13 +35,35 @@ internal class ConnectionTeardown {
         }
     }
 
-    internal func EmitLateWriterPhase(phase string, warning bool = false) {
-        if Report != nil {
-            Emit(phase, warning)
-            return
+    internal func QueueWriterPhase(phase string, warning bool = false, traceFallback bool = false) {
+        if Report == nil && !traceFallback { return }
+        lock writerDiagnostics {
+            writerDiagnostics.Enqueue((TeardownDiagnostic(phase, warning), traceFallback))
+            if publishingWriterDiagnostics { return }
+            publishingWriterDiagnostics = true
         }
+        let _ = ThreadPool.UnsafeQueueUserWorkItem((_ object?) -> PublishWriterPhases(), nil)
+    }
+
+    private func PublishWriterPhases() {
+        for {
+            var next (TeardownDiagnostic, bool)
+            lock writerDiagnostics {
+                if !writerDiagnostics.TryDequeue(out next) {
+                    publishingWriterDiagnostics = false
+                    return
+                }
+            }
+            let (diagnostic, traceFallback) = next
+            if Report != nil { Emit(diagnostic.Phase, diagnostic.Warning) }
+            else if traceFallback { TraceWriterPhase(diagnostic) }
+        }
+    }
+
+    private func TraceWriterPhase(diagnostic TeardownDiagnostic) {
+        let phase = diagnostic.Phase
         try {
-            if warning { Trace.TraceWarning("Connection teardown: $phase") }
+            if diagnostic.Warning { Trace.TraceWarning("Connection teardown: $phase") }
             else { Trace.TraceInformation("Connection teardown: $phase") }
         } catch (Exception) {}
     }

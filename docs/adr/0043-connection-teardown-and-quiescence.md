@@ -75,7 +75,10 @@ supersedes the interim mixed-close rule below.
   `writer_join_timed_out`, then `writer_shutdown_complete`, then `complete`.
   After a timeout, transport teardown returns while the writer remains owned.
   The last two phases are deferred until the writer ends, and its late end is
-  logged. A close call cannot report quiescence before then.
+  logged. Writer phases are delivered in order off the teardown path; a
+  diagnostics listener cannot delay transport cleanup or quiescence. The
+  flush and join deadlines compare the writer's terminal timestamp with the
+  cutoff, independently of when its owner publishes task completion.
 - The open kind determines delivery regardless of which close API comes first.
   A connection opened with `connection_open_tracked` keeps delivering every
   accepted frame, even past the flush deadline. For an untracked connection,

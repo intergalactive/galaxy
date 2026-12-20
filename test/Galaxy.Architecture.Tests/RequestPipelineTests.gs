@@ -1732,7 +1732,7 @@ public class RequestPipelineTests {
             }
             Assert.Equal(1, calls)
             Assert.Equal(0, connection.PendingCallbacks)
-            Assert.True(writer.Completion.IsCompletedSuccessfully)
+            await AwaitBarrier(writer.Completion, timeout, "owned writer completion")
             Assert.Equal(ConnectionPhase.Closed, connection.Phase)
             Assert.Null(engine.Process.FindConnection(connection.ConnectionId))
             await AwaitBarrier(CallbackError(Call(connection, method), -32096, "no live connection ${connection.ConnectionId}"),
@@ -1864,6 +1864,7 @@ public class RequestPipelineTests {
         let first = Signal()
         let releaseFirst = Signal()
         let allowFlush = Signal()
+        let allowWriterDiagnostics = Signal()
         let second = Signal()
         let transportFinished = Signal()
         let selfClose = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -1875,6 +1876,7 @@ public class RequestPipelineTests {
                diagnostic.Phase == "flush_timed_out" {
                 let _ = phases.Writer.TryWrite(diagnostic)
             }
+            if diagnostic.Phase == "writer_join_timed_out" { allowWriterDiagnostics.Task.GetAwaiter().GetResult() }
         }
         var id = 0U
         let deliver Action[ReadOnlyMemory[uint8]] = frame -> {
@@ -1918,7 +1920,7 @@ public class RequestPipelineTests {
             Assert.False(await ordinary.WaitAsync(HangLimit))
             Assert.Equal("flush_timed_out", (await phases.Reader.ReadAsync().AsTask().WaitAsync(HangLimit)).Phase)
             Assert.Equal("writer_join", (await phases.Reader.ReadAsync().AsTask().WaitAsync(HangLimit)).Phase)
-            await clock.ExpectTimer(Limits.WriterJoinAfterSealTimeout, HangLimit, "writer_join")
+            await clock.ExpectTimer(Limits.WriterJoinAfterSealTimeout, HangLimit)
             clock.Advance(Limits.WriterJoinAfterSealTimeout - TimeSpan.FromTicks(1))
             Assert.False(transportFinished.Task.IsCompleted)
             clock.Advance(TimeSpan.FromTicks(1))
@@ -1930,17 +1932,20 @@ public class RequestPipelineTests {
             Assert.False(writer.Completion.IsCompleted)
             Assert.False(phases.Reader.TryRead(out _))
             Assert.False(await poll())
+            releaseFirst.SetResult()
+            Assert.False(await selfClose.Task.WaitAsync(HangLimit))
+            let retry = waitFirst ? process.ConnectionCloseAsync(id) : process.ConnectionCloseAndWaitAsync(id, 1_000U)
+            Assert.True(await retry.WaitAsync(HangLimit))
+            Assert.False(phases.Reader.TryRead(out _))
         } finally {
             let _ = allowFlush.TrySetResult()
             let _ = releaseFirst.TrySetResult()
+            let _ = allowWriterDiagnostics.TrySetResult()
         }
-        Assert.False(await selfClose.Task.WaitAsync(HangLimit))
         Assert.Equal("writer_shutdown_complete", (await phases.Reader.ReadAsync().AsTask().WaitAsync(HangLimit)).Phase)
         Assert.Equal("complete", (await phases.Reader.ReadAsync().AsTask().WaitAsync(HangLimit)).Phase)
-        Assert.True(writer.Completion.IsCompleted)
+        await writer.Completion.WaitAsync(HangLimit)
         Assert.Equal(tracked, second.Task.IsCompletedSuccessfully)
-        let retry = waitFirst ? process.ConnectionCloseAsync(id) : process.ConnectionCloseAndWaitAsync(id, 1_000U)
-        Assert.True(await retry.WaitAsync(HangLimit))
         Assert.False(await poll())
         Assert.False(await process.ConnectionCloseAsync(id))
     }

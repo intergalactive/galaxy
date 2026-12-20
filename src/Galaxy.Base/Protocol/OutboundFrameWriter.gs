@@ -33,6 +33,8 @@ public class InProcessFrameSink : IOutboundFrameSink {
 
 public enum OutboundEnqueueResult { Queued, Closed, Expired, Cancelled }
 
+internal data class OutboundWriterEnd(Timestamp int64, Failure Exception?)
+
 public class OutboundFrameWriter {
     private data struct QueuedFrame(Body ReadOnlyMemory[uint8], IsFinal bool, BestEffort bool, OnFlushed Action? = nil)
 
@@ -51,7 +53,8 @@ public class OutboundFrameWriter {
     private let connectionCancellation CancellationToken
     private let writer OwnedTaskHandle
     private let completionClock TimeProvider
-    private var endedAt int64
+    private let ended TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private var terminal OutboundWriterEnd?
     private var stopping int32
     private var admissionSealed bool = false
     private var reliableEncodeFailed bool = false
@@ -102,15 +105,24 @@ public class OutboundFrameWriter {
 
     public prop Completion Task -> writer.Completion
     internal prop IsCompleted bool -> writer.IsCompleted
-    internal prop IsCancelled bool -> writer.IsCanceled
-    internal prop Failure Exception? -> writer.Fault
     internal prop BufferedFrameCount int32 -> queue.Reader.Count
     public prop IsAccepting bool ->
         !Volatile.Read(in admissionSealed) && !connectionCancellation.IsCancellationRequested && !ownerToken.IsCancellationRequested
     internal prop HasReliableEncodeFailure bool -> Volatile.Read(in reliableEncodeFailed)
 
-    internal func EndedWithin(start int64, budget TimeSpan) bool ->
-        writer.IsCompleted && completionClock.GetElapsedTime(start, Volatile.Read(in endedAt)) <= budget
+    internal func EndWithin(start int64, budget TimeSpan) OutboundWriterEnd? {
+        let end = Volatile.Read(in terminal)
+        return if end != nil && completionClock.GetElapsedTime(start, end.Timestamp) <= budget { end } else { nil }
+    }
+
+    internal func WaitForEndAsync(timeout TimeSpan, cancellationToken CancellationToken) Task ->
+        ended.Task.WaitAsync(timeout, completionClock, cancellationToken)
+
+    internal func OnEnded(callback Action) {
+        let ready = ended.Task.ConfigureAwait(false).GetAwaiter()
+        if ready.IsCompleted { callback() }
+        else { ready.UnsafeOnCompleted(callback) }
+    }
 
     // Lifecycle callbacks must not throw and may run inline if the writer has already completed.
     public func OnCompleted(callback Action) {
@@ -195,6 +207,7 @@ public class OutboundFrameWriter {
     }
 
     private async func RunAsync(cancellationToken CancellationToken) Task {
+        var failure Exception? = nil
         try {
             var context IDisposable?
             try {
@@ -211,8 +224,13 @@ public class OutboundFrameWriter {
                 rethrow
             }
             StopAndDiscard(nil)
+        } catch (error Exception) {
+            failure = error
+            rethrow
         } finally {
-            Volatile.Write(ref endedAt, completionClock.GetTimestamp())
+            // Publish the outcome before waking any deadline waiter; the owning scope joins separately.
+            Volatile.Write(ref terminal, OutboundWriterEnd(completionClock.GetTimestamp(), failure))
+            ended.SetResult()
         }
     }
 

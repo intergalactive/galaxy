@@ -422,7 +422,7 @@ public class FramedJsonRpcConnection {
             FinishTransport(steps)
         } finally {
             if joined || output == nil { ReportWriterShutdown(steps, false) }
-            else { output.OnCompleted(() -> ReportWriterShutdown(steps, true)) }
+            else { output.OnEnded(() -> ReportWriterShutdown(steps, true)) }
         }
     }
 
@@ -505,33 +505,31 @@ public class FramedJsonRpcConnection {
             DisposeAfterCancellation(writerStop, writerStop.CancelAsync())
         }
         let start = timeProvider.GetTimestamp()
-        steps.Emit("writer_join")
-        if output == nil || await WaitForWriterAsync(output, start, Limits.WriterJoinAfterSealTimeout).ConfigureAwait(false) {
-            steps.Emit("writer_join_complete")
+        steps.QueueWriterPhase("writer_join")
+        if output == nil || (await WaitForWriterAsync(output, start, Limits.WriterJoinAfterSealTimeout).ConfigureAwait(false)) != nil {
+            steps.QueueWriterPhase("writer_join_complete")
             return true
         }
-        steps.EmitLateWriterPhase("writer_join_timed_out", true)
+        steps.QueueWriterPhase("writer_join_timed_out", true, traceFallback: true)
         return false
     }
 
     private async func WaitForWriterAsync(output OutboundFrameWriter, start int64, budget TimeSpan,
-                                         token CancellationToken = default(CancellationToken)) Task[bool] {
+                                         token CancellationToken = default(CancellationToken)) Task[OutboundWriterEnd?] {
         let remaining = budget - timeProvider.GetElapsedTime(start)
         if remaining > TimeSpan.Zero {
             let interval = TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds))
-            try { await output.Completion.WaitAsync(interval, timeProvider, token).ConfigureAwait(false) }
-            catch (Exception) {
-                // The completion timestamp, not which wait finishes first, decides the outcome.
-            }
+            try { await output.WaitForEndAsync(interval, token).ConfigureAwait(false) }
+            catch (TimeoutException) {}
+            catch (OperationCanceledException) when (token.IsCancellationRequested) {}
         }
-        return output.EndedWithin(start, budget)
+        return output.EndWithin(start, budget)
     }
 
     private func ReportWriterShutdown(steps ConnectionTeardown, late bool) {
-        if late { steps.EmitLateWriterPhase("writer_shutdown_complete") }
-        else { steps.Emit("writer_shutdown_complete") }
-        steps.Emit("complete")
         steps.Quiesced?.Invoke()
+        steps.QueueWriterPhase("writer_shutdown_complete", traceFallback: late)
+        steps.QueueWriterPhase("complete")
     }
 
     private func FinishTransport(steps ConnectionTeardown) {
@@ -599,13 +597,14 @@ public class FramedJsonRpcConnection {
         }
         let _ = output.Complete()
         let start = timeProvider.GetTimestamp()
-        if !(await WaitForWriterAsync(output, start, Limits.ConnectionFlushTimeout, readerToken).ConfigureAwait(false)) {
+        let end = await WaitForWriterAsync(output, start, Limits.ConnectionFlushTimeout, readerToken).ConfigureAwait(false)
+        if end == nil {
             if readerToken.IsCancellationRequested { steps.Emit("flush_cancelled") }
             else { steps.Emit("flush_timed_out", true) }
             return
         }
-        let failure = output.Failure
-        if output.IsCancelled || failure is OperationCanceledException { steps.Emit("flush_cancelled") }
+        let failure = end.Failure
+        if failure is OperationCanceledException { steps.Emit("flush_cancelled") }
         else if failure != nil { steps.Emit("flush_unavailable", true, failure) }
         else { steps.Emit("flush_complete") }
     }

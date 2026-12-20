@@ -17,6 +17,17 @@ import System.Threading.Tasks
 import Xunit
 
 public class SdkTcpTests {
+    @Theory
+    @InlineData("--host", "::1")
+    @InlineData("--host=::", "--offline")
+    public func OwnedTcpRejectsBindHostOverrides(first string, second string) {
+        let error = Assert.Throws[GalaxyClientOptionsException](() -> {
+            let _ = GalaxyClient(GalaxyClientOptions{DataDirectory: AppContext.BaseDirectory,
+                Connection: RuntimeConnection.ForTcp(args: []string{first, second})})
+        })
+        Assert.Contains("cannot override the bind host", Assert.Single(error.Problems))
+    }
+
     @Fact
     public async func BuiltRuntimeAuthenticatesWithGeneratedTokenAndExits() Task {
         using let data = SdkPrivateDirectory()
@@ -59,7 +70,12 @@ public class SdkTcpTests {
         let port = (listener.LocalEndpoint as IPEndPoint)!!.Port
         let peer = LifecyclePeer(holdReply: true, holdRead: 1)
         let clock = TcpTestClock()
-        let client = OwnedClient(data, peer, clock)
+        let dialed = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
+        let client = GalaxyClient(Options(data), clock, spawnTcp: _ -> peer,
+            connectTcp: (socket, host, target) -> {
+                let _ = dialed.TrySetResult(target)
+                return SdkTcpSocket.Connect(socket, host, target)
+            })
         try {
             let started = client.StartAsync()
             await clock.ExpectTimer(SdkTimeouts.ReadinessLineMilliseconds)
@@ -70,10 +86,11 @@ public class SdkTcpTests {
             Assert.False(started.IsCompleted)
             clock.Advance(1)
             await delayed
-            await peer.WriteStdoutAsync("noise\nRuntime LiStE")
+            await peer.WriteStdoutAsync("Not listening on port 1\nRuntime LiStE")
             await peer.ReplyGate!!.Held.Task
             await peer.WriteStdoutAsync("NING ON PORT $port\r\n")
             let _ = peer.ReplyGate!!.Release.TrySetResult(true)
+            Assert.Equal(port, await dialed.Task)
             using let accepted = await listener.AcceptSocketAsync()
             using let wire = TcpTestWire(accepted)
             let parameters = (await wire.ReadAsync())!!.GetProperty("params")
@@ -86,16 +103,18 @@ public class SdkTcpTests {
     @Fact
     public async func MissingReadinessReportsBothTails() Task {
         using let data = SdkPrivateDirectory()
-        let stdoutTail = String('o', 8189) + "out"
-        let stderrTail = String('e', 8189) + "err"
-        using let output = ObservedOutput("discard" + stdoutTail)
-        let peer = LifecyclePeer(diagnostics: "discard" + stderrTail, stdout: output)
+        let stdoutTail = String('o', 8179) + "[redacted]out"
+        let stderrTail = String('e', 8179) + "[redacted]err"
+        using let output = ObservedOutput("discard" + String('o', 8181) + "caller tokenout")
+        using let echo = MemoryStream()
+        let peer = LifecyclePeer(diagnostics: "discard" + String('e', 8181) + "caller tokenerr", stdout: output)
         let clock = LifecycleClock(SdkTimeouts.ReadinessLineMilliseconds)
         let stderrCaptured = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
-        var echoBytes = 0
         let client = GalaxyClient(Options(data), clock, spawnTcp: _ -> peer, stderrEcho: (bytes, _) -> {
-            echoBytes += bytes.Length
-            if echoBytes == 17 + 7 + stderrTail.Length { let _ = stderrCaptured.TrySetResult(true) }
+            echo.Write(bytes.Span)
+            if echo.Length == 17 + 7 + 8181 + "[redacted]err".Length {
+                let _ = stderrCaptured.TrySetResult(true)
+            }
             return ValueTask.CompletedTask
         })
         let started = client.StartAsync()
@@ -107,6 +126,7 @@ public class SdkTcpTests {
         clock.Advance(1)
         let error = await Assert.ThrowsAsync[GalaxyStartupException](() -> started)
         Assert.Equal(InterfaceStrings.Format(StringKeys.S16_025) + "\nstdout:\n" + stdoutTail + "\nstderr:\n" + stderrTail, error.Message)
+        Assert.Equal("[galaxy-runtime] discard" + String('e', 8181) + "[redacted]err", Encoding.UTF8.GetString(echo.ToArray()))
         Assert.Equal(1, peer.Kills)
     }
 
@@ -114,7 +134,8 @@ public class SdkTcpTests {
     public async func EarlyExitIncludesStderrAndEchoesEachLine() Task {
         using let data = SdkPrivateDirectory()
         using let echo = MemoryStream()
-        let peer = LifecyclePeer(diagnostics: "first diagnostic\nlast diagnostic\n")
+        using let stderr = ObservedOutput("first diagnostic caller token\nlast diagnostic\n", chunkSize: 24)
+        let peer = LifecyclePeer(stderr: stderr)
         let clock = LifecycleClock(SdkTimeouts.ReadinessLineMilliseconds)
         let client = GalaxyClient(Options(data), clock, spawnTcp: _ -> peer,
             stderrEcho: (bytes, token) -> echo.WriteAsync(bytes, token))
@@ -123,14 +144,16 @@ public class SdkTcpTests {
         peer.Exit(17)
         let error = await Assert.ThrowsAsync[GalaxyStartupException](() -> started)
         Assert.Equal(InterfaceStrings.Format(StringKeys.S16_024, []StringSlot{StringSlot("n", "17")}) +
-            "\nfirst diagnostic\nlast diagnostic", error.Message)
-        Assert.Equal("[galaxy-runtime] first diagnostic\n[galaxy-runtime] last diagnostic\n",
+            "\nfirst diagnostic [redacted]\nlast diagnostic", error.Message)
+        Assert.Equal("[galaxy-runtime] first diagnostic [redacted]\n[galaxy-runtime] last diagnostic\n",
             Encoding.UTF8.GetString(echo.ToArray()))
         Assert.Equal(0, peer.Kills)
     }
 
-    @Fact
-    public async func PendingConnectTimesOut() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func PendingConnectTimesOut(exitAfterDeadline bool) Task {
         using let data = SdkPrivateDirectory()
         using let listener = Listen()
         let port = (listener.LocalEndpoint as IPEndPoint)!!.Port
@@ -141,19 +164,26 @@ public class SdkTcpTests {
         let client = GalaxyClient(Options(data), clock, spawnTcp: _ -> peer, connectTcp: (socket, _, target) -> {
             Assert.Equal(port, target)
             let _ = entered.TrySetResult(socket)
+            if exitAfterDeadline {
+                // Both signals arrive before OpenSocketAsync can await the race.
+                clock.Advance(SdkTimeouts.TransportConnectMilliseconds)
+                peer.Exit(17)
+            }
             return pending.Task
         })
         let started = client.StartAsync()
         await peer.WriteStdoutAsync("Runtime listening on port $port\n")
         let socket = await entered.Task
         await clock.Armed.Task
-        clock.Advance(SdkTimeouts.TransportConnectMilliseconds - 1)
-        Assert.False(started.IsCompleted)
-        clock.Advance(1)
+        if !exitAfterDeadline {
+            clock.Advance(SdkTimeouts.TransportConnectMilliseconds - 1)
+            Assert.False(started.IsCompleted)
+            clock.Advance(1)
+        }
         let error = await Assert.ThrowsAsync[GalaxyStartupException](() -> started)
         Assert.Equal(InterfaceStrings.Format(StringKeys.S16_026), error.Message)
         Assert.True(socket.SafeHandle.IsClosed)
-        Assert.Equal(1, peer.Kills)
+        Assert.Equal(exitAfterDeadline ? 0 : 1, peer.Kills)
         let _ = pending.TrySetCanceled()
     }
 
@@ -285,11 +315,14 @@ internal class TcpTestClock : TimeProvider {
 }
 
 internal class ObservedOutput : MemoryStream {
+    private let chunkSize int32
     internal let Drained TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
-    internal init(text string) : base(Encoding.UTF8.GetBytes(text)) { }
+    internal init(text string, chunkSize int32 = 8192) : base(Encoding.UTF8.GetBytes(text)) {
+        this.chunkSize = chunkSize
+    }
 
     public override func ReadAsync(buffer []uint8, offset int32, count int32, cancellationToken CancellationToken) Task[int32] {
-        let read = Read(buffer, offset, count)
+        let read = Read(buffer, offset, Math.Min(count, chunkSize))
         if read == 0 { let _ = Drained.TrySetResult(true) }
         return Task.FromResult(read)
     }

@@ -98,7 +98,7 @@ internal class SdkStderrPump {
             let chunk = ReadOnlyMemory[uint8](bytes, 0, count)
             let captured = capture == nil ? ReadOnlyMemory[uint8](chunk.ToArray()) : capture.Invoke(chunk)
             lock echoQueue {
-                if !DeadlineWon() && echoQueue.Count < EchoQueueCapacity {
+                if captured.Length != 0 && !DeadlineWon() && echoQueue.Count < EchoQueueCapacity {
                     echoQueue.Enqueue(captured)
                     let _ = echoReady.Release()
                 }

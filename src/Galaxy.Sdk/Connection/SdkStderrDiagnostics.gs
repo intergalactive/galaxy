@@ -12,6 +12,7 @@ internal class SdkStderrDiagnostics {
     private let tail []uint8 = [8192]uint8
     private var tailLength int32
     private let sink Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]
+    private let tokenFilter SdkDiagnosticTokenFilter?
     private var atLineStart bool = true
 
     shared {
@@ -24,9 +25,11 @@ internal class SdkStderrDiagnostics {
         }
     }
 
-    internal init(sink Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]?, tailOnly bool = false) {
+    internal init(sink Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]?, tailOnly bool = false,
+                  connectionToken string? = nil) {
         this.sink = sink ?? WriteToConsoleAsync
         startup = tailOnly ? nil : MemoryStream()
+        if connectionToken != nil && connectionToken.Length != 0 { tokenFilter = SdkDiagnosticTokenFilter(connectionToken) }
     }
 
     internal func Read(tailOnly bool = false) string {
@@ -55,7 +58,7 @@ internal class SdkStderrDiagnostics {
     }
 
     internal func Capture(chunk ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] {
-        let bytes = chunk.ToArray()
+        let bytes = tokenFilter?.Filter(chunk) ?? chunk.ToArray()
         lock gate {
             if let buffer = startup { buffer.Write(bytes, 0, bytes.Length) }
             else {

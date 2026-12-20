@@ -147,6 +147,9 @@ internal class ClientConfiguration {
                     let arg = args[index]
                     if arg == nil || arg.IndexOf('\0') >= 0 {
                         problems.Add("Connection.Args[$index] must be a string without NUL characters.")
+                    } else if connection.Kind == RuntimeConnectionKind.Tcp &&
+                        (arg == "--host" || arg.StartsWith("--host=", StringComparison.Ordinal)) {
+                        problems.Add("Connection.Args[$index] cannot override the bind host for an owned TCP runtime.")
                     }
                 }
             }

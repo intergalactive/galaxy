@@ -140,7 +140,8 @@ public class GalaxyClient : IAsyncDisposable {
             default: nil
         }
         try {
-            return SdkClientConnection(child, Connection.Kind, clock, logger, stderrEcho)
+            return SdkClientConnection(child, Connection.Kind, clock, logger, stderrEcho,
+                Connection.Kind == RuntimeConnectionKind.Tcp ? effectiveToken : nil)
         } catch (Exception) {
             child?.Dispose()
             rethrow

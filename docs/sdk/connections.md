@@ -55,9 +55,11 @@ a failure reports the OS error through
 available yet. With no executable for the running target, launch fails before
 spawn and names the target in `GalaxyStartupException`. The SDK does not search
 `PATH` or read `GALAXY_RUNTIME_PATH`.
-Extra arguments are passed before the SDK-generated launch flags. The explicit
-SDK framing selection takes precedence over any extra `--framing` flag. Only the
-`memory` secret store is currently accepted by the standalone wrapper.
+Extra arguments are passed before the SDK-generated launch flags. Owned TCP
+rejects `--host` overrides; use `ForUri` to attach to a listener on another
+address. The explicit SDK framing selection takes precedence over any extra
+`--framing` flag. Only the `memory` secret store is currently accepted by the
+standalone wrapper.
 
 An owned runtime starts without sharing the application's terminal signals.
 Stdio uses three pipes; owned TCP uses stdout and stderr and starts with EOF
@@ -107,9 +109,10 @@ payloads.
 For owned TCP it waits up to 30 seconds for the readiness line on stdout,
 then dials IPv4 loopback on the announced port. TCP socket connect gets ten
 seconds. An early child exit includes its captured stderr; a readiness
-timeout includes up to 8 KiB each of stdout and stderr. Owned runtime stderr
-is echoed with a `[galaxy-runtime]` prefix. Once connected, use `PingAsync()`
-or `CallAsync()` to send requests.
+timeout includes up to 8 KiB each of stdout and stderr. The SDK redacts its
+owned TCP connection token from those diagnostics before capture or echo.
+Owned runtime stderr is echoed with a `[galaxy-runtime]` prefix. Once connected,
+use `PingAsync()` or `CallAsync()` to send requests.
 
 `StopAsync()` returns a read-only list of errors; an empty list means a clean
 stop. It asks only an owned runtime to shut down, with a ten-second reply

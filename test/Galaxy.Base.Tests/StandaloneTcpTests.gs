@@ -177,10 +177,9 @@ public class StandaloneTcpTests {
             observe: true, drainStderr: false, connectionToken: nil)
         let port = await ReadyAsync(tcp)
         await tcp.ExpectStageAsync("tcp-ready")
-        using let stalled = await TcpPeer.ConnectAsync(port, tcp.Watchdog, receiveBuffer: 4096)
+        using let stalled = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
         await tcp.ExpectStageAsync("tcp-opened")
-        await AssertPongAsync(stalled, 1)
-        await stalled.SendAsync(2, "ping", "{\"message\":\"" + System.String('x', 1024 * 1024) + "\"}")
+        await stalled.SendAsync(1, "ping")
         await tcp.ExpectStageAsync("tcp-send-pending")
         using let other = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
         let diagnostic = tcp.AssertDiagnosticLineAsync("S01-024",
@@ -190,7 +189,7 @@ public class StandaloneTcpTests {
         Assert.False(diagnostic.IsCompleted)
         await tcp.AdvanceAsync(TimeSpan.FromMilliseconds(1))
         await diagnostic
-        await stalled.DrainToEofAsync()
+        await stalled.AssertNoBytesAsync()
         await AssertPongAsync(other, 2)
         await AssertShutdownAsync(other)
         await tcp.AssertExitAsync(0, "")
@@ -279,11 +278,9 @@ internal sealed class TcpPeer : IDisposable {
     }
 
     shared {
-        internal async func ConnectAsync(port int32, token CancellationToken, framing FramingKind = FramingKind.ContentLength,
-                                        receiveBuffer int32 = 0) Task[TcpPeer] {
+        internal async func ConnectAsync(port int32, token CancellationToken, framing FramingKind = FramingKind.ContentLength) Task[TcpPeer] {
             let client = TcpClient()
             try {
-                if receiveBuffer > 0 { client.ReceiveBufferSize = receiveBuffer }
                 await client.ConnectAsync(IPAddress.Loopback, port, token)
                 return TcpPeer(client, token, framing)
             } catch (Exception) {
@@ -314,12 +311,6 @@ internal sealed class TcpPeer : IDisposable {
     internal async func AssertNoBytesAsync() Task {
         let bytes = [1]uint8
         try { Assert.Equal(0, await stream.ReadAsync(bytes, token)) }
-        catch (error IOException) when error.InnerException is SocketException socket && socket.SocketErrorCode == SocketError.ConnectionReset { }
-    }
-
-    internal async func DrainToEofAsync() Task {
-        let bytes = [16384]uint8
-        try { while await stream.ReadAsync(bytes, token) > 0 { } }
         catch (error IOException) when error.InnerException is SocketException socket && socket.SocketErrorCode == SocketError.ConnectionReset { }
     }
 

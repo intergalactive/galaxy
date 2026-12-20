@@ -67,4 +67,7 @@ sends with a fresh timeout would let a slow reader extend the deadline.
 
 Port-zero startup, token isolation, capacity, slow writes and reply-driven
 shutdown are exercised with real loopback sockets. Faults and deadline
-checkpoints exist only in the test build.
+checkpoints exist only in the test build. The write-deadline test injects
+a cancellable pending send rather than relying on OS socket buffer sizes.
+If a peer exceeds its drain budget, the worker disconnects and returns;
+writer quiescence removes the tracked entry without another shutdown wait.

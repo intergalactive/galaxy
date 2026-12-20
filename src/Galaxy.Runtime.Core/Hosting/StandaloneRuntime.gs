@@ -61,6 +61,8 @@ public sealed class StandaloneRuntime {
     public func ConnectionCloseAndWaitAsync(connectionId uint32, timeoutMs uint32) Task[bool] ->
         process.ConnectionCloseAndWaitAsync(connectionId, timeoutMs)
 
+    public func RetireTcpConnection(connectionId uint32) { process.RetireTcpConnection(connectionId) }
+
     public func ServerShutdownAsync(serverId uint32) Task[bool] -> process.ServerShutdownAsync(serverId)
 
     public func ServerBeginShutdown(serverId uint32) bool -> process.ServerBeginShutdown(serverId)

@@ -105,6 +105,7 @@ method Public Galaxy.Runtime.Core.StandaloneRuntime::ConnectionWriteAsync(UInt32
 method Public Galaxy.Runtime.Core.StandaloneRuntime::HostShutdownAsync(UInt32):[System.Runtime]System.Threading.Tasks.Task`1<Boolean>
 method Public Galaxy.Runtime.Core.StandaloneRuntime::HostStartWithOptions([System.Runtime]System.ReadOnlyMemory`1<Byte>, Boolean):UInt32
 method Public Galaxy.Runtime.Core.StandaloneRuntime::ObserveTcpShutdownReply(UInt32, [System.Runtime]System.Action`1<Int64>):Void
+method Public Galaxy.Runtime.Core.StandaloneRuntime::RetireTcpConnection(UInt32):Void
 method Public Galaxy.Runtime.Core.StandaloneRuntime::ServerBeginShutdown(UInt32):Boolean
 method Public Galaxy.Runtime.Core.StandaloneRuntime::ServerShutdownAsync(UInt32):[System.Runtime]System.Threading.Tasks.Task`1<Boolean>
 method Public Galaxy.Runtime.Core.StandaloneRuntime::TcpConnectionOpenTracked(UInt32, [Galaxy.Base]Galaxy.Base.Protocol.FramingKind, [Galaxy.Base]Galaxy.Base.Protocol.IOutboundFrameSink, [System.Runtime]System.Action):UInt32

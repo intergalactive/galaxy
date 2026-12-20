@@ -276,13 +276,22 @@ public class ProcessScope {
 
     private func FindManaged(id uint32) ManagedConnection? -> managed.GetValueOrDefault(id)
 
+    internal func RetireTcpConnection(id uint32) {
+        if let entry = FindManaged(id) {
+            entry.OnTcpQuiesced(() -> { let _ = RemoveManaged(id, entry) })
+        }
+    }
+
     private async func ReportCloseAsync(id uint32, drain bool, budget TimeSpan) Task[bool] {
         if let entry = FindManaged(id) {
             if !(await entry.CloseAsync(drain, budget).ConfigureAwait(false)) { return false }
-            return managed.TryRemove(KeyValuePair[uint32, ManagedConnection](id, entry))
+            return RemoveManaged(id, entry)
         }
         return false
     }
+
+    private func RemoveManaged(id uint32, entry ManagedConnection) bool ->
+        managed.TryRemove(KeyValuePair[uint32, ManagedConnection](id, entry))
 
     internal func FindConnectionEngine(id uint32) EngineScope? -> FindConnection(id)?.Engine
 

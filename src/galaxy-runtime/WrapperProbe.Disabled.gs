@@ -32,7 +32,6 @@ internal shared class WrapperProbe {
     internal func HostStarted(process ProcessScope, serverId uint32) { }
     internal func TcpCheckpoint(stage string) { }
     internal func TcpConnectionCheckpoint(stage string, id int64) { }
-    internal func ConfigureTcpPeer(socket Socket, id int64) { }
     internal func TcpSendAsync(socket Socket, id int64, bytes ReadOnlyMemory[uint8], token CancellationToken) ValueTask[int32] ->
         socket.SendAsync(bytes, SocketFlags.None, token)
 }

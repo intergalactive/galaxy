@@ -29,7 +29,6 @@ internal shared class WrapperProbe {
     private var watchSignal bool
     private var disposerReady int32
     private var finalizerReady int32
-    private var tcpPending int32
     private let gate object = Object()
 
     internal func Configure(args []string) []string {
@@ -160,21 +159,20 @@ internal shared class WrapperProbe {
         }
     }
 
-    internal func ConfigureTcpPeer(socket Socket, id int64) {
-        if id == 1L && Fails("tcp-write-stall") { socket.SendBufferSize = 4096 }
-    }
-
     internal func TcpSendAsync(socket Socket, id int64, bytes ReadOnlyMemory[uint8], token CancellationToken) ValueTask[int32] {
         if id == 3L && Fails("tcp-peer-faults") { return ValueTask[int32](0) }
         if id == 1L && Fails("tcp-write-stall") {
-            let send = socket.SendAsync(bytes, SocketFlags.None, token)
-            if bytes.Length > 65536 && !send.IsCompleted && Interlocked.Exchange(ref tcpPending, 1) == 0 {
-                Stage("tcp-send-pending")
-            }
-            return send
+            return ValueTask[int32](StallTcpSendAsync(token))
         }
         return socket.SendAsync(if Fails("tcp-split") { bytes.Slice(0, Math.Min(bytes.Length, 7)) } else { bytes },
             SocketFlags.None, token)
+    }
+
+    private async func StallTcpSendAsync(token CancellationToken) Task[int32] {
+        let pending = Task.Delay(Timeout.InfiniteTimeSpan, token)
+        Stage("tcp-send-pending")
+        await pending.ConfigureAwait(false)
+        return 0
     }
 
     internal func HostStarted(process ProcessScope, serverId uint32) {

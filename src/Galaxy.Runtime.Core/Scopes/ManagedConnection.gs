@@ -103,6 +103,14 @@ internal class ManagedConnection {
         }
     }
 
+    internal func OnTcpQuiesced(retire Action) {
+        if !asyncSink { return }
+        // This signal only completes successfully, after the async writer has stopped.
+        let ready = quiesced.Task.ConfigureAwait(false).GetAwaiter()
+        if ready.IsCompleted { retire.Invoke() }
+        else { ready.UnsafeOnCompleted(retire) }
+    }
+
     private async func WaitForQuiescenceAsync(interval TimeSpan) Task[bool] {
         try {
             await quiesced.Task.WaitAsync(interval, clock).ConfigureAwait(false)

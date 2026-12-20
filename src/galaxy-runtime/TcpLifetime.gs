@@ -183,6 +183,7 @@ internal sealed class TcpConnection(
 
     private func Run() {
         var connectionId = 0U
+        var drained = false
         var failure WrapperDiagnostic?
         try {
             if !MayRead() { return }
@@ -190,7 +191,6 @@ internal sealed class TcpConnection(
             socket.Blocking = true
             socket.ReceiveTimeout = 100
             socket.NoDelay = true
-            WrapperProbe.ConfigureTcpPeer(socket, id)
             connectionId = runtime.TcpConnectionOpenTracked(serverId, framing, this, () -> Volatile.Write(ref inputEnded, 1))
             if connectionId == 0U { throw IOException("The runtime refused the connection.") }
             WrapperProbe.Stage("tcp-opened")
@@ -205,7 +205,8 @@ internal sealed class TcpConnection(
             try {
                 if connectionId != 0U {
                     runtime.ConnectionCompleteInput(connectionId)
-                    if !shutdown.DrainAsync(connectionId).Result {
+                    drained = shutdown.DrainAsync(connectionId).Result
+                    if !drained {
                         failure ??= ConnectionFailure("The connection did not drain before its deadline.")
                     }
                     if let error = Volatile.Read(in outputError) { failure ??= ConnectionFailure(error.Message) }
@@ -214,6 +215,7 @@ internal sealed class TcpConnection(
                 failure ??= WrapperDiagnostic("S01-022")
             } finally {
                 Disconnect()
+                if connectionId != 0U && !drained { runtime.RetireTcpConnection(connectionId) }
                 if failure != nil { diagnostics.Offer(failure) }
                 completion.SetResult(true)
             }
@@ -279,6 +281,7 @@ internal sealed class TcpConnection(
     private async func SendAsync(bytes ReadOnlyMemory[uint8], token CancellationToken) Task[int32] {
         try { return await WrapperProbe.TcpSendAsync(socket, id, bytes, token).ConfigureAwait(false) }
         catch (error SocketException) {
+            token.ThrowIfCancellationRequested()
             if error.SocketErrorCode is SocketError.WouldBlock or SocketError.TimedOut { return -1 }
             rethrow
         }

@@ -12,12 +12,12 @@ FIXTURE = Path(__file__).parent / "fixtures" / "scheduled_failure.json"
 class ScheduledFailureTests(unittest.TestCase):
     def setUp(self):
         data = json.loads(FIXTURE.read_text())
-        self.run_data, self.jobs, self.logs, self.history = (
-            data["run"], data["jobs"], data["logs"], data["history"],
+        self.run_data, self.jobs, self.logs, self.previous_jobs = (
+            data["run"], data["jobs"], data["logs"], data["previous_jobs"],
         )
 
     def report(self, issues=(), ref="refs/heads/main"):
-        return plan(self.run_data, self.jobs, self.logs, self.history, issues, ref)
+        return plan(self.run_data, self.jobs, self.logs, self.previous_jobs, issues, ref)
 
     def test_regression_creates_one_p0_issue_with_context(self):
         self.logs["13"] = self.logs["13"].replace("##[error]Fixture", "\x1b[31m##[error]Fixture\x1b[0m")
@@ -30,23 +30,35 @@ class ScheduledFailureTests(unittest.TestCase):
         self.assertNotIn("\x1b", payload["body"])
         self.assertRegex(payload["body"], r"<!-- galaxy-sched-fp:[a-f0-9]{40} -->")
 
-    def test_previous_completed_schedule_only_and_no_history_default_to_p1(self):
-        old = self.history[0]
-        self.history = [
-            old | {"run_number": 13},
-            old | {"run_number": 11, "event": "workflow_dispatch"},
-            old | {"run_number": 10, "head_branch": "other"},
-            old | {"run_number": 9, "status": "in_progress"},
-            old | {"run_number": 8, "conclusion": "failure"},
-            old | {"run_number": 7},
-        ]
+    def test_priority_uses_matching_job_in_mixed_previous_run(self):
+        self.jobs[1]["conclusion"] = "failure"
+        self.jobs.append({"id": 15, "name": "Run benchmarks / macOS", "conclusion": "failure"})
+        _, writes = self.report()
+        self.assertEqual(
+            [("Benchmarks: Run benchmarks / linux-x64 failed", "P0"),
+             ("Benchmarks: Run benchmarks / win-x64 failed", "P1"),
+             ("Benchmarks: Run benchmarks / macOS failed", "P1")],
+            [(payload["title"], payload["labels"][-1]) for _, payload in writes],
+        )
+
+    def test_no_previous_run_defaults_to_p1(self):
+        self.previous_jobs = []
         self.assertEqual("P1", self.report()[1][0][1]["labels"][-1])
-        self.history = []
-        self.assertEqual("P1", self.report()[1][0][1]["labels"][-1])
+
+    def test_distinct_tool_diagnostics_with_same_runner_exit_have_distinct_fingerprints(self):
+        markers = set()
+        for diagnostic in ("galaxy-bench: fixture quit before handshake", "galaxy-bench: invalid report header",
+                           "galaxy-stringcatalog: unknown string key", "another-tool: malformed input"):
+            with self.subTest(diagnostic=diagnostic):
+                self.logs["13"] = f"{diagnostic}\n##[error]Process completed with exit code 1."
+                _, [(_, payload)] = self.report()
+                self.assertIn(f"First error:\n\n    {diagnostic}\n", payload["body"])
+                markers.add(payload["body"].splitlines()[0])
+        self.assertEqual(4, len(markers))
 
     def test_deduplicates_changed_numbers_without_modifying_existing_labels(self):
         issue = self.report()[1][0][1] | {"number": 78}
-        self.history = []
+        self.previous_jobs = []
         self.logs["13"] = self.logs["13"].replace("status 17 at line 210", "status 3 at line 85")
         _, [(path, payload)] = self.report(issues=[issue | {"pull_request": {}}, issue])
         self.assertEqual("issues/78/comments", path)
@@ -67,7 +79,8 @@ class ScheduledFailureTests(unittest.TestCase):
         self.assertIn("cancelled", summary)
         self.assertEqual([], writes)
 
-    def test_missing_log_keeps_other_red_jobs_reportable(self):
+    def test_generic_runner_exit_falls_back_to_failed_step(self):
+        self.logs["15"] = "##[error]Process completed with exit code 1."
         self.jobs.append({"id": 15, "name": "Run benchmarks / macOS", "conclusion": "timed_out",
                           "steps": [{"name": "Run fixture", "conclusion": "failure"}]})
         _, writes = self.report()
@@ -75,6 +88,17 @@ class ScheduledFailureTests(unittest.TestCase):
         self.assertIn("Step failed: Run fixture", writes[1][1]["body"])
 
     def test_live_collection_lists_jobs_and_issues_without_search_index(self):
+        previous = {"id": 300, "run_number": 8, "event": "schedule", "head_branch": "main",
+                    "status": "completed", "conclusion": "failure"}
+        history = [
+            previous | {"id": 500, "run_number": 13},
+            previous | {"run_number": 11, "event": "workflow_dispatch"},
+            previous | {"run_number": 10, "head_branch": "other"},
+            previous | {"run_number": 9, "status": "in_progress"},
+            previous,
+            previous | {"id": 200, "run_number": 7, "conclusion": "success"},
+        ]
+
         def fake_gh(_, path, *args):
             if path == "actions/runs/400":
                 return json.dumps(self.run_data | {"workflow_id": 5})
@@ -83,14 +107,16 @@ class ScheduledFailureTests(unittest.TestCase):
             if path == "actions/jobs/13/logs":
                 return self.logs["13"]
             if path.startswith("actions/workflows/5/runs?branch=main&event=schedule&status=completed"):
-                return json.dumps([{"workflow_runs": self.history}])
+                return json.dumps([{"workflow_runs": history}])
+            if path.startswith("actions/runs/300/jobs?"):
+                return json.dumps([{"jobs": self.previous_jobs[:1]}, {"jobs": self.previous_jobs[1:]}])
             if path == "issues?state=open&labels=scheduled-failure&per_page=100":
                 return json.dumps([[{"number": 1}], [{"number": 2}]])
             self.fail(f"unexpected request: {path}")
 
         with patch("report_scheduled_failure.gh", side_effect=fake_gh):
-            _, jobs, logs, history, issues = collect("example/galaxy", 400, "refs/heads/main")
+            _, jobs, logs, previous_jobs, issues = collect("example/galaxy", 400, "refs/heads/main")
         self.assertEqual(self.jobs, jobs)
         self.assertEqual(self.logs, logs)
-        self.assertEqual(self.history, history)
+        self.assertEqual(self.previous_jobs, previous_jobs)
         self.assertEqual([1, 2], [issue["number"] for issue in issues])

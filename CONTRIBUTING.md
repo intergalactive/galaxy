@@ -14,6 +14,6 @@ Every bug has exactly one priority label:
 | `P2` | Narrow defect, deferred edge case, or maintenance. |
 | `P3` | Cosmetic or unlikely defect. |
 
-Scheduled failures are filed automatically: `P0` when the previous completed
-scheduled run of that workflow on `main` succeeded, `P1` otherwise. Repeat
+Scheduled failures are filed automatically: `P0` when the same job passed on
+the workflow's previous completed scheduled run on `main`, `P1` otherwise. Repeat
 failures comment on the open issue without lowering its priority.

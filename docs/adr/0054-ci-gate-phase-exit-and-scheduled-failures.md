@@ -43,11 +43,12 @@ toolchain probes and report-only benchmarks from product checks.
   API for individual matrix failures. Cancelled runs produce no issues; other
   refs get summaries without issue credentials. Each issue records the job,
   run and log excerpt. The reporter matches the exact hidden SHA-1 marker in
-  open `scheduled-failure` issues, using workflow, job and the first error
-  line with volatile numbers removed. A repeat adds a “Still failing”
-  comment and leaves its existing priority intact. A new failure gets `P0`
-  if the previous completed scheduled run of that workflow on `main` passed,
-  otherwise `P1`. See the [priority rubric](../../CONTRIBUTING.md#bug-priorities).
+  open `scheduled-failure` issues, using workflow, job and the first tool
+  diagnostic (or a non-generic error) with volatile numbers removed. A repeat
+  adds a “Still failing” comment and leaves its existing priority intact. A new
+  failure gets `P0` if the same job passed on the workflow's previous completed
+  scheduled run on `main`, otherwise `P1`. See the
+  [priority rubric](../../CONTRIBUTING.md#bug-priorities).
 
 ### Spike coverage
 

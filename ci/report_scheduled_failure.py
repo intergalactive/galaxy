@@ -16,12 +16,18 @@ RED = {"failure", "timed_out", "startup_failure", "action_required"}
 LOG_PREFIX = re.compile(r"^\d{4}-\d\d-\d\dT\S+\s+")
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 ERROR = re.compile(r"##\[error\]|(?:^|\s)(?:error|failed|failure|exception)(?:[ :!]|$)", re.I)
+TOOL_DIAGNOSTIC = re.compile(r"^(?:[a-z][a-z0-9]*(?:[-.][a-z0-9]+)+|driver):\s+\S", re.I)
+RUNNER_EXIT = re.compile(r"^(?:error:\s*)?Process completed with exit code -?\d+\b", re.I)
 VOLATILE_NUMBER = re.compile(r"(?<![\w])\d+(?:[.,]\d+)*(?![\w])")
 
 
 def job_error(job, log):
     lines = [LOG_PREFIX.sub("", line).strip() for line in ANSI.sub("", log).splitlines()]
-    first = next((line.removeprefix("##[error]").strip() for line in lines if ERROR.search(line)), None)
+    diagnostics = [(line, line.removeprefix("##[error]").strip()) for line in lines]
+    first = next((text for _, text in diagnostics if TOOL_DIAGNOSTIC.match(text)), None)
+    if not first:
+        first = next((text for line, text in diagnostics
+                      if text and ERROR.search(line) and not RUNNER_EXIT.match(text)), None)
     if not first:
         step = next((step["name"] for step in job.get("steps", []) if step.get("conclusion") in RED), None)
         first = f"Step failed: {step}" if step else f"Job conclusion: {job['conclusion']}"
@@ -40,20 +46,19 @@ def may_file(run, ref):
             and run["event"] in {"schedule", "workflow_dispatch"})
 
 
-def previous_success(run, history):
-    previous = max((candidate for candidate in history
-                    if candidate["run_number"] < run["run_number"]
-                    and candidate["event"] == "schedule" and candidate["head_branch"] == "main"
-                    and candidate["status"] == "completed"),
-                   key=lambda candidate: candidate["run_number"], default=None)
-    return previous is not None and previous["conclusion"] == "success"
+def previous_scheduled_run(run, history):
+    return max((candidate for candidate in history
+                if candidate["run_number"] < run["run_number"]
+                and candidate["event"] == "schedule" and candidate["head_branch"] == "main"
+                and candidate["status"] == "completed"),
+               key=lambda candidate: candidate["run_number"], default=None)
 
 
-def plan(run, jobs, logs, history, issues, ref):
+def plan(run, jobs, logs, previous_jobs, issues, ref):
     if run.get("conclusion") == "cancelled" or any(job["conclusion"] == "cancelled" for job in jobs):
         return "Run cancelled; no issues filed.", []
 
-    priority = "P0" if previous_success(run, history) else "P1"
+    previous_passes = {job["name"] for job in previous_jobs if job["conclusion"] == "success"}
     summary = [f"## {run['name']} failure report", run["html_url"]]
     writes = []
     seen = set()
@@ -79,7 +84,7 @@ def plan(run, jobs, logs, history, issues, ref):
             title = f"{run['name']}: {name} failed"
             writes.append(("issues", {
                 "title": title[:240],
-                "labels": [LABEL, "bug", priority],
+                "labels": [LABEL, "bug", "P0" if name in previous_passes else "P1"],
                 "body": f"{marker}\n{details}\n\nFirst error:\n\n    {first}\n\nLog tail:\n\n{log_block}\n",
             }))
     if len(summary) == 2:
@@ -106,10 +111,10 @@ def collect(repo, run_id, ref):
     run_path = f"actions/runs/{run_id}"
     run = json.loads(gh(repo, run_path))
     jobs = list(pages(repo, f"{run_path}/jobs?filter=latest&per_page=100", "jobs"))
-    logs, history, issues = {}, [], []
+    logs, previous_jobs, issues = {}, [], []
     if (run.get("conclusion") == "cancelled" or any(job["conclusion"] == "cancelled" for job in jobs)
             or not any(job["conclusion"] in RED for job in jobs)):
-        return run, jobs, logs, history, issues
+        return run, jobs, logs, previous_jobs, issues
 
     for job in jobs:
         if job["conclusion"] in RED:
@@ -120,13 +125,14 @@ def collect(repo, run_id, ref):
                 print(f"Could not read log for {job['name']}: {exc}", file=sys.stderr)
     if may_file(run, ref):
         workflow = run["workflow_id"]
-        for candidate in pages(repo, f"actions/workflows/{workflow}/runs?branch=main&event=schedule&status=completed&per_page=100",
-                               "workflow_runs"):
-            if candidate["run_number"] < run["run_number"]:
-                history.append(candidate)
-                break
+        previous = previous_scheduled_run(
+            run, pages(repo, f"actions/workflows/{workflow}/runs?branch=main&event=schedule&status=completed&per_page=100",
+                       "workflow_runs"),
+        )
+        if previous:
+            previous_jobs = list(pages(repo, f"actions/runs/{previous['id']}/jobs?filter=latest&per_page=100", "jobs"))
         issues = list(pages(repo, f"issues?state=open&labels={LABEL}&per_page=100"))
-    return run, jobs, logs, history, issues
+    return run, jobs, logs, previous_jobs, issues
 
 
 def main():
@@ -143,7 +149,7 @@ def main():
     if args.fixture:
         data = json.loads(args.fixture.read_text())
         summary, writes = plan(
-            data["run"], data["jobs"], data.get("logs", {}), data.get("history", []),
+            data["run"], data["jobs"], data.get("logs", {}), data.get("previous_jobs", []),
             data.get("issues", []), args.ref,
         )
     else:

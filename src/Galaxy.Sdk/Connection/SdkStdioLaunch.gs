@@ -18,8 +18,8 @@ internal shared class SdkStdioLaunch {
         "Duplicate inherited environment variable {Key}; using the ordinal-first name.")
 
     internal func Prepare(configuration ClientConfiguration, logger ILogger? = nil,
-                          bundledRuntime string? = nil) SdkProcessLaunch {
-        let arguments = SdkLaunchArguments.BuildStdio(configuration)
+                          bundledRuntime string? = nil, tcpToken string? = nil) SdkProcessLaunch {
+        let arguments = SdkLaunchArguments.Build(configuration)
         let path = configuration.Connection.Path ?? bundledRuntime ??
             throw GalaxyStartupException(InterfaceStrings.Format(StringKeys.S16_029,
                 []StringSlot{StringSlot("rid", RunningRid())}))
@@ -28,6 +28,10 @@ internal shared class SdkStdioLaunch {
         let directory = SdkWorkingDirectory.Resolve(options.WorkingDirectory, windows)
         let collisions = List[string]()
         let environment = BuildEnvironment(configuration, windows, collisions.Add)
+        if configuration.Connection.Kind == RuntimeConnectionKind.Tcp {
+            environment["GALAXY_CONNECTION_TOKEN"] = tcpToken ??
+                throw InvalidOperationException("An owned TCP launch requires an effective connection token.")
+        }
         if let sink = logger {
             if collisions.Count != 0 {
                 let _ = ThreadPool.UnsafeQueueUserWorkItem(_ -> {
@@ -87,22 +91,27 @@ internal shared class SdkStdioLaunch {
         return entries
     }
 
-    internal func Spawn(configuration ClientConfiguration, logger ILogger?, bundledRuntime string? = nil) SdkStdioChild {
+    internal func Spawn(configuration ClientConfiguration, logger ILogger?, bundledRuntime string? = nil,
+                        tcpToken string? = nil) SdkStdioChild {
         try {
             if RuntimeInformation.IsOSPlatform(OSPlatform.Linux) {
                 if let fd = SdkLaunchArguments.KeyDescriptor(configuration) {
                     SdkUnixSpawn.ValidateLinuxKeyDestination(fd)
                 }
             }
-            return SdkStdioChild.Start(Prepare(configuration, logger, bundledRuntime))
+            return SdkStdioChild.Start(Prepare(configuration, logger, bundledRuntime, tcpToken),
+                ignoreInput: configuration.Connection.Kind == RuntimeConnectionKind.Tcp)
         } catch (error Win32Exception) {
-            throw GalaxyStartupException("Could not start the runtime executable.", error)
+            throw SpawnFailed(error, tcpToken)
         } catch (error IOException) {
-            throw GalaxyStartupException("Could not start the runtime executable.", error)
+            throw SpawnFailed(error, tcpToken)
         } catch (error UnauthorizedAccessException) {
-            throw GalaxyStartupException("Could not start the runtime executable.", error)
+            throw SpawnFailed(error, tcpToken)
         } catch (error ArgumentException) {
-            throw GalaxyStartupException("Could not start the runtime executable.", error)
+            throw SpawnFailed(error, tcpToken)
         }
     }
+
+    private func SpawnFailed(error Exception, tcpToken string?) GalaxyStartupException ->
+        GalaxyStartupException(tcpToken == nil ? "Could not start the runtime executable." : SdkErrorMessages.RuntimeExited(-1), error)
 }

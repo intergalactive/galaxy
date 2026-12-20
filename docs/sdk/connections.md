@@ -28,9 +28,8 @@ finally
 }
 ```
 
-`StartAsync()` currently supports owned stdio connections only. Concurrent
-starts share the handshake. Once connected, `RuntimeConfiguration`,
-`Features`, and `ContractDigest` reflect what the runtime reported. Use
+Concurrent `StartAsync()` calls share the handshake. Once connected,
+`RuntimeConfiguration`, `Features`, and `ContractDigest` reflect what the runtime reported. Use
 `ForceStopAsync()` to close the connection and kill the owned runtime without
 sending any RPC. Use `CallAsync()` for raw RPCs when you need the wire error
 rather than a feature wrapper's typed error. Requests, including the startup
@@ -40,16 +39,18 @@ cleanup. Once connected, a timeout ends the wait without cancelling runtime work
 | Connection | Configuration | Ownership |
 | --- | --- | --- |
 | Default or `RuntimeConnection.ForStdio()` | Optional executable path, runtime arguments, child environment, framing | Owns a child |
-| `RuntimeConnection.ForTcp()` | Same options as stdio, plus a port and connection token. Missing port or `0` requests an ephemeral port. An explicit token cannot be empty. | Owns a child |
-| `RuntimeConnection.ForUri("localhost:8080")` | `port`, `host:port`, `[ipv6]:port`, or `http://host:port`, with a port from 1 to 65535. `http://` is an alias for plaintext TCP, not HTTP. | Attaches; never owns the runtime |
+| `RuntimeConnection.ForTcp()` | Same options as stdio, plus a port and connection token. Missing port or `0` requests an ephemeral port. The SDK generates a fresh token per launch unless you supply a nonempty one. | Owns a child |
+| `RuntimeConnection.ForUri("localhost:8080")` | `port`, `host:port`, `[ipv6]:port`, or `http://host:port`, with a port from 1 to 65535. A bare port uses `localhost`. `http://` is an alias for plaintext TCP, not HTTP; `https://` is rejected. Supply `connectionToken` if the listener requires it. | Attaches; never owns the runtime |
 
 `RuntimeFraming.ContentLength` is the default. Set `RuntimeFraming.Ndjson`
 explicitly when needed; an external listener must already use the selected
-framing. WebSocket and local-socket connections are not supported here.
+framing. TCP does not encrypt the token or traffic; use a trusted network.
+WebSocket and local-socket connections are not supported here.
 
-For an owned stdio runtime, specify the executable with
-`RuntimeConnection.ForStdio(path: runtimePath)` with an absolute path. Launch
-uses the path as given; a failure reports the OS error through
+For an owned runtime, specify an absolute executable path with
+`RuntimeConnection.ForStdio(path: runtimePath)` or
+`RuntimeConnection.ForTcp(path: runtimePath)`. Launch uses the path as given;
+a failure reports the OS error through
 `GalaxyStartupException` and does not fall back. Bundled discovery is not
 available yet. With no executable for the running target, launch fails before
 spawn and names the target in `GalaxyStartupException`. The SDK does not search
@@ -58,9 +59,10 @@ Extra arguments are passed before the SDK-generated launch flags. The explicit
 SDK framing selection takes precedence over any extra `--framing` flag. Only the
 `memory` secret store is currently accepted by the standalone wrapper.
 
-The runtime uses three pipes and starts without sharing the application's
-terminal signals. It inherits only those pipes and, on Unix, the configured
-encrypted-file key descriptor, which must be open and numbered 3 or higher.
+An owned runtime starts without sharing the application's terminal signals.
+Stdio uses three pipes; owned TCP uses stdout and stderr and starts with EOF
+on stdin. The runtime inherits only the standard streams and, on Unix, the
+configured encrypted-file key descriptor, which must be open and numbered 3 or higher.
 On Linux the key number must also be below the soft open-file limit. Without
 a close-from spawn action, launch refuses to proceed if it cannot list or
 isolate inherited descriptors. A concurrently opened descriptor
@@ -101,21 +103,27 @@ payloads.
 
 ## Client lifecycle
 
-`StartAsync()` launches and connects to an owned stdio runtime. Once connected,
-use `PingAsync()` or `CallAsync()` to send requests. Other connection kinds can
-be configured but are not yet supported by `StartAsync()`.
+`StartAsync()` launches an owned runtime or attaches to an external one.
+For owned TCP it waits up to 30 seconds for the readiness line on stdout,
+then dials IPv4 loopback on the announced port. TCP socket connect gets ten
+seconds. An early child exit includes its captured stderr; a readiness
+timeout includes up to 8 KiB each of stdout and stderr. Owned runtime stderr
+is echoed with a `[galaxy-runtime]` prefix. Once connected, use `PingAsync()`
+or `CallAsync()` to send requests.
 
 `StopAsync()` returns a read-only list of errors; an empty list means a clean
 stop. It asks only an owned runtime to shut down, with a ten-second reply
-deadline, and then closes stdin. If the child is still running ten seconds
-later, it requests termination and waits up to another ten seconds. An
-unconfirmed exit is reported in the list. The client resets to `Disconnected`
+deadline. It closes stdio stdin or half-closes TCP, waiting up to ten seconds
+for the peer to close before destroying the socket. If an owned child already
+exited, TCP skips that wait. If the child is still running ten seconds after
+the transport closes, the SDK requests termination and waits up to another
+ten seconds. An unconfirmed exit is reported in the list. The client resets to `Disconnected`
 but keeps the child and blocks a replacement start until exit is confirmed.
 `DisposeAsync()` performs the same stop without returning the error list.
 `ForceStopAsync()` skips the shutdown RPC and requests a hard kill.
 Overlapping stops join the teardown already in progress.
 
-An unexpected write failure on child stdin closes the connection and moves
+An unexpected write failure on child stdin or TCP closes the connection and moves
 the client to `Error`. Pending calls receive a transport error containing the
 stderr tail captured at the time of failure.
 

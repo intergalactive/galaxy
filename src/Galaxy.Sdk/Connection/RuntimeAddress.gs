@@ -15,6 +15,8 @@ internal class RuntimeAddress {
     }
 
     shared {
+        internal func OwnedTcp(port int32) RuntimeAddress -> RuntimeAddress("127.0.0.1", port)
+
         internal func Parse(url string?) RuntimeAddress? {
             guard let input = url else { return nil }
             if input.IndexOf('\0') >= 0 {

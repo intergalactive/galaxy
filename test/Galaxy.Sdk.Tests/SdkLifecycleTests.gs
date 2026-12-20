@@ -513,7 +513,8 @@ public class SdkLifecycleTests {
         let peer = LifecyclePeer()
         let entered = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         let release = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
-        let connection = SdkClientConnection(peer, RuntimeFraming.ContentLength, ManualTimeProvider(), nil, nil, nil, nil,
+        let connection = SdkClientConnection(peer, RuntimeConnectionKind.Stdio, ManualTimeProvider(), nil, nil)
+        connection.AttachRpc(RuntimeFraming.ContentLength, nil, nil, nil,
             _ -> {
                 let _ = entered.TrySetResult(true)
                 let _ = release.Task.GetAwaiter().GetResult()
@@ -661,13 +662,14 @@ internal class LifecyclePeer : ISdkStdioChild {
     public func TakeError() Stream -> Interlocked.Exchange(ref error, nil) ??
         throw InvalidOperationException("The scripted stderr stream was already taken.")
 
-    internal init(survivesKill bool = false, diagnostics string = "", holdReply bool = false, stderr Stream? = nil) {
+    internal init(survivesKill bool = false, diagnostics string = "", holdReply bool = false, stderr Stream? = nil,
+                  stdout Stream? = nil, holdRead int32 = 2) {
         this.survivesKill = survivesKill
         Stdin = LifecycleWriteStream(fromSdk.Writer.AsStream())
         Input = Stdin
         let stream = toSdk.Reader.AsStream()
-        ReplyGate = holdReply ? LifecycleReadGate(stream) : nil
-        Output = ReplyGate ?? stream
+        ReplyGate = holdReply ? LifecycleReadGate(stream, holdRead) : nil
+        Output = stdout ?? ReplyGate ?? stream
         error = stderr ?? MemoryStream(Encoding.UTF8.GetBytes(diagnostics))
         wire = SdkJsonTransport(fromSdk.Reader, toSdk.Writer, FramingKind.ContentLength)
     }
@@ -695,11 +697,15 @@ internal class LifecyclePeer : ISdkStdioChild {
 
     internal class LifecycleReadGate : Stream {
         private let input Stream
+        private let holdRead int32
         private var reads int32
         internal let Held TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         internal let Release TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
 
-        internal init(input Stream) { this.input = input }
+        internal init(input Stream, holdRead int32) {
+            this.input = input
+            this.holdRead = holdRead
+        }
         public override prop CanRead bool -> true
         public override prop CanWrite bool -> false
         public override prop CanSeek bool -> false
@@ -711,10 +717,13 @@ internal class LifecyclePeer : ISdkStdioChild {
         public override func Read(buffer []uint8, offset int32, count int32) int32 -> throw NotSupportedException()
         public override func Write(buffer []uint8, offset int32, count int32) { throw NotSupportedException() }
 
+        public override func ReadAsync(buffer []uint8, offset int32, count int32, cancellationToken CancellationToken) Task[int32] ->
+            ReadAsync(Memory[uint8](buffer, offset, count), cancellationToken).AsTask()
+
         public override async func ReadAsync(buffer Memory[uint8], cancellationToken CancellationToken) ValueTask[int32] {
             let count = await input.ReadAsync(buffer, cancellationToken)
             reads += 1
-            if reads == 2 {
+            if reads == holdRead {
                 let _ = Held.TrySetResult(true)
                 let _ = await Release.Task.WaitAsync(cancellationToken)
             }
@@ -780,6 +789,10 @@ internal class LifecyclePeer : ISdkStdioChild {
     internal async func SendAsync(message string) Task {
         let _ = await wire.WriteJsonAsync(Encoding.UTF8.GetBytes(message), CancellationToken.None)
     }
+
+    internal async func WriteStdoutAsync(text string) Task {
+        let _ = await toSdk.Writer.WriteAsync(Encoding.UTF8.GetBytes(text))
+    }
 }
 
 internal class LifecycleClock : TimeProvider {
@@ -797,6 +810,8 @@ internal class LifecycleClock : TimeProvider {
         this.watchStderr = watchStderr
     }
     public override func GetUtcNow() DateTimeOffset -> clock.GetUtcNow()
+    public override prop TimestampFrequency int64 -> clock.TimestampFrequency
+    public override func GetTimestamp() int64 -> clock.GetTimestamp()
     public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
         let timer = clock.CreateTimer(callback, state, dueTime, period)
         if dueTime == watched {

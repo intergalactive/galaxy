@@ -36,7 +36,8 @@ internal class SdkStdioChild : ISdkStdioChild {
     }
 
     shared {
-        internal func Start(launch SdkProcessLaunch, beforeWindowsDuplicate Action? = nil) SdkStdioChild {
+        internal func Start(launch SdkProcessLaunch, beforeWindowsDuplicate Action? = nil,
+                            ignoreInput bool = false) SdkStdioChild {
             let windows = OptionCollections.WindowsEnvironment
             var input AnonymousPipeServerStream? = nil
             var output AnonymousPipeServerStream? = nil
@@ -60,9 +61,10 @@ internal class SdkStdioChild : ISdkStdioChild {
                     pid = launch.SpawnUnix(ChildFd(stdout), ChildFd(stderr), ChildFd(stdin), keySource: key)
                 }
                 stdin.DisposeLocalCopyOfClientHandle()
+                if ignoreInput { stdin.Dispose() }
                 stdout.DisposeLocalCopyOfClientHandle()
                 stderr.DisposeLocalCopyOfClientHandle()
-                return SdkStdioChild(pid, stdin, stdout, stderr, process)
+                return SdkStdioChild(pid, ignoreInput ? Stream.Null : stdin, stdout, stderr, process)
             } catch (Exception) {
                 try {
                     let _ = TryStop(pid, process)

@@ -135,7 +135,8 @@ public shared class InterfaceStrings {
             "", []SlotBinding{SlotBinding("rid", "rid")}),
         StringEntry(StringKeys.S16_030, []string{
             "Cannot start the runtime: descriptor <n> is open without close-on-exec and cannot be closed in the child",
-            "Cannot start the runtime: the open descriptors cannot be listed"
+            "Cannot start the runtime: the open descriptors cannot be listed",
+            "Cannot start the runtime: key descriptor <n> is at or above the soft descriptor limit"
         }, "", []SlotBinding{SlotBinding("n", "n")}),
         StringEntry.Literal("S18-013", "<an image attachment was omitted from this request because image input is unavailable for the current model>"),
         StringEntry(StringKeys.S18_019, "The execution of this tool, or a previous tool was interrupted."),

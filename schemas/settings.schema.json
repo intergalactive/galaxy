@@ -131,21 +131,23 @@
           "properties": {
             "args": {
               "description": "Arguments passed to the headers provider.",
-              "default": null,
+              "default": [],
               "type": "array",
               "items": {
                 "type": "string"
               }
             },
             "path": {
-              "description": "Executable for the headers provider.",
+              "description": "Absolute path to the headers provider executable.",
               "default": null,
-              "type": "string"
+              "type": "string",
+              "pattern": "^(?![\\s\\S]*\\u0000)(?:/|[A-Za-z]:[\\\\/]|[\\\\/]{2}[^\\\\/]\u002B[\\\\/][^\\\\/]\u002B)"
             },
             "refreshIntervalMs": {
               "description": "Headers refresh interval in milliseconds.",
-              "default": null,
-              "type": "integer"
+              "default": 900000,
+              "type": "integer",
+              "$comment": "Effective values are clamped to 60000\u201386400000."
             }
           },
           "patternProperties": {
@@ -159,7 +161,27 @@
               "$ref": "#/properties/telemetry/properties/headersProvider/properties/refreshIntervalMs"
             }
           },
-          "additionalProperties": true
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "anyOf": [
+                {
+                  "required": [
+                    "path"
+                  ]
+                },
+                {
+                  "not": {
+                    "propertyNames": {
+                      "not": {
+                        "pattern": "^[pP][aA][tT][hH](?![\\s\\S])"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ]
         }
       },
       "patternProperties": {

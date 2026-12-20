@@ -87,20 +87,21 @@ public class SdkProcessLaunchTests {
     }
 
     @OsFact(TestOs.Linux, "Uses Linux descriptor snapshots and resource limits.")
-    public async func LinuxDescriptorIsolationRefusesUnsafeLaunch() Task {
+    public async func LinuxDescriptorIsolationRefusesUnsafeLaunchWithCatalogForms() Task {
         let output = await RunSpawnProbeAsync("--linux-spawn-refuses-descriptors")
         let lines = output.Split('\n', StringSplitOptions.RemoveEmptyEntries)
         Assert.Equal(InterfaceStrings.Format(StringKeys.S16_030, 1), lines[0])
         Assert.Equal("Cannot start the runtime: the open descriptors cannot be listed", lines[0])
-        if SdkUnixSpawn.LinuxUsesGlibc() {
-            Assert.Equal(4, lines.Length)
-            let fd = lines[1]
+        let glibc = SdkUnixSpawn.LinuxUsesGlibc()
+        Assert.Equal(if glibc { 4 } else { 3 }, lines.Length)
+        let fd = lines[1]
+        if glibc {
             Assert.Equal(InterfaceStrings.Format(StringKeys.S16_030, []StringSlot{StringSlot("n", fd)}), lines[2])
             Assert.Equal("Cannot start the runtime: descriptor $fd is open without close-on-exec and cannot be closed in the child", lines[2])
-            Assert.Equal("Cannot start the runtime: secret-store key descriptor $fd is at or above the soft open-file limit and cannot be preserved.", lines[3])
-        } else {
-            Assert.Single(lines)
         }
+        let keyFailure = lines[lines.Length - 1]
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_030, 2, []StringSlot{StringSlot("n", fd)}), keyFailure)
+        Assert.Equal("Cannot start the runtime: key descriptor $fd is at or above the soft descriptor limit", keyFailure)
     }
 
     @OsFact(TestOs.Unix, "Inherits a Unix key descriptor at its original number.")

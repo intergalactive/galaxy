@@ -450,8 +450,7 @@ static int ProbeSpawnRefusesDescriptors()
 
     CheckRefusal(() => launch.SpawnUnix(outputFd, outputFd, useLinuxCloseFrom: false,
         linuxDescriptorDirectory: "/proc/thread-self/fd/unlistable"));
-    if (!SdkUnixSpawn.LinuxUsesGlibc())
-        return 0;
+    bool glibc = SdkUnixSpawn.LinuxUsesGlibc();
 
     Exception failure = null;
     var thread = new Thread(() =>
@@ -469,12 +468,13 @@ static int ProbeSpawnRefusesDescriptors()
             const int openFileLimit = 7;
             if (UnixProbe.GetLimit(openFileLimit, out var limits) != 0)
                 throw new InvalidOperationException("Could not read the probe's descriptor limits.");
-            limits.Current = 128;
+            limits.Current = (nuint)highFd;
             if (UnixProbe.SetLimit(openFileLimit, ref limits) != 0)
-                throw new InvalidOperationException("Could not lower the probe's soft descriptor limit to 128.");
+                throw new InvalidOperationException("Could not lower the probe's soft descriptor limit to the descriptor number.");
 
             Console.WriteLine(highFd.ToString(CultureInfo.InvariantCulture));
-            CheckRefusal(() => launch.SpawnUnix(outputFd, outputFd, useLinuxCloseFrom: false));
+            if (glibc)
+                CheckRefusal(() => launch.SpawnUnix(outputFd, outputFd, useLinuxCloseFrom: false));
 
             var keyed = new SdkProcessLaunch("/bin/true", [], false, keyFd: highFd);
             using var pinnedKey = keyed.PinKeyDescriptor();

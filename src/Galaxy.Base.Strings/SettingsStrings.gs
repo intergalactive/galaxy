@@ -20,7 +20,7 @@ public shared class SettingsStrings {
         case "telemetry.capture.toolOutput": "Capture tool output."
         case "telemetry.capture.policyDetail": "Capture policy details."
         case "telemetry.headersProvider": "Command that refreshes telemetry exporter headers without invoking a shell."
-        case "telemetry.headersProvider.path": "Executable for the headers provider."
+        case "telemetry.headersProvider.path": "Absolute path to the headers provider executable."
         case "telemetry.headersProvider.args": "Arguments passed to the headers provider."
         case "telemetry.headersProvider.refreshIntervalMs": "Headers refresh interval in milliseconds."
         case "enabledFeatureFlags": "Boolean overrides keyed by feature flag name."

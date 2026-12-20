@@ -9636,6 +9636,10 @@
         {
           "separator": "⏎",
           "text": "Cannot start the runtime: the open descriptors cannot be listed"
+        },
+        {
+          "separator": "⏎",
+          "text": "Cannot start the runtime: key descriptor <n> is at or above the soft descriptor limit"
         }
       ]
     },

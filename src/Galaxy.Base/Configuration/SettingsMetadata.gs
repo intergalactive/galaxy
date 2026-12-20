@@ -14,7 +14,10 @@ internal enum SettingAudience { Public, Experimental }
 internal sealed class SettingLeaf(path string, kind SettingKind, description string, defaultValue JsonElement? = nil,
                                   options ([]string)? = nil, audience SettingAudience = SettingAudience.Public,
                                   managedOnly bool = false, clampMin int32? = nil, clampMax int32? = nil,
-                                  zeroOrAtLeast int32? = nil) {
+                                  zeroOrAtLeast int32? = nil, required bool = false, absolutePath bool = false) {
+    // The portable schema covers Unix roots and Windows drive and UNC paths.
+    internal const AbsolutePathPattern string = "^(?![\\s\\S]*\\u0000)(?:/|[A-Za-z]:[\\\\/]|[\\\\/]{2}[^\\\\/]+[\\\\/][^\\\\/]+)"
+
     internal let Path string = path
     internal let Kind SettingKind = kind
     internal let Description string = description
@@ -25,12 +28,15 @@ internal sealed class SettingLeaf(path string, kind SettingKind, description str
     internal let ClampMin int32? = clampMin
     internal let ClampMax int32? = clampMax
     internal let ZeroOrAtLeast int32? = zeroOrAtLeast
+    internal let Required bool = required
+    internal let AbsolutePath bool = absolutePath
 
     internal func Validate(value JsonElement) JsonElement? {
         switch Kind {
             case SettingKind.String: {
                 return if value.ValueKind == JsonValueKind.String &&
-                    (Options.Length == 0 || Options.Any(option -> value.ValueEquals(option))) { value } else { nil }
+                    (Options.Length == 0 || Options.Any(option -> value.ValueEquals(option))) &&
+                    (!AbsolutePath || IsAbsolutePath(PersistenceJson.DecodeString(value))) { value } else { nil }
             }
             case SettingKind.Boolean: { return if IsSettingsBoolean(value) { value } else { nil } }
             case SettingKind.StringArray: {
@@ -61,6 +67,9 @@ internal sealed class SettingLeaf(path string, kind SettingKind, description str
         }
     }
 
+    private func IsAbsolutePath(value string) bool ->
+        System.IO.Path.IsPathFullyQualified(value) && Regex.IsMatch(value, AbsolutePathPattern)
+
     private func Number(value int32) JsonElement ->
         JsonElement.Parse(value.ToString(System.Globalization.CultureInfo.InvariantCulture))
 }
@@ -73,6 +82,7 @@ internal sealed class SettingsNode(name string, path string) {
     internal var Leaf SettingLeaf? = nil
     internal var Description string? = nil
     internal var BooleanAlias bool = false
+    internal var ClosedObject bool = false
     internal var ArrayItems bool = false
     internal var MapEntry SettingsNode? = nil
 
@@ -137,18 +147,25 @@ internal sealed class SettingsNode(name string, path string) {
 func IsSettingsBoolean(value JsonElement) bool ->
     value.ValueKind == JsonValueKind.True || value.ValueKind == JsonValueKind.False
 
+internal sealed class SettingGroup(path string, description string, booleanAlias bool = false, closedObject bool = false) {
+    internal let Path string = path
+    internal let Description string = description
+    internal let BooleanAlias bool = booleanAlias
+    internal let ClosedObject bool = closedObject
+}
+
 internal sealed class SettingsMetadata {
     internal let Root SettingsNode = SettingsNode("", "")
     internal let Leaves []SettingLeaf
 
-    internal init(leaves []SettingLeaf, groups [](string, string, bool), productNames bool = false) {
+    internal init(leaves []SettingLeaf, groups []SettingGroup, productNames bool = false) {
         Leaves = leaves.OrderBy(leaf -> leaf.Path, StringComparer.Ordinal).ToArray()
         if productNames { SettingsNames.Reserve(Root) }
         for group in groups {
-            let (path, description, booleanAlias) = group
-            let node = Root.Add(path)
-            node.Description = description
-            node.BooleanAlias = booleanAlias
+            let node = Root.Add(group.Path)
+            node.Description = group.Description
+            node.BooleanAlias = group.BooleanAlias
+            node.ClosedObject = group.ClosedObject
         }
         for leaf in Leaves {
             let node = Root.Add(leaf.Path)
@@ -160,11 +177,11 @@ internal sealed class SettingsMetadata {
 }
 
 internal shared class SettingsRegistry {
-    internal let Product SettingsMetadata = SettingsMetadata(ProductLeaves(), [](string, string, bool){
-        ("memory", SettingsStrings.Description("memory"), true),
-        ("telemetry", SettingsStrings.Description("telemetry"), false),
-        ("telemetry.capture", SettingsStrings.Description("telemetry.capture"), false),
-        ("telemetry.headersProvider", SettingsStrings.Description("telemetry.headersProvider"), false)
+    internal let Product SettingsMetadata = SettingsMetadata(ProductLeaves(), []SettingGroup{
+        SettingGroup("memory", SettingsStrings.Description("memory"), booleanAlias: true),
+        SettingGroup("telemetry", SettingsStrings.Description("telemetry")),
+        SettingGroup("telemetry.capture", SettingsStrings.Description("telemetry.capture")),
+        SettingGroup("telemetry.headersProvider", SettingsStrings.Description("telemetry.headersProvider"), closedObject: true)
     }, productNames: true)
 
     private func ProductLeaves() []SettingLeaf {
@@ -175,10 +192,13 @@ internal shared class SettingsRegistry {
             SettingLeaf("proxyKerberosServicePrincipal", SettingKind.String, SettingsStrings.Description("proxyKerberosServicePrincipal")),
             SettingLeaf("logLevel", SettingKind.String, SettingsStrings.Description("logLevel"),
                 options: []string{"none", "error", "warning", "info", "debug", "all", "default"}),
-            SettingLeaf("telemetry.headersProvider.path", SettingKind.String, SettingsStrings.Description("telemetry.headersProvider.path")),
-            SettingLeaf("telemetry.headersProvider.args", SettingKind.StringArray, SettingsStrings.Description("telemetry.headersProvider.args")),
+            SettingLeaf("telemetry.headersProvider.path", SettingKind.String,
+                SettingsStrings.Description("telemetry.headersProvider.path"), required: true, absolutePath: true),
+            SettingLeaf("telemetry.headersProvider.args", SettingKind.StringArray,
+                SettingsStrings.Description("telemetry.headersProvider.args"), JsonElement.Parse("[]")),
             SettingLeaf("telemetry.headersProvider.refreshIntervalMs", SettingKind.Integer,
-                SettingsStrings.Description("telemetry.headersProvider.refreshIntervalMs")),
+                SettingsStrings.Description("telemetry.headersProvider.refreshIntervalMs"), JsonElement.Parse("900000"),
+                clampMin: 60000, clampMax: 86400000),
             SettingLeaf("enabledFeatureFlags", SettingKind.BooleanMap, SettingsStrings.Description("enabledFeatureFlags"))
         }
         for key in []string{"identity", "prompts", "responses", "toolArguments", "toolOutput", "policyDetail"} {

@@ -236,8 +236,8 @@ internal shared class SdkUnixSpawn {
 
     internal func ValidateLinuxKeyDestination(fd int32) {
         if uint64(fd) >= LinuxSoftFileLimit() {
-            let number = fd.ToString(CultureInfo.InvariantCulture)
-            throw GalaxyStartupException("Cannot start the runtime: secret-store key descriptor $number is at or above the soft open-file limit and cannot be preserved.")
+            throw GalaxyStartupException(InterfaceStrings.Format(StringKeys.S16_030, 2,
+                []StringSlot{StringSlot("n", fd.ToString(CultureInfo.InvariantCulture))}))
         }
     }
 

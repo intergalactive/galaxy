@@ -58,7 +58,20 @@ internal class EnvironmentSnapshot {
             return EnvironmentSnapshot(entries, windows)
         }
 
-        internal func CanonicalKey(name string, windows bool) string -> if windows { name.ToUpperInvariant() } else { name }
+        internal func CanonicalKey(name string, windows bool) string {
+            if !windows { return name }
+            for var index = 0; index < name.Length; index++ {
+                if name[index] >= 'a' && name[index] <= 'z' {
+                    let chars = name.ToCharArray()
+                    for var i = index; i < chars.Length; i++ {
+                        let ch = chars[i]
+                        if ch >= 'a' && ch <= 'z' { chars[i] = char(int32(ch) - int32('a') + int32('A')) }
+                    }
+                    return String(chars)
+                }
+            }
+            return name
+        }
 
         private func Valid(name string, value string) bool {
             if name.Length == 0 || name.Contains('=') || name.Contains('\0') || value.Contains('\0') { return false }

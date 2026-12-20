@@ -231,8 +231,10 @@ public class SdkRpcRepairTests {
         }
     }
 
-    @Fact
-    public async func AConsumedNdjsonDecodeFailureDoesNotLoseTheFollowingReply() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func AConsumedNdjsonDecodeFailureDoesNotLoseTheFollowingReply(injectDecoderFailure bool) Task {
         var first bool = true
         let decoder Func[ReadOnlyMemory[uint8], JsonElement] = bytes -> {
             if first {
@@ -241,18 +243,23 @@ public class SdkRpcRepairTests {
             }
             return JsonSerializer.Deserialize(bytes.Span, SdkJsonContext.Incoming.JsonElement)
         }
-        let peer = RequestPeer(FramingKind.Ndjson, decoder: decoder)
+        let output = RequestPeer.SdkFlushGate()
+        output.Release.SetResult(nil)
+        let peer = RequestPeer(FramingKind.Ndjson, decoder: injectDecoderFailure ? decoder : nil, flushGate: output)
         try {
             let call = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
             let request = await peer.ReadAsync()
             let id = request.GetProperty("id").GetRawText()
-            await peer.ReplyAsync(id, "\"result\":true")
+            let reply = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":true}"
+            let badLine = if injectDecoderFailure { reply } else { "not json" }
+            await peer.SendRawAsync(FramingKind.Ndjson, "$badLine\n$reply")
             let parseError = await peer.ReadAsync()
             Assert.Equal(JsonValueKind.Null, parseError.GetProperty("id").ValueKind)
             Assert.Equal(-32700, parseError.GetProperty("error").GetProperty("code").GetInt32())
-            Assert.False(call.IsCompleted)
-            await peer.ReplyAsync(id, "\"result\":true")
             Assert.True((await call.WaitAsync(peer.Deadline)).GetBoolean())
+            peer.CloseReplies()
+            await peer.Completion.WaitAsync(peer.Deadline)
+            Assert.Equal(2, output.Writes)
         } finally { await peer.FinishAsync() }
     }
 

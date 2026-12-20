@@ -76,6 +76,16 @@ without waiting for cleanup lets that work race its parent's teardown.
   Immutable frames flow with `ExecutionContext`; disposing a guard restores the
   preceding frame only in that logical flow.
 
+## Correction (2026-12-20)
+
+The reattachment statement above describes only the session scope primitive:
+detaching an attachment does not dispose the engine-owned session scope. It
+does not promise retention until engine shutdown. Retention policy is handled
+in later slices: last-owner detach, connection-close reaping, and the opt-in
+ownerless timer. Without ownerless keeping, the last owner leaving closes the
+session with `LastOwnerDetached`; the opt-in timer can instead keep it alive
+until `OwnerlessTimeout`.
+
 ## Alternatives Considered
 
 A shared environment or mutable context object would let sibling hosts or tasks

@@ -383,6 +383,24 @@
     "testType": "Galaxy.Sdk.Tests.SdkStdioLaunchTests",
     "testMethod": "NonEnterableUnixCwdFailsBeforeSpawn"
   },
+  "S16-007": {
+    "sliceId": "P02.20",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkLifecycleTests",
+    "testMethod": "RejectsUnsupportedOrMissingProtocolVersion"
+  },
+  "S16-008": {
+    "sliceId": "P02.20",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkLifecycleTests",
+    "testMethod": "ConnectionClosedBeforeReadinessHasStartupError"
+  },
+  "S16-009": {
+    "sliceId": "P02.20",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkLifecycleTests",
+    "testMethod": "ForceStopTimesOutAtTenSecondsAndRejectsRacingStart"
+  },
   "S16-012": {
     "sliceId": "P02.17",
     "testAssembly": "Galaxy.Sdk.Tests",
@@ -400,6 +418,12 @@
     "testAssembly": "Galaxy.Sdk.Tests",
     "testType": "Galaxy.Sdk.Tests.SdkErrorTests",
     "testMethod": "LocalFeatureAndExperimentalErrorsUseTheExactCatalogMessages"
+  },
+  "S16-024": {
+    "sliceId": "P02.20",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkLifecycleTests",
+    "testMethod": "BuiltRuntimeRefusalIncludesExitCodeAndStderr"
   },
   "S16-029": {
     "sliceId": "P02.19",

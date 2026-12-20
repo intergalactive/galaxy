@@ -2,14 +2,18 @@ package Galaxy.Sdk
 
 import Microsoft.Extensions.Logging
 import System
+import System.Collections.Generic
 import System.IO
-import System.Runtime.ExceptionServices
 import System.Threading
 import System.Threading.Tasks
 
 internal class SdkStderrPump {
     private let input Stream
     private let echo Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]
+    private let capture Func[ReadOnlyMemory[uint8], ReadOnlyMemory[uint8]]?
+    private let echoQueue Queue[ReadOnlyMemory[uint8]] = Queue[ReadOnlyMemory[uint8]]()
+    private let echoReady SemaphoreSlim = SemaphoreSlim(0)
+    private var readsFinished bool
     private let clock TimeProvider
     private let logger ILogger?
     private let readStop CancellationTokenSource = CancellationTokenSource()
@@ -17,15 +21,17 @@ internal class SdkStderrPump {
     private let finished TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     private let echoInterrupted TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     private let close Lazy[Task]
+    private let echoWorker Task
     private let drain Task
     private var echoCancellation Task?
     private var owner int32
-    // The drain and the decision to schedule echo cancellation each own one claim.
+    // The echo worker and the decision to schedule cancellation each own one claim.
     private var echoUsers int32 = 2
 
     shared {
         private const Drained int32 = 1
         private const TimedOut int32 = 2
+        private const EchoQueueCapacity int32 = 4
 
         private func QueueWarning(logger ILogger) {
             let _ = ThreadPool.UnsafeQueueUserWorkItem(_ -> {
@@ -36,12 +42,15 @@ internal class SdkStderrPump {
     }
 
     internal init(input Stream, echo Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask],
-                  clock TimeProvider, logger ILogger? = nil) {
+                  clock TimeProvider, logger ILogger? = nil,
+                  capture Func[ReadOnlyMemory[uint8], ReadOnlyMemory[uint8]]? = nil) {
         this.input = input
         this.echo = echo
+        this.capture = capture
         this.clock = clock
         this.logger = logger
         close = Lazy[Task](() -> Task.Run(() -> CloseInput()))
+        echoWorker = Task.Run(() -> EchoQueueOwnedAsync())
         drain = Task.Run(() -> DrainAsync())
     }
 
@@ -60,48 +69,63 @@ internal class SdkStderrPump {
     }
 
     private async func DrainAsync() Task {
-        var failure Exception? = nil
-        try { await CopyAsync(readStop.Token).ConfigureAwait(false) }
-        catch (error Exception) { failure = error }
-        finally { ReleaseEchoStop() }
+        let failure = await SdkClientConnection.CaptureFailureAsync(CopyAsync(readStop.Token)).ConfigureAwait(false)
+        lock echoQueue {
+            readsFinished = true
+            let _ = echoReady.Release()
+        }
+        await AwaitEchoOrDeadlineAsync().ConfigureAwait(false)
         let closeFailure = await AwaitCloseAsync().ConfigureAwait(false)
         readStop.Dispose()
         if Interlocked.CompareExchange(ref owner, Drained, 0) == 0 {
             ReleaseEchoStop()
-            if let error = closeFailure ?? failure { let _ = finished.TrySetException(error) }
+            if let error = closeFailure ?? failure?.SourceException { let _ = finished.TrySetException(error) }
             else { let _ = finished.TrySetResult(false) }
         }
     }
 
+    private async func AwaitEchoOrDeadlineAsync() Task {
+        let winner = await Task.WhenAny(echoWorker, echoInterrupted.Task).ConfigureAwait(false)
+        if Object.ReferenceEquals(winner, echoWorker) { await echoWorker.ConfigureAwait(false) }
+    }
+
     private async func CopyAsync(token CancellationToken) Task {
         let bytes = [8192]uint8
-        let interrupted = echoInterrupted.Task
         for !DeadlineWon() {
             token.ThrowIfCancellationRequested()
             let count = await input.ReadAsync(bytes, 0, bytes.Length, token).ConfigureAwait(false)
             if count == 0 || DeadlineWon() { return }
             let chunk = ReadOnlyMemory[uint8](bytes, 0, count)
-            let _ = Interlocked.Increment(ref echoUsers)
-            let echoWorker = Task.Run(() -> EchoAsync(chunk, echoStop.Token))
-            let settled = await Task.WhenAny(echoWorker, interrupted).ConfigureAwait(false)
-            if !Object.ReferenceEquals(settled, echoWorker) { return }
-            let failure = await echoWorker.ConfigureAwait(false)
-            if let error = failure { error.Throw() }
+            let captured = capture == nil ? ReadOnlyMemory[uint8](chunk.ToArray()) : capture.Invoke(chunk)
+            lock echoQueue {
+                if !DeadlineWon() && echoQueue.Count < EchoQueueCapacity {
+                    echoQueue.Enqueue(captured)
+                    let _ = echoReady.Release()
+                }
+            }
         }
     }
 
-    private async func EchoAsync(chunk ReadOnlyMemory[uint8], token CancellationToken) Task[ExceptionDispatchInfo?] {
-        try {
-            if !DeadlineWon() {
-                await echo.Invoke(chunk, token).ConfigureAwait(false)
+    private async func EchoQueueOwnedAsync() Task {
+        let _ = await SdkClientConnection.CaptureFailureAsync(EchoQueueAsync(echoStop.Token)).ConfigureAwait(false)
+        ReleaseEchoStop()
+    }
+
+    private async func EchoQueueAsync(token CancellationToken) Task {
+        for !DeadlineWon() {
+            await echoReady.WaitAsync(token).ConfigureAwait(false)
+            var chunk ReadOnlyMemory[uint8]
+            lock echoQueue {
+                if DeadlineWon() || (echoQueue.Count == 0 && readsFinished) { return }
+                chunk = echoQueue.Dequeue()
             }
-            return nil
-        } catch (error Exception) { return ExceptionDispatchInfo.Capture(error) }
-        finally { ReleaseEchoStop() }
+            await echo.Invoke(chunk, token).ConfigureAwait(false)
+        }
     }
 
     private func Interrupt() {
         if Interlocked.CompareExchange(ref owner, TimedOut, 0) != 0 { return }
+        lock echoQueue { echoQueue.Clear() }
         let _ = echoInterrupted.TrySetResult(true)
         echoCancellation = Task.Run(() -> CancelEcho())
         let _ = finished.TrySetResult(true)

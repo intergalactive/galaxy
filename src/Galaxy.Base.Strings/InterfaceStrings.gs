@@ -23,9 +23,13 @@ public shared class StringKeys {
     public let S13_001 string = "S13-001"
     public let S16_005 string = "S16-005"
     public let S16_006 string = "S16-006"
+    public let S16_007 string = "S16-007"
+    public let S16_008 string = "S16-008"
+    public let S16_009 string = "S16-009"
     public let S16_012 string = "S16-012"
     public let S16_021 string = "S16-021"
     public let S16_022 string = "S16-022"
+    public let S16_024 string = "S16-024"
     public let S16_029 string = "S16-029"
     public let S16_030 string = "S16-030"
     public prop S18_019 string -> "S18-019"
@@ -140,9 +144,16 @@ public shared class InterfaceStrings {
             "", []SlotBinding{SlotBinding("path", "path")}),
         StringEntry(StringKeys.S16_006, "Working directory <path> cannot be entered",
             "", []SlotBinding{SlotBinding("path", "path")}),
+        StringEntry(StringKeys.S16_007, []string{
+            "SDK protocol version mismatch: SDK supports versions <min>-<max>, but server reports version <n>",
+            "SDK protocol version mismatch: SDK supports versions <min>-<max>, but server does not report a protocol version"
+        }, "", []SlotBinding{SlotBinding("min", "min"), SlotBinding("max", "max"), SlotBinding("n", "n")}),
+        StringEntry(StringKeys.S16_008, "Runtime connection closed during startup"),
+        StringEntry(StringKeys.S16_009, "Client disconnected during session initialization"),
         StringEntry(StringKeys.S16_012, "Timeout after <n>ms waiting for a response", "", []SlotBinding{SlotBinding("n", "n")}),
         StringEntry(StringKeys.S16_021, "Feature '<feature>' is not available on this runtime", "", []SlotBinding{SlotBinding("feature", "feature")}),
         StringEntry(StringKeys.S16_022, "Experimental surfaces need the client option experimental: <fields>", "", []SlotBinding{SlotBinding("fields", "fields")}),
+        StringEntry(StringKeys.S16_024, "Runtime exited with code <n>", "", []SlotBinding{SlotBinding("n", "n")}),
         StringEntry(StringKeys.S16_029, "No runtime executable is available for <rid>; set the connection's path",
             "", []SlotBinding{SlotBinding("rid", "rid")}),
         StringEntry(StringKeys.S16_030, []string{

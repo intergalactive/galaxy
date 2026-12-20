@@ -87,6 +87,44 @@ public class ReferenceProfileTests {
     }
 
     @Fact
+    public func SharedEventEphemeralMustBeAuthoredInline() {
+        using let fixture = SchemaFixture()
+        fixture.Api["definitions"]!!["Flag"] = JsonNode.Parse("{\"type\":\"boolean\"}")
+        fixture.Save()
+        let file = "session-events.schema.json"
+        let events = Read(fixture, file)
+        events["definitions"]!!["SessionEventEnvelope"]!!["properties"]!!["ephemeral"] =
+            JsonNode.Parse("{\"$$ref\":\"api.schema.json#/definitions/Flag\"}")
+        Write(fixture, file, events)
+
+        Assert.StartsWith("SG028 $file#/definitions/SessionEventEnvelope/properties/ephemeral/$$ref:",
+            Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
+    }
+
+    @Theory
+    @InlineData("costUsd", "{\"$$ref\":\"lifecycle-diagnostics.schema.json#/definitions/Amount\"}", "$$ref")
+    @InlineData("maxSessionCostUsd", "{\"anyOf\":[{\"type\":\"null\"},{\"$$ref\":\"lifecycle-diagnostics.schema.json#/definitions/Amount\"}]}", "anyOf/1/$$ref")
+    @InlineData("costUsd", "{\"$$ref\":\"#/definitions/LocalAmount\"}", "$$ref")
+    @InlineData("state", "{\"$$ref\":\"#/definitions/LocalState\"}", "$$ref")
+    public func SpecialScalarMembersMustNotUseWrappers(wire string, member string, pointer string) {
+        using let fixture = SchemaFixture()
+        let file = "lifecycle-diagnostics.schema.json"
+        let diagnostics = Read(fixture, file)
+        diagnostics["definitions"]!!["Amount"] = JsonNode.Parse("{\"type\":\"number\"}")
+        diagnostics["definitions"]!!["State"] = JsonNode.Parse("{\"const\":\"ready\"}")
+        Write(fixture, file, diagnostics)
+        let definitions = fixture.Api["definitions"]!!
+        definitions["LocalAmount"] = JsonNode.Parse("{\"type\":\"number\"}")
+        definitions["LocalState"] = JsonNode.Parse("{\"$$ref\":\"lifecycle-diagnostics.schema.json#/definitions/State\"}")
+        definitions["Special"] = JsonNode.Parse("{\"type\":\"object\",\"properties\":{\"$wire\":$member}}")
+        fixture.Save()
+
+        let error = Assert.Single(SchemaLint.Check(fixture.Dir))
+        Assert.StartsWith("SG028 api.schema.json#/definitions/Special/properties/$wire/$pointer:", error, StringComparison.Ordinal)
+        Assert.Contains("author '$wire' inline", error, StringComparison.Ordinal)
+    }
+
+    @Fact
     public func CrossDocumentReferencesReuseTheDefiningTypeAndPreserveAuthoredStrings() {
         using let fixture = SchemaFixture()
         let reference = "session-events.schema.json#/definitions/SessionEvent"

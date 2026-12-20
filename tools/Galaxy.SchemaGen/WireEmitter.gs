@@ -433,18 +433,7 @@ internal partial class WireEmitter {
 
     private func WireLiteral(field JsonElement, anchor JsonElement?) StringLiteralResolution {
         let schema = ResolveSchema(references, field, anchor)
-        if IsRawJson(schema) {
-            return StringLiteralResolution(StringLiteralState.Absent, nil)
-        }
-        let constant = Field(schema, "const")
-        let values = Field(schema, "enum")
-        if constant.ValueKind == JsonValueKind.String {
-            return StringLiteralResolution(StringLiteralState.Literal, constant.GetString())
-        }
-        if values.ValueKind == JsonValueKind.Array && values.GetArrayLength() == 1 {
-            return StringLiteralResolution(StringLiteralState.Literal, values[0].GetString())
-        }
-        return StringLiteralResolution(StringLiteralState.Absent, nil)
+        return ProjectedStringLiteral(schema)
     }
 
     private func MemberAllowsNull(kind string, literal StringLiteralResolution, field JsonElement, anchor JsonElement?) bool ->
@@ -933,6 +922,22 @@ func ExplicitNumericRepresentation(schema JsonElement) string {
     return if annotation == "int64" { "int64" } else { "" }
 }
 
+func ProjectsMoneyMember(wire string) bool -> wire is "costUsd" or "maxSessionCostUsd"
+
+func ProjectedStringLiteral(schema JsonElement) StringLiteralResolution {
+    if !IsRawJson(schema) {
+        let constant = Field(schema, "const")
+        let values = Field(schema, "enum")
+        if constant.ValueKind == JsonValueKind.String {
+            return StringLiteralResolution(StringLiteralState.Literal, constant.GetString())
+        }
+        if values.ValueKind == JsonValueKind.Array && values.GetArrayLength() == 1 {
+            return StringLiteralResolution(StringLiteralState.Literal, values[0].GetString())
+        }
+    }
+    return StringLiteralResolution(StringLiteralState.Absent, nil)
+}
+
 func NumericRepresentation(
     references ApiReferences, site JsonElement, inheritedAnchor JsonElement?,
     branch JsonElement, branchAnchor JsonElement?, wire string
@@ -947,7 +952,7 @@ func NumericRepresentation(
             return projected
         }
     }
-    if wire is "costUsd" or "maxSessionCostUsd" {
+    if ProjectsMoneyMember(wire) {
         let types = DeclaredTypes.ForWire(references, site, inheritedAnchor) & ~DeclaredTypes.Null
         if types != 0 && (types & ~DeclaredTypes.Number) == 0 {
             return "decimal"

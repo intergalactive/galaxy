@@ -142,6 +142,9 @@ internal shared class GenerationProfile {
             }
         }
         let common = ObjectShape(references, envelope, unconditionalOnly: true, opaqueRaw: true)
+        if common.Fields.TryGetValue("ephemeral", out let ephemeral) {
+            CheckInlineMember(references, ephemeral, "ephemeral", true, errors)
+        }
         if HasEventDispatch(document, dispatch, envelope) {
             for wire in []string{"type", "data"} {
                 if !common.Fields.ContainsKey(wire) || !common.Required.Contains(wire) {
@@ -403,6 +406,12 @@ internal shared class GenerationProfile {
     }
 
     private func CheckRepresentation(references ApiReferences, node JsonElement, path string, errors List[string]) {
+        let properties = Field(node, "properties")
+        if properties.ValueKind == JsonValueKind.Object {
+            for member in properties.EnumerateObject() {
+                CheckInlineMember(references, member.Value, member.Name, ProjectsMoneyMember(member.Name), errors)
+            }
+        }
         let resolved = ResolveSchema(references, node)
         if !node.Equals(resolved) && !IsRawJson(resolved) && Field(resolved, "oneOf").ValueKind == JsonValueKind.Array &&
            Field(node, "dependentRequired").ValueKind == JsonValueKind.Object {
@@ -430,6 +439,45 @@ internal shared class GenerationProfile {
             if IsRawJson(target) || !(SchemaType(target) is "integer" or "number") {
                 Error(errors, "$path/$key", "numeric representation requires a numeric schema")
             }
+        }
+    }
+
+    private func MemberReference(field JsonElement) JsonElement? ->
+        if Field(field, "$$ref").ValueKind == JsonValueKind.String { field }
+        else { NullableReferenceArm(Field(field, "anyOf")) }
+
+    private func MemberReferencesPeer(references ApiReferences, reference JsonElement) bool {
+        var site = reference
+        let seen = HashSet[JsonElement]()
+        while seen.Add(site) {
+            if IsCrossDocumentRef(site) { return true }
+            if let target = references.Resolve(site, Field(site, "$$ref")) {
+                if !IsRawJson(target) {
+                    if let next = MemberReference(target) {
+                        site = next
+                        continue
+                    }
+                }
+            }
+            break
+        }
+        return false
+    }
+
+    private func CheckInlineMember(references ApiReferences, field JsonElement, wire string,
+                                    fixedRepresentation bool, errors List[string]) {
+        if let reference = MemberReference(field) {
+            if !fixedRepresentation {
+                if IsRawJson(field) || !MemberReferencesPeer(references, reference) { return }
+                let (branch, anchor) = ValueBranch(references, field, nil)
+                let resolved = ResolveSchema(references, branch, anchor)
+                if IsRawJson(resolved) ||
+                   (ProjectedStringLiteral(resolved).State != StringLiteralState.Literal &&
+                    ExplicitNumericRepresentation(field) == "") {
+                    return
+                }
+            }
+            Error(errors, "${references.PathOf(reference)}/$$ref", "author '$wire' inline to preserve its special generated representation")
         }
     }
 

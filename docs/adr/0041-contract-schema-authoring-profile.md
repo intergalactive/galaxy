@@ -73,6 +73,10 @@ revisions. Definitions inherit the strictest use-site stability, including
 RPC parameters and results. Persisted event uses also prevent a waiver.
 Shared integer types retain the exact integer binding used by event
 validation, including integral JSON numbers written as decimals or exponents.
+Declare the shared event envelope's `ephemeral` and the money members
+`costUsd` and `maxSessionCostUsd` inline so their generated types cannot
+be replaced by wrappers. Peer references also cannot stand in for an
+inline string literal or a member-specific numeric representation.
 
 Schema retrieval preserves the authored `$ref` strings. This rule does not
 change how `contractDigest` is computed.

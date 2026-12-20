@@ -1,15 +1,17 @@
 package Galaxy.Runtime.Host
 
 import Galaxy.Base
+import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
 import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
-import Galaxy.Base.Time
+import Galaxy.Contracts
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import System
 import System.IO
 import System.Text
+import System.Threading
 import System.Threading.Tasks
 
 internal class WrapperDiagnostic {
@@ -17,6 +19,7 @@ internal class WrapperDiagnostic {
     private let slotName string?
     private let slotValue string
     private let variant int32
+    private var prepared []StringSlot = Array.Empty[StringSlot]()
 
     internal init(id string, slotName string? = nil, slotValue string = "", variant int32 = 0) {
         Id = id
@@ -26,18 +29,13 @@ internal class WrapperDiagnostic {
     }
 
     internal func Report(stderr TextWriter) int32 {
-        let text = if let name = slotName {
-            let value = RuntimeCore.RedactDiagnostic(RuntimeHost.Process, slotValue)
-            let escaped = LaunchDiagnostic.Escape(value)
-            let safe = if escaped != value && RuntimeCore.HasRegisteredDiagnosticSecret(RuntimeHost.Process, escaped) {
-                RedactionFilter.Marker
-            } else { escaped }
-            InterfaceStrings.Format(Id, variant, []StringSlot{StringSlot(name, safe)})
-        } else {
-            InterfaceStrings.Format(Id, variant)
-        }
-        stderr.WriteLine("galaxy-runtime: " + text)
+        stderr.WriteLine(Render())
         return 1
+    }
+
+    private func Render() string {
+        let slots = if let name = slotName { []StringSlot{SafeSlot(name, slotValue)} } else { prepared }
+        return "galaxy-runtime: " + InterfaceStrings.Format(Id, variant, slots)
     }
 
     internal func ReportToProcess() int32 -> ReportUtf8(Console.OpenStandardError())
@@ -47,40 +45,109 @@ internal class WrapperDiagnostic {
         return Report(stderr)
     }
 
+    internal func ReportTo(stderr TextWriter?) int32 ->
+        if stderr == nil { ReportToProcess() } else { Report(stderr) }
+
+    internal func ReportUntil(stderr TextWriter?, clock TimeProvider, started int64, budget TimeSpan) {
+        let expired = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let cutoff = BudgetDeadline(clock, started, budget, () -> { let _ = expired.TrySetResult() })
+        try {
+            cutoff.Arm()
+            try {
+                let text = Render()
+                let _ = DedicatedThreadFactory.Start("runtime-shutdown-diagnostic", ThreadStart(() -> {
+                    try {
+                        WrapperProbe.Stage("shutdown-diagnostic")
+                        if stderr == nil {
+                            using let output = StreamWriter(Console.OpenStandardError(), UTF8Encoding(false, true), 1024, true)
+                            output.WriteLine(text)
+                        } else {
+                            stderr.WriteLine(text)
+                            stderr.Flush()
+                        }
+                    } catch (Exception) {
+                        // The decided exit code does not depend on stderr.
+                    }
+                }))
+            } catch (Exception) { }
+            expired.Task.GetAwaiter().GetResult()
+        } catch (Exception) {
+            // A deadline setup failure must not change the process exit code.
+        }
+    }
+
+    shared {
+        private func SafeSlot(name string, raw string) StringSlot {
+            let value = RuntimeCore.RedactDiagnostic(RuntimeHost.Process, raw)
+            let escaped = LaunchDiagnostic.Escape(value)
+            let safe = if escaped != value && RuntimeCore.HasRegisteredDiagnosticSecret(RuntimeHost.Process, escaped) {
+                RedactionFilter.Marker
+            } else { escaped }
+            return StringSlot(name, safe)
+        }
+
+        internal func WorkingDirectoryFailure(path string, reason string) WrapperDiagnostic {
+            let diagnostic = WrapperDiagnostic("S01-012")
+            diagnostic.prepared = []StringSlot{SafeSlot("path", path), SafeSlot("error", reason)}
+            return diagnostic
+        }
+
+        internal func ShutdownFailure(server bool, host bool) WrapperDiagnostic {
+            let diagnostic = WrapperDiagnostic("S01-011")
+            diagnostic.prepared = []StringSlot{StringSlot("boolean", if server { "true" } else { "false" }),
+                StringSlot("hostSucceeded", if host { "true" } else { "false" })}
+            return diagnostic
+        }
+    }
 }
 
 internal shared class WrapperCommand {
-    internal async func RunAsync(args []string, stdout TextWriter, stderr TextWriter? = nil) Task[int32] {
+    internal func Run(args []string, stdout TextWriter, stderr TextWriter? = nil) int32 {
         if args.Length == 1 && args[0] == "--build-identity" {
             stdout.WriteLine(BuildIdentityFormatting.ToJson())
             return 0
         }
+        let schemaInvocation = (args.Length is 1 or 2) &&
+            (args[0] == "--print-schema" || args[0].StartsWith("--print-schema=", StringComparison.Ordinal))
+        if !schemaInvocation { StandalonePlatform.RaiseFileLimitIfNeeded() }
         let (launch, diagnostic) = WrapperArguments.Parse(args)
         if diagnostic != nil {
-            return if stderr == nil { diagnostic.ReportToProcess() } else { diagnostic.Report(stderr) }
+            return Report(diagnostic, stderr)
         }
-        if let plan = launch {
-            if let dataDirectory = plan.DataDirectory {
-                let writer = stderr ?? Console.Error
-                using let clock = RuntimeClock.CreateForProcess()
-                var close Func[Task]? = nil
-                try {
-                    close = RuntimeCore.OpenStandaloneLogging(RuntimeHost.Process, dataDirectory, plan.LogDirectory,
-                        plan.LogLevel, writer, clock.Clock)
-                } catch (error Exception) {
-                    let _ = WrapperDiagnostic("S01-027", "error", error.Message, 2).Report(writer)
-                }
-                if let stop = close {
-                    // This wrapper has no server lifetime yet.
-                    try {
-                        let completion = stop()
-                        await completion.WaitAsync(TimeSpan.FromSeconds(1), clock.Clock).ConfigureAwait(false)
-                    } catch (error Exception) {
-                        let _ = WrapperDiagnostic("S01-027", "error", error.Message, 3).Report(writer)
-                    }
-                }
+        let plan = launch!!
+        if let schema = plan.Schema {
+            try {
+                using let output = StandalonePlatform.OpenStdout()
+                output.Write(if schema == "bundle" { ContractSchemaBundle.GetBundleBytes() }
+                    else { ContractSchemaBundle.GetDocumentBytes(schema) })
+                output.Flush()
+                return 0
+            } catch (error Exception) {
+                return Report(WrapperDiagnostic("S01-020", "error", error.Message), stderr)
             }
         }
-        return 0
+
+        let knobs = EnvironmentKnobRegistry.Process
+        // Stdio never authenticates with the TCP token; do not retain it in the runtime environment.
+        try { let _ = knobs.TakeConnectionToken() }
+        catch (Exception) { return Report(WrapperDiagnostic("S01-008"), stderr) }
+        if let directory = plan.WorkingDirectory {
+            try { Directory.SetCurrentDirectory(directory) }
+            catch (error Exception) { return Report(WrapperDiagnostic.WorkingDirectoryFailure(directory, error.Message), stderr) }
+        }
+        var signals ProcessSignals
+        try { signals = WrapperProbe.InstallSignals() }
+        catch (Exception) { return Report(WrapperDiagnostic("S01-021"), stderr) }
+        using let installed = signals
+        using let clock = WrapperProbe.CreateClock()
+        let runtime = StandaloneRuntime(RuntimeHost.Process, clock.Clock, stderr ?? Console.Error)
+        let serverId = WrapperProbe.StartHost(runtime, Encoding.UTF8.GetBytes(plan.ArgvJson), knobs.ReadRuntimeProcessFileLogging())
+        if serverId == 0U { return Report(WrapperDiagnostic("S01-008"), stderr) }
+        WrapperProbe.HostStarted(RuntimeHost.Process, serverId)
+        let lifetime = StdioLifetime(runtime, clock.Clock)
+        let failure = lifetime.Run(serverId, plan.Framing)
+        return if failure == nil { 0 } else { lifetime.ReportFailure(failure, stderr) }
     }
+
+    private func Report(diagnostic WrapperDiagnostic, stderr TextWriter?) int32 -> diagnostic.ReportTo(stderr)
 }

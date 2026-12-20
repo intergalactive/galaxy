@@ -416,11 +416,19 @@ public class FramedJsonRpcConnection {
 
     private async func DrainConnectionAsync(clean bool, output OutboundFrameWriter?, requests CancellationTokenSource,
         notifications NotificationWorker?, steps ConnectionTeardown, readerToken CancellationToken) Task {
+        let halfClosed = clean && steps.StdioHalfClose && output?.IsAccepting == true
+        if halfClosed {
+            // Stdin EOF leaves stdout available. Give already dispatched requests a bounded
+            // chance to reply before the connection is marked closed and requests are cancelled.
+            HandlerFinished()
+            try { await drained.Task.WaitAsync(Limits.RequestCloseGrace, timeProvider).ConfigureAwait(false) }
+            catch (TimeoutException) {}
+        }
         steps.Begin?.Invoke(clean)
         if clean { steps.Emit("peer_eof") }
         await DrainNotificationsAsync(notifications, steps).ConfigureAwait(false)
         requestCancellation = requests.CancelAsync()
-        HandlerFinished()
+        if !halfClosed { HandlerFinished() }
         if clean { await GiveRequestGraceAsync(steps).ConfigureAwait(false) }
         await (fatalCleanup ?? CleanupAsync(steps)).ConfigureAwait(false)
         steps.RejectCallbacks?.Invoke()

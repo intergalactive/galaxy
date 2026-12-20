@@ -200,14 +200,17 @@ public class ProcessScope {
     }
 
     @ProcessGlobalMutator
-    internal func ConnectionOpenTracked(serverId uint32, deliver Action[ReadOnlyMemory[uint8]]?) uint32 {
+    internal func ConnectionOpenTracked(serverId uint32, deliver Action[ReadOnlyMemory[uint8]]?,
+                                        transport ConnectionTransport = ConnectionTransport.InProcess,
+                                        framing FramingKind = FramingKind.ContentLength,
+                                        inputEnded Action? = nil, completed Action? = nil) uint32 {
         if deliver == nil || ManagedConnection.InCallback { return 0U }
         guard let engine = FindServer(serverId) else { return 0U }
         try {
             lock engine.SessionGate {
-                let connection = engine.OpenConnection(authenticated: true, transport: ConnectionTransport.InProcess)
+                let connection = engine.OpenConnection(authenticated: true, transport: transport)
                 try {
-                    let entry = ManagedConnection(connection, deliver)
+                    let entry = ManagedConnection(connection, deliver, framing, inputEnded, completed)
                     if !managed.TryAdd(connection.ConnectionId, entry) {
                         throw InvalidOperationException("Managed connection id already exists.")
                     }
@@ -227,10 +230,38 @@ public class ProcessScope {
         return Task.FromResult(false)
     }
 
+    internal func ConnectionCompleteInput(id uint32) { FindManaged(id)?.CompleteInput() }
+
     internal func ConnectionCloseAsync(id uint32) Task[bool] -> ReportCloseAsync(id, false, Limits.CAbiCloseQuiesceTimeout)
 
     internal func ConnectionCloseAndWaitAsync(id uint32, timeoutMs uint32) Task[bool] ->
         ReportCloseAsync(id, true, TimeSpan.FromMilliseconds(timeoutMs))
+
+    internal async func ShutdownInProcessAsync(serverId uint32, connectionId uint32,
+                                               closeSessions Func[Task], requestShutdown Func[Task]) Task[bool] {
+        if ManagedConnection.InCallback { return false }
+        let sessionsClosed = await TryEmbeddingStageAsync(closeSessions).ConfigureAwait(false)
+        let shutdownRequested = await TryEmbeddingStageAsync(requestShutdown).ConfigureAwait(false)
+        let drained = await TryEmbeddingStageAsync(() -> DrainTrackedConnectionAsync(connectionId)).ConfigureAwait(false)
+        let hostStopped = await HostShutdownAsync(serverId).ConfigureAwait(false)
+        return sessionsClosed && shutdownRequested && drained && hostStopped
+    }
+
+    private async func DrainTrackedConnectionAsync(connectionId uint32) Task {
+        while FindManaged(connectionId) != nil {
+            let closed = await ConnectionCloseAndWaitAsync(connectionId, 1000U).ConfigureAwait(false)
+            if closed { break }
+        }
+    }
+
+    private async func TryEmbeddingStageAsync(stage Func[Task]) Task[bool] {
+        try {
+            await stage.Invoke().ConfigureAwait(false)
+            return true
+        } catch (Exception) {
+            return false
+        }
+    }
 
     private func FindManaged(id uint32) ManagedConnection? -> managed.GetValueOrDefault(id)
 

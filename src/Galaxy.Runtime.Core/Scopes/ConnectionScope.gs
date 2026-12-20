@@ -224,6 +224,7 @@ internal class ConnectionScope : IDisposable {
                     Cleanup: CleanupAsync, CreateCleanupOwner: Engine.CreateOwnedTaskScope,
                     OwnCleanup: completion -> { cleanupCompletion = completion },
                     RejectCallbacks: CloseCallbackInput, PreserveWriterDrain: preserveWriterDrain,
+                    StdioHalfClose: Transport == ConnectionTransport.Stdio,
                     Complete: FinishTransportClose, Report: report, EnterWriterContext: Engine.HostEvents.EnterOrigin,
                     ReportBestEffortFailure: Engine.HostEvents.ReportOutboundFailure
                 }, reader.Token).ConfigureAwait(false)

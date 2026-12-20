@@ -1,5 +1,21 @@
 # Runtime logging and diagnostics
 
+## Standalone stdio
+
+Launch `galaxy-runtime --stdio --data-dir /absolute/private/path` and send a
+framed `connect` request on stdin. Stdout carries only protocol frames, with
+no readiness line. Content-Length is the default; use `--framing ndjson`
+to select newline-delimited JSON. Use `-C <dir>` to set the working directory.
+
+Close stdin or send `runtime.shutdown` to stop the server. After flushing
+the shutdown reply, it exits within five seconds even if stdin remains open.
+A clean exit returns `0`; launch, transport or shutdown failures return `1`
+and report diagnostics on stderr. `--print-schema <name>` instead writes the
+embedded schema bytes and exits without starting a server. Names are `api`,
+`session-events`, `lifecycle-diagnostics` and `bundle`.
+
+## Logging
+
 Runtime log records are redacted before delivery. Registered secrets and URL
 credentials are replaced with `******`. Standalone clients do not receive raw
 log records on the protocol connection; stdout is reserved for protocol output.

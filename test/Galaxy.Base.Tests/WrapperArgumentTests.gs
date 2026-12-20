@@ -354,6 +354,26 @@ public class WrapperArgumentTests {
     }
 
     @Fact
+    public async func NormalBuildRejectsClockHookBeforeServingStdio() Task {
+        using let temp = TestTempDirectory("wrapper-clock-disabled")
+        let run = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+        run.Arguments.Add(typeof(WrapperCommand).Assembly.Location)
+        run.Arguments.Add("--data-dir")
+        run.Arguments.Add(PrivateDataDirectory(temp))
+        run.EnvironmentVariables[RuntimeClock.HookEnvironmentVariable] = ""
+        let ordinary = await ChildProcessRunner.RunAsync(run).WaitAsync(TestLiveness.Watchdog)
+        Assert.Equal(0, ordinary.ExitCode)
+        Assert.Empty(ordinary.StderrUtf8)
+
+        run.EnvironmentVariables[RuntimeClock.HookEnvironmentVariable] = "127.0.0.1:1;unsupported"
+        let rejected = await ChildProcessRunner.RunAsync(run).WaitAsync(TestLiveness.Watchdog)
+        Assert.NotEqual(0, rejected.ExitCode)
+        Assert.Empty(rejected.StdoutBytes)
+        Assert.Contains("NotSupportedException", rejected.StderrUtf8, StringComparison.Ordinal)
+        Assert.Contains(RuntimeClock.HookEnvironmentVariable, rejected.StderrUtf8, StringComparison.Ordinal)
+    }
+
+    @Fact
     public async func TestBuildAdvancesClockAndFiresNamedFaultWhileNormalBuildOmitsHooks() Task {
         Assert.Null(typeof(WrapperCommand).Assembly.GetType("Galaxy.Runtime.Host.WrapperTestHooks"))
         Assert.Null(typeof(RuntimeClock).Assembly.GetType("Galaxy.Base.Time.TestClockHookClient"))
@@ -398,7 +418,7 @@ public class WrapperArgumentTests {
         Assert.Equal(id, diagnostic!!.Id)
         using let stdout = StringWriter()
         using let stderr = StringWriter()
-        Assert.Equal(1, WrapperCommand.RunAsync(args, stdout, stderr).GetAwaiter().GetResult())
+        Assert.Equal(1, WrapperCommand.Run(args, stdout, stderr))
         Assert.Empty(stdout.ToString())
         Assert.Equal("galaxy-runtime: $expected" + Environment.NewLine, stderr.ToString())
     }

@@ -28,19 +28,36 @@ internal class ManagedConnection {
     private var draining bool
     private var fenced bool
 
-    internal init(connection ConnectionScope, callback Action[ReadOnlyMemory[uint8]]) {
+    internal init(connection ConnectionScope, callback Action[ReadOnlyMemory[uint8]], framing FramingKind,
+                  inputEnded Action?, completed Action?) {
         clock = connection.Engine.Clock
         deliver = callback
-        let pipe = Pipe(PipeOptions(pauseWriterThreshold: int64.MaxValue, resumeWriterThreshold: int64.MaxValue - 1L))
+        // Both stdio codecs consume scanned prefixes, even for frames larger than this window.
+        let pause = connection.Transport == ConnectionTransport.Stdio ? 1048576L : int64.MaxValue
+        let resume = connection.Transport == ConnectionTransport.Stdio ? 524288L : pause - 1L
+        let pipe = Pipe(PipeOptions(pauseWriterThreshold: pause, resumeWriterThreshold: resume))
         input = pipe.Writer
-        let running = connection.RunFramedAsync(pipe.Reader, FramingKind.ContentLength, InProcessFrameSink(Deliver),
-            clock, RuntimeInputEnded, CancellationToken.None, onInputEnd: RuntimeInputEnded, onWriter: BindWriter,
+        let end Action = () -> {
+            inputEnded?.Invoke()
+            RuntimeInputEnded()
+        }
+        let running = connection.RunFramedAsync(pipe.Reader, framing, InProcessFrameSink(Deliver),
+            clock, end, CancellationToken.None, onInputEnd: end, onWriter: BindWriter,
             preserveWriterDrain: PreserveDrain)
         running.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {
             let _ = running.Exception
             RuntimeInputEnded()
             lock gate { if writer == nil { FenceLocked() } }
+            completed?.Invoke()
         })
+    }
+
+    internal func CompleteInput() {
+        lock gate {
+            if phase != ManagedConnectionPhase.Open { return }
+            draining = true
+            EndInputLocked()
+        }
     }
 
     internal async func WriteAsync(bytes ReadOnlyMemory[uint8]) Task[bool] {
@@ -48,7 +65,7 @@ internal class ManagedConnection {
         lock gate {
             if phase != ManagedConnectionPhase.Open { return false }
             guard let active = input else { return false }
-            // The input pipe uses asynchronous reader continuations and does not backpressure producers.
+            // The pipe schedules asynchronous reader continuations outside this gate.
             flush = active.WriteAsync(bytes)
         }
         let result = await flush.ConfigureAwait(false)

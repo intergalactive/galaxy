@@ -159,6 +159,7 @@ internal sealed class ServerShutdown {
     // Both attempt publication and session adoption use the routing gate.
     private var current Attempt?
     private let replyFlushed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private var standaloneReplyObserver Action[int64]?
     internal prop ReplyFlushed Task -> replyFlushed.Task
 
     internal init(engine EngineScope) { this.engine = engine }
@@ -189,7 +190,16 @@ internal sealed class ServerShutdown {
 
     internal prop CurrentAttemptLocked Attempt? -> current
 
-    internal func MarkReplyFlushed() { let _ = replyFlushed.TrySetResult() }
+    internal func ObserveStandaloneReply(observer Action[int64]) {
+        if Interlocked.CompareExchange(ref standaloneReplyObserver, observer, nil) != nil {
+            throw InvalidOperationException("The standalone shutdown reply already has an observer.")
+        }
+    }
+
+    internal func MarkReplyFlushed() {
+        let timestamp = engine.Clock.GetTimestamp()
+        if replyFlushed.TrySetResult() { Volatile.Read(in standaloneReplyObserver)?.Invoke(timestamp) }
+    }
 
     private async func RunAsync(token CancellationToken) Task {
         let host = engine.Process.SessionHost

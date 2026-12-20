@@ -1,0 +1,31 @@
+package Galaxy.Runtime.Host
+
+import Galaxy.Base.Protocol
+import Galaxy.Base.Time
+import Galaxy.Runtime.Core
+import System
+import System.Threading.Tasks
+
+internal shared class WrapperProbe {
+    internal func CreateClock() RuntimeClockScope -> RuntimeClock.CreateForProcess()
+    internal func InstallSignals() ProcessSignals -> ProcessSignals()
+    internal func StartHost(runtime StandaloneRuntime, argv ReadOnlyMemory[uint8], fileLogging bool) uint32 ->
+        runtime.HostStartWithOptions(argv, fileLogging)
+    internal func OpenConnection(runtime StandaloneRuntime, serverId uint32, framing FramingKind,
+                                 deliver Action[ReadOnlyMemory[uint8]], replyFlushed Action[int64],
+                                 inputEnded Action, completed Action) uint32 ->
+        runtime.ConnectionOpenTracked(serverId, framing, deliver, replyFlushed, inputEnded, completed)
+    internal func BeforeRead() { }
+    internal func BeforeFirstRead() { }
+    internal func BeforeWrite() { }
+    internal func WriteInputAsync(runtime StandaloneRuntime, connectionId uint32, bytes ReadOnlyMemory[uint8]) Task[bool] ->
+        runtime.ConnectionWriteAsync(connectionId, bytes)
+    internal func CloseConnectionAsync(runtime StandaloneRuntime, connectionId uint32, interval uint32, clock TimeProvider) Task[bool] ->
+        runtime.ConnectionCloseAndWaitAsync(connectionId, interval)
+    internal func ServerShutdownArmed() { }
+    internal func HostShutdownWaitStarted() { }
+    internal func FinalizeHostAsync(runtime StandaloneRuntime, serverId uint32) Task[bool] ->
+        runtime.HostShutdownAsync(serverId)
+    internal func Stage(stage string) { }
+    internal func HostStarted(process ProcessScope, serverId uint32) { }
+}

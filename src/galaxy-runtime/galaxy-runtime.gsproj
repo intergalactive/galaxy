@@ -5,6 +5,7 @@
     <AssemblyName>galaxy-runtime</AssemblyName>
     <RootNamespace>Galaxy.Runtime.Host</RootNamespace>
     <GalaxyNativeEntryPoint>true</GalaxyNativeEntryPoint>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
@@ -13,6 +14,7 @@
 
   <ItemGroup Condition="'$(_GalaxyTestHooksEffective)' == 'true'">
     <Compile Remove="Program.gs" />
+    <Compile Remove="WrapperProbe.Disabled.gs" />
   </ItemGroup>
   <ItemGroup Condition="'$(_GalaxyTestHooksEffective)' != 'true'">
     <Compile Remove="Program.TestHooks.gs" />

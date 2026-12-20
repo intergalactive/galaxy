@@ -1,0 +1,91 @@
+# ADR-0052: Standalone stdio executable
+
+- **Status:** Accepted
+- **Date:** 2026-12-19
+
+## Context
+
+The executable owns the standard streams and process lifetime. The library
+owns launch validation, the engine, framing, request dispatch and shutdown
+work. An embedded host must not inherit the executable's exit policy.
+
+## Decision
+
+- A schema-only invocation copies the embedded bytes without starting a host.
+  Server startup validates arguments, removes the connection token from the
+  native and managed environments, applies `-C` and registers process signals
+  before starting the host. Stdio does not use a connection token. The host
+  owns the staged stderr and opt-in file sinks for the whole serving lifetime.
+- The main thread supervises a background `runtime-stdio` thread reading 64 KiB
+  chunks. The tracked connection uses the engine's existing ordered writer for
+  both Content-Length and NDJSON. The writer emits only frames and records I/O
+  failures for the supervisor; no readiness line or diagnostic goes to
+  stdout. Use a raw borrowed descriptor on Unix to observe broken pipes.
+  On Windows duplicate redirected stdout to an unbuffered binary file stream.
+  Stdio pauses input handoff at 1 MiB of unread pipe data and resumes below
+  512 KiB; the codecs consume prefixes of larger frames. Stdin EOF completes
+  input without sealing output. Give dispatched requests up to 25 ms to reply
+  before starting normal connection teardown. The framed connection drains
+  pending replies and wakes the supervisor on completion, even if stdin
+  remains open after a fatal framing fault.
+- Unix `SIGINT`/`SIGTERM` handlers suppress the default action and set a flag.
+  A native Windows console handler handles Ctrl-C, Ctrl-Break and Close the
+  same way. The main thread polls at most every 250 ms and gives the reader
+  another 250 ms on a signal. A blocked reader does not own process lifetime.
+- Reuse tracked close-and-wait in one-second attempts up to 30 seconds; always
+  run server shutdown, latch on failure, and finalize the host. The server
+  worker owns its ordinary 30-second budget and five-second cancellation
+  drain. A successfully flushed `runtime.shutdown` reply instead stamps one
+  monotonic five-second deadline for all remaining steps and immediately
+  stops stdio input. Host finalization and the blocking diagnostic write
+  run off the supervising thread. End teardown waits at the start of the
+  diagnostic slice and use native process exit at the five-second deadline
+  without changing inherited stream modes or waiting for pending I/O.
+  The in-process host has no process-exit deadline.
+- S01-011 delivery is guaranteed when stderr is writable and the handoff runs within the reserved final 100 ms; if teardown is starved past that window, or the pipe is full, delivery is best-effort and the exit deadline wins.
+- On Linux and macOS, read the current file limits and raise the soft limit
+  only if below the target. Linux glibc builds may already raise it during
+  .NET initialization, but musl builds can leave it unchanged. Binary
+  search when Darwin rejects higher values. Use 2²⁰ for an unlimited hard limit.
+
+## Alternatives considered
+
+Using `Console.CancelKeyPress` alone would miss Windows console Close.
+Running teardown in a signal handler would violate its flag-only contract
+and could deadlock against interrupted work. `Console.Out` is a text stream,
+and Unix's console byte stream suppresses broken-pipe errors. Implementing
+another writer or dispatch loop would split protocol ownership and ordering.
+Giving each shutdown phase a fresh deadline would violate the process-exit
+bound. Unconditionally setting the descriptor limit would duplicate the CLR's
+initialization and miss Darwin's per-process ceiling.
+
+## Spec gaps and conservative choices
+
+- No overall host-finalization timeout is specified for stdin EOF, SIGINT,
+  or SIGTERM without a flushed `runtime.shutdown` reply. The 30-second
+  server-shutdown timeout and five-second cancellation drain do not apply
+  to host finalization. A hung finalizer can therefore keep the process
+  alive on these paths. Keep the specified shutdown sequence rather than
+  choosing a cutoff for it
+  ([#168](https://github.com/intergalactive/galaxy/issues/168)).
+- Windows console Close uses a flag-only handler.
+  [Windows terminates the process when the console Close callback
+  returns](https://learn.microsoft.com/windows/console/handlerroutine#remarks).
+  Cleanup on console Close is best-effort. Ctrl-C and Ctrl-Break do not
+  have this constraint ([#150](https://github.com/intergalactive/galaxy/issues/150)).
+- The S01-022 worker-failure diagnostic names TCP even for a stdio reader
+  failure. Keep the exact catalog text rather than adding a variant
+  ([#149](https://github.com/intergalactive/galaxy/issues/149)).
+- A fatal framing fault that successfully drains is reported by the final
+  protocol error frame, not a second stderr diagnostic. Exit 0 if teardown
+  succeeds. A write failure or a connection that does not drain still fails
+  the transport.
+- Ungated stdio accepts `runtime.shutdown` before `connect`; admission before the handshake remains open in [#152](https://github.com/intergalactive/galaxy/issues/152).
+- The full-pipe regression is Linux-only: the fixture cannot reliably establish a pending synchronous inherited-pipe write on Windows without changing the handle.
+
+## Consequences
+
+Stdin EOF, an I/O failure, a process signal, or a flushed shutdown reply
+all release the host through the same ordered path. Test builds inject
+faults and advance the same clock used by the wrapper and engine; ordinary
+builds contain no fault switches or observer endpoint.

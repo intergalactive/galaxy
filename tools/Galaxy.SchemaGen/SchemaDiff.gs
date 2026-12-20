@@ -79,17 +79,32 @@ internal class SchemaDiffEngine {
             groups.UnionWith(CompatSchemaIndex.ApiGroupNames(baseRoot, remote))
             groups.UnionWith(CompatSchemaIndex.ApiGroupNames(candRoot, remote))
         }
-        AddUses(baseRoot, baseUses, groups, persisted)
-        AddUses(candRoot, candUses, groups, persisted)
         if SchemaBundle.IsBundleSchema(file) {
-            if let events = baseBundle.SessionEvents { AddPersistedUses(events, baseUses) }
-            if let events = candidateBundle.SessionEvents { AddPersistedUses(events, candUses) }
+            AddBundleUses(baseBundle, baseUses)
+            AddBundleUses(candidateBundle, candUses)
+        } else {
+            AddUses(baseRoot, baseUses, groups, persisted)
+            AddUses(candRoot, candUses, groups, persisted)
         }
         let policy = DocumentProof(this, file, baseUses, candUses, persisted, bumped, remoteIncrease)
         policy.CompareRoot(baseRoot, candRoot, groups)
     }
 
-    private func AddUses(root JsonElement, uses CompatUseSites, groups HashSet[string], persisted bool) {
+    private func AddBundleUses(bundle CompatSchemaSet, uses CompatUseSites) {
+        let noGroups = Array.Empty[string]()
+        if let events = bundle.SessionEvents {
+            AddUses(events, uses, noGroups, true)
+            AddPersistedUses(events, uses)
+        }
+        if let api = bundle.Api {
+            AddUses(api, uses, CompatSchemaIndex.ApiGroupNames(api, false), false)
+        }
+        if let diagnostics = bundle.LifecycleDiagnostics {
+            AddUses(diagnostics, uses, noGroups, false)
+        }
+    }
+
+    private func AddUses(root JsonElement, uses CompatUseSites, groups IEnumerable[string], persisted bool) {
         let excluded = HashSet[string](groups, StringComparer.Ordinal)
         if persisted {
             let _ = excluded.Add("events")

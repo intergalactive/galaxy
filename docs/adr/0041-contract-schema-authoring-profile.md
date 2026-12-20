@@ -64,12 +64,13 @@ for bundle references.
 Lint reports the file and JSON Pointer for unresolved references, other
 reference forms (including `#/$defs/...`, named fragments, and nested
 pointers), and any `$id`, `$anchor`, `$recursiveRef`, or `$recursiveAnchor`.
-Each definition name occurs at most once across the three bundled
-documents, and generated references use the type from the defining
-document. `x-raw-json` changes typing, not reference resolution.
-The compatibility gate follows persisted event references across the
-bundle in both revisions. A breaking change to a type used by persisted
-events cannot be waived just because its definition lives in another document.
+A definition name cannot appear in more than one bundled document. Lint
+checks both the `definitions` and `$defs` maps. Generated references use
+the type from the defining document. `x-raw-json` changes typing, not
+reference resolution.
+The compatibility gate follows references across the bundle in both
+revisions. Definitions inherit the strictest use-site stability, including
+RPC parameters and results. Persisted event uses also prevent a waiver.
 
 Schema retrieval preserves the authored `$ref` strings. This rule does not
 change how `contractDigest` is computed.

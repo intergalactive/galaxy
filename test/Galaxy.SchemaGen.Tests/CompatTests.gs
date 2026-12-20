@@ -132,6 +132,28 @@ public class CompatTests {
     }
 
     @Theory
+    @InlineData("params", "stable")
+    @InlineData("result", "stable")
+    @InlineData("result", "experimental")
+    public func CrossDocumentDefinitionsInheritRpcUseStability(member string, stability string) {
+        using let pair = CompatFixturePair()
+        let target = "{\"type\":\"object\",\"properties\":{\"value\":" +
+            "{\"$$ref\":\"lifecycle-diagnostics.schema.json#/definitions/Payload\"}}}"
+        let api = Api(if member == "params" { target } else { "{}" }, if member == "result" { target } else { "{}" })
+            .Replace("\"stable\"", "\"$stability\"")
+        pair.Change("api.schema.json", api, api)
+        let diagnostics = "{\"definitions\":{\"Payload\":{\"x-stability\":\"experimental\",\"type\":\"string\"}}}"
+        pair.Change("lifecycle-diagnostics.schema.json", diagnostics, diagnostics.Replace("\"string\"", "\"integer\""))
+
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        let finding = Assert.Single(report.Findings)
+        Assert.Equal("lifecycle-diagnostics.schema.json", finding.File)
+        Assert.Equal("/definitions/Payload/type", finding.Path)
+        Assert.Equal(stability == "experimental", finding.Waived)
+    }
+
+    @Theory
     @InlineData(true, true)
     @InlineData(true, false)
     @InlineData(false, true)

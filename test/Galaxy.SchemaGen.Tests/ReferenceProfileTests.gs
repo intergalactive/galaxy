@@ -68,6 +68,24 @@ public class ReferenceProfileTests {
             Assert.Single(SchemaLint.Check(fixture.Dir)), StringComparison.Ordinal)
     }
 
+    @Theory
+    @InlineData("$$defs", "definitions")
+    @InlineData("definitions", "$$defs")
+    public func BundleDefinitionNamesMustBeUniqueAcrossBothMaps(apiMap string, diagnosticsMap string) {
+        using let fixture = SchemaFixture()
+        if fixture.Api[apiMap] == nil { fixture.Api[apiMap] = JsonObject() }
+        fixture.Api[apiMap]!!["Shared"] = JsonNode.Parse("{\"type\":\"string\"}")
+        fixture.Save()
+        let diagnostics = Read(fixture, "lifecycle-diagnostics.schema.json")
+        if diagnostics[diagnosticsMap] == nil { diagnostics[diagnosticsMap] = JsonObject() }
+        diagnostics[diagnosticsMap]!!["Shared"] = JsonNode.Parse("{\"type\":\"string\"}")
+        Write(fixture, "lifecycle-diagnostics.schema.json", diagnostics)
+
+        let error = Assert.Single(SchemaLint.Check(fixture.Dir))
+        Assert.StartsWith("SG026 lifecycle-diagnostics.schema.json#/$diagnosticsMap/Shared:", error, StringComparison.Ordinal)
+        Assert.Contains("api.schema.json#/$apiMap/Shared", error, StringComparison.Ordinal)
+    }
+
     @Fact
     public func CrossDocumentReferencesReuseTheDefiningTypeAndPreserveAuthoredStrings() {
         using let fixture = SchemaFixture()

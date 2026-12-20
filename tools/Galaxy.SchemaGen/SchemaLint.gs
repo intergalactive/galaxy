@@ -72,7 +72,7 @@ internal class SchemaInputs {
 
         let rules = SchemaRules(Errors, References, true)
         var apiRules ApiRules? = nil
-        let definitionOwners = Dictionary[string, string](StringComparer.Ordinal)
+        let definitionOwners = Dictionary[string, (string, string)](StringComparer.Ordinal)
         for name in []string{"api.schema.json", "session-events.schema.json", "lifecycle-diagnostics.schema.json", "remote.schema.json"} {
             if name == "remote.schema.json" && !File.Exists(Path.Combine(schemaDir, name)) {
                 continue
@@ -89,10 +89,20 @@ internal class SchemaInputs {
             if !schema.TryGetProperty("$$schema", out _) {
                 Errors.Add("SG002 $path/$$schema: expected ${SchemaRules.Draft201909}.")
             }
-            if SchemaBundle.IsBundleSchema(name) && Field(schema, "definitions").ValueKind == JsonValueKind.Object {
-                for item in Field(schema, "definitions").EnumerateObject() {
-                    if !definitionOwners.TryAdd(item.Name, name) {
-                        Errors.Add("SG026 $path/definitions/${SchemaRules.Escape(item.Name)}: definition '${item.Name}' is also declared in ${definitionOwners[item.Name]}.")
+            if SchemaBundle.IsBundleSchema(name) {
+                for key in []string{"definitions", "$$defs"} {
+                    let definitions = Field(schema, key)
+                    if definitions.ValueKind != JsonValueKind.Object { continue }
+                    for item in definitions.EnumerateObject() {
+                        let location = "$path/$key/${SchemaRules.Escape(item.Name)}"
+                        if definitionOwners.TryGetValue(item.Name, out let owner) {
+                            let (ownerName, ownerLocation) = owner
+                            if ownerName != name {
+                                Errors.Add("SG026 $location: definition '${item.Name}' is also declared at $ownerLocation.")
+                            }
+                        } else {
+                            definitionOwners.Add(item.Name, (name, location))
+                        }
                     }
                 }
             }

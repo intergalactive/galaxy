@@ -95,7 +95,7 @@ production query, YAML, or session throughput.
 
 ## Method
 
-Use the [S11 runner matrix](../../.github/workflows/spike-s11.yml) and
+Use the S11 entry in [Toolchain checks](../../.github/workflows/toolchain-checks.yml) and
 [ADR-0038](../../docs/adr/0038-s7-sidecar-build-form-measurements.md).
 The benchmark runs the combined apphost in S11 mode with `--db :memory:` and sends a
 `Content-Length` JSON-RPC `ping`. An exact `pong` response marks connection.

@@ -30,6 +30,8 @@ class SchemaGatePushTests(unittest.TestCase):
             self.commit(repo)
         self.before = self.git(self.origin, "rev-parse", "HEAD")
         (self.checkout / "README.md").write_text("Only docs changed since the rewritten tip's parent.")
+        (self.checkout / "ci").mkdir()
+        (self.checkout / "ci/classify_changes.py").write_bytes((ROOT / "ci/classify_changes.py").read_bytes())
         self.commit(self.checkout)
         self.git(self.checkout, "remote", "add", "origin", self.origin.as_uri())
 
@@ -82,17 +84,32 @@ class SchemaGatePushTests(unittest.TestCase):
 
 
 class CheckpointSchemaEvidenceTests(unittest.TestCase):
-    def test_successful_schema_job_without_evidence_cannot_pass_full_checkpoint(self):
+    def require_results(self, **overrides):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         gate = workflow.split("      - name: Require CI results\n", 1)[1]
         script = dedent(gate.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0])
+        env = dict(os.environ, CHANGES_RESULT="success", BUILD_RESULT="success",
+                   SCHEMA_RESULT="success", RUN_PRODUCT_MATRIX="true", OS_RESULT="success",
+                   VERDICTS_RESULT="success", WIRE_RESULT="success", RUN_WIRE="true",
+                   RELEASE_TAG="false", SCHEMA_CHECKPOINT_VERIFIED="true")
+        return subprocess.run(["bash", "-e", "-c", script], env=env | overrides, timeout=30).returncode == 0
+
+    def test_successful_schema_job_without_evidence_cannot_pass_full_checkpoint(self):
         for verified in ("", "false", "true"):
             with self.subTest(verified=verified):
-                env = dict(os.environ, CHANGES_RESULT="success", BUILD_RESULT="success",
-                           SCHEMA_RESULT="success", RUN_PRODUCT_MATRIX="true",
-                           SCHEMA_CHECKPOINT_VERIFIED=verified)
-                result = subprocess.run(["bash", "-e", "-c", script], env=env, timeout=30)
-                self.assertEqual(verified == "true", result.returncode == 0)
+                self.assertEqual(verified == "true", self.require_results(SCHEMA_CHECKPOINT_VERIFIED=verified))
+
+    def test_gate_requires_each_selected_job_even_when_skipped_or_cancelled(self):
+        for job in ("CHANGES_RESULT", "BUILD_RESULT", "OS_RESULT", "SCHEMA_RESULT", "WIRE_RESULT", "VERDICTS_RESULT"):
+            for result in ("failure", "cancelled", "skipped"):
+                with self.subTest(job=job, result=result):
+                    self.assertFalse(self.require_results(**{job: result}))
+
+    def test_gate_allows_classified_docs_only_skips_but_requires_verdicts(self):
+        docs = dict(RUN_PRODUCT_MATRIX="false", BUILD_RESULT="skipped", OS_RESULT="skipped",
+                    SCHEMA_RESULT="skipped", RUN_WIRE="false", WIRE_RESULT="skipped")
+        self.assertTrue(self.require_results(**docs))
+        self.assertFalse(self.require_results(**docs, VERDICTS_RESULT="failure"))
 
 
 class SchemaWaiverTests(unittest.TestCase):

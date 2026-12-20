@@ -158,5 +158,5 @@ dotnet run --project tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj -c Release
   --repo-root . --check-workflow .github/workflows/ci.yml --check-workflow .github/workflows/spike.yml
 ```
 
-[The workflow](../../.github/workflows/spike-s8.yml) invokes the common test
+The S8 entry in [Toolchain checks](../../.github/workflows/toolchain-checks.yml) invokes the common test
 matrix. No CI verdict or hosted-run evidence is claimed.

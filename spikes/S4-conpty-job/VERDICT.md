@@ -8,7 +8,7 @@
 Both native Windows jobs passed all 21 tests at `dd339ce`. The seven Windows
 scenarios each exercised a trimmed JIT executable and a NativeAOT executable.
 The run's separate verdict check failed because this evidence file was not
-yet present. The [Windows-only workflow](../../.github/workflows/spike-s4.yml)
+yet present. The Windows-only entry in [Toolchain checks](../../.github/workflows/toolchain-checks.yml)
 excludes the other six targets.
 
 ## Target verdicts

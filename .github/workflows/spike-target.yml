@@ -1,4 +1,4 @@
-name: Spike Target
+name: Toolchain target
 
 on:
   workflow_call:
@@ -37,6 +37,7 @@ env:
 
 jobs:
   execute:
+    name: Run check
     if: ${{ inputs.enabled }}
     runs-on: ${{ fromJSON(inputs.target).runner }}
     timeout-minutes: ${{ inputs.benchmark_s11 && 25 || 20 }}
@@ -81,14 +82,23 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang zlib1g-dev
 
+      - name: Install Secret Service keyring prerequisites
+        if: ${{ inputs.spike_id == 'S5' && fromJSON(inputs.target).os_family == 'linux' }}
+        run: sudo apt-get install -y dbus-x11 gnome-keyring libsecret-1-0 libsecret-tools libglib2.0-bin
+
       - name: Run spike and emit JSON result (Unix)
         if: ${{ !fromJSON(inputs.target).alpine && fromJSON(inputs.target).os_family != 'windows' }}
         shell: bash
+        env:
+          S5_SECRET_TOOL: ${{ fromJSON(inputs.target).os_family == 'linux' && '1' || '0' }}
         run: |
           set -euo pipefail
           mkdir -p artifacts/spike-results artifacts/spike-trx
           if [[ "$BENCHMARK_S11" == "true" ]]; then
             export S11_RELEASE_AOT_EVIDENCE="$PWD/artifacts/s7-aot"
+          fi
+          if [[ "$SPIKE_ID" == "S5" ]]; then
+            export GALAXY_S5_REQUIRE_KEYRING_DAEMON=1 GALAXY_S5_REQUIRE_SECRET_TOOL="$S5_SECRET_TOOL"
           fi
           start_sec="$(date -u +%s)"
           status="not-run"
@@ -206,6 +216,11 @@ jobs:
             -e HOST_GID="$HOST_GID" \
             "$CONTAINER_IMAGE" sh -eux <<'CONTAINER_EOF'
           apk add --no-cache bash curl git clang lld build-base zlib-dev openssl-dev icu-libs krb5-libs libgcc libintl libssl3 libstdc++ zlib
+          if [ "$SPIKE_ID" = "S5" ]; then
+            apk add --no-cache dbus gnome-keyring libsecret glib
+            dbus-uuidgen --ensure
+            export GALAXY_S5_REQUIRE_KEYRING_DAEMON=1 GALAXY_S5_REQUIRE_SECRET_TOOL=1
+          fi
           curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --version 11.0.101 --install-dir /usr/local/dotnet
           export DOTNET_ROOT=/usr/local/dotnet
           export PATH="/usr/local/dotnet:$PATH"

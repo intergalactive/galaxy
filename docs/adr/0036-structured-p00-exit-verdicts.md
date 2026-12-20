@@ -48,3 +48,10 @@ from satisfying the gate.
 Owners must update the JSON and human table together. A missing row or status
 mismatch fails the preflight. A passing preflight is not itself a recorded
 checkpoint.
+
+## Amendment — 2026-12-19
+
+[ADR-0054](0054-ci-gate-phase-exit-and-scheduled-failures.md) keeps the
+structured verdict check in CI on every non-tag run, including lightweight
+PRs. The dispatchable Phase exit workflow reuses that check from CI rather
+than rebuilding it. The verdict format and acceptance rules are unchanged.

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Compile-only check for the spike projects, including their tests, which
 # reference product code and shared test helpers. Spike verdicts depend on the
-# toolchain, so their workflows run only on spike or toolchain changes
-# (ADR-0042). This build catches a product or shared-helper change that breaks
+# toolchain, so their checks run on relevant PRs, weekly, or by dispatch
+# (ADR-0054). This build catches a product or shared-helper change that breaks
 # a spike's compile, without running the spike matrices.
 # GalaxySpikeCompileOnly skips post-build publishing steps in spike projects.
 set -euo pipefail

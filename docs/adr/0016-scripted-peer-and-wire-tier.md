@@ -137,12 +137,12 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
   recovery is exhausted, new calls report `recoveryFailed`. A pending step can
   receive a cancellation during recovery; the driver sends it after the request
   and only on the connection that owns that request.
-- Add a lightweight `conformance-wire` job on `ubuntu-24.04` in
-  [the wire conformance workflow](../../.github/workflows/conformance-wire.yml).
+- The [Wire conformance job in CI](../../.github/workflows/ci.yml) runs on
+  `ubuntu-24.04` using executables from the Linux product build.
   It runs `validate` and `selftest` only on pushes to `main` and pull requests
   touching `schema/`, `conformance/` (including `conformance/peer/`), or
-  `src/Galaxy.Sdk*/`. This optional workflow is separate from required CI
-  checks, so unrelated changes allocate no wire runner and the 8-RID
+  `src/Galaxy.Sdk*/`, excluding documentation. The CI gate requires it
+  when selected, so unrelated changes allocate no wire runner and the 8-RID
   publish matrix is unchanged.
 
 The runner launches the self-test driver under the same

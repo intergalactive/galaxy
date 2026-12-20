@@ -1,0 +1,75 @@
+# ADR-0054: One CI gate, phase exits, and scheduled failure reporting
+
+- **Status:** Accepted
+- **Date:** 2026-12-19
+
+## Context
+
+Separate product workflows cannot feed a required check in CI. The
+[owner-approved decision](https://github.com/intergalactive/galaxy/issues/49)
+defines one required check, preserves evidence from exited phases, and separates
+toolchain probes and report-only benchmarks from product checks.
+
+## Decision
+
+- [CI](../../.github/workflows/ci.yml) always reports `gate`, including on
+  docs-only PRs. It requires success from the product matrix, OS coverage,
+  runner and verdict checks (including structured P00 validation), Schema and
+  Wire conformance when applicable. It rejects unexpected skips and cancelled or
+  failed dependencies. It also requires Schema's four explicit outcomes and
+  passing wire JUnit on Linux, macOS and Windows for the exited P01 checkpoint.
+  Release tags preserve the schema-only validation policy.
+- [Change classification](../../ci/classify_changes.py) keeps wire conformance
+  scoped to non-documentation schema, conformance and SDK changes on PRs and
+  pushes to `main`.
+  The wire job uses executables from the Linux product build instead of
+  rebuilding and rerunning the driver and callback tests. Schema runs the full
+  checkpoint steps with the product matrix; its separate label-only entry
+  point retains the live compatibility waiver check.
+- [Phase exit](../../.github/workflows/phase-exit.yml) dispatches on `main`
+  with an explicit phase choice. P00 requires full CI and the report-only
+  benchmark matrix; P01 requires full CI, including schema reproducibility
+  and three-OS wire reports. Record the commit and evidence in
+  [checkpoints](../checkpoints/README.md). Add choices as phase evidence
+  becomes available, and keep exited phases' product checks under `gate`.
+- [Toolchain checks](../../.github/workflows/toolchain-checks.yml) runs
+  affected checks on toolchain PRs, and all retained checks weekly (Monday
+  08:23 UTC) or by dispatch. It does not run on push. The shared workflows
+  keep the OS scopes, target evidence, verdict validation and S7 sidecar.
+  Covered spike sources and historical verdicts stay available, including
+  for P00 validation. CI retains its Linux compile-only check.
+- Only a failed scheduled or manually dispatched run on `main` can file issues.
+  Reporting jobs serialize writes per workflow and inspect the Actions jobs
+  API for individual matrix failures. Cancelled runs produce no issues; other
+  refs get summaries without issue credentials. Each issue records the job,
+  run and log excerpt. The reporter matches the exact hidden SHA-1 marker in
+  open `scheduled-failure` issues, using workflow, job and the first error
+  line with volatile numbers removed. A repeat adds a “Still failing”
+  comment and leaves its existing priority intact. A new failure gets `P0`
+  if the previous completed scheduled run of that workflow on `main` passed,
+  otherwise `P1`. See the [priority rubric](../../CONTRIBUTING.md#bug-priorities).
+
+### Spike coverage
+
+| Spike | Product evidence and disposition |
+| --- | --- |
+| S1 · Stdio framing and transport | Retired. [Frame codecs](../../src/Galaxy.Base/Protocol/FrameCodec.gs), [framed connection](../../src/Galaxy.Base/Protocol/FramedJsonRpcConnection.gs), and [SDK stdio launch](../../src/Galaxy.Sdk/Connection/SdkStdioLaunch.gs) cover the subject. [Framing tests](../../test/Galaxy.Base.Tests/Protocol/FramingCodecTests.gs) and [connection tests](../../test/Galaxy.Base.Tests/Protocol/FramedJsonRpcConnectionTests.gs) run in CI. |
+| S2 · Polymorphic JSON in NativeAOT | Retired. [Generated RPC contracts](../../src/Galaxy.Contracts/Generated/RpcTypes.g.gs) and [event unions](../../src/Galaxy.Contracts/Generated/SessionEvents.g.gs) use source-generated serializers; [generation tests](../../test/Galaxy.SchemaGen.Tests/GenerationTests.gs) compare JIT and fully trimmed NativeAOT results. |
+| S3 · Unix PTY and process groups | Keep on Unix. [Containment](../../src/Galaxy.Base/Processes/ContainmentSupervisor.gs) has process groups, but not the [PTY behavior](../../spikes/S3-unix-pty/VERDICT.md). |
+| S4 · ConPTY and Job Objects | Keep on Windows. [Windows containment](../../src/Galaxy.Base/Processes/WindowsContainment.gs) uses Job Objects, but does not exercise [ConPTY](../../spikes/S4-conpty-job/VERDICT.md). |
+| S5 · OS keychains and no fallback | Keep. No product keychain round-trip replaces the [provisioned tests](../../spikes/S5-keychain/VERDICT.md). |
+| S6 · Native C ABI | Keep. The product builds native executables, but has no equivalent [exported C ABI and C harness](../../spikes/S6-cabi/VERDICT.md). |
+| S7 · Build form measurements | Keep as an S11 sidecar. Product CI verifies both build forms, but not a [same-runner comparison on the combined native dependencies](../../spikes/S7-build-form/VERDICT.md). |
+| S8 · Tree-sitter | Keep. No product code exercises [both native shell grammars](../../spikes/S8-tree-sitter/VERDICT.md). |
+| S9 · QuickJS | Keep. No product code exercises the [embedded NativeAOT bridge](../../spikes/S9-quickjs/VERDICT.md). |
+| S10 · Kestrel TLS and WebSockets | Keep. [Wrapper options](../../src/galaxy-runtime/WrapperArguments.gs) are not a [Kestrel TLS/WebSocket interoperability test](../../spikes/S10-kestrel-ws/VERDICT.md). |
+| S11 · SQLite and YAML | Keep. Product persistence does not exercise the [SQLite/YAML combination in a NativeAOT executable](../../spikes/S11-sqlite-yaml/VERDICT.md). |
+
+## Consequences
+
+There are no new product builds. CI reuses the Linux wire binaries and keeps
+the current product matrix. The gate and reporters run lightweight work;
+the weekly retained matrix adds a fixed cost offset by retiring two full
+matrices and removing spike pushes. The realized savings depend on change
+volume. Once `gate` is green on `main`, changing required checks remains the
+repository owner's responsibility.

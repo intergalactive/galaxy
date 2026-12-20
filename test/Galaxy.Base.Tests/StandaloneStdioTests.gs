@@ -102,6 +102,26 @@ public class StandaloneStdioTests {
         Assert.True(Directory.Exists(replacement))
     }
 
+    @OsFact(TestOs.Windows, "Verifies Windows handle-based cleanup after a directory rename.")
+    public func WindowsStartupTempCleanupRemovesOnlyTheEmptyOriginalDirectory() {
+        using let dir = TestTempDirectory("startup-windows-cleanup")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let empty = StartupTempDirectory(data)
+        let moved = Path.Combine(data, "moved")
+        Directory.Move(empty.Path, moved)
+        let _ = Directory.CreateDirectory(empty.Path)
+        using let nonempty = StartupTempDirectory(data)
+        let childFile = Path.Combine(nonempty.Path, "keep")
+        File.WriteAllText(childFile, "preserved")
+
+        empty.Dispose()
+        nonempty.Dispose()
+
+        Assert.False(Directory.Exists(moved))
+        Assert.True(Directory.Exists(empty.Path))
+        Assert.Equal("preserved", File.ReadAllText(childFile))
+    }
+
     @OsTheory(TestOs.Unix, "Uses Unix search access and private directory permissions.")
     @InlineData(0xC0)  // 0300: owner write and search, without read.
     @InlineData(0x5C0) // 02700: owner access with setgid inheritance.

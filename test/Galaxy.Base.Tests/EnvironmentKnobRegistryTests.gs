@@ -241,40 +241,42 @@ public class EnvironmentKnobRegistryTests {
 
     @OsFact(TestOs.Unix, "Native getenv and shell inheritance are Unix-specific.")
     public async func UnixJitTokenTakeScrubsNativeManagedAndGrandchildEnvironments() Task {
-        let root = RepoPaths.FindRepoRoot()
-        using let temp = TestTempDirectory("connection-token-probe")
-        let artifacts = temp.ChildPath("artifacts")
-        let project = Path.Combine(root, "test", "Fixtures", "ConnectionTokenProbe", "ConnectionTokenProbe.gsproj")
-        let dotnetPath = RepoPaths.ResolveDotnetPath()
-        let build = ChildProcessOptions(dotnetPath)
-        build.WorkingDirectory = root
-        build.Arguments.AddRange([]string{"build", project, "-c", "Release", "-nr:false",
-            "-p:UseArtifactsOutput=true", "-p:ArtifactsPath=$artifacts"})
-        let built = await ChildProcessRunner.RunAsync(build)
-        Assert.True(built.ExitCode == 0, built.StdoutUtf8 + built.StderrUtf8)
-
-        let dll = Path.Combine(artifacts, "bin", "ConnectionTokenProbe", "release", "ConnectionTokenProbe.dll")
         for mode in []string{"jit-startup", "warm", "warm-managed-only"} {
-            await RunTokenProbeAsync(dotnetPath, []string{dll, mode})
+            let options = ProbeOptions(mode)
+            options.Environment["GALAXY_CONNECTION_TOKEN"] = "synthetic-connection-token"
+            options.Environment["ANTHROPIC_API_KEY"] = "synthetic-inherited-marker"
+            await RunProbeAsync(options, mode)
         }
     }
 
-    private async func RunTokenProbeAsync(executable string, args []string) Task {
-        let options = ProcessStartInfo(executable)
+    @OsFact(TestOs.Unix, "Checks native getenv and child inheritance independently of the managed snapshot.")
+    public async func UnixStartupSettingsReachManagedNativeAndGrandchildEnvironments() Task {
+        using let temp = TestTempDirectory("startup-environment-probe")
+        File.WriteAllText(temp.ChildPath("settings.json"),
+            "{\"proxyUrl\":\"http://proxy.test:8080\",\"proxyKerberosServicePrincipal\":\"HTTP@proxy.test\"}")
+        let options = ProbeOptions("startup-environment")
+        options.ArgumentList.Add(temp.Path)
+        options.Environment["https_proxy"] = " \t"
+        await RunProbeAsync(options, "startup-environment")
+    }
+
+    private func ProbeOptions(mode string) ProcessStartInfo {
+        let options = ProcessStartInfo(RepoPaths.ResolveDotnetPath())
         options.UseShellExecute = false
         options.RedirectStandardError = true
-        for arg in args {
-            options.ArgumentList.Add(arg)
-        }
+        options.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "ConnectionTokenProbe.dll"))
+        options.ArgumentList.Add(mode)
         options.Environment.Clear()
-        options.Environment["GALAXY_CONNECTION_TOKEN"] = "synthetic-connection-token"
-        options.Environment["ANTHROPIC_API_KEY"] = "synthetic-inherited-marker"
+        return options
+    }
+
+    private async func RunProbeAsync(options ProcessStartInfo, mode string) Task {
         using let child = Process.Start(options)!!
         let stderr = child.StandardError.ReadToEndAsync()
         try {
             await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30))
             let error = await stderr
-            Assert.True(child.ExitCode == 0, "${args[args.Length - 1]}: $error")
+            Assert.True(child.ExitCode == 0, "$mode: $error")
         } finally {
             if !child.HasExited {
                 child.Kill(true)

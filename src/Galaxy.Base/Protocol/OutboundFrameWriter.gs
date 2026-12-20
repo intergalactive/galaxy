@@ -50,6 +50,8 @@ public class OutboundFrameWriter {
     private let ownerToken CancellationToken
     private let connectionCancellation CancellationToken
     private let writer OwnedTaskHandle
+    private let completionClock TimeProvider
+    private var endedAt int64
     private var stopping int32
     private var admissionSealed bool = false
     private var reliableEncodeFailed bool = false
@@ -72,7 +74,8 @@ public class OutboundFrameWriter {
         onFatal Action[Exception],
         connectionCancellation CancellationToken,
         enterContext Func[IDisposable]?,
-        reportBestEffortFailure Action[Exception]?
+        reportBestEffortFailure Action[Exception]?,
+        completionClock TimeProvider? = nil
     ) {
         ArgumentNullException.ThrowIfNull(tasks)
         ArgumentNullException.ThrowIfNull(encoder)
@@ -83,6 +86,7 @@ public class OutboundFrameWriter {
         this.onFatal = onFatal
         this.reportBestEffortFailure = reportBestEffortFailure
         this.enterContext = enterContext
+        this.completionClock = completionClock ?? TimeProvider.System
         ownerToken = tasks.Token
         this.connectionCancellation = connectionCancellation
         writer = if enterContext == nil { tasks.Spawn(RunAsync, connectionCancellation) } else {
@@ -98,10 +102,15 @@ public class OutboundFrameWriter {
 
     public prop Completion Task -> writer.Completion
     internal prop IsCompleted bool -> writer.IsCompleted
+    internal prop IsCancelled bool -> writer.IsCanceled
+    internal prop Failure Exception? -> writer.Fault
     internal prop BufferedFrameCount int32 -> queue.Reader.Count
     public prop IsAccepting bool ->
         !Volatile.Read(in admissionSealed) && !connectionCancellation.IsCancellationRequested && !ownerToken.IsCancellationRequested
     internal prop HasReliableEncodeFailure bool -> Volatile.Read(in reliableEncodeFailed)
+
+    internal func EndedWithin(start int64, budget TimeSpan) bool ->
+        writer.IsCompleted && completionClock.GetElapsedTime(start, Volatile.Read(in endedAt)) <= budget
 
     // Lifecycle callbacks must not throw and may run inline if the writer has already completed.
     public func OnCompleted(callback Action) {
@@ -185,26 +194,26 @@ public class OutboundFrameWriter {
         }
     }
 
-    private func RunAsync(cancellationToken CancellationToken) Task {
-        var context IDisposable?
+    private async func RunAsync(cancellationToken CancellationToken) Task {
         try {
-            context = enterContext?.Invoke()
-        } catch (error Exception) {
-            HandleFailure(error, cancellationToken)
-            rethrow
+            var context IDisposable?
+            try {
+                context = enterContext?.Invoke()
+            } catch (error Exception) {
+                HandleFailure(error, cancellationToken)
+                rethrow
+            }
+            using let _ = context
+            try {
+                await DrainAsync(cancellationToken).ConfigureAwait(false)
+            } catch (error Exception) {
+                HandleFailure(error, cancellationToken)
+                rethrow
+            }
+            StopAndDiscard(nil)
+        } finally {
+            Volatile.Write(ref endedAt, completionClock.GetTimestamp())
         }
-        return FinishDrainAsync(DrainAsync(cancellationToken), cancellationToken, context)
-    }
-
-    private async func FinishDrainAsync(drain Task, cancellationToken CancellationToken, context IDisposable?) Task {
-        using let _ = context
-        try {
-            await drain.ConfigureAwait(false)
-        } catch (ex Exception) {
-            HandleFailure(ex, cancellationToken)
-            rethrow
-        }
-        StopAndDiscard(nil)
     }
 
     private func HandleFailure(error Exception, cancellationToken CancellationToken) {

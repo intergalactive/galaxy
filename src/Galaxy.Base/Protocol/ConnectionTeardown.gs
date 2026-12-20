@@ -2,6 +2,7 @@ package Galaxy.Base.Protocol
 
 import Galaxy.Base.Concurrency
 import System
+import System.Diagnostics
 import System.Threading
 import System.Threading.Tasks
 
@@ -17,8 +18,9 @@ internal class ConnectionTeardown {
     internal prop OwnCleanup Action[Task]?
     internal prop RejectCallbacks Action?
     internal prop Complete Action?
+    internal prop Quiesced Action?
     internal prop Report Action[TeardownDiagnostic]?
-    internal prop PreserveWriterDrain Func[bool]?
+    internal prop Tracked bool
     internal prop StdioHalfClose bool
     internal prop EnterWriterContext Func[IDisposable]?
     internal prop ReportBestEffortFailure Action[Exception]?
@@ -28,5 +30,16 @@ internal class ConnectionTeardown {
         catch (Exception) {
             // A diagnostics subscriber cannot interrupt teardown.
         }
+    }
+
+    internal func EmitLateWriterPhase(phase string, warning bool = false) {
+        if Report != nil {
+            Emit(phase, warning)
+            return
+        }
+        try {
+            if warning { Trace.TraceWarning("Connection teardown: $phase") }
+            else { Trace.TraceInformation("Connection teardown: $phase") }
+        } catch (Exception) {}
     }
 }

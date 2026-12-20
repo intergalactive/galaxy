@@ -335,7 +335,7 @@ public class FramedJsonRpcConnection {
             let ready = OutboundFrameWriter(tasks, codec, sink, _ -> {
                 teardown?.WriterFailed?.Invoke()
                 OnWriterFault()
-            }, writerStop.Token, teardown?.EnterWriterContext, teardown?.ReportBestEffortFailure)
+            }, writerStop.Token, teardown?.EnterWriterContext, teardown?.ReportBestEffortFailure, timeProvider)
             output = ready
             Volatile.Write[OutboundFrameWriter?](ref writer, output)
             onReady?.Invoke(ready)
@@ -407,12 +407,22 @@ public class FramedJsonRpcConnection {
         try {
             await DrainConnectionAsync(clean, output, requests, notifications, steps, readerToken).ConfigureAwait(false)
         } finally {
+            var joined = false
             try {
-                await StopWriterAsync(output, writerStop, steps).ConfigureAwait(false)
+                joined = await StopWriterAsync(output, writerStop, steps).ConfigureAwait(false)
             } finally {
-                DisposeAfterCancellation(requests, requestCancellation ?? requests.CancelAsync())
-                FinishTransport(steps)
+                FinishTeardown(output, requests, steps, joined)
             }
+        }
+    }
+
+    private func FinishTeardown(output OutboundFrameWriter?, requests CancellationTokenSource, steps ConnectionTeardown, joined bool) {
+        try {
+            DisposeAfterCancellation(requests, requestCancellation ?? requests.CancelAsync())
+            FinishTransport(steps)
+        } finally {
+            if joined || output == nil { ReportWriterShutdown(steps, false) }
+            else { output.OnCompleted(() -> ReportWriterShutdown(steps, true)) }
         }
     }
 
@@ -482,28 +492,46 @@ public class FramedJsonRpcConnection {
     }
 
     private async func StopWriterAsync(output OutboundFrameWriter?, writerStop CancellationTokenSource,
-        steps ConnectionTeardown) Task {
+        steps ConnectionTeardown) Task[bool] {
         Volatile.Write[OutboundFrameWriter?](ref writer, nil)
-        steps.Emit("writer_join")
-        let completion = output?.Completion ?? Task.CompletedTask
-        let preserve = steps.PreserveWriterDrain?.Invoke() == true && !completion.IsCompleted
-        if preserve {
-            let _ = output?.Complete()
-            completion.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> steps.Emit("writer_join_complete"))
-            DisposeAfterCancellation(writerStop, completion)
+        if steps.Tracked {
+            if output == nil { writerStop.Dispose() }
+            else {
+                let _ = output.Complete()
+                output.OnCompleted(writerStop.Dispose)
+            }
         } else {
-            DisposeAfterCancellation(writerStop, writerStop.CancelAsync())
             output?.Stop()
-            try {
-                await completion.WaitAsync(Limits.WriterJoinTimeout, timeProvider).ConfigureAwait(false)
-                steps.Emit("writer_join_complete")
-            } catch (TimeoutException) {
-                // A non-cooperative sink remains owned by the task scope.
-            } catch (Exception) {
-                steps.Emit("writer_join_complete")
+            DisposeAfterCancellation(writerStop, writerStop.CancelAsync())
+        }
+        let start = timeProvider.GetTimestamp()
+        steps.Emit("writer_join")
+        if output == nil || await WaitForWriterAsync(output, start, Limits.WriterJoinAfterSealTimeout).ConfigureAwait(false) {
+            steps.Emit("writer_join_complete")
+            return true
+        }
+        steps.EmitLateWriterPhase("writer_join_timed_out", true)
+        return false
+    }
+
+    private async func WaitForWriterAsync(output OutboundFrameWriter, start int64, budget TimeSpan,
+                                         token CancellationToken = default(CancellationToken)) Task[bool] {
+        let remaining = budget - timeProvider.GetElapsedTime(start)
+        if remaining > TimeSpan.Zero {
+            let interval = TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds))
+            try { await output.Completion.WaitAsync(interval, timeProvider, token).ConfigureAwait(false) }
+            catch (Exception) {
+                // The completion timestamp, not which wait finishes first, decides the outcome.
             }
         }
-        steps.Emit("writer_shutdown_complete")
+        return output.EndedWithin(start, budget)
+    }
+
+    private func ReportWriterShutdown(steps ConnectionTeardown, late bool) {
+        if late { steps.EmitLateWriterPhase("writer_shutdown_complete") }
+        else { steps.Emit("writer_shutdown_complete") }
+        steps.Emit("complete")
+        steps.Quiesced?.Invoke()
     }
 
     private func FinishTransport(steps ConnectionTeardown) {
@@ -511,10 +539,7 @@ public class FramedJsonRpcConnection {
         try { closeTransport() }
         finally {
             try { input.Complete() }
-            finally {
-                steps.Complete?.Invoke()
-                steps.Emit("complete")
-            }
+            finally { steps.Complete?.Invoke() }
         }
     }
 
@@ -573,12 +598,16 @@ public class FramedJsonRpcConnection {
             return
         }
         let _ = output.Complete()
-        try {
-            await output.Completion.WaitAsync(Limits.ConnectionFlushTimeout, timeProvider, readerToken).ConfigureAwait(false)
-            steps.Emit("flush_complete")
-        } catch (TimeoutException) { steps.Emit("flush_timed_out", true) }
-        catch (OperationCanceledException) { steps.Emit("flush_cancelled") }
-        catch (failure Exception) { steps.Emit("flush_unavailable", true, failure) }
+        let start = timeProvider.GetTimestamp()
+        if !(await WaitForWriterAsync(output, start, Limits.ConnectionFlushTimeout, readerToken).ConfigureAwait(false)) {
+            if readerToken.IsCancellationRequested { steps.Emit("flush_cancelled") }
+            else { steps.Emit("flush_timed_out", true) }
+            return
+        }
+        let failure = output.Failure
+        if output.IsCancelled || failure is OperationCanceledException { steps.Emit("flush_cancelled") }
+        else if failure != nil { steps.Emit("flush_unavailable", true, failure) }
+        else { steps.Emit("flush_complete") }
     }
 
     private func HandlerFinished() {
@@ -630,7 +659,8 @@ public class FramedJsonRpcConnection {
         } catch (OperationCanceledException) {
             if !deadline.IsCancellationRequested || caller.IsCancellationRequested { rethrow }
             // Cancelled requests must not enqueue new frames after the fatal budget expires.
-            if fatalTeardown?.PreserveWriterDrain?.Invoke() != true { output.Stop() }
+            if fatalTeardown?.Tracked == true { let _ = output.Complete() }
+            else { output.Stop() }
         } finally {
             wait.Dispose()
             deadline.Dispose()

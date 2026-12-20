@@ -1853,69 +1853,96 @@ public class RequestPipelineTests {
     }
 
     @Theory
-    @InlineData(false)
-    @InlineData(true)
-    public async func ManagedCloseReportsOnlyAfterCallbacksQuiesce(drain bool) Task {
+    @InlineData(false, false)
+    @InlineData(false, true)
+    @InlineData(true, false)
+    @InlineData(true, true)
+    public async func ManagedCloseUsesOpenKindAndWaitsForWriterQuiescence(tracked bool, waitFirst bool) Task {
         let clock = TeardownClock()
-        await using let engine = Open([]NativeContractRoute{Route("fixture.echo", "server")}, registry -> {
-            registry.RegisterServer("fixture.echo", (_, _) -> Task.FromResult(JsonElement.Parse("true")))
-        }, clock: clock)
+        await using let engine = Open([]NativeContractRoute{}, _ -> {}, clock: clock)
         let process = engine.Process
         let first = Signal()
         let releaseFirst = Signal()
+        let allowFlush = Signal()
         let second = Signal()
-        let releaseSecond = Signal()
-        let ownsClose = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let transportFinished = Signal()
+        let selfClose = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let phases = Channel.CreateUnbounded[TeardownDiagnostic]()
+        let report Action[TeardownDiagnostic] = diagnostic -> {
+            if diagnostic.Phase == "flush" { allowFlush.Task.GetAwaiter().GetResult() }
+            clock.ObservePhase(diagnostic.Phase)
+            if diagnostic.Phase.StartsWith("writer_", StringComparison.Ordinal) || diagnostic.Phase == "complete" ||
+               diagnostic.Phase == "flush_timed_out" {
+                let _ = phases.Writer.TryWrite(diagnostic)
+            }
+        }
         var id = 0U
-        id = process.ConnectionOpenTracked(engine.ServerId, frame -> {
+        let deliver Action[ReadOnlyMemory[uint8]] = frame -> {
             let text = Encoding.UTF8.GetString(frame.Span)
-            if text.EndsWith("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":true}", StringComparison.Ordinal) {
+            if text.EndsWith("{\"id\":1}", StringComparison.Ordinal) {
                 Assert.Equal(0U, process.ConnectionOpenTracked(engine.ServerId, _ -> {}))
                 first.SetResult()
                 releaseFirst.Task.GetAwaiter().GetResult()
-                if !drain {
-                    let selfClose = process.ConnectionCloseAsync(id)
-                    Assert.True(selfClose.IsCompletedSuccessfully)
-                    ownsClose.SetResult(selfClose.GetAwaiter().GetResult())
-                }
+                let reportSelfClose = process.ConnectionCloseAsync(id)
+                Assert.True(reportSelfClose.IsCompletedSuccessfully)
+                selfClose.SetResult(reportSelfClose.GetAwaiter().GetResult())
             } else {
-                Assert.True(text.EndsWith("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":true}", StringComparison.Ordinal))
+                Assert.True(text.EndsWith("{\"id\":2}", StringComparison.Ordinal))
                 second.SetResult()
-                releaseSecond.Task.GetAwaiter().GetResult()
             }
-        })
-        let writer = process.FindConnection(id)!!.RequestOutput
-        let body = RequestBody("1", "fixture.echo")
-        let inbound = Encoding.UTF8.GetBytes("Content-Length: ${body.Length}\r\n\r\n$body")
-        try {
-            Assert.True(await process.ConnectionWriteAsync(id, inbound))
-            inbound.AsSpan().Clear()
-            await first.Task.WaitAsync(HangLimit)
-            Assert.True(writer.TryEnqueue(Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":true}")))
-            if drain {
-                Assert.False(await process.ConnectionCloseAndWaitAsync(id, 0U))
-                Assert.False(await process.ConnectionWriteAsync(id, inbound))
-                Assert.False(writer.TryEnqueue(inbound))
-                releaseFirst.SetResult()
-                await second.Task.WaitAsync(HangLimit)
-                let expired = process.ConnectionCloseAndWaitAsync(id, 13U)
-                await clock.WaitForTimer(TimeSpan.FromMilliseconds(13))
-                clock.Advance(TimeSpan.FromMilliseconds(13))
-                Assert.False(await expired.WaitAsync(HangLimit))
-            } else {
-                releaseFirst.SetResult()
-                Assert.False(await ownsClose.Task.WaitAsync(HangLimit))
-            }
-        } finally {
-            let _ = releaseFirst.TrySetResult()
-            let _ = releaseSecond.TrySetResult()
         }
-        await writer.Completion.WaitAsync(HangLimit)
-        Assert.Equal(drain, second.Task.IsCompletedSuccessfully)
-        let report = drain ? process.ConnectionCloseAndWaitAsync(id, 1_000U) : process.ConnectionCloseAsync(id)
-        Assert.True(await report.WaitAsync(HangLimit))
-        Assert.False(await process.ConnectionCloseAndWaitAsync(id, 0U))
-        Assert.False(await process.ConnectionWriteAsync(id, inbound))
+        let completed Action = transportFinished.SetResult
+        id = if tracked { process.ConnectionOpenTracked(engine.ServerId, deliver, completed: completed, report: report) }
+             else { process.ConnectionOpen(engine.ServerId, deliver, completed, report) }
+        let writer = process.FindConnection(id)!!.RequestOutput
+        let frame = Encoding.UTF8.GetBytes("{\"id\":1}")
+        let poll Func[Task[bool]] = () -> process.ConnectionCloseAndWaitAsync(id, 0U)
+        try {
+            Assert.True(writer.TryEnqueue(frame))
+            await first.Task.WaitAsync(HangLimit)
+            Assert.True(writer.TryEnqueue(Encoding.UTF8.GetBytes("{\"id\":2}")))
+            let bounded = waitFirst ? process.ConnectionCloseAndWaitAsync(id, 13U) : nil
+            let ordinary = process.ConnectionCloseAsync(id)
+            let other = bounded ?? process.ConnectionCloseAndWaitAsync(id, 13U)
+            Assert.False(other.IsCompleted)
+            Assert.False(ordinary.IsCompleted)
+            Assert.False(await process.ConnectionWriteAsync(id, frame))
+            Assert.False(writer.TryEnqueue(frame))
+
+            allowFlush.SetResult()
+            await clock.ExpectTimer(Limits.ConnectionFlushTimeout, HangLimit, "flush")
+            clock.Advance(TimeSpan.FromMilliseconds(13))
+            Assert.False(await other.WaitAsync(HangLimit))
+            Assert.False(ordinary.IsCompleted)
+            clock.Advance(Limits.ConnectionFlushTimeout - TimeSpan.FromMilliseconds(13))
+            Assert.False(await ordinary.WaitAsync(HangLimit))
+            Assert.Equal("flush_timed_out", (await phases.Reader.ReadAsync().AsTask().WaitAsync(HangLimit)).Phase)
+            Assert.Equal("writer_join", (await phases.Reader.ReadAsync().AsTask().WaitAsync(HangLimit)).Phase)
+            await clock.ExpectTimer(Limits.WriterJoinAfterSealTimeout, HangLimit, "writer_join")
+            clock.Advance(Limits.WriterJoinAfterSealTimeout - TimeSpan.FromTicks(1))
+            Assert.False(transportFinished.Task.IsCompleted)
+            clock.Advance(TimeSpan.FromTicks(1))
+            let expired = await phases.Reader.ReadAsync().AsTask().WaitAsync(HangLimit)
+            Assert.Equal("writer_join_timed_out", expired.Phase)
+            Assert.True(expired.Warning)
+            await transportFinished.Task.WaitAsync(HangLimit)
+            Assert.Null(process.FindConnection(id))
+            Assert.False(writer.Completion.IsCompleted)
+            Assert.False(phases.Reader.TryRead(out _))
+            Assert.False(await poll())
+        } finally {
+            let _ = allowFlush.TrySetResult()
+            let _ = releaseFirst.TrySetResult()
+        }
+        Assert.False(await selfClose.Task.WaitAsync(HangLimit))
+        Assert.Equal("writer_shutdown_complete", (await phases.Reader.ReadAsync().AsTask().WaitAsync(HangLimit)).Phase)
+        Assert.Equal("complete", (await phases.Reader.ReadAsync().AsTask().WaitAsync(HangLimit)).Phase)
+        Assert.True(writer.Completion.IsCompleted)
+        Assert.Equal(tracked, second.Task.IsCompletedSuccessfully)
+        let retry = waitFirst ? process.ConnectionCloseAsync(id) : process.ConnectionCloseAndWaitAsync(id, 1_000U)
+        Assert.True(await retry.WaitAsync(HangLimit))
+        Assert.False(await poll())
+        Assert.False(await process.ConnectionCloseAsync(id))
     }
 
     @Fact
@@ -2017,12 +2044,6 @@ public class RequestPipelineTests {
                 }
             } catch (failure OperationCanceledException) when (cancellation.IsCancellationRequested) {
                 throw TimeoutException("Timed out waiting for the ${expectedPhase ?? "teardown"} timer to arm.", failure)
-            }
-        }
-        internal async func WaitForTimer(duration TimeSpan) Task {
-            for {
-                let (_, dueTime) = await armed.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10))
-                if dueTime == duration { return }
             }
         }
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {

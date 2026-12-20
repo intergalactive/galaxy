@@ -19,6 +19,7 @@ internal class ManagedConnection {
     private let gate object = Object()
     private let clock TimeProvider
     private let asyncSink bool
+    private let tracked bool
     private let quiesced TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var quiescedAt int64
     private var input PipeWriter?
@@ -26,13 +27,11 @@ internal class ManagedConnection {
     private var writer OutboundFrameWriter?
     private var phase ManagedConnectionPhase = ManagedConnectionPhase.Open
     private var callbackThread int32
-    private var draining bool
-    private var fenced bool
-
-    internal init(connection ConnectionScope, callback Action[ReadOnlyMemory[uint8]]?, framing FramingKind,
-                  inputEnded Action?, completed Action?, sink IOutboundFrameSink?) {
+    internal init(connection ConnectionScope, callback Action[ReadOnlyMemory[uint8]]?, framing FramingKind, tracked bool,
+                  inputEnded Action?, completed Action?, sink IOutboundFrameSink?, report Action[TeardownDiagnostic]?) {
         clock = connection.Engine.Clock
         asyncSink = sink != nil
+        this.tracked = tracked
         deliver = callback
         // The stream codecs consume scanned prefixes, even for frames larger than this window.
         let bounded = connection.Transport is ConnectionTransport.Stdio or ConnectionTransport.Tcp
@@ -42,25 +41,19 @@ internal class ManagedConnection {
         input = pipe.Writer
         let end Action = () -> {
             inputEnded?.Invoke()
-            RuntimeInputEnded()
+            CompleteInput()
         }
         let running = connection.RunFramedAsync(pipe.Reader, framing, sink ?? InProcessFrameSink(Deliver),
-            clock, end, CancellationToken.None, onInputEnd: end, onWriter: BindWriter,
-            preserveWriterDrain: PreserveDrain)
+            clock, end, CancellationToken.None, report: report, onInputEnd: end, onWriter: BindWriter,
+            tracked: tracked, onQuiesced: MarkQuiesced, quiescence: quiesced.Task)
         running.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {
             let _ = running.Exception
-            RuntimeInputEnded()
-            lock gate { if writer == nil { FenceLocked() } }
             completed?.Invoke()
         })
     }
 
     internal func CompleteInput() {
-        lock gate {
-            if phase != ManagedConnectionPhase.Open { return }
-            draining = true
-            EndInputLocked()
-        }
+        lock gate { EndInputLocked() }
     }
 
     internal async func WriteAsync(bytes ReadOnlyMemory[uint8], cancellationToken CancellationToken) Task[bool] {
@@ -75,17 +68,17 @@ internal class ManagedConnection {
         return !result.IsCompleted && !result.IsCanceled
     }
 
-    internal async func CloseAsync(drain bool, budget TimeSpan) Task[bool] {
+    internal async func CloseAsync(budget TimeSpan) Task[bool] {
         let start = clock.GetTimestamp()
         lock gate {
-            if phase == ManagedConnectionPhase.Open {
-                draining = drain
-                if drain { let _ = writer?.Complete() }
+            if phase != ManagedConnectionPhase.Quiesced {
+                if tracked {
+                    if phase == ManagedConnectionPhase.Open { let _ = writer?.Complete() }
+                } else {
+                    deliver = nil
+                    writer?.Stop()
+                }
                 EndInputLocked()
-            }
-            if !drain && !draining && !fenced {
-                FenceLocked()
-                writer?.Stop()
             }
             if callbackThread == System.Environment.CurrentManagedThreadId { return false }
         }
@@ -95,7 +88,9 @@ internal class ManagedConnection {
         let maxTimer = TimeSpan.FromMilliseconds(uint32.MaxValue - 1U)
         for {
             let remaining = budget - clock.GetElapsedTime(start)
-            if remaining <= TimeSpan.Zero { return false }
+            if remaining <= TimeSpan.Zero {
+                return quiesced.Task.IsCompletedSuccessfully && SignalledWithin(start, budget)
+            }
             // WaitAsync truncates sub-millisecond intervals; use the signal time to enforce the original deadline.
             let interval = remaining > maxTimer ? maxTimer : TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds))
             if await WaitForQuiescenceAsync(interval).ConfigureAwait(false) { return SignalledWithin(start, budget) }
@@ -123,13 +118,6 @@ internal class ManagedConnection {
     private func SignalledWithin(start int64, budget TimeSpan) bool ->
         clock.GetElapsedTime(start, Volatile.Read(in quiescedAt)) <= budget
 
-    private func RuntimeInputEnded() {
-        lock gate {
-            EndInputLocked()
-            if writer?.IsCompleted == true { FenceLocked() }
-        }
-    }
-
     private func EndInputLocked() {
         if phase != ManagedConnectionPhase.Open { return }
         phase = ManagedConnectionPhase.Closing
@@ -139,24 +127,13 @@ internal class ManagedConnection {
 
     private func BindWriter(output OutboundFrameWriter) {
         lock gate { writer = output }
-        output.Completion.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {
-            lock gate {
-                EndInputLocked()
-                writer = nil
-                FenceLocked()
-            }
-        })
     }
 
-    private func PreserveDrain() bool {
-        lock gate { return draining }
-    }
-
-    private func FenceLocked() {
-        fenced = true
-        deliver = nil
-        // A TCP send can still be completing after Stop cancels the writer.
-        if callbackThread == 0 && (!asyncSink || writer == nil) && phase != ManagedConnectionPhase.Quiesced {
+    private func MarkQuiesced() {
+        lock gate {
+            EndInputLocked()
+            deliver = nil
+            writer = nil
             phase = ManagedConnectionPhase.Quiesced
             Volatile.Write(ref quiescedAt, clock.GetTimestamp())
             quiesced.SetResult()
@@ -166,18 +143,15 @@ internal class ManagedConnection {
     private func Deliver(frame ReadOnlyMemory[uint8]) {
         var callback Action[ReadOnlyMemory[uint8]]
         lock gate {
-            if fenced { return }
-            callback = deliver!!
+            guard let active = deliver else { return }
+            callback = active
             callbackThread = System.Environment.CurrentManagedThreadId
         }
         callbackActive = true
         try { callback.Invoke(frame) }
         finally {
             callbackActive = false
-            lock gate {
-                callbackThread = 0
-                if fenced { FenceLocked() }
-            }
+            lock gate { callbackThread = 0 }
         }
     }
 }

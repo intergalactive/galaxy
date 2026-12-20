@@ -8,6 +8,7 @@ import Galaxy.Contracts
 import Galaxy.Runtime.Core
 import System
 import System.Collections.Concurrent
+import System.IO
 import System.IO.Pipelines
 import System.Text
 import System.Text.Json
@@ -859,25 +860,30 @@ public class ServerShutdownTests {
     @InlineData(true)
     public async func ServerShutdownCancelsAtThirtySecondsAndAbandonsTheDrainAfterFive(jumpThroughDrain bool) Task {
         let clock = ShutdownClock()
-        let process = ProcessScope(HostScopeFixture.CreateRegistry())
+        let host = RecordingHost()
+        host.ReleasePreparation.SetResult()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        using let stderr = StringWriter()
+        Assert.True(process.Logging.TryRegisterStderr(stderr))
         using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
         let disposing = Signal()
         let cancelled = Signal()
         let release = Signal()
-        var disposals = 0
-        using let session = engine.OpenSession(CancellationToken.None, disposeResource: async (_, token) -> {
-            if Interlocked.Increment(ref disposals) == 1 {
-                using let registration = token.Register(() -> cancelled.SetResult())
-                disposing.SetResult()
-                await release.Task.WaitAsync(watchdog)
-            }
+        let laterDisposal = Signal()
+        using let first = engine.OpenSession(CancellationToken.None, publicId: "a", disposeResource: async (_, token) -> {
+            using let registration = token.Register(() -> cancelled.SetResult())
+            disposing.SetResult()
+            await release.Task.WaitAsync(watchdog)
+        })
+        using let later = engine.OpenSession(CancellationToken.None, publicId: "b", disposeResource: (_, _) -> {
+            laterDisposal.SetResult()
+            return Task.CompletedTask
         })
         let shutdown = process.ServerShutdownAsync(engine.ServerId)
-        var attempt ServerShutdown.Attempt? = nil
         try {
             await clock.WaitForDeadlineAsync(watchdog)
             await disposing.Task.WaitAsync(watchdog)
-            attempt = CurrentAttempt(engine)
+            let attempt = CurrentAttempt(engine)
             Assert.False(cancelled.Task.IsCompleted)
             if jumpThroughDrain { clock.Advance(TimeSpan.FromSeconds(35)) }
             else {
@@ -890,15 +896,35 @@ public class ServerShutdownTests {
             }
             await cancelled.Task.WaitAsync(watchdog)
             Assert.False(await shutdown.WaitAsync(watchdog))
+            Assert.False(attempt.Stopped.IsCompleted)
+
+            let retry = process.ServerShutdownAsync(engine.ServerId)
+            await clock.WaitForDeadlineAsync(watchdog)
+            clock.Advance(TimeSpan.FromSeconds(29))
+            Assert.False(retry.IsCompleted)
+            clock.Advance(TimeSpan.FromSeconds(1))
+            Assert.False(await retry.WaitAsync(watchdog))
+            Assert.Same(attempt, CurrentAttempt(engine))
+            Assert.Equal([]string{"prepare"}, host.Calls.ToArray())
+
             Assert.True(process.ServerBeginShutdown(engine.ServerId))
             Assert.False(process.ServerBeginShutdown(0U))
-        } finally {
+            Assert.True(await process.HostShutdownAsync(engine.ServerId).WaitAsync(watchdog))
+            Assert.False(attempt.Completion.IsCompleted)
+            Assert.Equal([]string{"prepare", "finalize"}, host.Calls.ToArray())
+
             release.SetResult()
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> attempt.Completion.WaitAsync(watchdog))
+            await attempt.Stopped.WaitAsync(watchdog)
+            Assert.False(laterDisposal.Task.IsCompleted)
+            Assert.Equal([]string{"prepare", "finalize"}, host.Calls.ToArray())
+            Assert.False(await shutdown)
+            Assert.False(await retry)
+        } finally {
+            let _ = release.TrySetResult()
+            await process.Logging.StopStderrAsync().WaitAsync(watchdog)
         }
-        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> attempt!!.Completion.WaitAsync(watchdog))
-        Assert.True(await process.ServerShutdownAsync(engine.ServerId).WaitAsync(watchdog))
-        Assert.True(session.IsClosing)
-        Assert.Equal(1, Volatile.Read(in disposals))
+        Assert.Contains("[WARNING] Shutdown work ended.", stderr.ToString())
     }
 
     @Fact

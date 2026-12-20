@@ -89,8 +89,10 @@ attempts are not replaced until their worker and cancellation callbacks stop.
 Each embedding call measures its 30-second deadline and five-second drain
 from its own start, including waits for the routing gate and prior work. Only
 success before the deadline counts. The drain never converts a timeout to
-success. Work that outlasts the drain is fenced from subsequent shutdown
-stages; host finalization may proceed.
+success. Work that outlasts the drain remains engine-owned but cannot start
+another shutdown stage or change a caller's result. Host finalization can
+proceed without waiting; the attempt logs a process warning when the fenced
+work ends (#138).
 
 Same-engine shutdown awaited from an active request handler, callback,
 after-response hook, or host-event callback fails before latching or joining.

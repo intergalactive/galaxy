@@ -42,10 +42,11 @@ internal sealed class SettingLeaf(path string, kind SettingKind, description str
             }
             case SettingKind.BooleanMap: {
                 if value.ValueKind != JsonValueKind.Object { return nil }
-                for item in PersistenceJson.CopyObject(value) {
+                let entries = PersistenceJson.CopyObject(value)
+                for item in entries {
                     if !IsSettingsBoolean(item.Value) { return nil }
                 }
-                return value
+                return PersistenceJson.EncodeElement(entries)
             }
             case SettingKind.Integer: {
                 if value.ValueKind != JsonValueKind.Number { return nil }
@@ -73,6 +74,7 @@ internal sealed class SettingsNode(name string, path string) {
     internal var Description string? = nil
     internal var BooleanAlias bool = false
     internal var ArrayItems bool = false
+    internal var MapEntry SettingsNode? = nil
 
     internal func Find(name string) SettingsNode? ->
         if spellings.TryGetValue(Fold(name), out let child) { child } else { nil }
@@ -80,6 +82,11 @@ internal sealed class SettingsNode(name string, path string) {
     internal func Add(path string) SettingsNode {
         var node = this
         for segment in path.Split('.') {
+            if segment == "*" {
+                node.MapEntry ??= SettingsNode(segment, node.Path + ".*")
+                node = node.MapEntry!!
+                continue
+            }
             if !node.Children.TryGetValue(segment, out var child) {
                 child = SettingsNode(segment, if node.Path.Length == 0 { segment } else { node.Path + "." + segment })
                 node.Children.Add(segment, child)
@@ -134,52 +141,14 @@ internal sealed class SettingsMetadata {
     internal let Root SettingsNode = SettingsNode("", "")
     internal let Leaves []SettingLeaf
 
-    internal init(leaves []SettingLeaf, groups [](string, string, bool)) {
+    internal init(leaves []SettingLeaf, groups [](string, string, bool), productNames bool = false) {
         Leaves = leaves.OrderBy(leaf -> leaf.Path, StringComparer.Ordinal).ToArray()
+        if productNames { SettingsNames.Reserve(Root) }
         for group in groups {
             let (path, description, booleanAlias) = group
             let node = Root.Add(path)
             node.Description = description
             node.BooleanAlias = booleanAlias
-        }
-        // Reserve spellings without adopting another feature's validation or defaults.
-        for path in []string{
-            "sessionManagementTools.enabled", "sessionManagementTools.scope", "sessionManagementTools.list",
-            "sessionManagementTools.create", "sessionManagementTools.message", "sessionManagementTools.close",
-            "sessionManagementTools.rename", "ahpEnvironment.outgoingConnections.url",
-            "ahpEnvironment.outgoingConnections.name", "ahpEnvironment.outgoingConnections.connect", "builtInAgents",
-            "subagents.agents", "subagents.disabledSubagents", "subagents.maxConcurrency", "subagents.maxDepth",
-            "subagents.contextManagementTools", "subagents.worktreeIsolation", "subagents.maxWorktrees",
-            "subagents.transient", "subagents.reviewModel", "workflows.maxConcurrentRuns", "workflows.logPhaseNames",
-            "workflows.defaultLimits.maxConcurrentSubagents", "workflows.defaultLimits.maxTotalSubagents",
-            "statusLine.type", "statusLine.command", "statusLine.padding", "statusLine.refreshInterval",
-            "footer.showModelEffort", "footer.showDirectory", "footer.showBranch", "footer.showContextWindow",
-            "footer.showAgent", "footer.showCodeChanges", "footer.showSandbox", "footer.showYolo",
-            "footer.showSchedules", "footer.showPullRequest", "footer.showCache", "footer.showCustom",
-            "sidebar.enabled", "sidebar.showResumableSessions", "sidebar.showHeaderButtons", "sidebar.showCloseButton",
-            "sidebar.hoverFocus", "sidebar.coloredHints", "sidebar.accentActiveSession", "sidebar.exitClosesSession",
-            "sidebar.ctrlCClosesSession", "sandbox.enabled", "sandbox.addCurrentWorkingDirectory", "sandbox.allowBypass",
-            "sandbox.allowDevToolAccess", "sandbox.sandboxMcpServers", "sandbox.sandboxLspServers", "sandbox.sandboxExtensions",
-            "sandbox.credentials.envVars", "sandbox.userPolicy.filesystem.readwritePaths",
-            "sandbox.userPolicy.filesystem.readonlyPaths", "sandbox.userPolicy.filesystem.deniedPaths",
-            "sandbox.userPolicy.filesystem.enumeratePaths", "sandbox.userPolicy.network.allowOutbound",
-            "sandbox.userPolicy.network.processEgress", "sandbox.userPolicy.network.allowLocalNetwork",
-            "sandbox.userPolicy.network.allowedHosts", "sandbox.userPolicy.network.blockedHosts",
-            "sandbox.userPolicy.network.proxy.url", "sandbox.userPolicy.network.proxy.username",
-            "sandbox.userPolicy.network.proxy.password", "sandbox.userPolicy.seatbelt.keychainAccess",
-            "sandbox.network.emptyAllowlistDeniesAll", "voice", "permissions.allow", "permissions.ask", "permissions.deny",
-            "permissions.disableBypassPermissionsMode", "permissions.disableAssistedPermissionsMode", "permissions.examples",
-            "hooks", "memory.enabled", "memory.consolidation", "memory.consolidationModel", "github.enabled",
-            "github.hosts", "github.watch.auto", "github.watch.reviews", "github.watch.maxMinutes",
-            "github.watch.maxConcurrent", "github.statusBlock", "github.completionGate", "github.mergePreApproval"} {
-            let _ = Root.Add(path)
-        }
-        Root.Add("ahpEnvironment.outgoingConnections").ArrayItems = true
-        for eventName in []string{"preToolUse", "preMcpToolCall", "postToolUse", "postToolUseFailure", "userPromptSubmitted",
-            "userPromptTransformed", "sessionStart", "sessionEnd", "errorOccurred", "agentStop", "subagentStop",
-            "subagentStart", "preCompact", "postCompact", "permissionRequest", "notification", "preModelRequest",
-            "postModelRequest"} {
-            let _ = Root.Add("hooks." + eventName)
         }
         for leaf in Leaves {
             let node = Root.Add(leaf.Path)
@@ -195,7 +164,7 @@ internal shared class SettingsRegistry {
         ("telemetry", SettingsStrings.Description("telemetry"), false),
         ("telemetry.capture", SettingsStrings.Description("telemetry.capture"), false),
         ("telemetry.headersProvider", SettingsStrings.Description("telemetry.headersProvider"), false)
-    })
+    }, productNames: true)
 
     private func ProductLeaves() []SettingLeaf {
         let leaves = List[SettingLeaf]{

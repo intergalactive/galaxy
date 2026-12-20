@@ -89,6 +89,11 @@ point your editor at the [checked-in schema](schemas/settings.schema.json).
 The [settings metadata](schemas/settings.metadata.json) lists registered
 leaves, not every reserved configuration name.
 
+For schema checks, parse JSONC and keep the last value for duplicate
+property names. For repository settings only, remove exact `__proto__`,
+`constructor`, and `prototype` property names recursively before checking
+the schema. The same names remain subject to normal validation in user settings.
+
 ```sh
 dotnet run --project tools/Galaxy.SchemaGen -c Release -- settings --update schemas
 dotnet run --project tools/Galaxy.SchemaGen -c Release -- settings --check schemas

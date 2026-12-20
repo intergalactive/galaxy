@@ -22,10 +22,12 @@ named file, not how the runtime discovers, trusts, or combines settings sources.
   document. Only the key being edited is rewritten to its canonical spelling.
 - Look up names within each known object, ignoring ASCII letter case and
   treating hyphen and underscore as interchangeable separators at canonical
-  camelCase word boundaries. Separators may be omitted or mixed. For different
-  spellings of the same key, the last input member wins; an invalid alternative
-  still produces a diagnostic. Unknown keys keep their spelling and value and
-  report `unknown-key` at the boundary of the unknown subtree. Map identifiers
+  camelCase word boundaries. Separators may be omitted or mixed. Exact duplicate
+  object members are reduced to their last value before validation, and
+  validated objects expose that same set of members. For different spellings
+  of the same key, the last member in the reduced object wins; an invalid
+  alternative still produces a diagnostic. Unknown keys keep their spelling
+  and value and report `unknown-key` at the boundary of the unknown subtree. Map identifiers
   are data, not setting names. In repo mode the exact names `__proto__`,
   `constructor`, and `prototype` are removed recursively, including inside
   arrays and opaque values. This does not authorize any repository override.
@@ -40,16 +42,23 @@ named file, not how the runtime discovers, trusts, or combines settings sources.
   Registered enums match exactly; integer clamps accept out-of-range integers
   and adjust their effective value; disjoint permitted-value rules reject
   values in the gap. Descriptions live in the string catalog. A separate set
-  of reserved spellings normalizes named groups without claiming validation,
-  defaults, or ownership for future features.
+  of reserved paths covers the documented top-level settings and fixed
+  child names without claiming validation, defaults, or feature ownership.
+  Named fields of array items or map entries are normalized without folding
+  map identifiers.
 - The tool emits `schemas/settings.metadata.json` for settings consumers and
   `schemas/settings.schema.json` (Draft 2020-12) for editors and release
   packaging. The schema allows unknown keys and references the canonical
   property schemas from alias patterns. Its shape checks describe parseable
   input, not the lenient recovery result. Annotate every declared property;
   JSON `null` as an annotation means there is no declared default and does
-  not make `null` an admissible input. Repository prototype stripping occurs
-  before value validation and is not an editor-level constraint.
+  not make `null` an admissible input. The same schema describes both sources
+  after JSONC parsing and exact-duplicate reduction, and describes repository
+  inputs after prototype stripping. `SettingsArtifacts.PrepareSchemaInput`
+  applies that preprocessing for schema validators. User settings skip
+  stripping; in a user feature-flag map even these names must have boolean
+  values. A static editor checking the raw repository text may therefore flag
+  an entry the repository loader discards.
 - Both artifacts use ordinal ordering, fixed UTF-8 formatting and LF, no
   clock/environment inputs, and a reflection-free JSON writer. The existing
   schema job checks the checked-in bytes and compares two fresh generations

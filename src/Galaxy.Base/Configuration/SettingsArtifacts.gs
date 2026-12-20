@@ -12,10 +12,14 @@ public shared class SettingsArtifacts {
 
     public func GenerateSchema() []uint8 -> GenerateSchema(SettingsRegistry.Product)
 
+    public func PrepareSchemaInput(value JsonElement, repository bool = false) JsonElement ->
+        SettingsInput.Prepare(value, repository)
+
     internal func GenerateSchema(metadata SettingsMetadata) []uint8 -> Render(writer -> {
         writer.WriteStartObject()
         writer.WriteString("$$schema", "https://json-schema.org/draft/2020-12/schema")
         writer.WriteString("$$id", SchemaId)
+        writer.WriteString("$$comment", SettingsStrings.SchemaInputComment())
         writer.WriteString("type", "object")
         WriteProperties(writer, metadata.Root)
         writer.WriteEndObject()

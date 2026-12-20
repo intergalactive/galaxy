@@ -104,6 +104,69 @@ public class SettingsTests {
     }
 
     @Theory
+    @InlineData("{\"RUNTIME_DAEMON\":\"on\",\"share_on_start\":true}", "{\"runtimeDaemon\":\"on\",\"shareOnStart\":true}")
+    @InlineData("{\"MAX-SESSION-BILLED-TOKENS\":\"not yet validated\",\"update_channel\":true}", "{\"maxSessionBilledTokens\":\"not yet validated\",\"updateChannel\":true}")
+    @InlineData("{\"SERVICE\":{\"AGENT\":{\"RETRY_POLICY\":{\"error_codes_to_retry\":[503]}}},\"ACp\":{\"editor-buffers\":false}}", "{\"service\":{\"agent\":{\"retryPolicy\":{\"errorCodesToRetry\":[503]}}},\"acp\":{\"editorBuffers\":false}}")
+    @InlineData("{\"MCP_REGISTRY_URL\":\"example\",\"EXTENSIONS\":{\"DISABLED_EXTENSIONS\":[\"id\"]},\"DYNAMIC_RETRIEVAL\":{\"MCP\":true}}", "{\"mcpRegistryUrl\":\"example\",\"extensions\":{\"disabledExtensions\":[\"id\"]},\"dynamicRetrieval\":{\"mcp\":true}}")
+    @InlineData("{\"SESSION_RETENTION\":{\"MAX_SESSIONS\":5},\"SCREEN_MODE\":\"inline\",\"FOOTER\":{\"SHOW_PULL_REQUEST\":false}}", "{\"sessionRetention\":{\"maxSessions\":5},\"screenMode\":\"inline\",\"footer\":{\"showPullRequest\":false}}")
+    @InlineData("{\"DECISIONS\":{\"CONSUMERS\":{\"Custom_Id\":{\"DEADLINE-MS\":3}}},\"COMPLETION_CHECKS\":[{\"TIMEOUT_SECONDS\":5}]}", "{\"decisions\":{\"consumers\":{\"Custom_Id\":{\"deadlineMs\":3}}},\"completionChecks\":[{\"timeoutSeconds\":5}]}")
+    public async func DocumentedNamesAreReservedWithoutValidationOrDefaults(input string, canonical string) Task {
+        using let dir = TestTempDirectory()
+        let path = dir.ChildPath("settings.json")
+        File.WriteAllText(path, input)
+        let loaded = await SettingsFile(path, TimeProvider.System).ReadAsync(token)
+        Assert.Empty(loaded.Problems)
+        let expected = JsonElement.Parse(canonical)
+        Assert.Equal(expected.GetPropertyCount(), loaded.Values.Count - 1) // Registered telemetry defaults.
+        for member in expected.EnumerateObject() {
+            Assert.True(JsonElement.DeepEquals(member.Value, loaded.Get(member.Name)!!), member.Name)
+        }
+    }
+
+    @Fact
+    public async func ValidatedObjectsExposeOnlyTheLastExactMember() Task {
+        using let dir = TestTempDirectory()
+        let path = dir.ChildPath("settings.json")
+        File.WriteAllText(path, "{\"enabledFeatureFlags\":{\"flag\":0,\"flag\":true,\"FLAG\":false}," +
+            "\"telemetry\":{\"capture\":{\"prompts\":0,\"prompts\":true}}}")
+        let loaded = await SettingsFile(path, TimeProvider.System).ReadAsync(token)
+        Assert.Empty(loaded.Problems)
+        let flags = loaded.Get("enabledFeatureFlags")!!
+        Assert.Equal(2, flags.GetPropertyCount())
+        for flag in flags.EnumerateObject() {
+            Assert.Equal(flag.Name == "flag", flag.Value.GetBoolean())
+        }
+        let capture = loaded.Get("telemetry")!!.GetProperty("capture")
+        for prompt in capture.EnumerateObject().Where(member -> member.Name == "prompts") {
+            Assert.True(prompt.Value.GetBoolean())
+        }
+        Assert.Equal(1, capture.EnumerateObject().Count(member -> member.Name == "prompts"))
+    }
+
+    @Theory
+    @InlineData("{\"ENABLED_FEATURE_FLAGS\":{\"flag\":true,\"__proto__\":{},\"constructor\":0,\"prototype\":[]}}", false, true)
+    @InlineData("{\"enabledFeatureFlags\":{\"flag\":0,\"flag\":true,\"constructor\":false}}", true, true)
+    @InlineData("{\"enabledFeatureFlags\":{\"constructor\":{},\"flag\":0}}", false, false)
+    @InlineData("{\"constructor\":{\"flag\":0},\"telemetry\":{\"capture\":{\"prototype\":0,\"prompts\":true}}}", true, true)
+    public async func SchemaMatchesUserAndPostStripRepositoryInput(input string, userAccepted bool, repoAccepted bool) Task {
+        using let dir = TestTempDirectory()
+        let path = dir.ChildPath("settings.json")
+        File.WriteAllText(path, input)
+        let schema = ParseSchema(File.ReadAllText(Path.Combine(RepoPaths.FindRepoRoot(), "schemas", SettingsArtifacts.SchemaFile)))
+        for repository in []bool{false, true} {
+            let expected = if repository { repoAccepted } else { userAccepted }
+            let loaded = await SettingsFile(path, TimeProvider.System, repository).ReadAsync(token)
+            let prepared = SettingsArtifacts.PrepareSchemaInput(JsonElement.Parse(input), repository)
+            Assert.Equal(expected, schema.Evaluate(prepared).IsValid)
+            Assert.Equal(expected, !loaded.Problems.Any(p -> p.Code == ConfigurationProblemCodes.InvalidValue ||
+                p.Code == ConfigurationProblemCodes.MalformedFile))
+            if expected && prepared.TryGetProperty("ENABLED_FEATURE_FLAGS", out let flags) {
+                Assert.True(JsonElement.DeepEquals(flags, loaded.Get("enabledFeatureFlags")!!))
+            }
+        }
+    }
+
+    @Theory
     @InlineData("{/*comment*/\"log_level\":\"debug\",}", true)
     @InlineData("{\"$$schema\":\"https://example.test\",\"log_level\":\"debug\",\"unknown_key\":{\"Later\":1}}", true)
     @InlineData("{\"LOG-LEVEL\":\"warning\",\"PROXYMODE\":\"ambient\",\"proxy_kerberosService-PRINCIPAL\":\"SPN\"}", true)
@@ -123,7 +186,8 @@ public class SettingsTests {
         File.WriteAllText(path, input)
         let loaded = await SettingsFile(path, TimeProvider.System).ReadAsync(token)
         let committed = File.ReadAllText(Path.Combine(RepoPaths.FindRepoRoot(), "schemas", SettingsArtifacts.SchemaFile))
-        Assert.Equal(accepted, ParseSchema(committed).Evaluate(JsonElement.Parse(input, jsonc)).IsValid)
+        Assert.Equal(accepted, ParseSchema(committed).Evaluate(
+            SettingsArtifacts.PrepareSchemaInput(JsonElement.Parse(input, jsonc))).IsValid)
         Assert.Equal(accepted, !loaded.Problems.Any(p -> p.Code == ConfigurationProblemCodes.InvalidValue ||
             p.Code == ConfigurationProblemCodes.MalformedFile))
     }
@@ -167,6 +231,7 @@ public class SettingsTests {
         Assert.Equal(metadata, File.ReadAllBytes(Path.Combine(dir, SettingsArtifacts.MetadataFile)))
         let root = JsonElement.Parse(schema.AsSpan())
         Assert.Equal(SettingsArtifacts.SchemaId, root.GetProperty("$$id").GetString())
+        Assert.Equal(SettingsStrings.SchemaInputComment(), root.GetProperty("$$comment").GetString())
         AssertAnnotations(root, "")
         for row in JsonElement.Parse(metadata.AsSpan()).EnumerateArray() {
             let path = row.GetProperty("path").GetString()!!

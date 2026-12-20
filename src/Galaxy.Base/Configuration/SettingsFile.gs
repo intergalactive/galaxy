@@ -1,7 +1,6 @@
 package Galaxy.Base.Configuration
 
 import System
-import System.Buffers
 import System.Collections.Generic
 import System.Collections.ObjectModel
 import System.IO
@@ -57,15 +56,15 @@ public sealed class SettingsFile {
             }
             let touched = HashSet[string](StringComparer.Ordinal)
             for entry in values.Keys.ToArray() {
-                if (metadata.Root.Find(entry)?.Name ?? entry) == name || (repository && IsPrototypeKey(entry)) {
+                if (metadata.Root.Find(entry)?.Name ?? entry) == name || (repository && SettingsInput.IsPrototypeKey(entry)) {
                     let _ = values.Remove(entry)
                     let _ = touched.Add(entry)
                 } else if repository {
-                    values[entry] = StripPrototypeKeys(values[entry])
+                    values[entry] = SettingsInput.Prepare(values[entry], true)
                 }
             }
-            if value != nil && !(repository && IsPrototypeKey(name)) {
-                values[name] = if repository { StripPrototypeKeys(value.Value) } else { value.Value.Clone() }
+            if value != nil && !(repository && SettingsInput.IsPrototypeKey(name)) {
+                values[name] = if repository { SettingsInput.Prepare(value.Value, true) } else { value.Value.Clone() }
             }
             let _ = touched.Add(name)
             return touched
@@ -79,20 +78,20 @@ public sealed class SettingsFile {
             problems.Add(ConfigurationProblem(problem.Code, source, problem.Path, problem.Key, problem.Line, problem.ByteOffset))
         }
         try {
-            return SettingsSnapshot(ProjectObject(raw.Values, metadata.Root, problems), problems)
+            return SettingsSnapshot(ProjectObject(raw.Values, metadata.Root, problems, ""), problems)
         } catch (InvalidOperationException) {
             // JsonElement cannot decode a property name containing an isolated surrogate.
             problems.Clear()
             Report(problems, ConfigurationProblemCodes.MalformedFile, nil)
-            return SettingsSnapshot(ProjectObject(OrderedDictionary[string, JsonElement](), metadata.Root, problems), problems)
+            return SettingsSnapshot(ProjectObject(OrderedDictionary[string, JsonElement](), metadata.Root, problems, ""), problems)
         }
     }
 
     private func ProjectObject(members IEnumerable[KeyValuePair[string, JsonElement]], node SettingsNode,
-                               problems List[ConfigurationProblem]) OrderedDictionary[string, JsonElement] {
+                               problems List[ConfigurationProblem], location string) OrderedDictionary[string, JsonElement] {
         let result = OrderedDictionary[string, JsonElement](StringComparer.Ordinal)
         for member in members {
-            if repository && IsPrototypeKey(member.Key) { continue }
+            if repository && SettingsInput.IsPrototypeKey(member.Key) { continue }
             if node.Path.Length == 0 && member.Key == "$$schema" {
                 if member.Value.ValueKind != JsonValueKind.String {
                     Report(problems, ConfigurationProblemCodes.InvalidValue, member.Key)
@@ -101,12 +100,11 @@ public sealed class SettingsFile {
             }
             let child = node.Find(member.Key)
             if child == nil {
-                Report(problems, ConfigurationProblemCodes.UnknownKey,
-                    if node.Path.Length == 0 { member.Key } else { node.Path + "." + member.Key })
-                result[member.Key] = if repository { StripPrototypeKeys(member.Value) } else { member.Value }
+                Report(problems, ConfigurationProblemCodes.UnknownKey, Join(location, member.Key))
+                result[member.Key] = Opaque(member.Value)
                 continue
             }
-            let value = ProjectValue(member.Value, child, problems)
+            let value = ProjectValue(member.Value, child, problems, Join(location, child.Name))
             if value != nil { result[child.Name] = value.Value }
             else { let _ = result.Remove(child.Name) }
         }
@@ -119,44 +117,59 @@ public sealed class SettingsFile {
         return result
     }
 
-    private func ProjectValue(raw JsonElement, node SettingsNode, problems List[ConfigurationProblem]) JsonElement? {
+    private func ProjectValue(raw JsonElement, node SettingsNode, problems List[ConfigurationProblem], location string) JsonElement? {
         let leaf = node.Leaf
-        let value = if repository && leaf != nil { StripPrototypeKeys(raw) } else { raw }
         if leaf != nil {
-            let valid = leaf.Validate(value)
+            let valid = leaf.Validate(Opaque(raw))
             if valid != nil { return valid }
         } else {
-            if node.ArrayItems && value.ValueKind == JsonValueKind.Array {
-                return Encode(writer -> {
+            if node.ArrayItems && raw.ValueKind == JsonValueKind.Array {
+                return SettingsInput.Encode(writer -> {
                     writer.WriteStartArray()
-                    for item in value.EnumerateArray() {
+                    for item in raw.EnumerateArray() {
                         if item.ValueKind == JsonValueKind.Object {
-                            WriteObject(writer, ProjectObject(PersistenceJson.CopyObject(item), node, problems))
+                            WriteObject(writer, ProjectObject(PersistenceJson.CopyObject(item), node, problems, location))
                         } else {
-                            WriteRaw(writer, item)
+                            SettingsInput.WriteRaw(writer, Opaque(item))
                         }
                     }
                     writer.WriteEndArray()
                 })
             }
-            if value.ValueKind == JsonValueKind.Object && !node.ArrayItems && node.Children.Count != 0 {
-                return Encode(writer -> WriteObject(writer, ProjectObject(PersistenceJson.CopyObject(value), node, problems)))
-            }
-            if node.BooleanAlias && IsSettingsBoolean(value) {
-                let alias = OrderedDictionary[string, JsonElement](StringComparer.Ordinal)
-                alias.Add("enabled", value)
-                return Encode(writer -> WriteObject(writer, ProjectObject(alias, node, problems)))
-            }
-            if node.Description == nil {
-                if value.ValueKind == JsonValueKind.Object && !node.ArrayItems {
-                    return Encode(writer -> WriteObject(writer, ProjectObject(PersistenceJson.CopyObject(value), node, problems)))
+            if raw.ValueKind == JsonValueKind.Object && !node.ArrayItems {
+                let entry = node.MapEntry
+                if entry != nil {
+                    return ProjectMap(raw, entry, problems, location)
                 }
-                return if repository { StripPrototypeKeys(value) } else { value }
+                if node.Description == nil && node.Children.Count == 0 { return Opaque(raw) }
+                return SettingsInput.Encode(writer ->
+                    WriteObject(writer, ProjectObject(PersistenceJson.CopyObject(raw), node, problems, location)))
             }
+            if node.BooleanAlias && IsSettingsBoolean(raw) {
+                let alias = OrderedDictionary[string, JsonElement](StringComparer.Ordinal)
+                alias.Add("enabled", raw)
+                return SettingsInput.Encode(writer -> WriteObject(writer, ProjectObject(alias, node, problems, location)))
+            }
+            if node.Description == nil { return Opaque(raw) }
         }
-        Report(problems, ConfigurationProblemCodes.InvalidValue, node.Path)
+        Report(problems, ConfigurationProblemCodes.InvalidValue, location)
         return Fallback(node)
     }
+
+    private func ProjectMap(raw JsonElement, entry SettingsNode, problems List[ConfigurationProblem], location string) JsonElement {
+        let result = OrderedDictionary[string, JsonElement](StringComparer.Ordinal)
+        for member in PersistenceJson.CopyObject(raw) {
+            if repository && SettingsInput.IsPrototypeKey(member.Key) { continue }
+            let value JsonElement? = if entry.Children.Count == 0 { Opaque(member.Value) }
+                else { ProjectValue(member.Value, entry, problems, Join(location, member.Key)) }
+            if value != nil { result.Add(member.Key, value.Value) }
+        }
+        return SettingsInput.Encode(writer -> WriteObject(writer, result))
+    }
+
+    private func Opaque(value JsonElement) JsonElement -> if repository { SettingsInput.Prepare(value, true) } else { value }
+
+    private func Join(location string, key string) string -> if location.Length == 0 { key } else { location + "." + key }
 
     private func Fallback(node SettingsNode) JsonElement? {
         let leaf = node.Leaf
@@ -166,60 +179,19 @@ public sealed class SettingsFile {
             let value = Fallback(child)
             if value != nil { defaults.Add(child.Name, value.Value) }
         }
-        return if defaults.Count == 0 { nil } else { Encode(writer -> WriteObject(writer, defaults)) }
+        return if defaults.Count == 0 { nil } else { SettingsInput.Encode(writer -> WriteObject(writer, defaults)) }
     }
 
     private func Report(problems List[ConfigurationProblem], code string, key string?) {
         problems.Add(ConfigurationProblem(code, source, path, key))
     }
 
-    private func IsPrototypeKey(key string) bool ->
-        key == "__proto__" || key == "constructor" || key == "prototype"
-
-    private func StripPrototypeKeys(value JsonElement) JsonElement {
-        if value.ValueKind != JsonValueKind.Object && value.ValueKind != JsonValueKind.Array { return value }
-        return Encode(writer -> WriteStripped(writer, value))
-    }
-
-    private func WriteStripped(writer Utf8JsonWriter, value JsonElement) {
-        switch value.ValueKind {
-            case JsonValueKind.Object: {
-                writer.WriteStartObject()
-                for member in value.EnumerateObject() {
-                    if IsPrototypeKey(member.Name) { continue }
-                    writer.WritePropertyName(member.Name)
-                    WriteStripped(writer, member.Value)
-                }
-                writer.WriteEndObject()
-            }
-            case JsonValueKind.Array: {
-                writer.WriteStartArray()
-                for item in value.EnumerateArray() { WriteStripped(writer, item) }
-                writer.WriteEndArray()
-            }
-            default: WriteRaw(writer, value)
-        }
-    }
-
     private func WriteObject(writer Utf8JsonWriter, values OrderedDictionary[string, JsonElement]) {
         writer.WriteStartObject()
         for member in values {
             writer.WritePropertyName(member.Key)
-            WriteRaw(writer, member.Value)
+            SettingsInput.WriteRaw(writer, member.Value)
         }
         writer.WriteEndObject()
-    }
-
-    private func WriteRaw(writer Utf8JsonWriter, value JsonElement) {
-        writer.WriteRawValue(value.GetRawText(), skipInputValidation: true)
-    }
-
-    private func Encode(write Action[Utf8JsonWriter]) JsonElement {
-        let buffer = ArrayBufferWriter[uint8]()
-        using let writer = Utf8JsonWriter(buffer)
-        write(writer)
-        writer.Flush()
-        return JsonElement.Parse(buffer.WrittenSpan,
-            JsonDocumentOptions{CommentHandling: JsonCommentHandling.Skip, AllowTrailingCommas: true})
     }
 }

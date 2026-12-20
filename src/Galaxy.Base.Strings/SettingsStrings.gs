@@ -1,6 +1,9 @@
 package Galaxy.Base.Strings
 
 public shared class SettingsStrings {
+    public func SchemaInputComment() string ->
+        "Validate parsed settings after resolving duplicate names (last value wins). For repository settings, first remove exact __proto__, constructor, and prototype property names recursively."
+
     public func Description(path string) string -> switch path {
         case "$$schema": "Editor schema reference; Galaxy does not fetch it."
         case "proxyMode": "Proxy selection for command-line launches."

@@ -11,6 +11,7 @@ import System.Threading.Tasks
 
 internal class SdkStdioChild : ISdkStdioChild {
     private let process SafeFileHandle?
+    private var error Stream?
     private var disposing int32
     private var stopFailure Exception?
     private var lifetime SdkChildExit?
@@ -18,17 +19,19 @@ internal class SdkStdioChild : ISdkStdioChild {
     internal prop Id int32 { get; }
     public prop Input Stream { get; }
     public prop Output Stream { get; }
-    public prop Error Stream { get; }
+    internal prop Error Stream -> error ?? throw InvalidOperationException("The runtime stderr stream is no longer owned by the child.")
+    public func TakeError() Stream -> Interlocked.Exchange(ref error, nil) ??
+        throw InvalidOperationException("The runtime stderr stream is no longer owned by the child.")
     internal prop StopFailure Exception? -> stopFailure
     public func WatchExit() Task[int32] -> (lifetime ??= SdkChildExit(Id, process)).Completion
     public func TryGetExitCode() int32? -> lifetime!!.TryGetExitCode()
-    public func Kill() { lifetime!!.Kill() }
+    public func Kill(force bool) { lifetime!!.Kill(force) }
 
     private init(id int32, input Stream, output Stream, error Stream, process SafeFileHandle?) {
         Id = id
         Input = input
         Output = output
-        Error = error
+        this.error = error
         this.process = process
     }
 
@@ -125,7 +128,7 @@ internal class SdkStdioChild : ISdkStdioChild {
         } finally {
             Input.Dispose()
             Output.Dispose()
-            Error.Dispose()
+            Interlocked.Exchange(ref error, nil)?.Dispose()
             if lifetime == nil { process?.Dispose() }
         }
     }

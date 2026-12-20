@@ -28,6 +28,7 @@ internal class SdkRpcRequests {
     private let termination TaskCompletionSource[Exception?] = TaskCompletionSource[Exception?](TaskCreationOptions.RunContinuationsAsynchronously)
     private let suppressWrites CancellationTokenSource = CancellationTokenSource()
     private let childExited Func[bool]?
+    private let describeWriteLoss Func[Exception, Exception]?
     private let outgoing LinkedList[SdkWireWrite] = LinkedList[SdkWireWrite]()
     private var nextId int64
     private var started bool
@@ -45,7 +46,8 @@ internal class SdkRpcRequests {
                   logger ILogger? = nil,
                   beforeEnvelopeLookup Action[JsonElement, string]? = nil,
                   beforeMemberCompare Action[JsonProperty]? = nil, notify Action[string, JsonElement?]? = nil,
-                  childExited Func[bool]? = nil, clock TimeProvider? = nil) {
+                  childExited Func[bool]? = nil, clock TimeProvider? = nil,
+                  describeWriteLoss Func[Exception, Exception]? = nil) {
         this.transport = transport
         this.clock = clock ?? TimeProvider.System
         this.serializeRequest = serializeRequest
@@ -57,6 +59,7 @@ internal class SdkRpcRequests {
         this.dispatch = dispatch
         this.notify = notify
         this.childExited = childExited
+        this.describeWriteLoss = describeWriteLoss
         Termination = termination.Task
     }
 
@@ -95,7 +98,8 @@ internal class SdkRpcRequests {
     private func RunLoops(stop CancellationTokenSource, writeToken CancellationToken) Task ->
         Task.WhenAll(ReadLoopAsync(stop), WriteLoopAsync(stop, writeToken))
 
-    internal async func CallAsync(method string, parameters JsonElement?, token CancellationToken) Task[JsonElement] {
+    internal async func CallAsync(method string, parameters JsonElement?, token CancellationToken,
+                                  timeoutMilliseconds int32 = SdkTimeouts.SendAndWaitMilliseconds) Task[JsonElement] {
         token.ThrowIfCancellationRequested()
         let ownedParameters = parameters?.Clone()
         let startedAt = timing == nil ? 0L : SdkDispatchTiming.Start()
@@ -113,8 +117,9 @@ internal class SdkRpcRequests {
         }
         try {
             using let registration = token.Register(() -> ScheduleCancellation(call))
-            using let timer = clock.CreateTimer(_ -> FailRequest(call, RpcErrors.SendAndWaitTimeout()), nil,
-                TimeSpan.FromMilliseconds(SdkTimeouts.SendAndWaitMilliseconds), Timeout.InfiniteTimeSpan)
+            using let timer = clock.CreateTimer(_ -> FailRequest(call, timeoutMilliseconds == SdkTimeouts.SendAndWaitMilliseconds ?
+                RpcErrors.SendAndWaitTimeout() : TimeoutException("The runtime did not reply to $method before the deadline.")), nil,
+                TimeSpan.FromMilliseconds(timeoutMilliseconds), Timeout.InfiniteTimeSpan)
             return await call.Completion.Task.ConfigureAwait(false)
         } finally {
             timing?.Record(startedAt, false)
@@ -207,7 +212,8 @@ internal class SdkRpcRequests {
         let ex = failure.SourceException
         let outputLost = ex is IOException || ex is ObjectDisposedException || ex is OperationCanceledException
         if outputLost && KeepReadingAfterWriteLoss() { return }
-        if !Close(stop, ex) && outputLost { return }
+        let error = outputLost ? describeWriteLoss?.Invoke(ex) ?? ex : ex
+        if !Close(stop, error) && outputLost { return }
         failure.Throw()
     }
 
@@ -266,7 +272,7 @@ internal class SdkRpcRequests {
             if flush.IsCompleted || flush.IsCanceled {
                 if KeepReadingAfterWriteLoss() { return }
                 let error = GalaxyProtocolException("The SDK request output closed.")
-                if Close(stop, error) { throw error }
+                if Close(stop, describeWriteLoss?.Invoke(error) ?? error) { throw error }
                 return
             }
         }

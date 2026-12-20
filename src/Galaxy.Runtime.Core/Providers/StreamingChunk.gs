@@ -52,15 +52,19 @@ internal class StreamingChunkBuilder(streamingId string) {
     private let startedTools HashSet[string] = HashSet[string](System.StringComparer.Ordinal)
     private let pendingTools Dictionary[string, PendingToolScalar] = Dictionary[string, PendingToolScalar](System.StringComparer.Ordinal)
     private var pendingContent char = '\0'
+    private var pendingContentPhase string? = nil
     private var pendingReasoning char = '\0'
     private var pendingHiddenReasoning char = '\0'
 
     internal func Build(tokenEvent bool, content string? = nil, reasoningContent string? = nil,
-                        toolCallDeltas IReadOnlyList[ToolCallDelta]? = nil, messageStart bool? = nil,
+                        toolCallDeltas IReadOnlyList[ToolCallDelta]? = nil,
                         phase string? = nil, chunkBoundary bool? = nil, serverToolProgress ServerToolProgress? = nil,
                         advisorStarted bool? = nil, advisorCompleted bool? = nil, hiddenReasoning string? = nil) StreamingChunk {
         let accepted = List[ToolCallDelta]()
         let visibleText = CompleteScalars(content, ref pendingContent)
+        if !string.IsNullOrEmpty(content) {
+            pendingContentPhase = if pendingContent == '\0' { nil } else { phase }
+        }
         let visibleReasoning = CompleteScalars(reasoningContent, ref pendingReasoning)
         let hidden = CompleteScalars(hiddenReasoning, ref pendingHiddenReasoning)
         var size int64 = ByteCount(visibleText) + ByteCount(visibleReasoning) + ByteCount(hidden)
@@ -92,14 +96,51 @@ internal class StreamingChunkBuilder(streamingId string) {
         let observable = answer || !string.IsNullOrEmpty(visibleReasoning)
         return StreamingChunk(streamingId, accepted.AsReadOnly(), size, tokenEvent, observable,
             if answer { StreamOutput.Answer } else { StreamOutput.Reasoning },
-            visibleText, visibleReasoning, messageStart, phase, chunkBoundary, serverToolProgress, advisorStarted, advisorCompleted)
+            visibleText, visibleReasoning, nil, phase, chunkBoundary, serverToolProgress, advisorStarted, advisorCompleted)
+    }
+
+    // Forward these in order: the repair still belongs to the preceding message.
+    internal func StartMessage(phase string? = nil, chunkBoundary bool? = nil) IReadOnlyList[StreamingChunk] {
+        let text = TakeReplacement(ref pendingContent)
+        let priorPhase = pendingContentPhase
+        pendingContentPhase = nil
+        let start = Build(false, phase: phase, chunkBoundary: chunkBoundary) with { MessageStart = true }
+        if text == nil { return []StreamingChunk{start} }
+        let tail = Build(false, content: text, phase: priorPhase)
+        return []StreamingChunk{tail, start}
+    }
+
+    internal func Complete() StreamingChunk? {
+        let text = TakeReplacement(ref pendingContent)
+        let reasoning = TakeReplacement(ref pendingReasoning)
+        let hidden = TakeReplacement(ref pendingHiddenReasoning)
+        if text == nil && reasoning == nil && hidden == nil && pendingTools.Count == 0 { return nil }
+        let tools = List[ToolCallDelta](pendingTools.Count)
+        if pendingTools.Count > 0 {
+            let ordered = SortedDictionary[string, PendingToolScalar](pendingTools, System.StringComparer.Ordinal)
+            for entry in ordered {
+                tools.Add(ToolCallDelta(entry.Key, Replacement, entry.Value.Name, entry.Value.Type))
+            }
+            pendingTools.Clear()
+        }
+        let phase = pendingContentPhase
+        pendingContentPhase = nil
+        return Build(false, content: text, reasoningContent: reasoning,
+            hiddenReasoning: hidden, toolCallDeltas: tools, phase: phase)
+    }
+
+    private const Replacement string = "\uFFFD"
+
+    private func TakeReplacement(ref pending char) string? {
+        if pending == '\0' { return nil }
+        pending = '\0'
+        return Replacement
     }
 
     private func CompleteScalars(text string?, ref pending char) string? {
         if text == nil || text.Length == 0 { return text }
         var value = if pending == '\0' { text } else { pending.ToString() + text }
-        // A terminal high surrogate belongs to a later delta on this same channel.
-        // If the stream ends here, it never becomes a scalar and is not emitted.
+        // Hold a terminal high surrogate until the next delta or a boundary.
         pending = '\0'
         if char.IsHighSurrogate(value[value.Length - 1]) {
             pending = value[value.Length - 1]

@@ -28,8 +28,11 @@ reported zero from a count that the provider omitted.
   present on only one chunk. Merging would change attribution or replay order.
 - A reducer supplies which wire events count as tokens. The stream builder
   derives visible output classification and UTF-8 byte counts, holding
-  split scalars separately per text channel and tool call. Count the tool
-  name only on its first emitted delta. Normalize usage separately
+  split scalars separately per text channel and tool call. Stream completion
+  repairs all pending surrogates without counting another token event. A
+  message start repairs pending reply text before announcing the new message,
+  without flushing other channels or tool calls. Count the tool name only on
+  its first emitted delta. Normalize usage separately
   from provider-reported counts; omit any unreported field from the side
   object.
 

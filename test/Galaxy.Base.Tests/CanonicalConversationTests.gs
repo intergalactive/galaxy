@@ -165,6 +165,51 @@ public class CanonicalConversationTests {
     }
 
     @Fact
+    public func CompletionRepairsPendingScalarsWithoutCountingAnotherToken() {
+        let stream = StreamingChunkBuilder("stream")
+        let first = stream.Build(true, content: "x\uD83D", reasoningContent: "\uD834", hiddenReasoning: "\uD83D",
+            toolCallDeltas: []ToolCallDelta{ToolCallDelta("call", "\uD83D", "a", StreamToolType.Function)})
+        let tail = stream.Complete()!!
+        Assert.Equal("x", first.Content)
+        Assert.Equal(1L, first.Size)
+        Assert.Equal("\uFFFD", tail.Content)
+        Assert.Equal("\uFFFD", tail.ReasoningContent)
+        Assert.Equal(ToolCallDelta("call", "\uFFFD", "a", StreamToolType.Function), Assert.Single(tail.ToolCallDeltas))
+        Assert.Equal(13L, tail.Size)
+        Assert.False(tail.TokenEvent)
+        Assert.True(tail.CarriesOutput)
+        Assert.Null(stream.Complete())
+    }
+
+    @Fact
+    public func MessageStartEmitsOldReplyTailBeforeStartWithoutFlushingTools() {
+        let stream = StreamingChunkBuilder("stream")
+        let initialStart = Assert.Single(stream.StartMessage(phase: "commentary"))
+        Assert.True(initialStart.MessageStart == true)
+        let first = stream.Build(true, content: "x\uD83D", phase: "commentary",
+            toolCallDeltas: []ToolCallDelta{ToolCallDelta("call", "\uD83D", "a")})
+
+        let boundary = stream.StartMessage(phase: "final_answer", chunkBoundary: true)
+        Assert.Equal(2, boundary.Count)
+        Assert.Equal("\uFFFD", boundary[0].Content)
+        Assert.Equal("commentary", boundary[0].Phase)
+        Assert.Equal(4L, first.Size + boundary[0].Size)
+        Assert.False(boundary[0].TokenEvent)
+        Assert.Null(boundary[0].MessageStart)
+        Assert.Empty(boundary[0].ToolCallDeltas)
+        Assert.True(boundary[1].MessageStart == true)
+        Assert.True(boundary[1].ChunkBoundary == true)
+        Assert.Equal("final_answer", boundary[1].Phase)
+        Assert.Null(boundary[1].Content)
+
+        let second = stream.Build(true, content: "\uDE00", phase: "final_answer",
+            toolCallDeltas: []ToolCallDelta{ToolCallDelta("call", "\uDE00")})
+        Assert.Equal("\uFFFD", second.Content)
+        Assert.Equal(ToolCallDelta("call", "😀", "a"), Assert.Single(second.ToolCallDeltas))
+        Assert.Null(stream.Complete())
+    }
+
+    @Fact
     public func ProviderUsageOmitsUnreportedCountsButKeepsReportedZero() {
         let completion = CanonicalCompletion("completion", "model", 1,
             []CompletionChoice{CompletionChoice(0, Assistant("answer"), "stop")}, nil,

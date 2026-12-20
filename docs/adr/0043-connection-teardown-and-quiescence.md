@@ -5,8 +5,8 @@
 
 ## Context
 
-The protocol (§§7.5, 12) orders connection teardown independently of the
-delivery guarantee in the hosting contract (§5.5). Cancelling a shared lifetime
+The protocol orders connection teardown independently of the delivery guarantee
+in the hosting contract. Cancelling a shared lifetime
 before cleanup can stop the writer too early. Waiting for all requests before
 cleanup can instead leave a request waiting on work that cleanup must release.
 An in-process host also needs a positive acknowledgement before reclaiming
@@ -35,7 +35,7 @@ callback state, even if the runtime already removed the protocol connection.
   waiting for decoded replies that may depend on them. The common teardown
   observes that cleanup without restarting it; a concurrent close cannot
   displace the first decision.
-- The first close decision fences new attachments and registrations under the
+- Claiming close fences new attachments and registrations under the
   engine's session gate, even while decoded requests can still reply. Cleanup removes
   the closing connection's registrations, preserves shared sessions, and does not
   trigger reaping from borrowed attachments, supervised hosts or connections
@@ -57,13 +57,37 @@ callback state, even if the runtime already removed the protocol connection.
   callback is unsupported; the deadline bounds the wait even when a callback
   runs on a different synchronization context.
 - Managed in-process connections use the same Content-Length reader and ordered
-  writer. The managed calls expose wait results asynchronously rather than
-  blocking a caller thread. Ordinary close fences entry into the callback and discards
-  undelivered frames. Tracked close seals the writer and delivers accepted frames
-  before reporting quiescence. Neither can wait from its own callback. Protocol
-  record removal and host acknowledgement are separate; an ID retains a
-  lightweight tombstone until a successful report. Of concurrent waiters,
-  only the one that removes that record reports success.
+  writer. Close calls expose wait results asynchronously. Neither can wait from
+  its own callback. Protocol record removal and host acknowledgement are
+  separate; an ID retains a close record until a successful report. Of
+  concurrent waiters, only the one that removes that record reports success.
+
+## Amendment: writer join and open-kind drain
+
+The decision in [issue #116](https://github.com/intergalactive/galaxy/issues/116)
+supersedes the interim mixed-close rule below.
+
+- Step 6's five-second flush deadline bounds teardown's wait, not delivery on
+  tracked connections. Step 7 seals the writer against new frames and cancels
+  it only for untracked connections, discarding buffered traffic.
+- After sealing, teardown waits at most five seconds for the writer to end.
+  The phase order is `writer_join`, then `writer_join_complete` or
+  `writer_join_timed_out`, then `writer_shutdown_complete`, then `complete`.
+  After a timeout, transport teardown returns while the writer remains owned.
+  The last two phases are deferred until the writer ends, and its late end is
+  logged. Writer phases are delivered in order off the teardown path; a
+  diagnostics listener cannot delay transport cleanup or quiescence. The
+  flush and join deadlines compare the writer's terminal timestamp with the
+  cutoff, independently of when its owner publishes task completion.
+- The open kind determines delivery regardless of which close API comes first.
+  A connection opened with `connection_open_tracked` keeps delivering every
+  accepted frame, even past the flush deadline. For an untracked connection,
+  either close API fences new callbacks and discards undelivered frames.
+  `connection_close` waits at most five seconds; `connection_close_and_wait`
+  uses `timeout_ms`. Both return false while the writer is still running and
+  retain the same close record so the host can retry.
+- Cleanup checks the session's existing index of attached connections for a live
+  owner, without scanning the process-wide connection table.
 
 ## Alternatives considered
 
@@ -72,9 +96,9 @@ writer from its own callback can deadlock. Removing the in-process ID with the
 protocol record makes a late host unable to distinguish an already-quiescent
 connection from an unknown one.
 
-## Consequences and specification gaps
+## Historical interim decisions
 
-- The protocol specifies a flush deadline but no writer-join budget or outcome
+- The protocol specified a flush deadline but no writer-join budget or outcome
   for a sink that ignores cancellation. Bound the join to five seconds; seal
   the queue, discard buffered frames immediately, signal cancellation, and
   leave the in-flight task owned until it actually returns. Do not report
@@ -82,7 +106,6 @@ connection from an unknown one.
 - A tracked close's caller budget does not authorize dropping queued callbacks
   after a timeout. If tracked drain outlives the protocol flush deadline, leave
   the sealed writer owned, and let the host retry when it is quiescent.
-- The hosting contract describes ordinary and tracked close for different
-  openers but does not define mixed calls on a tracked ID. The internal API uses
-  the first close decision; switching close calls cannot turn a promised drain
-  into a discard. Native ABI entry points are outside this change.
+- The hosting contract did not define mixed calls. The internal API used the
+  first close decision to determine whether to drain. Native ABI entry points
+  remain outside this change.

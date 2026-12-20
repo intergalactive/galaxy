@@ -21,7 +21,8 @@ needs a single owner for startup, negotiated metadata, and forced teardown.
   to the same error. Raw calls preserve the wire error.
 - Generate the SDK's maximum protocol version and bundle digest with the same
   tool and inputs as the runtime. Diagnostics for a different digest are
-  informational and emitted at most once per client.
+  informational and queued at most once per client, without waiting for the
+  application logger.
 - Concurrent starts share completion and failure; callers can cancel their
   own wait without stopping another caller's startup. Each start gets a new
   initialization lifetime and connection epoch. An epoch fence rejects old

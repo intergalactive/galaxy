@@ -20,6 +20,7 @@ public class GalaxyClient {
     private let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?]?
     private let notify Action[string, JsonElement?]?
     private let stderrEcho Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]?
+    private let beforeReadiness Action?
     private let registrations IReadOnlyList[SdkConnectionRegistration]
     private let gate object = Object()
     private let recoveryGate object = Object()
@@ -64,7 +65,8 @@ public class GalaxyClient {
                   dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?]? = nil,
                   notify Action[string, JsonElement?]? = nil,
                   registrations IReadOnlyList[SdkConnectionRegistration]? = nil,
-                  stderrEcho Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]? = nil) {
+                  stderrEcho Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]? = nil,
+                  beforeReadiness Action? = nil) {
         configuration = ClientConfiguration.Validate(options)
         identity = ClientIdentity.FromOptions(configuration.Options)
         this.clock = clock ?? throw ArgumentNullException("clock")
@@ -74,6 +76,7 @@ public class GalaxyClient {
         this.dispatch = dispatch
         this.notify = notify
         this.stderrEcho = stderrEcho
+        this.beforeReadiness = beforeReadiness
         this.registrations = registrations ?? Array.Empty[SdkConnectionRegistration]()
     }
 
@@ -146,7 +149,8 @@ public class GalaxyClient {
         let negotiated = SdkHandshake.Read(reply)
         await RegisterAsync(candidate, negotiated.Features, token).ConfigureAwait(false)
         await candidate.CheckStartupAsync(token).ConfigureAwait(false)
-        LogDigestMismatch(negotiated.Digest)
+        QueueDigestMismatch(negotiated.Digest)
+        beforeReadiness?.Invoke()
         if !PublishConnection(candidate, negotiated, attempt) {
             await candidate.CheckStartupAsync(token).ConfigureAwait(false)
             throw SdkErrorMessages.StartupClosed()
@@ -350,11 +354,13 @@ public class GalaxyClient {
         lock gate { return activeEpoch == sourceEpoch && sourceEpoch != 0 }
     }
 
-    private func LogDigestMismatch(digest string?) {
+    private func QueueDigestMismatch(digest string?) {
         if let sink = logger, let actual = digest {
             if actual != SdkContractInfo.ContractDigest && Interlocked.Exchange(ref loggedDigestMismatch, 1) == 0 {
-                try { digestMismatch.Invoke(sink, actual, SdkContractInfo.ContractDigest, nil) }
-                catch (Exception) { }
+                let _ = ThreadPool.UnsafeQueueUserWorkItem(_ -> {
+                    try { digestMismatch.Invoke(sink, actual, SdkContractInfo.ContractDigest, nil) }
+                    catch (Exception) { }
+                }, nil)
             }
         }
     }

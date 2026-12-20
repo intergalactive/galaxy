@@ -177,14 +177,13 @@ public class SdkLifecycleTests {
         using let data = SdkPrivateDirectory()
         let peer = LifecyclePeer(diagnostics: "exited after replying\n")
         let exit Action = () -> peer.Exit(17, signal: false, close: false)
-        let log = LifecycleLog(exitAtFence ? exit : nil)
         let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, ManualTimeProvider(),
-            logger: log, spawn: () -> peer)
+            spawn: () -> peer, beforeReadiness: exitAtFence ? exit : nil)
         let start = client.StartAsync()
         let _ = await peer.ReadAsync()
         if !exitAtFence { exit.Invoke() }
         Assert.False(peer.Exited.Task.IsCompleted)
-        await peer.ReplyAsync("{\"ok\":true,\"protocolVersion\":1,\"contractDigest\":\"different\"}")
+        await peer.ReplyAsync("{\"ok\":true,\"protocolVersion\":1}")
         let error = await Assert.ThrowsAsync[GalaxyStartupException](() -> start)
         Assert.Equal(SdkErrorMessages.RuntimeExited(17) + "\nexited after replying", error.Message)
         Assert.Equal(GalaxyClientState.Error, client.State)
@@ -306,10 +305,34 @@ public class SdkLifecycleTests {
             logger: log, spawn: () -> peers.Dequeue())
         for i in 1 ... 2 {
             await ConnectAsync(client, peers.Peek(), ",\"contractDigest\":\"different\"")
+            await log.Logged.Task.WaitAsync(TimeSpan.FromSeconds(15))
             await client.StartAsync()
             await client.ForceStopAsync()
         }
         Assert.Equal(1, log.Mismatches)
+    }
+
+    @Fact
+    public async func BlockedDigestLoggerDoesNotDelayReadinessOrForceStop() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let release = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let log = LifecycleLog(() -> { let _ = release.Task.GetAwaiter().GetResult() })
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, ManualTimeProvider(),
+            logger: log, spawn: () -> peer)
+        try {
+            let start = client.StartAsync()
+            let _ = await peer.ReadAsync()
+            await peer.ReplyAsync("{\"ok\":true,\"protocolVersion\":1,\"contractDigest\":\"different\"}")
+            await log.Logged.Task.WaitAsync(TimeSpan.FromSeconds(15))
+            await start.WaitAsync(TimeSpan.FromSeconds(15))
+            Assert.Equal(GalaxyClientState.Connected, client.State)
+            await client.ForceStopAsync().WaitAsync(TimeSpan.FromSeconds(15))
+            Assert.Equal(1, peer.Kills)
+        } finally {
+            let _ = release.TrySetResult(true)
+            await client.ForceStopAsync()
+        }
     }
 
     @Fact
@@ -553,13 +576,16 @@ internal class LifecycleClock : TimeProvider {
 
 internal class LifecycleLog : ILogger {
     private let mismatch Action?
-    internal prop Mismatches int32 { get; private set; }
+    private var mismatches int32
+    internal prop Mismatches int32 -> Volatile.Read(in mismatches)
+    internal let Logged TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     internal init(mismatch Action? = nil) { this.mismatch = mismatch }
     public func BeginScope[TState](state TState) IDisposable? -> nil
     public func IsEnabled(level LogLevel) bool -> true
     public func Log[TState](level LogLevel, eventId EventId, state TState, error Exception?, format Func[TState, Exception?, string]) {
         if level == LogLevel.Information && eventId.Name == "SdkContractDigestMismatch" {
-            Mismatches += 1
+            let _ = Interlocked.Increment(ref mismatches)
+            let _ = Logged.TrySetResult(true)
             mismatch?.Invoke()
         }
     }

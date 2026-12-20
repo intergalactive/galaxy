@@ -109,6 +109,52 @@ internal shared class UnixFilePermissions {
     internal func EffectiveUser() uint32 ->
         if OperatingSystem.IsMacOS() { DarwinGetEuid() } else { LinuxGetEuid() }
 
+    internal func ReadDarwinMetadataAt(directory SafeFileHandle, name string) (UnixFileStatus, []uint8) {
+        let input = Marshal.StringToCoTaskMemUTF8(name)
+        let buffer = Marshal.AllocHGlobal(DarwinAttrMaxBuffer)
+        try {
+            let request = DarwinAttrList{BitmapCount: 5, Common: DarwinRequiredMetadata | DarwinAttrExtendedSecurity | 0x80000000u}
+            // FSOPT_NOFOLLOW | FSOPT_REPORT_FULLSIZE | FSOPT_PACK_INVAL_ATTRS.
+            if DarwinGetAttrListAt(directory, input, in request, buffer, nuint(DarwinAttrMaxBuffer), nuint(0xD)) != 0 {
+                throw IOException("Cannot inspect the metadata for '$name' (getattrlistat errno ${Marshal.GetLastPInvokeError()}).")
+            }
+            // Packed response: length, returned bitmaps, dev, uid, gid, mode, ACL reference, file ID.
+            let size = Marshal.ReadInt32(buffer)
+            let returned = uint32(Marshal.ReadInt32(buffer, 4))
+            if size < 56 || size > DarwinAttrMaxBuffer || (returned & DarwinRequiredMetadata) != DarwinRequiredMetadata {
+                throw IOException("Incomplete Darwin file metadata.")
+            }
+            let status = UnixFileStatus{Device: int64(Marshal.ReadInt32(buffer, 24)), Inode: Marshal.ReadInt64(buffer, 48),
+                Mode: Marshal.ReadInt32(buffer, 36), User: uint32(Marshal.ReadInt32(buffer, 28)),
+                Group: uint32(Marshal.ReadInt32(buffer, 32))}
+            if (returned & DarwinAttrExtendedSecurity) == 0 { return (status, Array.Empty[uint8]()) }
+            return (status, ReadDarwinAttrAcl(buffer, size))
+        } finally {
+            Marshal.FreeHGlobal(buffer)
+            Marshal.FreeCoTaskMem(input)
+        }
+    }
+
+    private func ReadDarwinAttrAcl(buffer nint, size int32) []uint8 {
+        // attrreference's displacement is relative to the reference itself, not the buffer.
+        let displacement = Marshal.ReadInt32(buffer, 40)
+        let length = Marshal.ReadInt32(buffer, 44)
+        if displacement < 16 || displacement > size - 40 || length < 44 || length > size - 40 - displacement {
+            throw IOException("Invalid Darwin extended security attribute.")
+        }
+        let security = IntPtr.Add(buffer, 40 + displacement)
+        // kauth_filesec: magic, two 16-byte GUIDs, entry count, flags, then 24-byte ACEs.
+        let entries = Marshal.ReadInt32(security, 36)
+        if Marshal.ReadInt32(security) != 0x012cc16d || entries < -1 || entries > 128 ||
+            length != 44 + (if entries == -1 { 0 } else { entries * 24 }) {
+            throw IOException("Invalid Darwin extended security record.")
+        }
+        if entries == -1 { return Array.Empty[uint8]() } // KAUTH_FILESEC_NOACL
+        let acl = DarwinCopyAclInNative(security)
+        if acl == IntPtr.Zero { throw AclError("Cannot deserialize the extended ACL", Marshal.GetLastPInvokeError()) }
+        return SerializeDarwinAcl(acl)
+    }
+
     internal func SupportsPermissions(directory SafeFileHandle) bool {
         let status = Marshal.AllocHGlobal(4096)
         try {
@@ -333,6 +379,10 @@ internal shared class UnixFilePermissions {
 
     private const LinuxAccessAcl string = "system.posix_acl_access"
     private const DarwinExtendedAcl int32 = 0x100
+    private const DarwinAttrMaxBuffer int32 = 8192
+    private const DarwinAttrExtendedSecurity uint32 = 0x00400000u
+    // ATTR_CMN_DEVID | ATTR_CMN_OWNERID | ATTR_CMN_GRPID | ATTR_CMN_ACCESSMASK | ATTR_CMN_FILEID.
+    private const DarwinRequiredMetadata uint32 = 0x02038002u
     private let DarwinRemoveAcl nint = IntPtr(1) // _FILESEC_REMOVE_ACL
 
     private func AclError(message string, error int32) IOException -> IOException("$message (errno $error).")
@@ -419,6 +469,13 @@ internal shared class UnixFilePermissions {
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_copy_int", SetLastError: true)
     private func DarwinCopyAclIn(buffer nint) nint;
 
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_copy_int_native", SetLastError: true)
+    private func DarwinCopyAclInNative(buffer nint) nint;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "getattrlistat", SetLastError: true)
+    private func DarwinGetAttrListAt(fd SafeFileHandle, name nint, in attributes DarwinAttrList,
+                                    buffer nint, size nuint, options nuint) int32;
+
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_get_entry", SetLastError: true)
     private func DarwinGetEntry(acl nint, selector int32, out entry nint) int32;
 
@@ -439,6 +496,14 @@ internal shared class UnixFilePermissions {
 
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_free")
     private func DarwinFreeAcl(acl nint) int32;
+}
+
+@StructLayout(LayoutKind.Explicit, Size: 24)
+internal struct DarwinAttrList {
+    @FieldOffset(0)
+    public var BitmapCount uint16
+    @FieldOffset(4)
+    public var Common uint32
 }
 
 // .NET 11 System.Native FileStatus: use the portable header and reserve the full native record.

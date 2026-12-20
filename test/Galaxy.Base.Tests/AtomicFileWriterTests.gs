@@ -264,25 +264,19 @@ public class AtomicFileWriterTests {
                      Directory.GetFileSystemEntries(realParent).Length)
     }
 
-    @OsFact(TestOs.Unix, "Reads only metadata from a mode-0000 destination.")
-    public func ReplacesAFileWithoutDataAccessAndKeepsItsMode() {
+    @OsTheory(TestOs.Unix, "Reads only metadata from a destination without payload read permission.")
+    @InlineData(0)
+    @InlineData(0x80)
+    public func ReplacesAFileWithoutDataAccessAndKeepsItsMode(mode int32) {
         using let dir = TestTempDirectory("atomic-inaccessible")
         let path = dir.ChildPath("entry")
         File.WriteAllText(path, "old")
         if OperatingSystem.IsMacOS() { DarwinChmod(path, "-N") }
-        File.SetUnixFileMode(path, UnixFileMode(0))
+        File.SetUnixFileMode(path, UnixFileMode(mode))
 
-        if OperatingSystem.IsMacOS() && UnixFilePermissions.EffectiveUser() != 0 {
-            Assert.Throws[IOException](() -> AtomicFileWriter.Write(path, ReadOnlyMemory[uint8]([]uint8{42})))
-            Assert.Equal(UnixFileMode(0), File.GetUnixFileMode(path))
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite)
-            Assert.Equal("old", File.ReadAllText(path))
-            Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
-            return
-        }
         AtomicFileWriter.Write(path, ReadOnlyMemory[uint8]([]uint8{42}))
 
-        Assert.Equal(UnixFileMode(0), File.GetUnixFileMode(path))
+        Assert.Equal(UnixFileMode(mode), File.GetUnixFileMode(path))
         File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite)
         Assert.Equal[uint8]([]uint8{42}, File.ReadAllBytes(path))
         Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
@@ -522,16 +516,19 @@ public class AtomicFileWriterTests {
         DarwinChmod(dir.Path, "+a", if inherit { "everyone deny execute,file_inherit,only_inherit" } else { "everyone deny delete" })
         try {
             File.WriteAllText(path, "old")
-            if !inherit { DarwinChmod(path, "+a", "everyone allow read") }
+            if !inherit { DarwinChmod(path, "+a", "everyone allow readattr") }
             using let original = File.OpenHandle(path)
             let expected = UnixFilePermissions.ReadAcl(original)
             Assert.NotEmpty(expected)
+            File.SetUnixFileMode(path, UnixFileMode(0))
 
             AtomicFileWriter.WriteCore(path, false, stream -> {
                 Assert.Equal[uint8](expected, UnixFilePermissions.ReadAcl(stream.SafeFileHandle))
                 stream.WriteByte(42)
             }, (stream, durable) -> stream.Flush(durable), _ -> Assert.Fail("Unexpected retry."))
 
+            Assert.Equal(UnixFileMode(0), File.GetUnixFileMode(path))
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite)
             using let published = File.OpenHandle(path)
             Assert.Equal[uint8](expected, UnixFilePermissions.ReadAcl(published))
             Assert.Equal[uint8]([]uint8{42}, File.ReadAllBytes(path))

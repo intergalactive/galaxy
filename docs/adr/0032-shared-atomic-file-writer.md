@@ -142,12 +142,14 @@ No other extended attributes are copied. The writer refuses a target
 owned by another user and fails closed if it cannot apply or verify its
 metadata, including on filesystems that cannot honor Unix permissions.
 It checks the stage metadata before writing and after flushing, and
-includes the target ACL in commit-time revalidation. Each ACL snapshot is
-bound to the same no-follow file descriptor as its identity, mode and
-group, opened relative to the pinned directory. On Linux, an unreadable
-target can be pinned with `O_PATH` and inspected through its procfs
-descriptor link. On macOS, the writer fails closed if it cannot open
-the target to read its ACL without a pathname lookup.
+includes the target ACL in commit-time revalidation. Each snapshot binds
+the ACL to the target identity, mode, owner and group, without following
+the final component and relative to the pinned directory. On Linux,
+these are read through a file descriptor; an unreadable target can be
+pinned with `O_PATH` and inspected through its procfs descriptor link.
+On macOS, `getattrlistat` returns the metadata and extended security
+from one lookup. This requires metadata access, not payload read access,
+so mode `0000` and write-only files remain replaceable.
 
 Unix stages are created with at most `0600` permissions, and any inherited
 ACL is removed before setting the final metadata. New files are `0600`

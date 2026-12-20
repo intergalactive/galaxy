@@ -134,21 +134,36 @@ internal shared class UnixAtomicFile {
             !metadata.Value.SamePermissions(status) {
             throw AtomicFileWriter.DestinationChanged(path)
         }
-        let (opened, pathOnly) = OpenTargetMetadata(directory, name, current)
-        using let handle = opened
-        if handle == nil { throw AtomicFileWriter.DestinationChanged(path) }
-        let pinned = UnixFilePermissions.Read(handle)
-        if (pinned.Mode & 0xF000) != 0x8000 || !status.SameIdentity(pinned) || !status.SamePermissions(pinned) {
+        let (snapshot, acl) = if OperatingSystem.IsMacOS() {
+            UnixFilePermissions.ReadDarwinMetadataAt(directory, name)
+        } else {
+            ReadLinuxTargetMetadata(directory, name, path, status)
+        }
+        if (snapshot.Mode & 0xF000) != 0x8000 || !status.SameIdentity(snapshot) || !status.SamePermissions(snapshot) {
             throw AtomicFileWriter.DestinationChanged(path)
         }
-        let acl = UnixFilePermissions.ReadAcl(handle, pathOnly)
-        let checked = UnixFilePermissions.Read(handle)
         let after = UnixFilePermissions.ReadAt(directory, name)
-        if !pinned.SamePermissions(checked) || after == nil || !pinned.SameIdentity(after.Value) ||
-            !pinned.SamePermissions(after.Value) || !pinned.SameIdentity(UnixFilePermissions.Read(current)) {
+        if after == nil || !snapshot.SameIdentity(after.Value) ||
+            !snapshot.SamePermissions(after.Value) || !snapshot.SameIdentity(UnixFilePermissions.Read(current)) {
             throw AtomicFileWriter.DestinationChanged(path)
         }
         return acl
+    }
+
+    private func ReadLinuxTargetMetadata(directory SafeFileHandle, name string, path string,
+                                         expected UnixFileStatus) (UnixFileStatus, []uint8) {
+        let (opened, pathOnly) = OpenExisting(directory, name, path, true)
+        using let handle = opened
+        if handle == nil { throw AtomicFileWriter.DestinationChanged(path) }
+        let pinned = UnixFilePermissions.Read(handle)
+        if (pinned.Mode & 0xF000) != 0x8000 || !expected.SameIdentity(pinned) || !expected.SamePermissions(pinned) {
+            throw AtomicFileWriter.DestinationChanged(path)
+        }
+        let acl = UnixFilePermissions.ReadAcl(handle, pathOnly)
+        if !pinned.SamePermissions(UnixFilePermissions.Read(handle)) {
+            throw AtomicFileWriter.DestinationChanged(path)
+        }
+        return (pinned, acl)
     }
 
     private func SameAcl(left []uint8, right []uint8) bool ->
@@ -201,9 +216,6 @@ internal shared class UnixAtomicFile {
         let (handle, _) = OpenExisting(directory, name, target, false)
         return handle
     }
-
-    private func OpenTargetMetadata(directory SafeFileHandle, name string, target string) (SafeFileHandle?, bool) ->
-        OpenExisting(directory, name, target, true)
 
     private func OpenExisting(directory SafeFileHandle?, name string, target string, metadataOnly bool) (SafeFileHandle?, bool) {
         let input = Marshal.StringToCoTaskMemUTF8(name)

@@ -1,0 +1,13 @@
+<Project Sdk="Gsharp.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Galaxy.SettingsGen</AssemblyName>
+    <RootNamespace>Galaxy.Tools.SettingsGen</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/Galaxy.Base/Galaxy.Base.gsproj" />
+  </ItemGroup>
+
+</Project>

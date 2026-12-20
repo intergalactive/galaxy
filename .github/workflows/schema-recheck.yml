@@ -50,7 +50,7 @@ jobs:
           CHECKPOINT: ${{ inputs.checkpoint == true }}
         run: |
           set -euo pipefail
-          schema_paths=(schema/ schemas/ tools/Galaxy.SchemaGen/ src/Galaxy.Contracts/Generated/
+          schema_paths=(schema/ schemas/ tools/Galaxy.SchemaGen/ tools/Galaxy.SettingsGen/ src/Galaxy.Contracts/Generated/
             'src/Galaxy.Base/Configuration/Settings*.gs' src/Galaxy.Base/Galaxy.Base.gsproj
             src/Galaxy.Base.Strings/SettingsStrings.gs src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj .gitattributes
             .github/workflows/ci.yml .github/workflows/schema-recheck.yml
@@ -106,9 +106,11 @@ jobs:
         with:
           dotnet-version: "11.0.101"
 
-      - name: Build Galaxy.SchemaGen
+      - name: Build schema generators
         if: ${{ steps.detect.outputs.run == 'true' }}
-        run: dotnet build tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj -c Release --nologo
+        run: |
+          dotnet build tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj -c Release --nologo
+          dotnet build tools/Galaxy.SettingsGen/Galaxy.SettingsGen.gsproj -c Release --nologo
 
       - name: Schema lint
         id: lint
@@ -149,7 +151,7 @@ jobs:
       - name: Settings schema and metadata golden gate
         id: settings
         if: ${{ steps.detect.outputs.run == 'true' }}
-        run: dotnet tools/Galaxy.SchemaGen/bin/Release/net11.0/Galaxy.SchemaGen.dll settings --check schemas
+        run: dotnet tools/Galaxy.SettingsGen/bin/Release/net11.0/Galaxy.SettingsGen.dll --check schemas
 
       - name: Compare two fresh generations byte for byte
         id: regenerate
@@ -157,8 +159,9 @@ jobs:
         shell: bash
         run: |
           cli=tools/Galaxy.SchemaGen/bin/Release/net11.0/Galaxy.SchemaGen.dll
+          settings_cli=tools/Galaxy.SettingsGen/bin/Release/net11.0/Galaxy.SettingsGen.dll
           for output in artifacts/schema-repeat/{first,second}; do
             dotnet "$cli" golden --update --schema-dir schema --golden-dir "$output"
-            dotnet "$cli" settings --update "$output/schemas"
+            dotnet "$settings_cli" --update "$output/schemas"
           done
           diff -r artifacts/schema-repeat/first artifacts/schema-repeat/second

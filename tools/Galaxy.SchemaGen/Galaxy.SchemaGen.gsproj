@@ -13,8 +13,4 @@
     <EmbeddedResource Include="Data/*.json" LogicalName="Data/%(Filename).json" WithCulture="false" />
   </ItemGroup>
 
-  <ItemGroup>
-    <ProjectReference Include="../../src/Galaxy.Base/Galaxy.Base.gsproj" />
-  </ItemGroup>
-
 </Project>

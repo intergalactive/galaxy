@@ -46,9 +46,13 @@ named file, not how the runtime discovers, trusts, or combines settings sources.
   child names without claiming validation, defaults, or feature ownership.
   Named fields of array items or map entries are normalized without folding
   map identifiers.
-- The tool emits `schemas/settings.metadata.json` for settings consumers and
-  `schemas/settings.schema.json` (Draft 2020-12) for editors and release
-  packaging. The schema allows unknown keys and references the canonical
+- The standalone `Galaxy.SettingsGen` tool reads the runtime metadata and
+  stays out of the product build graph. The contract build tool must not
+  depend on runtime libraries: it builds with host properties that differ
+  from those of NativeAOT references with the same intermediate paths.
+  The settings tool emits `schemas/settings.metadata.json` for consumers
+  and `schemas/settings.schema.json` (Draft 2020-12) for editors and
+  release packaging. The schema allows unknown keys and references the canonical
   property schemas from alias patterns. Its shape checks describe parseable
   input, not the lenient recovery result. Annotate every declared property;
   JSON `null` as an annotation means there is no declared default and does

@@ -96,8 +96,8 @@ subtrees are left untouched. For repository settings only, remove exact `__proto
 the schema. The same names remain subject to normal validation in user settings.
 
 ```sh
-dotnet run --project tools/Galaxy.SchemaGen -c Release -- settings --update schemas
-dotnet run --project tools/Galaxy.SchemaGen -c Release -- settings --check schemas
+dotnet run --project tools/Galaxy.SettingsGen -c Release -- --update schemas
+dotnet run --project tools/Galaxy.SettingsGen -c Release -- --check schemas
 ```
 
 See [ADR-0055](docs/adr/0055-settings-loading-and-schema.md) for the loading

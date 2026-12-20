@@ -42,6 +42,11 @@ public class NativeCatalogTests {
             Assert.Equal("net11.0", project.GetProperty("frameworks").EnumerateObject().Single().Name)
             Assert.True(project.GetProperty("runtimes").TryGetProperty(rid, out _))
         }
+        if name == "galaxy-runtime" {
+            let tool = projects.EnumerateObject().Single(entry -> Path.GetFileNameWithoutExtension(entry.Name) == "Galaxy.SchemaGen").Value
+            let hostFramework = tool.GetProperty("restore").GetProperty("frameworks").EnumerateObject().Single().Value
+            Assert.Empty(hostFramework.GetProperty("projectReferences").EnumerateObject().ToArray())
+        }
     }
 
     @Fact

@@ -5,6 +5,8 @@ import System
 import System.Collections.Generic
 import System.Globalization
 import System.IO
+import System.Security.AccessControl
+import System.Security.Principal
 import System.Text
 import System.Text.Json
 import System.Threading
@@ -196,11 +198,7 @@ async func CollectCasesAsync(scenarios List[KeyValuePair[string, JsonElement]], 
 async func RunDriver(runner ScenarioRunner, driver string, supervisor ContainmentLaunch,
                      scenario System.Text.Json.JsonElement, directory string, retained RetainedDrivers,
                      token CancellationToken) Task[ScenarioResult] {
-    if OperatingSystem.IsWindows() {
-        let _ = Directory.CreateDirectory(directory)
-    } else {
-        let _ = Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
-    }
+    ScenarioDataDirectory.Create(directory)
     let start = TimeProvider.System.GetTimestamp()
     let result = await ReportDriverAsync(runner.RunDriverAsync(driver, supervisor, scenario, directory, retained, token), scenario, start)
     try {
@@ -212,6 +210,28 @@ async func RunDriver(runner ScenarioRunner, driver string, supervisor Containmen
         }
     }
     return result
+}
+
+internal shared class ScenarioDataDirectory {
+    internal func Create(path string) {
+        if !OperatingSystem.IsWindows() {
+            let _ = Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
+            return
+        }
+        let directory = DirectoryInfo(path)
+        directory.Parent!!.Create()
+        using let user = WindowsIdentity.GetCurrent()
+        let owner = user.User!!
+        let security = DirectorySecurity()
+        security.SetOwner(owner)
+        security.SetAccessRuleProtection(true, false)
+        for principal in []SecurityIdentifier{owner, SecurityIdentifier(WellKnownSidType.LocalSystemSid, nil),
+            SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, nil)} {
+            security.AddAccessRule(FileSystemAccessRule(principal, FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow))
+        }
+        FileSystemAclExtensions.Create(directory, security)
+    }
 }
 
 async func ReportDriverAsync(run Task[ScenarioResult], scenario System.Text.Json.JsonElement, start int64) Task[ScenarioResult] {

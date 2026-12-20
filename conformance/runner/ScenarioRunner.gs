@@ -526,8 +526,11 @@ internal class Execution {
                     if !outcome.TryGetProperty(field, out let received) || received.ValueKind == JsonValueKind.Null {
                         throw InvalidDataException("error lacks '$field'")
                     }
+                    let text = if field == "message" && value.ValueKind == JsonValueKind.String { value.GetString() } else { nil }
                     if field == "message" && value.ValueKind == JsonValueKind.Array {
                         CheckMessageParts(value, received)
+                    } else if text != nil && !text.StartsWith("$$", StringComparison.Ordinal) {
+                        CheckExactMessage(text, received)
                     } else { matcher.Match(value, received) }
                 }
             }
@@ -555,9 +558,26 @@ internal class Execution {
                 let _ = expected.Append(repeat[0], count)
             }
         }
-        if actual.ValueKind != JsonValueKind.String || actual.GetString() != expected.ToString() {
-            throw InvalidDataException("error message differs from the exact expected text")
+        CheckExactMessage(expected.ToString(), actual)
+    }
+
+    private func CheckExactMessage(expected string, actual JsonElement) {
+        let received = if actual.ValueKind == JsonValueKind.String { actual.GetString() } else { nil }
+        if received == nil { throw InvalidDataException("error message is not a string") }
+        if expected != received {
+            var offset = 0
+            let commonLength = Math.Min(expected.Length, received.Length)
+            while offset < commonLength && expected[offset] == received[offset] { offset++ }
+            throw InvalidDataException("error message differs at character $offset: " +
+                "expected ${MessageExcerpt(expected, offset)}, received ${MessageExcerpt(received, offset)}")
         }
+    }
+
+    private func MessageExcerpt(message string, offset int32) string {
+        let start = Math.Max(0, offset - 16)
+        let end = offset + Math.Min(message.Length - offset, 80)
+        let escaped = JsonEncodedText.Encode(message.Substring(start, end - start)).ToString()
+        return (start == 0 ? "" : "…") + "\"$escaped\"" + (end == message.Length ? "" : "…")
     }
 
     private func Description(outcome JsonElement) string {

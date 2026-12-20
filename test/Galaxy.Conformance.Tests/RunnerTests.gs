@@ -1,5 +1,6 @@
 package Galaxy.Conformance.Tests
 
+import Galaxy.Base.Configuration
 import Galaxy.Base.Processes
 import Galaxy.Base.Time
 import Galaxy.Conformance
@@ -10,6 +11,8 @@ import System.ComponentModel
 import System.Diagnostics
 import System.Globalization
 import System.IO
+import System.Security.AccessControl
+import System.Security.Principal
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
@@ -62,6 +65,23 @@ internal class ScriptDriver : IDriver {
 }
 
 public class RunnerTests {
+    @Fact
+    public func ScenarioDataDirectoryMeetsRuntimeLaunchPolicy() {
+        using let dir = TestTempDirectory("scenario-data")
+        if OperatingSystem.IsWindows() {
+            let parent = DirectoryInfo(dir.Path)
+            let access = FileSystemAclExtensions.GetAccessControl(parent)
+            access.AddAccessRule(FileSystemAccessRule(SecurityIdentifier(WellKnownSidType.WorldSid, nil),
+                FileSystemRights.ReadAndExecute, InheritanceFlags.ContainerInherit, PropagationFlags.None, AccessControlType.Allow))
+            FileSystemAclExtensions.SetAccessControl(parent, access)
+            let inherited = Directory.CreateDirectory(dir.ChildPath("inherited"))
+            Assert.Equal(LaunchDirectoryStatus.Unsafe, LaunchDirectory.Check(inherited.FullName))
+        }
+        let path = Path.Combine(dir.Path, "artifacts", "scenario")
+        ScenarioDataDirectory.Create(path)
+        Assert.Equal(LaunchDirectoryStatus.Valid, LaunchDirectory.Check(path))
+    }
+
     private func Scenario(steps string) JsonElement {
         return SuiteJson.Parse("{\"id\":\"framing-001\",\"title\":\"A < B & C\",\"tier\":\"wire\"," +
                                "\"covers\":[\"16 §5.1\"],\"steps\":[$steps]}")
@@ -280,6 +300,15 @@ public class RunnerTests {
         let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, ".")
         if matches { Assert.Null(result.Failure) }
         else { Assert.Contains("error message differs", result.Failure!!, StringComparison.Ordinal) }
+    }
+
+    @Fact
+    public async func ErrorMessageMismatchShowsEscapedExcerpts() Task {
+        let driver = ScriptDriver("{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"startupFailed\",\"message\":\"line\\r\\nnext\"}")
+        let scenario = Scenario("{\"op\":\"client.start\",\"id\":\"s\",\"expect\":{\"error\":{\"kind\":\"startupFailed\"," +
+                                "\"message\":\"line\\nnext\"}}}")
+        let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, ".")
+        Assert.Contains("character 4: expected \"line\\nnext\", received \"line\\r\\nnext\"", result.Failure!!, StringComparison.Ordinal)
     }
 
     @Theory

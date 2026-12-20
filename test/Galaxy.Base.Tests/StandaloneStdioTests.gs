@@ -1,11 +1,14 @@
 package Galaxy.Base.Tests
 
 import Galaxy.Base.Configuration
+import Galaxy.Base.IO
 import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Base.Time
+import Galaxy.Runtime.Host
 import Galaxy.Testing.Common
 import System
+import System.Collections.Generic
 import System.Diagnostics
 import System.IO
 import System.IO.Pipelines
@@ -20,6 +23,206 @@ import System.Threading.Tasks
 import Xunit
 
 public class StandaloneStdioTests {
+    @Theory
+    @InlineData("HTTPS_PROXY", false)
+    @InlineData("https_proxy", false)
+    @InlineData("http_proxy", false)
+    @InlineData("ALL_PROXY", true)
+    public func NamedProxySettingRespectsEnvironmentAndLogsOnlyRedactedOrigin(explicitName string, applied bool) {
+        using let dir = TestTempDirectory("startup-proxy")
+        let proxy = "http://u:pw@proxy:8080"
+        File.WriteAllText(dir.ChildPath("settings.json"), "{\"proxyUrl\":\"" + proxy + "\"}")
+        let snapshot = Dictionary[string, string](StringComparer.Ordinal)
+        snapshot[explicitName] = "http://explicit:8080"
+        for name in []string{"https_proxy", "HTTP_PROXY"} {
+            if name != explicitName { snapshot[name] = " \t" }
+        }
+        using let stderr = StringWriter()
+        let changes = ResolveStartup(dir, snapshot, dir.ChildPath("private-tmp"))
+        let (failure, note) = WrapperStartupEnvironment.Apply(changes, (name, value) -> UpdateSnapshot(snapshot, name, value), stderr)
+        Assert.Null(failure)
+        note?.Join()
+        Assert.Equal("http://explicit:8080", snapshot[explicitName])
+        if explicitName != "https_proxy" { Assert.False(snapshot.ContainsKey("https_proxy")) }
+        if applied {
+            Assert.Equal(proxy, snapshot["HTTP_PROXY"])
+            Assert.Equal(proxy, snapshot["HTTPS_PROXY"])
+            let expected = "Applied proxy URL from user setting to HTTP_PROXY/HTTPS_PROXY: http://******@proxy:8080"
+            Assert.Equal(expected, InterfaceStrings.Format("S01-025", []StringSlot{StringSlot("proxyUrl", "http://******@proxy:8080")}))
+            Assert.Equal(expected + Environment.NewLine, stderr.ToString())
+        } else {
+            Assert.False(snapshot.ContainsKey("HTTP_PROXY"))
+            if explicitName != "HTTPS_PROXY" { Assert.False(snapshot.ContainsKey("HTTPS_PROXY")) }
+            Assert.Empty(stderr.ToString())
+        }
+    }
+
+    @Fact
+    public func StartupSnapshotUsesPrivateTempAndCopiesOnlyItsAllowlistedSettings() {
+        using let dir = TestTempDirectory("startup-spn")
+        let parent = WrapperArgumentTests.PrivateDataDirectory(dir)
+        File.WriteAllText(dir.ChildPath("settings.json"),
+            "{\"proxyKerberosServicePrincipal\":\"HTTP@saved\",\"dynamicRetrieval\":{\"enabled\":true}}")
+        using let temp = StartupTempDirectory(parent)
+        let snapshot = Dictionary[string, string]()
+        let spn = "GALAXY_PROXY_KERBEROS_SPN"
+        let saved = ResolveStartup(dir, snapshot, temp.Path)
+        Assert.Equal("HTTP@saved", saved.Values!![spn])
+        snapshot[spn] = "HTTP@explicit"
+        let explicit = ResolveStartup(dir, snapshot, temp.Path)
+        let (failure, _) = WrapperStartupEnvironment.Apply(explicit, (name, value) -> UpdateSnapshot(snapshot, name, value), nil)
+        Assert.Null(failure)
+        Assert.Equal("HTTP@explicit", snapshot[spn])
+        Assert.Equal(temp.Path, snapshot["TMPDIR"])
+        Assert.Equal(2, snapshot.Count)
+        let (_, directoryFailure, _) = LaunchArguments.Parse([]string{"--data-dir", snapshot["TMPDIR"]})
+        Assert.Null(directoryFailure)
+        if !OperatingSystem.IsWindows() {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+                File.GetUnixFileMode(temp.Path))
+        }
+        let unnamed = StandaloneStartupEnvironment.Resolve(Array.Empty[string](), temp.Path, _ -> nil)
+        Assert.Equal("TMPDIR", Assert.Single(unnamed.Values!!).Key)
+    }
+
+    @Fact
+    public func TempCleanupStaysWithThePinnedUnixDataDirectory() {
+        if OperatingSystem.IsWindows() { return }
+        using let dir = TestTempDirectory("startup-temp-rename")
+        let parent = WrapperArgumentTests.PrivateDataDirectory(dir)
+        let moved = dir.ChildPath("moved")
+        using let temp = StartupTempDirectory(parent)
+        Directory.Move(parent, moved)
+        let original = Path.Combine(moved, Path.GetFileName(temp.Path))
+        let replacement = temp.Path
+        let _ = Directory.CreateDirectory(replacement)
+        Assert.True(Directory.Exists(original))
+        temp.Dispose()
+        Assert.False(Directory.Exists(original))
+        Assert.True(Directory.Exists(replacement))
+    }
+
+    @OsFact(TestOs.Windows, "Verifies Windows handle-based cleanup after a directory rename.")
+    public func WindowsStartupTempCleanupRemovesOnlyTheEmptyOriginalDirectory() {
+        using let dir = TestTempDirectory("startup-windows-cleanup")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let empty = StartupTempDirectory(data)
+        let moved = Path.Combine(data, "moved")
+        Directory.Move(empty.Path, moved)
+        let _ = Directory.CreateDirectory(empty.Path)
+        using let nonempty = StartupTempDirectory(data)
+        let childFile = Path.Combine(nonempty.Path, "keep")
+        File.WriteAllText(childFile, "preserved")
+
+        empty.Dispose()
+        nonempty.Dispose()
+
+        Assert.False(Directory.Exists(moved))
+        Assert.True(Directory.Exists(empty.Path))
+        Assert.Equal("preserved", File.ReadAllText(childFile))
+    }
+
+    @SkippableTheory
+    @InlineData(0xC0)  // 0300: owner write and search, without read.
+    @InlineData(0x5C0) // 02700: owner access with setgid inheritance.
+    public func StartupTempUsesPrivateParentWithoutRequiringReadAccess(mode int32) {
+        Skip.IfNot(TestOsFilter.IsCurrentOsIncluded(TestOs.Unix), TestOsFilter.ValidateAndFormatSkipReason(
+            TestOs.Unix, "Uses Unix search access and private directory permissions."))
+        Skip.If(UnixFilePermissions.EffectiveUser() == 0, "Root can open a directory without read permission.")
+        using let dir = TestTempDirectory("startup-parent-mode")
+        let parent = WrapperArgumentTests.PrivateDataDirectory(dir)
+        let previous = File.GetUnixFileMode(parent)
+        try {
+            File.SetUnixFileMode(parent, UnixFileMode(mode))
+            Assert.Equal(UnixFileMode(mode), File.GetUnixFileMode(parent))
+            using let temp = StartupTempDirectory(parent)
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+                UnixFilePermissions.Read(temp.Path).PermissionBits)
+        } finally {
+            File.SetUnixFileMode(parent, previous)
+        }
+        Assert.Empty(Directory.GetFileSystemEntries(parent))
+    }
+
+    @Fact
+    public func BlockedProxyNoteWriterDoesNotDelayEnvironmentApplication() {
+        let snapshot = Dictionary[string, string]()
+        let values = Dictionary[string, string]()
+        values.Add("HTTPS_PROXY", "http://proxy:8080")
+        let changes = StartupEnvironmentChanges(values, Array.Empty[string](), values["HTTPS_PROXY"])
+        using let entered = ManualResetEventSlim()
+        using let release = ManualResetEventSlim()
+        using let stderr = BlockedStartupWriter(entered, release)
+        let (failure, note) = WrapperStartupEnvironment.Apply(changes, (name, value) -> UpdateSnapshot(snapshot, name, value), stderr)
+        try {
+            Assert.Null(failure)
+            Assert.NotNull(note)
+            entered.Wait()
+            Assert.True(note!!.IsAlive)
+            Assert.Equal("http://proxy:8080", snapshot["HTTPS_PROXY"])
+        } finally {
+            release.Set()
+            note?.Join()
+        }
+    }
+
+    private sealed class BlockedStartupWriter(entered ManualResetEventSlim, release ManualResetEventSlim) : StringWriter {
+        private let caller int32 = Environment.CurrentManagedThreadId
+
+        public override func WriteLine(value string?) {
+            entered.Set()
+            if Environment.CurrentManagedThreadId != caller { release.Wait() }
+            throw IOException("The diagnostic sink is unavailable.")
+        }
+    }
+
+    @Fact
+    public func MalformedStartupResultsNeverPartiallyMutateTheEnvironment() {
+        let values = Dictionary[string, string]()
+        let remove = []string{"HTTP_PROXY"}
+        AssertInvalid(StartupEnvironmentChanges(values, nil), StartupEnvironmentFailure.MissingRemovalList)
+        AssertInvalid(StartupEnvironmentChanges(nil, remove), StartupEnvironmentFailure.MissingValues)
+        for name in []string{"", "A=B", "A\0B"} {
+            AssertInvalid(StartupEnvironmentChanges(values, []string{name}), StartupEnvironmentFailure.InvalidName)
+            values[name] = "value"
+            AssertInvalid(StartupEnvironmentChanges(values, remove), StartupEnvironmentFailure.InvalidName)
+            values.Clear()
+        }
+        values["HTTP_PROXY"] = "value\0suffix"
+        AssertInvalid(StartupEnvironmentChanges(values, remove), StartupEnvironmentFailure.InvalidValue)
+    }
+
+    @Fact
+    public async func StartupEnvironmentFailureExitsOneWithExactDiagnostic() Task {
+        using let dir = TestTempDirectory("startup-failure")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        File.WriteAllText(dir.ChildPath("settings.json"), "{\"proxyUrl\":\"http://proxy:8080\"}")
+        using let child = StdioChild.Start([]string{"--data-dir", data, "--config-source", dir.Path,
+            "--test-wrapper-fault=startup-environment"})
+        let reason = InterfaceStrings.Format("S01-028")
+        Assert.Equal("runtime rejected startup settings resolution", reason)
+        await child.AssertDiagnosticAsync("S01-009", "failed to apply standalone startup settings: " + reason)
+        Assert.IsType[EndOfStream](await child.ReadNextAsync())
+    }
+
+    private func ResolveStartup(dir TestTempDirectory, snapshot Dictionary[string, string], temp string) StartupEnvironmentChanges ->
+        StandaloneStartupEnvironment.Resolve([]string{dir.Path}, temp,
+            name -> if snapshot.TryGetValue(name, out let value) { value } else { nil })
+
+    private func UpdateSnapshot(snapshot Dictionary[string, string], name string, value string?) {
+        if value == nil { let _ = snapshot.Remove(name) }
+        else { snapshot[name] = value }
+    }
+
+    private func AssertInvalid(changes StartupEnvironmentChanges, expected StartupEnvironmentFailure) {
+        using let stderr = StringWriter()
+        let (failure, note) = WrapperStartupEnvironment.Apply(changes,
+            (_, _) -> { throw InvalidOperationException("Environment mutation preceded validation.") }, stderr)
+        Assert.Equal[StartupEnvironmentFailure?](expected, failure)
+        Assert.Null(note)
+        Assert.Empty(stderr.ToString())
+    }
+
     @Fact
     public async func ConnectIsFirstFrameAndEofIsCleanWithSanitizedEnvironment() Task {
         using let dir = TestTempDirectory("stdio-connect")
@@ -131,6 +334,48 @@ public class StandaloneStdioTests {
         await child.AdvanceAsync(TimeSpan.FromMilliseconds(1))
         await child.ExpectStageAsync("close-expired:4500")
         await child.ExpectStageAsync("close-returned")
+        await child.AssertExitCodeAsync(1)
+    }
+
+    @Theory
+    @InlineData(200, 4700, 4699, true, true)
+    @InlineData(200, 4700, 4700, true, false)
+    @InlineData(200, 4701, 4701, true, false)
+    @InlineData(800, 4900, 4899, false, true)
+    @InlineData(800, 4900, 4900, false, false)
+    @InlineData(800, 4901, 4901, false, false)
+    public func CompletionTimestampDecidesAgainstEarlierCutoff(closeAt int32, observedAt int32, finishedAt int32,
+                                                                closeWins bool, timely bool) {
+        let clock = ManualTimeProvider()
+        let start = clock.GetTimestamp()
+        let reply = ShutdownCutoff(start, ShutdownReply.TeardownBudget)
+        let close = ShutdownCutoff(start + TimeSpan.FromMilliseconds(closeAt).Ticks, TimeSpan.FromMilliseconds(4500))
+        // The observer can wake at or after expiry even when the work finished in time.
+        let (armed, stillOpen) = ShutdownCutoff.Evaluate(clock, close, reply, start + TimeSpan.FromMilliseconds(observedAt).Ticks)
+        Assert.False(stillOpen)
+        let (cutoff, accepted) = ShutdownCutoff.Evaluate(clock, close, reply, start + TimeSpan.FromMilliseconds(finishedAt).Ticks)
+        Assert.Same(if closeWins { close } else { reply }, armed)
+        Assert.Same(armed, cutoff)
+        Assert.Equal(timely, accepted)
+    }
+
+    @OsFact(TestOs.Windows, "Runs the Windows console Close dispatch path during an active shutdown wait.")
+    public async func CloseDuringServerShutdownRearmsEarlierThanFlushedReplyCutoff() Task {
+        using let dir = TestTempDirectory("stdio-close-during-shutdown")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-watch-signal",
+            "--test-wrapper-fault=hung-session"}, observe: true)
+        let reply = await child.RequestAsync(1, "runtime.shutdown")
+        Assert.True(JsonElement.Parse(reply).TryGetProperty("result", out _))
+        await child.ExpectStageAsync("dispose")
+        child.SendClose()
+        await child.ExpectStageAsync("close-armed")
+        await child.ExpectStageAsync("close-and-reply-armed")
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(4500))
+        await child.ExpectStageAsync("close-expired:4500")
+        await child.ExpectStageAsync("close-returned")
+        await child.ExpectStageAsync("shutdown-diagnostic")
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(500))
         await child.AssertExitCodeAsync(1)
     }
 
@@ -418,7 +663,9 @@ internal sealed class StdioChild : IDisposable {
     internal async func SignalAsync(close bool = false) Task {
         await ExpectStageAsync("supervising")
         if !readerReady { await ExpectStageAsync("reader-ready") }
-        if OperatingSystem.IsWindows() { observer!!.GetStream().WriteByte(uint8(if close { 2 } else { 1 })) }
+        if OperatingSystem.IsWindows() {
+            if close { SendClose() } else { observer!!.GetStream().WriteByte(1) }
+        }
         else {
             Assert.Equal(0, if OperatingSystem.IsMacOS() { MacKill(Pid, 15) } else { LinuxKill(Pid, 15) })
         }
@@ -427,6 +674,8 @@ internal sealed class StdioChild : IDisposable {
         await ExpectStageAsync("reader-grace")
         await AdvanceAsync(TimeSpan.FromMilliseconds(250))
     }
+
+    internal func SendClose() { observer!!.GetStream().WriteByte(2) }
 
     internal async func AdvanceAsync(delta TimeSpan) Task {
         Assert.True(await clockServer!!.WaitForClientConnectedAsync().WaitAsync(watchdog.Token))

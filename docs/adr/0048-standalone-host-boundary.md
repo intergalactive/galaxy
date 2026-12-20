@@ -44,23 +44,23 @@ boundary without exposing the effects owned by later features.
   types, including a planted reference to a host callback delegate. Runtime
   implementation delegates such as writer scheduling are not host callbacks.
 
-## Spec gaps and conservative choices
-
-- Hosting §6.3 does not assign a code or exact text to the internal
-  fall-through. Use an internal `-32601` error with a fixed message and no
-  effect name or payload. The owning slices decide native, forward or
-  fall-through behavior and user-facing failures.
-- Protocol §11.2 explicitly sends both a broadcast and a direct request for
-  user input and exit-plan-mode. Each delivery kind has one channel; neither
-  leg is dropped. Their shared settlement and MCP interest/confidential-flow
-  rules stay with their owners.
-- Hosting §6.3 does not specify initial exit-plan-mode state or an enable
-  implementation before the feature lands. Report no callback and make enable
-  a no-op. No capability is registered on the wire here.
-
 ## Alternatives considered
 
 Adding an in-process callback API would violate the hosting rule. Adding a
 second worker for session delivery would give the paths different shutdown
 lifetimes. Shipping example effect mappings as product behavior would expose
 features whose schema and policy owners have not landed.
+
+## 2026-12-20 amendment: host errors and delivery ([#124](https://github.com/intergalactive/galaxy/issues/124))
+
+- Fall-through returns `-32601` with S02-022, `Session host effect not implemented.`,
+  and no `data`. It never exposes the effect name or parameters. A method
+  returns the error unchanged unless its owning feature defines a fallback.
+- Exit-plan capability presence defaults to `false` and enable remains a
+  no-op. The later opt-in implementation will report presence only while at
+  least one active, subscribed connection has opted in for the session.
+- Each request kind has an event route. User input and exit plan mode also
+  have a direct callback on the same route. Both channels deliver one pending
+  prompt with one `requestId`. Later slices will implement shared settlement:
+  the first answer wins, remaining direct requests receive `$/cancelRequest`,
+  and a late event-path answer returns `success: false`.

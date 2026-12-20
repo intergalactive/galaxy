@@ -147,6 +147,15 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
 }
 
 internal sealed class ShutdownCutoff(started int64, budget TimeSpan) {
+    shared {
+        internal func Evaluate(clock TimeProvider, close ShutdownCutoff?, reply ShutdownCutoff?, timestamp int64) (ShutdownCutoff?, bool) {
+            let closeTime = close?.Remaining(clock, timestamp) ?? TimeSpan.MaxValue
+            let replyTime = reply?.Remaining(clock, timestamp) ?? TimeSpan.MaxValue
+            return if closeTime <= replyTime { (close, closeTime > TimeSpan.Zero) }
+                   else { (reply, replyTime > TimeSpan.Zero) }
+        }
+    }
+
     internal let Started int64 = started
     internal let Budget TimeSpan = budget
     internal func Remaining(clock TimeProvider, now int64) TimeSpan ->
@@ -192,7 +201,7 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
         let started = clock.GetTimestamp()
         for var attempt = 0; attempt < 30; attempt++ {
             let available = closeBudget - clock.GetElapsedTime(started)
-            if available <= TimeSpan.Zero || TeardownTimeLeft(clock.GetTimestamp()) <= TimeSpan.Zero { break }
+            if available <= TimeSpan.Zero || !BeforeCutoff(clock.GetTimestamp()) { break }
             let interval = uint32(Math.Clamp(Math.Ceiling(available.TotalMilliseconds), 1.0, 1000.0))
             let close = WrapperProbe.CloseConnectionAsync(runtime, connectionId, interval, clock)
             if await WaitAsync(close).ConfigureAwait(false) { return true }
@@ -224,12 +233,13 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
             for {
                 let close = signals.CloseCutoff
                 let flushed = reply.Cutoff
-                let cutoff = EarlierCutoff(close, flushed)
+                let (cutoff, _) = ShutdownCutoff.Evaluate(clock, close, flushed, clock.GetTimestamp())
                 let expired = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
                 using let timer = if cutoff != nil {
                     BudgetDeadline(clock, cutoff.Started, cutoff.Budget, () -> { let _ = expired.TrySetResult() })
                 } else { nil }
                 timer?.Arm()
+                if close != nil && flushed != nil { WrapperProbe.CloseAndReplyArmed() }
                 let pending = List[Task]{expired.Task}
                 if close == nil { pending.Add(signals.CloseArrival) }
                 if flushed == nil { pending.Add(reply.Arrival) }
@@ -238,7 +248,7 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
                 // A timer wakeup and work completion can be delivered out of order.
                 if finished.IsCompleted {
                     let (succeeded, timestamp) = await finished.ConfigureAwait(false)
-                    return succeeded && TeardownTimeLeft(timestamp) > TimeSpan.Zero
+                    return succeeded && BeforeCutoff(timestamp)
                 }
                 if Object.ReferenceEquals(winner, expired.Task) { return false }
                 // A newly published cutoff may be earlier than the one we armed.
@@ -257,13 +267,8 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
         }
     }
 
-    private func EarlierCutoff(close ShutdownCutoff?, flushed ShutdownCutoff?) ShutdownCutoff? {
-        if close == nil { return flushed }
-        if flushed == nil { return close }
-        let now = clock.GetTimestamp()
-        return if close.Remaining(clock, now) <= flushed.Remaining(clock, now) { close } else { flushed }
+    private func BeforeCutoff(timestamp int64) bool {
+        let (_, before) = ShutdownCutoff.Evaluate(clock, signals.CloseCutoff, reply.Cutoff, timestamp)
+        return before
     }
-
-    private func TeardownTimeLeft(timestamp int64) TimeSpan ->
-        EarlierCutoff(signals.CloseCutoff, reply.Cutoff)?.Remaining(clock, timestamp) ?? TimeSpan.MaxValue
 }

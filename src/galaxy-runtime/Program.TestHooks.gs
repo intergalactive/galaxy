@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Host
 
+import Galaxy.Base.Configuration
 import Galaxy.Base.Time
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Protocol
@@ -30,6 +31,8 @@ internal shared class WrapperProbe {
     private var simulatingClose int32
     private let closeReturned ManualResetEventSlim = ManualResetEventSlim(false)
     private var disposerReady int32
+    private var combinedReady int32
+    private var combinedTimerReported int32
     private var finalizerReady int32
     private let gate object = Object()
 
@@ -72,6 +75,7 @@ internal shared class WrapperProbe {
         deadline.Arm()
         let race = Task.WhenAny(timedOut.Task, completed)
         Stage("close-armed")
+        if Fails("hung-session") { StageWhenReady("close-and-reply-armed", ref combinedReady) }
         let _ = race.GetAwaiter().GetResult()
         if completed.IsCompletedSuccessfully && clock.GetElapsedTime(started, completed.Result) < budget { return true }
         let elapsed = if timedOut.Task.IsCompletedSuccessfully { timedOut.Task.Result } else { clock.GetElapsedTime(started) }
@@ -86,6 +90,9 @@ internal shared class WrapperProbe {
         // The synthetic callback must be observable before the child exits.
         if synthetic { closeReturned.Wait() }
     }
+
+    internal func ResolveStartupEnvironment(configuration LaunchConfiguration, tempDirectory string) StartupEnvironmentChanges? ->
+        if Fails("startup-environment") { nil } else { WrapperStartupEnvironment.Resolve(configuration, tempDirectory) }
 
     internal func StartHost(runtime StandaloneRuntime, argv ReadOnlyMemory[uint8], fileLogging bool) uint32 ->
         if Fails("host-start") { 0U } else { runtime.HostStartWithOptions(argv, fileLogging) }
@@ -124,6 +131,12 @@ internal shared class WrapperProbe {
 
     internal func ServerShutdownArmed() {
         if Fails("hung-session") { StageWhenReady("dispose", ref disposerReady) }
+    }
+
+    internal func CloseAndReplyArmed() {
+        if Fails("hung-session") && Interlocked.Exchange(ref combinedTimerReported, 1) == 0 {
+            StageWhenReady("close-and-reply-armed", ref combinedReady)
+        }
     }
 
     internal func HostShutdownWaitStarted() {

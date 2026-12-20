@@ -35,7 +35,7 @@ if (args is ["--sdk-read-key", _, "--stdio", ..])
     using var handle = new SafeFileHandle((IntPtr)int.Parse(args[1], CultureInfo.InvariantCulture), ownsHandle: true);
     using var stream = new FileStream(handle, FileAccess.Read);
     Console.WriteLine(stream.ReadByte());
-    Console.ReadLine();
+    Console.WriteLine(Console.ReadLine());
     return 0;
 }
 
@@ -433,26 +433,46 @@ static int ProbeSpawnRefusesDescriptors()
 {
     using var output = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
     int outputFd = output.ClientSafePipeHandle.DangerousGetHandle().ToInt32();
-    var launch = new SdkProcessLaunch("/bin/true", [], false);
+    var launch = new SdkProcessLaunch("/bin/true", [], false, workingDirectory: AppContext.BaseDirectory);
 
     CheckRefusal(() => launch.SpawnUnix(outputFd, outputFd, useLinuxCloseFrom: false,
-        linuxDescriptorDirectory: Path.Combine("/proc/self/fd", "unlistable")));
+        linuxDescriptorDirectory: "/proc/thread-self/fd/unlistable"));
     if (!SdkUnixSpawn.LinuxUsesGlibc())
         return 0;
 
-    int highFd = UnixProbe.DuplicateInheritable(outputFd, 0, 256);
-    if (highFd < 0)
-        throw new InvalidOperationException("Could not open an inheritable descriptor above the new soft limit.");
-    using var inherited = new SafeFileHandle((IntPtr)highFd, ownsHandle: true);
-    const int openFileLimit = 7;
-    if (UnixProbe.GetLimit(openFileLimit, out var limits) != 0)
-        throw new InvalidOperationException("Could not read the probe's descriptor limits.");
-    limits.Current = 128;
-    if (UnixProbe.SetLimit(openFileLimit, ref limits) != 0)
-        throw new InvalidOperationException("Could not lower the probe's soft descriptor limit to 128.");
+    Exception failure = null;
+    var thread = new Thread(() =>
+    {
+        try
+        {
+            // Sandboxed runners may block unshare. The lowered-limit checks still run there.
+            const int cloneFiles = 0x400;
+            if (UnixProbe.Unshare(cloneFiles) != 0 && Marshal.GetLastPInvokeError() is not (1 or 13 or 38))
+                throw new InvalidOperationException("Could not create a private descriptor table.");
+            int highFd = UnixProbe.DuplicateInheritable(outputFd, 0, 256);
+            if (highFd < 0)
+                throw new InvalidOperationException("Could not open an inheritable descriptor above the new soft limit.");
+            using var inherited = new SafeFileHandle((IntPtr)highFd, ownsHandle: true);
+            const int openFileLimit = 7;
+            if (UnixProbe.GetLimit(openFileLimit, out var limits) != 0)
+                throw new InvalidOperationException("Could not read the probe's descriptor limits.");
+            limits.Current = 128;
+            if (UnixProbe.SetLimit(openFileLimit, ref limits) != 0)
+                throw new InvalidOperationException("Could not lower the probe's soft descriptor limit to 128.");
 
-    Console.WriteLine(highFd.ToString(CultureInfo.InvariantCulture));
-    CheckRefusal(() => launch.SpawnUnix(outputFd, outputFd, useLinuxCloseFrom: false));
+            Console.WriteLine(highFd.ToString(CultureInfo.InvariantCulture));
+            CheckRefusal(() => launch.SpawnUnix(outputFd, outputFd, useLinuxCloseFrom: false));
+
+            var keyed = new SdkProcessLaunch("/bin/true", [], false, keyFd: highFd);
+            using var pinnedKey = keyed.PinKeyDescriptor();
+            CheckRefusal(() => keyed.SpawnUnix(outputFd, outputFd, keySource: pinnedKey));
+        }
+        catch (Exception error) { failure = error; }
+    });
+    thread.Start();
+    thread.Join();
+    if (failure is not null)
+        throw new InvalidOperationException("The legacy descriptor probe failed.", failure);
     return 0;
 
     static void CheckRefusal(Func<int> spawn)
@@ -475,8 +495,16 @@ static int ProbeSpawnRefusesDescriptors()
 static async Task<int> ProbeSpawnWithKeyDescriptorAsync()
 {
     using var key = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.None);
-    using var unrelated = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
-    int keyFd = key.ClientSafePipeHandle.DangerousGetHandle().ToInt32();
+    using var lowerPipe = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
+    using var upperPipe = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
+    using var lowerWriter = UnixProbe.DuplicatePipeWriter(lowerPipe, 32);
+    int lowerFd = lowerWriter.DangerousGetHandle().ToInt32();
+    int keyFd = SdkUnixSpawn.DuplicateCloseOnExec(key.ClientSafePipeHandle.DangerousGetHandle().ToInt32(), minimum: lowerFd + 1);
+    using var keyHandle = new SafeFileHandle((IntPtr)keyFd, ownsHandle: true);
+    using var upperWriter = UnixProbe.DuplicatePipeWriter(upperPipe, keyFd + 1);
+    if (!(lowerFd < keyFd && keyFd < upperWriter.DangerousGetHandle().ToInt32()))
+        throw new InvalidOperationException("Expected an inheritable writer on either side of the key descriptor.");
+
     var client = new GalaxyClient(new GalaxyClientOptions
     {
         DataDirectory = AppContext.BaseDirectory,
@@ -486,12 +514,18 @@ static async Task<int> ProbeSpawnWithKeyDescriptorAsync()
     });
     key.WriteByte(42);
     using var child = client.SpawnStdio();
-    unrelated.DisposeLocalCopyOfClientHandle();
+    lowerWriter.Dispose();
+    upperWriter.Dispose();
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
     using var reader = new StreamReader(child.Output);
+    var buffer = new byte[1];
     if (await reader.ReadLineAsync(timeout.Token) != "42" ||
-        await unrelated.ReadAsync(new byte[1], timeout.Token).AsTask().WaitAsync(timeout.Token) != 0)
+        await lowerPipe.ReadAsync(buffer, timeout.Token).AsTask().WaitAsync(timeout.Token) != 0 ||
+        await upperPipe.ReadAsync(buffer, timeout.Token).AsTask().WaitAsync(timeout.Token) != 0)
         throw new InvalidOperationException("The child failed to inherit only its stdio and key descriptor.");
+    await child.Input.WriteAsync("alive\n"u8.ToArray(), timeout.Token);
+    if (await reader.ReadLineAsync(timeout.Token) != "alive")
+        throw new InvalidOperationException("The child did not remain alive while the unrelated pipes reached EOF.");
     return 0;
 }
 
@@ -542,6 +576,30 @@ file static class UnixProbe
 
     [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
     internal static extern int DuplicateInheritable(int fd, int command, int target);
+
+    [DllImport("libc", EntryPoint = "unshare", SetLastError = true)]
+    internal static extern int Unshare(int flags);
+
+    [DllImport("/usr/lib/libSystem.B.dylib", EntryPoint = "fcntl")]
+    private static extern int MacFcntl(int fd, int command, int minimum);
+
+    [DllImport("/usr/lib/libSystem.B.dylib", EntryPoint = "fcntl")]
+    private static extern int MacFcntlArm64(int fd, int command, nint r2, nint r3, nint r4, nint r5, nint r6, nint r7, nint minimum);
+
+    internal static SafeFileHandle DuplicatePipeWriter(AnonymousPipeServerStream pipe, int minimum)
+    {
+        const int duplicate = 0; // F_DUPFD
+        int source = pipe.ClientSafePipeHandle.DangerousGetHandle().ToInt32();
+        int fd = OperatingSystem.IsMacOS()
+            ? RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+                ? MacFcntlArm64(source, duplicate, 0, 0, 0, 0, 0, 0, minimum)
+                : MacFcntl(source, duplicate, minimum)
+            : DuplicateInheritable(source, duplicate, minimum);
+        if (fd < 0)
+            throw new InvalidOperationException("Could not duplicate an inheritable pipe writer.");
+        pipe.DisposeLocalCopyOfClientHandle();
+        return new SafeFileHandle((IntPtr)fd, ownsHandle: true);
+    }
 
     [DllImport("libc", EntryPoint = "dup2")]
     internal static extern int LinuxDup2(int source, int target);

@@ -40,8 +40,9 @@ SDK framing selection takes precedence over any extra `--framing` flag. Only the
 The runtime uses three pipes and starts without sharing the application's
 terminal signals. It inherits only those pipes and, on Unix, the configured
 encrypted-file key descriptor, which must be open and numbered 3 or higher.
-On Linux without a close-from spawn action, launch refuses to proceed if it
-cannot list or isolate inherited descriptors. A concurrently opened descriptor
+On Linux the key number must also be below the soft open-file limit. Without
+a close-from spawn action, launch refuses to proceed if it cannot list or
+isolate inherited descriptors. A concurrently opened descriptor
 without close-on-exec can still escape that snapshot. On Windows, an unrelated
 concurrent inherit-all launch can inherit the SDK's temporary child pipe
 handles. Open application descriptors close-on-exec and handles non-inheritable.

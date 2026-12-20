@@ -93,10 +93,11 @@ public class SdkProcessLaunchTests {
         Assert.Equal(InterfaceStrings.Format(StringKeys.S16_030, 1), lines[0])
         Assert.Equal("Cannot start the runtime: the open descriptors cannot be listed", lines[0])
         if SdkUnixSpawn.LinuxUsesGlibc() {
-            Assert.Equal(3, lines.Length)
+            Assert.Equal(4, lines.Length)
             let fd = lines[1]
             Assert.Equal(InterfaceStrings.Format(StringKeys.S16_030, []StringSlot{StringSlot("n", fd)}), lines[2])
             Assert.Equal("Cannot start the runtime: descriptor $fd is open without close-on-exec and cannot be closed in the child", lines[2])
+            Assert.Equal("Cannot start the runtime: secret-store key descriptor $fd is at or above the soft open-file limit and cannot be preserved.", lines[3])
         } else {
             Assert.Single(lines)
         }

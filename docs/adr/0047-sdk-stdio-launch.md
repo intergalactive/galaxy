@@ -80,3 +80,15 @@ the child's stdio; its number must not overlap stdio. Other descriptors are
 isolated as described in [ADR-0031](0031-sdk-json-rpc-engine.md). Windows
 continues to inherit only the three stdio handles on the explicit list.
 The standalone wrapper's supported store types are unchanged.
+
+On Linux, file actions stage the key at fd 3 after mapping stdio, isolate
+descriptors starting at 4, then restore the key's configured number and close
+fd 3 if it was only temporary. This preserves the number in `fd:<n>` without
+scheduling a close for every lower descriptor. If the key's number is at or
+above the current soft open-file limit, launch refuses with a
+`GalaxyStartupException` that identifies the key descriptor: the final
+duplication cannot target that number. The SDK does not change the limit.
+
+Resolve descriptor isolation before registering the child working directory.
+If libc lacks the spawn working-directory action, report a
+`GalaxyStartupException` rather than changing the parent's directory.

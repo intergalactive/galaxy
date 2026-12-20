@@ -166,7 +166,8 @@ jobs:
           HOST_UID="$(id -u)"
           HOST_GID="$(id -g)"
           # Keep the provisioned SDK available after required uploads.
-          docker run --detach --rm --name "$PRODUCT_CONTAINER" \
+          docker run --rm \
+            --detach --name "$PRODUCT_CONTAINER" \
             -v "$PWD:/work" \
             -w /work \
             -e CI=true \
@@ -184,7 +185,7 @@ jobs:
             -e MSBUILDDISABLENODEREUSE=1 \
             -e HOST_UID="$HOST_UID" \
             -e HOST_GID="$HOST_GID" \
-            "$CONTAINER_IMAGE" tail -f /dev/null
+            "$CONTAINER_IMAGE" sh -euxc 'exec tail -f /dev/null'
           docker exec "$PRODUCT_CONTAINER" sh -euxc '
               apk add --no-cache bash curl git jq clang lld build-base zlib-dev openssl-dev icu-libs krb5-libs libgcc libintl libssl3 libstdc++ zlib
               git config --global --add safe.directory /work

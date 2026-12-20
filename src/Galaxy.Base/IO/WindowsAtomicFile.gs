@@ -126,11 +126,13 @@ internal shared class WindowsAtomicFile {
     private func WriteStage(parent SafeFileHandle, target string, exists bool, temporary string, durable bool, access RawSecurityDescriptor?,
                             write Action[FileStream], flush Action[FileStream, bool], delay Action[TimeSpan], validate Action,
                             inspectStage Action[SafeFileHandle]?, applyDacl Action[SafeFileHandle]?) {
-        let rights = FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.Synchronize |
+        let stageRights = FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.Synchronize |
             FileSystemRights.ChangePermissions | FileSystemRights.ReadPermissions
+        let rights = if exists { stageRights } else { stageRights | FileSystemRights.TakeOwnership }
         let privateAcl = PrivateStageDescriptor()
         using let handle = CreateStage(parent, temporary, uint32(rights), durable, privateAcl)
-        var published = false
+        var renamed = false
+        var committed = false
         try {
             let initial = GetDacl(handle, temporary, true)
             let owner = initial.Owner
@@ -150,55 +152,46 @@ internal shared class WindowsAtomicFile {
                 write(stream)
                 flush(stream, durable)
             }
+            var inherited RawSecurityDescriptor? = nil
             AtomicFileWriter.ReplaceWithRetry(true, () -> {
                 if access != nil && !SameDacl(GetDacl(handle, temporary), access) {
                     throw IOException("The staged DACL changed before commit: '$temporary'.")
                 }
                 validate()
-                let inherited = if !exists { DefaultFileDacl(parent, target) } else { nil }
-                try {
-                    if inherited != nil {
-                        PreserveDacl(handle, temporary, inherited)
-                        let final = GetDacl(handle, temporary, true)
-                        if !owner.Equals(final.Owner) || !SameDacl(final, inherited) {
-                            throw IOException("Staged file '$temporary' does not have its default inherited DACL.")
-                        }
-                    }
-                    let error = RenameHandle(handle, target, exists)
-                    if error != 0 {
-                        throw Win32Failure("Cannot commit the atomic write", target, error)
-                    }
-                    published = true
-                } catch (failure Exception) {
-                    if inherited != nil {
-                        // A retry must not leave the staging entry with inherited grants.
-                        try { PreserveDacl(handle, temporary, privateAcl) }
-                        catch (restore Exception) {
-                            throw AggregateException("Atomic write and private staging DACL restoration both failed.", failure, restore)
-                        }
-                    }
-                    rethrow
+                if !exists { inherited = DefaultFileSecurity(parent, target) }
+                let error = RenameHandle(handle, target, exists)
+                if error != 0 {
+                    throw Win32Failure("Cannot commit the atomic write", target, error)
                 }
             }, delay)
+            renamed = true
+            // Share modes do not prevent security-only opens. Keep the stage private until it has the final name.
+            let finalSecurity = inherited
+            if finalSecurity != nil {
+                applyDacl?.Invoke(handle)
+                ApplyDefaultFileSecurity(handle, target, owner, finalSecurity)
+            }
+            committed = true
             if durable && FlushFile(handle) == 0 {
                 let failure = Win32Failure("Cannot flush the published file", target, Marshal.GetLastPInvokeError())
                 throw IOException("Atomic write published '$target', but its durable commit is unconfirmed.", failure)
             }
         } catch (failure Exception) {
-            if published { rethrow }
+            if committed { rethrow }
             try {
                 var remove = uint8(1)
                 if SetDisposition(handle, DeleteInfo, ref remove, 1) == 0 {
-                    throw Win32Failure("Cannot remove staged file", temporary, Marshal.GetLastPInvokeError())
+                    let entry = if renamed { target } else { temporary }
+                    throw Win32Failure("Cannot remove uncommitted file", entry, Marshal.GetLastPInvokeError())
                 }
             } catch (cleanup Exception) {
-                throw AggregateException("Atomic write and temporary file cleanup both failed.", failure, cleanup)
+                throw AggregateException("Atomic write and file cleanup both failed.", failure, cleanup)
             }
             rethrow
         }
     }
 
-    private func DefaultFileDacl(parent SafeFileHandle, path string) RawSecurityDescriptor {
+    private func DefaultFileSecurity(parent SafeFileHandle, path string) RawSecurityDescriptor {
         let parentSecurity = GetDacl(parent, path)
         let parentBytes = [parentSecurity.BinaryLength]uint8
         parentSecurity.GetBinaryForm(parentBytes, 0)
@@ -207,10 +200,10 @@ internal shared class WindowsAtomicFile {
             Marshal.Copy(parentBytes, 0, parentBuffer, parentBytes.Length)
             using let identity = WindowsIdentity.GetCurrent()
             let mapping = WindowsFileGenericMapping{Read: 0x120089, Write: 0x120116, Execute: 0x1200A0, All: 0x1F01FF}
-            // No explicit creator security: Windows uses the caller's token defaults.
+            // Without a creator descriptor, Windows uses TokenOwner, not TokenUser.
             if CreatePrivateObjectSecurityEx(parentBuffer, IntPtr.Zero, out let descriptor,
                 IntPtr.Zero, 0, 1, identity.AccessToken, in mapping) == 0 { // SEF_DACL_AUTO_INHERIT
-                throw Win32Failure("Cannot derive the default file DACL", path, Marshal.GetLastPInvokeError())
+                throw Win32Failure("Cannot derive the default file security", path, Marshal.GetLastPInvokeError())
             }
             var security = descriptor
             try {
@@ -220,6 +213,29 @@ internal shared class WindowsAtomicFile {
             }
         } finally {
             Marshal.FreeHGlobal(parentBuffer)
+        }
+    }
+
+    private func ApplyDefaultFileSecurity(handle SafeFileHandle, path string, stageOwner SecurityIdentifier,
+                                          expected RawSecurityDescriptor) {
+        let owner = expected.Owner ?? throw IOException("Cannot determine the default owner for '$path'.")
+        if !owner.Equals(stageOwner) {
+            let bytes = [owner.BinaryLength]uint8
+            owner.GetBinaryForm(bytes, 0)
+            let sid = Marshal.AllocHGlobal(bytes.Length)
+            try {
+                Marshal.Copy(bytes, 0, sid, bytes.Length)
+                let error = SetSecurityInfo(handle, FileObject, OwnerInformation,
+                    sid, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero)
+                if error != 0 { throw Win32Failure("Cannot set the default file owner", path, error) }
+            } finally {
+                Marshal.FreeHGlobal(sid)
+            }
+        }
+        PreserveDacl(handle, path, expected)
+        let final = GetDacl(handle, path, true)
+        if !owner.Equals(final.Owner) || !SameDacl(final, expected) {
+            throw IOException("File '$path' does not have its default owner and inherited DACL.")
         }
     }
 
@@ -669,7 +685,7 @@ internal shared class WindowsAtomicFile {
     }
 
     private func GetDacl(handle SafeFileHandle, path string, readOwner bool = false) RawSecurityDescriptor {
-        let info = DaclInformation | (if readOwner { 1u } else { 0u })
+        let info = DaclInformation | (if readOwner { OwnerInformation } else { 0u })
         let result = GetSecurityInfo(handle, FileObject, info, IntPtr.Zero, IntPtr.Zero,
                                     IntPtr.Zero, IntPtr.Zero, out let descriptor)
         if result != 0 { throw Win32Failure("Cannot verify the staged DACL", path, result) }
@@ -739,6 +755,7 @@ internal shared class WindowsAtomicFile {
 
     private const DeleteInfo int32 = 4
     private const FileObject int32 = 1
+    private const OwnerInformation uint32 = 1
     private const DaclInformation uint32 = 4
     private const DaclFlags ControlFlags = ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclProtected |
         ControlFlags.DiscretionaryAclAutoInherited | ControlFlags.DiscretionaryAclAutoInheritRequired

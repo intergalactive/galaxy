@@ -167,6 +167,23 @@ the pinned parent and the current token, just before publication while
 the stage remains exclusively open. The writer verifies the applied DACL
 and restores the private DACL if the rename fails.
 
+## Amendment — 2026-12-20
+
+[#166](https://github.com/intergalactive/galaxy/issues/166) supersedes the
+new-file publication sequence above. A new Windows file keeps its private
+staging DACL through the rename, including every rename retry. After the
+rename, the writer applies and verifies the normal creation owner (the
+current token's `TokenOwner`, which can be a group rather than the user SID)
+and the DACL inherited from the pinned parent, using the same exclusive
+handle. This keeps inherited security-only access off the staging entry:
+the handle's share mode alone cannot prevent such access.
+
+If applying or verifying that security fails, the writer deletes the newly
+named file by handle and reports the failure, including any cleanup error.
+This is not a rename retry or a durable-flush failure. Existing-file
+replacements still apply the destination DACL before writing data and do
+not copy the destination owner.
+
 ## Alternatives considered
 
 Writing in place exposes partial bytes to readers. Staging in a common

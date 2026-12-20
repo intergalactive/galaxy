@@ -37,7 +37,7 @@ internal class SdkStderrDiagnostics {
             tokenFilter = SdkDiagnosticTokenFilter(connectionToken)
             formattedEchoFilter = SdkDiagnosticTokenFilter(connectionToken)
             // Prefix insertion would split a multiline token before the final filter sees it.
-            if connectionToken.Contains('\n') { multilineEchoFilter = SdkDiagnosticTokenFilter(connectionToken) }
+            if connectionToken.IndexOf('\n') >= 0 { multilineEchoFilter = SdkDiagnosticTokenFilter(connectionToken) }
         }
     }
 
@@ -108,14 +108,14 @@ internal class SdkStderrDiagnostics {
     }
 
     private func FlushMultilineEchoAsync(token CancellationToken) ValueTask ->
-        multilineEchoFilter == nil ? ValueTask.CompletedTask :
+        multilineEchoFilter == nil ? default(ValueTask) :
             WriteFormattedAsync(PrefixLines(ReadOnlyMemory[uint8](multilineEchoFilter.Finish())), token)
 
     private func WriteFormattedAsync(bytes ReadOnlyMemory[uint8], token CancellationToken) ValueTask ->
         WriteEchoAsync(formattedEchoFilter == nil ? bytes : ReadOnlyMemory[uint8](formattedEchoFilter.Filter(bytes)), token)
 
     private func WriteEchoAsync(bytes ReadOnlyMemory[uint8], token CancellationToken) ValueTask ->
-        bytes.IsEmpty ? ValueTask.CompletedTask : sink.Invoke(bytes, token)
+        bytes.IsEmpty ? default(ValueTask) : sink.Invoke(bytes, token)
 
     private func PrefixLines(bytes ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] {
         using let echo = MemoryStream()

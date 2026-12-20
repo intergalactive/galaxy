@@ -144,13 +144,15 @@ internal class SdkStderrPump {
 
     private async func EchoQueueAsync(token CancellationToken) Task {
         for !DeadlineWon() {
-            var chunk ReadOnlyMemory[uint8]
+            var chunk = default(ReadOnlyMemory[uint8])
             var dropped int64 = 0
             var done = false
             lock echoQueue {
                 if DeadlineWon() { return }
-                if echoQueue.TryDequeue(out chunk) { queuedBytes -= chunk.Length }
-                else if droppedBytes != 0 {
+                if echoQueue.Count != 0 {
+                    chunk = echoQueue.Dequeue()
+                    queuedBytes -= chunk.Length
+                } else if droppedBytes != 0 {
                     dropped = droppedBytes
                     droppedBytes = 0
                 } else if readsFinished { done = true }

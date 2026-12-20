@@ -33,8 +33,8 @@ reflection.
    BCL. This preserves Core layering (`R1`/`R2`/`R7`) and requires no
    expansion of `core-exposed.txt` (`R5`).
 2. **One explicit named rule object per table row, applied in fixed order.**
-   Represent every request-level (19 §1), message-level (§2), environment-value
-   (§3), and tool-result (§4) row as a dedicated `IReplayNormalizationRule`
+   Represent every request-level, message-level, environment-value, and
+   tool-result row as a dedicated `IReplayNormalizationRule`
    implementation with a stable rule ID (`S1.01`–`S4.13`), section, name, and
    ordinal position (1–49). `ReplayRequestNormalizer` executes these rules in
    their exact table order. Before allocating MCP aliases or invoking per-test
@@ -80,7 +80,7 @@ reflection.
      `//host/share` prefix as UNC only
      when the caller sets `ReplayNormalizationOptions.WindowsPathFlavor` from
      explicit recording metadata; otherwise it is Unix. The unqualified
-     “case-insensitive” in 19 §3 needs clarification. Workdir rewriting
+     “case-insensitive” wording needs clarification. Workdir rewriting
      leaves canonical spill and cleared-result paths unchanged for any workdir.
      With a `/` workdir it also leaves protocol closing tags alone.
      Cleared-result notices recognize a
@@ -141,7 +141,7 @@ reflection.
      Normalized messages and replay-input bodies are
      exposed as deep copies so edits cannot shift that classification to a
      different message. Per
-     [#53](https://github.com/intergalactive/galaxy/issues/53) and 19 §4, the
+     [#53](https://github.com/intergalactive/galaxy/issues/53), the
      exact set is `S18-019` (alias `S03-001`), `S05-033`, `S08-012` with a
      complete JSON argument and `S05-033` as its message, both `S05-006`
      forms, and `S08-164`. Match the full catalog text as written, including

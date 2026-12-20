@@ -253,6 +253,32 @@ public class SdkLifecycleTests {
     }
 
     @Fact
+    public async func InvalidContentLengthDispatchesEarlierReplyAndClosesWithoutWriting() Task {
+        using let data = SdkPrivateDirectory()
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        let peer = LifecyclePeer()
+        await using let client = Client(data, peer)
+        await ConnectAsync(client, peer).WaitAsync(deadline.Token)
+        Assert.Equal(GalaxyClientState.Connected, client.State)
+        let delivered = client.CallAsync("ping")
+        let first = (await peer.ReadAsync().AsTask().WaitAsync(deadline.Token))!!
+        let pending = client.CallAsync("status.get")
+        let _ = await peer.ReadAsync().AsTask().WaitAsync(deadline.Token)
+        let writesBeforeFault = peer.Stdin.Writes
+        let id = first.GetProperty("id").GetRawText()
+        let response = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":true}"
+        await peer.SendWireAsync("Content-Length: ${response.Length}\r\n\r\n$response" +
+            "Content-Length: abc\r\n\r\n", deadline.Token)
+
+        Assert.True((await delivered.WaitAsync(deadline.Token)).GetBoolean())
+        let error = await Assert.ThrowsAsync[GalaxyProtocolException](() -> pending.WaitAsync(deadline.Token))
+        Assert.Equal("Invalid Content-Length header.", Assert.IsType[InvalidDataException](error.InnerException).Message)
+        while client.State != GalaxyClientState.Error { await Task.Delay(1, deadline.Token) }
+        Assert.Null(await peer.ReadAsync().AsTask().WaitAsync(deadline.Token))
+        Assert.Equal(writesBeforeFault, peer.Stdin.Writes)
+    }
+
+    @Fact
     public async func ForceStopJoinsTheKillAlreadyInProgressAfterTransportLoss() Task {
         using let data = SdkPrivateDirectory()
         let peer = LifecyclePeer(survivesKill: true)
@@ -805,6 +831,10 @@ internal class LifecyclePeer : ISdkStdioChild {
 
     internal async func WriteStdoutAsync(text string) Task {
         let _ = await toSdk.Writer.WriteAsync(Encoding.UTF8.GetBytes(text))
+    }
+
+    internal async func SendWireAsync(bytes string, token CancellationToken) Task {
+        let _ = await toSdk.Writer.WriteAsync(Encoding.ASCII.GetBytes(bytes), token)
     }
 }
 

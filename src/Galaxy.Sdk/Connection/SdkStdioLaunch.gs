@@ -63,7 +63,7 @@ internal shared class SdkStdioLaunch {
         let environment = Dictionary[string, string](StringComparer.Ordinal)
         let warned = HashSet[string](StringComparer.Ordinal)
         for entry in source {
-            let key = windows ? entry.Key.ToUpperInvariant() : entry.Key
+            let key = windows ? OptionCollections.UppercaseAscii(entry.Key) : entry.Key
             if environment.ContainsKey(key) {
                 if warned.Add(key) { onCollision.Invoke(key) }
             } else {

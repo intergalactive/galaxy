@@ -117,6 +117,13 @@ public class ReplayNormalizationBehaviorTests {
         for (label, text, expected, isNestedJson) in [](string, string, string, bool){
             ("ordinary tokens", "a\\b\\c src\\lib\\App.gs src/lib\\App.gs", "a/b/c src/lib/App.gs src/lib/App.gs", false),
             ("one separator and dot-relative", "a\\b ..\\src", "a/b ../src", false),
+            ("path in prose", "see src\\lib\\a.gs now", "see src/lib/a.gs now", false),
+            ("mixed separators", "a/b\\c", "a/b/c", false),
+            ("apostrophe in prose", "don't src\\a", "don't src/a", false),
+            ("all quote styles", "\"src\\a.gs\" `src\\a.gs` 'src\\a.gs'", "\"src\\a.gs\" `src\\a.gs` 'src\\a.gs'", false),
+            ("space starts another token", "src\\my file.gs", "src/my file.gs", false),
+            ("quoted and absolute paths", "\"src\\my file.gs\" C:\\a\\b \\\\srv\\share\\a \\a\\b ~\\a", "\"src\\my file.gs\" C:\\a\\b \\\\srv\\share\\a \\a\\b ~\\a", false),
+            ("non-path tokens and escaped whitespace", "src\\a.gs:12 (src\\a.gs) escaped\\ src\\a", "src\\a.gs:12 (src\\a.gs) escaped\\ src\\a", false),
             ("quoted paths", "\"src (old)\\lib\\App.gs\" \"My Dir\\src\" 'a\\b' `src\\lib`", "\"src (old)\\lib\\App.gs\" \"My Dir\\src\" 'a\\b' `src\\lib`", false),
             ("quoted prose", "\"say src\\keep.txt verbatim\" \"say /mnt/data\\literal.txt\" \"(/mnt/data\\literal.txt)\"", "\"say src\\keep.txt verbatim\" \"say /mnt/data\\literal.txt\" \"(/mnt/data\\literal.txt)\"", false),
             ("escaped quotes inside quoted prose", "\"say \\\"keep a\\b unchanged\\\"\" c\\d", "\"say \\\"keep a\\b unchanged\\\"\" c/d", false),

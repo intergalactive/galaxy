@@ -138,6 +138,8 @@ internal class ClientConfiguration {
             if let path = connection.Path {
                 if !IsPath(path) {
                     problems.Add("Connection.Path must be a non-empty path without NUL characters.")
+                } else if !IsAbsolutePath(path) {
+                    problems.Add("Connection.Path must be an absolute path.")
                 }
             }
             if let args = connection.Args {

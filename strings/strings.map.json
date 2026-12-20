@@ -341,6 +341,12 @@
     "testType": "Galaxy.Sdk.Tests.SdkErrorTests",
     "testMethod": "LocalFeatureAndExperimentalErrorsUseTheExactCatalogMessages"
   },
+  "S16-029": {
+    "sliceId": "P02.19",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkStdioLaunchTests",
+    "testMethod": "MissingRuntimeReportsTheRunningRid"
+  },
   "S18-013": {
     "sliceId": "P03.43",
     "testAssembly": "Galaxy.StringCatalog.Tests",

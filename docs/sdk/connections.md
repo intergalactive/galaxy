@@ -27,8 +27,12 @@ explicitly when needed; an external listener must already use the selected
 framing. WebSocket and local-socket connections are not supported here.
 
 For an owned stdio runtime, specify the executable with
-`RuntimeConnection.ForStdio(path: runtimePath)`. Bundled discovery is not
-available yet. The SDK does not search `PATH` or read `GALAXY_RUNTIME_PATH`.
+`RuntimeConnection.ForStdio(path: runtimePath)` with an absolute path. Launch
+uses the path as given; a failure reports the OS error through
+`GalaxyStartupException` and does not fall back. Bundled discovery is not
+available yet. With no executable for the running target, launch fails before
+spawn and names the target in `GalaxyStartupException`. The SDK does not search
+`PATH` or read `GALAXY_RUNTIME_PATH`.
 Extra arguments are passed before the SDK-generated launch flags. The explicit
 SDK framing selection takes precedence over any extra `--framing` flag. Only the
 `memory` secret store is currently accepted by the standalone wrapper.

@@ -5,6 +5,7 @@ import Galaxy.Sdk
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
+import System.ComponentModel
 import System.IO
 import System.Runtime.InteropServices
 import Xunit
@@ -60,7 +61,7 @@ public class SdkStdioLaunchTests {
     @Fact
     public func PrefersExplicitPathThenBundleAndUsesThreePipes() {
         let data = AppContext.BaseDirectory
-        let explicitPath = Path.Combine(data, "explicit")
+        let explicitPath = Path.Combine(data, "parent", "..", "explicit")
         let bundle = Path.Combine(data, "bundle")
         let defaultClient = GalaxyClient(GalaxyClientOptions{DataDirectory: data})
         let explicitClient = GalaxyClient(GalaxyClientOptions{
@@ -72,6 +73,28 @@ public class SdkStdioLaunchTests {
         Assert.Equal(Directory.GetCurrentDirectory(), start.WorkingDirectory)
         Assert.False(start.UseShellExecute)
         Assert.True(start.RedirectStandardInput && start.RedirectStandardOutput && start.RedirectStandardError)
+    }
+
+    @Fact
+    public func MissingRuntimeReportsTheRunningRid() {
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: AppContext.BaseDirectory})
+        let error = Assert.Throws[GalaxyStartupException](() -> { using let _ = client.SpawnStdio() })
+        let rid = RuntimeInformation.RuntimeIdentifier
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_029, []StringSlot{StringSlot("rid", rid)}), error.Message)
+        Assert.Equal("No runtime executable is available for $rid; set the connection's path", error.Message)
+        Assert.Null(error.InnerException)
+    }
+
+    @Fact
+    public func FailingExplicitExecutableDoesNotFallBackToBundle() {
+        let data = AppContext.BaseDirectory
+        let client = GalaxyClient(GalaxyClientOptions{
+            DataDirectory: data, Connection: RuntimeConnection.ForStdio(path: Path.Combine(data, "missing-" + Guid.NewGuid().ToString("N")))
+        })
+        let error = Assert.Throws[GalaxyStartupException](() -> {
+            using let _ = SdkStdioLaunch.Spawn(client.Configuration, nil, bundledRuntime: Environment.ProcessPath!!)
+        })
+        Assert.Equal(2, Assert.IsType[Win32Exception](error.InnerException).NativeErrorCode)
     }
 
     @Fact

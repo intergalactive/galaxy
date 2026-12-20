@@ -218,7 +218,7 @@ internal shared class SdkUnixSpawn {
         }
     }
 
-    private func LinuxUsesGlibc() bool {
+    internal func LinuxUsesGlibc() bool {
         try {
             let _ = LinuxGlibcVersion()
             return true

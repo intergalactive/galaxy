@@ -9614,6 +9614,17 @@
       ]
     },
     {
+      "id": "S16-029",
+      "slots": {
+        "rid": "rid"
+      },
+      "parts": [
+        {
+          "text": "No runtime executable is available for <rid>; set the connection's path"
+        }
+      ]
+    },
+    {
       "id": "S17-001",
       "slots": {},
       "parts": [

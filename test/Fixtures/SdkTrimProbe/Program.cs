@@ -152,7 +152,7 @@ static async Task<int> ProbeStdioLaunchAsync()
         using var unexpected = new GalaxyClient(new GalaxyClientOptions { DataDirectory = cwd }).SpawnStdio();
         throw new InvalidOperationException("GALAXY_RUNTIME_PATH unexpectedly selected an executable.");
     }
-    catch (GalaxyStartupException error) when (error.Message.StartsWith("No runtime executable is available.", StringComparison.Ordinal))
+    catch (GalaxyStartupException error) when (error.Message.StartsWith("No runtime executable is available for ", StringComparison.Ordinal))
     {
     }
 

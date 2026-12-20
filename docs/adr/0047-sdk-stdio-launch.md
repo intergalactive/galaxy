@@ -61,3 +61,13 @@ cleanup, and always releases the local pipes and process handle.
 The spec does not give a catalog string for an absent executable; the SDK
 reports a `GalaxyStartupException` explaining how to supply the path. Bundled
 discovery and the public start/handshake are not part of this slice.
+
+## Amendment — 2026-12-19 ([#121](https://github.com/intergalactive/galaxy/issues/121))
+
+This supersedes relative executable resolution and the interim missing-runtime
+diagnostic. Client construction requires an absolute connection `path` without
+checking the filesystem. Launch uses an explicit path as given and never falls
+back after a failure; `GalaxyStartupException` retains the operating-system
+error. With neither an explicit path nor a bundled candidate, launch fails
+before spawn with S16-029 and the running RID, distinguishing glibc from musl
+on Linux. Bundled discovery remains deferred.

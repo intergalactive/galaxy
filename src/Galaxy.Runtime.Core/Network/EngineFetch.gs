@@ -20,6 +20,7 @@ internal sealed class FetchRequest(url Uri) {
     internal var Headers []FetchHeader = Array.Empty[FetchHeader]()
     internal prop Body ReadOnlyMemory[uint8]?
     internal var Redirect FetchRedirect = FetchRedirect.Follow
+    internal prop AllowCrossOriginBodyReplay bool
     internal prop TimeoutMs int32?
     internal var ReadTimeoutMs int32 = 700000
     internal prop BodyLimitBytes int64?
@@ -53,8 +54,7 @@ internal sealed class EngineFetch : IDisposable {
         proxyMode = launch.ProxyMode
         proxyEnvironment = FetchProxyEnvironment.Capture(read)
         this.proxyResolver = proxyResolver
-        dialer = FetchDialer(Admission, FetchTrustRoots(read, warn),
-            resolve ?? FetchDialer.Resolve, dial ?? FetchDialer.DialAsync)
+        dialer = FetchDialer(Admission, FetchTrustRoots(read, warn, offline: launch.Offline), resolve, dial)
         pool = FetchClientPool(dialer.Build)
     }
 
@@ -79,6 +79,9 @@ internal sealed class EngineFetch : IDisposable {
         if request.TimeoutMs <= 0 || request.ReadTimeoutMs <= 0 || request.BodyLimitBytes < 0 {
             throw ArgumentOutOfRangeException(nameof(request))
         }
+        ValidateTarget(request.Url)
+        let headers = request.Headers.ToArray()
+        ValidateHeaders(request.Url, headers)
         let registration = pending.Register(request.RequestId)
         var deadline CancellationTokenSource? = nil
         var lifetime CancellationTokenSource? = nil
@@ -91,7 +94,7 @@ internal sealed class EngineFetch : IDisposable {
             let linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, timer.Token,
                 registration?.Token ?? CancellationToken.None)
             lifetime = linked
-            let pending = SendHopsAsync(request, linked.Token)
+            let pending = SendHopsAsync(request, headers, linked.Token)
             let response = await pending.ConfigureAwait(false)
             response.SetLifetime(clock, timer, linked, cancellation, registration, request.ReadTimeoutMs, request.BodyLimitBytes)
             transferred = true
@@ -112,15 +115,15 @@ internal sealed class EngineFetch : IDisposable {
         }
     }
 
-    private async func SendHopsAsync(request FetchRequest, cancellation CancellationToken) Task[FetchStream] {
+    private async func SendHopsAsync(request FetchRequest, headers []FetchHeader, cancellation CancellationToken) Task[FetchStream] {
         var target = request.Url
         var method = request.Method
         var body = request.Body
-        var forwardCredentials = true
+        var crossedOrigin = false
+        let allowReplay = request.AllowCrossOriginBodyReplay
         let pins = request.PinnedAddresses.ToArray()
+        Admission.Demand(target)
         for hop in 0 ... 21 {
-            ValidateTarget(target)
-            Admission.Demand(target)
             cancellation.ThrowIfCancellationRequested()
             let host = NetworkAdmission.Normalize(target.IdnHost)
             if pins.Length != 0 && (host != NetworkAdmission.Normalize(request.Url.IdnHost) ||
@@ -141,8 +144,8 @@ internal sealed class EngineFetch : IDisposable {
                     request.ProxyPolicy ?? proxyMode, request.Owner), proxyResolver, cancellation).ConfigureAwait(false)
             }
             if route != nil && pins.Length != 0 { throw HttpRequestException("Pinned HTTP targets require a direct connection.") }
-            let key = FetchClientKey(route?.AbsoluteUri, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(4))
-            let pending = SendHopAsync(key, target, method, body, request.Headers, pins, forwardCredentials,
+            let key = FetchClientKey(route?.AbsoluteUri, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(4), TimeSpan.FromMinutes(2))
+            let pending = SendHopAsync(key, target, method, body, headers, pins, crossedOrigin,
                 request.DisableConnectionReuse, cancellation)
             let response = await pending.ConfigureAwait(false)
             var transferred = false
@@ -163,11 +166,15 @@ internal sealed class EngineFetch : IDisposable {
                 if !same && request.Redirect == FetchRedirect.RejectCrossOrigin {
                     throw HttpRequestException("Cross-origin HTTP redirect refused.")
                 }
-                if !same { forwardCredentials = false }
+                Admission.Demand(next)
                 if ((status == 301 || status == 302) && method == HttpMethod.Post) ||
                     (status == 303 && method != HttpMethod.Head && method != HttpMethod.Get) {
                     method = HttpMethod.Get
                     body = nil
+                }
+                if !same {
+                    if body != nil && !allowReplay { throw HttpRequestException("Cross-origin HTTP redirect cannot replay a body.") }
+                    crossedOrigin = true
                 }
                 target = next
             } finally {
@@ -178,13 +185,13 @@ internal sealed class EngineFetch : IDisposable {
     }
 
     private async func SendHopAsync(key FetchClientKey, target Uri, method HttpMethod, body ReadOnlyMemory[uint8]?,
-                                    headers []FetchHeader, pins []IPAddress, forwardCredentials bool, exclusive bool,
+                                    headers []FetchHeader, pins []IPAddress, crossedOrigin bool, exclusive bool,
                                     cancellation CancellationToken) Task[FetchStream] {
         let lease = pool.Rent(key, pins.Length != 0 || exclusive)
         var response HttpResponseMessage? = nil
         var transferred = false
         try {
-            using let message = MakeMessage(target, method, body, headers, forwardCredentials)
+            using let message = MakeMessage(target, method, body, headers, crossedOrigin)
             if pins.Length != 0 { dialer.AttachPins(message, pins) }
             let sending = lease.Client.SendAsync(message, cancellation)
             let headersReady = await sending.ConfigureAwait(false)
@@ -203,14 +210,17 @@ internal sealed class EngineFetch : IDisposable {
     }
 
     private func MakeMessage(target Uri, method HttpMethod, body ReadOnlyMemory[uint8]?, headers []FetchHeader,
-                             forwardCredentials bool) HttpRequestMessage {
+                             crossedOrigin bool) HttpRequestMessage {
         let message = HttpRequestMessage(method, target)
         try {
             if let bytes = body { message.Content = ReadOnlyMemoryContent(bytes) }
             for header in headers {
                 let name = header.Name.ToLowerInvariant()
-                if name == "proxy-authorization" || (!forwardCredentials &&
-                    (name == "authorization" || name == "cookie" || name == "host")) { continue }
+                if crossedOrigin && name != "accept" && name != "accept-encoding" && name != "accept-language" { continue }
+                if name == "host" {
+                    if target.Scheme == "http" { message.Headers.Host = header.Value }
+                    continue
+                }
                 if !message.Headers.TryAddWithoutValidation(header.Name, header.Value) {
                     let _ = message.Content?.Headers.TryAddWithoutValidation(header.Name, header.Value)
                 }
@@ -220,6 +230,40 @@ internal sealed class EngineFetch : IDisposable {
             message.Dispose()
             rethrow
         }
+    }
+
+    private func ValidateHeaders(target Uri, headers []FetchHeader) {
+        var hostSeen = false
+        for header in headers {
+            let name = header.Name.ToLowerInvariant()
+            if header.Name.Length == 0 { throw ArgumentException("Invalid HTTP header name.") }
+            for ch in header.Name {
+                if !(ch >= 'a' && ch <= 'z') && !(ch >= 'A' && ch <= 'Z') &&
+                    !(ch >= '0' && ch <= '9') && "!#$%&'*+-.^_`|~".IndexOf(ch) < 0 {
+                    throw ArgumentException("Invalid HTTP header name.")
+                }
+            }
+            for ch in header.Value {
+                if (ch < ' ' && ch != '\t') || ch == '\u007f' { throw ArgumentException("Invalid HTTP header value.") }
+            }
+            if name is "content-length" or "transfer-encoding" or "connection" or "proxy-connection" or
+                "keep-alive" or "upgrade" or "trailer" or "te" or "expect" or "proxy-authorization" {
+                throw ArgumentException("HTTP header is reserved for the transport.")
+            }
+            if name == "host" {
+                if hostSeen { throw ArgumentException("Duplicate HTTP Host header.") }
+                hostSeen = true
+                if target.Scheme == "https" && !MatchesAuthority(target, header.Value) {
+                    throw ArgumentException("HTTPS Host header must match the request authority.")
+                }
+            }
+        }
+    }
+
+    private func MatchesAuthority(target Uri, value string) bool {
+        let host = if target.HostNameType == UriHostNameType.IPv6 { "[${target.IdnHost}]" } else { target.IdnHost }
+        return (target.IsDefaultPort && string.Equals(host, value, StringComparison.OrdinalIgnoreCase)) ||
+            string.Equals("$host:${target.Port}", value, StringComparison.OrdinalIgnoreCase)
     }
 
     private func ValidateTarget(target Uri) {

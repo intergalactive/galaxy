@@ -19,13 +19,22 @@ redirects, reconnects, and alternate transports outside that policy.
   same admission API.
 - The HTTP adapter disables platform redirects and handles each hop explicitly.
   `sameOrigin` returns a cross-origin redirect without following it;
-  `rejectCrossOrigin` fails it. A cross-origin followed hop does not receive
-  authorization, cookies, or an overridden Host header. Pinned requests
-  are direct and cannot reuse a client or use their pins for a different host.
+  `rejectCrossOrigin` fails it. Followed cross-origin hops carry only
+  `Accept`, `Accept-Encoding`, and `Accept-Language` from caller headers,
+  even if a later hop returns to the original origin. An internal explicit
+  opt-in is required to replay a body; method rewrites that remove the body
+  still work. Reject invalid header names and control characters, keep
+  framing headers transport-owned, and require any HTTPS Host header to
+  match the URL authority without using it to set the TLS target. Pinned
+  requests are direct and cannot reuse a client or use their pins for a
+  different host.
 - Fetch leases clients from a 64-entry LRU. Handler construction performs no
   network work and runs once per key under the cache lock. Eviction retires
-  the client without interrupting an active response. Body reads use the
-  engine clock for idle deadlines and enforce the caller's byte limit.
+  the client without interrupting an active response. Connections retire
+  from reuse after two minutes, so even a busy pool resolves again. DNS
+  queries preserve the terminal root label independently
+  of allowlist normalization. Body reads use the engine clock for idle
+  deadlines and enforce the caller's byte limit.
 - Use platform TLS and enforce hostname and chain verification. Engine startup
   captures the trust-bundle environment through the operational knob registry
   or embedded-host snapshot, and loads each bundle path once, in order.
@@ -33,15 +42,21 @@ redirects, reconnects, and alternate transports outside that policy.
   otherwise supplement them. Reject the emSign G3 key by SPKI SHA-256 whether
   the platform or configured bundle trusts it. Do not select client
   certificates. Chain building does not fetch AIA or revocation material
-  outside the engine gate. The startup directory-scan rule permits only the
-  trust loader's nonrecursive enumeration of explicitly configured CA directories.
+  outside the engine gate. Offline startup refuses UNC/device paths and,
+  on Windows, mapped network drives and reparse points before opening a
+  bundle or enumerating its directory. Refusal warns and never restores
+  platform roots when a replacement is configured. The startup
+  directory-scan rule permits only the trust loader's nonrecursive
+  enumeration of explicitly configured CA directories.
 - Enforce adapter boundaries with a compiled-IL architecture test, not a
   source analyzer that does not run for the product compiler. Scan actual call
-  sites, including generated state machines, and exercise the rule against an
-  unapproved `HttpClient` constructor. The narrowly listed pre-existing SDK
-  runtime-transport, inbound listener, and test-hook adapters are not engine
-  egress. Where the separate async-discipline test cannot recognize a
-  compiler-generated await, suppress only its individual IL fingerprint.
+  sites, including generated state machines, and exercise the rule against
+  unapproved constructors, DNS calls, and generic activation. Only the
+  dial adapter can call its raw DNS and socket helpers. The narrowly listed
+  pre-existing SDK runtime-transport, inbound listener, and test-hook
+  adapters are not engine egress. Where the separate async-discipline test
+  cannot recognize a compiler-generated await, suppress only its individual
+  IL fingerprint.
 
 ## Alternatives considered
 
@@ -56,10 +71,24 @@ Proxy selection has an explicit per-hop seam. Until routing is installed,
 non-loopback requests with proxy configuration fail rather than bypass it;
 offline and loopback requests never consult the seam. Environment routing,
 proxy authentication, and ambient OS/PAC discovery belong to follow-up work.
-Online revocation and AIA would require an admitted retrieval mechanism to avoid
-introducing hidden egress.
-
 TLS tests use a local CA and loopback server without mutating platform trust
-stores. The real public emSign root and a local issued chain exercise the
-distrust rule; replacement of an otherwise trusted platform chain is tested
-at the validation callback.
+stores. An isolated platform chain policy trusts the peer in a live TLS
+handshake; an unrelated replacement bundle rejects the same peer. The real
+public emSign root and a live local chain exercise the distrust rule.
+
+## Open items
+
+- **Offline trust paths:** The trust configuration does not define whether
+  remote bundle paths are allowed, how to treat filesystem aliases or
+  network mounts, or whether the host allowlist should apply to filesystem
+  access. Explicit UNC/device paths, mapped Windows drives, and Windows
+  reparse points are refused offline. This is not a guarantee against
+  egress through ordinary paths on network-mounted filesystems; those
+  require a platform-specific filesystem policy.
+- **Shared-fetch revocation:** The TLS contract calls for native-app
+  revocation behavior but does not define cache-only checks, treatment of
+  missing/stale evidence, or how CRL, OCSP, and AIA retrieval is admitted.
+  The sandbox proxy's revocation rules do not cover shared fetch. Until an
+  admitted retrieval path and evidence policy exist, both the platform and
+  custom-root chains use `NoCheck` online and offline; AIA downloads are
+  disabled. This is a known gap, not equivalent to native-app revocation.

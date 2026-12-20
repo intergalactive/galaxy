@@ -9,8 +9,8 @@ import System.Threading
 import System.Threading.Tasks
 
 internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRoots,
-                                  resolve Func[string, CancellationToken, Task[[]IPAddress]],
-                                  dial Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]]) {
+                                  resolve Func[string, CancellationToken, Task[[]IPAddress]]? = nil,
+                                  dial Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]]? = nil) {
     private let pinsKey HttpRequestOptionsKey[[]IPAddress] = HttpRequestOptionsKey[[]IPAddress]("Galaxy.Fetch.Pins")
 
     internal func AttachPins(message HttpRequestMessage, addresses []IPAddress) { message.Options.Set(pinsKey, addresses) }
@@ -18,7 +18,7 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
     internal func Build(key FetchClientKey) HttpMessageInvoker {
         let handler = SocketsHttpHandler{
             AllowAutoRedirect: false, UseCookies: false, ConnectTimeout: key.ConnectTimeout,
-            PooledConnectionIdleTimeout: key.IdleTimeout, MaxResponseDrainSize: 0,
+            PooledConnectionIdleTimeout: key.IdleTimeout, PooledConnectionLifetime: key.ConnectionLifetime, MaxResponseDrainSize: 0,
             UseProxy: key.Proxy != nil, ConnectCallback: ConnectAsync
         }
         try {
@@ -48,18 +48,24 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
                                     cancellation CancellationToken) ValueTask[Stream] {
         admission.Demand(target)
         let host = NetworkAdmission.Normalize(endpoint.Host)
+        if admission.Offline && (host != NetworkAdmission.Normalize(target.IdnHost) || endpoint.Port != target.Port ||
+            (NetworkAdmission.IsLoopback(host) && Array.Exists(pins, address -> !NetworkAdmission.IsLoopbackAddress(address)))) {
+            throw InvalidOperationException("Offline HTTP connection must use the admitted endpoint.")
+        }
+        let resolver = resolve ?? Resolve
+        let connector = dial ?? DialAsync
         let addresses = if pins.Length != 0 { pins }
             else if host == "localhost" { []IPAddress{IPAddress.IPv6Loopback, IPAddress.Loopback} }
             else if IPAddress.TryParse(host, out let literal) { []IPAddress{literal} }
-            else { await resolve(host, cancellation).ConfigureAwait(false) }
-        return await dial(addresses, endpoint.Port, cancellation).ConfigureAwait(false)
+            else { await resolver(endpoint.Host, cancellation).ConfigureAwait(false) }
+        return await connector(addresses, endpoint.Port, cancellation).ConfigureAwait(false)
     }
 
     shared {
-        internal func Resolve(host string, cancellation CancellationToken) Task[[]IPAddress] ->
+        private func Resolve(host string, cancellation CancellationToken) Task[[]IPAddress] ->
             Dns.GetHostAddressesAsync(host, cancellation)
 
-        internal async func DialAsync(addresses []IPAddress, port int32, cancellation CancellationToken) ValueTask[Stream] {
+        private async func DialAsync(addresses []IPAddress, port int32, cancellation CancellationToken) ValueTask[Stream] {
             let socket = Socket(SocketType.Stream, ProtocolType.Tcp)
             try {
                 let connecting = socket.ConnectAsync(addresses, port, cancellation)

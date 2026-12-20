@@ -4,7 +4,6 @@ import Galaxy.Architecture.Metadata
 import System
 import System.Collections.Generic
 import System.IO
-import System.Net.Http
 import System.Reflection.Metadata
 import Xunit
 
@@ -21,14 +20,17 @@ public class NetworkDialRules {
         Assert.True(violations.Count == 0, string.Join("\n", violations))
     }
 
-    @Fact
-    public func RejectsAnHttpClientConstructorOutsideAnAdapter() {
-        using let image = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "Galaxy.Architecture.Tests.dll"))
-        Assert.Contains(Check(image), violation -> violation.Contains("DialOutsideAdapter") &&
-            violation.Contains("System.Net.Http.HttpClient::.ctor"))
+    @Theory
+    @InlineData("DirectConstructor", "System.Net.Http.HttpClient::.ctor")
+    @InlineData("DirectDns", "System.Net.Dns::GetHostAddresses")
+    @InlineData("GenericActivator", "System.Activator::CreateInstance")
+    @InlineData("GenericConstructor", "System.Activator::CreateInstance")
+    public func RejectsDialingOutsideAnAdapter(method string, target string) {
+        using let image = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "NetworkDialFixture.dll"))
+        let violations = Check(image)
+        Assert.Contains(violations, violation -> violation.Contains("::$method calls $target"))
+        Assert.DoesNotContain(violations, violation -> violation.Contains("::HarmlessActivator calls "))
     }
-
-    private func DialOutsideAdapter() HttpClient -> HttpClient()
 
     private func Check(image ManagedAssembly) []string {
         let violations = List[string]()
@@ -41,7 +43,7 @@ public class NetworkDialRules {
                     if !instruction.IsCall && instruction.OpCode != ILOpCode.Ldftn &&
                         instruction.OpCode != ILOpCode.Ldvirtftn { continue }
                     if let call = resolver.ResolveCallInfo(instruction.OpCode, instruction.Token) {
-                        if IsDial(call.Target) && !Allowed(image.Name, owner, call.Target) {
+                        if IsDial(call) && !Allowed(image.Name, owner, call.Target) {
                             violations.Add("${image.Name}: $owner::${image.Metadata.GetString(method.Name)} calls ${call.Target.FullKey()}")
                         }
                     }
@@ -54,6 +56,9 @@ public class NetworkDialRules {
     private func Allowed(assembly string, owner string, call CallTarget) bool {
         // Generated state machines are nested under their adapter type.
         let typeName = owner.Split('+', 2)[0]
+        if call.DeclaringType == "System.Net.Dns" {
+            return assembly == "Galaxy.Runtime.Core" && typeName == "Galaxy.Runtime.Core.FetchDialer"
+        }
         let socketConstructor = call.DeclaringType == "System.Net.Sockets.Socket" && call.MethodName == ".ctor"
         return (assembly == "Galaxy.Runtime.Core" && (typeName == "Galaxy.Runtime.Core.FetchDialer" ||
             (typeName == "Galaxy.Runtime.Core.EngineFetch" && call.DeclaringType == "System.Net.Http.HttpMessageInvoker" &&
@@ -65,8 +70,14 @@ public class NetworkDialRules {
             (assembly == "Galaxy.Base" && typeName == "Galaxy.Base.Time.TestClockHookClient")
     }
 
-    private func IsDial(call CallTarget) bool {
+    private func IsDial(info CallInfo) bool {
+        let call = info.Target
         let name = call.MethodName
+        if call.DeclaringType == "System.Activator" {
+            let result = info.ProducedType?.Name ?? ""
+            // Open generic construction (including new T()) can construct a dialer at any call site.
+            return name == "CreateInstance" && (result.StartsWith('!') || IsActivatedDialer(result))
+        }
         return switch call.DeclaringType {
             case "System.Net.Http.HttpClient" or "System.Net.Http.HttpMessageInvoker" or
                 "System.Net.Http.SocketsHttpHandler" or "System.Net.Http.HttpClientHandler":
@@ -76,7 +87,14 @@ public class NetworkDialRules {
                 "System.Net.WebSockets.ClientWebSocket":
                 name == ".ctor" || name.StartsWith("Connect", StringComparison.Ordinal) ||
                 name.StartsWith("SendTo", StringComparison.Ordinal)
+            case "System.Net.Dns": true
             default: false
         }
     }
+
+    private func IsActivatedDialer(name string) bool ->
+        name == "System.Net.Http.HttpClient" || name == "System.Net.Http.HttpMessageInvoker" ||
+        name == "System.Net.Http.SocketsHttpHandler" || name == "System.Net.Http.HttpClientHandler" ||
+        name == "System.Net.Sockets.Socket" || name == "System.Net.Sockets.TcpClient" ||
+        name == "System.Net.WebSockets.ClientWebSocket"
 }

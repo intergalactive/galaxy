@@ -4,11 +4,13 @@ import Galaxy.Base.Configuration
 import Galaxy.Base.Time
 import Galaxy.Runtime.Core
 import System
+import System.Collections.Generic
 import System.IO
 import System.Net
 import System.Net.Http
 import System.Net.Security
 import System.Net.Sockets
+import System.Security.Authentication
 import System.Security.Cryptography
 import System.Security.Cryptography.X509Certificates
 import System.Text
@@ -32,7 +34,7 @@ public class FetchTests {
         let dial Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]] = (ips, port, token) -> {
             let _ = Interlocked.Increment(ref dials)
             Assert.All(ips, address -> Assert.True(IPAddress.IsLoopback(address)))
-            return FetchDialer.DialAsync(ips, port, token)
+            return DialLoopbackAsync(ips, port, token)
         }
         let read Func[string, string?] = key -> if key == "HTTPS_PROXY" { "http://proxy.invalid:9" } else { nil }
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
@@ -57,6 +59,99 @@ public class FetchTests {
         Assert.Equal(refusal.Target, redial.Target)
         Assert.Equal(0, dns)
         Assert.Equal(2, dials)
+    }
+
+    @Fact
+    public async func ExpiredConnectionResolvesTheSameAbsoluteNameAgain() Task {
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        using let listener = Listen()
+        let url = Uri("http://absolute.invalid.:${IPEndPoint(listener.LocalEndpoint).Port}/")
+        let queried = List[string]()
+        let admission = NetworkAdmission(LaunchConfiguration(offline: true, offlineAllowedHosts: []string{"absolute.invalid"}))
+        let dialer = FetchDialer(admission, FetchTrustRoots(_ -> nil, _ -> {}),
+            (host, _) -> {
+                queried.Add(host)
+                return Task.FromResult([]IPAddress{IPAddress.Loopback})
+            }, DialLoopbackAsync)
+        using let client = dialer.Build(FetchClientKey(nil, TimeSpan.FromSeconds(10), Timeout.InfiniteTimeSpan, TimeSpan.Zero))
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let first = ServeAsync(listener, []string{"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"}, watchdog.Token, release.Task)
+        try {
+            using let initial = HttpRequestMessage(HttpMethod.Get, url)
+            using let response = await client.SendAsync(initial, watchdog.Token)
+            Assert.Equal("ok", await response.Content.ReadAsStringAsync(watchdog.Token))
+            let second = ServeAsync(listener, []string{Ok}, watchdog.Token)
+            using let next = HttpRequestMessage(HttpMethod.Get, url)
+            using let secondResponse = await client.SendAsync(next, watchdog.Token)
+            Assert.Equal("ok", await secondResponse.Content.ReadAsStringAsync(watchdog.Token))
+            await second
+            Assert.Equal([]string{"absolute.invalid.", "absolute.invalid."}, queried.ToArray())
+        } finally {
+            release.TrySetResult()
+            await first
+        }
+    }
+
+    @Theory
+    @InlineData("X-Example", "value\r\nX-Injected: yes")
+    @InlineData("X-Example", "value\n")
+    @InlineData("X-Example", "value\0")
+    @InlineData("X-Example", "\u001f")
+    @InlineData("X-Example", "\u007f")
+    @InlineData("Content-Length", "0")
+    @InlineData("transfer-encoding", "chunked")
+    @InlineData("Connection", "close")
+    @InlineData("Trailer", "Content-Length")
+    @InlineData("X-Example:", "value")
+    public async func InvalidOrTransportHeadersNeverDial(name string, value string) Task {
+        using let listener = Listen()
+        using let fetch = EngineFetch(LaunchConfiguration(offline: true), TimeProvider.System, _ -> nil, _ -> {},
+            dial: (_, _, _) -> { throw InvalidOperationException("Unexpected dial.") })
+        let request = FetchRequest(LocalUrl(listener))
+        request.Headers = []FetchHeader{FetchHeader(name, value)}
+        let _ = await Assert.ThrowsAsync[ArgumentException](() -> fetch.OpenAsync(request, CancellationToken.None))
+    }
+
+    @Theory
+    @InlineData(307, false)
+    @InlineData(308, true)
+    @InlineData(303, false)
+    public async func CrossOriginRedirectFiltersHeadersAndOnlyReplaysBodiesByOptIn(status int32, allowReplay bool) Task {
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        let token = watchdog.Token
+        using let first = Listen()
+        using let second = Listen()
+        let redirect = "HTTP/1.1 $status Redirect\r\nLocation: ${LocalUrl(second).AbsoluteUri}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        let observed = List[string]()
+        let source = ServeAsync(first, []string{redirect}, token, observe: lines -> observed.AddRange(lines), expectedBody: "payload")
+        using let fetch = EngineFetch(LaunchConfiguration(offline: true), TimeProvider.System, _ -> nil, _ -> {})
+        let request = FetchRequest(LocalUrl(first))
+        request.Method = HttpMethod.Post
+        request.Body = Encoding.ASCII.GetBytes("payload").AsMemory()
+        request.AllowCrossOriginBodyReplay = allowReplay
+        request.Headers = []FetchHeader{FetchHeader("Accept", "text/plain"),
+            FetchHeader("X-Api-Key", "fixture-key"), FetchHeader("Authorization", "Bearer fixture-token"),
+            FetchHeader("Cookie", "fixture=yes"), FetchHeader("X-Tabbed", "one\ttwo")}
+        if status == 307 {
+            let failure = await Assert.ThrowsAsync[HttpRequestException](() -> fetch.OpenAsync(request, token))
+            Assert.Contains("cannot replay a body", failure.Message)
+            Assert.False(second.Pending())
+        } else {
+            let forwarded = List[string]()
+            let destination = ServeAsync(second, []string{Ok}, token, observe: lines -> forwarded.AddRange(lines),
+                expectedBody: if allowReplay { "payload" } else { nil })
+            let response = await fetch.SendAsync(request, token)
+            Assert.Equal(200, response.Status)
+            await destination
+            Assert.StartsWith(if allowReplay { "POST " } else { "GET " }, forwarded[0])
+            Assert.Contains("Accept: text/plain", forwarded)
+            Assert.DoesNotContain(forwarded, line -> line.Contains("fixture-") || line.Contains("fixture=yes") ||
+                line.StartsWith("X-Tabbed:", StringComparison.OrdinalIgnoreCase))
+            if !allowReplay { Assert.DoesNotContain(forwarded, line -> line.StartsWith("Content-Length:")) }
+        }
+        await source
+        Assert.Contains("X-Api-Key: fixture-key", observed)
+        Assert.Contains("X-Tabbed: one\ttwo", observed)
     }
 
     @Theory
@@ -141,7 +236,7 @@ public class FetchTests {
     }
 
     @Fact
-    public async func TlsUsesExtraRootsAndExplicitBundleDoesNotFallBackToPlatform() Task {
+    public async func TlsEnforcesUrlAuthorityAndExplicitRootsWithARealPeer() Task {
         using let key = ECDsa.Create(ECCurve.NamedCurves.nistP256)
         using let leafKey = ECDsa.Create(ECCurve.NamedCurves.nistP256)
         let now = DateTimeOffset.UtcNow
@@ -166,25 +261,62 @@ public class FetchTests {
                 using let fetch = EngineFetch(launch, TimeProvider.System, keyName ->
                     if keyName == variable { path } else if keyName == "HTTPS_PROXY" { "http://proxy.invalid:9" } else { nil },
                     keyName -> { throw InvalidOperationException(keyName) })
-                let result = await fetch.SendAsync(FetchRequest(LocalUrl(listener, "https")), watchdog.Token)
+                let url = LocalUrl(listener, "https")
+                let request = FetchRequest(url)
+                request.Headers = []FetchHeader{FetchHeader("Host", url.Authority)}
+                let result = await fetch.SendAsync(request, watchdog.Token)
                 Assert.Equal(200, result.Status)
                 await serve
+                let mismatch = FetchRequest(Uri("https://127.0.0.1:${url.Port}/"))
+                mismatch.Headers = request.Headers
+                let failure = await Assert.ThrowsAsync[ArgumentException](() -> fetch.OpenAsync(mismatch, watchdog.Token))
+                Assert.Contains("HTTPS Host", failure.Message)
+                Assert.False(listener.Pending())
             }
-            using let chain = X509Chain()
-            chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust
-            chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck
-            let _ = chain.ChainPolicy.CustomTrustStore.Add(root)
-            Assert.True(chain.Build(certificate))
-            let deny = Convert.ToHexString(SHA256.HashData(root.PublicKey.ExportSubjectPublicKeyInfo()))
-            let distrusted = FetchTrustRoots(_ -> nil, _ -> {}, deny)
-            Assert.False(distrusted.Validate(this, certificate, chain, SslPolicyErrors.None))
+            if !OperatingSystem.IsWindows() {
+                let warnings = List[string]()
+                let remoteLikePath = "/$path"
+                let remote = FetchTrustRoots(name -> if name == "SSL_CERT_FILE" { remoteLikePath }
+                    else if name == "SSL_CERT_DIR" { "/${Path.GetDirectoryName(path)}" } else { nil },
+                    warnings.Add, offline: true)
+                Assert.Equal([]string{"SSL_CERT_FILE", "SSL_CERT_DIR"}, warnings.ToArray())
+                await ProbeIsolatedTrustAsync(remote, root, certificate, false, watchdog.Token)
+            }
             let unrelated = CertificateRequest("CN=Unrelated Root", leafKey, HashAlgorithmName.SHA256)
             using let unrelatedRoot = unrelated.CreateSelfSigned(now.AddDays(-1), now.AddDays(2))
             File.WriteAllText(path, unrelatedRoot.ExportCertificatePem())
             let systemOverride = FetchTrustRoots(name -> if name == "SSL_CERT_FILE" { path } else { nil }, _ -> {})
-            Assert.False(systemOverride.Validate(this, certificate, chain, SslPolicyErrors.None))
+            await ProbeIsolatedTrustAsync(FetchTrustRoots(_ -> nil, _ -> {}), root, certificate, true, watchdog.Token)
+            await ProbeIsolatedTrustAsync(systemOverride, root, certificate, false, watchdog.Token)
+            let deny = Convert.ToHexString(SHA256.HashData(root.PublicKey.ExportSubjectPublicKeyInfo()))
+            await ProbeIsolatedTrustAsync(FetchTrustRoots(_ -> nil, _ -> {}, deny), root, certificate, false, watchdog.Token)
         } finally {
             File.Delete(path)
+        }
+    }
+
+    private async func ProbeIsolatedTrustAsync(trust FetchTrustRoots, platformRoot X509Certificate2,
+                                               certificate X509Certificate2, accepted bool, token CancellationToken) Task {
+        using let listener = Listen()
+        let peer = ServeAsync(listener, []string{Ok}, token, certificate: certificate)
+        let options = SslClientAuthenticationOptions()
+        trust.Configure(options)
+        // Let the platform TLS stack build its chain using a store scoped to this handshake.
+        let platformPolicy = options.CertificateChainPolicy!!
+        platformPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust
+        let _ = platformPolicy.CustomTrustStore.Add(platformRoot)
+        using let client = HttpClient(SocketsHttpHandler{UseProxy: false, SslOptions: options})
+        let url = LocalUrl(listener, "https")
+        if accepted {
+            using let response = await client.GetAsync(url, token)
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode)
+            await peer
+        } else {
+            let failure = await Assert.ThrowsAsync[HttpRequestException](() -> client.GetAsync(url, token))
+            let _ = Assert.IsType[AuthenticationException](failure.InnerException)
+            try { await peer }
+            catch (AuthenticationException) {}
+            catch (IOException) {}
         }
     }
 
@@ -214,7 +346,20 @@ public class FetchTests {
         return lease.Client
     }
 
-    private func Key(i int32) FetchClientKey -> FetchClientKey(nil, TimeSpan.FromSeconds(i + 1), TimeSpan.FromSeconds(4))
+    private func Key(i int32) FetchClientKey ->
+        FetchClientKey(nil, TimeSpan.FromSeconds(i + 1), TimeSpan.FromSeconds(4), TimeSpan.FromMinutes(2))
+
+    private async func DialLoopbackAsync(addresses []IPAddress, port int32, token CancellationToken) ValueTask[Stream] {
+        Assert.All(addresses, address -> Assert.True(IPAddress.IsLoopback(address)))
+        let socket = Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
+        try {
+            await socket.ConnectAsync(IPAddress.Loopback, port, token)
+            return NetworkStream(socket, ownsSocket: true)
+        } catch (Exception) {
+            socket.Dispose()
+            rethrow
+        }
+    }
 
     private func Listen() TcpListener {
         let listener = TcpListener(IPAddress.Loopback, 0)
@@ -226,26 +371,37 @@ public class FetchTests {
         Uri("$scheme://localhost:${IPEndPoint(listener.LocalEndpoint).Port}/")
 
     private async func ServeAsync(listener TcpListener, replies []string, token CancellationToken, hold Task? = nil,
-                                  certificate X509Certificate2? = nil) Task {
+                                  certificate X509Certificate2? = nil, observe Action[[]string]? = nil,
+                                  expectedBody string? = nil) Task {
         for reply in replies {
             using let client = await listener.AcceptTcpClientAsync(token)
             using let network = client.GetStream()
             if certificate != nil {
                 using let tls = SslStream(network)
                 await tls.AuthenticateAsServerAsync(SslServerAuthenticationOptions{ServerCertificate: certificate}, token)
-                await ReplyAsync(tls, reply, token)
+                await ReplyAsync(tls, reply, token, observe, expectedBody)
             } else {
-                await ReplyAsync(network, reply, token)
+                await ReplyAsync(network, reply, token, observe, expectedBody)
                 if hold != nil { await hold.WaitAsync(token) }
             }
         }
     }
 
-    private async func ReplyAsync(stream Stream, response string, token CancellationToken) Task {
+    private async func ReplyAsync(stream Stream, response string, token CancellationToken,
+                                  observe Action[[]string]?, expectedBody string?) Task {
         using let reader = StreamReader(stream, Encoding.ASCII, leaveOpen: true)
+        let lines = List[string]()
         for {
             let line = await reader.ReadLineAsync(token)
             if string.IsNullOrEmpty(line) { break }
+            if observe != nil { lines.Add(line) }
+        }
+        observe?.Invoke(lines.ToArray())
+        if expectedBody != nil {
+            let body = [expectedBody.Length]char
+            let count = await reader.ReadBlockAsync(body.AsMemory(), token)
+            Assert.Equal(expectedBody.Length, count)
+            Assert.Equal(expectedBody, String(body))
         }
         await stream.WriteAsync(Encoding.ASCII.GetBytes(response).AsMemory(), token)
     }

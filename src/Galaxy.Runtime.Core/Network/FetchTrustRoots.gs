@@ -13,9 +13,11 @@ internal sealed class FetchTrustRoots {
     private let replaceSystem bool
     private let roots List[[]uint8] = List[[]uint8]()
     private let denied string
+    private let offline bool
 
-    internal init(read Func[string, string?], warn Action[string], denied string = EmSignG3) {
+    internal init(read Func[string, string?], warn Action[string], denied string = EmSignG3, offline bool = false) {
         this.denied = denied
+        this.offline = offline
         let directory = read("SSL_CERT_DIR")
         let file = read("SSL_CERT_FILE")
         replaceSystem = directory != nil || file != nil
@@ -32,7 +34,7 @@ internal sealed class FetchTrustRoots {
 
     private func LoadDirectory(path string, paths HashSet[string], certificates HashSet[string], warn Action[string]) {
         try {
-            let entries = Directory.GetFiles(path)
+            let entries = Directory.GetFiles(CheckPath(path))
             Array.Sort(entries, StringComparer.Ordinal)
             for entry in entries { Load(entry, "SSL_CERT_DIR", paths, certificates, warn) }
         } catch (error Exception) when (IsLoadFailure(error)) { warn("SSL_CERT_DIR") }
@@ -41,8 +43,9 @@ internal sealed class FetchTrustRoots {
     private func Load(path string, key string, paths HashSet[string], certificates HashSet[string], warn Action[string]) {
         let bundle = X509Certificate2Collection()
         try {
-            if !paths.Add(Path.GetFullPath(path)) { return }
-            bundle.ImportFromPemFile(path)
+            let fullPath = CheckPath(path)
+            if !paths.Add(fullPath) { return }
+            bundle.ImportFromPemFile(fullPath)
             if bundle.Count == 0 { warn(key) }
             for certificate X509Certificate2 in bundle {
                 if !IsDenied(certificate) && certificates.Add(certificate.GetCertHashString(HashAlgorithmName.SHA256)) {
@@ -55,6 +58,28 @@ internal sealed class FetchTrustRoots {
             for certificate X509Certificate2 in bundle { certificate.Dispose() }
         }
     }
+
+    private func CheckPath(path string) string {
+        if offline && HasRemotePrefix(path) { throw IOException() }
+        let fullPath = Path.GetFullPath(path)
+        if !offline || !OperatingSystem.IsWindows() { return fullPath }
+        if HasRemotePrefix(fullPath) { throw IOException() }
+        let root = Path.GetPathRoot(fullPath)!!
+        let kind = DriveInfo(root).DriveType
+        if kind != DriveType.Fixed && kind != DriveType.Removable && kind != DriveType.CDRom && kind != DriveType.Ram {
+            throw IOException()
+        }
+        // Inspect from the drive root down; do not traverse a junction or symlink.
+        var current = root
+        for component in fullPath.Substring(root.Length).Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries) {
+            current = Path.Combine(current, component)
+            if (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0 { throw IOException() }
+        }
+        return fullPath
+    }
+
+    private func HasRemotePrefix(path string) bool ->
+        path.Length >= 2 && (path[0] == '/' || path[0] == '\\') && (path[1] == '/' || path[1] == '\\')
 
     private func IsLoadFailure(error Exception) bool ->
         error is IOException || error is UnauthorizedAccessException || error is ArgumentException ||

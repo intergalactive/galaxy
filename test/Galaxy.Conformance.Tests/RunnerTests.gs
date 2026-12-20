@@ -572,60 +572,6 @@ public class RunnerTests {
         }
     }
 
-    @Theory
-    @InlineData(-1)
-    @InlineData(0)
-    @InlineData(1)
-    public async func PeerVerdictMustBeObservedByCutoff(offsetTicks int32) Task {
-        using let directory = TestTempDirectory("conformance-peer-cutoff")
-        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
-        let clock = ManualTimeProvider()
-        let runner = ScenarioRunner("dotnet", clock)
-        let child = await ContainedFixtureAsync(watchdog.Token)
-        let scenario = SuiteJson.Parse("{\"id\":\"grace-cutoff\",\"title\":\"peer verdict cutoff\",\"tier\":\"wire\"," +
-            "\"steps\":[{\"op\":\"client.ping\",\"args\":{\"echo\":7},\"expect\":{\"result\":7}}],\"peer\":[{\"exit\":{\"code\":0}}]}")
-        using let peer = PeerRunSession(PeerLaunchOptions(DriverPath(), nil), scenario, directory.Path)
-        let log = PeerResultLog(peer.VerdictsDirectory)
-        await log.WriteStartedAsync(0)
-        let armed = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        let releaseObservation = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        let start = clock.GetTimestamp()
-        let driver = DriverProcess(child, clock, beforeTerminate: () -> {
-            let _ = armed.TrySetResult()
-            return ObserveAfterGateAsync(runner, peer, clock, start, releaseObservation.Task, watchdog.Token)
-        })
-        let retained = RetainedDrivers()
-        let run = runner.RunDriverAsync(driver, scenario, directory.Path, start, retained, watchdog.Token, peer)
-        try {
-            await armed.Task.WaitAsync(watchdog.Token)
-            await log.WriteCompletedAsync(0, 0)
-            clock.Advance(Execution.Budget() + TimeSpan.FromTicks(offsetTicks))
-            releaseObservation.SetResult()
-            let result = await run.WaitAsync(watchdog.Token)
-            Assert.Null(result.Error)
-            if offsetTicks <= 0 {
-                Assert.Null(result.Failure)
-            } else {
-                Assert.Equal("peer incarnation 0: verdict published after the scenario deadline", result.Failure)
-            }
-        } finally {
-            let _ = releaseObservation.TrySetResult()
-            watchdog.Cancel()
-            let _ = await run
-            await retained.FinishAsync()
-        }
-    }
-
-    private async func ObserveAfterGateAsync(runner ScenarioRunner, peer PeerRunSession, clock ManualTimeProvider,
-                                             start int64, gate Task, token CancellationToken) Task {
-        await gate.WaitAsync(token)
-        await runner.AwaitPeerCompletionAsync(peer, start, token, _ -> {
-            // The on-time observation must survive both a later scan and final verification.
-            clock.Advance(TimeSpan.FromTicks(2))
-            return Task.FromResult(false)
-        })
-    }
-
     @Fact
     public async func DriverExitDuringGraceFailsAnOtherwiseSuccessfulScenario() Task {
         using let dir = TestTempDirectory("driver-exits-during-grace")

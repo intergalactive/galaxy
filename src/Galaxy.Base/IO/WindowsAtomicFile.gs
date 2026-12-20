@@ -271,13 +271,20 @@ internal shared class WindowsAtomicFile {
 
     internal func ClosePrivateDirectory(directory SafeFileHandle, path string) {
         try {
-            // Reopen the held object, not its exported path. Require DELETE only at cleanup.
-            using let removal = ReOpenFile(directory, 0x10080u, 7, DirectoryFlags)
-            if removal.IsInvalid || (Attributes(removal, path) & 0x410) != 0x10 ||
-                Identity(removal, path) != Identity(directory, path) { return }
-            var remove = uint8(1)
-            // The kernel refuses to mark a nonempty directory for deletion.
-            let _ = SetDisposition(removal, DeleteInfo, ref remove, 1)
+            // Use the held directory's current name, not the exported path, and verify any reopen by identity.
+            let current = FinalPath(directory, path, true)
+            let name = Marshal.StringToHGlobalUni(current)
+            try {
+                using let removal = CreateFile(name, 0x10080u, 7, IntPtr.Zero, 3,
+                    OpenReparsePoint | DirectoryFlags, IntPtr.Zero)
+                if removal.IsInvalid || (Attributes(removal, current) & 0x410) != 0x10 ||
+                    Identity(removal, current) != Identity(directory, path) { return }
+                var remove = uint8(1)
+                // The kernel refuses to mark a nonempty directory for deletion.
+                let _ = SetDisposition(removal, DeleteInfo, ref remove, 1)
+            } finally {
+                Marshal.FreeHGlobal(name)
+            }
         } catch (IOException) {
             // If identity cannot be verified, leave the directory alone.
         } finally {
@@ -703,8 +710,6 @@ internal shared class WindowsAtomicFile {
     @DllImport("kernel32.dll", EntryPoint: "CreateFileW", SetLastError: true)
     private func CreateFile(name nint, access uint32, sharing uint32, security nint, disposition uint32,
                             flags uint32, template nint) SafeFileHandle;
-    @DllImport("kernel32.dll", ExactSpelling: true)
-    private func ReOpenFile(directory SafeFileHandle, access uint32, sharing uint32, flags uint32) SafeFileHandle;
     @DllImport("kernel32.dll", EntryPoint: "CreateFileW", SetLastError: true)
     private func CreateFileWithSecurity(name nint, access uint32, sharing uint32, in security WindowsSecurityAttributes,
                                         disposition uint32, flags uint32, template nint) SafeFileHandle;

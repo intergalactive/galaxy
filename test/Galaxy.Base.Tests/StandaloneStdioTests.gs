@@ -122,10 +122,12 @@ public class StandaloneStdioTests {
         Assert.Equal("preserved", File.ReadAllText(childFile))
     }
 
-    @OsTheory(TestOs.Unix, "Uses Unix search access and private directory permissions.")
+    @SkippableTheory
     @InlineData(0xC0)  // 0300: owner write and search, without read.
     @InlineData(0x5C0) // 02700: owner access with setgid inheritance.
     public func StartupTempUsesPrivateParentWithoutRequiringReadAccess(mode int32) {
+        Skip.IfNot(TestOsFilter.IsCurrentOsIncluded(TestOs.Unix), TestOsFilter.ValidateAndFormatSkipReason(
+            TestOs.Unix, "Uses Unix search access and private directory permissions."))
         Skip.If(UnixFilePermissions.EffectiveUser() == 0, "Root can open a directory without read permission.")
         using let dir = TestTempDirectory("startup-parent-mode")
         let parent = WrapperArgumentTests.PrivateDataDirectory(dir)

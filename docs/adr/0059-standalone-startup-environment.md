@@ -38,8 +38,10 @@ children. Embedded callers retain control of their own environment.
   or a protected owner/SYSTEM/Administrators DACL on Windows whose grants
   are inheritable.
   On ordinary exit, remove only the empty original directory using the
-  pinned parent on Unix or a delete handle reopened from the metadata
-  handle and identity-checked on Windows. The exported `TMPDIR` remains a
+  pinned parent on Unix. On Windows, obtain the current path from the
+  metadata handle, open it with delete access without following a final
+  reparse point, and verify that both handles identify the same directory
+  before requesting deletion. The exported `TMPDIR` remains a
   path; its integrity relies on the validated data directory's privacy and
   the path continuing to name that directory. The exported path has the same
   integrity as the validated data-directory path, which launch checks already

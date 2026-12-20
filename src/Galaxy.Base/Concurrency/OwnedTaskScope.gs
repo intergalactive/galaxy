@@ -133,6 +133,7 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
     private let maxRetainedFaults int32
     private let spawnScheduler TaskScheduler? = nil
     private let beforeFrameInstall Action? = nil
+    private let beforeCompletionPublication Action? = nil
     private let beforeTimeoutPublication Action? = nil
     private let onBudgetDecisionContended Action? = nil
     private let gate object = Object()
@@ -161,13 +162,14 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
         maxRetainedFaults = DefaultMaxRetainedFaults
     }
 
-    internal init(spawnScheduler TaskScheduler, beforeFrameInstall Action?) {
+    internal init(spawnScheduler TaskScheduler, beforeFrameInstall Action?, beforeCompletionPublication Action? = nil) {
         timeProvider = TimeProvider.System
         scopeCts = CancellationTokenSource()
         scopeToken = scopeCts.Token
         maxRetainedFaults = DefaultMaxRetainedFaults
         this.spawnScheduler = spawnScheduler
         this.beforeFrameInstall = beforeFrameInstall
+        this.beforeCompletionPublication = beforeCompletionPublication
     }
 
     public init(timeProvider TimeProvider) {
@@ -601,6 +603,7 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
                 throw InvalidOperationException("Spawned work delegate returned a null Task.")
             }
             await task.ConfigureAwait(false)
+            beforeCompletionPublication?.Invoke()
             frame.Deactivate()
             let _ = completion.TrySetResult()
         } catch (ex Exception) {

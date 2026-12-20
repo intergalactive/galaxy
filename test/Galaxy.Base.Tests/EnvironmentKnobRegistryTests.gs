@@ -42,6 +42,7 @@ public class EnvironmentKnobRegistryTests {
             ("https_proxy", EnvironmentKnobQualifier.StandardNetwork, "unset", "HTTPS_PROXY"),
             ("http_proxy", EnvironmentKnobQualifier.StandardNetwork, "unset", "HTTP_PROXY"),
             ("TMPDIR", EnvironmentKnobQualifier.None, "unset", nil),
+            ("GALAXY_PROXY_KERBEROS_SPN", EnvironmentKnobQualifier.None, "unset", nil),
             ("GALAXY_TEST_CLOCK", EnvironmentKnobQualifier.TestHook, "unset = system clock", nil)
         }
         Assert.Equal(expected.Length, EnvironmentKnobRegistry.Entries.Length)

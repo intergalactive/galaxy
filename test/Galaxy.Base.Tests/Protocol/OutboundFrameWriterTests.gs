@@ -436,6 +436,7 @@ public class OutboundFrameWriterTests {
         Assert.True(writer.TryEnqueue(Bytes([]uint8{1})))
         let failure = await Assert.ThrowsAsync[IOException](() -> writer.Completion)
         Assert.Same(failure, await fatal.Task)
+        Assert.Same(failure, writer.EndWithin(TimeProvider.System.GetTimestamp(), TimeSpan.Zero)?.Failure)
         Assert.False(writer.TryEnqueue(Bytes([]uint8{2})))
         Assert.False(clock.RetryScheduled.Reader.TryRead(out _))
         Assert.Equal(1, zero.Calls)

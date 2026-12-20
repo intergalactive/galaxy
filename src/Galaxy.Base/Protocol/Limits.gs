@@ -44,7 +44,7 @@ public shared class Limits {
     public prop RequestCloseGrace TimeSpan -> TimeSpan.FromMilliseconds(25)
     public prop RequestDrainTimeout TimeSpan -> TimeSpan.FromSeconds(5)
     internal prop ConnectionFlushTimeout TimeSpan -> TimeSpan.FromSeconds(5)
-    internal prop WriterJoinTimeout TimeSpan -> TimeSpan.FromSeconds(5)
+    internal prop WriterJoinAfterSealTimeout TimeSpan -> TimeSpan.FromSeconds(5)
     public prop NotificationDrainTimeout TimeSpan -> TimeSpan.FromSeconds(5)
     public prop EventForwardingDrainTimeout TimeSpan -> TimeSpan.FromSeconds(5)
     public prop SessionHostEventDeliveryDeadline TimeSpan -> TimeSpan.FromSeconds(120)

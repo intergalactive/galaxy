@@ -8,7 +8,7 @@ import System.Threading.Tasks
 internal class SdkTcpReadiness {
     private const Marker string = "listening on port "
     private let reportPort Action[int32]
-    private let stdout SdkStderrDiagnostics
+    private var stdout SdkStderrDiagnostics?
     internal let Completion Task
     private var announced bool
     private var rejected bool
@@ -17,7 +17,9 @@ internal class SdkTcpReadiness {
     private var port int32
     private var carriageReturn bool
 
-    internal func ReadTail() string -> stdout.Read()
+    internal func ReadTail() string -> CaptureBuffer()?.Read() ?? ""
+    internal func StopCapture() { let _ = Interlocked.Exchange(ref stdout, nil) }
+    private func CaptureBuffer() SdkStderrDiagnostics? -> Interlocked.CompareExchange(ref stdout, nil, nil)
 
     internal init(input Stream, connectionToken string?, reportPort Action[int32]) {
         this.reportPort = reportPort
@@ -31,11 +33,11 @@ internal class SdkTcpReadiness {
         while true {
             let count = await input.ReadAsync(bytes, 0, bytes.Length).ConfigureAwait(false)
             if count == 0 {
-                let _ = stdout.CompleteCapture()
+                let _ = CaptureBuffer()?.CompleteCapture()
                 return
             }
+            let _ = CaptureBuffer()?.Capture(ReadOnlyMemory[uint8](bytes, 0, count))
             if !announced {
-                let _ = stdout.Capture(ReadOnlyMemory[uint8](bytes, 0, count))
                 for var i = 0; i < count && !announced; i++ { Scan(char(bytes[i])) }
             }
         }

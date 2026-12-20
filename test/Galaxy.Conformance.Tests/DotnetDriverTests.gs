@@ -150,7 +150,7 @@ public class DotnetDriverTests {
     @Fact
     public async func UnregisteredSdkOperationFailsTheRunner() Task {
         let scenario = SuiteJson.Parse("{\"id\":\"options-101\",\"title\":\"no fake SDK\",\"tier\":\"wire\"," +
-            "\"steps\":[{\"op\":\"client.new\"}]}")
+            "\"steps\":[{\"op\":\"client.createSession\",\"args\":{\"as\":\"session\"}}]}")
         using let directory = TestTempDirectory("dotnet-driver-unregistered")
         let result = await RunScenarioAsync(ScenarioRunner("dotnet"), "galaxy-conformance-dotnet",
                                            scenario, directory.ChildPath("data"))

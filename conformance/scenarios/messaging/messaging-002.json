@@ -1,0 +1,26 @@
+{
+  "id": "messaging-002",
+  "title": "SDK cancellation sends the matching request ID and maps a cancellation reply",
+  "tier": "wire",
+  "covers": ["SDK cancellation"],
+  "client": { "fixture": "stdio" },
+  "steps": [
+    { "op": "client.new" },
+    { "id": "starting", "op": "client.start", "async": true },
+    { "op": "peer.read", "expect": { "result": { "id": 1, "method": "connect" } } },
+    { "op": "peer.write", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true,\"protocolVersion\":1}}" } },
+    { "op": "await", "args": { "step": "starting" } },
+    { "id": "ping", "op": "rpc", "async": true, "args": { "method": "ping", "params": {} } },
+    { "op": "peer.read", "expect": { "result": { "id": 2, "method": "ping" } } },
+    { "op": "cancel", "args": { "step": "ping" } },
+    { "op": "peer.read", "expect": { "result": { "method": "$/cancelRequest", "params": { "id": 2 } } } },
+    { "op": "peer.write", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-32800,\"message\":\"Request cancelled\"}}" } },
+    { "op": "await", "args": { "step": "ping" }, "expect": { "error": { "kind": "cancelled", "message": "Request cancelled" } } },
+    { "id": "committed", "op": "rpc", "async": true, "args": { "method": "ping", "params": {} } },
+    { "op": "peer.read", "expect": { "result": { "id": 3, "method": "ping" } } },
+    { "op": "cancel", "args": { "step": "committed" } },
+    { "op": "peer.read", "expect": { "result": { "method": "$/cancelRequest", "params": { "id": 3 } } } },
+    { "op": "peer.write", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"message\":\"done\"}}" } },
+    { "op": "await", "args": { "step": "committed" }, "expect": { "result": { "message": "done" } } }
+  ]
+}

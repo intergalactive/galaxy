@@ -1,0 +1,15 @@
+{
+  "id": "launch-002",
+  "title": "An exit before readiness reports the child's code and stderr",
+  "tier": "wire",
+  "covers": ["SDK startup outcomes", "S16-024"],
+  "client": { "fixture": "exit", "stderr": "startup stopped" },
+  "steps": [
+    { "op": "client.new" },
+    { "id": "starting", "op": "client.start", "async": true },
+    { "op": "peer.exit", "args": { "code": 17 } },
+    { "op": "await", "args": { "step": "starting" }, "expect": { "error": {
+      "kind": "startupFailed", "message": "Runtime exited with code 17\nstartup stopped"
+    } } }
+  ]
+}

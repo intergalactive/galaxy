@@ -6,11 +6,8 @@ import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import Galaxy.Contracts
 import Galaxy.Runtime.Core
-import Galaxy.Testing.Common
 import System
 import System.Collections.Concurrent
-import System.Collections.Generic
-import System.IO
 import System.IO.Pipelines
 import System.Text
 import System.Text.Json
@@ -869,15 +866,8 @@ public class ServerShutdownTests {
         using let stderr = ActionWriter((line string) -> {
             if line.Contains("[WARNING] Shutdown work ended.", StringComparison.Ordinal) { let _ = warning.TrySetResult() }
         })
-        using let temp = TestTempDirectory("shutdown-fence")
-        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
-        let argv = ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(JsonSerializer.Serialize([]string{"--data-dir=$data", "--log-level=warn"})))
-        let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), clock)
-        let id = EmbeddedHostStart.Start(process, argv, nil, 0U, stderr, knobs, clock)
-        Assert.NotEqual(0U, id)
-        using let engine = process.FindServer(id)!!
-        Assert.NotNull(engine.OwnedStderr)
-        Assert.False(engine.LaunchConfiguration.FileLoggingEnabled)
+        Assert.True(process.Logging.TryRegisterStderr(stderr))
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
         let disposing = Signal()
         let cancelled = Signal()
         let release = Signal()
@@ -931,7 +921,6 @@ public class ServerShutdownTests {
             Assert.False(attempt.Completion.IsCompleted)
             Assert.Equal([]string{"prepare", "finalize"}, host.Calls.ToArray())
             Assert.False(warning.Task.IsCompleted)
-            Assert.True(process.Logging.TryRegisterStderr(TextWriter.Null))
 
             release.SetResult()
             let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> attempt.Completion.WaitAsync(watchdog))

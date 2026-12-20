@@ -15,18 +15,20 @@ import System.Threading.Tasks
 import Xunit
 
 public class PersistenceTests {
-    @Fact
-    public async func TwoProcessesDoNotLoseUpdates() Task {
+    @Theory
+    @InlineData("settings.json", false)
+    @InlineData("config.json", true)
+    public async func TwoProcessesDoNotLoseUpdates(fileName string, global bool) Task {
         using let dir = TestTempDirectory()
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(45))
-        let path = dir.ChildPath("config.json")
+        let path = dir.ChildPath(fileName)
         let clock = ManualTimeProvider()
         let token = watchdog.Token
-        using let child = StartChild("persistence-write", path)
+        using let child = StartChild("persistence-write", path, global.ToString())
         try {
             Assert.Equal("after-read", await child.StandardOutput.ReadLineAsync(token))
             var entered = false
-            let store = JsonFileStore(path, clock, true, () -> { entered = true })
+            let store = JsonFileStore(path, clock, global, () -> { entered = true })
             let value = JsonElement.Parse("true")
             let edits = Dictionary[string, JsonElement?](StringComparer.Ordinal)
             for i in 0 ... 1000 { edits.Add("parent-$i", value) }
@@ -35,7 +37,7 @@ public class PersistenceTests {
             clock.Advance(TimeSpan.FromSeconds(5))
             let failure = await Assert.ThrowsAsync[CrossProcessLockException](() -> blocked.WaitAsync(token))
             Assert.Equal(CrossProcessLockCause.Contended, failure.Cause)
-            Assert.EndsWith("config.json.lock", failure.LockPath)
+            Assert.EndsWith(fileName + ".lock", failure.LockPath)
             Assert.False(entered)
             Assert.False(File.Exists(path))
 
@@ -47,13 +49,31 @@ public class PersistenceTests {
             Assert.Equal(0, child.ExitCode)
             Assert.False(entered)
             clock.Advance(TimeSpan.FromMilliseconds(50))
-            let result = await pending.WaitAsync(token)
+            let _ = await pending.WaitAsync(token)
             Assert.True(entered)
-            Assert.Equal(2000, result.Values.Count)
+            using let published = JsonDocument.Parse(File.ReadAllText(path))
+            let root = published.RootElement
+            Assert.Equal(2000, root.GetPropertyCount())
             for i in 0 ... 1000 {
-                Assert.True(result.Values["parent-$i"].GetBoolean())
-                Assert.True(result.Values["child-$i"].GetBoolean())
+                Assert.True(root.GetProperty("parent-$i").GetBoolean())
+                Assert.True(root.GetProperty("child-$i").GetBoolean())
             }
+        } finally {
+            if !child.HasExited { child.Kill() }
+        }
+    }
+
+    @OsFact(TestOs.Unix, "Uses a Unix FIFO to replace the observed target while staging.")
+    public async func FifoSwapDuringPublicationFailsAndReleasesLease() Task {
+        using let dir = TestTempDirectory()
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        let path = dir.ChildPath("settings.json")
+        File.WriteAllText(path, "{}")
+        using let child = StartChild("persistence-swap-fifo", path)
+        try {
+            await child.WaitForExitAsync(watchdog.Token)
+            Assert.Equal(0, child.ExitCode)
+            Assert.Equal(0x1000, UnixFilePermissions.Read(path + ".fifo").Mode & 0xF000)
         } finally {
             if !child.HasExited { child.Kill() }
         }
@@ -309,7 +329,7 @@ public class PersistenceTests {
         }
     }
 
-    private func StartChild(mode string, path string) Process {
+    private func StartChild(mode string, path string, extraArgument string? = nil) Process {
         let start = ProcessStartInfo(RepoPaths.ResolveDotnetPath())
         start.UseShellExecute = false
         start.RedirectStandardOutput = true
@@ -317,6 +337,7 @@ public class PersistenceTests {
         start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll"))
         start.ArgumentList.Add(mode)
         start.ArgumentList.Add(path)
+        if extraArgument != nil { start.ArgumentList.Add(extraArgument) }
         return Process.Start(start) ?? throw InvalidOperationException("The persistence fixture did not start.")
     }
 }

@@ -67,7 +67,7 @@ internal shared class UnixAtomicFile {
             if entry == nil || !identity.SameIdentity(entry.Value) {
                 throw IOException("The staged file '$temporary' changed before commit.")
             }
-            expectation?.CheckBaseline(target)
+            if expectation != nil { CheckBaseline(directory, name, target, expectation.Baseline) }
             ValidateTarget(path, target, directory, directoryStatus, metadata, hasPermissions)
             if !exists && OperatingSystem.IsLinux() && TryLinkStage(directory, stage, name) {
                 published = true
@@ -136,6 +136,47 @@ internal shared class UnixAtomicFile {
             throw IOException("Staged file '$path' does not have the intended owner, group, or mode.")
         }
         UnixFilePermissions.RejectTargetAcl(handle, path)
+    }
+
+    private func CheckBaseline(directory SafeFileHandle, name string, target string, expected AtomicFileBaseline?) {
+        using let handle = OpenBaseline(directory, name, target)
+        if handle == nil {
+            if expected == nil { return }
+            throw AtomicFileWriter.DestinationChanged(target)
+        }
+        if expected == nil { throw AtomicFileWriter.DestinationChanged(target) }
+        var status UnixFileStatus
+        try { status = UnixFilePermissions.Read(handle) }
+        catch (IOException) { throw AtomicFileWriter.DestinationChanged(target) }
+        if (status.Mode & 0xF000) != 0x8000 || status.Inode == 0 || (status.Device, status.Inode, 0L) != expected.Identity {
+            throw AtomicFileWriter.DestinationChanged(target)
+        }
+        using let stream = FileStream(handle, FileAccess.Read)
+        if !expected.Bytes.Span.SequenceEqual(AtomicFileRead.ReadBytes(stream).Span) {
+            throw AtomicFileWriter.DestinationChanged(target)
+        }
+    }
+
+    private func OpenBaseline(directory SafeFileHandle, name string, target string) SafeFileHandle? {
+        let input = Marshal.StringToCoTaskMemUTF8(name)
+        try {
+            // System.Native's OpenAt does not accept a nonblocking-open flag.
+            while true {
+                let fd = if OperatingSystem.IsMacOS() {
+                    DarwinOpenAt(directory, input, DarwinBaselineFlags)
+                } else {
+                    let noFollow = if RuntimeInformation.ProcessArchitecture == Architecture.Arm64 { 0x8000 } else { 0x20000 }
+                    LinuxOpenAt(directory, input, LinuxBaselineFlags | noFollow)
+                }
+                if fd >= 0 { return SafeFileHandle(IntPtr(fd), true) }
+                let errno = Marshal.GetLastPInvokeError()
+                if errno == 4 { continue } // EINTR
+                if errno == 2 { return nil } // ENOENT
+                throw AtomicFileWriter.DestinationChanged(target)
+            }
+        } finally {
+            Marshal.FreeCoTaskMem(input)
+        }
     }
 
     private func OpenRelative(directory SafeFileHandle, name string, flags int32, mode int32) SafeFileHandle {
@@ -215,9 +256,16 @@ internal shared class UnixAtomicFile {
     private const WriteOnly int32 = 1
     private const Create int32 = 0x20
     private const Exclusive int32 = 0x40
+    // O_CLOEXEC | O_NOCTTY | O_NONBLOCK; add the architecture's O_NOFOLLOW on Linux.
+    private const LinuxBaselineFlags int32 = 0x80000 | 0x100 | 0x800
+    private const DarwinBaselineFlags int32 = 0x01000000 | 0x20000 | 0x4 | 0x100 // Also O_NOFOLLOW.
 
     @DllImport("System.Native", EntryPoint: "SystemNative_OpenAt", SetLastError: true)
     private func OpenAt(dir SafeFileHandle, path nint, flags int32, mode int32) nint;
+    @DllImport("libc", EntryPoint: "openat", SetLastError: true)
+    private func LinuxOpenAt(dir SafeFileHandle, path nint, flags int32) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "openat", SetLastError: true)
+    private func DarwinOpenAt(dir SafeFileHandle, path nint, flags int32) int32;
     @DllImport("libc", EntryPoint: "linkat", SetLastError: true)
     private func LinuxLink(fromDir int32, from nint, toDir SafeFileHandle, to nint, flags int32) int32;
     @DllImport("System.Native", EntryPoint: "SystemNative_UnlinkAt", SetLastError: true)

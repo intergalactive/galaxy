@@ -36,7 +36,7 @@ async func Main(args []string) Task[int32] {
         return 0
     }
     if args[0] == "persistence-write" {
-        let store = JsonFileStore(args[1], ManualTimeProvider(), true, () -> {
+        let store = JsonFileStore(args[1], ManualTimeProvider(), bool.Parse(args[2]), () -> {
             Console.WriteLine("after-read")
             if Console.ReadLine() != "publish" { throw InvalidOperationException("The publication barrier was not released.") }
         })
@@ -45,6 +45,28 @@ async func Main(args []string) Task[int32] {
         for i in 0 ... 1000 { edits.Add("child-$i", value) }
         let _ = await store.WriteKeysAsync(edits, CancellationToken.None)
         return 0
+    }
+    if args[0] == "persistence-swap-fifo" {
+        let path = args[1]
+        let clock = ManualTimeProvider()
+        let token = CancellationToken.None
+        let target = AdvisoryFileLock.Resolve(path)
+        try {
+            using let lease = await AdvisoryFileLock.AcquireAsync(path, clock, token)
+            let baseline = AtomicFileRead.Capture(lease.TargetPath)
+            AtomicFileWriter.WriteCore(path, false, stream -> stream.WriteByte(42), (stream, durable) -> {
+                stream.Flush(durable)
+                File.Delete(target)
+                FixtureNative.MakeFifo(target)
+            }, _ -> {}, expectation: AtomicFileExpectation(lease.TargetPath, baseline))
+            return 3
+        } catch (e IOException) when (e.Message == AtomicFileWriter.DestinationChanged(target).Message) {
+            File.Move(target, target + ".fifo")
+            let reacquiring = AdvisoryFileLock.AcquireAsync(path, clock, token)
+            if !reacquiring.IsCompletedSuccessfully { return 4 }
+            using let recovered = await reacquiring
+            return 0
+        }
     }
     if args[0] == "orphan" {
         let start = Self()
@@ -124,8 +146,22 @@ func Self() ProcessStartInfo {
 }
 
 internal shared class FixtureNative {
+    internal func MakeFifo(path string) {
+        let input = Marshal.StringToCoTaskMemUTF8(path)
+        try {
+            let result = if OperatingSystem.IsMacOS() { MacMkFifo(input, uint16(0x180)) } else { LinuxMkFifo(input, 0x180u) }
+            if result != 0 { throw IOException("Cannot create FIFO at '$path' (errno ${Marshal.GetLastPInvokeError()}).") }
+        } finally {
+            Marshal.FreeCoTaskMem(input)
+        }
+    }
+
     @DllImport("libc", EntryPoint: "setsid")
     internal func LinuxSetSid() int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "setsid")
     internal func MacSetSid() int32;
+    @DllImport("libc", EntryPoint: "mkfifo", SetLastError: true)
+    private func LinuxMkFifo(path nint, mode uint32) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "mkfifo", SetLastError: true)
+    private func MacMkFifo(path nint, mode uint16) int32;
 }

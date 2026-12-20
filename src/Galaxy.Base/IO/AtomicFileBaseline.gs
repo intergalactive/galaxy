@@ -12,6 +12,8 @@ internal sealed class AtomicFileBaseline(bytes ReadOnlyMemory[uint8], identity (
 }
 
 internal sealed class AtomicFileExpectation(target string, baseline AtomicFileBaseline?) {
+    internal let Baseline AtomicFileBaseline? = baseline
+
     internal func CheckTarget(actual string) {
         if !AdvisoryFileLock.PathComparer.Equals(target, actual) {
             throw AtomicFileWriter.DestinationChanged(actual)
@@ -19,7 +21,7 @@ internal sealed class AtomicFileExpectation(target string, baseline AtomicFileBa
     }
 
     internal func CheckBaseline(actual string) {
-        let expected = baseline
+        let expected = Baseline
         let current = AtomicFileRead.Capture(actual)
         if expected == nil || current == nil {
             if expected != current { throw AtomicFileWriter.DestinationChanged(actual) }
@@ -50,9 +52,13 @@ internal shared class AtomicFileRead {
         if stream == nil { return nil }
         using let input = stream
         let identity = Identify(input.SafeFileHandle, path)
+        return AtomicFileBaseline(ReadBytes(input), identity)
+    }
+
+    internal func ReadBytes(input FileStream) ReadOnlyMemory[uint8] {
         using let bytes = MemoryStream()
         input.CopyTo(bytes)
-        return AtomicFileBaseline(ReadOnlyMemory[uint8](bytes.ToArray()), identity)
+        return ReadOnlyMemory[uint8](bytes.ToArray())
     }
 
     private func Open(path string) FileStream? {

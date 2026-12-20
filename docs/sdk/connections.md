@@ -16,9 +16,9 @@ var client = new GalaxyClient(new GalaxyClientOptions
     ApplicationVersion = "1.0"
 });
 
-await client.StartAsync();
 try
 {
+    await client.StartAsync();
     var ping = await client.PingAsync();
     Console.WriteLine(ping.ProtocolVersion);
 }
@@ -33,7 +33,9 @@ starts share the handshake. Once connected, `RuntimeConfiguration`,
 `Features`, and `ContractDigest` reflect what the runtime reported. Use
 `ForceStopAsync()` to close the connection and kill the owned runtime without
 sending any RPC. Use `CallAsync()` for raw RPCs when you need the wire error
-rather than a feature wrapper's typed error.
+rather than a feature wrapper's typed error. Requests, including the startup
+handshake, time out after 60 seconds. A handshake timeout triggers startup
+cleanup. Once connected, a timeout ends the wait without cancelling runtime work.
 
 | Connection | Configuration | Ownership |
 | --- | --- | --- |

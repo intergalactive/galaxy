@@ -41,7 +41,7 @@ internal class SdkClientConnection {
         let output = PipeWriter.Create(child.Input, StreamPipeWriterOptions(leaveOpen: true))
         Rpc = SdkRpcRequests(SdkJsonTransport(input, output,
             framing == RuntimeFraming.Ndjson ? FramingKind.Ndjson : FramingKind.ContentLength),
-            dispatch, logger: logger, notify: notify, childExited: () -> HasExited)
+            dispatch, logger: logger, notify: notify, childExited: () -> HasExited, clock: clock)
         diagnostics = SdkStderrDiagnostics(echo)
         stderr = SdkStderrPump(child.Error, diagnostics.EchoAsync, clock, logger, diagnostics.Capture)
         drain = Lazy[Task](stderr.FinishAtExitAsync)

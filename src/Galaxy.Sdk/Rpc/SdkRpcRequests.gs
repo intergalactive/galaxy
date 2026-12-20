@@ -12,6 +12,7 @@ import System.Threading.Tasks
 
 internal class SdkRpcRequests {
     private let transport SdkJsonTransport
+    private let clock TimeProvider
     private let serializeRequest Func[SdkOutboundRequest, []uint8]?
     private let serializeCallbackResult Func[SdkCallbackReply, []uint8]?
     private let scheduleCallback Action[Func[Task]]?
@@ -44,8 +45,9 @@ internal class SdkRpcRequests {
                   logger ILogger? = nil,
                   beforeEnvelopeLookup Action[JsonElement, string]? = nil,
                   beforeMemberCompare Action[JsonProperty]? = nil, notify Action[string, JsonElement?]? = nil,
-                  childExited Func[bool]? = nil) {
+                  childExited Func[bool]? = nil, clock TimeProvider? = nil) {
         this.transport = transport
+        this.clock = clock ?? TimeProvider.System
         this.serializeRequest = serializeRequest
         this.serializeCallbackResult = serializeCallbackResult
         this.scheduleCallback = scheduleCallback
@@ -111,6 +113,8 @@ internal class SdkRpcRequests {
         }
         try {
             using let registration = token.Register(() -> ScheduleCancellation(call))
+            using let timer = clock.CreateTimer(_ -> FailRequest(call, RpcErrors.SendAndWaitTimeout()), nil,
+                TimeSpan.FromMilliseconds(SdkTimeouts.SendAndWaitMilliseconds), Timeout.InfiniteTimeSpan)
             return await call.Completion.Task.ConfigureAwait(false)
         } finally {
             timing?.Record(startedAt, false)
@@ -144,14 +148,18 @@ internal class SdkRpcRequests {
     private func CancelBeforeAdmissionLocked(call PendingSdkRequest) bool {
         if !WasCancelledBeforeAdmission(call) { return false }
         let _ = pending.Remove(call.Id)
+        RemoveQueuedWriteLocked(call)
+        let _ = call.Completion.TrySetCanceled(call.Token)
+        return true
+    }
+
+    private func RemoveQueuedWriteLocked(call PendingSdkRequest) {
         if let node = call.QueuedWrite {
             outgoing.Remove(node)
             call.QueuedWrite = nil
             // The writer may already have consumed the wake-up for this node.
             let _ = ready.Wait(0)
         }
-        let _ = call.Completion.TrySetCanceled(call.Token)
-        return true
     }
 
     private func IsPending(call PendingSdkRequest) bool ->
@@ -161,6 +169,7 @@ internal class SdkRpcRequests {
         lock gate {
             if !IsPending(call) || CancelBeforeAdmissionLocked(call) { return }
             let _ = pending.Remove(call.Id)
+            RemoveQueuedWriteLocked(call)
         }
         let _ = call.Completion.TrySetException(error)
     }

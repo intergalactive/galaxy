@@ -68,6 +68,10 @@ generic connection error and could misreport a live child.
 - Stderr echo backpressure is unspecified. Drop echo chunks when the queue
   is full so a blocked SDK stderr sink cannot stall the child. Diagnostic
   capture is unaffected by echo drops.
+- No reply deadline is specified for the handshake or general RPCs. Use the
+  60-second `sendAndWait` default per request on the SDK clock. Expiry fails
+  startup through its usual cleanup, and a connected call drops late replies
+  without cancelling runtime work.
 
 ## Consequences
 

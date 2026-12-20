@@ -10,6 +10,8 @@ import System
 import System.Collections.Generic
 import System.IO
 import System.IO.Pipelines
+import System.Security.AccessControl
+import System.Security.Principal
 import System.Text
 import System.Text.Json
 import System.Threading
@@ -76,6 +78,41 @@ public class SdkLifecycleTests {
         Assert.Equal("test", Assert.Single(client.Features))
         Assert.Equal("other", client.ContractDigest)
         await client.ForceStopAsync()
+    }
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public async func UnansweredConnectAndPingUseTheSameRequestDeadline(startup bool) Task {
+        using let data = SdkPrivateDirectory()
+        let clock = LifecycleClock(SdkTimeouts.SendAndWaitMilliseconds)
+        let peer = LifecyclePeer()
+        let client = Client(data, peer, clock)
+        try {
+            if !startup { await ConnectAsync(client, peer) }
+            let waiting Task = startup ? client.StartAsync() : client.PingAsync()
+            let unanswered = (await peer.ReadAsync())!!
+            let id = unanswered.GetProperty("id").GetInt64()
+            if startup { await clock.Armed.Task }
+            else { await clock.BothArmed.Task }
+            clock.Advance(SdkTimeouts.SendAndWaitMilliseconds - 1)
+            Assert.False(waiting.IsCompleted)
+            clock.Advance(1)
+            let error = await Assert.ThrowsAsync[TimeoutException](() -> waiting)
+            Assert.Equal(RpcErrors.SendAndWaitTimeout().Message, error.Message)
+            if startup {
+                Assert.Equal(GalaxyClientState.Error, client.State)
+                Assert.Equal(1, peer.Kills)
+            } else {
+                await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1,\"message\":\"late\"}}")
+                let next = client.PingAsync()
+                let request = (await peer.ReadAsync())!!
+                Assert.Equal("ping", request.GetProperty("method").GetString())
+                let nextId = request.GetProperty("id").GetInt64()
+                await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":$nextId,\"result\":{\"protocolVersion\":1,\"message\":\"next\"}}")
+                Assert.Equal("next", (await next).Message)
+            }
+        } finally { await client.ForceStopAsync() }
     }
 
     @Theory
@@ -532,8 +569,20 @@ internal class SdkPrivateDirectory : IDisposable {
     internal prop Path string { get; }
     internal init() {
         Path = System.IO.Path.Combine(AppContext.BaseDirectory, "sdk-lifecycle-" + Guid.NewGuid().ToString("N"))
-        if OperatingSystem.IsWindows() { let _ = Directory.CreateDirectory(Path) }
-        else { let _ = Directory.CreateDirectory(Path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute) }
+        if OperatingSystem.IsWindows() {
+            using let user = WindowsIdentity.GetCurrent()
+            let security = DirectorySecurity()
+            security.SetOwner(user.User!!)
+            security.SetAccessRuleProtection(true, false)
+            for principal in []SecurityIdentifier{user.User!!, SecurityIdentifier(WellKnownSidType.LocalSystemSid, nil),
+                SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, nil)} {
+                security.AddAccessRule(FileSystemAccessRule(principal, FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow))
+            }
+            FileSystemAclExtensions.Create(DirectoryInfo(Path), security)
+        } else {
+            let _ = Directory.CreateDirectory(Path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
+        }
     }
     public func Dispose() { Directory.Delete(Path, true) }
 }

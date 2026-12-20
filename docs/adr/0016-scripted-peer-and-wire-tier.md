@@ -113,7 +113,8 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
   written atomically via temp file + flush + move so concurrent incarnations
   cannot overwrite each other. The runner records step outcomes before signaling
   their end. If the driver exits early, its drained stdout remains readable
-  while the runner settles pending steps. During teardown, launched peers have
+  while the runner settles pending steps. A failed output pump is still a
+  cleanup error after this early EOF. During teardown, launched peers have
   time to publish their verdicts and exit naturally within the remaining
   five-minute execution budget. If the tree stalls, the runner falls back to
   bounded containment cleanup. It checks the driver's exit status again after

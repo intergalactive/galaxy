@@ -695,6 +695,32 @@ public class RunnerTests {
     }
 
     @Fact
+    public async func StderrFailureAfterEarlyStdoutEofIsAReportedCleanupError() Task {
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        let child = await ContainedFixtureAsync(watchdog.Token)
+        let grace = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let copy = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let driver = DriverProcess(child, TimeProvider.System, beforeTerminate: () -> grace.Task.WaitAsync(watchdog.Token),
+                                   copyStderr: _ -> copy.Task)
+        var cleanup ScenarioError? = nil
+        try {
+            let command = SuiteJson.Parse("{\"id\":\"last\",\"op\":\"client.ping\",\"args\":{\"echo\":7,\"exitWithReply\":true}}")
+            await driver.SendAsync(command, watchdog.Token, out _)
+            let (reply, _, _) = await driver.ReadAsync(watchdog.Token)
+            Assert.Equal("last", SuiteJson.Text(reply, "step"))
+            let (eof, _, _) = await driver.ReadAsync(watchdog.Token)
+            Assert.Equal(JsonValueKind.Undefined, eof.ValueKind)
+            copy.SetException(IOException("private stderr read failure"))
+        } finally {
+            let _ = copy.TrySetResult()
+            let _ = grace.TrySetResult()
+            cleanup = await driver.FinishCleanupAsync(nil)
+        }
+        Assert.Equal("outputIncomplete", cleanup?.Kind)
+        Assert.Equal("could not read driver stderr", cleanup?.Message)
+    }
+
+    @Fact
     public async func MatchingObservationsCannotPassUnconfirmedCleanup() Task {
         using let directory = TestTempDirectory("conformance-unconfirmed")
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(75))

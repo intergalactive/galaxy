@@ -1,5 +1,6 @@
 package Galaxy.Base.Tests
 
+import Galaxy.Base.Configuration
 import Galaxy.Base.IO
 import Galaxy.Base.Protocol
 import Galaxy.Base.Time
@@ -142,14 +143,29 @@ public class WrapperArgumentTests {
         AssertError("S01-037", []string{"--data-dir", data}, "unsafe data directory '$data': it must be owned by the current user and not accessible to group or others")
     }
 
-    @OsTheory(TestOs.MacOS, "Needs Darwin ACL and no-follow directory inspection.")
+    @SkippableTheory
+    @InlineData(false, 1024)
+    @InlineData(true, 32768)
+    public func OverlongDataDirectoryReportsMissingRatherThanUnsafe(windows bool, length int32) {
+        Skip.If(windows != OperatingSystem.IsWindows(), "Uses the native filename length limit for the selected platform.")
+        using let temp = TestTempDirectory("wrapper-directory")
+        let path = temp.ChildPath(String('x', length))
+        // An extended Windows path reaches CreateFileW without managed normalization.
+        let nativePath = if !windows { path }
+                         else if path.StartsWith("\\\\", StringComparison.Ordinal) { "\\\\?\\UNC\\" + path.Substring(2) }
+                         else { "\\\\?\\" + path }
+        let escaped = nativePath.Replace("\\", "\\\\")
+        AssertError("S01-036", []string{"--data-dir", nativePath}, "data directory '$escaped' does not exist or is not a directory")
+    }
+
+    @OsTheory(TestOs.Unix, "Uses Unix no-follow directory inspection.")
     @InlineData(false)
     @InlineData(true)
-    public func DarwinLaunchValidationAcceptsPlainPrivateDirectoryButNotFinalSymlink(symlink bool) {
-        if !OperatingSystem.IsMacOS() { return }
+    public func UnixLaunchValidationAcceptsPlainPrivateDirectoryButNotFinalSymlink(symlink bool) {
+        if OperatingSystem.IsWindows() { return }
         using let temp = TestTempDirectory("wrapper-directory")
         let data = PrivateDataDirectory(temp)
-        DarwinChmod("-N", data)
+        if OperatingSystem.IsMacOS() { DarwinChmod("-N", data) }
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(data))
 
         if symlink {
@@ -215,9 +231,10 @@ public class WrapperArgumentTests {
     }
 
     @OsTheory(TestOs.Windows, "Needs Windows discretionary ACLs.")
-    @InlineData(false)
-    @InlineData(true)
-    public func WindowsLaunchValidationRejectsAccessGrantedToOtherUsers(inherit bool) {
+    @InlineData(false, false)
+    @InlineData(true, false)
+    @InlineData(true, true)
+    public func WindowsLaunchValidationRejectsAccessGrantedToOtherUsers(inherit bool, inheritOnly bool) {
         if !OperatingSystem.IsWindows() { return }
         using let temp = TestTempDirectory("wrapper-directory")
         using let user = WindowsIdentity.GetCurrent()
@@ -226,13 +243,14 @@ public class WrapperArgumentTests {
         Assert.Null(privateError)
 
         let access = FileSystemAclExtensions.GetAccessControl(parent, AccessControlSections.Access)
-        let users = SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, nil)
+        let users = SecurityIdentifier(if inheritOnly { WellKnownSidType.WorldSid } else { WellKnownSidType.BuiltinUsersSid }, nil)
         let inheritance = if inherit { InheritanceFlags.ContainerInherit } else { InheritanceFlags.None }
+        let propagation = if inheritOnly { PropagationFlags.InheritOnly } else { PropagationFlags.None }
         access.AddAccessRule(FileSystemAccessRule(users, FileSystemRights.Read | FileSystemRights.Write,
-            inheritance, PropagationFlags.None, AccessControlType.Allow))
+            inheritance, propagation, AccessControlType.Allow))
         FileSystemAclExtensions.SetAccessControl(parent, access)
 
-        let data = if inherit {
+        let data = if inherit && !inheritOnly {
             let child = parent.CreateSubdirectory("inherited")
             let security = FileSystemAclExtensions.GetAccessControl(child, AccessControlSections.Owner)
             security.SetOwner(user.User!!)
@@ -263,6 +281,65 @@ public class WrapperArgumentTests {
         let (plan, diagnostic) = WrapperArguments.Parse([]string{"--data-dir", dir.FullName})
         Assert.Null(diagnostic)
         Assert.NotNull(plan)
+    }
+
+    @OsTheory(TestOs.Windows, "Constructs raw Windows DACLs, including absent and empty lists.")
+    @InlineData("", false)
+    @InlineData("D:", true)
+    @InlineData("D:(A;OICI;FR;;;OW)", true)
+    @InlineData("D:(A;;FR;;;CO)", false)
+    @InlineData("D:(D;;FR;;;WD)(A;;FR;;;WD)", false)
+    public func WindowsLaunchSecurityChecksRawDacl(dacl string, valid bool) {
+        if !OperatingSystem.IsWindows() { return }
+        using let user = WindowsIdentity.GetCurrent()
+        let descriptor = if dacl == "" {
+            RawSecurityDescriptor(ControlFlags.DiscretionaryAclPresent, user.User, nil, nil, nil)
+        } else { RawSecurityDescriptor("O:" + user.User!!.Value + dacl) }
+        Assert.Equal(valid, LaunchDirectory.WindowsOwnedAndPrivate(descriptor, user.User))
+    }
+
+    @OsFact(TestOs.Windows, "Checks a directory whose empty DACL does not grant attribute access.")
+    public func WindowsLaunchSecurityAcceptsAnEmptyDirectoryDacl() {
+        if !OperatingSystem.IsWindows() { return }
+        using let temp = TestTempDirectory("wrapper-directory")
+        let data = PrivateDataDirectory(temp)
+        let dir = DirectoryInfo(data)
+        let original = FileSystemAclExtensions.GetAccessControl(dir, AccessControlSections.Access)
+        let empty = DirectorySecurity()
+        empty.SetSecurityDescriptorSddlForm("D:P", AccessControlSections.Access)
+        FileSystemAclExtensions.SetAccessControl(dir, empty)
+        try {
+            Assert.Equal(LaunchDirectoryStatus.Valid, LaunchDirectory.Check(data))
+        } finally {
+            FileSystemAclExtensions.SetAccessControl(dir, original)
+        }
+    }
+
+    @OsFact(TestOs.Windows, "Inspects an unsupported Windows ACE type.")
+    public func WindowsLaunchSecurityRejectsUnknownAce() {
+        if !OperatingSystem.IsWindows() { return }
+        using let user = WindowsIdentity.GetCurrent()
+        let dacl = RawAcl(2, 1)
+        dacl.InsertAce(0, CustomAce(AceType(255), AceFlags.InheritOnly, nil))
+        let descriptor = RawSecurityDescriptor(ControlFlags.DiscretionaryAclPresent, user.User, nil, nil, dacl)
+        Assert.False(LaunchDirectory.WindowsOwnedAndPrivate(descriptor, user.User))
+    }
+
+    @SkippableFact
+    public func WindowsLaunchSecurityDoesNotFollowFinalDirectorySymlink() {
+        Skip.IfNot(OperatingSystem.IsWindows(), TestOsFilter.ValidateAndFormatSkipReason(TestOs.Windows, "Uses Windows directory symlinks."))
+        using let temp = TestTempDirectory("wrapper-directory")
+        let data = PrivateDataDirectory(temp)
+        let link = temp.ChildPath("link")
+        try {
+            let _ = Directory.CreateSymbolicLink(link, data)
+        } catch (e IOException) when (e.HResult & 0xFFFF) == 1314 {
+            Skip.If(true, "Creating Windows symlinks requires symlink privilege or Developer Mode.")
+        } catch (UnauthorizedAccessException) {
+            Skip.If(true, "Access denied when creating the Windows directory symlink fixture.")
+        }
+        Assert.Equal(LaunchDirectoryStatus.Valid, LaunchDirectory.Check(data))
+        Assert.Equal(LaunchDirectoryStatus.Unsafe, LaunchDirectory.Check(link + "\\"))
     }
 
     @Fact

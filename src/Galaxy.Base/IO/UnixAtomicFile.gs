@@ -18,57 +18,65 @@ internal shared class UnixAtomicFile {
         let name = Path.GetFileName(target)
         using let directory = UnixFilePermissions.OpenDirectory(parent)
         let directoryStatus = UnixFilePermissions.Read(directory)
-        let hasPermissions = UnixFilePermissions.SupportsPermissions(directory)
+        if !UnixFilePermissions.SupportsPermissions(directory) {
+            throw IOException("Cannot stage an atomic write in '$parent': the volume does not support private Unix permissions.")
+        }
         let metadata = UnixFilePermissions.ReadAt(directory, name)
         if exists != (metadata != nil) { throw AtomicFileWriter.DestinationChanged(path) }
-        let user = if hasPermissions { UnixFilePermissions.EffectiveUser() } else { uint32(0) }
-        if hasPermissions && metadata != nil && metadata.Value.User != user {
+        let user = UnixFilePermissions.EffectiveUser()
+        if metadata != nil && metadata.Value.User != user {
             throw IOException("Cannot atomically replace '$target': its owner differs from the effective user.")
         }
         // Check the path selected by resolution against the open directory and file before staging.
-        ValidateTarget(path, target, directory, directoryStatus, metadata, hasPermissions)
-        if hasPermissions {
-            let mode = UnixFileMode(directoryStatus.Mode)
-            let groupAccess = UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
-            let otherAccess = UnixFileMode.OtherWrite | UnixFileMode.OtherExecute
-            let sharedWrites = (mode & groupAccess) == groupAccess || (mode & otherAccess) == otherAccess
-            if (directoryStatus.User != user && directoryStatus.User != 0) ||
-                (sharedWrites && (mode & UnixFileMode.StickyBit) == UnixFileMode(0)) {
-                throw IOException("Cannot stage an atomic write in '$parent': the directory does not protect staging entries from other users.")
-            }
-            UnixFilePermissions.RequirePrivateParent(directory, parent)
+        let acl = ValidateTarget(path, target, directory, directoryStatus, metadata)
+        let parentMode = UnixFileMode(directoryStatus.Mode)
+        let groupAccess = UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
+        let otherAccess = UnixFileMode.OtherWrite | UnixFileMode.OtherExecute
+        let sharedWrites = (parentMode & groupAccess) == groupAccess || (parentMode & otherAccess) == otherAccess
+        if (directoryStatus.User != user && directoryStatus.User != 0) ||
+            (sharedWrites && (parentMode & UnixFileMode.StickyBit) == UnixFileMode(0)) {
+            throw IOException("Cannot stage an atomic write in '$parent': the directory does not protect staging entries from other users.")
         }
+        UnixFilePermissions.RequirePrivateParent(directory, parent)
         let mode = if metadata != nil { metadata.Value.PermissionBits } else { UnixFileMode(0x180) }
 
-        using let stage = OpenRelative(directory, temporary, WriteOnly | Create | Exclusive, if hasPermissions { 0x180 } else { 0x1B6 })
+        using let stage = OpenRelative(directory, temporary, WriteOnly | Create | Exclusive, 0x180)
         var staged UnixFileStatus? = nil
         var published = false
         try {
             let identity = if statStage != nil { statStage(stage) } else { UnixFilePermissions.Read(stage) }
             staged = identity
+            if identity.User != user || (identity.PermissionBits & ~UnixFileMode(0x180)) != UnixFileMode(0) {
+                throw IOException("Staged file '$temporary' was not created with private permissions.")
+            }
             {
                 using let borrowed = SafeFileHandle(stage.DangerousGetHandle(), false)
                 using let stream = FileStream(borrowed, FileAccess.Write)
-                if hasPermissions {
-                    UnixFilePermissions.PrepareStageAcl(stage, temporary)
-                    if metadata != nil {
-                        if setGroup != nil { setGroup(stage, metadata.Value.Group) }
-                        else { UnixFilePermissions.SetGroup(stage, metadata.Value.Group) }
-                    }
+                UnixFilePermissions.PrepareStageAcl(stage, temporary)
+                if metadata != nil {
+                    if setGroup != nil { setGroup(stage, metadata.Value.Group) }
+                    else { UnixFilePermissions.SetGroup(stage, metadata.Value.Group) }
+                }
+                if acl.Length != 0 { UnixFilePermissions.ApplyAcl(stage, acl) }
+                // Linux sets the mode from the access ACL. Chmod before that would expose the
+                // mask as the owning group's permissions; chmod after it could rewrite the ACL.
+                if acl.Length == 0 || !OperatingSystem.IsLinux() {
                     if setMode != nil { setMode(stage, mode) }
                     else { File.SetUnixFileMode(stage, mode) }
-                    VerifyPermissions(stage, temporary, user, mode, metadata)
                 }
+                VerifyPermissions(stage, temporary, user, mode, metadata, acl)
                 write(stream)
                 flush(stream, durable)
             }
-            if hasPermissions { VerifyPermissions(stage, temporary, user, mode, metadata) }
+            VerifyPermissions(stage, temporary, user, mode, metadata, acl)
             let entry = UnixFilePermissions.ReadAt(directory, temporary)
             if entry == nil || !identity.SameIdentity(entry.Value) {
                 throw IOException("The staged file '$temporary' changed before commit.")
             }
             if expectation != nil { CheckBaseline(directory, name, target, expectation.Baseline) }
-            ValidateTarget(path, target, directory, directoryStatus, metadata, hasPermissions)
+            if !SameAcl(ValidateTarget(path, target, directory, directoryStatus, metadata), acl) {
+                throw AtomicFileWriter.DestinationChanged(path)
+            }
             if !exists && OperatingSystem.IsLinux() && TryLinkStage(directory, stage, name) {
                 published = true
                 try {
@@ -107,7 +115,7 @@ internal shared class UnixAtomicFile {
     }
 
     private func ValidateTarget(path string, target string, directory SafeFileHandle, directoryStatus UnixFileStatus,
-                                metadata UnixFileStatus?, hasPermissions bool) {
+                                metadata UnixFileStatus?) []uint8 {
         let (current, exists) = AtomicFileWriter.ResolveUnixTarget(path)
         if current != target || exists != (metadata != nil) ||
             !directoryStatus.SameIdentity(UnixFilePermissions.Read(Path.GetDirectoryName(current)!!)) {
@@ -117,25 +125,60 @@ internal shared class UnixAtomicFile {
         let entry = UnixFilePermissions.ReadAt(directory, name)
         if entry == nil {
             if metadata != nil { throw AtomicFileWriter.DestinationChanged(path) }
-            return
+            return Array.Empty[uint8]()
         }
         let status = entry.Value
         if (status.Mode & 0xF000) != 0x8000 { throw IOException("Atomic write requires a regular file: '$name'.") }
         if metadata == nil || !metadata.Value.SameIdentity(status) ||
             !status.SameIdentity(UnixFilePermissions.Read(current)) ||
-            (hasPermissions && !metadata.Value.SamePermissions(status)) {
+            !metadata.Value.SamePermissions(status) {
             throw AtomicFileWriter.DestinationChanged(path)
         }
-        if hasPermissions { UnixFilePermissions.RejectTargetAcl(directory, name, current) }
+        let (snapshot, acl) = if OperatingSystem.IsMacOS() {
+            UnixFilePermissions.ReadDarwinMetadataAt(directory, name)
+        } else {
+            ReadLinuxTargetMetadata(directory, name, path, status)
+        }
+        if !status.SameIdentity(snapshot) || !status.SamePermissions(snapshot) {
+            throw AtomicFileWriter.DestinationChanged(path)
+        }
+        let after = UnixFilePermissions.ReadAt(directory, name)
+        if after == nil || !snapshot.SameIdentity(after.Value) ||
+            !snapshot.SamePermissions(after.Value) || !snapshot.SameIdentity(UnixFilePermissions.Read(current)) {
+            throw AtomicFileWriter.DestinationChanged(path)
+        }
+        return acl
     }
 
-    private func VerifyPermissions(handle SafeFileHandle, path string, user uint32, mode UnixFileMode, metadata UnixFileStatus?) {
+    private func ReadLinuxTargetMetadata(directory SafeFileHandle, name string, path string,
+                                         expected UnixFileStatus) (UnixFileStatus, []uint8) {
+        let (opened, pathOnly) = OpenExisting(directory, name, path, true)
+        using let handle = opened
+        if handle == nil { throw AtomicFileWriter.DestinationChanged(path) }
+        let pinned = UnixFilePermissions.Read(handle)
+        if (pinned.Mode & 0xF000) != 0x8000 || !expected.SameIdentity(pinned) || !expected.SamePermissions(pinned) {
+            throw AtomicFileWriter.DestinationChanged(path)
+        }
+        let acl = UnixFilePermissions.ReadAcl(handle, pathOnly)
+        if !pinned.SamePermissions(UnixFilePermissions.Read(handle)) {
+            throw AtomicFileWriter.DestinationChanged(path)
+        }
+        return (pinned, acl)
+    }
+
+    private func SameAcl(left []uint8, right []uint8) bool ->
+        ReadOnlyMemory[uint8](left).Span.SequenceEqual(ReadOnlyMemory[uint8](right).Span)
+
+    private func VerifyPermissions(handle SafeFileHandle, path string, user uint32, mode UnixFileMode,
+                                   metadata UnixFileStatus?, acl []uint8) {
         let status = UnixFilePermissions.Read(handle)
         if status.User != user || (status.Mode & 0xFFF) != int32(mode) ||
             (metadata != nil && status.Group != metadata.Value.Group) {
             throw IOException("Staged file '$path' does not have the intended owner, group, or mode.")
         }
-        UnixFilePermissions.RejectTargetAcl(handle, path)
+        if !SameAcl(UnixFilePermissions.ReadAcl(handle), acl) {
+            throw IOException("Staged file '$path' does not have the intended ACL.")
+        }
     }
 
     internal func CaptureBaseline(target string) AtomicFileBaseline? {
@@ -170,23 +213,33 @@ internal shared class UnixAtomicFile {
     }
 
     private func OpenBaseline(directory SafeFileHandle?, name string, target string) SafeFileHandle? {
+        let (handle, _) = OpenExisting(directory, name, target, false)
+        return handle
+    }
+
+    private func OpenExisting(directory SafeFileHandle?, name string, target string, metadataOnly bool) (SafeFileHandle?, bool) {
         let input = Marshal.StringToCoTaskMemUTF8(name)
         try {
             // System.Native's OpenAt does not accept a nonblocking-open flag.
+            var pathOnly = false
             while true {
                 let fd = if OperatingSystem.IsMacOS() {
                     if directory == nil { DarwinOpen(input, DarwinBaselineFlags) }
                     else { DarwinOpenAt(directory, input, DarwinBaselineFlags) }
                 } else {
                     let noFollow = if RuntimeInformation.ProcessArchitecture == Architecture.Arm64 { 0x8000 } else { 0x20000 }
-                    let flags = LinuxBaselineFlags | noFollow
+                    let flags = noFollow | (if pathOnly { 0x280000 } else { LinuxBaselineFlags }) // O_PATH | O_CLOEXEC
                     if directory == nil { LinuxOpen(input, flags) }
                     else { LinuxOpenAt(directory, input, flags) }
                 }
-                if fd >= 0 { return SafeFileHandle(IntPtr(fd), true) }
+                if fd >= 0 { return (SafeFileHandle(IntPtr(fd), true), pathOnly) }
                 let errno = Marshal.GetLastPInvokeError()
                 if errno == 4 { continue } // EINTR
-                if errno == 2 { return nil } // ENOENT
+                if errno == 2 { return (nil, false) } // ENOENT
+                if metadataOnly && !pathOnly && OperatingSystem.IsLinux() && errno == 13 {
+                    pathOnly = true
+                    continue
+                }
                 throw AtomicFileWriter.DestinationChanged(target)
             }
         } finally {
@@ -194,7 +247,7 @@ internal shared class UnixAtomicFile {
         }
     }
 
-    private func OpenRelative(directory SafeFileHandle, name string, flags int32, mode int32) SafeFileHandle {
+    internal func OpenRelative(directory SafeFileHandle, name string, flags int32, mode int32) SafeFileHandle {
         let input = Marshal.StringToCoTaskMemUTF8(name)
         try {
             let fd = OpenAt(directory, input, flags | UnixFilePermissions.OpenNoFollow | UnixFilePermissions.OpenCloseOnExec, mode)
@@ -202,6 +255,22 @@ internal shared class UnixAtomicFile {
             return SafeFileHandle(fd, true)
         } finally {
             Marshal.FreeCoTaskMem(input)
+        }
+    }
+
+    @SupportedOSPlatform("macos")
+    internal func TryPublishDarwinNewEntry(directory SafeFileHandle, source string, target string) bool {
+        let from = Marshal.StringToCoTaskMemUTF8(source)
+        let to = Marshal.StringToCoTaskMemUTF8(target)
+        try {
+            if DarwinRenameExclusive(directory, from, directory, to, 4) == 0 { return true } // RENAME_EXCL
+            if Marshal.GetLastPInvokeError() == 17 { return false } // EEXIST
+            throw NativeFailure("Cannot publish the lock entry", target)
+        } catch (e EntryPointNotFoundException) {
+            throw IOException("The platform does not provide the required atomic rename operation.", e)
+        } finally {
+            Marshal.FreeCoTaskMem(to)
+            Marshal.FreeCoTaskMem(from)
         }
     }
 
@@ -253,7 +322,7 @@ internal shared class UnixAtomicFile {
         }
     }
 
-    private func Remove(directory SafeFileHandle, name string) {
+    internal func Remove(directory SafeFileHandle, name string) {
         let input = Marshal.StringToCoTaskMemUTF8(name)
         try {
             if UnlinkAt(directory, input, 0) != 0 && Marshal.GetLastPInvokeError() != 2 {

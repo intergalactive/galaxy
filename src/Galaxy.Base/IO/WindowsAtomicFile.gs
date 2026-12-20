@@ -9,21 +9,95 @@ import System.Runtime.InteropServices
 import System.Runtime.Versioning
 import System.Security.AccessControl
 import System.Security.Principal
+import System.Threading
 
 @SupportedOSPlatform("windows")
 internal shared class WindowsAtomicFile {
+    internal func ReadDirectorySecurity(path string) (bool, RawSecurityDescriptor?) {
+        let name = Marshal.StringToHGlobalUni(ExtendedPath(path))
+        try {
+            // READ_CONTROL | FILE_READ_ATTRIBUTES, without listing or traversing the final entry.
+            using let handle = CreateFile(name, 0x20080, 7, IntPtr.Zero, 3,
+                OpenReparsePoint | DirectoryFlags, IntPtr.Zero)
+            if handle.IsInvalid {
+                let error = Marshal.GetLastPInvokeError()
+                if error == 2 || error == 3 || error == 206 || error == 267 { return (false, nil) }
+                if error == 5 {
+                    // The owner retains READ_CONTROL with an empty DACL, but not READ_ATTRIBUTES.
+                    return (true, ReadSecurityOnlyDirectory(path))
+                }
+                throw Win32Failure("Cannot inspect directory security", path, error)
+            }
+            let attributes = Attributes(handle, path)
+            if (attributes & 0x400) != 0 { return (true, nil) }
+            if (attributes & 0x10) == 0 { return (false, nil) }
+            return (true, ReadLaunchDacl(handle, path))
+        } finally {
+            Marshal.FreeHGlobal(name)
+        }
+    }
+
+    private func ReadLaunchDacl(handle SafeFileHandle, path string) RawSecurityDescriptor? {
+        try {
+            return GetDacl(handle, path, true)
+        } catch (ArgumentException) {
+            return nil
+        }
+    }
+
+    private func ReadSecurityOnlyDirectory(path string) RawSecurityDescriptor? {
+        // CreateFileW adds access rights; use NtCreateFile to request only READ_CONTROL.
+        let nativePath = "\\??\\" + ExtendedPath(path).Substring(4)
+        if nativePath.Length >= 32767 { return nil }
+        let name = Marshal.StringToHGlobalUni(nativePath)
+        let unicode = Marshal.AllocHGlobal(Marshal.SizeOf[WindowsUnicodeName]())
+        try {
+            let length = uint16(nativePath.Length * 2)
+            Marshal.StructureToPtr[WindowsUnicodeName](WindowsUnicodeName{Length: length, Capacity: uint16(length + 2), Buffer: name}, unicode, false)
+            let attributes = WindowsObjectAttributes{Length: uint32(Marshal.SizeOf[WindowsObjectAttributes]()), Name: unicode, Flags: 0x40}
+            let result = NtCreateFile(out let file, 0x20000, in attributes, out _, IntPtr.Zero, 0, 7, 1,
+                OpenReparsePoint | 1, IntPtr.Zero, 0) // FILE_DIRECTORY_FILE
+            if result < 0 { return nil }
+            using let handle = SafeFileHandle(file, true)
+            return if IsNotReparsePoint(handle) { ReadLaunchDacl(handle, path) } else { nil }
+        } finally {
+            Marshal.FreeHGlobal(unicode)
+            Marshal.FreeHGlobal(name)
+        }
+    }
+
+    private func IsNotReparsePoint(handle SafeFileHandle) bool {
+        using let completed = EventWaitHandle(false, EventResetMode.AutoReset)
+        let io = Marshal.AllocHGlobal(Marshal.SizeOf[WindowsIoStatus]())
+        // REPARSE_GUID_DATA_BUFFER header; the reparse payload is never needed.
+        let buffer = Marshal.AllocHGlobal(24)
+        try {
+            var status = NtFsControlFile(handle, completed.SafeWaitHandle, IntPtr.Zero, IntPtr.Zero, io,
+                0x900A8, IntPtr.Zero, 0, buffer, 24) // FSCTL_GET_REPARSE_POINT requires no attribute access.
+            if status == 0x103 { // STATUS_PENDING
+                let _ = completed.WaitOne()
+                status = Marshal.ReadInt32(io)
+            }
+            return status < 0 && NtError(status) == 4390 // ERROR_NOT_A_REPARSE_POINT
+        } finally {
+            Marshal.FreeHGlobal(buffer)
+            Marshal.FreeHGlobal(io)
+        }
+    }
+
     internal func Write(path string, temporaryName string, durable bool,
                         write Action[FileStream], flush Action[FileStream, bool], delay Action[TimeSpan],
-                        inspectStage Action[SafeFileHandle]?, expectation AtomicFileExpectation?) {
+                        inspectStage Action[SafeFileHandle]?, expectation AtomicFileExpectation?,
+                        applyDacl Action[SafeFileHandle]?) {
         let (resolved, exists) = AtomicFileWriter.ResolveWindowsTarget(path)
         let parentPath = Path.GetDirectoryName(resolved)!!
-        using let parent = PinDirectory(parentPath, false)
+        using let parent = PinDirectory(parentPath, false, readDacl: !exists)
         let directory = FinalPath(parent, parentPath, true)
         let target = Path.Combine(directory, Path.GetFileName(resolved))
         expectation?.CheckTarget(target)
         let temporary = Path.Combine(directory, temporaryName)
-        if exists && !SupportsAcls(parent, parentPath) {
-            throw IOException("Cannot atomically replace '$path': the volume does not support a private staging DACL.")
+        if !SupportsAcls(parent, parentPath) {
+            throw IOException("Cannot atomically write '$path': the volume does not support a private staging DACL.")
         }
         using let original = if exists { OpenFile(target, true) } else { nil }
         if exists && original == nil { throw AtomicFileWriter.DestinationChanged(path) }
@@ -42,7 +116,7 @@ internal shared class WindowsAtomicFile {
                 // Legacy Windows replacement cannot overwrite an open target, even with delete sharing.
                 original?.Dispose()
             }
-            WriteStage(parent, target, exists, temporary, durable, access, write, flush, delay, validate, inspectStage)
+            WriteStage(parent, target, exists, temporary, durable, access, write, flush, delay, validate, inspectStage, applyDacl)
         } finally {
             for pin in directoryPins { pin.Dispose() }
         }
@@ -50,27 +124,28 @@ internal shared class WindowsAtomicFile {
 
     private func WriteStage(parent SafeFileHandle, target string, exists bool, temporary string, durable bool, access RawSecurityDescriptor?,
                             write Action[FileStream], flush Action[FileStream, bool], delay Action[TimeSpan], validate Action,
-                            inspectStage Action[SafeFileHandle]?) {
+                            inspectStage Action[SafeFileHandle]?, applyDacl Action[SafeFileHandle]?) {
         let rights = FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.Synchronize |
-            (if access != nil { FileSystemRights.ChangePermissions | FileSystemRights.ReadPermissions } else { FileSystemRights(0) })
-        let privateAcl = if exists { PrivateStageDescriptor() } else { nil }
+            FileSystemRights.ChangePermissions | FileSystemRights.ReadPermissions
+        let privateAcl = PrivateStageDescriptor()
         using let handle = CreateStage(parent, temporary, uint32(rights), durable, privateAcl)
         var published = false
         try {
-            if privateAcl != nil {
-                let initial = GetDacl(handle, temporary, true)
-                let owner = initial.Owner
-                let flags = ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclProtected
-                if owner == nil || !owner.Equals(privateAcl.Owner) || (initial.ControlFlags & flags) != flags ||
-                    !SameAces(initial.DiscretionaryAcl, privateAcl.DiscretionaryAcl) {
-                    throw IOException("Staged file '$temporary' was not created with its protected current-user DACL.")
-                }
+            let initial = GetDacl(handle, temporary, true)
+            let owner = initial.Owner
+            let flags = ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclProtected
+            if owner == nil || !owner.Equals(privateAcl.Owner) || (initial.ControlFlags & flags) != flags ||
+                !SameAces(initial.DiscretionaryAcl, privateAcl.DiscretionaryAcl) {
+                throw IOException("Staged file '$temporary' was not created with its protected current-user DACL.")
             }
             inspectStage?.Invoke(handle)
             {
                 using let borrowed = SafeFileHandle(handle.DangerousGetHandle(), false)
                 using let stream = FileStream(borrowed, FileAccess.Write)
-                if access != nil { PreserveDacl(handle, temporary, access) }
+                if access != nil {
+                    if applyDacl != nil { applyDacl(handle) }
+                    else { PreserveDacl(handle, temporary, access) }
+                }
                 write(stream)
                 flush(stream, durable)
             }
@@ -79,11 +154,30 @@ internal shared class WindowsAtomicFile {
                     throw IOException("The staged DACL changed before commit: '$temporary'.")
                 }
                 validate()
-                let error = RenameHandle(handle, target, exists)
-                if error != 0 {
-                    throw Win32Failure("Cannot commit the atomic write", target, error)
+                let inherited = if !exists { DefaultFileDacl(parent, target) } else { nil }
+                try {
+                    if inherited != nil {
+                        PreserveDacl(handle, temporary, inherited)
+                        let final = GetDacl(handle, temporary, true)
+                        if !owner.Equals(final.Owner) || !SameDacl(final, inherited) {
+                            throw IOException("Staged file '$temporary' does not have its default inherited DACL.")
+                        }
+                    }
+                    let error = RenameHandle(handle, target, exists)
+                    if error != 0 {
+                        throw Win32Failure("Cannot commit the atomic write", target, error)
+                    }
+                    published = true
+                } catch (failure Exception) {
+                    if inherited != nil {
+                        // A retry must not leave the staging entry with inherited grants.
+                        try { PreserveDacl(handle, temporary, privateAcl) }
+                        catch (restore Exception) {
+                            throw AggregateException("Atomic write and private staging DACL restoration both failed.", failure, restore)
+                        }
+                    }
+                    rethrow
                 }
-                published = true
             }, delay)
             if durable && FlushFile(handle) == 0 {
                 let failure = Win32Failure("Cannot flush the published file", target, Marshal.GetLastPInvokeError())
@@ -103,6 +197,31 @@ internal shared class WindowsAtomicFile {
         }
     }
 
+    private func DefaultFileDacl(parent SafeFileHandle, path string) RawSecurityDescriptor {
+        let parentSecurity = GetDacl(parent, path)
+        let parentBytes = [parentSecurity.BinaryLength]uint8
+        parentSecurity.GetBinaryForm(parentBytes, 0)
+        let parentBuffer = Marshal.AllocHGlobal(parentBytes.Length)
+        try {
+            Marshal.Copy(parentBytes, 0, parentBuffer, parentBytes.Length)
+            using let identity = WindowsIdentity.GetCurrent()
+            let mapping = WindowsFileGenericMapping{Read: 0x120089, Write: 0x120116, Execute: 0x1200A0, All: 0x1F01FF}
+            // No explicit creator security: Windows uses the caller's token defaults.
+            if CreatePrivateObjectSecurityEx(parentBuffer, IntPtr.Zero, out let descriptor,
+                IntPtr.Zero, 0, 1, identity.AccessToken, in mapping) == 0 { // SEF_DACL_AUTO_INHERIT
+                throw Win32Failure("Cannot derive the default file DACL", path, Marshal.GetLastPInvokeError())
+            }
+            var security = descriptor
+            try {
+                return ReadDacl(security, path)
+            } finally {
+                let _ = DestroyPrivateObjectSecurity(ref security)
+            }
+        } finally {
+            Marshal.FreeHGlobal(parentBuffer)
+        }
+    }
+
     private func PrivateStageDescriptor() RawSecurityDescriptor {
         using let identity = WindowsIdentity.GetCurrent()
         let user = identity.User
@@ -115,20 +234,17 @@ internal shared class WindowsAtomicFile {
     }
 
     private func CreateStage(parent SafeFileHandle, path string, access uint32, durable bool,
-                             privateAcl RawSecurityDescriptor?) SafeFileHandle {
+                             privateAcl RawSecurityDescriptor) SafeFileHandle {
         let name = Path.GetFileName(path)
         let characters = Marshal.StringToHGlobalUni(name)
         let text = Marshal.AllocHGlobal(Marshal.SizeOf[WindowsUnicodeName]())
-        var descriptor = IntPtr.Zero
+        let bytes = [privateAcl.BinaryLength]uint8
+        let descriptor = Marshal.AllocHGlobal(bytes.Length)
         try {
-            if privateAcl != nil {
-                let bytes = [privateAcl.BinaryLength]uint8
-                privateAcl.GetBinaryForm(bytes, 0)
-                descriptor = Marshal.AllocHGlobal(bytes.Length)
-                Marshal.Copy(bytes, 0, descriptor, bytes.Length)
-            }
+            privateAcl.GetBinaryForm(bytes, 0)
+            Marshal.Copy(bytes, 0, descriptor, bytes.Length)
             let length = uint16(name.Length * 2)
-            Marshal.StructureToPtr(WindowsUnicodeName{Length: length, Capacity: uint16(length + 2), Buffer: characters}, text, false)
+            Marshal.StructureToPtr[WindowsUnicodeName](WindowsUnicodeName{Length: length, Capacity: uint16(length + 2), Buffer: characters}, text, false)
             let attributes = WindowsObjectAttributes{Length: uint32(Marshal.SizeOf[WindowsObjectAttributes]()),
                 Root: parent.DangerousGetHandle(), Name: text, Flags: 0x40, Security: descriptor}
             let options = OpenReparsePoint | 0x60 | (if durable { 2u } else { 0u }) // FILE_WRITE_THROUGH
@@ -144,11 +260,7 @@ internal shared class WindowsAtomicFile {
                         let flags = OpenReparsePoint | 0x80 | (if durable { 0x80000000u } else { 0u })
                         let security = WindowsSecurityAttributes{Length: uint32(Marshal.SizeOf[WindowsSecurityAttributes]()),
                             Descriptor: descriptor}
-                        let fallback = if descriptor == IntPtr.Zero {
-                            CreateFile(absolute, access, 0, IntPtr.Zero, 1, flags, IntPtr.Zero)
-                        } else {
-                            CreateFileWithSecurity(absolute, access, 0, in security, 1, flags, IntPtr.Zero)
-                        }
+                        let fallback = CreateFileWithSecurity(absolute, access, 0, in security, 1, flags, IntPtr.Zero)
                         if !fallback.IsInvalid { return fallback }
                         let fallbackError = Marshal.GetLastPInvokeError()
                         fallback.Dispose()
@@ -320,12 +432,13 @@ internal shared class WindowsAtomicFile {
         }
     }
 
-    private func PinDirectory(path string, noFollow bool) SafeFileHandle {
+    private func PinDirectory(path string, noFollow bool, readDacl bool = false) SafeFileHandle {
         let name = Marshal.StringToHGlobalUni(ExtendedPath(path))
         try {
             let flags = DirectoryFlags | (if noFollow { OpenReparsePoint } else { 0u })
             // FILE_LIST_DIRECTORY is data access and enforces the share mode; READ_ATTRIBUTES alone does not.
-            let handle = CreateFile(name, 0x81, 3, IntPtr.Zero, 3, flags, IntPtr.Zero)
+            let access = 0x81u | (if readDacl { 0x20000u } else { 0u })
+            let handle = CreateFile(name, access, 3, IntPtr.Zero, 3, flags, IntPtr.Zero)
             if handle.IsInvalid {
                 let error = Marshal.GetLastPInvokeError()
                 handle.Dispose()
@@ -530,6 +643,9 @@ internal shared class WindowsAtomicFile {
     @DllImport("ntdll.dll")
     private func NtQueryVolumeInformationFile(handle SafeFileHandle, out io WindowsIoStatus, buffer nint,
                                               size uint32, kind int32) int32;
+    @DllImport("ntdll.dll")
+    private func NtFsControlFile(handle SafeFileHandle, event SafeWaitHandle, apc nint, context nint,
+                                 io nint, code uint32, input nint, inputSize uint32, output nint, outputSize uint32) int32;
 
     @DllImport("kernel32.dll", EntryPoint: "CreateFileW", SetLastError: true)
     private func CreateFile(name nint, access uint32, sharing uint32, security nint, disposition uint32,
@@ -550,6 +666,13 @@ internal shared class WindowsAtomicFile {
     private func GetSecurityInfo(handle SafeFileHandle, kind int32, info uint32, owner nint, group nint,
                                  dacl nint, sacl nint, out descriptor nint) int32;
 
+    @DllImport("advapi32.dll", SetLastError: true)
+    private func CreatePrivateObjectSecurityEx(parent nint, creator nint, out descriptor nint, objectType nint,
+        isDirectory int32, flags uint32, token SafeAccessTokenHandle, in mapping WindowsFileGenericMapping) int32;
+
+    @DllImport("advapi32.dll")
+    private func DestroyPrivateObjectSecurity(ref descriptor nint) int32;
+
     @DllImport("advapi32.dll")
     private func SetSecurityInfo(handle SafeFileHandle, kind int32, info uint32, owner nint, group nint,
                                  dacl nint, sacl nint) int32;
@@ -565,6 +688,14 @@ internal shared class WindowsAtomicFile {
 
     @DllImport("kernel32.dll", EntryPoint: "SetFileInformationByHandle", SetLastError: true)
     private func SetRename(handle SafeFileHandle, kind int32, buffer nint, size uint32) int32;
+}
+
+@StructLayout(LayoutKind.Sequential)
+internal struct WindowsFileGenericMapping {
+    public var Read uint32
+    public var Write uint32
+    public var Execute uint32
+    public var All uint32
 }
 
 @StructLayout(LayoutKind.Sequential)

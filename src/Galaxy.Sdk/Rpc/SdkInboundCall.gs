@@ -1,5 +1,6 @@
 package Galaxy.Sdk
 
+import Galaxy.Base.Strings
 import System
 import System.Text.Json
 import System.Threading
@@ -75,7 +76,8 @@ internal class SdkInboundCall {
                 let result = await handled.ConfigureAwait(false)
                 Publish(SdkCallbackReply(Id, result, nil))
             } else {
-                Publish(SdkCallbackReply(Id, nil, SdkCallbackError(-32601, "Unhandled method $Method")))
+                Publish(SdkCallbackReply(Id, nil, SdkCallbackError(-32601,
+                    InterfaceStrings.Format("S02-003", []StringSlot{StringSlot("method", Method)}))))
             }
         } catch (Exception) {
             // Self-cancellation is a handler failure; only the connection can abandon the call.

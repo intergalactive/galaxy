@@ -11,10 +11,29 @@ using Galaxy.Sdk;
 var client = new GalaxyClient(new GalaxyClientOptions
 {
     DataDirectory = absolutePrivateDataDirectory,
+    Connection = RuntimeConnection.ForStdio(path: runtimePath),
     ApplicationName = "my-application",
     ApplicationVersion = "1.0"
 });
+
+await client.StartAsync();
+try
+{
+    var ping = await client.PingAsync();
+    Console.WriteLine(ping.ProtocolVersion);
+}
+finally
+{
+    await client.ForceStopAsync();
+}
 ```
+
+`StartAsync()` currently supports owned stdio connections only. Concurrent
+starts share the handshake. Once connected, `RuntimeConfiguration`,
+`Features`, and `ContractDigest` reflect what the runtime reported. Use
+`ForceStopAsync()` to close the connection and kill the owned runtime without
+sending any RPC. Use `CallAsync()` for raw RPCs when you need the wire error
+rather than a feature wrapper's typed error.
 
 | Connection | Configuration | Ownership |
 | --- | --- | --- |

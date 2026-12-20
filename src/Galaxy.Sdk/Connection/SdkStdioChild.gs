@@ -7,17 +7,21 @@ import System.IO
 import System.IO.Pipes
 import System.Runtime.InteropServices
 import System.Threading
+import System.Threading.Tasks
 
-internal class SdkStdioChild : IDisposable {
+internal class SdkStdioChild : ISdkStdioChild {
     private let process SafeFileHandle?
     private var disposing int32
     private var stopFailure Exception?
+    private var lifetime SdkChildExit?
 
     internal prop Id int32 { get; }
-    internal prop Input Stream { get; }
-    internal prop Output Stream { get; }
-    internal prop Error Stream { get; }
+    public prop Input Stream { get; }
+    public prop Output Stream { get; }
+    public prop Error Stream { get; }
     internal prop StopFailure Exception? -> stopFailure
+    public func WatchExit() Task[int32] -> (lifetime ??= SdkChildExit(Id, process)).Completion
+    public func Kill() { lifetime!!.Kill() }
 
     private init(id int32, input Stream, output Stream, error Stream, process SafeFileHandle?) {
         Id = id
@@ -116,12 +120,12 @@ internal class SdkStdioChild : IDisposable {
     public func Dispose() {
         if Interlocked.Exchange(ref disposing, 1) != 0 { return }
         try {
-            stopFailure = TryStop(Id, process)
+            if lifetime == nil { stopFailure = TryStop(Id, process) }
         } finally {
             Input.Dispose()
             Output.Dispose()
             Error.Dispose()
-            process?.Dispose()
+            if lifetime == nil { process?.Dispose() }
         }
     }
 }

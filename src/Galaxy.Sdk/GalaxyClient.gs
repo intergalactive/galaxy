@@ -2,14 +2,48 @@ package Galaxy.Sdk
 
 import Microsoft.Extensions.Logging
 import System
+import System.Collections.Generic
+import System.Linq
+import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
+
+public enum GalaxyClientState { Disconnected, Connecting, Connected, Recovering, Error }
 
 public class GalaxyClient {
     private let configuration ClientConfiguration
     private let identity ClientIdentity?
     private let clock TimeProvider
     private let recoverySupervisor IGalaxyRecoverySupervisor?
+    private let logger ILogger?
+    private let spawn Func[ISdkStdioChild]
+    private let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?]?
+    private let notify Action[string, JsonElement?]?
+    private let registrations IReadOnlyList[SdkConnectionRegistration]
+    private let gate object = Object()
+    private let recoveryGate object = Object()
+    private var state GalaxyClientState
+    private var generation int64
+    private var epoch int64
+    private var activeEpoch int64
+    private var lifetime CancellationTokenSource?
+    private var starting SdkStartAttempt?
+    private var stopping SdkStopAttempt?
+    private var connected SdkClientConnection?
+    private var metadata SdkHandshakeResult?
+    private var loggedDigestMismatch int32
+
+    shared {
+        private let digestMismatch Action[ILogger, string, string, Exception?] = LoggerMessage.Define[string, string](
+            LogLevel.Information, EventId(4, "SdkContractDigestMismatch"),
+            "The runtime contract digest {RuntimeDigest} differs from the SDK contract digest {SdkDigest}.")
+    }
 
     public prop Connection RuntimeConnection -> configuration.Connection
+    public prop State GalaxyClientState { get { lock gate { return state } } }
+    public prop RuntimeConfiguration RuntimeConfiguration? { get { lock gate { return metadata?.Configuration } } }
+    public prop Features IReadOnlyList[string] { get { lock gate { return metadata?.Features ?? Array.Empty[string]() } } }
+    public prop ContractDigest string? { get { lock gate { return metadata?.Digest } } }
 
     internal prop Configuration ClientConfiguration -> configuration
     internal prop Identity ClientIdentity? -> identity
@@ -18,14 +52,327 @@ public class GalaxyClient {
 
     internal func SpawnStdio(logger ILogger? = nil) SdkStdioChild -> SdkStdioLaunch.Spawn(configuration, logger)
 
-    public convenience init(options GalaxyClientOptions) {
-        init(options, TimeProvider.System)
-    }
+    public convenience init(options GalaxyClientOptions) { init(options, TimeProvider.System) }
 
-    internal init(options GalaxyClientOptions, clock TimeProvider, recoverySupervisor IGalaxyRecoverySupervisor? = nil) {
+    public convenience init(options GalaxyClientOptions, logger ILogger) { init(options, TimeProvider.System, logger: logger) }
+
+    internal init(options GalaxyClientOptions, clock TimeProvider, recoverySupervisor IGalaxyRecoverySupervisor? = nil,
+                  logger ILogger? = nil, spawn Func[ISdkStdioChild]? = nil,
+                  dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?]? = nil,
+                  notify Action[string, JsonElement?]? = nil,
+                  registrations IReadOnlyList[SdkConnectionRegistration]? = nil) {
         configuration = ClientConfiguration.Validate(options)
         identity = ClientIdentity.FromOptions(configuration.Options)
         this.clock = clock ?? throw ArgumentNullException("clock")
         this.recoverySupervisor = recoverySupervisor
+        this.logger = logger
+        this.spawn = spawn ?? (() -> SpawnStdio(logger))
+        this.dispatch = dispatch
+        this.notify = notify
+        this.registrations = registrations ?? Array.Empty[SdkConnectionRegistration]()
+    }
+
+    public func StartAsync(cancellationToken CancellationToken = default(CancellationToken)) Task {
+        var attempt SdkStartAttempt
+        lock gate {
+            if stopping != nil { return Task.FromException(SdkErrorMessages.InitializationInterrupted()) }
+            if let existing = starting { return WaitForCaller(existing.Completion.Task, cancellationToken) }
+            if cancellationToken.IsCancellationRequested { return Task.FromCanceled(cancellationToken) }
+            if state == GalaxyClientState.Connected {
+                return activeEpoch != 0 ? Task.CompletedTask : Task.FromException(SdkErrorMessages.InitializationInterrupted())
+            }
+            if state != GalaxyClientState.Disconnected {
+                return Task.FromException(InvalidOperationException("The SDK client cannot start in state $state."))
+            }
+            generation += 1
+            epoch += 1
+            activeEpoch = epoch
+            let source = CancellationTokenSource()
+            lifetime = source
+            attempt = SdkStartAttempt(epoch, source)
+            starting = attempt
+            state = GalaxyClientState.Connecting
+        }
+        attempt.Worker = StartCoreAsync(attempt)
+        return WaitForCaller(attempt.Completion.Task, cancellationToken)
+    }
+
+    internal func EnsureConnectedAsync(token CancellationToken) Task -> StartAsync(token)
+
+    internal func CaptureInitialization() (int64, CancellationToken) {
+        lock gate {
+            if stopping != nil { throw SdkErrorMessages.InitializationInterrupted() }
+            return (generation, lifetime?.Token ?? CancellationToken.None)
+        }
+    }
+
+    private async func StartCoreAsync(attempt SdkStartAttempt) Task {
+        let failure = await SdkClientConnection.CaptureFailureAsync(StartConnectionAsync(attempt))
+            .ConfigureAwait(false)
+        if failure != nil {
+            await FailStartAsync(attempt, attempt.Candidate, failure.SourceException).ConfigureAwait(false)
+        } else {
+            StartMonitor(attempt.Candidate!!, attempt)
+        }
+    }
+
+    private func CreateConnection(attempt SdkStartAttempt) SdkClientConnection {
+        attempt.Lifetime.Token.ThrowIfCancellationRequested()
+        if Connection.Kind != RuntimeConnectionKind.Stdio {
+            throw GalaxyStartupException("The SDK currently starts only stdio connections.")
+        }
+        let child = spawn.Invoke()
+        try {
+            return SdkClientConnection(child, Connection.Framing, clock, logger,
+                (method, parameters, token) -> Dispatch(attempt.Epoch, method, parameters, token),
+                (method, parameters) -> Notify(attempt.Epoch, method, parameters))
+        } catch (Exception) {
+            child.Dispose()
+            rethrow
+        }
+    }
+
+    private async func StartConnectionAsync(attempt SdkStartAttempt) Task {
+        let candidate = CreateConnection(attempt)
+        attempt.Candidate = candidate
+        let token = attempt.Lifetime.Token
+        let reply = await candidate.StartupCallAsync("connect",
+            SdkHandshake.ConnectParameters(Connection, identity, configuration.Options.Experimental), token).ConfigureAwait(false)
+        let negotiated = SdkHandshake.Read(reply)
+        await RegisterAsync(candidate, negotiated.Features, token).ConfigureAwait(false)
+        await candidate.CheckStartupAsync(token).ConfigureAwait(false)
+        LogDigestMismatch(negotiated.Digest)
+        if !PublishConnection(candidate, negotiated, attempt) {
+            await candidate.CheckStartupAsync(token).ConfigureAwait(false)
+            throw SdkErrorMessages.StartupClosed()
+        }
+    }
+
+    private async func RegisterAsync(candidate SdkClientConnection, features IReadOnlyList[string], token CancellationToken) Task {
+        for var i = 0; i < registrations.Count; i++ {
+            let registration = registrations[i]
+            RequireFeature(features, registration.Feature)
+            let _ = await TranslateOptionalCallAsync(
+                candidate.StartupCallAsync(registration.Method, registration.Parameters, token), registration.Feature).ConfigureAwait(false)
+        }
+    }
+
+    private func PublishConnection(candidate SdkClientConnection, negotiated SdkHandshakeResult, attempt SdkStartAttempt) bool {
+        lock gate {
+            if stopping != nil { throw SdkErrorMessages.InitializationInterrupted() }
+            if candidate.StartupInterrupted { return false }
+            connected = candidate
+            metadata = negotiated
+            state = GalaxyClientState.Connected
+            starting = nil
+            let _ = attempt.Completion.TrySetResult(true)
+            return true
+        }
+    }
+
+    private async func FailStartAsync(attempt SdkStartAttempt, candidate SdkClientConnection?, error Exception) Task {
+        lock gate { activeEpoch = 0 }
+        CancelInitialization(attempt.Lifetime)
+        if candidate != nil {
+            let failure = await SdkClientConnection.CaptureFailureAsync(candidate.StopAsync()).ConfigureAwait(false)
+            attempt.CleanupError = failure?.SourceException
+        }
+        lock gate {
+            starting = nil
+            state = GalaxyClientState.Error
+            let _ = attempt.Completion.TrySetException(stopping == nil ? error : SdkErrorMessages.InitializationInterrupted())
+        }
+    }
+
+    private func StartMonitor(candidate SdkClientConnection, attempt SdkStartAttempt) {
+        attempt.Monitor = MonitorConnectionAsync(candidate, attempt)
+    }
+
+    private async func ReadLossAsync(candidate SdkClientConnection) Task[Exception?] {
+        let termination = candidate.Rpc.Termination
+        let ended = await Task.WhenAny(termination, candidate.Exit).ConfigureAwait(false)
+        if Object.ReferenceEquals(ended, termination) { return await termination.ConfigureAwait(false) }
+        let failure = await SdkClientConnection.CaptureFailureAsync(candidate.Exit).ConfigureAwait(false)
+        return failure?.SourceException
+    }
+
+    private func BeginLoss(attempt SdkStartAttempt) bool {
+        lock gate {
+            if stopping != nil || activeEpoch != attempt.Epoch { return false }
+            activeEpoch = 0
+            return true
+        }
+    }
+
+    private async func MonitorConnectionAsync(candidate SdkClientConnection, attempt SdkStartAttempt) Task {
+        let cause = await ReadLossAsync(candidate).ConfigureAwait(false)
+        if !BeginLoss(attempt) { return }
+        CancelInitialization(attempt.Lifetime)
+        let failure = await SdkClientConnection.CaptureFailureAsync(candidate.StopAsync()).ConfigureAwait(false)
+        PublishLoss(candidate, attempt, cause ?? failure?.SourceException)
+    }
+
+    private func PublishLoss(candidate SdkClientConnection, attempt SdkStartAttempt, cause Exception?) {
+        let supervisor = recoverySupervisor
+        lock gate {
+            if stopping != nil || !Object.ReferenceEquals(connected, candidate) { return }
+            connected = nil
+            state = supervisor != nil ? GalaxyClientState.Recovering :
+                (cause == nil ? GalaxyClientState.Disconnected : GalaxyClientState.Error)
+        }
+        if supervisor != nil {
+            lock recoveryGate {
+                lock gate {
+                    if stopping != nil || epoch != attempt.Epoch || state != GalaxyClientState.Recovering { return }
+                }
+                try { supervisor.OnUnexpectedConnectionLoss(cause ?? GalaxyProtocolException("The runtime connection closed.")) }
+                catch (Exception) { }
+            }
+        }
+    }
+
+    public func ForceStopAsync(cancellationToken CancellationToken = default(CancellationToken)) Task {
+        var stop SdkStopAttempt
+        var candidate SdkClientConnection?
+        var attempt SdkStartAttempt?
+        var source CancellationTokenSource?
+        lock gate {
+            if let existing = stopping { return WaitForCaller(existing.Completion.Task, cancellationToken) }
+            stop = SdkStopAttempt()
+            stopping = stop
+            activeEpoch = 0
+            source = lifetime
+            candidate = connected
+            attempt = starting
+        }
+        stop.Worker = ForceStopCoreAsync(stop.Completion, candidate, attempt, source)
+        return WaitForCaller(stop.Completion.Task, cancellationToken)
+    }
+
+    private async func ForceStopCoreAsync(completion TaskCompletionSource[bool], candidate SdkClientConnection?,
+                                         attempt SdkStartAttempt?, source CancellationTokenSource?) Task {
+        CancelInitialization(source)
+        var failure = CancelRecovery()
+        if attempt != nil {
+            let _ = await SdkClientConnection.CaptureFailureAsync(attempt.Completion.Task).ConfigureAwait(false)
+            failure ??= attempt.CleanupError
+        }
+        if candidate != nil {
+            let stopFailure = await SdkClientConnection.CaptureFailureAsync(candidate.StopAsync()).ConfigureAwait(false)
+            failure = stopFailure?.SourceException ?? failure
+        }
+        CompleteStop(completion, failure)
+    }
+
+    private func CancelRecovery() Exception? {
+        if recoverySupervisor != nil {
+            lock recoveryGate {
+                try { recoverySupervisor.CancelRecovery() }
+                catch (error Exception) { return error }
+            }
+        }
+        return nil
+    }
+
+    private func CompleteStop(completion TaskCompletionSource[bool], failure Exception?) {
+        lock gate {
+            connected = nil
+            metadata = nil
+            lifetime = nil
+            state = GalaxyClientState.Disconnected
+            stopping = nil
+            if failure == nil { let _ = completion.TrySetResult(true) }
+            else { let _ = completion.TrySetException(failure) }
+        }
+    }
+
+    public async func PingAsync(message string? = nil, cancellationToken CancellationToken = default(CancellationToken)) Task[PingResult] {
+        let reply = await CallAsync("ping", message == nil ? nil : SdkHandshake.PingParameters(message), cancellationToken)
+            .ConfigureAwait(false)
+        return reply.Deserialize(SdkHandshakeJsonContext.Default.PingResult) ?? throw GalaxyProtocolException("The ping response was null.")
+    }
+
+    public func CallAsync(method string, parameters JsonElement? = nil,
+                          cancellationToken CancellationToken = default(CancellationToken)) Task[JsonElement] ->
+        ActiveRpc(nil).CallAsync(method, parameters, cancellationToken)
+
+    internal async func CallFeatureAsync(feature string, method string, parameters JsonElement? = nil,
+                                         token CancellationToken = default(CancellationToken)) Task[JsonElement] ->
+        await TranslateOptionalCallAsync(ActiveRpc(feature).CallAsync(method, parameters, token), feature).ConfigureAwait(false)
+
+    private async func TranslateOptionalCallAsync(call Task[JsonElement], feature string) Task[JsonElement] {
+        let failure = await SdkClientConnection.CaptureFailureAsync(call).ConfigureAwait(false)
+        if let error = failure?.SourceException as GalaxyRpcException {
+            if error.Code == -32601 { throw FeatureUnavailableException(feature) }
+        }
+        failure?.Throw()
+        return await call.ConfigureAwait(false)
+    }
+
+    private func ActiveRpc(feature string?) SdkRpcRequests {
+        lock gate {
+            if stopping != nil || activeEpoch == 0 || state != GalaxyClientState.Connected {
+                throw InvalidOperationException("The SDK client is not connected.")
+            }
+            if feature != nil { RequireFeature(metadata!!.Features, feature) }
+            return connected!!.Rpc
+        }
+    }
+
+    private func Dispatch(sourceEpoch int64, method string, parameters JsonElement?, token CancellationToken) Task[JsonElement]? {
+        if !IsCurrent(sourceEpoch) { return nil }
+        return dispatch?.Invoke(method, parameters, token)
+    }
+
+    internal func Notify(sourceEpoch int64, method string, parameters JsonElement?) {
+        lock gate {
+            // The internal notification sink enqueues; it never runs application handlers.
+            if activeEpoch == sourceEpoch && sourceEpoch != 0 { notify?.Invoke(method, parameters) }
+        }
+    }
+
+    private func IsCurrent(sourceEpoch int64) bool {
+        lock gate { return activeEpoch == sourceEpoch && sourceEpoch != 0 }
+    }
+
+    private func LogDigestMismatch(digest string?) {
+        if let sink = logger, let actual = digest {
+            if actual != SdkContractInfo.ContractDigest && Interlocked.Exchange(ref loggedDigestMismatch, 1) == 0 {
+                try { digestMismatch.Invoke(sink, actual, SdkContractInfo.ContractDigest, nil) }
+                catch (Exception) { }
+            }
+        }
+    }
+
+    private func WaitForCaller(task Task, token CancellationToken) Task ->
+        token.CanBeCanceled ? task.WaitAsync(Timeout.InfiniteTimeSpan, clock, token) : task
+
+    private func RequireFeature(features IReadOnlyList[string], feature string) {
+        if !features.Contains(feature, StringComparer.Ordinal) { throw FeatureUnavailableException(feature) }
+    }
+
+    private func CancelInitialization(source CancellationTokenSource?) {
+        try { source?.Cancel() }
+        catch (AggregateException) { }
+    }
+}
+
+internal class SdkStartAttempt {
+    internal let Epoch int64
+    internal let Lifetime CancellationTokenSource
+    internal let Completion TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+    internal prop Worker Task?
+    internal prop Monitor Task?
+    internal prop Candidate SdkClientConnection?
+    internal prop CleanupError Exception?
+
+    internal init(epoch int64, lifetime CancellationTokenSource) {
+        Epoch = epoch
+        Lifetime = lifetime
+    }
+
+    internal class SdkStopAttempt {
+        internal let Completion TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        internal prop Worker Task?
     }
 }

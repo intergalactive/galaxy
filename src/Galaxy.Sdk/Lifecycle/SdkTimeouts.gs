@@ -12,6 +12,7 @@ internal shared class SdkTimeouts {
     internal const SocketCloseMilliseconds int32 = 10000
     internal const ProcessExitMilliseconds int32 = 10000
     internal const KilledProcessExitMilliseconds int32 = 10000
+    internal const StartupExitObservationMilliseconds int32 = 100
     internal const InitializationCleanupMilliseconds int32 = 10000
     internal const FirstRecoveryBackoffMilliseconds int32 = 1000
     internal const SecondRecoveryBackoffMilliseconds int32 = 2000

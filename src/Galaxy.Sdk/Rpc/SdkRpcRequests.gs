@@ -23,6 +23,8 @@ internal class SdkRpcRequests {
     private let pending Dictionary[int64, PendingSdkRequest] = Dictionary[int64, PendingSdkRequest]()
     private let callbacks Dictionary[string, SdkInboundCall] = Dictionary[string, SdkInboundCall](StringComparer.Ordinal)
     private let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?]?
+    private let notify Action[string, JsonElement?]?
+    private let termination TaskCompletionSource[Exception?] = TaskCompletionSource[Exception?](TaskCreationOptions.RunContinuationsAsynchronously)
     private let outgoing LinkedList[SdkWireWrite] = LinkedList[SdkWireWrite]()
     private var nextId int64
     private var started bool
@@ -39,7 +41,7 @@ internal class SdkRpcRequests {
                   scheduleCallback Action[Func[Task]]? = nil,
                   logger ILogger? = nil,
                   beforeEnvelopeLookup Action[JsonElement, string]? = nil,
-                  beforeMemberCompare Action[JsonProperty]? = nil) {
+                  beforeMemberCompare Action[JsonProperty]? = nil, notify Action[string, JsonElement?]? = nil) {
         this.transport = transport
         this.serializeRequest = serializeRequest
         this.serializeCallbackResult = serializeCallbackResult
@@ -48,7 +50,11 @@ internal class SdkRpcRequests {
         this.beforeMemberCompare = beforeMemberCompare
         timing = logger == nil ? nil : SdkDispatchTiming(logger)
         this.dispatch = dispatch
+        this.notify = notify
+        Termination = termination.Task
     }
+
+    internal let Termination Task[Exception?]
 
     // The connection owner awaits this task and completes its pipes afterwards.
     internal async func RunAsync(cancellationToken CancellationToken = default(CancellationToken)) Task {
@@ -140,12 +146,13 @@ internal class SdkRpcRequests {
         let _ = call.Completion.TrySetException(error)
     }
 
-    private func Close(stop CancellationTokenSource, error Exception) bool {
+    private func Close(stop CancellationTokenSource, error Exception, eof bool = false) bool {
         var remaining List[PendingSdkRequest]
         var activeCallbacks List[SdkInboundCall]
         lock gate {
             if closed != nil { return false }
             closed = error
+            let _ = termination.TrySetResult(eof ? nil : error)
             remaining = List[PendingSdkRequest]()
             for call in pending.Values {
                 call.QueuedWrite = nil
@@ -275,7 +282,7 @@ internal class SdkRpcRequests {
     private async func ReadLoopAsync(stop CancellationTokenSource) Task {
         try {
             await ReadFramesAsync(stop.Token).ConfigureAwait(false)
-            let _ = Close(stop, GalaxyProtocolException("The SDK request input closed."))
+            let _ = Close(stop, GalaxyProtocolException("The SDK request input closed."), eof: true)
         } catch (ex Exception) {
             if stop.IsCancellationRequested && ex is OperationCanceledException { return }
             let _ = Close(stop, ex)
@@ -298,6 +305,7 @@ internal class SdkRpcRequests {
             case response is InboundResponse { ReceiveResponse(response, message) }
             case callback is InboundCallback { StartCallback(callback.Key, callback.Id, callback.Method, callback.Parameters) }
             case cancellation is InboundCancellation { CancelCallback(cancellation.Key) }
+            case notification is InboundNotification { notify?.Invoke(notification.Method, notification.Parameters) }
             case _ is InvalidInboundRequest {
                 lock gate { if closed == nil { let _ = Enqueue(InvalidRequestWrite{}) } }
             }
@@ -342,11 +350,11 @@ internal class SdkRpcRequests {
                 }
                 return IgnoreEnvelope{}
             }
+            let payload JsonElement? = hasParams && parameters.ValueKind != JsonValueKind.Null ? parameters : nil
             if let callbackKey = key {
-                let payload JsonElement? = hasParams && parameters.ValueKind != JsonValueKind.Null ? parameters : nil
                 return InboundCallback(callbackKey, id, method, payload)
             }
-            return IgnoreEnvelope{}
+            return hasId ? IgnoreEnvelope{} : InboundNotification(method, payload)
         } catch (ex Exception) {
             if !(ex is InvalidOperationException || ex is JsonException) { rethrow }
             return recognizedRequest ? InvalidInboundRequest{} : IgnoreEnvelope{}
@@ -511,6 +519,7 @@ internal enum SdkIncomingEnvelope {
     InboundResponse(Key int64, Result JsonElement?, Error JsonElement?, Version JsonElement?, Malformed bool);
     InboundCallback(Key string, Id JsonElement, Method string, Parameters JsonElement?);
     InboundCancellation(Key string);
+    InboundNotification(Method string, Parameters JsonElement?);
     InvalidInboundRequest
 }
 

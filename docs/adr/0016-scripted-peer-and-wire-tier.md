@@ -111,12 +111,13 @@ NativeAOT analyzer rules (`JsonSerializerIsReflectionEnabledByDefault=false`).
 - Each incarnation records its verdict (`started`, `ok`, or `failed`) in its
   own per-incarnation file `<state-file>.verdicts/incarnation-<n>.verdict.json`
   written atomically via temp file + flush + move so concurrent incarnations
-  cannot overwrite each other. On successful step completion the runner
-  signals end of outcomes and closes driver input, then waits for peer
-  verdicts and natural process exit within the remaining five-minute execution
-  budget. If the tree stalls, the runner falls back to bounded containment
-  cleanup. It checks the driver's exit status again after the grace wait, before
-  sending termination signals, so a failed graceful shutdown cannot pass.
+  cannot overwrite each other. On scenario completion or failure the runner
+  signals end of outcomes and closes driver input, then gives launched peers
+  time to publish their verdicts and exit naturally within the remaining
+  five-minute execution budget. If the tree stalls, the runner falls back to
+  bounded containment cleanup. It checks the driver's exit status again after
+  the grace wait, before sending termination signals, so a failed graceful
+  shutdown cannot pass.
   After cleanup it verifies that
   no incarnation failed or crashed and that every expected incarnation ran,
   surfacing peer failures in JUnit XML using fixed categories and never copying

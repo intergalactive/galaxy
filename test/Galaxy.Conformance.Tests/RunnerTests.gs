@@ -3,6 +3,7 @@ package Galaxy.Conformance.Tests
 import Galaxy.Base.Processes
 import Galaxy.Base.Time
 import Galaxy.Conformance
+import Galaxy.Conformance.Peer
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
@@ -504,7 +505,7 @@ public class RunnerTests {
             let _ = terminate.TrySetResult()
             return child.TerminateAsync(grace)
         }, beforeTerminate: () -> {
-            let wait = runner.AwaitPeerCompletionAsync(peer, start, watchdog.Token)
+            let wait = runner.AwaitPeerCompletionAsync(peer, start, watchdog.Token, _ -> Task.FromResult(true))
             let _ = armed.TrySetResult()
             return wait
         })
@@ -521,6 +522,49 @@ public class RunnerTests {
             let result = await run.WaitAsync(watchdog.Token)
             Assert.Null(result.Error)
             Assert.Contains("expected 1", result.Failure!!, StringComparison.Ordinal)
+        } finally {
+            watchdog.Cancel()
+            let _ = await run
+            await retained.FinishAsync()
+        }
+    }
+
+    @Fact
+    public async func FailedStepWaitsForLaunchedPeersBeforeReporting() Task {
+        using let directory = TestTempDirectory("conformance-peer-failed-step")
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        let clock = ManualTimeProvider()
+        let runner = ScenarioRunner("dotnet", clock)
+        let child = await ContainedFixtureAsync(watchdog.Token)
+        let scenario = SuiteJson.Parse("{\"id\":\"grace-failure\",\"title\":\"peer reports after the step fails\",\"tier\":\"wire\"," +
+            "\"steps\":[{\"op\":\"client.ping\",\"args\":{\"echo\":7},\"expect\":{\"result\":8}}]," +
+            "\"peer\":{\"incarnations\":[[],[],[]]}}")
+        using let peer = PeerRunSession(PeerLaunchOptions(DriverPath(), nil), scenario, directory.Path)
+        let log = PeerResultLog(peer.VerdictsDirectory)
+        await log.WriteStartedAsync(0)
+        await log.WriteStartedAsync(1)
+        await log.WriteFailedAsync(0)
+        let armed = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let exited = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let start = clock.GetTimestamp()
+        let driver = DriverProcess(child, clock, beforeTerminate: () -> {
+            let wait = runner.AwaitPeerCompletionAsync(peer, start, watchdog.Token, token -> exited.Task.WaitAsync(token))
+            let _ = armed.TrySetResult(!wait.IsCompleted)
+            return wait
+        })
+        let retained = RetainedDrivers()
+        let run = runner.RunDriverAsync(driver, scenario, directory.Path, start, retained, watchdog.Token, peer)
+        try {
+            Assert.True(await armed.Task.WaitAsync(watchdog.Token))
+            Assert.Contains("\"eof\":true", File.ReadAllText(peer.StateFilePath), StringComparison.Ordinal)
+            await log.WriteFailedAsync(1)
+            exited.SetResult(false)
+            let result = await run.WaitAsync(watchdog.Token)
+            Assert.Null(result.Error)
+            Assert.Contains("#1 (client.ping):", result.Failure!!, StringComparison.Ordinal)
+            Assert.Contains("peer incarnation 0: script failed", result.Failure!!, StringComparison.Ordinal)
+            Assert.Contains("peer incarnation 1: script failed", result.Failure!!, StringComparison.Ordinal)
+            Assert.DoesNotContain("peer incarnation 2", result.Failure!!, StringComparison.Ordinal)
         } finally {
             watchdog.Cancel()
             let _ = await run

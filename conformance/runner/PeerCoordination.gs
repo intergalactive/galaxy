@@ -1,6 +1,5 @@
 package Galaxy.Conformance
 
-import Galaxy.Base.Processes
 import Galaxy.Conformance.Patterns
 import System
 import System.Collections.Generic
@@ -32,7 +31,6 @@ public class PeerRunSession : IDisposable {
     private let stateGate Object = Object()
     private var disposed int32 = 0
     private var outcomesEnded bool = false
-    private var completing bool = false
 
     shared {
         public func ScenarioRequiresPeer(scenario JsonElement) bool {
@@ -132,46 +130,10 @@ public class PeerRunSession : IDisposable {
         }
     }
 
-    internal func BeginCompletion() {
-        lock stateGate {
-            EndOutcomesLocked()
-            completing = true
-        }
-    }
-
-    internal func IsCompleting() bool {
-        lock stateGate {
-            return completing
-        }
-    }
-
     private func EndOutcomesLocked() {
         if !outcomesEnded {
             AppendStateLine(Encoding.UTF8.GetBytes("{\"eof\":true}\n"))
             outcomesEnded = true
-        }
-    }
-
-    internal async func AwaitVerdictsAsync(clock TimeProvider, token CancellationToken, child ProcessContainment?) Task {
-        let started = Dictionary[int32, bool]()
-        let completed = Dictionary[int32, bool]()
-        let failures = List[string]()
-        while !token.IsCancellationRequested {
-            started.Clear()
-            completed.Clear()
-            failures.Clear()
-            ReadVerdicts(started, completed, failures)
-            if let contained = child {
-                // Verdicts are written before exit. Let the driver reap the peer rather than
-                // signaling a process that has completed its script and is already exiting.
-                if (await contained.GetLiveMembersAsync().ConfigureAwait(false)).Count == 0 {
-                    return
-                }
-            } else if completed.Count >= started.Count &&
-                      (failures.Count > 0 || !RequiresLaunch || completed.Count >= ExpectedIncarnations) {
-                return
-            }
-            await Task.Delay(TimeSpan.FromMilliseconds(25), clock, token).ConfigureAwait(false)
         }
     }
 
@@ -194,7 +156,7 @@ public class PeerRunSession : IDisposable {
             completed.Clear()
             failures.Clear()
             ReadVerdicts(started, completed, failures)
-            if failures.Count > 0 || completed.Count >= started.Count {
+            if completed.Count >= started.Count {
                 break
             }
             if attempt < 79 {
@@ -207,13 +169,13 @@ public class PeerRunSession : IDisposable {
 
     private func VerifyVerdicts(hadDriverError bool, started Dictionary[int32, bool],
                                 completed Dictionary[int32, bool], failures List[string]) string? {
-        if failures.Count > 0 {
-            return failures[0]
-        }
         for idx, _ in started {
             if !completed.ContainsKey(idx) {
-                return "peer incarnation $idx terminated without completing"
+                failures.Add("peer incarnation $idx terminated without completing")
             }
+        }
+        if failures.Count > 0 {
+            return string.Join("; ", failures)
         }
         if !hadDriverError {
             if RequiresLaunch && completed.Count != ExpectedIncarnations {

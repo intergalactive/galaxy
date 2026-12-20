@@ -1,5 +1,6 @@
 package Galaxy.Conformance
 
+import Galaxy.Base.Concurrency
 import Galaxy.Base.Processes
 import Galaxy.Conformance.Patterns
 import System
@@ -109,21 +110,35 @@ public class ScenarioRunner {
                                         dataDirectory string, start int64, retained RetainedDrivers, token CancellationToken,
                                         session PeerRunSession?) Task[ScenarioResult] {
         let beforeTerminate Func[ProcessContainment, Task]? = if let peerRun = session {
-            child -> AwaitPeerCompletionAsync(peerRun, start, token, child)
+            child -> AwaitPeerCompletionAsync(peerRun, start, token, wait -> HasLiveProcessesAsync(child, wait))
         } else { nil }
         let child = await DriverProcess.StartWithGraceAsync(path, supervisor, clock, token, beforeTerminate)
         return await RunDriverAsync(child, scenario, dataDirectory, start, retained, token, session)
     }
 
+    private async func HasLiveProcessesAsync(child ProcessContainment, token CancellationToken) Task[bool] {
+        return (await child.GetLiveMembersAsync(token).ConfigureAwait(false)).Count != 0
+    }
+
     internal async func AwaitPeerCompletionAsync(session PeerRunSession, start int64, token CancellationToken,
-                                                child ProcessContainment? = nil) Task {
-        let remaining = Execution.Budget() - clock.GetElapsedTime(start)
-        if !session.IsCompleting() || remaining <= TimeSpan.Zero {
-            return
+                                                hasLiveProcesses Func[CancellationToken, Task[bool]]) Task {
+        // The driver can start teardown on its own (for example on a broken pipe),
+        // before execution returns to the runner to signal EOF.
+        session.SignalEndOfScenario()
+        let budget = Execution.Budget()
+        using let linked = CancellationTokenSource.CreateLinkedTokenSource(token)
+        using let deadline = BudgetDeadline(clock, start, budget, () -> linked.Cancel())
+        deadline.Arm()
+        using let snapshots = PeriodicTimer(TimeSpan.FromMilliseconds(25), clock)
+        while !linked.IsCancellationRequested && clock.GetElapsedTime(start) < budget {
+            // Each peer publishes its verdict before exiting. Ignore unlaunched
+            // incarnations here: the remaining steps may never have started them.
+            let live = await hasLiveProcesses(linked.Token).ConfigureAwait(false)
+            if clock.GetElapsedTime(start) >= budget || !live {
+                return
+            }
+            let _ = await snapshots.WaitForNextTickAsync(linked.Token).ConfigureAwait(false)
         }
-        using let deadline = CancellationTokenSource(remaining, clock)
-        using let linked = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, token)
-        await session.AwaitVerdictsAsync(clock, linked.Token, child).ConfigureAwait(false)
     }
 
     internal async func RunDriverAsync(child DriverProcess, scenario JsonElement, dataDirectory string, start int64,
@@ -285,7 +300,7 @@ internal class Execution {
 
     private func ShutdownAsync(cancellation CancellationToken) Task {
         Current = "driver shutdown"
-        peerSession?.BeginCompletion()
+        peerSession?.SignalEndOfScenario()
         driver.CloseInput()
         if driver is DriverProcess {
             return ReadUntilEofAsync(cancellation)

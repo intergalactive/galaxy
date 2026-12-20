@@ -99,3 +99,21 @@ markers under JIT and full-trim NativeAOT:
 
 These are differential checks for those shapes, not validation of general CLR
 dispatch equivalence or runtime type forwarding.
+
+## Amendment — 2026-12-20 ([#50](https://github.com/intergalactive/galaxy/issues/50))
+
+The explicit, handwritten feature-hook list in the composition root is the
+permanent design. Do not generate the list or discover providers by reflection.
+The registrations are statically reachable, and the JIT/NativeAOT parity test
+continues to verify that trimming preserves them.
+
+The [build-time registration guard](../../test/Galaxy.Architecture.Tests/RegistrationGuardTests.gs)
+reads metadata from the evaluated product project outputs and traces the
+catalog's registration calls. Each core seam interface, including one that
+inherits the hook marker indirectly, needs a registry slot. Each concrete
+implementation must be registered for every non-wire seam it implements, or
+have a provider-and-seam allowlist entry explaining why it is omitted. The
+catalog must not pass the registry or a slot to an untraced call.
+Stale exceptions and duplicate registrations for a single-provider seam fail
+the guard. The existing native handler-completeness check still covers wire
+methods.

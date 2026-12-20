@@ -1,0 +1,349 @@
+package Galaxy.Base.Tests
+
+import Galaxy.Base.Configuration
+import Galaxy.Base.Protocol
+import Galaxy.Base.Strings
+import Galaxy.Testing.Common
+import System
+import System.Collections.Generic
+import System.Globalization
+import System.IO
+import System.IO.Pipelines
+import System.Net
+import System.Net.Sockets
+import System.Text
+import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
+import Xunit
+
+public class StandaloneTcpTests {
+    @Fact
+    public async func ReadinessTransportParityAndShutdownWithTwoClients() Task {
+        using let dir = TestTempDirectory("tcp-parity")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let stdio = StdioChild.Start([]string{"--data-dir", data}, observe: true)
+        let ping = await stdio.RequestAsync(1, "ping")
+        let status = await stdio.RequestAsync(2, "status.get")
+        stdio.CloseInput()
+        await stdio.AssertExitAsync(0, "")
+
+        using let tcp = StdioChild.Start([]string{"--data-dir", data, "--port", "0", "--host=::ffff:127.0.0.1",
+            "--test-wrapper-fault=tcp-split"}, observe: true, connectionToken: nil)
+        let port = await ReadyAsync(tcp)
+        await tcp.ExpectStageAsync("tcp-ready")
+        using let first = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        await tcp.ExpectStageAsync("tcp-opened")
+        Assert.Equal[uint8](ping, await first.RequestAsync(1, "ping"))
+        Assert.Equal[uint8](status, await first.RequestAsync(2, "status.get"))
+        using let second = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        await tcp.ExpectStageAsync("tcp-opened")
+        await AssertShutdownAsync(first)
+        await tcp.AssertExitAsync(0, "")
+        Assert.Null(await tcp.ReadStdoutLineAsync())
+    }
+
+    @Fact
+    public async func TokenAdmissionIsPerConnectionAndDisconnectDoesNotStopServer() Task {
+        using let dir = TestTempDirectory("tcp-auth")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let tcp = StdioChild.Start([]string{"--data-dir", data, "--port=0", "--framing=ndjson",
+            "--test-wrapper-watch-signal"}, observe: true, connectionToken: "tcp-secret")
+        let port = await ReadyAsync(tcp)
+        await tcp.ExpectStageAsync("token-removed")
+        await tcp.ExpectStageAsync("tcp-ready")
+        using let first = await TcpPeer.ConnectAsync(port, tcp.Watchdog, FramingKind.Ndjson)
+        await tcp.ExpectStageAsync("tcp-opened")
+        let wrong = await first.ExchangeAsync(1, "connect", "{\"token\":\"wrong\",\"experimental\":true}")
+        Assert.Equal(-32002, wrong.GetProperty("error").GetProperty("code").GetInt32())
+        Assert.Equal(InterfaceStrings.Format("S02-006"), wrong.GetProperty("error").GetProperty("message").GetString())
+        await VerifyAuthAsync(first)
+        using let second = await TcpPeer.ConnectAsync(port, tcp.Watchdog, FramingKind.Ndjson)
+        await tcp.ExpectStageAsync("tcp-opened")
+        let blocked = await second.ExchangeAsync(1, "ping")
+        Assert.Equal(-32001, blocked.GetProperty("error").GetProperty("code").GetInt32())
+        first.CompleteInput()
+        await first.AssertNoBytesAsync()
+        await VerifyAuthAsync(second)
+        tcp.RequestSignal()
+        await tcp.AssertExitAsync(0, "")
+        Assert.Null(await tcp.ReadStdoutLineAsync())
+    }
+
+    @Fact
+    public async func StartupDiagnosticsAreExactWithoutStdout() Task {
+        using let dir = TestTempDirectory("tcp-startup")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        let rows = []([]string, string, string){
+            ([]string{"--port", "70000"}, "S01-004", "invalid port '70000'; expected an integer from 0 through 65535"),
+            ([]string{"--stdio", "--port", "1"}, "S01-005", "--stdio cannot be combined with --port"),
+            ([]string{"--host", "127.0.0.1"}, "S01-006", "--host requires --port or --ws-port"),
+            ([]string{"--port=0", "--host=0.0.0.0"}, "S01-015",
+                "refusing to bind the runtime server to non-loopback host 0.0.0.0 without a connection token; set GALAXY_CONNECTION_TOKEN to a non-empty value, or bind a loopback address such as 127.0.0.1"),
+            ([]string{"--port=0", "--test-wrapper-fault=tcp-inspect"}, "S01-014",
+                "failed to inspect the bound TCP port: injected tcp-inspect failure"),
+            ([]string{"--port=0", "--test-wrapper-fault=tcp-configure"}, "S01-016",
+                "failed to configure the TCP listener: injected tcp-configure failure")
+        }
+        for (args, id, text) in rows { await AssertStartupFailureAsync(data, args, id, text) }
+
+        using let blocker = Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
+        if OperatingSystem.IsWindows() { blocker.ExclusiveAddressUse = true }
+        blocker.Bind(IPEndPoint(IPAddress.Loopback, 0))
+        blocker.Listen(1)
+        let endpoint = (blocker.LocalEndPoint as IPEndPoint)!!
+        using let duplicate = Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
+        if OperatingSystem.IsWindows() { duplicate.ExclusiveAddressUse = true }
+        let reason = Assert.Throws[SocketException](() -> duplicate.Bind(endpoint)).Message
+        let port = endpoint.Port.ToString(CultureInfo.InvariantCulture)
+        await AssertStartupFailureAsync(data, []string{"--port=" + port}, "S01-013",
+            "failed to bind TCP server at 127.0.0.1:$port: " + LaunchDiagnostic.Escape(reason))
+    }
+
+    @Fact
+    public async func OpenReadAndZeroWriteFailuresAreNonFatal() Task {
+        using let dir = TestTempDirectory("tcp-peer-faults")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let tcp = StdioChild.Start([]string{"--data-dir", data, "--port=0", "--test-wrapper-fault=tcp-peer-faults"},
+            drainStderr: false, connectionToken: nil)
+        let port = await ReadyAsync(tcp)
+        using let rejected = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        await rejected.AssertNoBytesAsync()
+        await tcp.AssertDiagnosticLineAsync("S01-023", "rejected TCP connection: injected open failure")
+        using let broken = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        await broken.AssertNoBytesAsync()
+        await tcp.AssertDiagnosticLineAsync("S01-024", "TCP connection ended with an error: injected read failure")
+        using let zero = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        await zero.SendAsync(1, "ping")
+        await zero.AssertNoBytesAsync()
+        await tcp.AssertDiagnosticLineAsync("S01-024", "TCP connection ended with an error: The socket accepted zero bytes.")
+        using let working = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        await AssertShutdownAsync(working)
+        await tcp.AssertExitAsync(0, "")
+    }
+
+    @OsFact(TestOs.Linux, "Uses Linux pipe readiness to fill stderr without reading it.")
+    public async func FullStderrDoesNotHoldPeerOrSignalShutdown() Task {
+        using let dir = TestTempDirectory("tcp-full-stderr")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let tcp = StdioChild.Start([]string{"--data-dir", data, "--port=0", "--test-wrapper-fault=tcp-full-stderr"},
+            observe: true, drainStderr: false, connectionToken: nil)
+        let port = await ReadyAsync(tcp)
+        await tcp.ExpectStageAsync("tcp-ready")
+        using let broken = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        await tcp.ExpectStageAsync("tcp-stderr-full")
+        await broken.AssertNoBytesAsync()
+        using let working = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        await AssertPongAsync(working, 1)
+        tcp.RequestSignal()
+        await tcp.AssertExitCodeAsync(0)
+    }
+
+    @Fact
+    public async func ListenerFailureEndsServer() Task {
+        using let dir = TestTempDirectory("tcp-accept")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let tcp = StdioChild.Start([]string{"--data-dir", data, "--port=0", "--test-wrapper-fault=tcp-accept"},
+            connectionToken: nil)
+        let _ = await ReadyAsync(tcp)
+        await tcp.AssertDiagnosticAsync("S01-020", "transport I/O failed: injected tcp-accept failure")
+        Assert.Null(await tcp.ReadStdoutLineAsync())
+    }
+
+    @Fact
+    public async func BrokenReadinessStdoutClosesListenerBeforeExit() Task {
+        using let dir = TestTempDirectory("tcp-broken-stdout")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let tcp = StdioChild.Start([]string{"--data-dir", data, "--port=0", "--test-wrapper-fault=tcp-broken-stdout"},
+            observe: true, drainStderr: false, connectionToken: nil)
+        let port = int32.Parse(await tcp.ReadStageValueAsync("tcp-before-readiness"), CultureInfo.InvariantCulture)
+        tcp.CloseOutput()
+        tcp.ReleaseObserverCheckpoint()
+
+        await tcp.ExpectStageAsync("tcp-before-host-finalize")
+        Assert.False(tcp.HasExited)
+        using let refused = TcpClient()
+        let error = await Assert.ThrowsAsync[SocketException](async () -> {
+            await refused.ConnectAsync(IPAddress.Loopback, port, tcp.Watchdog)
+        })
+        Assert.Equal(SocketError.ConnectionRefused, error.SocketErrorCode)
+        tcp.ReleaseObserverCheckpoint()
+
+        let prefix = "galaxy-runtime: " + InterfaceStrings.Format("S01-020", []StringSlot{StringSlot("error", "")})
+        let diagnostic = Assert.IsType[string](await tcp.ReadStderrLineAsync())
+        Assert.StartsWith(prefix, diagnostic, StringComparison.Ordinal)
+        Assert.True(diagnostic.Length > prefix.Length)
+        await tcp.AssertExitAsync(1, "")
+    }
+
+    @Fact
+    public async func Connection129IsClosedWithoutBytes() Task {
+        using let dir = TestTempDirectory("tcp-cap")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let tcp = StdioChild.Start([]string{"--data-dir", data, "--port=0"}, connectionToken: nil)
+        let port = await ReadyAsync(tcp)
+        let clients = List[TcpPeer]()
+        try {
+            for var i = 0; i < 128; i++ { clients.Add(await TcpPeer.ConnectAsync(port, tcp.Watchdog)) }
+            await AssertPongAsync(clients[127], 1)
+            using let extra = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+            await extra.AssertNoBytesAsync()
+            await AssertShutdownAsync(clients[0])
+            await tcp.AssertExitAsync(0, "")
+        } finally {
+            for peer in clients { peer.Dispose() }
+        }
+    }
+
+    @Fact
+    public async func StalledPeerIsDroppedAtWriteDeadlineWhileOtherPeerContinues() Task {
+        using let dir = TestTempDirectory("tcp-write-deadline")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let tcp = StdioChild.Start([]string{"--data-dir", data, "--port=0", "--test-wrapper-fault=tcp-write-stall"},
+            observe: true, drainStderr: false, connectionToken: nil)
+        let port = await ReadyAsync(tcp)
+        await tcp.ExpectStageAsync("tcp-ready")
+        using let stalled = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        await tcp.ExpectStageAsync("tcp-opened")
+        await stalled.SendAsync(1, "ping")
+        await tcp.ExpectStageAsync("tcp-send-pending")
+        using let other = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        let diagnostic = tcp.AssertDiagnosticLineAsync("S01-024",
+            "TCP connection ended with an error: The write exceeded its 15-second deadline.")
+        await tcp.AdvanceAsync(TimeSpan.FromMilliseconds(14999))
+        await AssertPongAsync(other, 1)
+        Assert.False(diagnostic.IsCompleted)
+        await tcp.AdvanceAsync(TimeSpan.FromMilliseconds(1))
+        await diagnostic
+        await stalled.AssertNoBytesAsync()
+        await AssertPongAsync(other, 2)
+        await AssertShutdownAsync(other)
+        await tcp.AssertExitAsync(0, "")
+    }
+
+    @Fact
+    public async func FlushedShutdownClosesListenerAndBoundsHungHostFinalization() Task {
+        using let dir = TestTempDirectory("tcp-hung-host")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let tcp = StdioChild.Start([]string{"--data-dir", data, "--port=0", "--test-wrapper-fault=tcp-hung-host"},
+            observe: true, drainStderr: false, connectionToken: nil)
+        let port = await ReadyAsync(tcp)
+        await tcp.ExpectStageAsync("tcp-ready")
+        using let first = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        using let second = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        await AssertPongAsync(second, 1)
+        await AssertShutdownAsync(first)
+        await tcp.ExpectStageAsync("tcp-listener-closed")
+        using let refused = TcpClient()
+        let error = await Assert.ThrowsAsync[SocketException](async () -> {
+            await refused.ConnectAsync(IPAddress.Loopback, port, tcp.Watchdog)
+        })
+        Assert.Equal(SocketError.ConnectionRefused, error.SocketErrorCode)
+        await tcp.ExpectStageAsync("host-shutdown")
+        await tcp.AdvanceAsync(TimeSpan.FromMilliseconds(4899))
+        Assert.False(tcp.HasExited)
+        await tcp.AdvanceAsync(TimeSpan.FromMilliseconds(1))
+        await tcp.AssertDiagnosticLineAsync("S01-011",
+            "runtime shutdown failed: server_shutdown_succeeded=true, host_shutdown_succeeded=false")
+        Assert.False(tcp.HasExited)
+        await tcp.AdvanceAsync(TimeSpan.FromMilliseconds(100))
+        await tcp.AssertExitAsync(1, "")
+    }
+
+    private async func ReadyAsync(tcp StdioChild) Task[int32] {
+        let line = await tcp.ReadStdoutLineAsync()
+        Assert.NotNull(line)
+        let prefix = "Runtime listening on port "
+        Assert.StartsWith(prefix, line)
+        let port = int32.Parse(line!!.Substring(prefix.Length), CultureInfo.InvariantCulture)
+        Assert.InRange(port, 1, 65535)
+        Assert.Equal(prefix + port.ToString(CultureInfo.InvariantCulture), line)
+        return port
+    }
+
+    private async func AssertStartupFailureAsync(data string, args []string, id string, text string) Task {
+        let argv = List[string]([]string{"--data-dir", data})
+        argv.AddRange(args)
+        using let tcp = StdioChild.Start(argv.ToArray(), connectionToken: nil)
+        await tcp.AssertDiagnosticAsync(id, text)
+        Assert.Empty(await tcp.ReadUnframedAsync())
+    }
+
+    private async func VerifyAuthAsync(peer TcpPeer) Task {
+        let connect = await peer.ExchangeAsync(2, "connect", "{\"token\":\"tcp-secret\"}")
+        Assert.True(connect.GetProperty("result").GetProperty("ok").GetBoolean())
+        await AssertPongAsync(peer, 3)
+    }
+
+    private async func AssertPongAsync(peer TcpPeer, id int32) Task {
+        let response = await peer.ExchangeAsync(id, "ping")
+        Assert.Equal("pong", response.GetProperty("result").GetProperty("message").GetString())
+    }
+
+    private async func AssertShutdownAsync(peer TcpPeer) Task {
+        let response = await peer.ExchangeAsync(9, "runtime.shutdown")
+        Assert.True(response.TryGetProperty("result", out _))
+    }
+}
+
+internal sealed class TcpPeer : IDisposable {
+    private let client TcpClient
+    private let token CancellationToken
+    private let framing FramingKind
+    private let stream NetworkStream
+    private let pipe PipeReader
+    private let codec IFrameCodec
+
+    private init(client TcpClient, token CancellationToken, framing FramingKind) {
+        this.client = client
+        this.token = token
+        this.framing = framing
+        stream = client.GetStream()
+        pipe = PipeReader.Create(stream, StreamPipeReaderOptions(leaveOpen: true))
+        codec = FramingSelector.Create(framing, pipe)
+    }
+
+    shared {
+        internal async func ConnectAsync(port int32, token CancellationToken, framing FramingKind = FramingKind.ContentLength) Task[TcpPeer] {
+            let client = TcpClient()
+            try {
+                await client.ConnectAsync(IPAddress.Loopback, port, token)
+                return TcpPeer(client, token, framing)
+            } catch (Exception) {
+                client.Dispose()
+                rethrow
+            }
+        }
+    }
+
+    internal async func SendAsync(id int32, method string, args string = "{}") Task {
+        let body = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$args}"
+        let wire = if framing == FramingKind.Ndjson { body + "\n" } else { "Content-Length: ${body.Length}\r\n\r\n$body" }
+        await stream.WriteAsync(Encoding.UTF8.GetBytes(wire), token)
+    }
+
+    internal async func RequestAsync(id int32, method string, args string = "{}") Task[[]uint8] {
+        await SendAsync(id, method, args)
+        let frame = Assert.IsType[Frame](await codec.ReadNextAsync(token))
+        return frame.Body.ToArray()
+    }
+
+    internal async func ExchangeAsync(id int32, method string, args string = "{}") Task[JsonElement] {
+        let result = JsonElement.Parse(await RequestAsync(id, method, args))
+        Assert.Equal(id, result.GetProperty("id").GetInt32())
+        return result
+    }
+
+    internal async func AssertNoBytesAsync() Task {
+        let bytes = [1]uint8
+        try { Assert.Equal(0, await stream.ReadAsync(bytes, token)) }
+        catch (error IOException) when error.InnerException is SocketException socket && socket.SocketErrorCode == SocketError.ConnectionReset { }
+    }
+
+    internal func CompleteInput() { client.Client.Shutdown(SocketShutdown.Send) }
+
+    public func Dispose() {
+        pipe.Complete()
+        client.Dispose()
+    }
+}

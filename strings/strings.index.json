@@ -225,7 +225,7 @@
       "slots": {},
       "parts": [
         {
-          "text": "a TCP connection worker panicked"
+          "text": "a connection worker failed unexpectedly"
         }
       ]
     },

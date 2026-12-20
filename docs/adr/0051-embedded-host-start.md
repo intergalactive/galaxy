@@ -29,8 +29,9 @@ transport switches or process lifecycle.
 - This startup snapshot is a narrow exception to
   [ADR-0028](0028-environment-knob-registry.md)'s bulk-read prohibition; the
   architecture check permits only the snapshot's direct call. It confers no
-  new environment-based configuration. Reject Windows override key collisions,
-  use upper-case keys, and select the ordinal-first process spelling while
+  new environment-based configuration. On Windows, reject non-ASCII override
+  names and override key collisions, uppercase only ASCII letters in names,
+  and select the ordinal-first process spelling while
   offering one redacted stderr warning per duplicate key without values
   to the bounded sink. This bypasses the runtime log ceiling and does not
   wait for the writer. Invalid entries are discarded; no variable is copied
@@ -62,7 +63,7 @@ transport switches or process lifecycle.
 
 ## Spec gaps and conservative choices
 
-- Hosting §9.2 says not to create the directory when resolving it but does not
+- Resolving the log directory must not create it. The startup rules do not
   define enabled file logging if that directory is absent. Embedded startup
   keeps file logging enabled without creating directories. Writes cannot
   succeed until the directory exists; existing sink drop accounting applies.
@@ -74,6 +75,9 @@ transport switches or process lifecycle.
   U+FFFD in an inherited entry; strictly decoded JSON overrides preserve it.
   Changes made through native Unix APIs that are not visible to .NET are not
   part of this snapshot.
+- The snapshot does not build shell or MCP child environments. When those
+  paths land, remove Windows secrets on an ASCII uppercase match or, when
+  either name is non-ASCII, on a Unicode simple uppercase match.
 
 ## Alternatives considered
 

@@ -14,6 +14,23 @@
     <ProjectReference Include="..\Galaxy.Testing.Common\Galaxy.Testing.Common.gsproj" />
     <ProjectReference Include="..\..\tools\Galaxy.StringCatalog\Galaxy.StringCatalog.gsproj" />
     <ProjectReference Include="..\..\conformance\**\*.gsproj" />
-    <ProjectReference Include="..\..\src\**\*.gsproj" />
+    <RegistrationGuardProductProject Include="..\..\src\**\*.gsproj;..\..\src\**\*.csproj"
+                                     Exclude="..\..\src\**\bin\**;..\..\src\**\obj\**" />
+    <ProjectReference Include="@(RegistrationGuardProductProject)" OutputItemType="RegistrationGuardProductOutput" />
   </ItemGroup>
+
+  <Target Name="WriteRegistrationGuardProductOutputs" AfterTargets="CopyFilesToOutputDirectory">
+    <ItemGroup>
+      <_RegistrationGuardMissingProject Include="@(RegistrationGuardProductProject->'%(FullPath)')" />
+      <_RegistrationGuardMissingProject Remove="@(RegistrationGuardProductOutput->'%(MSBuildSourceProjectFile)')" />
+    </ItemGroup>
+    <Error Condition="'@(_RegistrationGuardMissingProject)' != ''"
+           Text="No evaluated registration guard output for: @(_RegistrationGuardMissingProject, ', ')." />
+    <WriteLinesToFile File="$(TargetDir)registration-guard-products.txt"
+                      Lines="@(RegistrationGuardProductOutput->'%(FullPath)')"
+                      Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <FileWrites Include="$(TargetDir)registration-guard-products.txt" />
+    </ItemGroup>
+  </Target>
 </Project>

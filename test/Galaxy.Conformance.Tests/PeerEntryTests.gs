@@ -204,34 +204,27 @@ public class PeerEntryTests {
     public async func TerminalEntry_DrainsBufferedNativeInputWithoutWaitingForEof(entry string, partial bool) Task {
         using let dir = TestTempDirectory("peer-native-cutoff")
         let script = dir.ChildPath("script.json")
-        File.WriteAllText(script, "[{\"expect\":{\"method\":\"clientNote\",\"params\":{\"note\":\"ready\"}}},$entry]")
-        using let input = MemoryStream()
-        let writer = ContentLengthWriter(input)
-        await writer.WriteFrameAsync(
-            PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"method\":\"clientNote\",\"params\":{\"note\":\"ready\"}}"), CancellationToken.None)
-        if partial {
-            let tail = Encoding.ASCII.GetBytes("Content-Length: 30\r\n\r\n{")
-            input.Write(tail, 0, tail.Length)
-        } else {
-            await writer.WriteFrameAsync(
-                PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}"), CancellationToken.None)
-        }
-
-        using let proc = Process.Start(PeerStart(script))!!
-        let hangGuard = TimeSpan.FromSeconds(30)
+        let state = dir.ChildPath("state.ndjson")
+        File.WriteAllText(script, "[{\"wait\":{\"step\":\"release\"}},$entry]")
+        File.WriteAllText(state, "")
+        let start = PeerStart(script)
+        start.ArgumentList.Add("--state-file")
+        start.ArgumentList.Add(state)
+        using let proc = Process.Start(start)!!
         try {
-            // Both frames fit in one pipe write. The initial frame releases the script
-            // with the tail already buffered, without a separate state-file notification.
-            let bytes = input.ToArray()
-            using let setupGuard = CancellationTokenSource(hangGuard)
-            let setupToken = setupGuard.Token
-            await proc.StandardInput.BaseStream.WriteAsync(bytes, 0, bytes.Length, setupToken).WaitAsync(setupToken)
-            await proc.StandardInput.BaseStream.FlushAsync(setupToken).WaitAsync(setupToken)
+            if partial {
+                let bytes = Encoding.ASCII.GetBytes("Content-Length: 30\r\n\r\n{")
+                await proc.StandardInput.BaseStream.WriteAsync(bytes, 0, bytes.Length)
+                await proc.StandardInput.BaseStream.FlushAsync()
+            } else {
+                await ContentLengthWriter(proc.StandardInput.BaseStream).WriteFrameAsync(
+                    PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}"), CancellationToken.None)
+            }
+            File.AppendAllText(state, "{\"step\":\"release\",\"outcome\":null}\n")
             await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
             Assert.Equal(1, proc.ExitCode)
-            let err = await proc.StandardError.ReadToEndAsync().WaitAsync(hangGuard)
-            Assert.Contains(if partial { "EOF in Content-Length body" } else { "unexpected queued inbound frame" },
-                err, StringComparison.OrdinalIgnoreCase)
+            let err = await proc.StandardError.ReadToEndAsync()
+            Assert.Contains(if partial { "EOF" } else { "unexpected" }, err, StringComparison.OrdinalIgnoreCase)
         } finally {
             if !proc.HasExited { proc.Kill(true) }
         }

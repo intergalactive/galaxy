@@ -64,5 +64,6 @@ session-specific cleanup, and automatic recovery remain follow-ups.
 
 A kill timeout leaves the client disconnected but still responsible for the
 child. A replacement `start()` fails before spawning with S16-034. A later
-`stop()` or `forceStop()` confirms exit or retries termination, releasing
-ownership only once exit is confirmed. A new start can then proceed.
+`stop()` or `forceStop()` confirms exit or retries termination without
+repeating transport cleanup, releasing ownership only once exit is
+confirmed. A new start can then proceed.

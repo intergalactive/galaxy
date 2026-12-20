@@ -155,6 +155,30 @@ public class SdkLifecycleTests {
     }
 
     @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func ChildExitUsesItsObservationTimeAgainstTheHandshakeCutoff(atCutoff bool) Task {
+        using let data = SdkPrivateDirectory()
+        let clock = LifecycleClock(30000, earlyBy: -1)
+        let peer = LifecyclePeer()
+        let client = Client(data, peer, clock)
+        try {
+            let waiting = client.StartAsync()
+            let _ = await peer.ReadAsync()
+            await clock.Armed.Task
+            clock.Advance(atCutoff ? 30000 : 29999)
+            // Leave stdout open so only the exit can wake startup before the delayed timer.
+            // For an early exit, let the timer fire before publishing the exit task.
+            peer.Exit(17, close: false, beforeExitTask: atCutoff ? nil : () -> clock.Advance(2))
+            let error = await Assert.ThrowsAsync[GalaxyStartupException](() -> waiting)
+            let message = atCutoff ? InterfaceStrings.Format(StringKeys.S16_025) :
+                InterfaceStrings.Format(StringKeys.S16_024, []StringSlot{StringSlot("n", "17")})
+            Assert.Equal(message, error.Message)
+            Assert.Equal(0, peer.Kills)
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Theory
     @InlineData("{\"ok\":true,\"protocolVersion\":2}", 0)
     @InlineData("{\"ok\":true}", 1)
     public async func RejectsUnsupportedOrMissingProtocolVersion(payload string, variant int32) Task {

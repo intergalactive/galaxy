@@ -231,6 +231,7 @@ public class GalaxyClient : IAsyncDisposable {
     private func RecordWriteLoss(sourceEpoch int64, cause Exception) {
         lock gate {
             if epoch != sourceEpoch || (connected == nil && starting == nil) || stopping?.Graceful == false { return }
+            if stopping?.Graceful == true && Connection.Kind != RuntimeConnectionKind.Stdio && SdkTcpSocket.IsPeerReset(cause) { return }
             transportError = cause
             if let stop = stopping { stop.WriteLoss = cause }
             if connected != nil { state = GalaxyClientState.Error }

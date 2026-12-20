@@ -15,6 +15,9 @@ internal class SdkChildExitSignal {
     private let clock TimeProvider
     private var recorded int64?
     private var observer Action[int64]?
+    internal prop Recorded int64? {
+        get { lock Gate { return recorded } }
+    }
 
     internal init(clock TimeProvider) { this.clock = clock }
 

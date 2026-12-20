@@ -28,6 +28,34 @@ public class SdkTcpTests {
         Assert.Contains("missing a value for --host", Assert.Single(error.Problems))
     }
 
+    @Fact
+    public async func PeerResetDuringOwnedShutdownRpcIsNotAStopError() Task {
+        using let data = SdkPrivateDirectory()
+        using let listener = Listen()
+        let port = (listener.LocalEndpoint as IPEndPoint)!!.Port
+        let peer = LifecyclePeer()
+        let clock = TcpTestClock()
+        let client = OwnedClient(data, peer, clock)
+        try {
+            let started = client.StartAsync()
+            await peer.WriteStdoutAsync("Runtime listening on port $port\n")
+            using let accepted = await listener.AcceptSocketAsync()
+            using let wire = TcpTestWire(accepted)
+            let _ = await wire.ReadAsync()
+            await wire.ReplyAsync(1, "{\"ok\":true,\"protocolVersion\":1}")
+            await started
+            clock.ClearTimers()
+            let stopped = client.StopAsync()
+            let shutdown = (await wire.ReadAsync())!!
+            Assert.Equal("runtime.shutdown", shutdown.GetProperty("method").GetString())
+            await clock.ExpectTimer(SdkTimeouts.RuntimeShutdownMilliseconds)
+            accepted.LingerState = LingerOption(true, 0)
+            accepted.Dispose()
+            peer.Exit(0)
+            Assert.Empty(await stopped)
+        } finally { await client.ForceStopAsync() }
+    }
+
     @Theory
     @InlineData("--host", "::1", "::1")
     @InlineData("--host=::", "--offline", "::1")
@@ -274,10 +302,16 @@ public class SdkTcpTests {
         let captured = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         let clock = TcpTestClock()
         let options = owned ? Options(data) : GalaxyClientOptions{Connection: RuntimeConnection.ForUri("$port")}
-        let client = GalaxyClient(options, clock, spawnTcp: _ -> peer, stderrEcho: (_, _) -> {
-            let _ = captured.TrySetResult(true)
-            return ValueTask.CompletedTask
-        })
+        var clientSocket Socket? = nil
+        let client = GalaxyClient(options, clock, spawnTcp: _ -> peer,
+            connectTcp: (socket, host, announcedPort) -> {
+                clientSocket = socket
+                return SdkTcpSocket.Connect(socket, host, announcedPort)
+            },
+            stderrEcho: (_, _) -> {
+                let _ = captured.TrySetResult(true)
+                return ValueTask.CompletedTask
+            })
         try {
             let started = client.StartAsync()
             using let accepted = await listener.AcceptSocketAsync()
@@ -293,7 +327,7 @@ public class SdkTcpTests {
             let error = await Assert.ThrowsAsync[GalaxyStartupException](() -> started)
             let message = InterfaceStrings.Format(StringKeys.S16_025)
             Assert.Equal(owned ? message + "\nstdout:\n" + stdout + "\nstderr:\nchild stderr" : message, error.Message)
-            Assert.Null(await wire.ReadAsync())
+            Assert.True(clientSocket!!.SafeHandle.IsClosed)
             Assert.Equal(owned ? 1 : 0, peer.Kills)
         } finally { await client.ForceStopAsync() }
     }
@@ -372,6 +406,9 @@ public class SdkTcpTests {
                 Assert.IsType[TimeoutException](Assert.Single(await stopped))
                 let error = await Assert.ThrowsAsync[GalaxyStartupException](() -> client.StartAsync())
                 Assert.Equal(InterfaceStrings.Format(StringKeys.S16_034), error.Message)
+                Assert.Empty(await client.StopAsync())
+                Assert.Equal(143, (await peer.Exited.Task).Code)
+                Assert.Equal(2, peer.Kills)
             } else {
                 Assert.Empty(await stopped)
                 Assert.Equal(143, (await peer.Exited.Task).Code)

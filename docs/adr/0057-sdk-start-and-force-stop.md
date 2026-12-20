@@ -84,8 +84,9 @@ runtime verifies stdio interoperability and launch refusal.
 ## Amendment — 2026-12-20 ([#179](https://github.com/intergalactive/galaxy/issues/179), [#212](https://github.com/intergalactive/galaxy/issues/212))
 
 The `connect` handshake now has its own 30-second budget on every connection
-kind, starting when the writer sends `connect`. The SDK clock determines if
-the reply arrived before the cutoff, even if the timer is late. Expiry reports
+kind, starting when the writer sends `connect`. Compare the observed reply
+and child exit times to the same cutoff, even if the timer or the startup
+continuation is late. Expiry reports
 S16-025, the startup timeout also used for missing readiness, and appends the
 last 8 KiB of each nonempty output stream for an owned child. Failed startup
 still uses forced cleanup. Other requests keep their existing budgets.

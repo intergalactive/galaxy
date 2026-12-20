@@ -279,7 +279,7 @@ public class SdkRpcRepairTests {
 
     @Fact
     public async func AClaimedResponseWithFailingValidationCompletesExactlyOnce() Task {
-        let pending = PendingSdkRequest(1L, CancellationToken.None, handshake: false)
+        let pending = PendingSdkRequest(1L, CancellationToken.None)
         let failure = InvalidOperationException("Injected response validation failure")
         pending.Settle(() -> { throw failure })
         pending.Settle(() -> JsonElement.Parse("true"))

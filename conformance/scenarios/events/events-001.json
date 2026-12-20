@@ -1,0 +1,30 @@
+{
+  "id": "events-001",
+  "title": "A session notification can be observed before an unrelated pending result",
+  "tier": "wire",
+  "covers": ["Wire notification ordering"],
+  "client": { "fixture": "stdio" },
+  "steps": [
+    { "op": "wire.open", "args": { "mode": "fixture" } },
+    { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"fixture.hold\",\"params\":{}}" } },
+    { "op": "wire.blocked" },
+    { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"fixture.notify\",\"params\":{\"sessionId\":\"fixture\",\"notification\":{\"type\":\"session.updated\",\"sessionId\":\"fixture\"}}}" } },
+    { "op": "wire.read", "expect": { "result": { "id": 2, "result": true } } },
+    { "op": "wire.read", "expect": { "result": { "method": "session.lifecycle", "params": { "type": "session.updated", "sessionId": "fixture" } } } },
+    { "op": "wire.release" },
+    { "op": "wire.read", "expect": { "result": { "id": 1, "result": { "released": true } } } },
+    { "op": "client.new" },
+    { "id": "starting", "op": "client.start", "async": true },
+    { "op": "peer.read", "expect": { "result": { "id": 1, "method": "connect" } } },
+    { "op": "peer.write", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true,\"protocolVersion\":1}}" } },
+    { "op": "await", "args": { "step": "starting" } },
+    { "id": "ping", "op": "rpc", "async": true, "args": { "method": "ping", "params": {} } },
+    { "op": "peer.read", "expect": { "result": { "id": 2, "method": "ping" } } },
+    { "op": "peer.write", "args": { "body": "{\"jsonrpc\":\"2.0\",\"method\":\"session.lifecycle\",\"params\":{\"type\":\"session.updated\",\"sessionId\":\"unrelated\"}}" } },
+    { "op": "peer.notification", "expect": { "result": {
+      "method": "session.lifecycle", "params": { "type": "session.updated", "sessionId": "unrelated" }
+    } } },
+    { "op": "peer.write", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"message\":\"pong\"}}" } },
+    { "op": "await", "args": { "step": "ping" }, "expect": { "result": { "message": "pong" } } }
+  ]
+}

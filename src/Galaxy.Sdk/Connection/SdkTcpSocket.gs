@@ -13,10 +13,18 @@ internal shared class SdkTcpSocket {
         let failure = await SdkClientConnection.CaptureFailureAsync(
             WaitForCloseAsync(socket, engine, exit, clock)).ConfigureAwait(false)
         socket.Dispose()
-        if let reset = failure?.SourceException as SocketException {
-            if reset.SocketErrorCode == SocketError.ConnectionReset { return }
+        if !IsPeerReset(failure?.SourceException) { failure?.Throw() }
+    }
+
+    internal func IsPeerReset(error Exception?) bool {
+        var cause = error
+        while cause != nil {
+            if let socketError = cause as SocketException {
+                return socketError.SocketErrorCode == SocketError.ConnectionReset
+            }
+            cause = cause.InnerException
         }
-        failure?.Throw()
+        return false
     }
 
     private async func WaitForCloseAsync(socket Socket, engine Task, exit Task, clock TimeProvider) Task {

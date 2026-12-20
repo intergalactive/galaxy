@@ -30,8 +30,6 @@ internal shared class OperationalKnobEnvironment {
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "setenv", CharSet: CharSet.Ansi, ExactSpelling: true)
     private func MacSetEnv(name string, value string, overwrite int32) int32;
 
-    internal func ReadStartupVariable(name string) string? -> Environment.GetEnvironmentVariable(name)
-
     internal func WriteStartupVariable(name string, value string?) {
         Environment.SetEnvironmentVariable(name, value)
         if OperatingSystem.IsWindows() { return }

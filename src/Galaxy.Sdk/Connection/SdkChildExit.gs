@@ -12,22 +12,24 @@ internal interface ISdkStdioChild : IDisposable {
     prop Input Stream { get; }
     prop Output Stream { get; }
     func TakeError() Stream;
-    func WatchExit(signal SdkChildExitSignal? = nil) Task[int32];
-    func TryGetExitCode() int32?;
+    func WatchExit(signal SdkChildExitSignal? = nil) Task[SdkObservedExit];
+    func ProbeExit() SdkObservedExit?;
     func Kill(force bool);
 }
+
+internal data class SdkObservedExit(Code int32?, Cause Exception? = nil)
 
 internal class SdkChildExit {
     private let gate object = Object()
     private let pid int32
     private let process SafeFileHandle?
     private let signal SdkChildExitSignal?
-    private let result TaskCompletionSource[int32] = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
+    private let result TaskCompletionSource[SdkObservedExit] = TaskCompletionSource[SdkObservedExit](TaskCreationOptions.RunContinuationsAsynchronously)
     private let watcher Task
-    private var exitCode int32?
+    private var exit SdkObservedExit?
     private var watchFinished bool
 
-    internal prop Completion Task[int32] -> result.Task
+    internal prop Completion Task[SdkObservedExit] -> result.Task
 
     internal init(pid int32, process SafeFileHandle?, signal SdkChildExitSignal?) {
         this.pid = pid
@@ -52,30 +54,35 @@ internal class SdkChildExit {
         }
     }
 
-    internal func TryGetExitCode() int32? {
+    internal func ProbeExit() SdkObservedExit? {
         lock gate { return ProbeExitLocked() }
     }
 
-    private func ProbeExitLocked() int32? {
-        if exitCode != nil { return exitCode }
-        let code = if let handle = process { SdkWindowsStdio.TryGetExitCode(handle) } else { ReapUnixLocked() }
-        if let observed = code { PublishExitLocked(observed) }
-        return code
+    private func ProbeExitLocked() SdkObservedExit? {
+        if exit != nil { return exit }
+        let observed SdkObservedExit? = if let handle = process {
+            SdkWindowsStdio.HasExited(handle) ? SdkWindowsStdio.ReadExit(handle) : nil
+        } else {
+            let code = ReapUnixLocked()
+            code == nil ? nil : SdkObservedExit(code)
+        }
+        if observed != nil { PublishExitLocked(observed) }
+        return exit
     }
 
-    private func PublishExitLocked(code int32) {
-        if exitCode != nil { return }
+    private func PublishExitLocked(observed SdkObservedExit) {
+        if exit != nil { return }
         signal?.Record()
-        exitCode = code
-        let _ = result.TrySetResult(code)
+        exit = observed
+        let _ = result.TrySetResult(observed)
         if watchFinished { process?.Dispose() }
     }
 
     private func ObserveExit() {
         try {
             if let handle = process {
-                let code = SdkWindowsStdio.WaitForExit(handle)
-                lock gate { PublishExitLocked(code) }
+                SdkWindowsStdio.WaitForExit(handle)
+                lock gate { if exit == nil { PublishExitLocked(SdkWindowsStdio.ReadExit(handle)) } }
             } else {
                 ObserveUnixExit()
             }
@@ -87,7 +94,7 @@ internal class SdkChildExit {
         } finally {
             lock gate {
                 watchFinished = true
-                if exitCode != nil { process?.Dispose() }
+                if exit != nil { process?.Dispose() }
             }
         }
     }
@@ -105,7 +112,11 @@ internal class SdkChildExit {
                 if error != 4 { throw Win32Exception(error, "Could not observe the runtime process.") }
             }
         } finally { Marshal.FreeHGlobal(info) }
-        lock gate { let _ = ProbeExitLocked() }
+        lock gate {
+            if exit != nil { return }
+            try { PublishExitLocked(SdkObservedExit(ReapUnixLocked())) }
+            catch (error Win32Exception) { PublishExitLocked(SdkObservedExit(nil, error)) }
+        }
     }
 
     private func ReapUnixLocked() int32? {

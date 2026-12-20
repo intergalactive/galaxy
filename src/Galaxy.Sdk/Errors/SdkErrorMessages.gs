@@ -27,14 +27,23 @@ internal shared class SdkErrorMessages {
             InterfaceStrings.Format(StringKeys.S16_007, []StringSlot{min, max, StringSlot("n", version)})
     }
 
-    internal func RuntimeExited(code int32) string ->
-        InterfaceStrings.Format(StringKeys.S16_024, []StringSlot{StringSlot("n", code.ToString(CultureInfo.InvariantCulture))})
+    internal func RuntimeExited(code int32?) string ->
+        InterfaceStrings.Format(StringKeys.S16_024, []StringSlot{StringSlot("n", code?.ToString(CultureInfo.InvariantCulture) ?? "unknown")})
 
-    internal func ReadinessTimedOut(stdout string, stderr string) GalaxyStartupException ->
+    internal func StartupTimedOut(stdout string, stderr string) GalaxyStartupException ->
         GalaxyStartupException(InterfaceStrings.Format(StringKeys.S16_025) +
             (stdout.Length == 0 ? "" : "\nstdout:\n" + stdout) + (stderr.Length == 0 ? "" : "\nstderr:\n" + stderr))
 
     internal func ConnectTimedOut() GalaxyStartupException -> GalaxyStartupException(InterfaceStrings.Format(StringKeys.S16_026))
+
+    internal func CannotStart(error Exception) GalaxyStartupException ->
+        GalaxyStartupException(InterfaceStrings.Format(StringKeys.S16_032, []StringSlot{StringSlot("error", error.Message)}), error)
+
+    internal func CannotConnect(error Exception) GalaxyStartupException ->
+        GalaxyStartupException(InterfaceStrings.Format(StringKeys.S16_033, []StringSlot{StringSlot("error", error.Message)}), error)
+
+    internal func PreviousRuntimeStillOwned() GalaxyStartupException ->
+        GalaxyStartupException(InterfaceStrings.Format(StringKeys.S16_034))
 
     internal func StartupClosed() GalaxyStartupException -> GalaxyStartupException(InterfaceStrings.Format(StringKeys.S16_008))
 

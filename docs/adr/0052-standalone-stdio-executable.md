@@ -36,7 +36,7 @@ work. An embedded host must not inherit the executable's exit policy.
   diagnostic slice and use native process exit at the five-second deadline
   without changing inherited stream modes or waiting for pending I/O.
   The in-process host has no process-exit deadline.
-- Reserve the final 100 ms for S01-011: delivery is guaranteed with writable stderr and best-effort with a full pipe.
+- S01-011 delivery is guaranteed when stderr is writable and the handoff runs within the reserved final 100 ms; if teardown is starved past that window, or the pipe is full, delivery is best-effort and the exit deadline wins.
 - On Linux, both .NET 11 CoreCLR and NativeAOT raise an inherited 1,024 soft
   limit to the hard limit (524,288 on the test host). Do not set it again.
   On macOS, read the current limits and raise only if below the target;

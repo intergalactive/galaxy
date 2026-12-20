@@ -32,10 +32,12 @@ internal unsafe sealed class ProcessSignals : IDisposable {
     private let clock TimeProvider
     private let closeWait Func[Task, int64, TimeSpan, bool]?
     private let completed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-    private let expired TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private let closeArrived TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private var closeCutoff ShutdownCutoff?
     private var requested int32
     internal prop Requested bool -> Volatile.Read(in requested) != 0
-    internal prop CloseExpired Task -> expired.Task
+    internal prop CloseCutoff ShutdownCutoff? -> Volatile.Read(in closeCutoff)
+    internal prop CloseArrival Task -> closeArrived.Task
 
     internal init(clock TimeProvider, closeWait Func[Task, int64, TimeSpan, bool]? = nil) {
         this.clock = clock
@@ -70,9 +72,11 @@ internal unsafe sealed class ProcessSignals : IDisposable {
             Volatile.Write(ref requested, 1)
             return 1
         }
-        let started = clock.GetTimestamp()
+        let candidate = ShutdownCutoff(clock.GetTimestamp(), CloseBudget)
+        let cutoff = Interlocked.CompareExchange(ref closeCutoff, candidate, nil) ?? candidate
         Volatile.Write(ref requested, 1)
-        if !WaitForShutdown(started) { let _ = expired.TrySetResult() }
+        let _ = closeArrived.TrySetResult()
+        let _ = WaitForShutdown(cutoff.Started)
         return 1
     }
 

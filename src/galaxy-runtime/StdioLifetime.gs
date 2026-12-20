@@ -4,6 +4,7 @@ import Galaxy.Base.Concurrency
 import Galaxy.Base.Protocol
 import Galaxy.Runtime.Core
 import System
+import System.Collections.Generic
 import System.IO
 import System.Threading
 import System.Threading.Tasks
@@ -44,7 +45,7 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
             Volatile.Write(ref stopped, 1)
         }
 
-        let shutdown = StandaloneShutdown(runtime, clock, reply, signals.CloseExpired)
+        let shutdown = StandaloneShutdown(runtime, clock, reply, signals)
         let (drained, serverStopped, hostStopped) = shutdown.RunAsync(serverId, connectionId).Result
         if !reply.HasArrived {
             failure ??= Volatile.Read(in writeError)
@@ -145,6 +146,13 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
     private func IoFailure(error Exception) WrapperDiagnostic -> WrapperDiagnostic("S01-020", "error", error.Message)
 }
 
+internal sealed class ShutdownCutoff(started int64, budget TimeSpan) {
+    internal let Started int64 = started
+    internal let Budget TimeSpan = budget
+    internal func Remaining(clock TimeProvider, now int64) TimeSpan ->
+        Budget - clock.GetElapsedTime(Started, now)
+}
+
 internal sealed class ShutdownReply {
     shared {
         internal let ExitBudget TimeSpan = TimeSpan.FromSeconds(5)
@@ -152,28 +160,27 @@ internal sealed class ShutdownReply {
         internal prop TeardownBudget TimeSpan -> ExitBudget - DiagnosticDeliveryBudget
     }
     private let arrived TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-    private var timestamp int64
-    private var published int32
-    internal prop HasArrived bool -> Volatile.Read(in published) != 0
+    private var cutoff ShutdownCutoff?
+    internal prop HasArrived bool -> Cutoff != nil
     internal prop Arrival Task -> arrived.Task
-    internal prop Timestamp int64 -> Volatile.Read(in timestamp)
+    internal prop Cutoff ShutdownCutoff? -> Volatile.Read(in cutoff)
+    internal prop Timestamp int64 -> Cutoff!!.Started
 
     internal func Mark(value int64) {
-        Volatile.Write(ref timestamp, value)
-        Volatile.Write(ref published, 1)
+        Volatile.Write(ref cutoff, ShutdownCutoff(value, TeardownBudget))
         arrived.SetResult()
     }
 }
 
-internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimeProvider, reply ShutdownReply, closeExpired Task) {
+internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimeProvider, reply ShutdownReply, signals ProcessSignals) {
     private let closeBudget TimeSpan = TimeSpan.FromSeconds(30)
 
     internal async func RunAsync(serverId uint32, connectionId uint32) Task[(bool, bool, bool)] {
         let drained = connectionId == 0U || await DrainAsync(connectionId).ConfigureAwait(false)
         // The core runs the shared server attempt on its worker and applies the ordinary 30 s + 5 s budget.
-        let stopping = runtime.ServerShutdownAsync(serverId)
+        let stopping = WaitAsync(runtime.ServerShutdownAsync(serverId))
         WrapperProbe.ServerShutdownArmed()
-        let stopped = await WaitAsync(stopping).ConfigureAwait(false)
+        let stopped = await stopping.ConfigureAwait(false)
         if !stopped { let _ = runtime.ServerBeginShutdown(serverId) }
         let finalizing = WaitAsync(StartFinalizer(serverId))
         WrapperProbe.HostShutdownWaitStarted()
@@ -185,11 +192,10 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
         let started = clock.GetTimestamp()
         for var attempt = 0; attempt < 30; attempt++ {
             let available = closeBudget - clock.GetElapsedTime(started)
-            if available <= TimeSpan.Zero || closeExpired.IsCompleted { break }
+            if available <= TimeSpan.Zero || TeardownTimeLeft() <= TimeSpan.Zero { break }
             let interval = uint32(Math.Clamp(Math.Ceiling(available.TotalMilliseconds), 1.0, 1000.0))
             let close = WrapperProbe.CloseConnectionAsync(runtime, connectionId, interval, clock)
             if await WaitAsync(close).ConfigureAwait(false) { return true }
-            if reply.HasArrived && TeardownTimeLeft() <= TimeSpan.Zero { break }
         }
         return false
     }
@@ -208,40 +214,42 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
     private func FinalizeHost(serverId uint32, completion TaskCompletionSource[bool]) {
         try {
             let stopped = WrapperProbe.FinalizeHostAsync(runtime, serverId).Result
-            completion.SetResult(stopped && (!reply.HasArrived || TeardownTimeLeft() >= TimeSpan.Zero))
+            completion.SetResult(stopped && TeardownTimeLeft() >= TimeSpan.Zero)
         } catch (Exception) { completion.SetResult(false) }
     }
 
     private async func WaitAsync(work Task[bool]) Task[bool] {
         try {
-            if !reply.HasArrived && !work.IsCompleted {
-                let finished = await WorkWonAsync(work, reply.Arrival).ConfigureAwait(false)
-                if finished { return await work.ConfigureAwait(false) }
+            for {
+                let close = signals.CloseCutoff
+                let flushed = reply.Cutoff
+                let cutoff = EarlierCutoff(close, flushed)
+                let expired = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+                using let timer = if cutoff != nil {
+                    BudgetDeadline(clock, cutoff.Started, cutoff.Budget, () -> { let _ = expired.TrySetResult() })
+                } else { nil }
+                timer?.Arm()
+                let pending = List[Task]{expired.Task}
+                if close == nil { pending.Add(signals.CloseArrival) }
+                if flushed == nil { pending.Add(reply.Arrival) }
+                pending.Add(work)
+                let winner = await Task.WhenAny(pending).ConfigureAwait(false)
+                if Object.ReferenceEquals(winner, expired.Task) { return false }
+                if Object.ReferenceEquals(winner, work) { return await work.ConfigureAwait(false) }
+                // A newly published cutoff may be earlier than the one we armed.
             }
-            if work.IsCompleted {
-                return await work.ConfigureAwait(false)
-            }
-            if closeExpired.IsCompleted { return false }
-            return await WaitBeforeReplyDeadlineAsync(work).ConfigureAwait(false)
         } catch (Exception) {
             return false
         }
     }
 
-    private async func WaitBeforeReplyDeadlineAsync(work Task[bool]) Task[bool] {
-        let expired = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        using let cutoff = BudgetDeadline(clock, reply.Timestamp, ShutdownReply.TeardownBudget, () -> { let _ = expired.TrySetResult() })
-        cutoff.Arm()
-        let finished = await WorkWonAsync(work, expired.Task).ConfigureAwait(false)
-        if !finished { return false }
-        return await work.ConfigureAwait(false)
+    private func EarlierCutoff(close ShutdownCutoff?, flushed ShutdownCutoff?) ShutdownCutoff? {
+        if close == nil { return flushed }
+        if flushed == nil { return close }
+        let now = clock.GetTimestamp()
+        return if close.Remaining(clock, now) <= flushed.Remaining(clock, now) { close } else { flushed }
     }
 
-    private async func WorkWonAsync(work Task, signal Task) Task[bool] {
-        let winner = await Task.WhenAny(work, signal, closeExpired).ConfigureAwait(false)
-        await winner.ConfigureAwait(false)
-        return Object.ReferenceEquals(winner, work)
-    }
-
-    private func TeardownTimeLeft() TimeSpan -> ShutdownReply.TeardownBudget - clock.GetElapsedTime(reply.Timestamp)
+    private func TeardownTimeLeft() TimeSpan ->
+        EarlierCutoff(signals.CloseCutoff, reply.Cutoff)?.Remaining(clock, clock.GetTimestamp()) ?? TimeSpan.MaxValue
 }

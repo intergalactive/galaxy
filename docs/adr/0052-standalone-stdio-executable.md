@@ -104,7 +104,8 @@ for teardown. Windows can terminate the process on callback return, so
 cleanup after Close is bounded, not guaranteed. Ctrl-C and Ctrl-Break still
 return immediately and do not impose a Close deadline.
 
-The Windows tests dispatch Close through the handler's managed entry
-point: `GenerateConsoleCtrlEvent` cannot send Close. The idle test checks
-the executable's own zero exit status, not the exit status Windows chooses
-if it terminates the process first.
+CI exercises the Close dispatch path through its managed entry point,
+not the native Close callback registration: `GenerateConsoleCtrlEvent`
+cannot send Close. The idle test checks the executable's own zero exit
+status, not the exit status Windows chooses if it terminates the process
+first.

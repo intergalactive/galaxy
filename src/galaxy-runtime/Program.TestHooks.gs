@@ -70,8 +70,9 @@ internal shared class WrapperProbe {
         using let deadline = BudgetDeadline(clock, started, budget,
             () -> { let _ = timedOut.TrySetResult(clock.GetElapsedTime(started)) })
         deadline.Arm()
+        let race = Task.WhenAny(timedOut.Task, completed)
         Stage("close-armed")
-        let winner = Task.WhenAny(completed, timedOut.Task).GetAwaiter().GetResult()
+        let winner = race.GetAwaiter().GetResult()
         if Object.ReferenceEquals(winner, completed) { return true }
         let elapsed = timedOut.Task.Result.TotalMilliseconds.ToString(CultureInfo.InvariantCulture)
         Stage("close-expired:$elapsed")
@@ -179,7 +180,9 @@ internal shared class WrapperProbe {
                     return Task.CompletedTask
                 }
                 let completion = TaskCompletionSource()
-                let _ = token.UnsafeRegister((_) -> Stage("dispose-cancelled"), nil)
+                let _ = token.UnsafeRegister((_) -> {
+                    if Volatile.Read(in simulatingClose) == 0 { Stage("dispose-cancelled") }
+                }, nil)
                 StageWhenReady("dispose", ref disposerReady)
                 return completion.Task
             })

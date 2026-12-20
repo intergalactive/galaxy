@@ -23,7 +23,8 @@ internal class SdkStdioChild : ISdkStdioChild {
     public func TakeError() Stream -> Interlocked.Exchange(ref error, nil) ??
         throw InvalidOperationException("The runtime stderr stream is no longer owned by the child.")
     internal prop StopFailure Exception? -> stopFailure
-    public func WatchExit() Task[int32] -> (lifetime ??= SdkChildExit(Id, process)).Completion
+    public func WatchExit(signal SdkChildExitSignal? = nil) Task[int32] ->
+        (lifetime ??= SdkChildExit(Id, process, signal)).Completion
     public func TryGetExitCode() int32? -> lifetime!!.TryGetExitCode()
     public func Kill(force bool) { lifetime!!.Kill(force) }
 
@@ -36,7 +37,8 @@ internal class SdkStdioChild : ISdkStdioChild {
     }
 
     shared {
-        internal func Start(launch SdkProcessLaunch, beforeWindowsDuplicate Action? = nil) SdkStdioChild {
+        internal func Start(launch SdkProcessLaunch, beforeWindowsDuplicate Action? = nil,
+                            ignoreInput bool = false) SdkStdioChild {
             let windows = OptionCollections.WindowsEnvironment
             var input AnonymousPipeServerStream? = nil
             var output AnonymousPipeServerStream? = nil
@@ -60,9 +62,10 @@ internal class SdkStdioChild : ISdkStdioChild {
                     pid = launch.SpawnUnix(ChildFd(stdout), ChildFd(stderr), ChildFd(stdin), keySource: key)
                 }
                 stdin.DisposeLocalCopyOfClientHandle()
+                if ignoreInput { stdin.Dispose() }
                 stdout.DisposeLocalCopyOfClientHandle()
                 stderr.DisposeLocalCopyOfClientHandle()
-                return SdkStdioChild(pid, stdin, stdout, stderr, process)
+                return SdkStdioChild(pid, ignoreInput ? Stream.Null : stdin, stdout, stderr, process)
             } catch (Exception) {
                 try {
                     let _ = TryStop(pid, process)

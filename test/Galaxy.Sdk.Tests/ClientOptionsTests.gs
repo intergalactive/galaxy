@@ -307,6 +307,7 @@ public class ClientOptionsTests {
     @InlineData("8080", "localhost", 8080)
     @InlineData("h:1", "h", 1)
     @InlineData("[::1]:8080", "::1", 8080)
+    @InlineData("http://h:1", "h", 1)
     @InlineData("[fe80::1%my-interface]:8080", "fe80::1%my-interface", 8080)
     @InlineData("http://h:65535", "h", 65535)
     public func ExternalConnectionParsesTheP02AddressForms(url string, host string, port int32) {

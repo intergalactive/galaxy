@@ -30,6 +30,12 @@ internal shared class SdkErrorMessages {
     internal func RuntimeExited(code int32) string ->
         InterfaceStrings.Format(StringKeys.S16_024, []StringSlot{StringSlot("n", code.ToString(CultureInfo.InvariantCulture))})
 
+    internal func ReadinessTimedOut(stdout string, stderr string) GalaxyStartupException ->
+        GalaxyStartupException(InterfaceStrings.Format(StringKeys.S16_025) +
+            (stdout.Length == 0 ? "" : "\nstdout:\n" + stdout) + (stderr.Length == 0 ? "" : "\nstderr:\n" + stderr))
+
+    internal func ConnectTimedOut() GalaxyStartupException -> GalaxyStartupException(InterfaceStrings.Format(StringKeys.S16_026))
+
     internal func StartupClosed() GalaxyStartupException -> GalaxyStartupException(InterfaceStrings.Format(StringKeys.S16_008))
 
     internal func InitializationInterrupted() GalaxyStartupException -> GalaxyStartupException(InterfaceStrings.Format(StringKeys.S16_009))

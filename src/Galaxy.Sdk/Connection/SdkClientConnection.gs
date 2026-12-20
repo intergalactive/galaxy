@@ -4,56 +4,136 @@ import Galaxy.Base.Protocol
 import Microsoft.Extensions.Logging
 import System
 import System.Collections.Generic
+import System.IO
 import System.IO.Pipelines
+import System.Net.Sockets
 import System.Runtime.ExceptionServices
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
 internal class SdkClientConnection {
-    private let child ISdkStdioChild
+    private let child ISdkStdioChild?
+    private let connectionToken string?
     private let clock TimeProvider
+    private let exitSignal SdkChildExitSignal?
     private let stop CancellationTokenSource = CancellationTokenSource()
-    private let stderr SdkStderrPump
     private let diagnostics SdkStderrDiagnostics
     private let drain Lazy[Task]
     private let cleanup Lazy[Task]
-    private let engine Task
+    private var engine Task = Task.CompletedTask
+    private var socket Socket?
+    private var rpc SdkRpcRequests?
     private let stopGate object = Object()
     private var stopAttempt SdkConnectionStop?
     private var rpcStopped bool
-    internal prop Rpc SdkRpcRequests { get; }
+    private var startupProbeFailure Exception?
+    internal prop Rpc SdkRpcRequests -> rpc!!
     internal let Exit Task[int32]
-    internal prop StartupInterrupted bool -> child.TryGetExitCode() != nil || Exit.IsCompleted || Rpc.ClosedError != nil
+    internal prop StartupInterrupted bool -> ProbeStartupExitCode() != nil || Exit.IsCompleted || Rpc.ClosedError != nil
+    internal prop HasLiveChild bool -> child != nil && !HasExited
     internal prop HasExited bool {
         get {
-            try { return child.TryGetExitCode() != nil }
+            try { return child?.TryGetExitCode() != nil }
             catch (Exception) { return false }
         }
     }
 
-    internal init(child ISdkStdioChild, framing RuntimeFraming, clock TimeProvider, logger ILogger?,
-                  dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?],
-                  notify Action[string, JsonElement?],
-                  echo Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]?,
-                  recordWriteLoss Action[Exception]) {
+    internal init(child ISdkStdioChild?, kind RuntimeConnectionKind, clock TimeProvider, logger ILogger?,
+                  echo Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]?, connectionToken string? = nil) {
         this.child = child
         this.clock = clock
-        let input = PipeReader.Create(child.Output, StreamPipeReaderOptions(leaveOpen: true))
-        let output = PipeWriter.Create(child.Input, StreamPipeWriterOptions(leaveOpen: true))
-        diagnostics = SdkStderrDiagnostics(echo)
-        Rpc = SdkRpcRequests(SdkJsonTransport(input, output,
+        this.connectionToken = connectionToken
+        diagnostics = SdkStderrDiagnostics(echo, tailOnly: child == nil, connectionToken: connectionToken)
+        if child != nil {
+            let stderr = SdkStderrPump(child.TakeError(), diagnostics.EchoAsync, clock, logger, diagnostics.Capture,
+                diagnostics.CompleteCapture)
+            drain = Lazy[Task](stderr.FinishAtExitAsync)
+            exitSignal = kind == RuntimeConnectionKind.Tcp ? SdkChildExitSignal(clock) : nil
+            Exit = child.WatchExit(exitSignal)
+            Exit.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {
+                if Exit.Status == TaskStatus.RanToCompletion {
+                    Interlocked.CompareExchange(ref rpc, nil, nil)?.SuppressWrites()
+                    if kind == RuntimeConnectionKind.Tcp { Observe(drain.Value) }
+                }
+            })
+        } else {
+            drain = Lazy[Task](() -> Task.CompletedTask)
+            Exit = neverExited
+        }
+        cleanup = Lazy[Task](DisposeConnectionAsync)
+    }
+
+    internal func AttachRpc(framing RuntimeFraming, logger ILogger?,
+                            dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?],
+                            notify Action[string, JsonElement?], recordWriteLoss Action[Exception]) {
+        let network = socket == nil ? nil : NetworkStream(socket, ownsSocket: false)
+        let input = PipeReader.Create(network ?? child!!.Output, StreamPipeReaderOptions(leaveOpen: network == nil))
+        let output = PipeWriter.Create(network ?? child!!.Input, StreamPipeWriterOptions(leaveOpen: true))
+        let requests = SdkRpcRequests(SdkJsonTransport(input, output,
             framing == RuntimeFraming.Ndjson ? FramingKind.Ndjson : FramingKind.ContentLength),
             dispatch, logger: logger, notify: notify, childExited: () -> HasExited, clock: clock,
             describeWriteLoss: DescribeWriteLoss, recordWriteLoss: recordWriteLoss)
-        stderr = SdkStderrPump(child.TakeError(), diagnostics.EchoAsync, clock, logger, diagnostics.Capture)
-        drain = Lazy[Task](stderr.FinishAtExitAsync)
-        cleanup = Lazy[Task](DisposeConnectionAsync)
-        Exit = child.WatchExit()
-        Exit.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {
-            if Exit.Status == TaskStatus.RanToCompletion { Rpc.SuppressWrites() }
-        })
+        let _ = Interlocked.Exchange(ref rpc, requests)
+        if Exit.Status == TaskStatus.RanToCompletion { requests.SuppressWrites() }
         engine = RunEngineAsync(input, output)
+    }
+
+    internal async func OpenTcpAsync(address RuntimeAddress?, bindHost string?, connect Func[Socket, string, int32, Task],
+                                    token CancellationToken) Task {
+        var target = address
+        if target == nil {
+            let port = await WaitForReadinessAsync(token).ConfigureAwait(false)
+            target = RuntimeAddress.OwnedTcp(port, bindHost)
+        }
+        await OpenSocketAsync(target, connect, token).ConfigureAwait(false)
+    }
+
+    private async func OpenSocketAsync(target RuntimeAddress, connect Func[Socket, string, int32, Task],
+                                      token CancellationToken) Task {
+        token.ThrowIfCancellationRequested()
+        let connection = Socket(SocketType.Stream, ProtocolType.Tcp)
+        socket = connection
+        let race = SdkTcpStartupRace(clock, SdkTimeouts.TransportConnectMilliseconds, token, exitSignal)
+        let connecting = ConnectAsync(connect, connection, target, race)
+        Observe(connecting)
+        let result = await race.WaitAsync().ConfigureAwait(false)
+        if result.Signal == SdkTcpStartupSignal.Deadline { throw SdkErrorMessages.ConnectTimedOut() }
+        await CheckTcpStartupSignalAsync(result.Signal, token).ConfigureAwait(false)
+        if let error = result.Failure?.SourceException as SocketException {
+            throw GalaxyStartupException("Could not connect to the runtime.", error)
+        }
+        result.Failure?.Throw()
+    }
+
+    private async func ConnectAsync(connect Func[Socket, string, int32, Task],
+                                   connection Socket, address RuntimeAddress, race SdkTcpStartupRace) Task {
+        let failure = await CaptureFailureAsync(InvokeDial(connect, connection, address)).ConfigureAwait(false)
+        race.Connected(failure)
+    }
+
+    private func InvokeDial(connect Func[Socket, string, int32, Task], connection Socket, address RuntimeAddress) Task {
+        try { return connect.Invoke(connection, address.Host, address.Port) }
+        catch (error Exception) { return Task.FromException(error) }
+    }
+
+    private async func WaitForReadinessAsync(token CancellationToken) Task[int32] {
+        let race = SdkTcpStartupRace(clock, SdkTimeouts.ReadinessLineMilliseconds, token, exitSignal)
+        let readiness = SdkTcpReadiness(child!!.Output, connectionToken, race.Ready)
+        let result = await race.WaitAsync().ConfigureAwait(false)
+        if result.Signal == SdkTcpStartupSignal.Deadline {
+            throw SdkErrorMessages.ReadinessTimedOut(readiness.ReadTail(), diagnostics.Read(tailOnly: true))
+        }
+        await CheckTcpStartupSignalAsync(result.Signal, token).ConfigureAwait(false)
+        return result.Port
+    }
+
+    private async func CheckTcpStartupSignalAsync(signal SdkTcpStartupSignal, token CancellationToken) Task {
+        if signal == SdkTcpStartupSignal.Cancelled { throw OperationCanceledException(token) }
+        if signal != SdkTcpStartupSignal.Exited { return }
+        let failure = await CaptureFailureAsync(Exit).ConfigureAwait(false)
+        let code = failure == nil ? await Exit.ConfigureAwait(false) : -1
+        await ThrowRuntimeExitAsync(code, failure?.SourceException).ConfigureAwait(false)
     }
 
     internal async func StartupCallAsync(method string, parameters JsonElement?, token CancellationToken) Task[JsonElement] {
@@ -78,23 +158,47 @@ internal class SdkClientConnection {
 
     internal async func CheckStartupAsync(token CancellationToken) Task {
         token.ThrowIfCancellationRequested()
+        await CheckChildStartupAsync(Rpc.ClosedError != nil, token).ConfigureAwait(false)
+        if Rpc.ClosedError != nil { throw SdkErrorMessages.StartupClosed() }
+    }
+
+    private func ProbeStartupExitCode() int32? {
+        if startupProbeFailure != nil { return -1 }
+        try { return child?.TryGetExitCode() }
+        catch (error Exception) {
+            // The readiness fence only reports interruption; keep the cause for the async startup check.
+            startupProbeFailure = error
+            return -1
+        }
+    }
+
+    private async func CheckChildStartupAsync(closed bool, token CancellationToken) Task {
+        if child == nil { return }
         // The child's stdio EOF and native process exit are independent signals.
         // Briefly arbitrate a transport failure so a launch refusal can report stderr.
-        var exited = child.TryGetExitCode()
-        if exited == nil && Rpc.ClosedError != nil && !Exit.IsCompleted {
+        var exited = ProbeStartupExitCode()
+        if exited == nil && closed && !Exit.IsCompleted {
             await ArbitrateExitAsync(token).ConfigureAwait(false)
-            exited = child.TryGetExitCode()
+            exited = ProbeStartupExitCode()
         }
-        let closed = Rpc.ClosedError != nil
-        if exited == nil && (closed || Exit.IsCompleted) { exited = child.TryGetExitCode() }
+        if exited == nil && (closed || Exit.IsCompleted) { exited = ProbeStartupExitCode() }
+        var cause = startupProbeFailure
+        if exited == nil && Exit.IsFaulted {
+            let failure = await CaptureFailureAsync(Exit).ConfigureAwait(false)
+            cause = failure?.SourceException
+            exited = -1
+        }
+        token.ThrowIfCancellationRequested()
         if let code = exited {
-            let _ = await CaptureFailureAsync(drain.Value).ConfigureAwait(false)
-            let message = SdkErrorMessages.RuntimeExited(code)
-            let captured = diagnostics.Read()
-            throw GalaxyStartupException(captured.Length == 0 ? message : message + "\n" + captured)
+            await ThrowRuntimeExitAsync(code, cause).ConfigureAwait(false)
         }
-        if closed { throw SdkErrorMessages.StartupClosed() }
-        if Exit.IsFaulted { let _ = await Exit.ConfigureAwait(false) }
+    }
+
+    private async func ThrowRuntimeExitAsync(code int32, cause Exception?) Task {
+        let _ = await CaptureFailureAsync(drain.Value).ConfigureAwait(false)
+        let message = SdkErrorMessages.RuntimeExited(code)
+        let captured = diagnostics.Read()
+        throw GalaxyStartupException(captured.Length == 0 ? message : message + "\n" + captured, cause)
     }
 
     internal func ActiveStop() SdkConnectionStop? {
@@ -131,7 +235,7 @@ internal class SdkClientConnection {
     internal func CompleteStartup() { diagnostics.KeepTailOnly() }
 
     internal func DescribeLoss(cause Exception?) Exception {
-        if cause is SdkStdioTransportException { return cause }
+        if cause is SdkTransportWriteException { return cause }
         let captured = diagnostics.Read()
         let message = cause?.Message ?? "The runtime connection closed."
         if captured.Length == 0 && cause != nil { return cause }
@@ -140,8 +244,8 @@ internal class SdkClientConnection {
 
     private func DescribeWriteLoss(cause Exception) Exception {
         let captured = diagnostics.Read()
-        let message = "Writing to runtime stdin failed: " + cause.Message
-        return SdkStdioTransportException(captured.Length == 0 ? message : message + "\n" + captured, cause)
+        let message = (socket == nil ? "Writing to runtime stdin failed: " : "Writing to the runtime socket failed: ") + cause.Message
+        return SdkTransportWriteException(captured.Length == 0 ? message : message + "\n" + captured, cause)
     }
 
     private async func ArbitrateExitAsync(token CancellationToken) Task {
@@ -153,14 +257,14 @@ internal class SdkClientConnection {
     private func CloseRpc() {
         if !rpcStopped {
             rpcStopped = true
-            Rpc.SuppressWrites()
+            rpc?.SuppressWrites()
             stop.Cancel()
         }
     }
 
     private async func KillAndWaitAsync(force bool, errors List[Exception]) Task {
-        if HasExited { return }
-        try { child.Kill(force) }
+        if !HasLiveChild { return }
+        try { child!!.Kill(force) }
         catch (error Exception) { errors.Add(error) }
         let failure = await WaitForExitAsync(SdkTimeouts.KilledProcessExitMilliseconds).ConfigureAwait(false)
         if failure is TimeoutException {
@@ -176,25 +280,31 @@ internal class SdkClientConnection {
     private async func StopAttemptAsync(graceful bool) Task[IReadOnlyList[Exception]] {
         let errors = List[Exception]()
         if graceful {
-            if !HasExited && !Rpc.Termination.IsCompleted {
+            if HasLiveChild && rpc?.Termination.IsCompleted == false {
                 AddFailure(errors, await CaptureFailureAsync(
                     Rpc.CallAsync("runtime.shutdown", nil, CancellationToken.None, SdkTimeouts.RuntimeShutdownMilliseconds))
                     .ConfigureAwait(false))
             }
             TryCloseRpc(errors)
-            try { child.Input.Dispose() }
+            try { if socket == nil { child?.Input.Dispose() } }
             catch (error Exception) { errors.Add(error) }
-            if !HasExited {
+            if let connection = socket {
+                if !HasExited {
+                    AddFailure(errors, await CaptureFailureAsync(SdkTcpSocket.CloseAsync(connection, engine, Exit, clock)).ConfigureAwait(false))
+                } else { connection.Dispose() }
+            }
+            if HasLiveChild {
                 let failure = await WaitForExitAsync(SdkTimeouts.ProcessExitMilliseconds).ConfigureAwait(false)
                 if failure != nil && !(failure is TimeoutException) { errors.Add(failure) }
             }
         } else {
             TryCloseRpc(errors)
+            socket?.Dispose()
         }
         await KillAndWaitAsync(!graceful, errors).ConfigureAwait(false)
         AddFailure(errors, await CaptureFailureAsync(cleanup.Value).ConfigureAwait(false))
         // A claimed write loss publishes termination only after recording the error.
-        if Rpc.ClosedError is SdkStdioTransportException { let _ = await Rpc.Termination.ConfigureAwait(false) }
+        if rpc?.ClosedError is SdkTransportWriteException { let _ = await Rpc.Termination.ConfigureAwait(false) }
         return errors.AsReadOnly()
     }
 
@@ -209,7 +319,7 @@ internal class SdkClientConnection {
 
     private async func DisposeConnectionAsync() Task {
         var failure = await CaptureFailureAsync(drain.Value).ConfigureAwait(false)
-        try { child.Dispose() }
+        try { child?.Dispose() }
         catch (error Exception) { failure ??= ExceptionDispatchInfo.Capture(error) }
         finally {
             stop.Dispose()
@@ -229,6 +339,8 @@ internal class SdkClientConnection {
     }
 
     shared {
+        private let neverExited Task[int32] = TaskCompletionSource[int32]().Task
+
         internal async func CaptureFailureAsync(task Task) Task[ExceptionDispatchInfo?] {
             try { await task.ConfigureAwait(false) }
             catch (error Exception) { return ExceptionDispatchInfo.Capture(error) }
@@ -242,6 +354,6 @@ internal class SdkClientConnection {
     }
 }
 
-internal class SdkStdioTransportException : GalaxyError {
+internal class SdkTransportWriteException : GalaxyError {
     internal init(message string, cause Exception) : base(message, cause) { }
 }

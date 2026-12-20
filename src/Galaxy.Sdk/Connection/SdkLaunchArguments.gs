@@ -5,6 +5,15 @@ import System.Collections.Generic
 import System.Globalization
 
 internal shared class SdkLaunchArguments {
+    internal func KeyDescriptor(configuration ClientConfiguration) int32? {
+        let store = configuration.Options.SecretStore
+        let key = store?.Key
+        if store?.Kind == SecretStoreKind.EncryptedFile && key?.Kind == SecretStoreKeyKind.FileDescriptor {
+            return key?.FileDescriptor
+        }
+        return nil
+    }
+
     internal func BuildStdio(configuration ClientConfiguration) []string {
         let connection = configuration.Connection
         if connection.Kind != RuntimeConnectionKind.Stdio {
@@ -32,6 +41,10 @@ internal shared class SdkLaunchArguments {
             case SecretStoreKind.EncryptedFile: "encrypted-file"
             default: throw InvalidOperationException("Invalid secret store.")
         })
+        if let fd = KeyDescriptor(configuration) {
+            tokens.Add("--secret-store-key")
+            tokens.Add("fd:" + fd.ToString(CultureInfo.InvariantCulture))
+        }
         if let mode = options.ProxyMode {
             tokens.Add("--proxy-mode")
             tokens.Add(mode == ProxyMode.Ambient ? "ambient" : "environment")

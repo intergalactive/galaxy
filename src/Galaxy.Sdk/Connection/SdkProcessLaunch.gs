@@ -1,5 +1,6 @@
 package Galaxy.Sdk
 
+import Galaxy.Base.Strings
 import Galaxy.ProcessSupport
 import Microsoft.Win32.SafeHandles
 import System
@@ -13,12 +14,15 @@ import System.Text
 
 internal class SdkProcessLaunch {
     private let argv List[string] = List[string]()
+    private let keyFd int32?
     internal prop StartInfo ProcessStartInfo { get; }
     internal prop WindowsEnvironment IReadOnlyDictionary[string, string]? { get; }
 
     internal init(fileName string, arguments IEnumerable[string], stdio bool,
                   environment IReadOnlyDictionary[string, string]? = nil,
-                  workingDirectory string? = nil, memoryLimit int64? = nil, nativeWindows bool = false) {
+                  workingDirectory string? = nil, memoryLimit int64? = nil, nativeWindows bool = false,
+                  keyFd int32? = nil) {
+        this.keyFd = keyFd
         StartInfo = ProcessStartInfo(fileName)
         StartInfo.UseShellExecute = false
         StartInfo.CreateNoWindow = true
@@ -48,9 +52,16 @@ internal class SdkProcessLaunch {
         }
     }
 
+    internal func PinKeyDescriptor() SafeFileHandle? {
+        guard let fd = keyFd else { return nil }
+        if fd < 3 { throw ArgumentException("The secret-store key descriptor cannot replace child stdio.") }
+        return SafeFileHandle(nint(SdkUnixSpawn.DuplicateCloseOnExec(fd)), true)
+    }
+
     // The launcher supplies live child pipe ends and owns reaping.
     internal func SpawnUnix(stdoutFd int32, stderrFd int32, stdinFd int32 = -1, useLinuxCloseFrom bool = true,
-                            macStdinSource int32 = 0) int32 {
+                            macStdinSource int32 = 0, keySource SafeFileHandle? = nil,
+                            linuxDescriptorDirectory string = "/proc/self/fd") int32 {
         let mac = RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
         if !mac && !RuntimeInformation.IsOSPlatform(OSPlatform.Linux) {
             throw PlatformNotSupportedException()
@@ -84,7 +95,8 @@ internal class SdkProcessLaunch {
                     Check(SdkUnixSpawn.AttrSetFlags(attributes, mac ? int16(0x4002) : int16(2)), "posix_spawnattr_setflags")
                     Check(SdkUnixSpawn.AttrSetGroup(attributes, 0), "posix_spawnattr_setpgroup")
                     let childStdin = stdinCopy?.DangerousGetHandle().ToInt32() ?? (stdinFd >= 0 ? stdinFd : inheritedStdin)
-                    return SpawnWithActions(attributes, arguments, environment, childStdout, childStderr, childStdin, mac, useLinuxCloseFrom)
+                    return SpawnWithActions(attributes, arguments, environment, childStdout, childStderr, childStdin,
+                        mac, useLinuxCloseFrom, keySource, linuxDescriptorDirectory)
                 } finally { let _ = SdkUnixSpawn.AttrDestroy(attributes) }
             } finally { Marshal.FreeHGlobal(attributes) }
         } finally {
@@ -97,7 +109,8 @@ internal class SdkProcessLaunch {
 
     private func SpawnWithActions(attributes nint, arguments SdkNativeStringVector,
                                   environment SdkNativeStringVector, stdoutFd int32, stderrFd int32, stdinFd int32,
-                                  mac bool, useLinuxCloseFrom bool) int32 {
+                                  mac bool, useLinuxCloseFrom bool, keySource SafeFileHandle?,
+                                  linuxDescriptorDirectory string) int32 {
         let actions = Marshal.AllocHGlobal(512)
         try {
             Check(SdkUnixSpawn.ActionsInit(actions), "posix_spawn_file_actions_init")
@@ -110,12 +123,16 @@ internal class SdkProcessLaunch {
                 }
                 Check(SdkUnixSpawn.Dup(actions, stdoutFd, 1), "posix_spawn_file_actions_adddup2")
                 Check(SdkUnixSpawn.Dup(actions, stderrFd, 2), "posix_spawn_file_actions_adddup2")
-                if !mac {
-                    SdkUnixSpawn.CloseLinuxDescriptors(actions, stdoutFd, stderrFd, stdinFd, useLinuxCloseFrom)
+                if let fd = keyFd {
+                    Check(SdkUnixSpawn.Dup(actions, keySource!!.DangerousGetHandle().ToInt32(), fd),
+                        "posix_spawn_file_actions_adddup2")
                 }
                 if StartInfo.WorkingDirectory.Length != 0 {
                     using let directory = SdkNativeStringVector([]string{StartInfo.WorkingDirectory})
                     Check(SdkUnixSpawn.Chdir(actions, directory.First), "posix_spawn_file_actions_addchdir_np")
+                }
+                if !mac {
+                    SdkUnixSpawn.CloseLinuxDescriptors(actions, keyFd, useLinuxCloseFrom, linuxDescriptorDirectory)
                 }
                 Check(SdkUnixSpawn.Spawn(out let pid, arguments.First, actions, attributes,
                     arguments.Pointer, environment.Pointer), "posix_spawn")
@@ -187,7 +204,7 @@ internal shared class SdkUnixSpawn {
             if fd >= 0 { return fd }
             let error = Marshal.GetLastWin32Error()
             if allowMissing && error == BadDescriptor { return -1 }
-            if error != Interrupted { throw Win32Exception(error, "Could not duplicate a child stdio descriptor.") }
+            if error != Interrupted { throw Win32Exception(error, "Could not duplicate a runtime launch descriptor.") }
         }
     }
     internal func CloseMacDescriptor(fd int32) { let _ = MacClose(fd) }
@@ -198,23 +215,38 @@ internal shared class SdkUnixSpawn {
     internal func Spawn(out pid int32, file nint, actions nint, attrs nint, argv nint, envp nint) int32 ->
         mac ? MacSpawn(out pid, file, actions, attrs, argv, envp) : LinuxSpawn(out pid, file, actions, attrs, argv, envp)
 
-    internal func CloseLinuxDescriptors(actions nint, stdoutFd int32, stderrFd int32, stdinFd int32, useCloseFrom bool) {
+    internal func CloseLinuxDescriptors(actions nint, keyFd int32?, useCloseFrom bool, descriptorDirectory string) {
         if useCloseFrom {
             try {
-                CheckCloseAction(LinuxCloseFrom(actions, 3))
+                CheckCloseAction(LinuxCloseFrom(actions, (keyFd ?? 2) + 1))
+                // Close-from covers the upper range; close the lower range without a racy snapshot.
+                if let key = keyFd {
+                    for var fd = key - 1; fd >= 3; fd-- { CheckCloseAction(LinuxClose(actions, fd)) }
+                }
                 return
             } catch (EntryPointNotFoundException) {
-                // Older glibc and musl have addclose but not addclosefrom.
+                // Fall back when libc does not expose a close-from action.
             }
         }
-        if LinuxGetLimit(OpenFileLimit, out let limits) != 0 {
-            throw Win32Exception(Marshal.GetLastWin32Error(), "getrlimit(RLIMIT_NOFILE) failed.")
-        }
+        var bound uint64 = uint64.MaxValue
         if LinuxUsesGlibc() {
-            // Legacy glibc rejects addclose at or above the soft limit, even for an open fd.
-            CloseGlibcDescriptors(actions, DescriptorBound(limits.Current), stdoutFd, stderrFd, stdinFd)
-        } else {
-            CloseMuslDescriptors(actions, DescriptorBound(limits.Maximum))
+            if LinuxGetLimit(OpenFileLimit, out let limits) != 0 {
+                throw Win32Exception(Marshal.GetLastWin32Error(), "getrlimit(RLIMIT_NOFILE) failed.")
+            }
+            bound = uint64(limits.Current)
+        }
+        let descriptors = SnapshotLinuxDescriptors(descriptorDirectory)
+        descriptors.Sort()
+        // Descending order avoids repeatedly relocating musl's private spawn error pipe.
+        for var index = descriptors.Count - 1; index >= 0; index-- {
+            let fd = descriptors[index]
+            if fd == keyFd || !IsLinuxInheritable(fd) { continue }
+            // Legacy glibc rejects even an open descriptor at or above its soft limit.
+            if uint64(fd) >= bound { throw UnclosableDescriptor(fd) }
+            let status = LinuxClose(actions, fd)
+            if status != 0 && (status != BadDescriptor || IsLinuxInheritable(fd)) {
+                throw UnclosableDescriptor(fd, Win32Exception(status))
+            }
         }
     }
 
@@ -227,65 +259,35 @@ internal shared class SdkUnixSpawn {
         }
     }
 
-    private func DescriptorBound(limit nuint) int32 -> int32(Math.Min(uint64(limit), uint64(int32.MaxValue)))
-
-    private func CloseGlibcDescriptors(actions nint, upper int32, stdoutFd int32, stderrFd int32, stdinFd int32) {
-        let descriptors = SnapshotLinuxDescriptors()
-        if descriptors == nil {
-            for var fd = upper - 1; fd >= 3; fd-- {
-                AddLinuxCloseIfInherited(actions, fd, stdoutFd, stderrFd, stdinFd)
-            }
-            return
-        }
-        descriptors.Sort()
-        for var index = descriptors.Count - 1; index >= 0; index-- {
-            let fd = descriptors[index]
-            if fd < upper { AddLinuxCloseIfInherited(actions, fd, stdoutFd, stderrFd, stdinFd) }
-        }
-    }
-
-    private func CloseMuslDescriptors(actions nint, upper int32) {
-        let descriptors = SnapshotLinuxDescriptors() ??
-            throw IOException("Could not enumerate descriptors for Linux SDK child isolation.")
-        descriptors.Sort()
-        // Descending order avoids repeatedly relocating musl's private spawn error pipe.
-        // Include descriptors already open above a subsequently lowered hard limit.
-        for var index = descriptors.Count - 1; index >= 0; index-- {
-            let fd = descriptors[index]
-            if fd < upper { break }
-            CheckCloseAction(LinuxClose(actions, fd))
-        }
-        // A range rather than a snapshot also closes descriptors opened concurrently.
-        for var fd = upper - 1; fd >= 3; fd-- { CheckCloseAction(LinuxClose(actions, fd)) }
-    }
-
-    private func SnapshotLinuxDescriptors() List[int32]? {
+    private func SnapshotLinuxDescriptors(directory string) List[int32] {
         try {
             let descriptors = List[int32]()
-            for path in Directory.GetFileSystemEntries("/proc/self/fd") {
+            for path in Directory.GetFileSystemEntries(directory) {
                 if int32.TryParse(Path.GetFileName(path), NumberStyles.None, CultureInfo.InvariantCulture, out let fd) && fd >= 3 {
                     descriptors.Add(fd)
                 }
             }
             return descriptors
         }
-        catch (IOException) { return nil }
-        catch (UnauthorizedAccessException) { return nil }
+        catch (error IOException) { throw DescriptorListingFailed(error) }
+        catch (error UnauthorizedAccessException) { throw DescriptorListingFailed(error) }
     }
 
-    private func AddLinuxCloseIfInherited(actions nint, fd int32, stdoutFd int32, stderrFd int32, stdinFd int32) {
-        if fd == stdoutFd || fd == stderrFd || fd == stdinFd || !IsLinuxInheritable(fd) { return }
-        let status = LinuxClose(actions, fd)
-        if status == BadDescriptor && !IsLinuxInheritable(fd) { return }
-        CheckCloseAction(status)
-    }
+    private func DescriptorListingFailed(error Exception) GalaxyStartupException ->
+        GalaxyStartupException(InterfaceStrings.Format(StringKeys.S16_030, 1, []StringSlot{}), error)
+
+    private func UnclosableDescriptor(fd int32, error Exception? = nil) GalaxyStartupException ->
+        GalaxyStartupException(InterfaceStrings.Format(StringKeys.S16_030,
+            []StringSlot{StringSlot("n", fd.ToString(CultureInfo.InvariantCulture))}), error)
 
     private func IsLinuxInheritable(fd int32) bool {
-        let flags = LinuxDescriptorFlags(fd, GetDescriptorFlags)
-        if flags >= 0 { return (flags & CloseOnExec) == 0 }
-        let error = Marshal.GetLastWin32Error()
-        if error == BadDescriptor { return false }
-        throw Win32Exception(error, "Could not inspect a Linux SDK child descriptor.")
+        for {
+            let flags = LinuxDescriptorFlags(fd, GetDescriptorFlags)
+            if flags >= 0 { return (flags & CloseOnExec) == 0 }
+            let error = Marshal.GetLastWin32Error()
+            if error == BadDescriptor { return false }
+            if error != Interrupted { throw UnclosableDescriptor(fd, Win32Exception(error)) }
+        }
     }
 
     private func CheckCloseAction(status int32) {

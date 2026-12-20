@@ -38,7 +38,8 @@ internal shared class SdkStdioLaunch {
                 }, nil)
             }
         }
-        return SdkProcessLaunch(path, arguments, true, environment, directory, nativeWindows: windows)
+        return SdkProcessLaunch(path, arguments, true, environment, directory, nativeWindows: windows,
+            keyFd: SdkLaunchArguments.KeyDescriptor(configuration))
     }
 
     private func RunningRid() string {

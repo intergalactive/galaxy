@@ -21,6 +21,24 @@ if (args is ["--linux-spawn-with-lowered-nofile"] && OperatingSystem.IsLinux())
 if (args is ["--linux-spawn-closes-high-fd"] && OperatingSystem.IsLinux())
     return await ProbeSpawnClosesHighDescriptorAsync();
 
+if (args is ["--linux-spawn-refuses-descriptors"] && OperatingSystem.IsLinux())
+    return ProbeSpawnRefusesDescriptors();
+
+if (args is ["--unix-spawn-with-key-fd"] && (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()))
+    return await ProbeSpawnWithKeyDescriptorAsync();
+
+if (args is ["--sdk-read-key", _, "--stdio", ..])
+{
+    int key = Array.IndexOf(args, "--secret-store-key");
+    if (key < 0 || !string.Equals(args[key + 1], "fd:" + args[1], StringComparison.Ordinal))
+        throw new InvalidOperationException("The child did not receive the requested key argument.");
+    using var handle = new SafeFileHandle((IntPtr)int.Parse(args[1], CultureInfo.InvariantCulture), ownsHandle: true);
+    using var stream = new FileStream(handle, FileAccess.Read);
+    Console.WriteLine(stream.ReadByte());
+    Console.ReadLine();
+    return 0;
+}
+
 if (args is ["--mac-spawn-inherits-stdin"] && OperatingSystem.IsMacOS())
     return await ProbeMacStdinAsync(unavailableStdin: false);
 
@@ -408,6 +426,72 @@ static async Task<int> ProbeSpawnClosesHighDescriptorAsync()
         if (!UnixProbe.Reap(pid))
             throw new InvalidOperationException("The spawned child did not exit successfully.");
     }
+    return 0;
+}
+
+static int ProbeSpawnRefusesDescriptors()
+{
+    using var output = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
+    int outputFd = output.ClientSafePipeHandle.DangerousGetHandle().ToInt32();
+    var launch = new SdkProcessLaunch("/bin/true", [], false);
+
+    CheckRefusal(() => launch.SpawnUnix(outputFd, outputFd, useLinuxCloseFrom: false,
+        linuxDescriptorDirectory: Path.Combine("/proc/self/fd", "unlistable")));
+    if (!SdkUnixSpawn.LinuxUsesGlibc())
+        return 0;
+
+    int highFd = UnixProbe.DuplicateInheritable(outputFd, 0, 256);
+    if (highFd < 0)
+        throw new InvalidOperationException("Could not open an inheritable descriptor above the new soft limit.");
+    using var inherited = new SafeFileHandle((IntPtr)highFd, ownsHandle: true);
+    const int openFileLimit = 7;
+    if (UnixProbe.GetLimit(openFileLimit, out var limits) != 0)
+        throw new InvalidOperationException("Could not read the probe's descriptor limits.");
+    limits.Current = 128;
+    if (UnixProbe.SetLimit(openFileLimit, ref limits) != 0)
+        throw new InvalidOperationException("Could not lower the probe's soft descriptor limit to 128.");
+
+    Console.WriteLine(highFd.ToString(CultureInfo.InvariantCulture));
+    CheckRefusal(() => launch.SpawnUnix(outputFd, outputFd, useLinuxCloseFrom: false));
+    return 0;
+
+    static void CheckRefusal(Func<int> spawn)
+    {
+        try
+        {
+            int pid = spawn();
+            UnixProbe.Reap(pid);
+            throw new InvalidOperationException("Descriptor isolation unexpectedly spawned a child.");
+        }
+        catch (GalaxyStartupException error)
+        {
+            if (!UnixProbe.HasNoChild(-1))
+                throw new InvalidOperationException("A child existed after a failed launch.", error);
+            Console.WriteLine(error.Message);
+        }
+    }
+}
+
+static async Task<int> ProbeSpawnWithKeyDescriptorAsync()
+{
+    using var key = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.None);
+    using var unrelated = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
+    int keyFd = key.ClientSafePipeHandle.DangerousGetHandle().ToInt32();
+    var client = new GalaxyClient(new GalaxyClientOptions
+    {
+        DataDirectory = AppContext.BaseDirectory,
+        SecretStore = new SecretStore(SecretStoreKind.EncryptedFile, new SecretStoreKey(SecretStoreKeyKind.FileDescriptor, keyFd)),
+        Connection = RuntimeConnection.ForStdio(path: Environment.ProcessPath!, args:
+            [Path.Combine(AppContext.BaseDirectory, "SdkTrimProbe.dll"), "--sdk-read-key", keyFd.ToString(CultureInfo.InvariantCulture)]),
+    });
+    key.WriteByte(42);
+    using var child = client.SpawnStdio();
+    unrelated.DisposeLocalCopyOfClientHandle();
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+    using var reader = new StreamReader(child.Output);
+    if (await reader.ReadLineAsync(timeout.Token) != "42" ||
+        await unrelated.ReadAsync(new byte[1], timeout.Token).AsTask().WaitAsync(timeout.Token) != 0)
+        throw new InvalidOperationException("The child failed to inherit only its stdio and key descriptor.");
     return 0;
 }
 

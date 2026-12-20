@@ -38,7 +38,15 @@ SDK framing selection takes precedence over any extra `--framing` flag. Only the
 `memory` secret store is currently accepted by the standalone wrapper.
 
 The runtime uses three pipes and starts without sharing the application's
-terminal signals. `WorkingDirectory` defaults to the caller's current
+terminal signals. It inherits only those pipes and, on Unix, the configured
+encrypted-file key descriptor, which must be open and numbered 3 or higher.
+On Linux without a close-from spawn action, launch refuses to proceed if it
+cannot list or isolate inherited descriptors. A concurrently opened descriptor
+without close-on-exec can still escape that snapshot. On Windows, an unrelated
+concurrent inherit-all launch can inherit the SDK's temporary child pipe
+handles. Open application descriptors close-on-exec and handles non-inheritable.
+
+`WorkingDirectory` defaults to the caller's current
 directory at launch; the SDK checks that it is an enterable directory before
 spawning. An explicit connection or client environment replaces inheritance
 entirely, even if the map is empty. The SDK removes `GALAXY_ASKPASS_ENDPOINT`

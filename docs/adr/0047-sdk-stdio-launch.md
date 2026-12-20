@@ -71,3 +71,12 @@ back after a failure; `GalaxyStartupException` retains the operating-system
 error. With neither an explicit path nor a bundled candidate, launch fails
 before spawn with S16-029 and the running RID, distinguishing glibc from musl
 on Linux. Bundled discovery remains deferred.
+
+## Amendment — 2026-12-19 ([#122](https://github.com/intergalactive/galaxy/issues/122))
+
+An encrypted-file descriptor key is now passed as `--secret-store-key fd:<n>`.
+Unix launch preserves that descriptor under its original number alongside
+the child's stdio; its number must not overlap stdio. Other descriptors are
+isolated as described in [ADR-0031](0031-sdk-json-rpc-engine.md). Windows
+continues to inherit only the three stdio handles on the explicit list.
+The standalone wrapper's supported store types are unchanged.

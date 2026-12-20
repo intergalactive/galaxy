@@ -27,6 +27,7 @@ public shared class StringKeys {
     public let S16_021 string = "S16-021"
     public let S16_022 string = "S16-022"
     public let S16_029 string = "S16-029"
+    public let S16_030 string = "S16-030"
     public prop S18_019 string -> "S18-019"
     public let S18_029 string = "S18-029"
     public let S18_061 string = "S18-061"
@@ -132,6 +133,10 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S16_022, "Experimental surfaces need the client option experimental: <fields>", "", []SlotBinding{SlotBinding("fields", "fields")}),
         StringEntry(StringKeys.S16_029, "No runtime executable is available for <rid>; set the connection's path",
             "", []SlotBinding{SlotBinding("rid", "rid")}),
+        StringEntry(StringKeys.S16_030, []string{
+            "Cannot start the runtime: descriptor <n> is open without close-on-exec and cannot be closed in the child",
+            "Cannot start the runtime: the open descriptors cannot be listed"
+        }, "", []SlotBinding{SlotBinding("n", "n")}),
         StringEntry.Literal("S18-013", "<an image attachment was omitted from this request because image input is unavailable for the current model>"),
         StringEntry(StringKeys.S18_019, "The execution of this tool, or a previous tool was interrupted."),
         StringEntry("S18-027", "<Kind> too large to read at once (<size>). Saved to: <path>\n{contract}\n\n" +

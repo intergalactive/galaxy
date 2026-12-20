@@ -200,3 +200,21 @@ The peer tests cover both cancellation reply outcomes and both callback
 cancellation and missing handlers. Separate tests exercise real Unix process
 group creation, stderr shutdown on a manual clock, and engine use from the
 reflection-disabled trim probe.
+
+## Amendment — 2026-12-19 ([#122](https://github.com/intergalactive/galaxy/issues/122))
+
+This supersedes both Linux descriptor fallbacks above. Use libc's close-from
+spawn action when present. Otherwise, snapshot `/proc/self/fd` just before
+spawning and close each listed inheritable descriptor in the child. Do not
+scan the descriptor limit range. Fail before spawning with S16-030 if the
+snapshot cannot be taken or a listed inheritable descriptor cannot be closed,
+including on legacy glibc when it is at or above the soft `RLIMIT_NOFILE`.
+Launch never changes the parent's limits or descriptor flags. A descriptor
+opened concurrently without close-on-exec can still escape the snapshot.
+
+macOS keeps `POSIX_SPAWN_CLOEXEC_DEFAULT`. On Unix the only additional
+inherited descriptor is an explicitly configured encrypted-file key, mapped
+back to its original number by a spawn action. With Linux close-from, close
+above the key in one action and close the intervening descriptors individually
+so openings concurrent with launch cannot escape. Windows retains the stdio
+handle list in [ADR-0047](0047-sdk-stdio-launch.md).

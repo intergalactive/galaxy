@@ -36,6 +36,7 @@ internal class SdkStdioChild : IDisposable {
             var process SafeFileHandle? = nil
             var pid = -1
             try {
+                using let key = launch.PinKeyDescriptor()
                 let stdin = AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.None)
                 input = stdin
                 let stdout = AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None)
@@ -48,7 +49,7 @@ internal class SdkStdioChild : IDisposable {
                     pid = id
                     process = handle
                 } else {
-                    pid = launch.SpawnUnix(ChildFd(stdout), ChildFd(stderr), ChildFd(stdin))
+                    pid = launch.SpawnUnix(ChildFd(stdout), ChildFd(stderr), ChildFd(stdin), keySource: key)
                 }
                 stdin.DisposeLocalCopyOfClientHandle()
                 stdout.DisposeLocalCopyOfClientHandle()

@@ -1,5 +1,6 @@
 package Galaxy.Sdk.Tests
 
+import Galaxy.Base.Strings
 import Galaxy.ProcessSupport
 import Galaxy.Sdk
 import Galaxy.Testing.Common
@@ -85,6 +86,27 @@ public class SdkProcessLaunchTests {
         if OperatingSystem.IsLinux() { await RunSpawnProbeAsync("--linux-spawn-closes-high-fd") }
     }
 
+    @OsFact(TestOs.Linux, "Uses Linux descriptor snapshots and resource limits.")
+    public async func LinuxDescriptorIsolationRefusesUnsafeLaunch() Task {
+        let output = await RunSpawnProbeAsync("--linux-spawn-refuses-descriptors")
+        let lines = output.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_030, 1), lines[0])
+        Assert.Equal("Cannot start the runtime: the open descriptors cannot be listed", lines[0])
+        if SdkUnixSpawn.LinuxUsesGlibc() {
+            Assert.Equal(3, lines.Length)
+            let fd = lines[1]
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S16_030, []StringSlot{StringSlot("n", fd)}), lines[2])
+            Assert.Equal("Cannot start the runtime: descriptor $fd is open without close-on-exec and cannot be closed in the child", lines[2])
+        } else {
+            Assert.Single(lines)
+        }
+    }
+
+    @OsFact(TestOs.Unix, "Inherits a Unix key descriptor at its original number.")
+    public async func UnixStdioChildInheritsOnlyItsPipesAndTheKeyDescriptor() Task {
+        await RunSpawnProbeAsync("--unix-spawn-with-key-fd")
+    }
+
     @Fact
     public async func MacChildWithoutAStdinPipeInheritsStdin() Task {
         if OperatingSystem.IsMacOS() {
@@ -99,21 +121,25 @@ public class SdkProcessLaunchTests {
         }
     }
 
-    private async func RunSpawnProbeAsync(argument string, stdin string? = nil, keepStdinOpen bool = false) Task {
+    private async func RunSpawnProbeAsync(argument string, stdin string? = nil, keepStdinOpen bool = false) Task[string] {
         let start = ProcessStartInfo{
             FileName: Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet",
-            UseShellExecute: false, RedirectStandardError: true, RedirectStandardInput: stdin != nil || keepStdinOpen
+            UseShellExecute: false, RedirectStandardError: true, RedirectStandardOutput: true,
+            RedirectStandardInput: stdin != nil || keepStdinOpen
         }
         start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "SdkTrimProbe.dll"))
         start.ArgumentList.Add(argument)
         using let probe = Process.Start(start) ?? throw InvalidOperationException("Could not start the SDK spawn probe.")
+        let output = probe.StandardOutput.ReadToEndAsync()
+        let error = probe.StandardError.ReadToEndAsync()
         try {
             if let text = stdin {
                 await probe.StandardInput.WriteLineAsync(text).WaitAsync(TimeSpan.FromSeconds(15))
                 probe.StandardInput.Close()
             }
             await probe.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
-            Assert.True(probe.ExitCode == 0, await probe.StandardError.ReadToEndAsync())
+            Assert.True(probe.ExitCode == 0, await error.WaitAsync(TimeSpan.FromSeconds(15)))
+            return await output.WaitAsync(TimeSpan.FromSeconds(15))
         } finally {
             if !probe.HasExited { probe.Kill(entireProcessTree: true) }
         }

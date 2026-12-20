@@ -1,0 +1,16 @@
+{
+  "id": "handshake-004",
+  "title": "A missing protocol version fails the SDK handshake",
+  "tier": "wire",
+  "covers": ["SDK protocol negotiation", "S16-007"],
+  "client": { "fixture": "stdio" },
+  "steps": [
+    { "op": "client.new" },
+    { "id": "starting", "op": "client.start", "async": true },
+    { "op": "peer.read", "expect": { "result": { "id": 1, "method": "connect" } } },
+    { "op": "peer.write", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}" } },
+    { "op": "await", "args": { "step": "starting" }, "expect": { "error": {
+      "kind": "startupFailed", "message": "SDK protocol version mismatch: SDK supports versions 1-1, but server does not report a protocol version"
+    } } }
+  ]
+}

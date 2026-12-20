@@ -5,6 +5,7 @@ import Galaxy.Conformance.Patterns
 import System
 import System.Collections.Generic
 import System.IO
+import System.Text
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
@@ -13,16 +14,21 @@ public class ScenarioRunner {
     private let sdk string
     private let clock TimeProvider
     private let peer PeerLaunchOptions?
+    private let stepTimeout TimeSpan?
 
     public init(sdk string) {
         this.sdk = sdk
         this.clock = TimeProvider.System
     }
 
-    public init(sdk string, clock TimeProvider, peer PeerLaunchOptions? = nil) {
+    public init(sdk string, clock TimeProvider, peer PeerLaunchOptions? = nil, stepTimeout TimeSpan? = nil) {
         this.sdk = sdk
         this.clock = clock
         this.peer = peer
+        if let timeout = stepTimeout {
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero)
+        }
+        this.stepTimeout = stepTimeout
     }
 
     public func RunAsync(scenario JsonElement, driver IDriver, dataDirectory string,
@@ -39,7 +45,7 @@ public class ScenarioRunner {
 
     private func RunExecutionAsync(scenario JsonElement, driver IDriver, dataDirectory string, start int64,
                                    token CancellationToken, peerSession PeerRunSession?) Task[ScenarioResult] {
-        let execution = Execution(sdk, clock, driver, dataDirectory, peerSession)
+        let execution = Execution(sdk, clock, driver, dataDirectory, stepTimeout, peerSession)
         return ScenarioResultAsync(execution.RunAsync(scenario, token), execution, scenario, start, token)
     }
 
@@ -54,8 +60,10 @@ public class ScenarioRunner {
             if token.IsCancellationRequested {
                 infrastructure = ScenarioError("runCancelled", "${execution.Current}: $reason")
             } else {
-                error = "${execution.Current}: $reason"
+                error = "${SuiteJson.Text(scenario, "id")}: ${execution.Current}: $reason"
             }
+        } catch (e TimeoutException) {
+            error = "${SuiteJson.Text(scenario, "id")}: ${execution.Current}: ${e.Message}"
         } catch (e IOException) {
             if e is EndOfStreamException {
                 error = "${execution.Current}: ${e.Message}"
@@ -222,19 +230,24 @@ internal class Execution {
     private let driver IDriver
     private let dataDirectory string
     private let peerSession PeerRunSession?
+    private let stepTimeout TimeSpan?
     private let matcher PatternMatcher = PatternMatcher()
     private let pending Dictionary[string, (JsonElement, int64)] = Dictionary[string, (JsonElement, int64)](StringComparer.Ordinal)
     private let outcomes Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
     private let notifications Queue[(JsonElement, int64)] = Queue[(JsonElement, int64)]()
     internal var Current string = "driver"
 
-    internal init(sdk string, clock TimeProvider, driver IDriver, dataDirectory string, peerSession PeerRunSession? = nil) {
+    internal init(sdk string, clock TimeProvider, driver IDriver, dataDirectory string,
+                  stepTimeout TimeSpan?, peerSession PeerRunSession? = nil) {
         this.sdk = sdk
         this.clock = clock
         this.driver = driver
         this.dataDirectory = dataDirectory
         this.peerSession = peerSession
+        this.stepTimeout = stepTimeout
     }
+
+    private func OperationBudget() TimeSpan -> stepTimeout ?? Budget()
 
     internal async func RunAsync(scenario JsonElement, cancellation CancellationToken) Task {
         cancellation.ThrowIfCancellationRequested()
@@ -262,8 +275,8 @@ internal class Execution {
         let unfinished = List[string](pending.Keys)
         for i in 0 ... unfinished.Count {
             let id = unfinished[i]
-            Current = id
             let (step, _) = pending[id]
+            Current = "$id (${SuiteJson.Text(step, "op")})"
             await FinishWithBudgetAsync(id, step, cancellation)
         }
         await ShutdownAsync(cancellation)
@@ -286,7 +299,7 @@ internal class Execution {
         }
         let command = Command(scenario, step, op, id)
         let started = clock.GetTimestamp()
-        return WithDeadlineAsync(Budget(), cancellation,
+        return WithDeadlineAsync(OperationBudget(), cancellation,
                                  token -> SendStepAsync(command, step, id, started, token, cancellation))
     }
 
@@ -302,7 +315,7 @@ internal class Execution {
 
     private func FinishWithBudgetAsync(id string, step JsonElement, cancellation CancellationToken) Task {
         let started = clock.GetTimestamp()
-        return WithDeadlineAsync(Budget(), cancellation, token -> FinishAsync(id, step, started, token, cancellation))
+        return WithDeadlineAsync(OperationBudget(), cancellation, token -> FinishAsync(id, step, started, token, cancellation))
     }
 
     private func WithDeadlineAsync(duration TimeSpan, cancellation CancellationToken,
@@ -367,6 +380,9 @@ internal class Execution {
         writer.WriteString("op", op)
         writer.WriteBoolean("async", step.TryGetProperty("async", out let start) && start.GetBoolean())
         writer.WriteStartObject("args")
+        if op == "wire.open" {
+            writer.WriteString("dataDirectory", dataDirectory)
+        }
         if op == "client.new" && !args.ContainsKey("dataDirectory") {
             let external = args.TryGetValue("connection", out let conn) && conn.ValueKind == JsonValueKind.Object &&
                            conn.TryGetProperty("kind", out let kind) && kind.ValueKind == JsonValueKind.String &&
@@ -448,7 +464,10 @@ internal class Execution {
 
     private func ObserveAsync(args JsonElement, cancellation CancellationToken) Task {
         cancellation.ThrowIfCancellationRequested()
-        let ms = if args.TryGetProperty("withinMs", out let limit) { ScenarioJson.ObservationMilliseconds(limit) } else { 5000 }
+        let requested = if args.TryGetProperty("withinMs", out let limit) { ScenarioJson.ObservationMilliseconds(limit) } else { 5000 }
+        let ms = if let timeout = stepTimeout {
+            int32(Math.Min(float64(requested), Math.Ceiling(timeout.TotalMilliseconds)))
+        } else { requested }
         let duration = TimeSpan.FromMilliseconds(ms)
         let started = clock.GetTimestamp()
         let expected = args.GetProperty("expect")
@@ -504,7 +523,7 @@ internal class Execution {
         let (original, _) = issued
         let checkArrival Action[int64] = timestamp -> {
             cancellation.ThrowIfCancellationRequested()
-            if clock.GetElapsedTime(started, timestamp) >= Budget() {
+            if clock.GetElapsedTime(started, timestamp) >= OperationBudget() {
                 throw TimeoutException("driver operation timed out")
             }
         }
@@ -542,7 +561,12 @@ internal class Execution {
                     if !outcome.TryGetProperty(field, out let received) || received.ValueKind == JsonValueKind.Null {
                         throw InvalidDataException("error lacks '$field'")
                     }
-                    matcher.Match(value, received)
+                    let text = if field == "message" && value.ValueKind == JsonValueKind.String { value.GetString() } else { nil }
+                    if field == "message" && value.ValueKind == JsonValueKind.Array {
+                        CheckMessageParts(value, received)
+                    } else if text != nil && !text.StartsWith("$$", StringComparison.Ordinal) {
+                        CheckExactMessage(text, received)
+                    } else { matcher.Match(value, received) }
                 }
             }
         } else {
@@ -553,6 +577,43 @@ internal class Execution {
                 matcher.Match(expected.GetProperty("result"), outcome.GetProperty("value"))
             }
         }
+    }
+
+    private func CheckMessageParts(parts JsonElement, actual JsonElement) {
+        let expected = StringBuilder()
+        for part in parts.EnumerateArray() {
+            if part.ValueKind == JsonValueKind.String {
+                let _ = expected.Append(part.GetString())
+            } else {
+                let repeat = SuiteJson.Text(part, "repeat")
+                if repeat.Length != 1 ||
+                   !ExactJsonNumber.TryGetNonNegativeInt32(part.GetProperty("count"), out let count) ||
+                   count < 1 || count > 32768 {
+                    throw InvalidDataException("invalid repeated error-message part")
+                }
+                let _ = expected.Append(repeat[0], count)
+            }
+        }
+        CheckExactMessage(expected.ToString(), actual)
+    }
+
+    private func CheckExactMessage(expected string, actual JsonElement) {
+        let received = if actual.ValueKind == JsonValueKind.String { actual.GetString() } else { nil }
+        if received == nil { throw InvalidDataException("error message is not a string") }
+        if expected != received {
+            var offset = 0
+            let commonLength = Math.Min(expected.Length, received.Length)
+            while offset < commonLength && expected[offset] == received[offset] { offset++ }
+            throw InvalidDataException("error message differs at character $offset: " +
+                "expected ${MessageExcerpt(expected, offset)}, received ${MessageExcerpt(received, offset)}")
+        }
+    }
+
+    private func MessageExcerpt(message string, offset int32) string {
+        let start = Math.Max(0, offset - 16)
+        let end = offset + Math.Min(message.Length - offset, 80)
+        let escaped = JsonEncodedText.Encode(message.Substring(start, end - start)).ToString()
+        return (start == 0 ? "" : "…") + "\"$escaped\"" + (end == message.Length ? "" : "…")
     }
 
     private func Description(outcome JsonElement) string {

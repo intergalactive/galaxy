@@ -11,6 +11,7 @@ internal class SdkStderrPump {
     private let input Stream
     private let echo Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]
     private let capture Func[ReadOnlyMemory[uint8], ReadOnlyMemory[uint8]]?
+    private let completeCapture Func[ReadOnlyMemory[uint8]]?
     private let echoQueue Queue[ReadOnlyMemory[uint8]] = Queue[ReadOnlyMemory[uint8]]()
     private let echoReady SemaphoreSlim = SemaphoreSlim(0)
     private var readsFinished bool
@@ -43,10 +44,12 @@ internal class SdkStderrPump {
 
     internal init(input Stream, echo Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask],
                   clock TimeProvider, logger ILogger? = nil,
-                  capture Func[ReadOnlyMemory[uint8], ReadOnlyMemory[uint8]]? = nil) {
+                  capture Func[ReadOnlyMemory[uint8], ReadOnlyMemory[uint8]]? = nil,
+                  completeCapture Func[ReadOnlyMemory[uint8]]? = nil) {
         this.input = input
         this.echo = echo
         this.capture = capture
+        this.completeCapture = completeCapture
         this.clock = clock
         this.logger = logger
         close = Lazy[Task](() -> Task.Run(() -> CloseInput()))
@@ -94,14 +97,21 @@ internal class SdkStderrPump {
         for !DeadlineWon() {
             token.ThrowIfCancellationRequested()
             let count = await input.ReadAsync(bytes, 0, bytes.Length, token).ConfigureAwait(false)
-            if count == 0 || DeadlineWon() { return }
+            if DeadlineWon() { return }
+            if count == 0 {
+                if completeCapture != nil { QueueEcho(completeCapture.Invoke()) }
+                return
+            }
             let chunk = ReadOnlyMemory[uint8](bytes, 0, count)
-            let captured = capture == nil ? ReadOnlyMemory[uint8](chunk.ToArray()) : capture.Invoke(chunk)
-            lock echoQueue {
-                if !DeadlineWon() && echoQueue.Count < EchoQueueCapacity {
-                    echoQueue.Enqueue(captured)
-                    let _ = echoReady.Release()
-                }
+            QueueEcho(capture == nil ? ReadOnlyMemory[uint8](chunk.ToArray()) : capture.Invoke(chunk))
+        }
+    }
+
+    private func QueueEcho(captured ReadOnlyMemory[uint8]) {
+        lock echoQueue {
+            if captured.Length != 0 && !DeadlineWon() && echoQueue.Count < EchoQueueCapacity {
+                echoQueue.Enqueue(captured)
+                let _ = echoReady.Release()
             }
         }
     }

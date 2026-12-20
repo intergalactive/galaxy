@@ -26,6 +26,10 @@
     "16 §11.11", "16 §11.12"
   ],
   "otherSections": [
+    "SX-006", "S02-013", "S02-018", "S16-007", "S16-024", "S16-025", "S16-026",
+    "Wire session routing", "Wire request identity", "Wire cancellation", "Wire notification ordering",
+    "Wire input recovery", "Wire admission", "Wire feature negotiation",
+    "SDK options validation", "SDK startup outcomes", "SDK protocol negotiation", "SDK cancellation", "SDK teardown",
     "16 §1", "16 §2", "16 §3", "16 §3.1", "16 §4.1", "16 §4.7", "16 §5", "16 §5.7",
     "16 §8.2", "16 §8.6", "16 §8.7", "16 §8.8", "16 §9.3", "16 §11", "16 §11.15",
     "16 §12", "16 §12.1", "16 §12.2", "16 §12.3", "16 §12.4", "16 §12.5.1", "16 §12.5.2",

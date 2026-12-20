@@ -108,9 +108,12 @@ internal class DocumentProof {
         if Same(before, after) {
             return
         }
-        if guardEventWaivers && (baseUses.IsReferenced(before) || candUses.IsReferenced(after)) {
+        let persistedUse = baseUses.Persisted(before) || candUses.Persisted(after)
+        if (!persisted && persistedUse) ||
+           (guardEventWaivers && (baseUses.IsReferenced(before) || candUses.IsReferenced(after))) {
             DocumentProof(owner, file, baseUses, candUses, true, false)
-                .CompareSchema(before, after, path, inherited, direction, rootGroups, eventDeclaration, commonSchema)
+                .CompareSchema(before, after, path, inherited, if persistedUse { CompatDirection.Invariant } else { direction },
+                    rootGroups, eventDeclaration, commonSchema)
             return
         }
         let experimental = (!eventDeclaration || inherited) && IsExperimental(before, after, inherited)
@@ -272,7 +275,7 @@ internal class DocumentProof {
             }
             if r.ValueKind == JsonValueKind.Undefined {
                 let experimental = IsExperimental(l, r, inherited) && !baseUses.HasStableUse(l)
-                if persisted || !bumped || !owner.WindowElapsed(l) {
+                if PersistedEdit(l, r) || !bumped || !owner.WindowElapsed(l) {
                     RejectEdit(if path == "/events" { "event-type-removed" } else { "definition-removed" }, here, experimental, l, r)
                 }
             } else if path == "/events" {
@@ -455,7 +458,8 @@ internal class DocumentProof {
     }
 
     private func PersistedEdit(before JsonElement, after JsonElement) bool ->
-        persisted || (guardEventWaivers && (baseUses.IsReferenced(before) || candUses.IsReferenced(after) ||
+        persisted || baseUses.HasPersistedUse(before) || candUses.HasPersistedUse(after) ||
+        (guardEventWaivers && (baseUses.IsReferenced(before) || candUses.IsReferenced(after) ||
             baseUses.HasReferenceInto(before) || candUses.HasReferenceInto(after)))
 
     private func RejectEdit(kind string, path string, experimental bool, before JsonElement, after JsonElement) {
@@ -472,7 +476,7 @@ internal class DocumentProof {
         private func Requires(node JsonElement, name string) bool ->
             StringSet(Field(node, "required"))?.Contains(name) == true
 
-        private func DirectlyPinned(branch JsonElement) bool ->
+        internal func DirectlyPinned(branch JsonElement) bool ->
             Requires(branch, "ephemeral") &&
             Field(Field(Field(branch, "properties"), "ephemeral"), "const").ValueKind == JsonValueKind.True
 

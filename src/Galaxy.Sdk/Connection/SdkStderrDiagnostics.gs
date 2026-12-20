@@ -8,10 +8,11 @@ import System.Threading.Tasks
 
 internal class SdkStderrDiagnostics {
     private let gate object = Object()
-    private var startup MemoryStream? = MemoryStream()
+    private var startup MemoryStream?
     private let tail []uint8 = [8192]uint8
     private var tailLength int32
     private let sink Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]
+    private let tokenFilter SdkDiagnosticTokenFilter?
     private var atLineStart bool = true
 
     shared {
@@ -24,14 +25,19 @@ internal class SdkStderrDiagnostics {
         }
     }
 
-    internal init(sink Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]?) {
+    internal init(sink Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]?, tailOnly bool = false,
+                  connectionToken string? = nil) {
         this.sink = sink ?? WriteToConsoleAsync
+        startup = tailOnly ? nil : MemoryStream()
+        if connectionToken != nil && connectionToken.Length != 0 { tokenFilter = SdkDiagnosticTokenFilter(connectionToken) }
     }
 
-    internal func Read() string {
+    internal func Read(tailOnly bool = false) string {
         lock gate {
             let text = if let buffer = startup {
-                Encoding.UTF8.GetString(buffer.GetBuffer(), 0, int32(buffer.Length))
+                let length = int32(buffer.Length)
+                let start = tailOnly ? Math.Max(0, length - tail.Length) : 0
+                Encoding.UTF8.GetString(buffer.GetBuffer(), start, length - start)
             } else {
                 Encoding.UTF8.GetString(tail, 0, tailLength)
             }
@@ -51,8 +57,13 @@ internal class SdkStderrDiagnostics {
         }
     }
 
-    internal func Capture(chunk ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] {
-        let bytes = chunk.ToArray()
+    internal func Capture(chunk ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] ->
+        Retain(tokenFilter?.Filter(chunk) ?? chunk.ToArray())
+
+    internal func CompleteCapture() ReadOnlyMemory[uint8] ->
+        tokenFilter == nil ? ReadOnlyMemory[uint8].Empty : Retain(tokenFilter.Finish())
+
+    private func Retain(bytes []uint8) ReadOnlyMemory[uint8] {
         lock gate {
             if let buffer = startup { buffer.Write(bytes, 0, bytes.Length) }
             else {

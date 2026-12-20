@@ -1,0 +1,14 @@
+{
+  "id": "launch-001",
+  "title": "The standalone runtime's launch refusal surfaces its exit code and stderr",
+  "tier": "wire",
+  "covers": ["SDK startup outcomes", "S16-024"],
+  "client": { "fixture": "launch-refusal" },
+  "steps": [
+    { "op": "client.new" },
+    { "op": "client.start", "expect": { "error": {
+      "kind": "startupFailed",
+      "message": "Runtime exited with code 1\ngalaxy-runtime: failed to bind TCP server at localhost:0: Expected an IP address."
+    } } }
+  ]
+}

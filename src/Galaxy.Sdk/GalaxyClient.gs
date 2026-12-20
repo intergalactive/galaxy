@@ -4,6 +4,7 @@ import Microsoft.Extensions.Logging
 import System
 import System.Collections.Generic
 import System.Linq
+import System.Net.Sockets
 import System.Runtime.ExceptionServices
 import System.Text.Json
 import System.Threading
@@ -17,7 +18,9 @@ public class GalaxyClient : IAsyncDisposable {
     private let clock TimeProvider
     private let recoverySupervisor IGalaxyRecoverySupervisor?
     private let logger ILogger?
-    private let spawn Func[ISdkStdioChild]
+    private let spawn Func[ISdkStdioChild]?
+    private let spawnTcp Func[string, ISdkStdioChild]
+    private let connectTcp Func[Socket, string, int32, Task]
     private let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?]?
     private let notify Action[string, JsonElement?]?
     private let stderrEcho Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]?
@@ -33,7 +36,7 @@ public class GalaxyClient : IAsyncDisposable {
     private var starting SdkStartAttempt?
     private var stopping SdkStopAttempt?
     private var connected SdkClientConnection?
-    private var owned SdkClientConnection?
+    private var retained SdkClientConnection?
     private var losing bool
     internal prop TransportError Exception? { get { lock gate { return transportError } } }
     private var transportError Exception?
@@ -69,13 +72,16 @@ public class GalaxyClient : IAsyncDisposable {
                   notify Action[string, JsonElement?]? = nil,
                   registrations IReadOnlyList[SdkConnectionRegistration]? = nil,
                   stderrEcho Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]? = nil,
-                  beforeReadiness Action? = nil) {
+                  beforeReadiness Action? = nil, spawnTcp Func[string, ISdkStdioChild]? = nil,
+                  connectTcp Func[Socket, string, int32, Task]? = nil) {
         configuration = ClientConfiguration.Validate(options)
         identity = ClientIdentity.FromOptions(configuration.Options)
         this.clock = clock ?? throw ArgumentNullException("clock")
         this.recoverySupervisor = recoverySupervisor
         this.logger = logger
-        this.spawn = spawn ?? (() -> SpawnStdio(logger))
+        this.spawn = spawn
+        this.spawnTcp = spawnTcp ?? (token -> SdkStdioLaunch.Spawn(configuration, logger, tcpToken: token))
+        this.connectTcp = connectTcp ?? SdkTcpSocket.Connect
         this.dispatch = dispatch
         this.notify = notify
         this.stderrEcho = stderrEcho
@@ -92,7 +98,7 @@ public class GalaxyClient : IAsyncDisposable {
             if state == GalaxyClientState.Connected {
                 return !losing && activeEpoch != 0 ? Task.CompletedTask : Task.FromException(SdkErrorMessages.InitializationInterrupted())
             }
-            if state != GalaxyClientState.Disconnected || owned != nil {
+            if state != GalaxyClientState.Disconnected || retained != nil {
                 return Task.FromException(InvalidOperationException("The SDK client cannot start in state $state."))
             }
             generation += 1
@@ -127,29 +133,37 @@ public class GalaxyClient : IAsyncDisposable {
         }
     }
 
-    private func CreateConnection(attempt SdkStartAttempt) SdkClientConnection {
-        attempt.Lifetime.Token.ThrowIfCancellationRequested()
-        if Connection.Kind != RuntimeConnectionKind.Stdio {
-            throw GalaxyStartupException("The SDK currently starts only stdio connections.")
+    private func CreateConnection(effectiveToken string?) SdkClientConnection {
+        let child = switch Connection.Kind {
+            case RuntimeConnectionKind.Stdio: spawn?.Invoke() ?? SpawnStdio(logger)
+            case RuntimeConnectionKind.Tcp: spawnTcp.Invoke(effectiveToken!!)
+            default: nil
         }
-        let child = spawn.Invoke()
         try {
-            return SdkClientConnection(child, Connection.Framing, clock, logger,
-                (method, parameters, token) -> Dispatch(attempt.Epoch, method, parameters, token),
-                (method, parameters) -> Notify(attempt.Epoch, method, parameters), stderrEcho,
-                error -> RecordWriteLoss(attempt.Epoch, error))
+            return SdkClientConnection(child, Connection.Kind, clock, logger, stderrEcho,
+                Connection.Kind == RuntimeConnectionKind.Tcp ? effectiveToken : nil)
         } catch (Exception) {
-            child.Dispose()
+            child?.Dispose()
             rethrow
         }
     }
 
     private async func StartConnectionAsync(attempt SdkStartAttempt) Task {
-        let candidate = CreateConnection(attempt)
-        attempt.Candidate = candidate
         let token = attempt.Lifetime.Token
+        token.ThrowIfCancellationRequested()
+        let effectiveToken = Connection.Kind == RuntimeConnectionKind.Tcp ?
+            Connection.ConnectionToken ?? Guid.NewGuid().ToString() : Connection.ConnectionToken
+        let candidate = CreateConnection(effectiveToken)
+        attempt.Candidate = candidate
+        if Connection.Kind != RuntimeConnectionKind.Stdio {
+            await candidate.OpenTcpAsync(configuration.ExternalAddress, configuration.BindHost, connectTcp, token).ConfigureAwait(false)
+        }
+        candidate.AttachRpc(Connection.Framing, logger,
+            (method, parameters, cancel) -> Dispatch(attempt.Epoch, method, parameters, cancel),
+            (method, parameters) -> Notify(attempt.Epoch, method, parameters),
+            error -> RecordWriteLoss(attempt.Epoch, error))
         let reply = await candidate.StartupCallAsync("connect",
-            SdkHandshake.ConnectParameters(Connection, identity, configuration.Options.Experimental), token).ConfigureAwait(false)
+            SdkHandshake.ConnectParameters(effectiveToken, identity, configuration.Options.Experimental), token).ConfigureAwait(false)
         let negotiated = SdkHandshake.Read(reply)
         await RegisterAsync(candidate, negotiated.Features, token).ConfigureAwait(false)
         await candidate.CheckStartupAsync(token).ConfigureAwait(false)
@@ -176,7 +190,7 @@ public class GalaxyClient : IAsyncDisposable {
             if candidate.StartupInterrupted { return false }
             candidate.CompleteStartup()
             connected = candidate
-            owned = candidate
+            retained = candidate
             metadata = negotiated
             state = GalaxyClientState.Connected
             starting = nil
@@ -192,7 +206,7 @@ public class GalaxyClient : IAsyncDisposable {
             attempt.CleanupErrors = await candidate.ClaimStop().Completion.ConfigureAwait(false)
         }
         lock gate {
-            if candidate != nil && !candidate.HasExited { owned = candidate }
+            if candidate?.HasLiveChild == true { retained = candidate }
             starting = nil
             state = GalaxyClientState.Error
             let _ = attempt.Completion.TrySetException(stopping == nil ? error : SdkErrorMessages.InitializationInterrupted())
@@ -247,13 +261,13 @@ public class GalaxyClient : IAsyncDisposable {
         let supervisor = recoverySupervisor
         lock gate {
             if stopping != nil || !Object.ReferenceEquals(connected, candidate) { return }
-            // Native exit can win the wait before a claimed stdin failure publishes termination.
-            transportError ??= candidate.Rpc.ClosedError as SdkStdioTransportException
+            // Native exit can win the wait before a claimed write failure publishes termination.
+            transportError ??= candidate.Rpc.ClosedError as SdkTransportWriteException
             connected = nil
-            if candidate.HasExited { owned = nil }
+            if !candidate.HasLiveChild { retained = nil }
             activeEpoch = 0
             losing = false
-            state = owned != nil || transportError != nil ? GalaxyClientState.Error :
+            state = retained != nil || transportError != nil ? GalaxyClientState.Error :
                 supervisor != nil ? GalaxyClientState.Recovering :
                 (cause == nil ? GalaxyClientState.Disconnected : GalaxyClientState.Error)
         }
@@ -293,7 +307,7 @@ public class GalaxyClient : IAsyncDisposable {
             stopping = stop
             activeEpoch = 0
             source = lifetime
-            connection = owned
+            connection = retained
             connectionStop = connection?.ActiveStop()
             attempt = starting
         }
@@ -319,7 +333,7 @@ public class GalaxyClient : IAsyncDisposable {
             try { session.MarkDisconnected() }
             catch (error Exception) { errors.Add(error) }
         }
-        // Only a connection in the ownership slot can send runtime.shutdown.
+        // Only a published connection can perform graceful teardown.
         if connection != nil {
             let teardown = connectionStop ?? connection.ClaimStop(graceful)
             errors.AddRange(await teardown.Completion.ConfigureAwait(false))
@@ -348,12 +362,12 @@ public class GalaxyClient : IAsyncDisposable {
                 if !errors.Any(error -> Object.ReferenceEquals(error, loss)) { errors.Add(loss) }
             }
             connected = nil
-            if owned?.HasExited == true { owned = nil }
+            if retained?.HasLiveChild != true { retained = nil }
             metadata = nil
             lifetime = nil
             transportError = nil
             losing = false
-            state = stop.Graceful || owned == nil ? GalaxyClientState.Disconnected : GalaxyClientState.Error
+            state = stop.Graceful || retained == nil ? GalaxyClientState.Disconnected : GalaxyClientState.Error
             stopping = nil
             let _ = stop.Completion.TrySetResult(errors.AsReadOnly())
         }
@@ -382,7 +396,7 @@ public class GalaxyClient : IAsyncDisposable {
         return await call.ConfigureAwait(false)
     }
 
-    private func ActiveRpc(feature string?) SdkRpcRequests {
+    internal func ActiveRpc(feature string?) SdkRpcRequests {
         lock gate {
             if stopping != nil || losing || activeEpoch == 0 || state != GalaxyClientState.Connected {
                 throw InvalidOperationException("The SDK client is not connected.")

@@ -19,7 +19,8 @@ children. Embedded callers retain control of their own environment.
   Any non-blank value in either pair suppresses the saved proxy for both
   schemes. Ignore `ALL_PROXY`. An explicitly present
   `GALAXY_PROXY_KERBEROS_SPN` suppresses the saved SPN; no other spelling is
-  defined on case-sensitive platforms.
+  defined on case-sensitive platforms. Startup reads these names through the
+  operational knob registry, without proxy normalization or case fallback.
 - Validate the entire typed change set before applying it, removing names
   before setting values. Update both the managed and Unix native process
   environments. Hand off S01-025 to a background stderr writer only after

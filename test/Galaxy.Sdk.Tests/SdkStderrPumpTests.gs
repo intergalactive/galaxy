@@ -6,6 +6,7 @@ import Microsoft.Extensions.Logging
 import System
 import System.IO
 import System.IO.Pipelines
+import System.Linq
 import System.Text
 import System.Threading
 import System.Threading.Tasks
@@ -14,30 +15,47 @@ import Xunit
 public class SdkStderrPumpTests {
     @Fact
     public async func BlockedEchoDropsOverflowWithoutStallingDiagnosticCapture() Task {
-        let pipe = Pipe(PipeOptions(pauseWriterThreshold: 8192L, resumeWriterThreshold: 4096L))
+        let pipe = Pipe()
+        let timeout = TimeSpan.FromSeconds(15)
         let entered = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         let release = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let eof = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        using let captured = SemaphoreSlim(0)
+        using let echoed = MemoryStream()
         let diagnostics = SdkStderrDiagnostics(nil)
-        var echoes = 0
-        let pump = SdkStderrPump(pipe.Reader.AsStream(), (_, _) -> {
-            echoes += 1
+        let pump = SdkStderrPump(pipe.Reader.AsStream(), (chunk, _) -> {
+            echoed.Write(chunk.Span)
             let _ = entered.TrySetResult(true)
             return ValueTask(release.Task)
-        }, ManualTimeProvider(), capture: diagnostics.Capture)
-        let first = "first\n"
-        let rest = String('x', 8192 * 8) + "\nlast"
+        }, ManualTimeProvider(), capture: chunk -> {
+            let retained = diagnostics.Capture(chunk)
+            let _ = captured.Release()
+            return retained
+        }, completeCapture: () -> {
+            let retained = diagnostics.CompleteCapture()
+            let _ = eof.TrySetResult(true)
+            return retained
+        })
+        let accepted = []string{"in progress\n", "queued 1\n", "queued 2\n", "queued 3\n", "queued 4\n"}
+        let overflow = []string{"dropped 1\n", "dropped 2"}
+        let delivered = String.Concat(accepted)
         try {
-            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(first).AsMemory())
-            await entered.Task
-            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(rest).AsMemory())
-            Assert.Equal(1, echoes)
+            try {
+                for chunk in accepted.Concat(overflow) {
+                    let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(chunk)).AsTask().WaitAsync(timeout)
+                    // Keep writes in separate reads, and block echo before filling the queue.
+                    Assert.True(await captured.WaitAsync(timeout))
+                    if chunk == accepted[0] { await entered.Task.WaitAsync(timeout) }
+                }
+            } finally { pipe.Writer.Complete() }
+            // Writer completion alone would let the pump race echo while processing its last reads.
+            await eof.Task.WaitAsync(timeout)
+            Assert.Equal(delivered + String.Concat(overflow), diagnostics.Read())
         } finally {
-            pipe.Writer.Complete()
             let _ = release.TrySetResult(true)
+            await pump.FinishAtExitAsync().WaitAsync(timeout)
         }
-        await pump.FinishAtExitAsync()
-        Assert.Equal(first + rest, diagnostics.Read())
-        Assert.InRange(echoes, 2, 6)
+        Assert.Equal(delivered, Encoding.UTF8.GetString(echoed.ToArray()))
     }
 
     @Fact

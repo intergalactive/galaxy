@@ -153,7 +153,7 @@ internal class RpcEmitter {
         var parameters = "default(JsonElement)"
         if leaf.HasParams {
             var value = "parameters"
-            let bindSerialized = session && wire.BindsSerializedSession(leaf.ParamsName)
+            let bindSerialized = session && (leaf.SharedParamsType != nil || wire.BindsSerializedSession(leaf.ParamsName))
             if session && !bindSerialized {
                 let shape = wire.DtoShape(leaf.ParamsName)
                 let copy = List[string]()

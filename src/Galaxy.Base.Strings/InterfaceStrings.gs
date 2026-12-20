@@ -30,6 +30,8 @@ public shared class StringKeys {
     public let S16_021 string = "S16-021"
     public let S16_022 string = "S16-022"
     public let S16_024 string = "S16-024"
+    public let S16_025 string = "S16-025"
+    public let S16_026 string = "S16-026"
     public let S16_029 string = "S16-029"
     public let S16_030 string = "S16-030"
     public prop S18_019 string -> "S18-019"
@@ -117,6 +119,7 @@ public shared class InterfaceStrings {
             "", []SlotBinding{SlotBinding("method", "method")}),
         StringEntry(StringKeys.S02_021, []string{"Message nesting exceeds 1000 levels", "Message id exceeds 4096 bytes"}),
         StringEntry("S02-022", "Session host effect not implemented."),
+        StringEntry("S02-023", "runtime.shutdown cannot be called from inside work of the runtime it would shut down."),
         StringEntry.Alias(StringKeys.S03_001, StringKeys.S18_019),
         StringEntry(StringKeys.S05_001, "Tool '<tool name>' does not exist.", "",
             []SlotBinding{SlotBinding("tool name", "tool name")}),
@@ -176,6 +179,8 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S16_021, "Feature '<feature>' is not available on this runtime", "", []SlotBinding{SlotBinding("feature", "feature")}),
         StringEntry(StringKeys.S16_022, "Experimental surfaces need the client option experimental: <fields>", "", []SlotBinding{SlotBinding("fields", "fields")}),
         StringEntry(StringKeys.S16_024, "Runtime exited with code <n>", "", []SlotBinding{SlotBinding("n", "n")}),
+        StringEntry(StringKeys.S16_025, "Timeout waiting for the runtime to start"),
+        StringEntry(StringKeys.S16_026, "Timeout connecting to the runtime"),
         StringEntry(StringKeys.S16_029, "No runtime executable is available for <rid>; set the connection's path",
             "", []SlotBinding{SlotBinding("rid", "rid")}),
         StringEntry(StringKeys.S16_030, []string{

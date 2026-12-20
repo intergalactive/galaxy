@@ -323,6 +323,12 @@
     "testType": "Galaxy.Base.Tests.Protocol.SessionHostTests",
     "testMethod": "StandaloneVocabularyIsTotalAndFallsThrough"
   },
+  "S02-023": {
+    "sliceId": "P02.15",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ServerShutdownTests",
+    "testMethod": "SameEngineShutdownFromActiveWorkFailsWithoutLatching"
+  },
   "S03-001": {
     "sliceId": "P03.11",
     "testAssembly": "Galaxy.StringCatalog.Tests",
@@ -496,6 +502,18 @@
     "testAssembly": "Galaxy.Sdk.Tests",
     "testType": "Galaxy.Sdk.Tests.SdkLifecycleTests",
     "testMethod": "BuiltRuntimeRefusalIncludesExitCodeAndStderr"
+  },
+  "S16-025": {
+    "sliceId": "P02.28",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkTcpTests",
+    "testMethod": "MissingReadinessReportsBothTails"
+  },
+  "S16-026": {
+    "sliceId": "P02.28",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkTcpTests",
+    "testMethod": "PendingConnectTimesOut"
   },
   "S16-029": {
     "sliceId": "P02.19",

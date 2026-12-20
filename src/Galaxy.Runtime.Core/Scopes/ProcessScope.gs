@@ -16,6 +16,7 @@ import System.Threading.Tasks
 
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Base.Tests")
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("SeamHost")
+@assembly: System.Runtime.CompilerServices.InternalsVisibleTo("galaxy-conformance-dotnet")
 
 internal data class EngineSettings(Resolution SettingsResolution, Snapshot SettingsSnapshot,
                                    Sources ImmutableArray[(string?, string)])
@@ -138,26 +139,12 @@ public class ProcessScope {
     }
 
     internal func ServerShutdownAsync(serverId uint32) Task[bool] {
-        if ManagedConnection.InCallback { return Task.FromResult(false) }
         guard let engine = FindServer(serverId) else { return Task.FromResult(false) }
+        if engine.IsInsideWork { return Task.FromResult(false) }
+        try { engine.RequireExternalShutdownCaller() }
+        catch (InvalidOperationException) { return Task.FromResult(false) }
         let start = engine.Clock.GetTimestamp()
-        var attempt ServerShutdown.Attempt
-        try {
-            engine.RequireExternalShutdownCaller()
-            attempt = engine.Shutdown.Start(CancellationToken.None)
-        } catch (Exception) {
-            return Task.FromResult(false)
-        }
-        return ReportShutdownAsync(AwaitServerShutdownAsync(attempt, engine.Clock, start))
-    }
-
-    private async func AwaitServerShutdownAsync(attempt ServerShutdown.Attempt, clock TimeProvider, start int64) Task[bool] {
-        let completion = attempt.Completion
-        if await attempt.CompletesBeforeTimeoutAsync(clock, start).ConfigureAwait(false) {
-            return completion.IsCompletedSuccessfully
-        }
-        await attempt.WaitForDrainAsync().ConfigureAwait(false)
-        return false
+        return ReportShutdownAsync(engine.Shutdown.WaitInProcessAsync(start))
     }
 
     @ProcessGlobalMutator
@@ -207,26 +194,37 @@ public class ProcessScope {
     }
 
     @ProcessGlobalMutator
+    internal func ConnectionOpen(serverId uint32, deliver Action[ReadOnlyMemory[uint8]]?,
+                                 completed Action? = nil, report Action[TeardownDiagnostic]? = nil) uint32 ->
+        if deliver == nil { 0U } else {
+            OpenManagedConnection(serverId, ConnectionTransport.InProcess, FramingKind.ContentLength,
+                false, nil, completed, deliver, nil, report)
+        }
+
+    @ProcessGlobalMutator
     internal func ConnectionOpenTracked(serverId uint32, deliver Action[ReadOnlyMemory[uint8]]?,
                                         transport ConnectionTransport = ConnectionTransport.InProcess,
                                         framing FramingKind = FramingKind.ContentLength,
-                                        inputEnded Action? = nil, completed Action? = nil) uint32 ->
-        if deliver == nil { 0U } else { OpenTrackedConnection(serverId, transport, framing, inputEnded, completed, deliver, nil) }
+                                        inputEnded Action? = nil, completed Action? = nil,
+                                        report Action[TeardownDiagnostic]? = nil) uint32 ->
+        if deliver == nil { 0U } else {
+            OpenManagedConnection(serverId, transport, framing, true, inputEnded, completed, deliver, nil, report)
+        }
 
     @ProcessGlobalMutator
     internal func TcpConnectionOpenTracked(serverId uint32, sink IOutboundFrameSink, framing FramingKind, inputEnded Action) uint32 ->
-        OpenTrackedConnection(serverId, ConnectionTransport.Tcp, framing, inputEnded, nil, nil, sink)
+        OpenManagedConnection(serverId, ConnectionTransport.Tcp, framing, true, inputEnded, nil, nil, sink, nil)
 
-    private func OpenTrackedConnection(serverId uint32, transport ConnectionTransport, framing FramingKind,
+    private func OpenManagedConnection(serverId uint32, transport ConnectionTransport, framing FramingKind, tracked bool,
                                        inputEnded Action?, completed Action?, deliver Action[ReadOnlyMemory[uint8]]?,
-                                       sink IOutboundFrameSink?) uint32 {
+                                       sink IOutboundFrameSink?, report Action[TeardownDiagnostic]?) uint32 {
         if ManagedConnection.InCallback { return 0U }
         guard let engine = FindServer(serverId) else { return 0U }
         try {
             lock engine.SessionGate {
                 let connection = engine.OpenConnection(authenticated: true, transport: transport)
                 try {
-                    let entry = ManagedConnection(connection, deliver, framing, inputEnded, completed, sink)
+                    let entry = ManagedConnection(connection, deliver, framing, tracked, inputEnded, completed, sink, report)
                     if !managed.TryAdd(connection.ConnectionId, entry) {
                         throw InvalidOperationException("Managed connection id already exists.")
                     }
@@ -249,10 +247,10 @@ public class ProcessScope {
 
     internal func ConnectionCompleteInput(id uint32) { FindManaged(id)?.CompleteInput() }
 
-    internal func ConnectionCloseAsync(id uint32) Task[bool] -> ReportCloseAsync(id, false, Limits.CAbiCloseQuiesceTimeout)
+    internal func ConnectionCloseAsync(id uint32) Task[bool] -> ReportCloseAsync(id, Limits.CAbiCloseQuiesceTimeout)
 
     internal func ConnectionCloseAndWaitAsync(id uint32, timeoutMs uint32) Task[bool] ->
-        ReportCloseAsync(id, true, TimeSpan.FromMilliseconds(timeoutMs))
+        ReportCloseAsync(id, TimeSpan.FromMilliseconds(timeoutMs))
 
     internal async func ShutdownInProcessAsync(serverId uint32, connectionId uint32,
                                                closeSessions Func[Task], requestShutdown Func[Task]) Task[bool] {
@@ -288,9 +286,9 @@ public class ProcessScope {
         }
     }
 
-    private async func ReportCloseAsync(id uint32, drain bool, budget TimeSpan) Task[bool] {
+    private async func ReportCloseAsync(id uint32, budget TimeSpan) Task[bool] {
         if let entry = FindManaged(id) {
-            if !(await entry.CloseAsync(drain, budget).ConfigureAwait(false)) { return false }
+            if !(await entry.CloseAsync(budget).ConfigureAwait(false)) { return false }
             return RemoveManaged(id, entry)
         }
         return false
@@ -300,17 +298,6 @@ public class ProcessScope {
         managed.TryRemove(KeyValuePair[uint32, ManagedConnection](id, entry))
 
     internal func FindConnectionEngine(id uint32) EngineScope? -> FindConnection(id)?.Engine
-
-    // Called with the engine's session gate held to fence reap against attachment.
-    internal func HasSessionCleanupOwner(session SessionScope) bool {
-        lock gate {
-            for weak in connections.Values {
-                if weak.TryGetTarget(out let connection) && Object.ReferenceEquals(connection.Engine, session.Engine) &&
-                        connection.KeepsSessionAliveLocked(session) { return true }
-            }
-            return false
-        }
-    }
 
     internal func FindConnection(id uint32) ConnectionScope? {
         lock gate {

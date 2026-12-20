@@ -1051,6 +1051,15 @@
       ]
     },
     {
+      "id": "S02-023",
+      "slots": {},
+      "parts": [
+        {
+          "text": "runtime.shutdown cannot be called from inside work of the runtime it would shut down."
+        }
+      ]
+    },
+    {
       "id": "S03-001",
       "aliasOf": "S18-019",
       "slots": {},

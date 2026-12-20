@@ -389,14 +389,15 @@ public class ProcessLoggingTests {
         Assert.Equal(5 * 1024 * 1024, FileInfo(files.ActivePath).Length)
         Assert.Equal(6 * 1024 * 1024, FileInfo(prefix + ".1.log").Length)
         Assert.False(File.Exists(prefix + ".2.log"))
+
+        // Fill segments through the same locking path as rotation.
+        let segment = [ProcessLogFiles.SegmentBytes]uint8
         for var i = 0; i < 5; i++ {
-            {
-                using let log = File.OpenWrite(files.ActivePath)
-                log.SetLength(ProcessLogFiles.SegmentBytes)
-                log.WriteByte(uint8(40 + i))
-            }
-            files.Append([]uint8{0})
+            segment[0] = uint8(40 + i)
+            files.Append(segment)
         }
+        files.Append([]uint8{0})
+
         for var i = 1; i <= 4; i++ {
             using let archive = File.OpenRead("${prefix}.${i}.log")
             Assert.Equal(45 - i, archive.ReadByte())

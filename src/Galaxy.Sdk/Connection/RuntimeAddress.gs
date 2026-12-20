@@ -15,6 +15,15 @@ internal class RuntimeAddress {
     }
 
     shared {
+        internal func OwnedTcp(port int32, bindHost string?) RuntimeAddress {
+            let host = bindHost ?? "127.0.0.1"
+            if !IPAddress.TryParse(host, out let parsed) { return RuntimeAddress(host, port) }
+            let address = parsed.IsIPv4MappedToIPv6 ? parsed.MapToIPv4() : parsed
+            if address.Equals(IPAddress.Any) { return RuntimeAddress("127.0.0.1", port) }
+            if address.Equals(IPAddress.IPv6Any) { return RuntimeAddress("::1", port) }
+            return RuntimeAddress(address.ToString(), port)
+        }
+
         internal func Parse(url string?) RuntimeAddress? {
             guard let input = url else { return nil }
             if input.IndexOf('\0') >= 0 {

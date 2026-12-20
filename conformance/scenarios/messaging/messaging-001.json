@@ -1,0 +1,15 @@
+{
+  "id": "messaging-001",
+  "title": "A request that commits before cancellation still returns its result",
+  "tier": "wire",
+  "covers": ["Wire cancellation"],
+  "steps": [
+    { "op": "wire.open", "args": { "mode": "fixture" } },
+    { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":\"committed\",\"method\":\"fixture.hold\",\"params\":{\"commit\":true}}" } },
+    { "op": "wire.blocked" },
+    { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"fixture.effectCount\",\"params\":{}}" } },
+    { "op": "wire.read", "expect": { "result": { "id": 2, "result": 1 } } },
+    { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":\"committed\"}}" } },
+    { "op": "wire.read", "expect": { "result": { "id": "committed", "result": { "committed": true } } } }
+  ]
+}

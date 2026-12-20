@@ -17,7 +17,7 @@ public class SdkStdioLaunchTests {
         let configs = []string{Path.Combine(data, "first"), Path.Combine(data, "second")}
         let defaults = GalaxyClient(GalaxyClientOptions{DataDirectory: data, SessionIdleTimeoutSeconds: 0})
         Assert.Equal([]string{"--stdio", "--framing", "content-length", "--data-dir", data, "--secret-store", "memory"},
-            SdkLaunchArguments.BuildStdio(defaults.Configuration))
+            SdkLaunchArguments.Build(defaults.Configuration))
 
         let configured = GalaxyClient(GalaxyClientOptions{
             Connection: RuntimeConnection.ForStdio(args: []string{"--offline"}, framing: RuntimeFraming.Ndjson),
@@ -27,7 +27,7 @@ public class SdkStdioLaunchTests {
         Assert.Equal([]string{"--offline", "--stdio", "--framing", "ndjson", "--data-dir", data,
             "--config-source", configs[0], "--config-source", configs[1], "--secret-store", "memory",
             "--proxy-mode", "ambient", "--log-level", "warning", "--session-idle-timeout", "17"},
-            SdkLaunchArguments.BuildStdio(configured.Configuration))
+            SdkLaunchArguments.Build(configured.Configuration))
     }
 
     @Fact
@@ -38,7 +38,7 @@ public class SdkStdioLaunchTests {
             Connection: RuntimeConnection.ForStdio(args: []string{"--framing", "ndjson"}, framing: RuntimeFraming.ContentLength)
         })
         Assert.Equal([]string{"--framing", "ndjson", "--stdio", "--framing", "content-length", "--data-dir", data,
-            "--secret-store", "memory"}, SdkLaunchArguments.BuildStdio(client.Configuration))
+            "--secret-store", "memory"}, SdkLaunchArguments.Build(client.Configuration))
     }
 
     @Fact
@@ -54,7 +54,7 @@ public class SdkStdioLaunchTests {
         for (store, token) in rows {
             let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data, SecretStore: store})
             Assert.Equal([]string{"--stdio", "--framing", "content-length", "--data-dir", data, "--secret-store", token},
-                SdkLaunchArguments.BuildStdio(client.Configuration))
+                SdkLaunchArguments.Build(client.Configuration))
         }
     }
 
@@ -73,6 +73,24 @@ public class SdkStdioLaunchTests {
         Assert.Equal(Directory.GetCurrentDirectory(), start.WorkingDirectory)
         Assert.False(start.UseShellExecute)
         Assert.True(start.RedirectStandardInput && start.RedirectStandardOutput && start.RedirectStandardError)
+    }
+
+    @Fact
+    public func BuildsTcpArgumentsAndOverridesTheEnvironmentToken() {
+        let data = AppContext.BaseDirectory
+        let environment = Dictionary[string, string]()
+        environment.Add("GALAXY_CONNECTION_TOKEN", "stale")
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data,
+            Connection: RuntimeConnection.ForTcp(8080, args: []string{"--offline"}, env: environment)})
+        let launch = SdkStdioLaunch.Prepare(client.Configuration, bundledRuntime: Path.Combine(data, "runtime"),
+            tcpToken: "effective")
+        Assert.Equal([]string{"--offline", "--port", "8080", "--framing", "content-length",
+            "--data-dir", data, "--secret-store", "memory"}, SdkLaunchArguments.Build(client.Configuration))
+        Assert.DoesNotContain("effective", launch.StartInfo.Arguments)
+        let token = launch.WindowsEnvironment != nil ? launch.WindowsEnvironment!!["GALAXY_CONNECTION_TOKEN"] :
+            launch.StartInfo.Environment["GALAXY_CONNECTION_TOKEN"]
+        Assert.Equal("effective", token)
+        Assert.Equal("stale", environment["GALAXY_CONNECTION_TOKEN"])
     }
 
     @Fact

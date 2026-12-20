@@ -80,6 +80,8 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0059](0059-standalone-startup-environment.md) | Standalone startup environment | Accepted | 2026-12-19 |
 | [0060](0060-sdk-graceful-stop.md) | .NET SDK graceful stop and stdio write loss | Accepted | 2026-12-20 |
 | [0061](0061-standalone-tcp-listener.md) | Standalone TCP listener | Accepted | 2026-12-20 |
+| [0062](0062-sdk-tcp-and-external-connections.md) | .NET SDK TCP and external runtime connections | Accepted | 2026-12-20 |
+| [0064](0064-wire-scenarios-and-idle-start.md) | Wire scenarios and idle startup checks | Accepted | 2026-12-20 |
 
 ## Template
 

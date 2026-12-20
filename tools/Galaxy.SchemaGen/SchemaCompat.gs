@@ -123,7 +123,7 @@ public shared class SchemaCompat {
 
         let hasBreakOk = labels.Any(l -> string.Equals(l.Trim(), BreakOkLabel, StringComparison.OrdinalIgnoreCase))
         let apiVersionBumped = candSet.ProtocolVersion > baseSet.ProtocolVersion
-        let differ = SchemaDiffEngine(hasBreakOk, asOf)
+        let differ = SchemaDiffEngine(hasBreakOk, asOf, baseSet, candSet)
         if let baseApi = baseSet.Api, let candApi = candSet.Api {
             differ.DiffApiDocument("api.schema.json", baseApi, candApi, false, apiVersionBumped)
         }

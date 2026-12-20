@@ -5,17 +5,16 @@ import System.Collections.Generic
 import System.Text.Json
 
 internal shared class AdmissionBranch {
-    private let DynamicKeywords []string = []string{"$$recursiveRef", "$$dynamicRef", "$$recursiveAnchor", "$$dynamicAnchor"}
+    private let DynamicKeywords []string = []string{"$$dynamicRef", "$$dynamicAnchor"}
 
     internal func Check(references ApiReferences, errors List[string]) {
-        let checkedUnionReferences = HashSet[(JsonElement, JsonElement?)]()
-        let invalidReferences = HashSet[JsonElement]()
+        let checkedUnionReferences = HashSet[JsonElement]()
         for schema in references.SchemaSites() {
             for keyword in []string{"anyOf", "oneOf"} {
                 let branches = Field(schema, keyword)
                 if branches.ValueKind != JsonValueKind.Array { continue }
                 for branch in branches.EnumerateArray() {
-                    CheckReferences(branch, nil, references, checkedUnionReferences, invalidReferences, errors, inUnion: true)
+                    CheckUnionReferences(branch, references, checkedUnionReferences, errors)
                     if HasAnnotation(branch, references, HashSet[JsonElement]()) &&
                        !ExcludesNull(branch, references) {
                         errors.Add("SG028 ${references.PathOf(branch)}: annotate the property, or give each enclosing union branch a non-null type")
@@ -25,11 +24,9 @@ internal shared class AdmissionBranch {
         }
         let active = HashSet[JsonElement]()
         let checkedCoverage = HashSet[(JsonElement, JsonElement?, bool)]()
-        let checkedParamReferences = HashSet[(JsonElement, JsonElement?)]()
         let reportedAnnotations = HashSet[(JsonElement, string)]()
         for (root, path) in references.ContractRoots {
             if path.EndsWith("/params", StringComparison.Ordinal) {
-                CheckReferences(root, nil, references, checkedParamReferences, invalidReferences, errors, inUnion: false)
                 CheckParamCoverage(root, nil, true, references, active, checkedCoverage, reportedAnnotations, errors)
             }
         }
@@ -75,45 +72,25 @@ internal shared class AdmissionBranch {
     private func IsAppliedChild(path string) bool ->
         !path.StartsWith("/$$defs/", StringComparison.Ordinal) && !path.StartsWith("/definitions/", StringComparison.Ordinal)
 
-    private func CheckReferences(schema JsonElement, inheritedAnchor JsonElement?, references ApiReferences,
-                                 seen HashSet[(JsonElement, JsonElement?)], invalidReferences HashSet[JsonElement],
-                                 errors List[string], inUnion bool) {
+    private func CheckUnionReferences(schema JsonElement, references ApiReferences,
+                                      seen HashSet[JsonElement], errors List[string]) {
         if schema.ValueKind != JsonValueKind.Object { return }
-        let anchor = if inUnion { nil } else { references.UpdateDynamicAnchor(schema, inheritedAnchor) }
-        if !seen.Add((schema, anchor)) { return }
-        if inUnion {
-            for keyword in DynamicKeywords {
-                if Field(schema, keyword).ValueKind != JsonValueKind.Undefined {
-                    errors.Add("SG028 ${references.PathOf(schema)}/$keyword: recursive and dynamic references and anchors are not allowed in union arms")
-                }
+        if !seen.Add(schema) { return }
+        for keyword in DynamicKeywords {
+            if Field(schema, keyword).ValueKind != JsonValueKind.Undefined {
+                errors.Add("SG028 ${references.PathOf(schema)}/$keyword: dynamic references and anchors are not allowed in union arms")
             }
         }
-        let reference = Field(schema, "$$ref")
-        if reference.ValueKind == JsonValueKind.String {
-            if !reference.GetString()!!.StartsWith("#/", StringComparison.Ordinal) {
-                if invalidReferences.Add(schema) {
-                    let location = if inUnion { "in union arms" } else { "in parameter admission" }
-                    errors.Add("SG028 ${references.PathOf(schema)}/$$ref: use a local fragment reference $location")
-                }
-            } else if let target = references.Resolve(schema, reference) {
-                CheckReferences(target, anchor, references, seen, invalidReferences, errors, inUnion)
-            }
+        if let target = references.Resolve(schema, Field(schema, "$$ref")) {
+            CheckUnionReferences(target, references, seen, errors)
         }
-        if !inUnion {
-            if let target = references.ResolveRecursive(schema, Field(schema, "$$recursiveRef"), anchor) {
-                CheckReferences(target, anchor, references, seen, invalidReferences, errors, inUnion)
-            }
-        }
-        for (path, child) in references.SchemaChildren(schema) {
-            if inUnion || IsAppliedChild(path) {
-                CheckReferences(child, anchor, references, seen, invalidReferences, errors, inUnion)
-            }
+        for (_, child) in references.SchemaChildren(schema) {
+            CheckUnionReferences(child, references, seen, errors)
         }
     }
 
     internal func ExcludesNull(branch JsonElement, references ApiReferences) bool {
         if IsNonNullType(Field(branch, "type")) { return true }
-        if !Text(branch, "$$ref").StartsWith("#/$$defs/", StringComparison.Ordinal) { return false }
         if let target = references.Resolve(branch, Field(branch, "$$ref")) {
             return IsNonNullType(Field(target, "type"))
         }

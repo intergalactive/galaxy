@@ -9,6 +9,9 @@ import System.Text
 import System.Text.Json
 
 public shared class SchemaBundle {
+    internal func IsBundleSchema(file string) bool ->
+        file is "api.schema.json" or "session-events.schema.json" or "lifecycle-diagnostics.schema.json"
+
     public func Generate(schemaDir string, runtimeVersion string, outDir string, sdkInfo bool = false) []string {
         let inputs = SchemaLint.Load(schemaDir)
         if inputs.Errors.Count > 0 {

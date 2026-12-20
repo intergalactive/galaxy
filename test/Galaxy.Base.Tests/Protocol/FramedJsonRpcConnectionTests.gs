@@ -773,27 +773,30 @@ public class FramedJsonRpcConnectionTests {
         let clock = ManualTimeProvider()
         using let tasks = OwnedTaskScope(clock)
         let sink = RecordingSink(false)
-        let pipe = Pipe(PipeOptions(pauseWriterThreshold: 64 * 1024, resumeWriterThreshold: 32 * 1024))
         let budget = RetainedBytesBudget(8192)
-        using let reserved = budget.TryReserve(budget.Capacity - Limits.RetainedRequestOverheadBytes)!!
-        let connection = FramedJsonRpcConnection(pipe.Reader, framing, sink, tasks, clock, () -> {}, budget)
-        let running = connection.RunAsync(message -> Reply(connection, message), CancellationToken.None)
         let id = IdOfLength(Limits.MaxRawRequestIdBytes)
-        let prefix = "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":$id,\"params\":{\"blob\":\""
-        let suffix = "\"}}"
-        let before = GC.GetTotalAllocatedBytes(true)
-        await WriteBlob(pipe, framing, prefix, blobBytes, suffix)
+        let blob = String('x', blobBytes)
+        let body = "{\"jsonrpc\":\"2.0\",\"method\":\"ping\",\"id\":$id,\"params\":{\"blob\":\"$blob\"}}"
+        using let wire = MemoryStream(Encoding.UTF8.GetBytes(FrameText(framing, body) + Request(framing, 3)))
+        let input = PipeReader.Create(wire, StreamPipeReaderOptions(bufferSize: 16 * 1024, leaveOpen: true))
+        let connection = FramedJsonRpcConnection(input, framing, sink, tasks, clock, () -> {}, budget)
+        let readerThread = System.Environment.CurrentManagedThreadId
+        var allocated = -1L
+        // The memory stream supplies chunks synchronously; stop measuring before encoding the next reply.
+        let before = GC.GetAllocatedBytesForCurrentThread()
+        let running = connection.RunAsync(message -> {
+            Assert.Equal(readerThread, System.Environment.CurrentManagedThreadId)
+            allocated = GC.GetAllocatedBytesForCurrentThread() - before
+            Reply(connection, message)
+        }, CancellationToken.None)
+        Assert.InRange(allocated, 0L, int64(blobBytes / 2))
         using let refused = await ReadReply(sink, framing)
         Assert.Equal(id, refused.RootElement.GetProperty("id").GetRawText())
         Assert.Equal(-32603, refused.RootElement.GetProperty("error").GetProperty("code").GetInt32())
-        Assert.InRange(GC.GetTotalAllocatedBytes(true) - before, 0L, int64(blobBytes / 2))
-        Assert.Equal(budget.Capacity, budget.RetainedBytes)
-        reserved.Dispose()
-        await WriteText(pipe, Request(framing, 3))
         using let next = await ReadReply(sink, framing)
         AssertResult(next, 3)
-        pipe.Writer.Complete()
         await running
+        Assert.Equal(0L, budget.RetainedBytes)
     }
 
     @Fact

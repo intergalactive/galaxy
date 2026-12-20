@@ -7,7 +7,7 @@ import System
 import System.Threading.Tasks
 
 internal shared class WrapperProbe {
-    internal func CreateClock() RuntimeClockScope -> RuntimeClockScope(TimeProvider.System, false, nil)
+    internal func CreateClock() RuntimeClockScope -> RuntimeClock.CreateForProcess()
     internal func InstallSignals() ProcessSignals -> ProcessSignals()
     internal func StartHost(runtime StandaloneRuntime, argv ReadOnlyMemory[uint8], fileLogging bool) uint32 ->
         runtime.HostStartWithOptions(argv, fileLogging)

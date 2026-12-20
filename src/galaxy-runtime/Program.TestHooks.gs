@@ -28,6 +28,7 @@ internal shared class WrapperProbe {
     private var observer TcpClient?
     private var events StreamWriter?
     private var watchSignal bool
+    private var idleReady bool
     private var simulatingClose int32
     private let closeReturned ManualResetEventSlim = ManualResetEventSlim(false)
     private var disposerReady int32
@@ -52,6 +53,8 @@ internal shared class WrapperProbe {
             } else if arg == "--test-wrapper-watch-signal" {
                 watchSignal = true
                 if OperatingSystem.IsWindows() { IsolateConsole() }
+            } else if arg == "--test-wrapper-idle-ready" {
+                idleReady = true
             } else { kept.Add(arg) }
         }
         return kept.ToArray()
@@ -112,6 +115,10 @@ internal shared class WrapperProbe {
 
     internal func BeforeFirstRead() {
         if watchSignal { Stage("reader-ready") }
+        if idleReady {
+            Console.Error.WriteLine("idle-reader-ready")
+            Console.Error.Flush()
+        }
     }
 
     internal func BeforeWrite() {

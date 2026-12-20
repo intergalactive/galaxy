@@ -9682,6 +9682,37 @@
       ]
     },
     {
+      "id": "S16-032",
+      "slots": {
+        "error": "error"
+      },
+      "parts": [
+        {
+          "text": "Cannot start the runtime: <error>"
+        }
+      ]
+    },
+    {
+      "id": "S16-033",
+      "slots": {
+        "error": "error"
+      },
+      "parts": [
+        {
+          "text": "Cannot connect to the runtime: <error>"
+        }
+      ]
+    },
+    {
+      "id": "S16-034",
+      "slots": {},
+      "parts": [
+        {
+          "text": "Cannot start: the previous runtime process has not exited; call stop() again"
+        }
+      ]
+    },
+    {
       "id": "S17-001",
       "slots": {},
       "parts": [

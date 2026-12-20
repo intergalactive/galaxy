@@ -1,0 +1,206 @@
+package Galaxy.Base.Tests
+
+import Galaxy.Testing.Common
+import System
+import System.ComponentModel
+import System.Diagnostics
+import System.Globalization
+import System.IO
+import System.Runtime.InteropServices
+import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
+import Xunit
+
+public class IdleStartupTests {
+    @Fact
+    public async func IdleStdioDoesNotOpenSocketsSpawnChildrenOrScanLaunchDirectories() Task {
+        using let work = TestTempDirectory("idle-start")
+        let data = WrapperArgumentTests.PrivateDataDirectory(work)
+        let probes = Path.Combine(work.Path, "unrelated")
+        let _ = Directory.CreateDirectory(probes)
+        File.WriteAllText(Path.Combine(probes, "canary"), "not startup configuration")
+        using let scans = OperatingSystem.IsLinux() ? DirectoryReadProbe([]string{work.Path, data, probes}) : nil
+        using let timeout = CancellationTokenSource(TestLiveness.Watchdog)
+        let token = timeout.Token
+        let info = ProcessStartInfo{
+            FileName: RepoPaths.ResolveDotnetPath(), WorkingDirectory: work.Path, UseShellExecute: false,
+            RedirectStandardInput: true, RedirectStandardOutput: true, RedirectStandardError: true
+        }
+        for arg in []string{ClockHookTests.FixtureDll("galaxy-runtime"), "--stdio", "--framing", "ndjson",
+                            "--data-dir", data, "--test-wrapper-idle-ready"} {
+            info.ArgumentList.Add(arg)
+        }
+        // The CLR's diagnostic socket, clock hook and test observer are not part of this launch.
+        info.Environment["DOTNET_EnableDiagnostics"] = "0"
+        info.Environment["GALAXY_RUNTIME_PROCESS_FILE_LOGGING"] = "0"
+        let _ = info.Environment.Remove("GALAXY_CONNECTION_TOKEN")
+        let _ = info.Environment.Remove(Galaxy.Base.Time.RuntimeClock.HookEnvironmentVariable)
+        using let process = Process.Start(info)!!
+        try {
+            Assert.Equal("idle-reader-ready", await process.StandardError.ReadLineAsync(token))
+            if OperatingSystem.IsLinux() {
+                CheckLinux(process.Id)
+            } else if OperatingSystem.IsMacOS() {
+                await CheckMacAsync(process.Id, token)
+            } else if OperatingSystem.IsWindows() {
+                await CheckWindowsAsync(process.Id, token)
+            } else { Assert.Fail("No idle startup probe for this operating system.") }
+            scans?.AssertNoDirectoryAccess()
+
+            await process.StandardInput.WriteLineAsync(
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}".AsMemory(), token)
+            await process.StandardInput.FlushAsync(token)
+            let reply = JsonElement.Parse(Assert.IsType[string](await process.StandardOutput.ReadLineAsync(token)))
+            Assert.Equal(1, reply.GetProperty("id").GetInt32())
+            Assert.Equal("pong", reply.GetProperty("result").GetProperty("message").GetString())
+            process.StandardInput.Close()
+            await process.WaitForExitAsync(token)
+            Assert.Equal(0, process.ExitCode)
+        } finally {
+            if !process.HasExited {
+                process.Kill(entireProcessTree: true)
+                await process.WaitForExitAsync(CancellationToken.None)
+            }
+        }
+    }
+
+    @Fact
+    public func DirectoryReadProbeIgnoresFileReadsButRejectsListings() {
+        if !OperatingSystem.IsLinux() { return }
+        using let work = TestTempDirectory("idle-directory-probe")
+        let settings = work.ChildPath("settings.json")
+        File.WriteAllText(settings, "{}")
+        using let scans = DirectoryReadProbe([]string{work.Path})
+        Assert.Equal("{}", File.ReadAllText(settings))
+        scans.AssertNoDirectoryAccess()
+
+        let _ = File.ReadAllText(settings)
+        Assert.Contains(settings, Directory.GetFileSystemEntries(work.Path))
+        let error = Assert.Throws[IOException](scans.AssertNoDirectoryAccess)
+        Assert.Contains("Unexpected directory access", error.Message, StringComparison.Ordinal)
+    }
+
+    private func CheckLinux(pid int32) {
+        for path in Directory.EnumerateFileSystemEntries("/proc/$pid/fd") {
+            let target = FileInfo(path).LinkTarget
+            Assert.False(target?.StartsWith("socket:[", StringComparison.Ordinal) == true, "Unexpected socket: $path -> $target")
+        }
+        for thread in Directory.EnumerateDirectories("/proc/$pid/task") {
+            try { Assert.True(string.IsNullOrWhiteSpace(File.ReadAllText(Path.Combine(thread, "children"))), "Child of $thread") }
+            catch (FileNotFoundException) when (!Directory.Exists(thread)) {}
+            catch (DirectoryNotFoundException) when (!Directory.Exists(thread)) {}
+        }
+    }
+
+    private async func CheckMacAsync(pid int32, token CancellationToken) Task {
+        let descriptors = await InspectAsync("/usr/sbin/lsof", []string{"-nP", "-p", "$pid", "-Fft"}, token)
+        Assert.Contains("\nf", descriptors, StringComparison.Ordinal)
+        for line in Lines(descriptors) {
+            Assert.False(line is "tIPv4" or "tIPv6" or "tunix" or "tsock" or "tKERN_CTL" or "tNDRV",
+                "Unexpected socket descriptor in lsof output: $line")
+        }
+        let parents = await InspectAsync("/bin/ps", []string{"-ax", "-o", "ppid="}, token)
+        Assert.DoesNotContain(pid.ToString(CultureInfo.InvariantCulture), Lines(parents))
+    }
+
+    private async func CheckWindowsAsync(pid int32, token CancellationToken) Task {
+        let endpointTable = await InspectAsync("netstat.exe", []string{"-ano"}, token)
+        let owner = pid.ToString(CultureInfo.InvariantCulture)
+        Assert.False(string.IsNullOrWhiteSpace(endpointTable))
+        for line in Lines(endpointTable) {
+            let fields = line.Split(default([]char), StringSplitOptions.RemoveEmptyEntries)
+            if fields[0] is "TCP" or "UDP" { Assert.NotEqual(owner, fields[fields.Length - 1]) }
+        }
+        let children = await InspectAsync("powershell.exe", []string{"-NoProfile", "-NonInteractive", "-Command",
+            "$" + "ErrorActionPreference = 'Stop'; @(Get-CimInstance Win32_Process -Filter 'ParentProcessId = " + owner + "').Count"}, token)
+        Assert.Equal("0", children.Trim())
+    }
+
+    private func Lines(output string) []string -> output.Split('\n', StringSplitOptions.RemoveEmptyEntries |
+        StringSplitOptions.TrimEntries)
+
+    private async func InspectAsync(tool string, args []string, token CancellationToken) Task[string] {
+        let info = ProcessStartInfo{FileName: tool, UseShellExecute: false, RedirectStandardOutput: true,
+            RedirectStandardError: true, CreateNoWindow: true}
+        for arg in args { info.ArgumentList.Add(arg) }
+        using let process = Process.Start(info)!!
+        try {
+            let stdout = process.StandardOutput.ReadToEndAsync(token)
+            let stderr = process.StandardError.ReadToEndAsync(token)
+            await process.WaitForExitAsync(token)
+            Assert.True(process.ExitCode == 0, await stderr)
+            return await stdout
+        } finally {
+            if !process.HasExited { process.Kill(entireProcessTree: true) }
+        }
+    }
+}
+
+internal class DirectoryReadProbe : IDisposable {
+    private const NonBlocking int32 = 0x800
+    private const CloseOnExec int32 = 0x80000
+    private const Access uint32 = 1U
+    private const OnlyDirectory uint32 = 0x01000000U
+    private const IsDirectory uint32 = 0x40000000U
+    private const QueueOverflow uint32 = 0x00004000U
+    private const EventHeaderSize int32 = 16
+    private const Interrupted int32 = 4
+    private const WouldBlock int32 = 11
+    private let fd int32
+
+    internal init(paths []string) {
+        fd = Open(CloseOnExec | NonBlocking)
+        if fd < 0 { throw Win32Exception(Marshal.GetLastPInvokeError()) }
+        try {
+            for path in paths {
+                if Watch(fd, path, Access | OnlyDirectory) < 0 { throw Win32Exception(Marshal.GetLastPInvokeError()) }
+            }
+        } catch {
+            Dispose()
+            rethrow
+        }
+    }
+
+    internal func AssertNoDirectoryAccess() {
+        let buffer = [4096]uint8
+        for {
+            let count = Read(fd, buffer, nuint(buffer.Length))
+            if count < nint(0) {
+                let error = Marshal.GetLastPInvokeError()
+                if error == WouldBlock { return }
+                if error == Interrupted { continue }
+                throw Win32Exception(error)
+            }
+            if count == nint(0) { throw IOException("Unexpected EOF reading inotify events.") }
+            let end = int32(count)
+            var offset = 0
+            // Each native-endian inotify_event has a fixed header and an optional padded name.
+            while offset < end {
+                if end - offset < EventHeaderSize { throw IOException("Incomplete inotify event header.") }
+                let mask = BitConverter.ToUInt32(buffer, offset + 4)
+                let nameLength = BitConverter.ToUInt32(buffer, offset + 12)
+                offset += EventHeaderSize
+                if nameLength > uint32(end - offset) { throw IOException("Incomplete inotify event name.") }
+                if (mask & QueueOverflow) != 0U { throw IOException("Inotify queue overflow; directory observation is incomplete.") }
+                if (mask & (Access | IsDirectory)) == (Access | IsDirectory) {
+                    throw IOException("Unexpected directory access in the inotify watch.")
+                }
+                offset += int32(nameLength)
+            }
+        }
+    }
+
+    public func Dispose() { let _ = Close(fd) }
+
+    shared {
+        @DllImport("libc", EntryPoint: "inotify_init1", SetLastError: true)
+        private func Open(flags int32) int32;
+        @DllImport("libc", EntryPoint: "inotify_add_watch", SetLastError: true)
+        private func Watch(fd int32, path string, mask uint32) int32;
+        @DllImport("libc", EntryPoint: "read", SetLastError: true)
+        private func Read(fd int32, @Out buffer []uint8, length nuint) nint;
+        @DllImport("libc", EntryPoint: "close")
+        private func Close(fd int32) int32;
+    }
+}

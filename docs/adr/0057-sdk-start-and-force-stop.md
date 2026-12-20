@@ -96,3 +96,17 @@ For [#218](https://github.com/intergalactive/galaxy/issues/218), redact the
 final echo stream after drops and line formatting, including the drop
 marker. Keep redaction state across writes and flush it at the end of the
 echo drain. Diagnostic redaction is independent of echo redaction.
+
+## Amendment — 2026-12-20 ([#179](https://github.com/intergalactive/galaxy/issues/179), [#212](https://github.com/intergalactive/galaxy/issues/212))
+
+The `connect` handshake now has its own 30-second budget on every connection
+kind, starting when the writer sends `connect`. Compare the observed reply
+and child exit times to the same cutoff, even if the timer or the startup
+continuation is late. Expiry reports
+S16-025, the startup timeout also used for missing readiness, and appends the
+last 8 KiB of each nonempty output stream for an owned child. Failed startup
+still uses forced cleanup. Other requests keep their existing budgets.
+
+Spawn failure or loss of the process handle before a confirmed exit reports
+S16-032 with the underlying error as its cause. When the SDK confirms exit
+but cannot read the code, S16-024 reports `unknown` and retains the cause.

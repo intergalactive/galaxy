@@ -57,13 +57,9 @@
   "16 §2": [],
   "16 §3": [],
   "16 §3.1": [],
-  "16 §4": [
-    "options-001"
-  ],
+  "16 §4": [],
   "16 §4.1": [],
-  "16 §4.2": [
-    "options-001"
-  ],
+  "16 §4.2": [],
   "16 §4.3": [],
   "16 §4.4": [],
   "16 §4.5": [],
@@ -95,5 +91,68 @@
   "16 §9": [],
   "16 §9.1": [],
   "16 §9.2": [],
-  "16 §9.3": []
+  "16 §9.3": [],
+  "S02-013": [
+    "handshake-002"
+  ],
+  "S02-018": [
+    "handshake-002"
+  ],
+  "S16-007": [
+    "handshake-003",
+    "handshake-004"
+  ],
+  "S16-024": [
+    "launch-001",
+    "launch-002"
+  ],
+  "S16-025": [
+    "launch-003"
+  ],
+  "S16-026": [
+    "launch-004"
+  ],
+  "SDK cancellation": [
+    "messaging-002"
+  ],
+  "SDK options validation": [
+    "options-002"
+  ],
+  "SDK protocol negotiation": [
+    "handshake-003",
+    "handshake-004"
+  ],
+  "SDK startup outcomes": [
+    "launch-001",
+    "launch-002",
+    "launch-003",
+    "launch-004"
+  ],
+  "SDK teardown": [
+    "lifecycle-001"
+  ],
+  "SX-006": [
+    "sessions-001"
+  ],
+  "Wire admission": [
+    "handshake-002"
+  ],
+  "Wire cancellation": [
+    "messaging-001"
+  ],
+  "Wire feature negotiation": [
+    "handshake-001"
+  ],
+  "Wire input recovery": [
+    "framing-002"
+  ],
+  "Wire notification ordering": [
+    "events-001"
+  ],
+  "Wire request identity": [
+    "framing-001"
+  ],
+  "Wire session routing": [
+    "sessions-001"
+  ]
 }

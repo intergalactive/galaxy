@@ -368,6 +368,7 @@ public class StandaloneStdioTests {
         let reply = await child.RequestAsync(1, "runtime.shutdown")
         Assert.True(JsonElement.Parse(reply).TryGetProperty("result", out _))
         await child.ExpectStageAsync("host-shutdown")
+        let _ = Assert.Single(Directory.GetDirectories(data, "tmp-*"))
         child.SendClose()
         await child.ExpectStageAsync("close-armed")
         await child.ExpectStageAsync("close-and-reply-armed")
@@ -375,6 +376,8 @@ public class StandaloneStdioTests {
         await child.ExpectStageAsync("close-expired:4500")
         await child.ExpectStageAsync("close-returned")
         await child.ExpectStageAsync("shutdown-diagnostic")
+        // The reply deadline still holds the process open, so exit cannot mask late cleanup.
+        Assert.Empty(Directory.GetDirectories(data, "tmp-*"))
         await child.AdvanceAsync(TimeSpan.FromMilliseconds(500))
         await child.AssertExitCodeAsync(1)
     }

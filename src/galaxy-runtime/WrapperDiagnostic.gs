@@ -183,6 +183,8 @@ internal shared class WrapperCommand {
         }
         let lifetime = StdioLifetime(runtime, clock.Clock, signals)
         let failure = lifetime.Run(serverId, plan.Framing)
+        // Windows can terminate the process as soon as the Close callback returns.
+        startupTemp.Dispose()
         WrapperProbe.CompleteShutdown(signals)
         return if failure == nil { 0 } else { lifetime.ReportFailure(failure, stderr) }
     }

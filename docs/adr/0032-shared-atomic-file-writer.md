@@ -174,13 +174,18 @@ new-file publication sequence above. A new Windows file keeps its private
 staging DACL through the rename, including every rename retry. After the
 rename, the writer applies and verifies the normal creation owner (the
 current token's `TokenOwner`, which can be a group rather than the user SID)
-and the DACL inherited from the pinned parent, using the same exclusive
-handle. This keeps inherited security-only access off the staging entry:
-the handle's share mode alone cannot prevent such access.
+and the DACL inherited from the pinned parent in one security-descriptor
+update on the same exclusive handle. The share mode alone cannot prevent
+security-only opens. The combined update prevents the new owner from
+obtaining implicit `WRITE_DAC` before an inherited `OWNER RIGHTS` ACE
+takes effect.
 
 If applying or verifying that security fails, the writer deletes the newly
-named file by handle and reports the failure, including any cleanup error.
-This is not a rename retry or a durable-flush failure. Existing-file
+named file by handle with POSIX disposition so the name is freed when the
+writer closes its handle, even if a metadata handle stays open. If POSIX
+disposition fails, the writer tries legacy disposition and reports that
+immediate removal is not guaranteed, along with any cleanup error. This
+is not a rename retry or a durable-flush failure. Existing-file
 replacements still apply the destination DACL before writing data and do
 not copy the destination owner.
 

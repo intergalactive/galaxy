@@ -978,6 +978,39 @@ public class AtomicFileWriterTests {
         Assert.True(inspected)
     }
 
+    @OsFact(TestOs.Windows, "Needs Windows POSIX disposition with a concurrent security-only handle.")
+    public func WindowsRollbackFreesTheNameWhileAMetadataHandleIsOpen() {
+        using let dir = TestTempDirectory("atomic-unlink")
+        let path = dir.ChildPath("entry")
+        let injected = IOException("injected finalization failure")
+        var metadata SafeFileHandle? = nil
+        try {
+            let failure = Assert.Throws[IOException](() -> AtomicFileWriter.WriteCore(path, false,
+                stream -> stream.WriteByte(42), (stream, durable) -> stream.Flush(durable),
+                _ -> Assert.Fail("Unexpected retry."), applyWindowsDacl: _ -> {
+                    let (handle, error) = WindowsAtomicTestPaths.OpenMetadata(path, FileSystemRights.ReadPermissions)
+                    metadata = handle
+                    Assert.False(handle.IsInvalid, "Opening security-only handle failed: $error.")
+                    throw injected
+                }))
+            Assert.Same(injected, failure)
+            Assert.Empty(Directory.GetFileSystemEntries(dir.Path))
+            using let replacement = FileStream(path, FileMode.CreateNew, FileAccess.Write)
+            replacement.WriteByte(17)
+        } finally {
+            metadata?.Dispose()
+        }
+    }
+
+    @OsFact(TestOs.Windows, "Uses Windows security descriptors but does not require an elevated token.")
+    public func WindowsDefaultOwnerAndOwnerRightsShareTheSameSecurityUpdate() {
+        let defaults = RawSecurityDescriptor("O:BAD:AI(D;ID;WD;;;OW)")
+        let (information, requested) = WindowsAtomicFile.DefaultFileSecurityUpdate(defaults, "entry")
+        Assert.Equal(5u, information) // OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+        Assert.Equal(SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, nil), requested.Owner)
+        Assert.Equal(defaults.DiscretionaryAcl!![0], requested.DiscretionaryAcl!![0])
+    }
+
     @SkippableFact
     public func WindowsNewFileUsesTokenDefaultOwnerWhenItDiffersFromUser() {
         Skip.IfNot(TestOsFilter.IsCurrentOsIncluded(TestOs.Windows), TestOsFilter.ValidateAndFormatSkipReason(
@@ -1001,8 +1034,11 @@ public class AtomicFileWriterTests {
         let parent = DirectoryInfo(dir.Path)
         let acl = FileSystemAclExtensions.GetAccessControl(parent, AccessControlSections.Access)
         let creator = SecurityIdentifier(WellKnownSidType.CreatorOwnerSid, nil)
+        let ownerRights = SecurityIdentifier("S-1-3-4")
         acl.AddAccessRule(FileSystemAccessRule(creator, FileSystemRights.FullControl, InheritanceFlags.ObjectInherit,
             PropagationFlags.InheritOnly, AccessControlType.Allow))
+        acl.AddAccessRule(FileSystemAccessRule(ownerRights, FileSystemRights.ChangePermissions, InheritanceFlags.ObjectInherit,
+            PropagationFlags.InheritOnly, AccessControlType.Deny))
         FileSystemAclExtensions.SetAccessControl(parent, acl)
         let ordinary = dir.ChildPath("ordinary")
         let atomic = dir.ChildPath("atomic")
@@ -1013,7 +1049,14 @@ public class AtomicFileWriterTests {
         let actual = FileSystemAclExtensions.GetAccessControl(FileInfo(atomic), sections)
         Assert.Equal[IdentityReference](owner, expected.GetOwner(typeof(SecurityIdentifier)))
         Assert.Equal[IdentityReference](owner, actual.GetOwner(typeof(SecurityIdentifier)))
+        let rules = actual.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast[FileSystemAccessRule]()
+        Assert.Contains(rules, rule -> rule.IsInherited && rule.IdentityReference.Equals(ownerRights) &&
+            rule.AccessControlType == AccessControlType.Deny && (rule.FileSystemRights & FileSystemRights.ChangePermissions) != FileSystemRights(0))
         AssertDaclEntries(expected.GetSecurityDescriptorSddlForm(AccessControlSections.Access), actual)
+        let (handle, error) = WindowsAtomicTestPaths.OpenMetadata(atomic, FileSystemRights.ChangePermissions)
+        using let writeDacl = handle
+        Assert.True(writeDacl.IsInvalid)
+        Assert.Equal(5, error)
     }
 
     private func AssertDaclEntries(expectedSddl string, actual FileSecurity) {
@@ -1136,6 +1179,20 @@ internal shared class WindowsAtomicTestToken {
 }
 
 internal shared class WindowsAtomicTestPaths {
+    internal func OpenMetadata(path string, rights FileSystemRights) (SafeFileHandle, int32) {
+        let name = Marshal.StringToHGlobalUni(path)
+        try {
+            let handle = OpenExisting(name, uint32(rights), 7, IntPtr.Zero, 3, 0, IntPtr.Zero)
+            return (handle, Marshal.GetLastPInvokeError())
+        } finally {
+            Marshal.FreeHGlobal(name)
+        }
+    }
+
+    @DllImport("kernel32.dll", EntryPoint: "CreateFileW", SetLastError: true)
+    private func OpenExisting(name nint, access uint32, sharing uint32, security nint, disposition uint32,
+                              flags uint32, template nint) SafeFileHandle;
+
     internal func CreateSymlinkOrSkip(link string, target string) {
         try {
             let _ = File.CreateSymbolicLink(link, target)

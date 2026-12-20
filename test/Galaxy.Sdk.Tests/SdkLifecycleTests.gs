@@ -218,17 +218,25 @@ public class SdkLifecycleTests {
     @InlineData(true)
     public async func NativeProbeFailureReportsUnknownExitAndPreservesCause(atFence bool) Task {
         using let data = SdkPrivateDirectory()
-        let peer = LifecyclePeer()
+        let stderr = Pipe()
+        let peer = LifecyclePeer(stderr: stderr.Reader.AsStream())
+        let clock = LifecycleClock(SdkTimeouts.StderrDrainMilliseconds)
         let cause = Win32Exception(10, "Child was already reaped.")
         let failProbe Action = () -> peer.FailNextExitProbe(cause)
-        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, ManualTimeProvider(),
-            spawn: () -> peer, beforeReadiness: atFence ? failProbe : nil)
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, clock,
+            spawn: () -> peer, beforeReadiness: atFence ? failProbe : nil,
+            stderrEcho: (_, _) -> ValueTask.CompletedTask)
         let start = client.StartAsync()
         let _ = await peer.ReadAsync()
         if !atFence { failProbe.Invoke() }
         await peer.ReplyAsync("{\"ok\":true,\"protocolVersion\":1}")
+        // Make stderr readable only after the drain starts, so an early error snapshot misses it.
+        await clock.Armed.Task
+        let _ = await stderr.Writer.WriteAsync(Encoding.UTF8.GetBytes("buffered stderr\n"))
+        await stderr.Writer.CompleteAsync()
         let error = await Assert.ThrowsAsync[GalaxyStartupException](() -> start)
-        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_024, []StringSlot{StringSlot("n", "-1")}), error.Message)
+        let message = InterfaceStrings.Format(StringKeys.S16_024, []StringSlot{StringSlot("n", "-1")})
+        Assert.Equal(message + "\nbuffered stderr", error.Message)
         Assert.Same(cause, error.InnerException)
     }
 

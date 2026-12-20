@@ -195,7 +195,7 @@ internal class SdkClientConnection {
     }
 
     private async func ThrowRuntimeExitAsync(code int32, cause Exception?) Task {
-        if cause == nil { let _ = await CaptureFailureAsync(drain.Value).ConfigureAwait(false) }
+        let _ = await CaptureFailureAsync(drain.Value).ConfigureAwait(false)
         let message = SdkErrorMessages.RuntimeExited(code)
         let captured = diagnostics.Read()
         throw GalaxyStartupException(captured.Length == 0 ? message : message + "\n" + captured, cause)

@@ -436,6 +436,8 @@ public class StandaloneStdioTests {
         await child.AssertDiagnosticLineAsync("S01-011",
             "runtime shutdown failed: server_shutdown_succeeded=true, host_shutdown_succeeded=false")
         Assert.False(child.HasExited)
+        // Without Close, cleanup must not run ahead of the reply-deadline diagnostic.
+        let _ = Assert.Single(Directory.GetDirectories(data, "tmp-*"))
         await child.AdvanceAsync(TimeSpan.FromMilliseconds(100))
         await child.AssertExitAsync(1, "")
     }

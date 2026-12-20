@@ -104,9 +104,11 @@ If a flushed `runtime.shutdown` reply also applies, the earlier cutoff wins
 for teardown. A phase succeeds only if its completion timestamp precedes
 that cutoff, regardless of notification order. Windows can terminate the
 process on callback return, so cleanup after Close is bounded, not
-guaranteed. The supervisor attempts startup temporary directory cleanup
-before signaling completion. Ctrl-C and Ctrl-Break still return
-immediately and do not impose a Close deadline.
+guaranteed. On the Close path, the supervisor attempts startup temporary
+directory cleanup before signaling completion. Other paths keep
+scope-based cleanup, so it does not delay a reply-deadline failure exit.
+Ctrl-C and Ctrl-Break still return immediately and do not impose a Close
+deadline.
 
 CI exercises the Close dispatch path through its managed entry point,
 not the native Close callback registration: `GenerateConsoleCtrlEvent`

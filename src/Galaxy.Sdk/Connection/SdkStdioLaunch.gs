@@ -92,14 +92,16 @@ internal shared class SdkStdioLaunch {
     }
 
     internal func Spawn(configuration ClientConfiguration, logger ILogger?, bundledRuntime string? = nil,
-                        tcpToken string? = nil) SdkStdioChild {
+                        tcpToken string? = nil, beforeStdioSpawn Action? = nil) SdkStdioChild {
         try {
             if RuntimeInformation.IsOSPlatform(OSPlatform.Linux) {
                 if let fd = SdkLaunchArguments.KeyDescriptor(configuration) {
                     SdkUnixSpawn.ValidateLinuxKeyDestination(fd)
                 }
             }
-            return SdkStdioChild.Start(Prepare(configuration, logger, bundledRuntime, tcpToken),
+            let launch = Prepare(configuration, logger, bundledRuntime, tcpToken)
+            beforeStdioSpawn?.Invoke()
+            return SdkStdioChild.Start(launch,
                 ignoreInput: configuration.Connection.Kind == RuntimeConnectionKind.Tcp)
         } catch (error Win32Exception) {
             throw SdkErrorMessages.CannotStart(error)

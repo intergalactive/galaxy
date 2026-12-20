@@ -31,8 +31,10 @@ internal shared class WrapperProbe {
     internal func ServerShutdownArmed() { }
     internal func CloseAndReplyArmed() { }
     internal func HostShutdownWaitStarted() { }
-    internal func FinalizeHostAsync(runtime StandaloneRuntime, serverId uint32) Task[bool] ->
-        runtime.HostShutdownAsync(serverId)
+    internal func HostTimeoutDiagnosticWaitMilliseconds(bound int32) int32 -> bound
+    internal func BeforeHostCompletionObservation() { }
+    internal func FinalizeHostAsync(runtime StandaloneRuntime, serverId uint32, completed Action[bool]) Task[bool] ->
+        runtime.HostShutdownAsync(serverId, completed)
     internal func Stage(stage string) { }
     internal func HostStarted(process ProcessScope, serverId uint32, signals ProcessSignals) { }
     internal func BeforeTcpReadiness(port int32) { }

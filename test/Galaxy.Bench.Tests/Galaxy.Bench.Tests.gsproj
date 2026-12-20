@@ -13,6 +13,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\bench\Galaxy.Bench\Galaxy.Bench.gsproj" />
     <ProjectReference Include="..\..\bench\Galaxy.Bench.Fixture\Galaxy.Bench.Fixture.gsproj" />
+    <ProjectReference Include="..\Fixtures\BenchStartupRuntime\BenchStartupRuntime.csproj" />
     <ProjectReference Include="..\Galaxy.Testing.Common\Galaxy.Testing.Common.gsproj" />
   </ItemGroup>
 </Project>

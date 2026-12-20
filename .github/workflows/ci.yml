@@ -60,6 +60,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.rid == 'osx-x64' && 40 || 30 }}
     env:
+      CI_JOB_TIMEOUT_MINUTES: ${{ matrix.rid == 'osx-x64' && 40 || 30 }}
+      PRODUCT_CONTAINER: galaxy-product-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.rid }}
       RUN_PUBLISH: ${{ needs.changes.outputs.run_publish == 'true' }}
       GALAXY_CONCURRENCY_STRESS: ${{ contains(fromJSON('["linux-x64","osx-arm64","win-x64"]'), matrix.rid) && '1' || '0' }}
       GALAXY_P01_JUNIT_PATH: ${{ contains(fromJSON('["linux-x64","osx-arm64","win-x64"]'), matrix.rid) && 'artifacts/checkpoint-p01/selftest.xml' || '' }}
@@ -117,6 +119,14 @@ jobs:
             container_image: ""
 
     steps:
+      - name: Set advisory startup probe cutoff
+        if: ${{ github.event_name == 'pull_request' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          echo "STARTUP_PROBE_CUTOFF=$(( $(date +%s) + (CI_JOB_TIMEOUT_MINUTES - 7) * 60 ))" >> "$GITHUB_ENV"
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -155,7 +165,9 @@ jobs:
         run: |
           HOST_UID="$(id -u)"
           HOST_GID="$(id -g)"
+          # Keep the provisioned SDK available after required uploads.
           docker run --rm \
+            --detach --name "$PRODUCT_CONTAINER" \
             -v "$PWD:/work" \
             -w /work \
             -e CI=true \
@@ -173,7 +185,8 @@ jobs:
             -e MSBUILDDISABLENODEREUSE=1 \
             -e HOST_UID="$HOST_UID" \
             -e HOST_GID="$HOST_GID" \
-            "$CONTAINER_IMAGE" sh -euxc '
+            "$CONTAINER_IMAGE" sh -euxc 'exec tail -f /dev/null'
+          docker exec "$PRODUCT_CONTAINER" sh -euxc '
               apk add --no-cache bash curl git jq clang lld build-base zlib-dev openssl-dev icu-libs krb5-libs libgcc libintl libssl3 libstdc++ zlib
               git config --global --add safe.directory /work
               curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --version 11.0.101 --install-dir /usr/local/dotnet
@@ -257,6 +270,68 @@ jobs:
           path: artifacts/bin/${{ matrix.rid }}
           if-no-files-found: error
           overwrite: true
+          retention-days: 14
+
+      - name: Check that the advisory probe fits in the remaining job time
+        id: startup-budget
+        if: ${{ github.event_name == 'pull_request' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          cutoff="${STARTUP_PROBE_CUTOFF:-0}"
+          if [[ "$cutoff" =~ ^[0-9]+$ ]] && (( $(date +%s) < cutoff )); then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping the advisory startup probe to preserve the product job deadline."
+          fi
+
+      - name: Measure SDK startup from existing Release outputs (native host)
+        if: ${{ steps.startup-budget.outputs.available == 'true' && !matrix.alpine }}
+        continue-on-error: true
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
+          "$python" ci/startup-probe-deadline.py "${{ matrix.rid }}" "${{ matrix.runner }}"
+
+      - name: Measure SDK startup from existing Release outputs (Alpine)
+        if: ${{ steps.startup-budget.outputs.available == 'true' && matrix.alpine }}
+        continue-on-error: true
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          mkdir -p artifacts/startup
+          docker exec -e STARTUP_PROBE_CUTOFF="${STARTUP_PROBE_CUTOFF:-0}" "$PRODUCT_CONTAINER" sh -ec '
+            export DOTNET_ROOT=/usr/local/dotnet
+            export PATH="$DOTNET_ROOT:$PATH"
+            exec timeout -k 5 90 bash ci/report-startup.sh "$@"
+          ' sh "${{ matrix.rid }}" "${{ matrix.runner }}"
+
+      - name: Remove Alpine build container
+        if: ${{ always() && matrix.alpine }}
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        run: timeout -k 2 10 docker rm -f "$PRODUCT_CONTAINER" || true
+
+      - name: Publish advisory startup summary
+        if: ${{ github.event_name == 'pull_request' && hashFiles('artifacts/startup/summary.md') != '' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        run: cat artifacts/startup/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload advisory startup report
+        if: ${{ github.event_name == 'pull_request' && hashFiles('artifacts/startup/report.json') != '' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: startup-probe-${{ matrix.rid }}
+          path: artifacts/startup/report.json
+          if-no-files-found: ignore
           retention-days: 14
 
   os-coverage:

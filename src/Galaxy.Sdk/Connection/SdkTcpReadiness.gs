@@ -33,10 +33,10 @@ internal class SdkTcpReadiness {
         while true {
             let count = await input.ReadAsync(bytes, 0, bytes.Length).ConfigureAwait(false)
             if count == 0 {
-                let _ = CaptureBuffer()?.CompleteCapture()
+                CaptureBuffer()?.CompleteCapture()
                 return
             }
-            let _ = CaptureBuffer()?.Capture(ReadOnlyMemory[uint8](bytes, 0, count))
+            CaptureBuffer()?.Capture(ReadOnlyMemory[uint8](bytes, 0, count))
             if !announced {
                 for var i = 0; i < count && !announced; i++ { Scan(char(bytes[i])) }
             }

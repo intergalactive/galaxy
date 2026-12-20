@@ -1,6 +1,8 @@
 package Galaxy.Sdk
 
+import Galaxy.Base.Strings
 import System
+import System.Globalization
 import System.IO
 import System.Text
 import System.Threading
@@ -13,6 +15,8 @@ internal class SdkStderrDiagnostics {
     private var tailLength int32
     private let sink Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]
     private let tokenFilter SdkDiagnosticTokenFilter?
+    private let multilineEchoFilter SdkDiagnosticTokenFilter?
+    private let formattedEchoFilter SdkDiagnosticTokenFilter?
     private var atLineStart bool = true
 
     shared {
@@ -29,7 +33,12 @@ internal class SdkStderrDiagnostics {
                   connectionToken string? = nil) {
         this.sink = sink ?? WriteToConsoleAsync
         startup = tailOnly ? nil : MemoryStream()
-        if connectionToken != nil && connectionToken.Length != 0 { tokenFilter = SdkDiagnosticTokenFilter(connectionToken) }
+        if connectionToken != nil && connectionToken.Length != 0 {
+            tokenFilter = SdkDiagnosticTokenFilter(connectionToken)
+            formattedEchoFilter = SdkDiagnosticTokenFilter(connectionToken)
+            // Prefix insertion would split a multiline token before the final filter sees it.
+            if connectionToken.IndexOf('\n') >= 0 { multilineEchoFilter = SdkDiagnosticTokenFilter(connectionToken) }
+        }
     }
 
     internal func Read(tailOnly bool = false) string {
@@ -57,13 +66,14 @@ internal class SdkStderrDiagnostics {
         }
     }
 
-    internal func Capture(chunk ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] ->
+    internal func Capture(chunk ReadOnlyMemory[uint8]) ->
         Retain(tokenFilter?.Filter(chunk) ?? chunk.ToArray())
 
-    internal func CompleteCapture() ReadOnlyMemory[uint8] ->
-        tokenFilter == nil ? ReadOnlyMemory[uint8].Empty : Retain(tokenFilter.Finish())
+    internal func CompleteCapture() {
+        if tokenFilter != nil { Retain(tokenFilter.Finish()) }
+    }
 
-    private func Retain(bytes []uint8) ReadOnlyMemory[uint8] {
+    private func Retain(bytes []uint8) {
         lock gate {
             if let buffer = startup { buffer.Write(bytes, 0, bytes.Length) }
             else {
@@ -74,11 +84,38 @@ internal class SdkStderrDiagnostics {
                 tailLength = keep + count
             }
         }
-        return ReadOnlyMemory[uint8](bytes)
     }
 
-    internal func EchoAsync(bytes ReadOnlyMemory[uint8], token CancellationToken) ValueTask ->
-        sink.Invoke(PrefixLines(bytes), token)
+    internal func EchoAsync(bytes ReadOnlyMemory[uint8], token CancellationToken) ValueTask {
+        let content = multilineEchoFilter == nil ? bytes : ReadOnlyMemory[uint8](multilineEchoFilter.Filter(bytes))
+        return WriteFormattedAsync(PrefixLines(content), token)
+    }
+
+    internal async func EchoDroppedAsync(count int64, token CancellationToken) ValueTask {
+        await FlushMultilineEchoAsync(token).ConfigureAwait(false)
+        let line = InterfaceStrings.Format(StringKeys.S16_031,
+            []StringSlot{StringSlot("n", count.ToString(CultureInfo.InvariantCulture))})
+        let marker = (atLineStart ? "" : "\n") + line + "\n"
+        atLineStart = true
+        await WriteFormattedAsync(ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(marker)), token).ConfigureAwait(false)
+    }
+
+    internal async func CompleteEchoAsync(token CancellationToken) ValueTask {
+        await FlushMultilineEchoAsync(token).ConfigureAwait(false)
+        if formattedEchoFilter != nil {
+            await WriteEchoAsync(ReadOnlyMemory[uint8](formattedEchoFilter.Finish()), token).ConfigureAwait(false)
+        }
+    }
+
+    private func FlushMultilineEchoAsync(token CancellationToken) ValueTask ->
+        multilineEchoFilter == nil ? default(ValueTask) :
+            WriteFormattedAsync(PrefixLines(ReadOnlyMemory[uint8](multilineEchoFilter.Finish())), token)
+
+    private func WriteFormattedAsync(bytes ReadOnlyMemory[uint8], token CancellationToken) ValueTask ->
+        WriteEchoAsync(formattedEchoFilter == nil ? bytes : ReadOnlyMemory[uint8](formattedEchoFilter.Filter(bytes)), token)
+
+    private func WriteEchoAsync(bytes ReadOnlyMemory[uint8], token CancellationToken) ValueTask ->
+        bytes.IsEmpty ? default(ValueTask) : sink.Invoke(bytes, token)
 
     private func PrefixLines(bytes ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] {
         using let echo = MemoryStream()

@@ -10,10 +10,15 @@ import System.Threading.Tasks
 internal class SdkStderrPump {
     private let input Stream
     private let echo Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]
-    private let capture Func[ReadOnlyMemory[uint8], ReadOnlyMemory[uint8]]?
-    private let completeCapture Func[ReadOnlyMemory[uint8]]?
+    private let capture Action[ReadOnlyMemory[uint8]]?
+    private let completeCapture Action?
+    private let echoDropped Func[int64, CancellationToken, ValueTask]?
+    private let completeEcho Func[CancellationToken, ValueTask]?
     private let echoQueue Queue[ReadOnlyMemory[uint8]] = Queue[ReadOnlyMemory[uint8]]()
     private let echoReady SemaphoreSlim = SemaphoreSlim(0)
+    private var queuedBytes int32
+    private var droppedBytes int64
+    private var echoWaiting bool
     private var readsFinished bool
     private let clock TimeProvider
     private let logger ILogger?
@@ -32,7 +37,7 @@ internal class SdkStderrPump {
     shared {
         private const Drained int32 = 1
         private const TimedOut int32 = 2
-        private const EchoQueueCapacity int32 = 4
+        private const EchoQueueCapacity int32 = 64 * 1024
 
         private func QueueWarning(logger ILogger) {
             let _ = ThreadPool.UnsafeQueueUserWorkItem(_ -> {
@@ -44,12 +49,15 @@ internal class SdkStderrPump {
 
     internal init(input Stream, echo Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask],
                   clock TimeProvider, logger ILogger? = nil,
-                  capture Func[ReadOnlyMemory[uint8], ReadOnlyMemory[uint8]]? = nil,
-                  completeCapture Func[ReadOnlyMemory[uint8]]? = nil) {
+                  capture Action[ReadOnlyMemory[uint8]]? = nil, completeCapture Action? = nil,
+                  echoDropped Func[int64, CancellationToken, ValueTask]? = nil,
+                  completeEcho Func[CancellationToken, ValueTask]? = nil) {
         this.input = input
         this.echo = echo
         this.capture = capture
         this.completeCapture = completeCapture
+        this.echoDropped = echoDropped
+        this.completeEcho = completeEcho
         this.clock = clock
         this.logger = logger
         close = Lazy[Task](() -> Task.Run(() -> CloseInput()))
@@ -75,7 +83,7 @@ internal class SdkStderrPump {
         let failure = await SdkClientConnection.CaptureFailureAsync(CopyAsync(readStop.Token)).ConfigureAwait(false)
         lock echoQueue {
             readsFinished = true
-            let _ = echoReady.Release()
+            SignalEcho()
         }
         await AwaitEchoOrDeadlineAsync().ConfigureAwait(false)
         let closeFailure = await AwaitCloseAsync().ConfigureAwait(false)
@@ -99,20 +107,33 @@ internal class SdkStderrPump {
             let count = await input.ReadAsync(bytes, 0, bytes.Length, token).ConfigureAwait(false)
             if DeadlineWon() { return }
             if count == 0 {
-                if completeCapture != nil { QueueEcho(completeCapture.Invoke()) }
+                completeCapture?.Invoke()
                 return
             }
             let chunk = ReadOnlyMemory[uint8](bytes, 0, count)
-            QueueEcho(capture == nil ? ReadOnlyMemory[uint8](chunk.ToArray()) : capture.Invoke(chunk))
+            capture?.Invoke(chunk)
+            QueueEcho(chunk)
         }
     }
 
-    private func QueueEcho(captured ReadOnlyMemory[uint8]) {
+    private func QueueEcho(chunk ReadOnlyMemory[uint8]) {
         lock echoQueue {
-            if captured.Length != 0 && !DeadlineWon() && echoQueue.Count < EchoQueueCapacity {
-                echoQueue.Enqueue(captured)
-                let _ = echoReady.Release()
+            if DeadlineWon() { return }
+            let count = Math.Min(chunk.Length, EchoQueueCapacity - queuedBytes)
+            droppedBytes += chunk.Length - count
+            if count != 0 {
+                echoQueue.Enqueue(ReadOnlyMemory[uint8](chunk.Slice(0, count).ToArray()))
+                queuedBytes += count
+                SignalEcho()
             }
+        }
+    }
+
+    // Called under the queue lock, so a change cannot race the worker going idle.
+    private func SignalEcho() {
+        if echoWaiting {
+            echoWaiting = false
+            let _ = echoReady.Release()
         }
     }
 
@@ -123,13 +144,28 @@ internal class SdkStderrPump {
 
     private async func EchoQueueAsync(token CancellationToken) Task {
         for !DeadlineWon() {
-            await echoReady.WaitAsync(token).ConfigureAwait(false)
-            var chunk ReadOnlyMemory[uint8]
+            var chunk = default(ReadOnlyMemory[uint8])
+            var dropped int64 = 0
+            var done = false
             lock echoQueue {
-                if DeadlineWon() || (echoQueue.Count == 0 && readsFinished) { return }
-                chunk = echoQueue.Dequeue()
+                if DeadlineWon() { return }
+                if echoQueue.Count != 0 {
+                    chunk = echoQueue.Dequeue()
+                    queuedBytes -= chunk.Length
+                } else if droppedBytes != 0 {
+                    dropped = droppedBytes
+                    droppedBytes = 0
+                } else if readsFinished { done = true }
+                else { echoWaiting = true }
             }
-            await echo.Invoke(chunk, token).ConfigureAwait(false)
+            if done {
+                if completeEcho != nil { await completeEcho.Invoke(token).ConfigureAwait(false) }
+                return
+            }
+            if dropped != 0 {
+                if echoDropped != nil { await echoDropped.Invoke(dropped, token).ConfigureAwait(false) }
+            } else if !chunk.IsEmpty { await echo.Invoke(chunk, token).ConfigureAwait(false) }
+            else { await echoReady.WaitAsync(token).ConfigureAwait(false) }
         }
     }
 

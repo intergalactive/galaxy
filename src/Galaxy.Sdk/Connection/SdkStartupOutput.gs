@@ -42,8 +42,8 @@ internal class SdkStartupOutput : Stream {
 
     private func Record(bytes ReadOnlyMemory[uint8]) {
         let output = CaptureBuffer()
-        if bytes.IsEmpty { let _ = output?.CompleteCapture() }
-        else { let _ = output?.Capture(bytes) }
+        if bytes.IsEmpty { output?.CompleteCapture() }
+        else { output?.Capture(bytes) }
     }
 
     public override func Flush() { throw NotSupportedException() }

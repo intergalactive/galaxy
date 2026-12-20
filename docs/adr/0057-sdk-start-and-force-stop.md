@@ -94,3 +94,19 @@ still uses forced cleanup. Other requests keep their existing budgets.
 Spawn failure or loss of the process handle before a confirmed exit reports
 S16-032 with the underlying error as its cause. When the SDK confirms exit
 but cannot read the code, S16-024 reports `unknown` and retains the cause.
+
+## 2026-12-20 amendment: stderr echo backpressure and redaction
+
+[#176](https://github.com/intergalactive/galaxy/issues/176) replaces the
+four-slot echo queue with a 64 KiB limit on waiting child stderr bytes.
+An in-progress echo write does not count toward the limit. The reader
+never waits for the echo sink: it queues the bytes that fit and counts
+the rest as dropped. When the echo worker finds the queue empty again,
+it writes one S16-031 line for the bytes dropped since the previous
+marker. Diagnostic capture still sees all child stderr, regardless of
+echo backpressure. The existing drain deadline still applies.
+
+For [#218](https://github.com/intergalactive/galaxy/issues/218), redact the
+final echo stream after drops and line formatting, including the drop
+marker. Keep redaction state across writes and flush it at the end of the
+echo drain. Diagnostic redaction is independent of echo redaction.

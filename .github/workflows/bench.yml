@@ -11,7 +11,56 @@ permissions:
 jobs:
   bench:
     name: Run benchmarks
+    if: ${{ github.event_name != 'schedule' }}
     uses: ./.github/workflows/benchmark-matrix.yml
+
+  pinned:
+    name: Pinned startup (${{ matrix.rid }})
+    if: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, galaxy-bench-pinned, "${{ matrix.os }}", X64]
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: linux-x64
+            os: Linux
+          - rid: osx-x64
+            os: macOS
+          - rid: win-x64
+            os: Windows
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.101"
+      - name: Benchmark SDK startup and stdio fixture
+        shell: bash
+        run: |
+          runtime=src/galaxy-runtime/bin/Release/net11.0/galaxy-runtime
+          if [[ "$RUNNER_OS" == 'Windows' ]]; then runtime+=.exe; fi
+          dotnet build src/galaxy-runtime/galaxy-runtime.gsproj -c Release
+          dotnet build bench/Galaxy.Bench.Fixture/Galaxy.Bench.Fixture.gsproj -c Release
+          dotnet run --project bench/Galaxy.Bench/Galaxy.Bench.gsproj -c Release -- \
+            run bench/echo.json report.json --runtime "$runtime" --rid "${{ matrix.rid }}" \
+            --runner-label galaxy-bench-pinned --n 30
+      - name: Upload benchmark report
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-pinned-${{ matrix.rid }}
+          path: report.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Enforce startup tolerances
+        shell: bash
+        run: |
+          dotnet bench/Galaxy.Bench/bin/Release/net11.0/galaxy-bench.dll \
+            compare-startup report.json bench/baselines bench/tolerances.json --mode enforce --summary "$GITHUB_STEP_SUMMARY"
 
   summary:
     name: Summarize benchmarks
@@ -26,8 +75,8 @@ jobs:
 
   report:
     name: Report scheduled failures
-    needs: bench
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.bench.result == 'failure' }}
+    needs: [bench, pinned]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.pinned.result == 'failure' || needs.bench.result == 'failure') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     concurrency:

@@ -32,6 +32,10 @@ public class ProcessContainment : IAsyncDisposable {
         return (await backend.SnapshotAsync(cancellationToken)).Members
     }
 
+    public async func HasLiveOrUnresolvedMembersAsync(cancellationToken CancellationToken) Task[bool] {
+        return (await backend.SnapshotAsync(cancellationToken)).HasLiveMembers
+    }
+
     // Snapshot once; null means the root has not been observed exiting.
     public async func TryGetExitCodeAsync() Task[int32?] {
         return (await backend.SnapshotAsync()).ExitCode

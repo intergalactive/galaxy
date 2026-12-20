@@ -5,8 +5,6 @@ import System.Globalization
 import System.IO
 import System.Text.Json
 
-internal data class StartupStats(P50 float64, P95 float64)
-
 internal shared class StartupComparison {
     private const Cold string = "startup.cold_to_connect"
     private const First string = "startup.time_to_first_response"
@@ -53,9 +51,14 @@ internal shared class StartupComparison {
         if ReadHeader(previous) != rid {
             throw InvalidDataException("The startup baseline does not match the candidate RID.")
         }
+        let reference = ReadStats(previous, Cold)
+        let _ = ReadStats(previous, First)
         for field in []string{"form", "n", "warmup"} {
             if previous.GetProperty(field).GetRawText() != candidate.GetProperty(field).GetRawText() {
-                throw InvalidDataException("The startup baseline and candidate differ in '$field'.")
+                let message = "The startup baseline and candidate differ in '$field'."
+                if enforce { throw InvalidDataException(message) }
+                output.WriteLine("$message Report only; no comparison.")
+                return 0
             }
         }
         if previous.GetProperty("runnerLabel").GetString() != candidate.GetProperty("runnerLabel").GetString() {
@@ -64,7 +67,6 @@ internal shared class StartupComparison {
             }
             output.WriteLine("Runner labels differ; the comparison is advisory only.")
         }
-        let reference = ReadStats(previous, Cold)
         using let tolerances = JsonDocument.Parse(File.ReadAllText(tolerancePath))
         let setup = tolerances.RootElement
         if setup.GetProperty("schemaVersion").GetInt32() != 1 {
@@ -88,7 +90,7 @@ internal shared class StartupComparison {
     private func ReadHeader(root JsonElement) string {
         if root.GetProperty("schemaVersion").GetInt32() != 1 ||
            !root.TryGetProperty("startupWorkload", out let workload) || workload.GetString() != "sdk-stdio" {
-            throw InvalidDataException("Expected a v1 SDK stdio startup report (--runtime).")
+            throw InvalidDataException("Expected a v1 SDK stdio startup report.")
         }
         let rid = root.GetProperty("rid").GetString()!!
         let _ = OsOf(rid)
@@ -107,17 +109,30 @@ internal shared class StartupComparison {
         throw InvalidDataException("Unsupported startup benchmark RID '$rid'.")
     }
 
-    private func ReadStats(root JsonElement, metric string) StartupStats {
+    private func ReadStats(root JsonElement, metric string) SamplePercentiles {
         let value = root.GetProperty("metrics").GetProperty(metric)
         if value.GetProperty("status").GetString() != "ok" || value.GetProperty("unit").GetString() != "ms" {
             throw InvalidDataException("Expected measured milliseconds for '$metric'.")
         }
-        let median = ReadValue(value, "median")
-        let p95 = ReadValue(value, "p95")
-        if median <= 0 || p95 < median {
-            throw InvalidDataException("Invalid latency percentiles for '$metric'.")
+        let count = root.GetProperty("n").GetInt32()
+        if !value.TryGetProperty("samples", out let samples) ||
+           samples.ValueKind != JsonValueKind.Array || samples.GetArrayLength() != count {
+            throw InvalidDataException("Expected $count samples for '$metric'.")
         }
-        return StartupStats(median, p95)
+        let sorted = [count]float64
+        for i in 0 ... count {
+            let sample = samples[i]
+            if sample.ValueKind != JsonValueKind.Number || !sample.TryGetDouble(out let ms) || !float64.IsFinite(ms) || ms < 0 {
+                throw InvalidDataException("Expected finite nonnegative samples for '$metric'.")
+            }
+            sorted[i] = ms
+        }
+        Array.Sort(sorted)
+        let percentiles = SamplePercentiles.FromSorted(sorted)
+        if ReadValue(value, "median") != percentiles.P50 || ReadValue(value, "p95") != percentiles.P95 {
+            throw InvalidDataException("Reported percentiles disagree with samples for '$metric'.")
+        }
+        return percentiles
     }
 
     private func ReadValue(value JsonElement, key string) float64 {
@@ -129,7 +144,7 @@ internal shared class StartupComparison {
     }
 
     private func Check(name string, baseline float64, current float64, percent float64, output TextWriter) bool {
-        let limit = baseline + baseline * percent / 100.0
+        let limit = baseline + baseline * (percent / 100.0)
         let regression = current > limit
         let result = regression ? "REGRESSION" : "ok"
         output.WriteLine("- $name: ${Ms(current)} vs ${Ms(baseline)} baseline; limit ${Ms(limit)} (+$percent%): $result")

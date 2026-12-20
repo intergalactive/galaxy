@@ -152,6 +152,8 @@ jobs:
           CONTAINER_IMAGE: ${{ matrix.container_image }}
           EXPECTED_SHA: ${{ github.sha }}
           CI_RUN_ID: ${{ github.run_id }}
+          REPORT_STARTUP: ${{ github.event_name == 'pull_request' }}
+          BENCH_RUNNER_LABEL: ${{ matrix.runner }}
         run: |
           HOST_UID="$(id -u)"
           HOST_GID="$(id -g)"
@@ -165,6 +167,8 @@ jobs:
             -e TARGET_RID="$TARGET_RID" \
             -e RUNNER_MODE="$RUNNER_MODE" \
             -e RUN_PUBLISH \
+            -e REPORT_STARTUP \
+            -e BENCH_RUNNER_LABEL \
             -e EXPECTED_SHA="$EXPECTED_SHA" \
             -e CI_RUN_ID="$CI_RUN_ID" \
             -e DOTNET_CLI_TELEMETRY_OPTOUT=1 \
@@ -182,6 +186,10 @@ jobs:
               dotnet --info
               rc=0
               bash ci/publish-and-verify.sh || rc=$?
+              if [ "$rc" -eq 0 ] && [ "$REPORT_STARTUP" = true ]; then
+                bash ci/report-startup.sh "$TARGET_RID" "$BENCH_RUNNER_LABEL" ||
+                  echo "::warning::Could not produce the advisory SDK startup benchmark."
+              fi
               chown -R "$HOST_UID:$HOST_GID" artifacts test out 2>/dev/null || true
               exit "$rc"
             '
@@ -195,6 +203,30 @@ jobs:
           EXPECTED_SHA: ${{ github.sha }}
           CI_RUN_ID: ${{ github.run_id }}
         run: ./ci/publish-and-verify.ps1
+
+      - name: Measure SDK startup from existing Release outputs
+        if: ${{ github.event_name == 'pull_request' && !matrix.alpine }}
+        continue-on-error: true
+        shell: bash
+        run: bash ci/report-startup.sh "${{ matrix.rid }}" "${{ matrix.runner }}"
+
+      - name: Publish advisory startup summary
+        if: ${{ github.event_name == 'pull_request' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          summary=artifacts/startup/summary.md
+          if [[ -f "$summary" ]]; then cat "$summary" >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Upload advisory startup report
+        if: ${{ github.event_name == 'pull_request' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: startup-probe-${{ matrix.rid }}
+          path: artifacts/startup/report.json
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Upload P01 JUnit report
         if: ${{ env.GALAXY_P01_JUNIT_PATH != '' }}

@@ -28,6 +28,19 @@ public data class RunOptions(
     }
 }
 
+internal data class SamplePercentiles(P50 float64, P95 float64) {
+    shared {
+        internal func FromSorted(samples []float64) SamplePercentiles {
+            let n = samples.Length
+            let low = samples[(n - 1) / 2]
+            let high = samples[n / 2]
+            let sum = low + high
+            let median = float64.IsFinite(sum) ? sum / 2.0 : low + (high - low) / 2.0
+            return SamplePercentiles(median, samples[int32(Math.Ceiling(n * 0.95)) - 1])
+        }
+    }
+}
+
 public class BenchmarkReport {
     private let options RunOptions
     private let trials []Trial
@@ -63,19 +76,9 @@ public class BenchmarkReport {
         } else {
             WriteMetric(writer, "startup.cold_to_connect", "ms", trials.Select(t -> t.StartupMs).ToArray())
         }
-        WriteMetric(writer, "recovery.crash_to_first_response", "ms", trials.Select(t -> t.RecoveryMs).ToArray())
-        WriteMetric(writer, "transport.per_frame_overhead.stdio", "ms", trials.Select(t -> t.FrameMs).ToArray())
-        for transport in []string{"socket", "inprocess"} {
-            writer.WriteStartObject("transport.per_frame_overhead.$transport")
-            writer.WriteString("status", "unavailable")
-            writer.WriteString("enablingPhase", "P22")
-            writer.WriteString("reason", "The $transport transport is not implemented yet.")
-            writer.WriteEndObject()
+        if trials.Length != 0 {
+            WriteFixtureMetrics(writer)
         }
-        WriteMetric(writer, "memory.rss_idle", "bytes", trials.Select(t -> float64(t.IdleBytes)).ToArray())
-        WriteMetric(writer, "memory.rss_load", "bytes", trials.Select(t -> float64(t.LoadBytes)).ToArray())
-        WriteMetric(writer, "threads.worker_count", "count", trials.Select(t -> float64(t.Threads)).ToArray())
-        WriteMetric(writer, "shutdown.latency", "ms", trials.Select(t -> t.ShutdownMs).ToArray())
         writer.WriteEndObject()
 
         if let cases = hotPath {
@@ -90,10 +93,26 @@ public class BenchmarkReport {
         return Encoding.UTF8.GetString(stream.ToArray())
     }
 
+    private func WriteFixtureMetrics(writer Utf8JsonWriter) {
+        WriteMetric(writer, "recovery.crash_to_first_response", "ms", trials.Select(t -> t.RecoveryMs).ToArray())
+        WriteMetric(writer, "transport.per_frame_overhead.stdio", "ms", trials.Select(t -> t.FrameMs).ToArray())
+        for transport in []string{"socket", "inprocess"} {
+            writer.WriteStartObject("transport.per_frame_overhead.$transport")
+            writer.WriteString("status", "unavailable")
+            writer.WriteString("enablingPhase", "P22")
+            writer.WriteString("reason", "The $transport transport is not implemented yet.")
+            writer.WriteEndObject()
+        }
+        WriteMetric(writer, "memory.rss_idle", "bytes", trials.Select(t -> float64(t.IdleBytes)).ToArray())
+        WriteMetric(writer, "memory.rss_load", "bytes", trials.Select(t -> float64(t.LoadBytes)).ToArray())
+        WriteMetric(writer, "threads.worker_count", "count", trials.Select(t -> float64(t.Threads)).ToArray())
+        WriteMetric(writer, "shutdown.latency", "ms", trials.Select(t -> t.ShutdownMs).ToArray())
+    }
+
     private func WriteMetric(writer Utf8JsonWriter, name string, unit string, samples []float64) {
         let sorted = samples.OrderBy(x -> x).ToArray()
-        let n = sorted.Length
-        let median = (sorted[(n - 1) / 2] + sorted[n / 2]) / 2.0
+        let percentiles = SamplePercentiles.FromSorted(sorted)
+        let median = percentiles.P50
         writer.WriteStartObject(name)
         writer.WriteString("status", "ok")
         writer.WriteString("unit", unit)
@@ -101,7 +120,7 @@ public class BenchmarkReport {
         if (name == HotPathSuite.RedactionId || name == HotPathSuite.SharedPrefixId) && median > 0 {
             writer.WriteNumber("medianMiBPerSecond", 1000.0 / median)
         }
-        writer.WriteNumber("p95", sorted[int32(Math.Ceiling(n * 0.95)) - 1])
+        writer.WriteNumber("p95", percentiles.P95)
         writer.WriteNumber("min", sorted[0])
         writer.WriteStartArray("samples")
         for sample in samples {

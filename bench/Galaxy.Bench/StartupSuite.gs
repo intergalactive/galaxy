@@ -13,7 +13,7 @@ internal shared class StartupSuite {
     internal func Measure(runtimePath string, options RunOptions) []StartupTrial {
         let trials = [options.N]StartupTrial
         for i in -options.Warmup ... options.N {
-            let trial = MeasureAsync(runtimePath, nil).GetAwaiter().GetResult()
+            let trial = MeasureAsync(runtimePath).GetAwaiter().GetResult()
             if i >= 0 {
                 trials[i] = trial
             }
@@ -21,7 +21,7 @@ internal shared class StartupSuite {
         return trials
     }
 
-    internal async func MeasureAsync(runtimePath string, testOnlyStartupDelay Action?) Task[StartupTrial] {
+    private async func MeasureAsync(runtimePath string) Task[StartupTrial] {
         let path = Path.GetFullPath(runtimePath)
         let data = Directory.CreateTempSubdirectory("galaxy-bench-")
         try {
@@ -30,10 +30,8 @@ internal shared class StartupSuite {
             let client = GalaxyClient(GalaxyClientOptions{
                 DataDirectory: data.FullName,
                 Connection: RuntimeConnection.ForStdio(path: path)
-            }, TimeProvider.System, beforeStdioSpawn: () -> {
-                spawn = Stopwatch.GetTimestamp()
-                testOnlyStartupDelay?.Invoke()
-            }, afterConnectResponse: () -> { connect = Stopwatch.GetTimestamp() })
+            }, TimeProvider.System, beforeStdioSpawn: () -> { spawn = Stopwatch.GetTimestamp() },
+                afterConnectResponse: () -> { connect = Stopwatch.GetTimestamp() })
             using let timeout = CancellationTokenSource(TimeSpan.FromSeconds(15))
             try {
                 await client.StartAsync(timeout.Token)

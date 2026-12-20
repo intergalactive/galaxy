@@ -1,7 +1,6 @@
 name: Benchmarks
 
 on:
-  pull_request:
   workflow_dispatch:
   schedule:
     - cron: "0 7 * * *"
@@ -94,5 +93,4 @@ jobs:
       - name: Report red jobs
         env:
           GH_TOKEN: ${{ github.token }}
-          SCHEDULED_FAILURE_PRIORITY: ${{ github.event_name == 'schedule' && 'P1' || '' }}
         run: python3 ci/report_scheduled_failure.py

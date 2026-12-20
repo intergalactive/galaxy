@@ -24,16 +24,18 @@ func Main(args []string) int32 {
             Comparison.Print(args[1], args[2], ms, percent, Console.Out)
             return 0
         }
+        if args.Length >= 3 && args[0] == "startup" {
+            let flags = ParseFlags(args, 3, []string{"--commit", "--rid", "--form", "--runner-label", "--warmup", "--n"})
+            let options = ReadRunOptions(flags)
+            options.Validate()
+            let report = BenchmarkReport(options, Array.Empty[Trial](), nil, StartupSuite.Measure(args[1], options))
+            File.WriteAllText(args[2], report.ToJson())
+            Console.WriteLine("Wrote ${args[2]}.")
+            return 0
+        }
         if args.Length >= 3 && args[0] == "run" {
             let flags = ParseFlags(args, 3, []string{"--commit", "--rid", "--form", "--runner-label", "--warmup", "--n", "--redaction", "--runtime"})
-            let options = RunOptions(
-                flags.GetValueOrDefault("--commit", Environment.GetEnvironmentVariable("GITHUB_SHA") ?? "unknown"),
-                flags.GetValueOrDefault("--rid", RuntimeInformation.RuntimeIdentifier),
-                flags.GetValueOrDefault("--form", "jit"),
-                flags.GetValueOrDefault("--runner-label", "local"),
-                int32.Parse(flags.GetValueOrDefault("--warmup", "1"), CultureInfo.InvariantCulture),
-                int32.Parse(flags.GetValueOrDefault("--n", "10"), CultureInfo.InvariantCulture)
-            )
+            let options = ReadRunOptions(flags)
             var hotPaths HotPathSuite? = nil
             if bool.Parse(flags.GetValueOrDefault("--redaction", "false")) {
                 let suite = HotPathSuite()
@@ -47,6 +49,7 @@ func Main(args []string) int32 {
         }
         Console.Error.WriteLine(
             "Usage: galaxy-bench run TARGET.json REPORT.json [--runtime APPHOST] [--commit SHA] [--rid RID] [--form jit|aot|r2r] [--runner-label LABEL] [--warmup W] [--n N] [--redaction true]\n" +
+            "       galaxy-bench startup APPHOST REPORT.json [--commit SHA] [--rid RID] [--form jit|aot|r2r] [--runner-label LABEL] [--warmup W] [--n N]\n" +
             "       galaxy-bench compare BASELINE.json CANDIDATE.json [--ms 200] [--percent 10]\n" +
             "       galaxy-bench compare-startup REPORT.json BASELINE_DIR TOLERANCES.json [--mode report|enforce] [--summary FILE]\n" +
             "       galaxy-bench record-startup-baseline REPORT.json BASELINE_DIR"
@@ -56,6 +59,15 @@ func Main(args []string) int32 {
     }
     return if compare { 0 } else { 2 }
 }
+
+func ReadRunOptions(flags Dictionary[string, string]) RunOptions -> RunOptions(
+    flags.GetValueOrDefault("--commit", Environment.GetEnvironmentVariable("GITHUB_SHA") ?? "unknown"),
+    flags.GetValueOrDefault("--rid", RuntimeInformation.RuntimeIdentifier),
+    flags.GetValueOrDefault("--form", "jit"),
+    flags.GetValueOrDefault("--runner-label", "local"),
+    int32.Parse(flags.GetValueOrDefault("--warmup", "1"), CultureInfo.InvariantCulture),
+    int32.Parse(flags.GetValueOrDefault("--n", "10"), CultureInfo.InvariantCulture)
+)
 
 func CompareStartup(args []string) int32 {
     var reportOnly = false

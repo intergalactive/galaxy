@@ -1,10 +1,14 @@
 # Galaxy benchmarks
 
 `galaxy-bench` measures both the real runtime through the .NET stdio SDK and
-the JIT echo fixture. Pull requests and manual runs publish advisory
-`bench-<rid>` reports for all eight native [targets](../ci/runners.md).
-The [nightly workflow](../.github/workflows/bench.yml) runs on pinned x64 hosts
-and enforces only the cold-start tolerance when a matching baseline exists.
+the JIT echo fixture. Pull requests that already run the
+[product matrix](../.github/workflows/ci.yml) publish advisory
+`startup-probe-<rid>` reports from its existing Release outputs. There is no
+separate PR benchmark matrix. Manual runs publish full advisory `bench-<rid>`
+reports for all eight native [targets](../ci/runners.md).
+The [nightly workflow](../.github/workflows/bench.yml) runs the full suite on
+pinned x64 hosts and enforces only the cold-start tolerance when a matching
+baseline exists.
 
 ## Run and compare
 
@@ -17,6 +21,10 @@ runtime=src/galaxy-runtime/bin/Release/net11.0/galaxy-runtime # add .exe on Wind
 dotnet run --project bench/Galaxy.Bench/Galaxy.Bench.gsproj -c Release --no-build -- \
   run bench/echo.json report.json --runtime "$runtime" --n 30 --commit "$(git rev-parse HEAD)"
 dotnet "$bench" compare-startup report.json bench/baselines bench/tolerances.json --mode report
+
+# Lightweight PR-style measurement (no echo fixture)
+dotnet run --project bench/Galaxy.Bench/Galaxy.Bench.gsproj -c Release --no-build -- \
+  startup "$runtime" startup.json --n 3 --commit "$(git rev-parse HEAD)"
 
 # Standalone fixture comparison (unchanged, never gates)
 dotnet "$bench" run bench/echo.json baseline.json --commit "$(git rev-parse HEAD)"
@@ -46,7 +54,8 @@ change its zero exit code. This command is separate from `compare-startup`.
 
 ## Measurements
 
-One warmup trial and ten measured trials are the defaults (CI measures thirty).
+One warmup trial and ten measured trials are the defaults. The PR probe
+measures three startup trials; manual and nightly runs measure thirty.
 Each SDK trial starts a fresh runtime with a private data directory, responds
 to `connect` and then `ping`, and stops through the SDK. It does not clear the
 OS disk cache. Harness/SDK setup, fixture traffic, builds and teardown are
@@ -96,10 +105,14 @@ advisory comparison. Do not mix hosts for enforcement. Re-record after a
 deliberate change of hardware, runner image or methodology.
 
 The comparison reports p50 (the report's `median`) and p95 in milliseconds.
+[Both startup metrics](report.schema.json) must have exactly `n` finite,
+nonnegative samples and summaries that agree with the recomputed percentiles.
 [Tolerances](tolerances.json) allow up to +10% p50 and +15% p95 on each OS.
 Exceeding either is a regression. The default `--mode report` prints findings
 and exits successfully; `--mode enforce` exits `1` for regressions and `2` for
-invalid comparison inputs. A missing baseline is always report-only.
+invalid comparison inputs. A missing baseline is report-only for a valid
+candidate. Advisory probes publish measurements without comparing them
+when the baseline's build form or sampling settings differ.
 The pinned runners are pending [#214](https://github.com/intergalactive/galaxy/issues/214);
 nightly jobs cannot run until they are registered. Each runner needs Bash
 (Git Bash on Windows) and access to the pinned .NET SDK and build dependencies. See

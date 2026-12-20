@@ -19,11 +19,19 @@
     "metrics": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "startup.cold_to_connect", "recovery.crash_to_first_response",
-        "transport.per_frame_overhead.stdio", "transport.per_frame_overhead.socket",
-        "transport.per_frame_overhead.inprocess", "memory.rss_idle", "memory.rss_load",
-        "threads.worker_count", "shutdown.latency"
+      "required": ["startup.cold_to_connect"],
+      "anyOf": [
+        {
+          "required": [
+            "recovery.crash_to_first_response", "transport.per_frame_overhead.stdio",
+            "transport.per_frame_overhead.socket", "transport.per_frame_overhead.inprocess",
+            "memory.rss_idle", "memory.rss_load", "threads.worker_count", "shutdown.latency"
+          ]
+        },
+        {
+          "required": ["startup.time_to_first_response"],
+          "propertyNames": { "enum": ["startup.cold_to_connect", "startup.time_to_first_response"] }
+        }
       ],
       "properties": {
         "startup.cold_to_connect": { "$ref": "#/$defs/latency" },

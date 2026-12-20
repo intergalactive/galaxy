@@ -45,11 +45,6 @@ class ScheduledFailureTests(unittest.TestCase):
         self.previous_jobs = []
         self.assertEqual("P1", self.report()[1][0][1]["labels"][-1])
 
-    def test_explicit_priority_overrides_previous_success(self):
-        _, [(_, payload)] = plan(self.run_data, self.jobs, self.logs, self.previous_jobs, [],
-                                 "refs/heads/main", priority="P1")
-        self.assertEqual(["scheduled-failure", "bug", "P1"], payload["labels"])
-
     def test_priority_matches_job_before_it_moved_to_a_reusable_workflow(self):
         self.jobs[0]["name"] = "Run benchmarks / linux-x64 (report only)"
         self.previous_jobs = [{"name": "linux-x64 (report only)", "conclusion": "success"}]
@@ -127,7 +122,7 @@ class ScheduledFailureTests(unittest.TestCase):
         self.run_data["event"] = "pull_request"
         self.assertEqual([], self.report()[1])
         self.run_data["event"] = "schedule"
-        self.jobs[1]["conclusion"] = "cancelled"
+        self.run_data["conclusion"] = "cancelled"
         summary, writes = self.report()
         self.assertIn("cancelled", summary)
         self.assertEqual([], writes)
@@ -140,7 +135,11 @@ class ScheduledFailureTests(unittest.TestCase):
         self.assertEqual(2, len(writes))
         self.assertIn("Step failed: Run fixture", writes[1][1]["body"])
 
-    def test_live_collection_lists_jobs_and_issues_without_search_index(self):
+    def test_live_collection_reports_timed_out_job_despite_cancelled_sibling(self):
+        self.run_data["conclusion"] = "failure"
+        self.run_data["event"] = "schedule"
+        self.jobs[0]["conclusion"] = "timed_out"
+        self.jobs[1]["conclusion"] = "cancelled"
         previous = {"id": 300, "run_number": 8, "event": "schedule", "head_branch": "main",
                     "status": "completed", "conclusion": "failure"}
         history = [
@@ -168,8 +167,13 @@ class ScheduledFailureTests(unittest.TestCase):
             self.fail(f"unexpected request: {path}")
 
         with patch("report_scheduled_failure.gh", side_effect=fake_gh):
-            _, jobs, logs, previous_jobs, issues = collect("example/galaxy", 400, "refs/heads/main")
+            run, jobs, logs, previous_jobs, issues = collect("example/galaxy", 400, "refs/heads/main")
         self.assertEqual(self.jobs, jobs)
         self.assertEqual(self.logs, logs)
         self.assertEqual(self.previous_jobs, previous_jobs)
         self.assertEqual([1, 2], [issue["number"] for issue in issues])
+        summary, [(path, payload)] = plan(run, jobs, logs, previous_jobs, issues, "refs/heads/main")
+        self.assertEqual("issues", path)
+        self.assertEqual(["scheduled-failure", "bug", "P0"], payload["labels"])
+        self.assertIn("timed_out", summary)
+        self.assertNotIn(self.jobs[1]["name"], summary)

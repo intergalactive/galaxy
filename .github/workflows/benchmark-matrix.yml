@@ -15,7 +15,6 @@ jobs:
     name: ${{ matrix.rid }} (report only)
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
-    continue-on-error: ${{ github.event_name == 'pull_request' }}
     strategy:
       fail-fast: false
       matrix:

@@ -71,10 +71,17 @@ async func Main(args []string) Task[int32] {
                 continue
             }
             if options.TryGetProperty("echo", out let echo) {
+                let exit = options.TryGetProperty("exitWithReply", out let reply)
+                if exit && !reply.GetBoolean() {
+                    return 0
+                }
                 if options.TryGetProperty("exitAfterEof", out let code) {
                     exitAfterEof = code.GetInt32()
                 }
                 Console.WriteLine("{\"kind\":\"result\",\"step\":$step,\"value\":${echo.GetRawText()}}")
+                if exit {
+                    return 0
+                }
                 continue
             }
             Console.WriteLine("{\"kind\":\"callback\",\"name\":\"π\",\"args\":{}}")

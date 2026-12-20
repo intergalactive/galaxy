@@ -116,22 +116,56 @@ public class ScenarioRunner {
     private async func StartDriverAsync(path string, supervisor ContainmentLaunch, scenario JsonElement,
                                         dataDirectory string, start int64, retained RetainedDrivers, token CancellationToken,
                                         session PeerRunSession?) Task[ScenarioResult] {
-        let beforeTerminate Func[ProcessContainment, Task]? = if let peerRun = session {
-            child -> AwaitPeerCompletionAsync(peerRun, start, token, child)
+        let beforeTerminate Func[ProcessContainment, Task]? = if session != nil {
+            child -> AwaitPeerCompletionAsync(start, token, child.HasLiveOrUnresolvedMembersAsync)
         } else { nil }
         let child = await DriverProcess.StartWithGraceAsync(path, supervisor, clock, token, beforeTerminate)
         return await RunDriverAsync(child, scenario, dataDirectory, start, retained, token, session)
     }
 
-    internal async func AwaitPeerCompletionAsync(session PeerRunSession, start int64, token CancellationToken,
-                                                child ProcessContainment? = nil) Task {
-        let remaining = Execution.Budget() - clock.GetElapsedTime(start)
-        if !session.IsCompleting() || remaining <= TimeSpan.Zero {
-            return
+    internal func AwaitPeerCompletionAsync(start int64, token CancellationToken,
+                                          hasLiveProcesses Func[CancellationToken, Task[bool]]) Task {
+        let cutoff = start + clock.TimestampFrequency * Execution.BudgetSeconds
+        let remaining = clock.GetElapsedTime(clock.GetTimestamp(), cutoff)
+        if remaining <= TimeSpan.Zero {
+            return Task.CompletedTask
         }
-        using let deadline = CancellationTokenSource(remaining, clock)
-        using let linked = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, token)
-        await session.AwaitVerdictsAsync(clock, linked.Token, child).ConfigureAwait(false)
+        // The timer is owned by its CTS; no callback can cancel a disposed linked source.
+        let deadline = CancellationTokenSource(TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds)), clock)
+        var linked CancellationTokenSource? = nil
+        var snapshots PeriodicTimer
+        try {
+            linked = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, token)
+            snapshots = PeriodicTimer(TimeSpan.FromMilliseconds(25), clock)
+        } catch (Exception) {
+            linked?.Dispose()
+            deadline.Dispose()
+            rethrow
+        }
+        return FinishPeerGraceAsync(PollPeerTreeAsync(hasLiveProcesses, cutoff, linked.Token, snapshots), deadline, linked, snapshots)
+    }
+
+    private async func FinishPeerGraceAsync(poll Task, deadline CancellationTokenSource, linked CancellationTokenSource,
+                                            snapshots PeriodicTimer) Task {
+        using let disposeDeadline = deadline
+        using let disposeLinked = linked
+        using let disposeSnapshots = snapshots
+        await poll.ConfigureAwait(false)
+    }
+
+    private async func PollPeerTreeAsync(hasLiveProcesses Func[CancellationToken, Task[bool]], cutoff int64,
+                                         token CancellationToken, snapshots PeriodicTimer) Task {
+        while !token.IsCancellationRequested && clock.GetTimestamp() < cutoff {
+            // Each peer publishes its verdict before exiting. Ignore unlaunched
+            // incarnations here: the remaining steps may never have started them.
+            let live = await hasLiveProcesses(token).ConfigureAwait(false)
+            if clock.GetTimestamp() >= cutoff || !live {
+                return
+            }
+            if !await snapshots.WaitForNextTickAsync(token).ConfigureAwait(false) {
+                return
+            }
+        }
     }
 
     internal async func RunDriverAsync(child DriverProcess, scenario JsonElement, dataDirectory string, start int64,
@@ -188,7 +222,8 @@ public class ScenarioRunner {
 
 internal class Execution {
     shared {
-        internal func Budget() TimeSpan -> TimeSpan.FromMinutes(5)
+        internal const BudgetSeconds int32 = 300
+        internal func Budget() TimeSpan -> TimeSpan.FromSeconds(BudgetSeconds)
     }
     private let sdk string
     private let clock TimeProvider
@@ -298,7 +333,7 @@ internal class Execution {
 
     private func ShutdownAsync(cancellation CancellationToken) Task {
         Current = "driver shutdown"
-        peerSession?.BeginCompletion()
+        peerSession?.SignalEndOfScenario()
         driver.CloseInput()
         if driver is DriverProcess {
             return ReadUntilEofAsync(cancellation)

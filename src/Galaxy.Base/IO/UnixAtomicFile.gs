@@ -139,8 +139,7 @@ internal shared class UnixAtomicFile {
     }
 
     internal func CaptureBaseline(target string) AtomicFileBaseline? {
-        using let directory = UnixFilePermissions.OpenDirectory(Path.GetDirectoryName(target)!!)
-        using let handle = OpenBaseline(directory, Path.GetFileName(target), target)
+        using let handle = OpenBaseline(nil, target, target)
         if handle == nil { return nil }
         let identity = ReadBaselineIdentity(handle, target)
         using let stream = FileStream(handle, FileAccess.Read)
@@ -170,16 +169,19 @@ internal shared class UnixAtomicFile {
         return (status.Device, status.Inode, 0L)
     }
 
-    private func OpenBaseline(directory SafeFileHandle, name string, target string) SafeFileHandle? {
+    private func OpenBaseline(directory SafeFileHandle?, name string, target string) SafeFileHandle? {
         let input = Marshal.StringToCoTaskMemUTF8(name)
         try {
             // System.Native's OpenAt does not accept a nonblocking-open flag.
             while true {
                 let fd = if OperatingSystem.IsMacOS() {
-                    DarwinOpenAt(directory, input, DarwinBaselineFlags)
+                    if directory == nil { DarwinOpen(input, DarwinBaselineFlags) }
+                    else { DarwinOpenAt(directory, input, DarwinBaselineFlags) }
                 } else {
                     let noFollow = if RuntimeInformation.ProcessArchitecture == Architecture.Arm64 { 0x8000 } else { 0x20000 }
-                    LinuxOpenAt(directory, input, LinuxBaselineFlags | noFollow)
+                    let flags = LinuxBaselineFlags | noFollow
+                    if directory == nil { LinuxOpen(input, flags) }
+                    else { LinuxOpenAt(directory, input, flags) }
                 }
                 if fd >= 0 { return SafeFileHandle(IntPtr(fd), true) }
                 let errno = Marshal.GetLastPInvokeError()
@@ -275,6 +277,10 @@ internal shared class UnixAtomicFile {
 
     @DllImport("System.Native", EntryPoint: "SystemNative_OpenAt", SetLastError: true)
     private func OpenAt(dir SafeFileHandle, path nint, flags int32, mode int32) nint;
+    @DllImport("libc", EntryPoint: "open", SetLastError: true)
+    private func LinuxOpen(path nint, flags int32) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "open", SetLastError: true)
+    private func DarwinOpen(path nint, flags int32) int32;
     @DllImport("libc", EntryPoint: "openat", SetLastError: true)
     private func LinuxOpenAt(dir SafeFileHandle, path nint, flags int32) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "openat", SetLastError: true)

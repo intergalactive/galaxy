@@ -85,13 +85,31 @@ public class PersistenceTests {
         }
     }
 
+    @OsFact(TestOs.Unix, "Uses a readable file in a searchable, non-listable directory.")
+    public async func FreshReadDoesNotRequireDirectoryReadPermission() Task {
+        using let dir = TestTempDirectory()
+        let parent = Directory.CreateDirectory(dir.ChildPath("search-only")).FullName
+        let path = Path.Combine(parent, "settings.json")
+        File.WriteAllText(path, "{\"readable\":true}")
+        let originalMode = File.GetUnixFileMode(parent)
+        try {
+            File.SetUnixFileMode(parent, UnixFileMode.UserExecute)
+            let store = JsonFileStore(path, ManualTimeProvider())
+            let read = await store.ReadAsync(CancellationToken.None)
+            Assert.True(read.Values["readable"].GetBoolean())
+        } finally {
+            File.SetUnixFileMode(parent, originalMode)
+        }
+    }
+
     @Fact
     public async func ConfigurationReadsWithJsonReflectionDisabled() Task {
         using let dir = TestTempDirectory()
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
         let path = dir.ChildPath("config.json")
-        File.WriteAllText(path, "{\"authTokens\":{\"account\":{\"TOKEN\":\"sample\",\"extra\":true}}," +
-            "\"defaultMarketplace\":{\"registered_at\":\"sample-date\"}}")
+        File.WriteAllText(path, "{\"authTokens\":{\"account\":{\"TOKEN\":\"sample\",\"extra\":true,\"exact\":9007199254740993}," +
+            "\"sibling\":{\"token\":\"sample\",\"exact\":9007199254740993}}," +
+            "\"defaultMarketplace\":{\"registered_at\":\"sample-date\",\"exact\":9007199254740993}}")
         using let child = StartChild("persistence-reflection-free", path)
         try {
             await child.WaitForExitAsync(watchdog.Token)
@@ -332,12 +350,16 @@ public class PersistenceTests {
         let token = CancellationToken.None
         let first = PersistenceLayout.OpenGlobalState(dir.Path, ManualTimeProvider())
         let second = PersistenceLayout.OpenGlobalState(dir.Path, ManualTimeProvider())
-        let initial = await second.WriteKeyAsync("explicitNull", JsonElement.Parse("null"), token)
+        let path = dir.ChildPath("config.json")
+        File.WriteAllText(path, "{\"explicitNull\":null,\"authTokens\":{\"keep\":{\"token\":\"fixture\",\"exact\":9007199254740993}}}")
+        let initial = await second.ReadAsync(token)
         let changed = await first.UpdateNestedEntryAsync("AUTH_TOKENS", "case-Sensitive",
             JsonElement.Parse("{\"TOKEN\":\"fixture\"}"), token)
         Assert.NotSame(initial, changed)
         Assert.Same(changed, await second.ReadAsync(token))
         Assert.Equal("fixture", changed.Values["authTokens"].GetProperty("case-Sensitive").GetProperty("token").GetString())
+        using let published = JsonDocument.Parse(File.ReadAllText(path))
+        Assert.Equal(9007199254740993L, published.RootElement.GetProperty("authTokens").GetProperty("keep").GetProperty("exact").GetInt64())
         let env = EnvironmentConfigSection(key -> "from-env")
         let owners = Dictionary[string, IConfigSection](StringComparer.Ordinal)
         owners.Add("trustedFolders", changed)

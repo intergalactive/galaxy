@@ -27,8 +27,8 @@ launch roots or loading settings layers. Publication uses the existing
   timestamp, expiry, or stale-file deletion. Unsupported paths fail
   immediately. Actual contention retries at 50 ms intervals for up to five
   seconds, independently of the in-process budget.
-- Transactions parse JSONC, preserve unknown keys, and publish plain
-  two-space JSON with a final LF. A multi-key edit publishes one object;
+- Transactions parse JSONC, preserve unknown keys and exact numeric values,
+  and publish plain two-space JSON with a final LF. A multi-key edit publishes one object;
   separate successful edits are never rolled back. Whole-file replacement
   requires the exact snapshot for the same file. Per-key guards compare
   presence/value and a process-local mutation revision; even same-value local
@@ -38,10 +38,11 @@ launch roots or loading settings layers. Publication uses the existing
   and the state read from that target: absence, or an identity and bytes
   captured from the same open file. It refuses to follow a retargeted path and
   rechecks the baseline and destination before publication, including on each
-  Windows rename retry. On Unix, the fresh read and the recheck open
-  relative to a pinned directory without following the last symlink or
-  blocking on a FIFO. Both check the open file's type before reading, and
-  the recheck also verifies its identity. Windows reads share read, write,
+  Windows rename retry. On Unix, the fresh read opens the resolved path
+  directly so its parent need only be searchable. The recheck opens
+  relative to the pinned directory and verifies identity. Both avoid
+  following the last symlink or blocking on a FIFO and check the open
+  file's type before reading. Windows reads share read, write,
   and delete access. The transaction's fresh read retries Windows sharing
   and lock violations up to three times after 50, 100, and 150 ms on the
   injected clock.

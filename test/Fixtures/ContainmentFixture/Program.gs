@@ -85,9 +85,14 @@ async func Main(args []string) Task[int32] {
         let store = JsonFileStore(args[1], ManualTimeProvider(), true)
         let state = await store.ReadAsync(CancellationToken.None)
         if !state.CanWrite || state.Problems.Count != 0 { return 7 }
-        let account = state.Values["authTokens"].GetProperty("account")
+        let tokens = state.Values["authTokens"]
+        let account = tokens.GetProperty("account")
         if account.GetProperty("token").GetString() != "sample" || !account.GetProperty("extra").GetBoolean() { return 8 }
-        if state.Values["defaultMarketplace"].GetProperty("registeredAt").GetString() != "sample-date" { return 9 }
+        let marketplace = state.Values["defaultMarketplace"]
+        if marketplace.GetProperty("registeredAt").GetString() != "sample-date" { return 9 }
+        if account.GetProperty("exact").GetInt64() != 9007199254740993L ||
+            tokens.GetProperty("sibling").GetProperty("exact").GetInt64() != 9007199254740993L ||
+            marketplace.GetProperty("exact").GetInt64() != 9007199254740993L { return 10 }
         return 0
     }
     if args[0] == "orphan" {

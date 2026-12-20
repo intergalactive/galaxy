@@ -9,6 +9,16 @@ import Xunit
 
 public class ClientOptionsTests {
     @Fact
+    public func ConnectionExecutableMustBeAbsoluteForBothOwnedConnections() {
+        for connection in []RuntimeConnection{RuntimeConnection.ForStdio(path: "runtime"), RuntimeConnection.ForTcp(path: "runtime")} {
+            let error = Assert.Throws[GalaxyClientOptionsException](() -> {
+                let _ = GalaxyClient(GalaxyClientOptions{DataDirectory: AppContext.BaseDirectory, Connection: connection})
+            })
+            Assert.Equal("Connection.Path must be an absolute path.", Assert.Single(error.Problems))
+        }
+    }
+
+    @Fact
     public func ReportsASummaryFollowedByEachProblemOnItsOwnLine() {
         let error = Assert.Throws[GalaxyClientOptionsException](() -> {
             let _ = GalaxyClient(GalaxyClientOptions{

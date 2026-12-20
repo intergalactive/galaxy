@@ -27,14 +27,27 @@ explicitly when needed; an external listener must already use the selected
 framing. WebSocket and local-socket connections are not supported here.
 
 For an owned stdio runtime, specify the executable with
-`RuntimeConnection.ForStdio(path: runtimePath)`. Bundled discovery is not
-available yet. The SDK does not search `PATH` or read `GALAXY_RUNTIME_PATH`.
+`RuntimeConnection.ForStdio(path: runtimePath)` with an absolute path. Launch
+uses the path as given; a failure reports the OS error through
+`GalaxyStartupException` and does not fall back. Bundled discovery is not
+available yet. With no executable for the running target, launch fails before
+spawn and names the target in `GalaxyStartupException`. The SDK does not search
+`PATH` or read `GALAXY_RUNTIME_PATH`.
 Extra arguments are passed before the SDK-generated launch flags. The explicit
 SDK framing selection takes precedence over any extra `--framing` flag. Only the
 `memory` secret store is currently accepted by the standalone wrapper.
 
 The runtime uses three pipes and starts without sharing the application's
-terminal signals. `WorkingDirectory` defaults to the caller's current
+terminal signals. It inherits only those pipes and, on Unix, the configured
+encrypted-file key descriptor, which must be open and numbered 3 or higher.
+On Linux the key number must also be below the soft open-file limit. Without
+a close-from spawn action, launch refuses to proceed if it cannot list or
+isolate inherited descriptors. A concurrently opened descriptor
+without close-on-exec can still escape that snapshot. On Windows, an unrelated
+concurrent inherit-all launch can inherit the SDK's temporary child pipe
+handles. Open application descriptors close-on-exec and handles non-inheritable.
+
+`WorkingDirectory` defaults to the caller's current
 directory at launch; the SDK checks that it is an enterable directory before
 spawning. An explicit connection or client environment replaces inheritance
 entirely, even if the map is empty. The SDK removes `GALAXY_ASKPASS_ENDPOINT`

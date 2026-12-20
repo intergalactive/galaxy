@@ -9614,6 +9614,32 @@
       ]
     },
     {
+      "id": "S16-029",
+      "slots": {
+        "rid": "rid"
+      },
+      "parts": [
+        {
+          "text": "No runtime executable is available for <rid>; set the connection's path"
+        }
+      ]
+    },
+    {
+      "id": "S16-030",
+      "slots": {
+        "n": "n"
+      },
+      "parts": [
+        {
+          "text": "Cannot start the runtime: descriptor <n> is open without close-on-exec and cannot be closed in the child"
+        },
+        {
+          "separator": "⏎",
+          "text": "Cannot start the runtime: the open descriptors cannot be listed"
+        }
+      ]
+    },
+    {
       "id": "S17-001",
       "slots": {},
       "parts": [

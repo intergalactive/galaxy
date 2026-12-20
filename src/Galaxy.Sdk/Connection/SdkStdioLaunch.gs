@@ -1,5 +1,6 @@
 package Galaxy.Sdk
 
+import Galaxy.Base.Strings
 import Microsoft.Extensions.Logging
 import System
 import System.Collections
@@ -8,6 +9,7 @@ import System.ComponentModel
 import System.Globalization
 import System.IO
 import System.Linq
+import System.Runtime.InteropServices
 import System.Threading
 
 internal shared class SdkStdioLaunch {
@@ -19,7 +21,8 @@ internal shared class SdkStdioLaunch {
                           bundledRuntime string? = nil) SdkProcessLaunch {
         let arguments = SdkLaunchArguments.BuildStdio(configuration)
         let path = configuration.Connection.Path ?? bundledRuntime ??
-            throw GalaxyStartupException("No runtime executable is available. Set RuntimeConnection.ForStdio path.")
+            throw GalaxyStartupException(InterfaceStrings.Format(StringKeys.S16_029,
+                []StringSlot{StringSlot("rid", RunningRid())}))
         let options = configuration.Options
         let windows = OptionCollections.WindowsEnvironment
         let directory = SdkWorkingDirectory.Resolve(options.WorkingDirectory, windows)
@@ -35,8 +38,17 @@ internal shared class SdkStdioLaunch {
                 }, nil)
             }
         }
-        // Resolve explicit relative executables against the caller's directory, not the child's.
-        return SdkProcessLaunch(Path.GetFullPath(path), arguments, true, environment, directory, nativeWindows: windows)
+        return SdkProcessLaunch(path, arguments, true, environment, directory, nativeWindows: windows,
+            keyFd: SdkLaunchArguments.KeyDescriptor(configuration))
+    }
+
+    private func RunningRid() string {
+        let platform = if RuntimeInformation.IsOSPlatform(OSPlatform.Windows) { "win" }
+                       else if RuntimeInformation.IsOSPlatform(OSPlatform.OSX) { "osx" }
+                       else if RuntimeInformation.IsOSPlatform(OSPlatform.Linux) {
+                           SdkUnixSpawn.LinuxUsesGlibc() ? "linux" : "linux-musl"
+                       } else { "unknown" }
+        return "$platform-${RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()}"
     }
 
     internal func BuildEnvironment(configuration ClientConfiguration, windows bool, onCollision Action[string],
@@ -75,9 +87,9 @@ internal shared class SdkStdioLaunch {
         return entries
     }
 
-    internal func Spawn(configuration ClientConfiguration, logger ILogger?) SdkStdioChild {
+    internal func Spawn(configuration ClientConfiguration, logger ILogger?, bundledRuntime string? = nil) SdkStdioChild {
         try {
-            return SdkStdioChild.Start(Prepare(configuration, logger))
+            return SdkStdioChild.Start(Prepare(configuration, logger, bundledRuntime))
         } catch (error Win32Exception) {
             throw GalaxyStartupException("Could not start the runtime executable.", error)
         } catch (error IOException) {

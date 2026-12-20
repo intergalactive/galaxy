@@ -61,3 +61,36 @@ cleanup, and always releases the local pipes and process handle.
 The spec does not give a catalog string for an absent executable; the SDK
 reports a `GalaxyStartupException` explaining how to supply the path. Bundled
 discovery and the public start/handshake are not part of this slice.
+
+## Amendment — 2026-12-19 ([#121](https://github.com/intergalactive/galaxy/issues/121))
+
+This supersedes relative executable resolution and the interim missing-runtime
+diagnostic. Client construction requires an absolute connection `path` without
+checking the filesystem. Launch uses an explicit path as given and never falls
+back after a failure; `GalaxyStartupException` retains the operating-system
+error. With neither an explicit path nor a bundled candidate, launch fails
+before spawn with S16-029 and the running RID, distinguishing glibc from musl
+on Linux. Bundled discovery remains deferred.
+
+## Amendment — 2026-12-19 ([#122](https://github.com/intergalactive/galaxy/issues/122))
+
+An encrypted-file descriptor key is now passed as `--secret-store-key fd:<n>`.
+Unix launch preserves that descriptor under its original number alongside
+the child's stdio; its number must not overlap stdio. Other descriptors are
+isolated as described in [ADR-0031](0031-sdk-json-rpc-engine.md). Windows
+continues to inherit only the three stdio handles on the explicit list.
+The standalone wrapper's supported store types are unchanged.
+
+On Linux, file actions stage the key at fd 3 after mapping stdio, isolate
+descriptors starting at 4, then restore the key's configured number and close
+fd 3 if it was only temporary. This preserves the number in `fd:<n>` without
+scheduling a close for every lower descriptor. If the key's number is at or
+above the current soft open-file limit, launch refuses with a
+`GalaxyStartupException` that identifies the key descriptor: the final
+duplication cannot target that number. The SDK does not change the limit.
+[Issue #162](https://github.com/intergalactive/galaxy/issues/162) tracks the
+open question of whether to keep this restriction.
+
+Resolve descriptor isolation before registering the child working directory.
+If libc lacks the spawn working-directory action, report a
+`GalaxyStartupException` rather than changing the parent's directory.

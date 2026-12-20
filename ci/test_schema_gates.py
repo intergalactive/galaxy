@@ -82,6 +82,21 @@ class SchemaGatePushTests(unittest.TestCase):
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual(f"base_ref={parent}\nrun=true\n", self.output.read_text())
 
+    def test_each_settings_schema_input_alone_requires_schema_checks(self):
+        for path in ("src/Galaxy.Base/Configuration/SettingsMetadata.gs",
+                     "src/Galaxy.Base.Strings/SettingsStrings.gs",
+                     "tools/Galaxy.SettingsGen/Program.gs", "schemas/settings.schema.json"):
+            baseline = self.git(self.checkout, "rev-parse", "HEAD")
+            source = self.checkout / path
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text("changed\n")
+            self.commit(self.checkout)
+            for event in ("push", "pull_request"):
+                with self.subTest(path=path, event=event):
+                    result = self.detect(baseline, event=event, pr_base=baseline)
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertEqual(f"base_ref={baseline}\nrun=true\n", self.output.read_text())
+
 
 class CheckpointSchemaEvidenceTests(unittest.TestCase):
     def require_results(self, **overrides):

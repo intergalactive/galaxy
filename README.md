@@ -78,6 +78,33 @@ for the generated native routing table and engine startup validation.
 The schema tests publish and run a native fixture for the host RID, so they
 require the [NativeAOT prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites).
 
+## Settings file
+
+`settings.json` accepts comments and trailing commas. Known names use
+camelCase; alternate case, snake_case, and kebab-case spellings are accepted.
+Unknown settings are preserved and reported. Startup uses defaults for a
+malformed file, but writes are refused until the file can be parsed.
+
+Use the optional `"$schema"` editor hint
+`https://galaxy.intergalactive.dev/docs/schemas/settings/1.schema.json`, or
+point your editor at the [checked-in schema](schemas/settings.schema.json).
+The [settings metadata](schemas/settings.metadata.json) lists registered
+leaves, not every reserved configuration name.
+
+For schema checks, parse JSONC and keep the last value for duplicate
+property names in objects the schema checks. In user settings, unchecked
+subtrees are left untouched. For repository settings only, remove exact `__proto__`,
+`constructor`, and `prototype` property names recursively before checking
+the schema. The same names remain subject to normal validation in user settings.
+
+```sh
+dotnet run --project tools/Galaxy.SettingsGen -c Release -- --update schemas
+dotnet run --project tools/Galaxy.SettingsGen -c Release -- --check schemas
+```
+
+See [ADR-0055](docs/adr/0055-settings-loading-and-schema.md) for the loading
+and generation rules.
+
 ## SDK conformance
 
 From the repository root, validate the suite and check the committed coverage

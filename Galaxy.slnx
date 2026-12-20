@@ -28,6 +28,7 @@
     <Project Path="tools/IdentityProbe/IdentityProbe.gsproj" Type="C#" />
     <Project Path="tools/Galaxy.OsCoverage/Galaxy.OsCoverage.gsproj" Type="C#" />
     <Project Path="tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj" Type="C#" />
+    <Project Path="tools/Galaxy.SettingsGen/Galaxy.SettingsGen.gsproj" Type="C#" />
     <Project Path="tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj" Type="C#" />
     <Project Path="tools/Galaxy.StringCatalog/Galaxy.StringCatalog.gsproj" Type="C#" />
   </Folder>

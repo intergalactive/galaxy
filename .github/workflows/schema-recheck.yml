@@ -34,7 +34,7 @@ jobs:
       group: schema-${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && 'label' || github.workflow }}-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     outputs:
-      checkpoint_verified: ${{ steps.lint.outcome == 'success' && steps.compat.outcome == 'success' && steps.golden.outcome == 'success' && steps.regenerate.outcome == 'success' }}
+      checkpoint_verified: ${{ steps.lint.outcome == 'success' && steps.compat.outcome == 'success' && steps.golden.outcome == 'success' && steps.settings.outcome == 'success' && steps.regenerate.outcome == 'success' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -102,9 +102,11 @@ jobs:
         with:
           dotnet-version: "11.0.101"
 
-      - name: Build Galaxy.SchemaGen
+      - name: Build schema generators
         if: ${{ steps.detect.outputs.run == 'true' }}
-        run: dotnet build tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj -c Release --nologo
+        run: |
+          dotnet build tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj -c Release --nologo
+          dotnet build tools/Galaxy.SettingsGen/Galaxy.SettingsGen.gsproj -c Release --nologo
 
       - name: Schema lint
         id: lint
@@ -142,13 +144,20 @@ jobs:
           dotnet tools/Galaxy.SchemaGen/bin/Release/net11.0/Galaxy.SchemaGen.dll \
             golden --check --schema-dir schema --golden-dir src/Galaxy.Contracts/Generated
 
+      - name: Settings schema and metadata golden gate
+        id: settings
+        if: ${{ steps.detect.outputs.run == 'true' }}
+        run: dotnet tools/Galaxy.SettingsGen/bin/Release/net11.0/Galaxy.SettingsGen.dll --check schemas
+
       - name: Compare two fresh generations byte for byte
         id: regenerate
         if: ${{ inputs.checkpoint }}
         shell: bash
         run: |
           cli=tools/Galaxy.SchemaGen/bin/Release/net11.0/Galaxy.SchemaGen.dll
+          settings_cli=tools/Galaxy.SettingsGen/bin/Release/net11.0/Galaxy.SettingsGen.dll
           for output in artifacts/schema-repeat/{first,second}; do
             dotnet "$cli" golden --update --schema-dir schema --golden-dir "$output"
+            dotnet "$settings_cli" --update "$output/schemas"
           done
           diff -r artifacts/schema-repeat/first artifacts/schema-repeat/second

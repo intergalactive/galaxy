@@ -10,7 +10,8 @@
     <InternalsVisibleTo Include="Galaxy.Runtime.Core" />
     <!-- Compile isolated build outputs, not the committed golden copy. -->
     <Compile Remove="Generated/**/*.gs" />
-    <!-- Capture the host tool's actual output path, including custom artifact layouts. -->
+    <!-- Resolve the host tool's actual output path. Keep the tool independent of
+         product libraries: it builds without their native publish properties. -->
     <ProjectReference Include="../../tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
                       ReferenceOutputAssembly="false" OutputItemType="_SchemaGenerator"
                       Private="false" PrivateAssets="all" SkipGetTargetFrameworkProperties="true"

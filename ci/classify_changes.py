@@ -40,8 +40,12 @@ def classify(paths):
 
 
 def schema_path(path):
-    return (path.startswith(("schema/", "tools/Galaxy.SchemaGen/", "src/Galaxy.Contracts/Generated/"))
-            or path in {".gitattributes", ".github/workflows/ci.yml",
+    return (path.startswith(("schema/", "schemas/", "tools/Galaxy.SchemaGen/",
+                             "tools/Galaxy.SettingsGen/", "src/Galaxy.Contracts/Generated/"))
+            or re.fullmatch(r"src/Galaxy\.Base/Configuration/Settings[^/]*\.gs", path) is not None
+            or path in {"src/Galaxy.Base/Galaxy.Base.gsproj", "src/Galaxy.Base.Strings/SettingsStrings.gs",
+                        "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+                        ".gitattributes", ".github/workflows/ci.yml",
                         ".github/workflows/schema-recheck.yml", "Directory.Build.props",
                         "Directory.Build.targets", "Directory.Packages.props", "global.json"})
 

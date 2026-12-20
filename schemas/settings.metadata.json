@@ -1,0 +1,139 @@
+[
+  {
+    "path": "enabledFeatureFlags",
+    "kind": "booleanMap",
+    "description": "Boolean overrides keyed by feature flag name.",
+    "audience": "public",
+    "options": [],
+    "managedOnly": false,
+    "default": null
+  },
+  {
+    "path": "logLevel",
+    "kind": "string",
+    "description": "Logging verbosity.",
+    "audience": "public",
+    "options": [
+      "none",
+      "error",
+      "warning",
+      "info",
+      "debug",
+      "all",
+      "default"
+    ],
+    "managedOnly": false,
+    "default": null
+  },
+  {
+    "path": "proxyKerberosServicePrincipal",
+    "kind": "string",
+    "description": "Service principal override for Negotiate proxy authentication.",
+    "audience": "public",
+    "options": [],
+    "managedOnly": false,
+    "default": null
+  },
+  {
+    "path": "proxyMode",
+    "kind": "string",
+    "description": "Proxy selection for command-line launches.",
+    "audience": "public",
+    "options": [
+      "environment",
+      "ambient"
+    ],
+    "managedOnly": false,
+    "default": null
+  },
+  {
+    "path": "proxyUrl",
+    "kind": "string",
+    "description": "Explicit proxy URL for HTTP and HTTPS requests.",
+    "audience": "public",
+    "options": [],
+    "managedOnly": false,
+    "default": null
+  },
+  {
+    "path": "telemetry.capture.identity",
+    "kind": "boolean",
+    "description": "Capture identity information.",
+    "audience": "public",
+    "options": [],
+    "managedOnly": false,
+    "default": false
+  },
+  {
+    "path": "telemetry.capture.policyDetail",
+    "kind": "boolean",
+    "description": "Capture policy details.",
+    "audience": "public",
+    "options": [],
+    "managedOnly": false,
+    "default": false
+  },
+  {
+    "path": "telemetry.capture.prompts",
+    "kind": "boolean",
+    "description": "Capture prompts.",
+    "audience": "public",
+    "options": [],
+    "managedOnly": false,
+    "default": false
+  },
+  {
+    "path": "telemetry.capture.responses",
+    "kind": "boolean",
+    "description": "Capture responses.",
+    "audience": "public",
+    "options": [],
+    "managedOnly": false,
+    "default": false
+  },
+  {
+    "path": "telemetry.capture.toolArguments",
+    "kind": "boolean",
+    "description": "Capture tool arguments.",
+    "audience": "public",
+    "options": [],
+    "managedOnly": false,
+    "default": false
+  },
+  {
+    "path": "telemetry.capture.toolOutput",
+    "kind": "boolean",
+    "description": "Capture tool output.",
+    "audience": "public",
+    "options": [],
+    "managedOnly": false,
+    "default": false
+  },
+  {
+    "path": "telemetry.headersProvider.args",
+    "kind": "stringArray",
+    "description": "Arguments passed to the headers provider.",
+    "audience": "public",
+    "options": [],
+    "managedOnly": false,
+    "default": null
+  },
+  {
+    "path": "telemetry.headersProvider.path",
+    "kind": "string",
+    "description": "Executable for the headers provider.",
+    "audience": "public",
+    "options": [],
+    "managedOnly": false,
+    "default": null
+  },
+  {
+    "path": "telemetry.headersProvider.refreshIntervalMs",
+    "kind": "integer",
+    "description": "Headers refresh interval in milliseconds.",
+    "audience": "public",
+    "options": [],
+    "managedOnly": false,
+    "default": null
+  }
+]

@@ -2,6 +2,7 @@ package Galaxy.Base.Tests.Protocol
 
 import Galaxy.Base.Configuration
 import Galaxy.Base.Protocol
+import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import Galaxy.Contracts
 import Galaxy.Runtime
@@ -41,7 +42,8 @@ public class SessionHostTests {
         Assert.Equal(50, routes.Count)
         Assert.Null(routes.Find("execution_target"))
         Assert.Null(routes.Find("EMIT_EVENT"))
-        await AssertFallThrough(() -> session.InvokeHostEffectAsync("emit_event", JsonElement.Parse("null"), CancellationToken.None))
+        let error = await AssertFallThrough(() -> session.InvokeHostEffectAsync("emit_event", JsonElement.Parse("null"), CancellationToken.None))
+        Assert.Equal(InterfaceStrings.Format("S02-022"), error.Message)
         await AssertFallThrough(() -> session.InvokeHostEffectAsync("unknown", JsonElement.Parse("1"), CancellationToken.None))
     }
 
@@ -91,10 +93,10 @@ public class SessionHostTests {
             process.SessionHost.SendRequestAsync(attachment, "host.event", args, CancellationToken.None))
         Assert.Equal(RequestErrorCode.MethodNotFound, rejected.Error.Code)
         let notEnabled = await Assert.ThrowsAsync[StructuredRequestException](() ->
-            process.SessionHost.SendPromptAsync(attachment, HostRequestKind.UserInputCallback, args, CancellationToken.None))
+            process.SessionHost.SendPromptAsync(attachment, HostRequestKind.UserInput, args, CancellationToken.None))
         Assert.Equal(RequestErrorCode.ExperimentalNotEnabled, notEnabled.Error.Code)
         connection.RecordClient(nil, false, true)
-        let pending = process.SessionHost.SendPromptAsync(attachment, HostRequestKind.UserInputCallback,
+        let pending = process.SessionHost.SendPromptAsync(attachment, HostRequestKind.UserInput,
             args, CancellationToken.None)
         let frame = await peer.ReadAsync(watchdog)
         Assert.Equal("userInput.request", frame.GetProperty("method").GetString())
@@ -122,13 +124,13 @@ public class SessionHostTests {
         let attachment = connection.FindOwningAttachment(session)!!
         await using let peer = CallbackPeer(connection)
         let args = JsonElement.Parse("{}")
-        let queued = process.SessionHost.SendPromptAsync(attachment, HostRequestKind.UserInputCallback,
+        let queued = process.SessionHost.SendPromptAsync(attachment, HostRequestKind.UserInput,
             args, CancellationToken.None)
         Assert.Equal(method, (await peer.ReadAsync(watchdog)).GetProperty("method").GetString())
 
         try {
             Assert.True(connection.RequestOutput.Complete())
-            let refused = process.SessionHost.SendPromptAsync(attachment, HostRequestKind.UserInputCallback,
+            let refused = process.SessionHost.SendPromptAsync(attachment, HostRequestKind.UserInput,
                 args, CancellationToken.None)
             Assert.True(refused.IsCompleted)
             let error = await Assert.ThrowsAsync[StructuredRequestException](() -> refused)
@@ -302,28 +304,32 @@ public class SessionHostTests {
     }
 
     @Fact
-    public func EachRequestKindHasOneDeliveryChannel() {
+    public func OnlyUserInputAndExitPlanAddDirectDeliveryToTheirEvent() {
         let broadcast = []string{"external_tool.requested", "permission.requested", "user_input.requested",
             "exit_plan_mode.requested", "elicitation.requested", "sampling.requested", "mcp.oauth_required",
             "mcp.headers_refresh_required", "command.execute"}
-        let direct = []string{"userInput.request", "exitPlanMode.request"}
         let kinds = Enum.GetValues[HostRequestKind]()
-        Assert.Equal(broadcast.Length + direct.Length, kinds.Length)
+        Assert.Equal(broadcast.Length, kinds.Length)
         let events = System.Collections.Generic.HashSet[string](broadcast, StringComparer.Ordinal)
-        let callbacks = System.Collections.Generic.HashSet[string](direct, StringComparer.Ordinal)
         for kind in kinds {
             let route = HostRequestRouting.Get(kind)
-            if route.Delivery == HostRequestDelivery.BroadcastEvent {
-                Assert.True(events.Remove(route.Message))
-                Assert.NotNull(route.Settlement)
+            Assert.True(events.Remove(route.EventName))
+            Assert.False(string.IsNullOrEmpty(route.Settlement))
+            if kind == HostRequestKind.UserInput {
+                Assert.Equal("user_input.requested", route.EventName)
+                Assert.Equal("session.ui.handlePendingUserInput", route.Settlement)
+                Assert.Equal("userInput.request", route.OptedInCallback)
+                Assert.True(route.FirstAnswerWins)
+            } else if kind == HostRequestKind.ExitPlanMode {
+                Assert.Equal("exit_plan_mode.requested", route.EventName)
+                Assert.Equal("session.ui.handlePendingExitPlanMode", route.Settlement)
+                Assert.Equal("exitPlanMode.request", route.OptedInCallback)
+                Assert.True(route.FirstAnswerWins)
             } else {
-                Assert.Equal(HostRequestDelivery.DirectCallback, route.Delivery)
-                Assert.True(callbacks.Remove(route.Message))
-                Assert.Null(route.Settlement)
+                Assert.Null(route.OptedInCallback)
             }
         }
         Assert.Empty(events)
-        Assert.Empty(callbacks)
     }
 
     private func CheckDomain(routes SessionHostEffectRouting, domain SessionHostEffectDomain, names string) {
@@ -333,10 +339,12 @@ public class SessionHostTests {
         }
     }
 
-    private async func AssertFallThrough(invoke Func[Task[CallbackReply]]) Task {
+    private async func AssertFallThrough(invoke Func[Task[CallbackReply]]) Task[RequestErrorEnvelope] {
         let error = await Assert.ThrowsAsync[StructuredRequestException](() -> invoke())
         Assert.Equal(RequestErrorCode.MethodNotFound, error.Error.Code)
         Assert.Equal("Session host effect not implemented.", error.Error.Message)
+        Assert.Null(error.Error.Data)
+        return error.Error
     }
 
     private func EngineRoute(method string, methodScope string = "clientSession", stability string = "stable") NativeContractRoute ->

@@ -11,6 +11,8 @@ internal data class PreparedSession(Scope SessionScope, Parameters JsonElement)
 internal data class SessionPreparationResult(Session PreparedSession?, Error RequestErrorEnvelope?)
 
 internal shared class SessionPreparation {
+    private let sendModes []string = []string{"enqueue", "immediate", "interrupt"}
+
     // Owner-only requests carry the exact session that passed the ownership gate.
     internal func Prepare(request Request, resolveSession Func[string, SessionScope?],
                           ownedSession SessionScope?, onPrepare Action?) SessionPreparationResult {
@@ -23,8 +25,8 @@ internal shared class SessionPreparation {
         }
         if (request.Method is "session.send" or "session.sendAndWait" or "session.sendMessages") &&
            parameters.TryGetProperty("mode", out let mode) && mode.ValueKind != JsonValueKind.Null {
-            if mode.ValueKind != JsonValueKind.String || !(mode.GetString() is "enqueue" or "immediate" or "interrupt") {
-                return SessionPreparationResult(nil, RequestErrorEnvelope(RequestErrorCode.InvalidParams, "Invalid params", nil))
+            if mode.ValueKind != JsonValueKind.String || Array.IndexOf(sendModes, mode.GetString()!!) < 0 {
+                return SessionPreparationResult(nil, RequestErrorFinalization.InvalidEnumValue("send mode", mode, sendModes))
             }
         }
 

@@ -54,7 +54,7 @@ public shared class LaunchDirectory {
         }
     }
 
-    private func CheckUnixPermissions(status UnixFileStatus) LaunchDirectoryStatus {
+    internal func CheckUnixPermissions(status UnixFileStatus) LaunchDirectoryStatus {
         if (status.Mode & 0xF000) != 0x4000 { return LaunchDirectoryStatus.Missing }
         return if status.User == UnixFilePermissions.EffectiveUser() && (status.Mode & 0x3F) == 0 {
             LaunchDirectoryStatus.Valid

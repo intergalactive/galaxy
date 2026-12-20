@@ -46,6 +46,7 @@ public shared class InterfaceStrings {
         StringEntry("S01-005", "--stdio cannot be combined with --port"),
         StringEntry("S01-006", "--host requires --port or --ws-port"),
         StringEntry("S01-008", "failed to start the runtime host"),
+        StringEntry("S01-009", "failed to apply standalone startup settings: <reason>", "", []SlotBinding{SlotBinding("reason", "reason")}),
         StringEntry("S01-011", "runtime shutdown failed: server_shutdown_succeeded=<true|false>, host_shutdown_succeeded=<true|false>",
             "", []SlotBinding{SlotBinding("true|false", "boolean", "hostSucceeded")}),
         StringEntry("S01-012", "failed to change working directory to <path>: <error>", "",
@@ -56,6 +57,8 @@ public shared class InterfaceStrings {
         StringEntry("S01-020", "transport I/O failed: <error>", "", []SlotBinding{SlotBinding("error", "error")}),
         StringEntry("S01-021", "failed to install process signal handlers"),
         StringEntry("S01-022", "a TCP connection worker panicked"),
+        StringEntry("S01-025", "Applied proxy URL from user setting to HTTP_PROXY/HTTPS_PROXY: <proxyUrl>",
+            "", []SlotBinding{SlotBinding("proxyUrl", "proxyUrl")}),
         StringEntry("S01-026", "Failed to configure standalone runtime: <error>", "", []SlotBinding{SlotBinding("error", "error")}),
         StringEntry("S01-027", []string{
             "Native runtime process file logging disabled: redaction failed: <error>",
@@ -63,6 +66,13 @@ public shared class InterfaceStrings {
             "Native runtime process file logging disabled: <error>",
             "Failed to flush native runtime process log: <error>"
         }, "", []SlotBinding{SlotBinding("error", "error")}),
+        StringEntry("S01-028", []string{
+            "runtime rejected startup settings resolution",
+            "missing removal list",
+            "missing environment values",
+            "invalid environment name",
+            "invalid environment value"
+        }, ""),
         StringEntry("S01-033", "--socket cannot be combined with --stdio or --port"),
         StringEntry("S01-034", "--data-dir is required"),
         StringEntry("S01-035", "--data-dir requires an absolute path"),
@@ -95,6 +105,7 @@ public shared class InterfaceStrings {
         StringEntry("S02-018", "<method> needs a local connection: stdio, the user-only local socket, or the connection that started the runtime.",
             "", []SlotBinding{SlotBinding("method", "method")}),
         StringEntry(StringKeys.S02_021, []string{"Message nesting exceeds 1000 levels", "Message id exceeds 4096 bytes"}),
+        StringEntry("S02-022", "Session host effect not implemented."),
         StringEntry.Alias(StringKeys.S03_001, StringKeys.S18_019),
         StringEntry(StringKeys.S05_001, "Tool '<tool name>' does not exist.", "",
             []SlotBinding{SlotBinding("tool name", "tool name")}),
@@ -183,6 +194,8 @@ public shared class InterfaceStrings {
             []SlotBinding{SlotBinding("method", "method"), SlotBinding("msg", "msg")}),
         StringEntry("SX-002", "no live connection <n>", "", []SlotBinding{SlotBinding("n", "n")}),
         StringEntry("SX-004", []string{"Completion wait cancelled", "Revision read cancelled", "Request cancelled"}),
+        StringEntry("SX-005", "Invalid <label> '<value>'. Supported values are: <values>.", "",
+            []SlotBinding{SlotBinding("label", "label"), SlotBinding("value", "value"), SlotBinding("values", "values")}),
         StringEntry("SX-006", "Missing sessionId in <method> request", "", []SlotBinding{SlotBinding("method", "method")}),
         StringEntry("SX-009", "Request <method> failed unexpectedly without providing any details.", "",
             []SlotBinding{SlotBinding("method", "method")}),

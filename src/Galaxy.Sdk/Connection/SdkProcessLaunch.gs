@@ -56,7 +56,9 @@ internal class SdkProcessLaunch {
     internal func PinKeyDescriptor() SafeFileHandle? {
         guard let fd = keyFd else { return nil }
         if fd < 3 { throw ArgumentException("The secret-store key descriptor cannot replace child stdio.") }
-        let minimum = RuntimeInformation.IsOSPlatform(OSPlatform.Linux) ? LinuxKeyStagingFd + 1 : 3
+        let linux = RuntimeInformation.IsOSPlatform(OSPlatform.Linux)
+        if linux { SdkUnixSpawn.ValidateLinuxKeyDestination(fd) }
+        let minimum = linux ? LinuxKeyStagingFd + 1 : 3
         return SafeFileHandle(nint(SdkUnixSpawn.DuplicateCloseOnExec(fd, minimum: minimum)), true)
     }
 

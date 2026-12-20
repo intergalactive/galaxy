@@ -70,10 +70,28 @@ internal sealed class SettingsResolution(user SettingsSnapshot, machine JsonElem
             }
         }
         let _ = values.Remove("proxyMode")
+        ApplyHeadersProviderDefaults(values)
         return SettingsSnapshot(values, problems)
     }
 
     shared {
+        private func ApplyHeadersProviderDefaults(values OrderedDictionary[string, JsonElement]) {
+            if !values.TryGetValue("telemetry", out let telemetry) || telemetry.ValueKind != JsonValueKind.Object ||
+                !telemetry.TryGetProperty("headersProvider", out let provider) || provider.ValueKind != JsonValueKind.Object {
+                return
+            }
+            let fields = PersistenceJson.CopyObject(provider)
+            let definition = SettingsRegistry.Product.Root.Find("telemetry")!!.Find("headersProvider")!!
+            for child in definition.Children.Values {
+                if let value = child.Leaf?.DefaultValue {
+                    if !fields.ContainsKey(child.Name) { fields.Add(child.Name, value) }
+                }
+            }
+            let group = PersistenceJson.CopyObject(telemetry)
+            group["headersProvider"] = SettingsInput.EncodeObject(fields)
+            values["telemetry"] = SettingsInput.EncodeObject(group)
+        }
+
         internal func ReadUsers(sources IReadOnlyList[string], normalizeFlags Func[JsonElement, JsonElement]) SettingsSnapshot {
             let values = OrderedDictionary[string, JsonElement](StringComparer.Ordinal)
             let problems = List[ConfigurationProblem]()

@@ -86,8 +86,8 @@ descriptors starting at 4, then restore the key's configured number and close
 fd 3 if it was only temporary. This preserves the number in `fd:<n>` without
 scheduling a close for every lower descriptor. If the key's number is at or
 above the current soft `RLIMIT_NOFILE`, the SDK refuses before pinning the
-key or allocating pipes, and rechecks during spawn setup because the final
-duplication cannot target that number. The SDK never changes
+key or allocating pipes. It rechecks at pinning and during spawn setup
+because the limit may change before either duplication. The SDK never changes
 the application's descriptor limits or flags. The decision in
 [issue #162](https://github.com/intergalactive/galaxy/issues/162) keeps this
 refusal and gives `GalaxyStartupException` the third S16-030 form:

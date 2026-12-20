@@ -44,6 +44,7 @@ internal shared class SettingsMerge {
         if (kind is SettingsMergeKind.UnmanagedOverlay or SettingsMergeKind.RepositoryStack) && IsManagedOnly(path) {
             return lower
         }
+        if path == HeadersProviderPath && upper.ValueKind == JsonValueKind.Null { return upper }
         if path == "permissions.disableBypassPermissionsMode" { return Disable }
         if path == "respectGitignore" && kind == SettingsMergeKind.RepositoryFold {
             return if lower?.ValueKind == JsonValueKind.False && upper.ValueKind != JsonValueKind.True { False } else { True }
@@ -125,7 +126,7 @@ internal shared class SettingsMerge {
             "telemetry.exporter"
 
     private func IsObjectGroup(path string, kind SettingsMergeKind) bool {
-        if path is "communication" or "sandbox.userPolicy.network.proxy" or HeadersProviderPath { return false }
+        if path is "communication" or "sandbox.userPolicy.network.proxy" { return false }
         if kind is SettingsMergeKind.RepositoryStack or SettingsMergeKind.RepositoryFold {
             return path is "hooks" or "permissions" or "verifier"
         }

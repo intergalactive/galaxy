@@ -486,7 +486,10 @@ static int ProbeSpawnRefusesDescriptors()
                 CheckRefusal(() => launch.SpawnUnix(outputFd, outputFd, useLinuxCloseFrom: false));
 
             CheckRefusal(() => keyed.SpawnUnix(outputFd, outputFd, keySource: pinnedKey));
-            CheckRefusal(() =>
+            CheckRefusal(() => WithLowLimit(pinOnly: true));
+            CheckRefusal(() => WithLowLimit(pinOnly: false));
+
+            int WithLowLimit(bool pinOnly)
             {
                 var low = limits;
                 low.Current = 4; // Pinning the key requires a duplicate at descriptor 4 or higher.
@@ -494,6 +497,11 @@ static int ProbeSpawnRefusesDescriptors()
                     throw new InvalidOperationException("Could not lower the descriptor limit below the pinning range.");
                 try
                 {
+                    if (pinOnly)
+                    {
+                        using var key = keyed.PinKeyDescriptor();
+                        throw new InvalidOperationException("Pinning unexpectedly accepted the key descriptor.");
+                    }
                     using var child = client.SpawnStdio();
                     return child.Id;
                 }
@@ -502,7 +510,7 @@ static int ProbeSpawnRefusesDescriptors()
                     if (UnixProbe.SetLimit(openFileLimit, ref limits) != 0)
                         throw new InvalidOperationException("Could not restore the descriptor limit after the launch attempt.");
                 }
-            });
+            }
         }
         catch (Exception error) { failure = error; }
     });

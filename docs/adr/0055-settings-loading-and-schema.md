@@ -100,7 +100,8 @@ absolute executable path on the host. `args` is a string array and defaults
 to `[]`. `refreshIntervalMs` is an integer and defaults to 900,000 ms; values
 outside 60,000–86,400,000 ms are clamped. An absent provider is off. Invalid
 shapes, including extra fields, report `invalid-value` and disable any
-lower-priority provider. An omitted setting does not override another layer.
+lower-priority provider. An omitted setting or optional field does not
+override another layer; provider defaults fill gaps after resolution.
 The portable editor schema recognizes Unix and Windows path forms; the loader
 also checks that the path is fully qualified on the current host, including
 both a server and share for Windows UNC paths.

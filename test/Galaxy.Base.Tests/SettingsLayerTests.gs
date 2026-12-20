@@ -203,25 +203,45 @@ public class SettingsLayerTests {
         Assert.Equal(enabled, flags.IsEnabled("BUILTIN_TOOL_DEFERRAL"))
     }
 
-    @Fact
-    public func InvalidHigherPriorityHeadersProviderDisablesLowerProvider() {
+    @Theory
+    @InlineData("\"path\":\"<absolute>\"", true, 120000)
+    @InlineData("\"path\":\"<absolute>\"", false, 900000)
+    @InlineData("\"args\":[]", true, -1)
+    @InlineData("\"path\":\"<absolute>\\uD800\"", true, -1)
+    @InlineData("\"path\":\"<absolute>\",\"\\uD800\":null", true, -1)
+    public func HeadersProviderLayersMergeSuppliedFieldsOrDisable(higherFields string, lowerOptions bool, expectedInterval int32) {
         using let dir = TestTempDirectory()
         let higher = Directory.CreateDirectory(dir.ChildPath("higher")).FullName
         let lower = Directory.CreateDirectory(dir.ChildPath("lower")).FullName
         let higherFile = Path.Combine(higher, "settings.json")
-        let providerPath = JsonEncodedText.Encode(Path.Combine(lower, "headers-provider")).ToString()
+        let lowerProvider = JsonEncodedText.Encode(Path.Combine(lower, "headers-provider")).ToString()
+        let higherPath = Path.Combine(higher, "headers-provider")
+        let higherProvider = JsonEncodedText.Encode(higherPath).ToString()
+        let options = if lowerOptions { ",\"args\":[\"lower\"],\"refreshIntervalMs\":120000" } else { "" }
         File.WriteAllText(Path.Combine(lower, "settings.json"),
-            "{\"telemetry\":{\"headersProvider\":{\"path\":\"$providerPath\"},\"capture\":{\"toolOutput\":true}}}")
-        File.WriteAllText(higherFile, "{\"telemetry\":{\"headersProvider\":{\"args\":[]}}}")
+            "{\"telemetry\":{\"headersProvider\":{\"path\":\"$lowerProvider\"$options},\"capture\":{\"toolOutput\":true}}}")
+        let fields = higherFields.Replace("<absolute>", higherProvider, StringComparison.Ordinal)
+        File.WriteAllText(higherFile, "{\"logLevel\":\"debug\",\"telemetry\":{\"headersProvider\":{$fields}}}")
 
         using let engine = Process(nil, nil).OpenEngine(LaunchConfiguration(configSources: []string{higher, lower}))
         let telemetry = engine.RuntimeSettings.Get("telemetry")!!
-        Assert.False(telemetry.TryGetProperty("headersProvider", out _))
         Assert.True(telemetry.GetProperty("capture").GetProperty("toolOutput").GetBoolean())
-        let problem = Assert.Single(engine.RuntimeSettings.Problems)
-        Assert.Equal(ConfigurationProblemCodes.InvalidValue, problem.Code)
-        Assert.Equal("telemetry.headersProvider", problem.Key)
-        Assert.Equal(higherFile, problem.Path)
+        Assert.Equal("debug", engine.RuntimeSettings.Get("logLevel")!!.GetString())
+        let present = telemetry.TryGetProperty("headersProvider", out let provider)
+        Assert.Equal(expectedInterval >= 0, present)
+        if present {
+            Assert.Empty(engine.RuntimeSettings.Problems)
+            Assert.Equal(higherPath, provider.GetProperty("path").GetString())
+            Assert.Equal(expectedInterval, provider.GetProperty("refreshIntervalMs").GetInt32())
+            let args = provider.GetProperty("args")
+            if lowerOptions { Assert.Equal("lower", Assert.Single(args.EnumerateArray()).GetString()) }
+            else { Assert.Equal(0, args.GetArrayLength()) }
+        } else {
+            let problem = Assert.Single(engine.RuntimeSettings.Problems)
+            Assert.Equal(ConfigurationProblemCodes.InvalidValue, problem.Code)
+            Assert.Equal("telemetry.headersProvider", problem.Key)
+            Assert.Equal(higherFile, problem.Path)
+        }
     }
 
     @Theory

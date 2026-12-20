@@ -196,16 +196,17 @@ public class SettingsTests {
     }
 
     @Theory
-    @InlineData("\"PATH\":\"<absolute>\"", 900000, "[]", true)
+    @InlineData("\"PATH\":\"<absolute>\"", 0, nil, true)
     @InlineData("\"path\":\"<absolute>\",\"args\":[\"x\"],\"REFRESH_INTERVAL_MS\":1200", 60000, "[\"x\"]", true)
-    @InlineData("\"path\":\"<absolute>\",\"refreshIntervalMs\":99999999", 86400000, "[]", true)
-    @InlineData("\"path\":\"relative\",\"PATH\":\"<absolute>\"", 900000, "[]", false)
-    @InlineData("\"args\":[]", -1, "[]", false)
-    @InlineData("\"path\":\"relative/headers\"", -1, "[]", false)
-    @InlineData("\"path\":\"<absolute>\",\"args\":[\"valid\",42]", -1, "[]", false)
-    @InlineData("\"path\":\"<absolute>\",\"refreshIntervalMs\":1.5", -1, "[]", false)
-    @InlineData("\"path\":\"<absolute>\",\"unexpected\":true", -1, "[]", false)
-    public func HeadersProviderIsValidatedAsAWhole(fields string, expectedInterval int32, expectedArgs string, accepted bool) {
+    @InlineData("\"path\":\"<absolute>\",\"refreshIntervalMs\":99999999", 86400000, nil, true)
+    @InlineData("\"path\":\"<absolute>\",\"refreshIntervalMs\":900000.0", 900000, nil, true)
+    @InlineData("\"path\":\"relative\",\"PATH\":\"<absolute>\"", 0, nil, false)
+    @InlineData("\"args\":[]", -1, nil, false)
+    @InlineData("\"path\":\"relative/headers\"", -1, nil, false)
+    @InlineData("\"path\":\"<absolute>\",\"args\":[\"valid\",42]", -1, nil, false)
+    @InlineData("\"path\":\"<absolute>\",\"refreshIntervalMs\":1.5", -1, nil, false)
+    @InlineData("\"path\":\"<absolute>\",\"unexpected\":true", -1, nil, false)
+    public func HeadersProviderIsValidatedAsAWhole(fields string, expectedInterval int32, expectedArgs string?, accepted bool) {
         let path = Path.GetFullPath("headers-provider")
         let encoded = JsonEncodedText.Encode(path).ToString()
         let members = fields.Replace("<absolute>", encoded, StringComparison.Ordinal)
@@ -228,8 +229,12 @@ public class SettingsTests {
             }
             if present {
                 Assert.Equal(path, provider.GetProperty("path").GetString())
-                Assert.Equal(expectedInterval, provider.GetProperty("refreshIntervalMs").GetInt32())
-                Assert.True(JsonElement.DeepEquals(JsonElement.Parse(expectedArgs), provider.GetProperty("args")))
+                let hasInterval = provider.TryGetProperty("refreshIntervalMs", out let interval)
+                Assert.Equal(defaults || expectedInterval != 0, hasInterval)
+                if hasInterval { Assert.Equal(if expectedInterval == 0 { 900000 } else { expectedInterval }, interval.GetInt32()) }
+                let hasArgs = provider.TryGetProperty("args", out let args)
+                Assert.Equal(defaults || expectedArgs != nil, hasArgs)
+                if hasArgs { Assert.True(JsonElement.DeepEquals(JsonElement.Parse(expectedArgs ?? "[]"), args)) }
             }
         }
     }

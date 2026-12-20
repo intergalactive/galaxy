@@ -36,7 +36,7 @@ internal sealed class SettingLeaf(path string, kind SettingKind, description str
             case SettingKind.String: {
                 return if value.ValueKind == JsonValueKind.String &&
                     (Options.Length == 0 || Options.Any(option -> value.ValueEquals(option))) &&
-                    (!AbsolutePath || IsAbsolutePath(PersistenceJson.DecodeString(value))) { value } else { nil }
+                    (!AbsolutePath || IsAbsolutePathString(value)) { value } else { nil }
             }
             case SettingKind.Boolean: { return if IsSettingsBoolean(value) { value } else { nil } }
             case SettingKind.StringArray: {
@@ -61,10 +61,16 @@ internal sealed class SettingLeaf(path string, kind SettingKind, description str
                     (ZeroOrAtLeast != nil && number != 0 && number < ZeroOrAtLeast.Value) { return nil }
                 if ClampMin != nil && number < ClampMin.Value { return Number(ClampMin.Value) }
                 if ClampMax != nil && number > ClampMax.Value { return Number(ClampMax.Value) }
+                if ClampMin != nil && ClampMax != nil { return Number(int32(number)) }
                 return value
             }
             default: throw InvalidOperationException()
         }
+    }
+
+    private func IsAbsolutePathString(value JsonElement) bool {
+        try { return IsAbsolutePath(value.GetString()!!) }
+        catch (InvalidOperationException) { return false }
     }
 
     private func IsAbsolutePath(value string) bool {

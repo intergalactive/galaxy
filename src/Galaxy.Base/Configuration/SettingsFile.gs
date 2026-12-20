@@ -200,9 +200,11 @@ internal sealed class SettingsProjection(path string, metadata SettingsMetadata,
     private func ProjectClosedObject(raw JsonElement, node SettingsNode,
                                      problems List[ConfigurationProblem], location string) JsonElement? {
         if raw.ValueKind != JsonValueKind.Object { return nil }
+        let fields = CopyClosedObject(raw)
+        if fields == nil { return nil }
         let members = OrderedDictionary[string, JsonElement?](StringComparer.Ordinal)
         var invalidSpelling = false
-        for member in PersistenceJson.CopyObject(raw) {
+        for member in fields {
             if repository && SettingsInput.IsPrototypeKey(member.Key) { continue }
             let child = node.Find(member.Key)
             let leaf = child?.Leaf
@@ -220,11 +222,16 @@ internal sealed class SettingsProjection(path string, metadata SettingsMetadata,
                 result.Add(child.Name, value.Value)
             } else {
                 if leaf.Required { return nil }
-                if leaf.DefaultValue != nil { result.Add(child.Name, leaf.DefaultValue.Value) }
+                if includeDefaults && leaf.DefaultValue != nil { result.Add(child.Name, leaf.DefaultValue.Value) }
             }
         }
         if invalidSpelling { Report(problems, ConfigurationProblemCodes.InvalidValue, location) }
         return SettingsInput.EncodeObject(result)
+    }
+
+    private func CopyClosedObject(raw JsonElement) OrderedDictionary[string, JsonElement]? {
+        try { return PersistenceJson.CopyObject(raw) }
+        catch (InvalidOperationException) { return nil }
     }
 
     private func ProjectMap(raw JsonElement, entry SettingsNode, problems List[ConfigurationProblem], location string) JsonElement {

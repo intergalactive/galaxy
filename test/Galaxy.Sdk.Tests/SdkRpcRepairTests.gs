@@ -170,6 +170,36 @@ public class SdkRpcRepairTests {
     }
 
     @Fact
+    public async func EscalationDropsShutdownQueuedBehindAnEarlierFlush() Task {
+        let gate = SdkFlushGate()
+        let peer = RequestPeer(FramingKind.Ndjson, flushGate: gate)
+        let escalation = SdkStopEscalation()
+        try {
+            let first = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
+            await gate.Entered.Task.WaitAsync(peer.Deadline)
+            let shutdown = peer.Requests.CallAsync("runtime.shutdown", nil, CancellationToken.None, escalation: escalation)
+            // Release the writer before signaling the waiter to test the admission check independently.
+            Assert.True(escalation.Request())
+            let successor = peer.Requests.CallAsync("status.get", nil, CancellationToken.None)
+            let _ = gate.Release.TrySetResult(nil)
+            let firstFrame = await peer.ReadAsync()
+            let nextFrame = await peer.ReadAsync()
+            Assert.Equal("ping", firstFrame.GetProperty("method").GetString())
+            Assert.Equal("status.get", nextFrame.GetProperty("method").GetString())
+            let cancelled = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> shutdown.WaitAsync(peer.Deadline))
+            Assert.Equal(escalation.Token, cancelled.CancellationToken)
+            await peer.ReplyAsync(firstFrame.GetProperty("id").GetRawText(), "\"result\":true")
+            await peer.ReplyAsync(nextFrame.GetProperty("id").GetRawText(), "\"result\":true")
+            let _ = await first.WaitAsync(peer.Deadline)
+            let _ = await successor.WaitAsync(peer.Deadline)
+        } finally {
+            let _ = gate.Release.TrySetResult(nil)
+            await peer.FinishAsync()
+        }
+        Assert.Equal(2, gate.Writes)
+    }
+
+    @Fact
     public async func CancelWhileSerializingWinsBeforeAdmissionEvenIfSerializationFails() Task {
         let preparing = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         using let resume = ManualResetEventSlim(false)

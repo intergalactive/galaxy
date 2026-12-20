@@ -76,3 +76,8 @@ hard termination of the owned child without waiting for a graceful
 deadline. A `stop()` during `forceStop()` sends no RPCs. Overlapping calls
 join one teardown; each `stop()` returns that teardown's error list. The
 ownership rule in the previous amendment still applies.
+
+The force request stays pending until the teardown commits completion.
+Escalation drops any shutdown RPC not yet admitted for writing, without
+sending a cancellation RPC, and preserves write failures already claimed
+before writes were suppressed.

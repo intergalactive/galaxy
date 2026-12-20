@@ -108,19 +108,20 @@ internal class SdkRpcRequests {
 
     internal async func CallAsync(method string, parameters JsonElement?, token CancellationToken,
                                   timeoutMilliseconds int32 = SdkTimeouts.SendAndWaitMilliseconds,
-                                  handshake SdkConnectDeadline? = nil) Task[JsonElement] {
+                                  handshake SdkConnectDeadline? = nil, escalation SdkStopEscalation? = nil) Task[JsonElement] {
         token.ThrowIfCancellationRequested()
         let ownedParameters = parameters?.Clone()
         let startedAt = timing == nil ? 0L : SdkDispatchTiming.Start()
         var call PendingSdkRequest
         lock gate {
+            if escalation?.Requested == true { throw OperationCanceledException(escalation.Token) }
             if let error = closed { throw error }
             if suppressWrites.IsCancellationRequested { throw GalaxyProtocolException("The SDK connection no longer accepts writes.") }
             if !started { throw InvalidOperationException("The SDK request engine is not running.") }
             if nextId == int64.MaxValue { throw InvalidOperationException("SDK request IDs exhausted.") }
             nextId += 1L
             let id = nextId
-            call = PendingSdkRequest(id, token, handshake)
+            call = PendingSdkRequest(id, token, handshake, escalation)
             pending.Add(id, call)
             call.QueuedWrite = Enqueue(RequestWrite(SdkRequestWrite(call, SdkOutboundRequest(id, method, ownedParameters))))
         }
@@ -156,15 +157,20 @@ internal class SdkRpcRequests {
         }
     }
 
-    private func WasCancelledBeforeAdmission(call PendingSdkRequest) bool ->
-        !call.Admitted && call.Token.IsCancellationRequested
+    private func CancelledBeforeAdmission(call PendingSdkRequest) CancellationToken? {
+        if call.Admitted { return nil }
+        if call.Token.IsCancellationRequested { return call.Token }
+        if call.Escalation?.Requested == true { return call.Escalation.Token }
+        return nil
+    }
 
     // Called with the gate held and only while this call owns its pending entry.
     private func CancelBeforeAdmissionLocked(call PendingSdkRequest) bool {
-        if !WasCancelledBeforeAdmission(call) { return false }
+        let cancellation = CancelledBeforeAdmission(call)
+        if !cancellation.HasValue { return false }
         let _ = pending.Remove(call.Id)
         RemoveQueuedWriteLocked(call)
-        let _ = call.Completion.TrySetCanceled(call.Token)
+        let _ = call.Completion.TrySetCanceled(cancellation.Value)
         return true
     }
 
@@ -213,7 +219,8 @@ internal class SdkRpcRequests {
             remaining = List[PendingSdkRequest]()
             for call in pending.Values {
                 call.QueuedWrite = nil
-                if WasCancelledBeforeAdmission(call) { let _ = call.Completion.TrySetCanceled(call.Token) }
+                let cancellation = CancelledBeforeAdmission(call)
+                if cancellation.HasValue { let _ = call.Completion.TrySetCanceled(cancellation.Value) }
                 else if call.Handshake?.MissedCutoff() == true { let _ = call.Completion.TrySetException(SdkHandshakeTimeoutException()) }
                 else { remaining.Add(call) }
             }
@@ -591,12 +598,14 @@ internal class PendingSdkRequest {
     internal var Admitted bool
     internal var CancelQueued bool
     internal let Handshake SdkConnectDeadline?
+    internal let Escalation SdkStopEscalation?
     internal var HandshakeTimer ITimer?
 
-    internal init(id int64, token CancellationToken, handshake SdkConnectDeadline? = nil) {
+    internal init(id int64, token CancellationToken, handshake SdkConnectDeadline? = nil, escalation SdkStopEscalation? = nil) {
         Id = id
         Token = token
         Handshake = handshake
+        Escalation = escalation
     }
 
     internal class SdkHandshakeTimeoutException : TimeoutException { }

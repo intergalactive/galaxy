@@ -579,6 +579,44 @@ public class SdkLifecycleTests {
     }
 
     @Fact
+    public async func ForceStopBeforeGracefulCommitStillTerminatesSurvivingChild() Task {
+        using let data = SdkPrivateDirectory()
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        let resume = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let committing = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let peer = LifecyclePeer(survivesKill: true)
+        let clock = LifecycleClock(SdkTimeouts.ProcessExitMilliseconds)
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, clock, spawn: () -> peer,
+            beforeStopCommit: () -> {
+                let _ = committing.TrySetResult(true)
+                return resume.Task
+            })
+        await ConnectAsync(client, peer)
+        let stop = client.StopAsync()
+        try {
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(deadline.Token))!!
+            Assert.Equal("runtime.shutdown", request.GetProperty("method").GetString())
+            await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}")
+            await clock.BothArmed.Task.WaitAsync(deadline.Token)
+            clock.Advance(SdkTimeouts.ProcessExitMilliseconds)
+            await clock.ThirdArmed.Task.WaitAsync(deadline.Token)
+            clock.Advance(SdkTimeouts.KilledProcessExitMilliseconds)
+            await committing.Task.WaitAsync(deadline.Token)
+            Assert.Equal(1, peer.Kills)
+            Assert.False(peer.Forced)
+
+            let force = client.ForceStopAsync()
+            Assert.False(force.IsCompleted)
+            let _ = resume.TrySetResult(true)
+            let error = await Assert.ThrowsAsync[TimeoutException](() -> force.WaitAsync(deadline.Token))
+            Assert.Same(error, Assert.Single(await stop.WaitAsync(deadline.Token)))
+            Assert.Equal(2, peer.Kills)
+            Assert.True(peer.Forced)
+            Assert.True(peer.Exited.Task.IsCompletedSuccessfully)
+        } finally { let _ = resume.TrySetResult(true) }
+    }
+
+    @Fact
     public async func GracefulStopJoinsForcedStopAndReturnsItsErrorsWithoutSendingRpc() Task {
         using let data = SdkPrivateDirectory()
         using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(5))
@@ -748,6 +786,32 @@ public class SdkLifecycleTests {
         let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> client.CallAsync("ping"))
         Assert.Equal(writesBeforeLoss + 1, peer.Stdin.Writes)
         Assert.Empty(await client.StopAsync())
+    }
+
+    @Fact
+    public async func EscalationPreservesWriteLossClaimedBeforeRecording() Task {
+        using let data = SdkPrivateDirectory()
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        using let resume = ManualResetEventSlim(false)
+        let claimed = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let peer = LifecyclePeer()
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, ManualTimeProvider(), spawn: () -> peer,
+            beforeRecordWriteLoss: () -> {
+                let _ = claimed.TrySetResult(true)
+                resume.Wait(deadline.Token)
+            })
+        await ConnectAsync(client, peer)
+        peer.Stdin.BreakPipe()
+        let stop = client.StopAsync()
+        try {
+            await claimed.Task.WaitAsync(deadline.Token)
+            let force = client.ForceStopAsync()
+            Assert.False(force.IsCompleted)
+            resume.Set()
+            let error = await Assert.ThrowsAsync[SdkTransportWriteException](() -> force.WaitAsync(deadline.Token))
+            Assert.IsType[IOException](error.InnerException)
+            Assert.Same(error, Assert.Single(await stop.WaitAsync(deadline.Token)))
+        } finally { resume.Set() }
     }
 
     @Fact

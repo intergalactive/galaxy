@@ -221,7 +221,7 @@ internal class SdkClientConnection {
         }
     }
 
-    internal func ClaimStop(graceful bool = false, escalation CancellationToken = default(CancellationToken)) SdkConnectionStop {
+    internal func ClaimStop(graceful bool = false, escalation SdkStopEscalation? = nil) SdkConnectionStop {
         lock stopGate {
             let current = stopAttempt
             if current != nil && !current.Completion.IsCompleted { return current }
@@ -279,6 +279,8 @@ internal class SdkClientConnection {
         }
     }
 
+    internal func HardTerminateChildAsync(errors List[Exception]) Task -> KillAndWaitAsync(true, errors)
+
     private async func KillAndWaitAsync(force bool, errors List[Exception], escalation CancellationToken = default(CancellationToken)) Task {
         if !HasLiveChild { return }
         try { child!!.Kill(force) }
@@ -295,41 +297,43 @@ internal class SdkClientConnection {
         return error == nil || IsStopEscalation(error, escalation) || HasExited ? nil : error
     }
 
-    private async func StopAttemptAsync(graceful bool, escalation CancellationToken) Task[IReadOnlyList[Exception]] {
+    private async func StopAttemptAsync(graceful bool, escalation SdkStopEscalation?) Task[IReadOnlyList[Exception]] {
         let errors = List[Exception]()
         let closeTransport = !rpcStopped
         if closeTransport {
-            if graceful && !escalation.IsCancellationRequested { await CloseGracefullyAsync(errors, escalation).ConfigureAwait(false) }
+            if graceful && escalation?.Requested != true { await CloseGracefullyAsync(errors, escalation).ConfigureAwait(false) }
             else {
                 TryCloseRpc(errors)
                 socket?.Dispose()
             }
         }
-        let force = !graceful || escalation.IsCancellationRequested
-        await KillAndWaitAsync(force, errors, force ? CancellationToken.None : escalation).ConfigureAwait(false)
+        let force = !graceful || escalation?.TryClaim() == true
+        await KillAndWaitAsync(force, errors, force ? CancellationToken.None : escalation?.Token ?? CancellationToken.None).ConfigureAwait(false)
         await FinishStopAsync(closeTransport ? cleanup.Value : Task.CompletedTask, force, errors, escalation).ConfigureAwait(false)
         return errors.AsReadOnly()
     }
 
-    private async func FinishStopAsync(transportCleanup Task, force bool, errors List[Exception], escalation CancellationToken) Task {
+    private async func FinishStopAsync(transportCleanup Task, force bool, errors List[Exception], escalation SdkStopEscalation?) Task {
         // A surviving child must still be force-stoppable while the stderr drain is active.
-        if !force && HasLiveChild && !escalation.IsCancellationRequested {
-            let _ = await CaptureFailureAsync(transportCleanup.WaitAsync(Timeout.InfiniteTimeSpan, clock, escalation)).ConfigureAwait(false)
+        if !force && HasLiveChild && escalation?.Requested != true {
+            let _ = await CaptureFailureAsync(transportCleanup.WaitAsync(
+                Timeout.InfiniteTimeSpan, clock, escalation?.Token ?? CancellationToken.None)).ConfigureAwait(false)
         }
-        if !force && escalation.IsCancellationRequested { await KillAndWaitAsync(true, errors).ConfigureAwait(false) }
+        if !force && escalation?.TryClaim() == true { await KillAndWaitAsync(true, errors).ConfigureAwait(false) }
         AddFailure(errors, await CaptureFailureAsync(transportCleanup).ConfigureAwait(false))
     }
 
-    private async func CloseGracefullyAsync(errors List[Exception], escalation CancellationToken) Task {
-        if !escalation.IsCancellationRequested && HasLiveChild && rpc?.Termination.IsCompleted == false {
+    private async func CloseGracefullyAsync(errors List[Exception], escalation SdkStopEscalation?) Task {
+        let signal = escalation?.Token ?? CancellationToken.None
+        if escalation?.Requested != true && HasLiveChild && rpc?.Termination.IsCompleted == false {
             let failure = await WaitForShutdownAsync(escalation).ConfigureAwait(false)
             let error = failure?.SourceException
-            if !IsStopEscalation(error, escalation) && (socket == nil || !SdkTcpSocket.IsPeerReset(error)) {
+            if !IsStopEscalation(error, signal) && (socket == nil || !SdkTcpSocket.IsPeerReset(error)) {
                 AddFailure(errors, failure)
             }
         }
         TryCloseRpc(errors)
-        if escalation.IsCancellationRequested {
+        if escalation?.Requested == true {
             socket?.Dispose()
             return
         }
@@ -338,20 +342,21 @@ internal class SdkClientConnection {
         if let connection = socket {
             if !HasExited {
                 AddFailure(errors, await CaptureFailureAsync(
-                    SdkTcpSocket.CloseAsync(connection, engine, Exit, clock, escalation)).ConfigureAwait(false))
+                    SdkTcpSocket.CloseAsync(connection, engine, Exit, clock, signal)).ConfigureAwait(false))
             } else { connection.Dispose() }
         }
-        if !escalation.IsCancellationRequested && HasLiveChild {
-            let failure = await WaitForExitAsync(SdkTimeouts.ProcessExitMilliseconds, escalation).ConfigureAwait(false)
+        if escalation?.Requested != true && HasLiveChild {
+            let failure = await WaitForExitAsync(SdkTimeouts.ProcessExitMilliseconds, signal).ConfigureAwait(false)
             if failure != nil && !(failure is TimeoutException) { errors.Add(failure) }
         }
     }
 
-    private func WaitForShutdownAsync(escalation CancellationToken) Task[ExceptionDispatchInfo?] {
-        let call = Rpc.CallAsync("runtime.shutdown", nil, CancellationToken.None, SdkTimeouts.RuntimeShutdownMilliseconds)
+    private func WaitForShutdownAsync(escalation SdkStopEscalation?) Task[ExceptionDispatchInfo?] {
+        let call = Rpc.CallAsync("runtime.shutdown", nil, CancellationToken.None, SdkTimeouts.RuntimeShutdownMilliseconds,
+            escalation: escalation)
         Observe(call)
-        // Escalate the wait, not the wire request.
-        return CaptureFailureAsync(call.WaitAsync(Timeout.InfiniteTimeSpan, clock, escalation))
+        // Drop the request before admission or stop waiting for its reply; never send a cancellation frame.
+        return CaptureFailureAsync(call.WaitAsync(Timeout.InfiniteTimeSpan, clock, escalation?.Token ?? CancellationToken.None))
     }
 
     private func AddFailure(errors List[Exception], failure ExceptionDispatchInfo?) {
@@ -390,7 +395,7 @@ internal class SdkClientConnection {
         private let neverExited Task[SdkObservedExit] = TaskCompletionSource[SdkObservedExit]().Task
 
         internal func IsStopEscalation(error Exception?, token CancellationToken) bool {
-            return token.IsCancellationRequested && error is OperationCanceledException cancelled && cancelled.CancellationToken == token
+            return token.CanBeCanceled && error is OperationCanceledException cancelled && cancelled.CancellationToken == token
         }
 
         internal async func CaptureFailureAsync(task Task) Task[ExceptionDispatchInfo?] {

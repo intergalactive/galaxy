@@ -1,8 +1,11 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import System
 import System.Buffers
+import System.Text
+import System.Text.Encodings.Web
 import System.Text.Json
 
 internal data class RequestErrorEnvelope(Code int32, Message string, Data JsonElement?)
@@ -81,6 +84,25 @@ internal shared class RequestErrorFinalization {
     internal func FromOfflineRefusal(target string) FinalizedRequestError {
         let error = RequestErrorEnvelope(RequestErrorCode.Offline, InterfaceStrings.Format("S02-014"), StringData("target", target))
         return Finish(error, ErrorMetricOutcome.Offline)
+    }
+
+    internal func InvalidEnumValue(label string, value JsonElement, supported []string) RequestErrorEnvelope {
+        let received = if value.ValueKind == JsonValueKind.String { value.GetString()!! }
+                       else { CompactJson(value) }
+        let text = InterfaceStrings.Format("SX-005", []StringSlot{
+            StringSlot("label", label), StringSlot("value", received), StringSlot("values", string.Join(", ", supported))
+        })
+        return RequestErrorEnvelope(RequestErrorCode.InvalidParams, text, nil)
+    }
+
+    private func CompactJson(value JsonElement) string {
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer, JsonWriterOptions{
+            MaxDepth: Limits.MaxJsonNestingDepth, Encoder: JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        })
+        value.WriteTo(writer)
+        writer.Flush()
+        return Encoding.UTF8.GetString(buffer.WrittenSpan)
     }
 
     internal func StringData(key string, value string) JsonElement {

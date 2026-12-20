@@ -118,13 +118,22 @@ also clears its registrations. This slice registers no production settlement
 methods. A match bypasses only the shutdown gate, not admission, routing, or
 session checks.
 
-[intergalactive/galaxy#102](https://github.com/intergalactive/galaxy/issues/102)
-tracks invalid send-mode wording. Until it is specified, the dispatcher returns
-`-32602` with `Invalid params`, no data, and no echo of the caller's value.
-
 The in-memory duplex test fixture adapts the
 [scripted peer](0016-scripted-peer-and-wire-tier.md) to act as the caller
 over complete JSON-RPC bodies. It exercises the real classifier, dispatcher,
 and writer without a subprocess, a clock delay, or a second framer. Cases
 that intentionally send invalid parameters or noncanonical IDs can inject
 the raw body at the same seam.
+
+## 2026-12-20 amendment: invalid send mode ([#102](https://github.com/intergalactive/galaxy/issues/102))
+
+For `session.send`, `session.sendAndWait`, and `session.sendMessages`, the
+dispatcher checks `mode` after validating `sessionId` and before resolving
+it. Omitted or null modes pass. Non-null values must match `enqueue`,
+`immediate`, or `interrupt` exactly, including case.
+
+An invalid mode returns `-32602` with SX-005 and no `data`, without wrapping
+the message in SX-001: `Invalid send mode '<value>'. Supported values are:
+enqueue, immediate, interrupt.` The formatter uses the received string or
+compact JSON for any other value. The mode error takes precedence over an
+unknown session, and nothing is queued or recorded.

@@ -1,6 +1,5 @@
 package Galaxy.Conformance
 
-import Galaxy.Base.Concurrency
 import Galaxy.Base.Processes
 import Galaxy.Conformance.Patterns
 import System
@@ -110,14 +109,10 @@ public class ScenarioRunner {
                                         dataDirectory string, start int64, retained RetainedDrivers, token CancellationToken,
                                         session PeerRunSession?) Task[ScenarioResult] {
         let beforeTerminate Func[ProcessContainment, Task]? = if let peerRun = session {
-            child -> AwaitPeerCompletionAsync(peerRun, start, token, wait -> HasLiveProcessesAsync(child, wait))
+            child -> AwaitPeerCompletionAsync(peerRun, start, token, child.HasLiveOrUnresolvedMembersAsync)
         } else { nil }
         let child = await DriverProcess.StartWithGraceAsync(path, supervisor, clock, token, beforeTerminate)
         return await RunDriverAsync(child, scenario, dataDirectory, start, retained, token, session)
-    }
-
-    private async func HasLiveProcessesAsync(child ProcessContainment, token CancellationToken) Task[bool] {
-        return (await child.GetLiveMembersAsync(token).ConfigureAwait(false)).Count != 0
     }
 
     internal async func AwaitPeerCompletionAsync(session PeerRunSession, start int64, token CancellationToken,
@@ -125,21 +120,27 @@ public class ScenarioRunner {
         // The driver can start teardown on its own (for example on a broken pipe),
         // before execution returns to the runner to signal EOF.
         session.SignalEndOfScenario()
-        let budget = Execution.Budget()
-        using let linked = CancellationTokenSource.CreateLinkedTokenSource(token)
-        using let deadline = BudgetDeadline(clock, start, budget, () -> linked.Cancel())
-        deadline.Arm()
+        let cutoff = PeerCutoff(start)
+        let remaining = clock.GetElapsedTime(clock.GetTimestamp(), cutoff)
+        if remaining <= TimeSpan.Zero {
+            return
+        }
+        // The timer is owned by its CTS; no callback can cancel a disposed linked source.
+        using let deadline = CancellationTokenSource(TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds)), clock)
+        using let linked = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, token)
         using let snapshots = PeriodicTimer(TimeSpan.FromMilliseconds(25), clock)
-        while !linked.IsCancellationRequested && clock.GetElapsedTime(start) < budget {
+        while !linked.IsCancellationRequested && clock.GetTimestamp() < cutoff {
             // Each peer publishes its verdict before exiting. Ignore unlaunched
             // incarnations here: the remaining steps may never have started them.
             let live = await hasLiveProcesses(linked.Token).ConfigureAwait(false)
-            if clock.GetElapsedTime(start) >= budget || !live {
+            if clock.GetTimestamp() >= cutoff || !live {
                 return
             }
             let _ = await snapshots.WaitForNextTickAsync(linked.Token).ConfigureAwait(false)
         }
     }
+
+    private func PeerCutoff(start int64) int64 -> start + clock.TimestampFrequency * Execution.BudgetSeconds
 
     internal async func RunDriverAsync(child DriverProcess, scenario JsonElement, dataDirectory string, start int64,
                                        retained RetainedDrivers, token CancellationToken,
@@ -154,7 +155,7 @@ public class ScenarioRunner {
         } else { result.Error }
         var failure = result.Failure
         if let session = peerSession {
-            let peerFailure = DriverProcess.Combine(stateFailure, session.Verify(error != nil || failure != nil))
+            let peerFailure = DriverProcess.Combine(stateFailure, session.Verify(error != nil || failure != nil, PeerCutoff(start)))
             if let detail = peerFailure {
                 if error == nil {
                     failure = DriverProcess.Combine(failure, detail)
@@ -195,7 +196,8 @@ public class ScenarioRunner {
 
 internal class Execution {
     shared {
-        internal func Budget() TimeSpan -> TimeSpan.FromMinutes(5)
+        internal const BudgetSeconds int32 = 300
+        internal func Budget() TimeSpan -> TimeSpan.FromSeconds(BudgetSeconds)
     }
     private let sdk string
     private let clock TimeProvider

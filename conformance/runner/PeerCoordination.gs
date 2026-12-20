@@ -137,11 +137,11 @@ public class PeerRunSession : IDisposable {
         }
     }
 
-    internal func Verify(hadDriverError bool) string? {
+    internal func Verify(hadDriverError bool, cutoff int64) string? {
         let started = Dictionary[int32, bool]()
         let completed = Dictionary[int32, bool]()
         let failures = List[string]()
-        ReadVerdicts(started, completed, failures)
+        ReadVerdicts(started, completed, failures, cutoff)
         return VerifyVerdicts(hadDriverError, started, completed, failures)
     }
 
@@ -191,7 +191,8 @@ public class PeerRunSession : IDisposable {
     private func ReadVerdicts(
         started Dictionary[int32, bool],
         completed Dictionary[int32, bool],
-        failures List[string]
+        failures List[string],
+        cutoff int64? = nil
     ) {
         if !Directory.Exists(VerdictsDirectory) {
             return
@@ -246,17 +247,28 @@ public class PeerRunSession : IDisposable {
             if idx >= 0 {
                 started[idx] = true
             }
-            if status == "ok" {
+            if status == "started" {
+                continue
+            }
+            if idx >= 0 {
                 completed[idx] = true
-            } else if status == "failed" {
-                if idx >= 0 {
-                    completed[idx] = true
+            }
+            let label = if idx >= 0 { "peer incarnation $idx" } else { "peer startup" }
+            let failure = if idx >= 0 { "$label: script failed" } else { "peer startup failed" }
+            if let deadline = cutoff {
+                let diagnostic = if status == "failed" { failure + "; " } else { "" }
+                if !entry.TryGetProperty("publishedAt", out let field) || field.ValueKind != JsonValueKind.Number ||
+                   !field.TryGetInt64(out let publishedAt) {
+                    failures.Add("$diagnostic$label: verdict publication time is missing or invalid")
+                    continue
                 }
-                if idx >= 0 {
-                    failures.Add("peer incarnation $idx: script failed")
-                } else {
-                    failures.Add("peer startup failed")
+                if publishedAt > deadline {
+                    failures.Add("$diagnostic$label: verdict published after the scenario deadline")
+                    continue
                 }
+            }
+            if status == "failed" {
+                failures.Add(failure)
             }
         }
     }

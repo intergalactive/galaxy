@@ -112,11 +112,14 @@ public class ContainmentDecisionsTests {
     }
 
     @Theory
-    @InlineData(0, false)
-    @InlineData(0, true)
-    @InlineData(1, true)
-    public async func WindowsControlLossRequiresSupervisorCleanupConfirmation(supervisorCode int32, closeWriter bool) Task {
-        using let control = MemoryStream(Encoding.UTF8.GetBytes("42 123 -\n"))
+    @InlineData(0, false, "123 -")
+    @InlineData(0, true, "123 -")
+    @InlineData(1, true, "123 -")
+    @InlineData(0, true, "+")
+    @InlineData(0, true, "?123 -")
+    public async func WindowsControlLossRequiresSupervisorCleanupConfirmation(supervisorCode int32, closeWriter bool,
+                                                                                members string) Task {
+        using let control = MemoryStream(Encoding.UTF8.GetBytes("42 $members\n"))
         let reader = StreamReader(control)
         let writer = StreamWriter(Stream.Null)
         var waits = 0
@@ -129,6 +132,9 @@ public class ContainmentDecisionsTests {
         let first = await supervisor.SnapshotAsync()
         Assert.Equal(42, first.ExitCode)
         Assert.True(first.HasLiveMembers)
+        if members != "123 -" {
+            Assert.Empty(first.Members)
+        }
         if closeWriter {
             writer.Dispose()
         }

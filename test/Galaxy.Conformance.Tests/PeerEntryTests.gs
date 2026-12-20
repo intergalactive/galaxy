@@ -205,7 +205,7 @@ public class PeerEntryTests {
         using let dir = TestTempDirectory("peer-native-cutoff")
         let script = dir.ChildPath("script.json")
         let state = dir.ChildPath("state.ndjson")
-        File.WriteAllText(script, "[{\"wait\":{\"step\":\"release\"}},$entry]")
+        File.WriteAllText(script, "[{\"stderr\":{\"text\":\"entering release wait\"}},{\"wait\":{\"step\":\"release\"}},$entry]")
         File.WriteAllText(state, "")
         let start = PeerStart(script)
         start.ArgumentList.Add("--state-file")
@@ -221,10 +221,28 @@ public class PeerEntryTests {
                     PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}"), CancellationToken.None)
             }
             File.AppendAllText(state, "{\"step\":\"release\",\"outcome\":null}\n")
-            await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
+            let exitBound = TimeSpan.FromSeconds(5)
+            try {
+                // Leave stdin open: closing it here would provide the EOF this test must not need.
+                await proc.WaitForExitAsync().WaitAsync(exitBound)
+            } catch (e TimeoutException) {
+                let exited = proc.HasExited
+                let stateAtTimeout = if exited { "exit code ${proc.ExitCode}" } else { "still running" }
+                if !exited { proc.Kill(true) }
+                var stderr = "(stderr did not close after termination)"
+                using let capture = CancellationTokenSource(TimeSpan.FromSeconds(1))
+                try {
+                    stderr = await proc.StandardError.ReadToEndAsync(capture.Token).WaitAsync(capture.Token)
+                } catch (OperationCanceledException) when (capture.IsCancellationRequested) {
+                }
+                throw TimeoutException("Peer ${proc.Id} exit wait timed out ($stateAtTimeout) after stdin was written " +
+                    "and the release step was appended (stdin was left open). Captured stderr:\n$stderr", e)
+            }
             Assert.Equal(1, proc.ExitCode)
-            let err = await proc.StandardError.ReadToEndAsync()
-            Assert.Contains(if partial { "EOF" } else { "unexpected" }, err, StringComparison.OrdinalIgnoreCase)
+            let err = await proc.StandardError.ReadToEndAsync().WaitAsync(exitBound)
+            let expected = if partial { "unexpected EOF in Content-Length body" }
+                           else { "unexpected queued inbound frame for method 'ping' received before exit" }
+            Assert.Contains(expected, err, StringComparison.Ordinal)
         } finally {
             if !proc.HasExited { proc.Kill(true) }
         }

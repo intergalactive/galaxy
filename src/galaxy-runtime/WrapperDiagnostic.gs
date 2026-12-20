@@ -29,9 +29,13 @@ internal class WrapperDiagnostic {
     }
 
     internal func Report(stderr TextWriter) int32 {
-        let slots = if let name = slotName { []StringSlot{SafeSlot(name, slotValue)} } else { prepared }
-        stderr.WriteLine("galaxy-runtime: " + InterfaceStrings.Format(Id, variant, slots))
+        stderr.WriteLine(Render())
         return 1
+    }
+
+    private func Render() string {
+        let slots = if let name = slotName { []StringSlot{SafeSlot(name, slotValue)} } else { prepared }
+        return "galaxy-runtime: " + InterfaceStrings.Format(Id, variant, slots)
     }
 
     internal func ReportToProcess() int32 -> ReportUtf8(Console.OpenStandardError())
@@ -45,11 +49,15 @@ internal class WrapperDiagnostic {
         if stderr == nil { ReportToProcess() } else { Report(stderr) }
 
     internal func ReportUntil(stderr TextWriter?, clock TimeProvider, started int64, budget TimeSpan) {
-        if clock.GetElapsedTime(started) >= budget { return }
         let finished = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         using let cutoff = BudgetDeadline(clock, started, budget, () -> { let _ = finished.TrySetResult() })
         try {
             cutoff.Arm()
+            let expired = clock.GetElapsedTime(started) >= budget
+            if expired && stderr == nil &&
+                StandalonePlatform.TryWriteStderrNow(Encoding.UTF8.GetBytes(Render() + Environment.NewLine)) {
+                return
+            }
             let _ = DedicatedThreadFactory.Start("runtime-shutdown-diagnostic", ThreadStart(() -> {
                 try {
                     WrapperProbe.Stage("shutdown-diagnostic")
@@ -61,7 +69,7 @@ internal class WrapperDiagnostic {
                     let _ = finished.TrySetResult()
                 }
             }))
-            finished.Task.GetAwaiter().GetResult()
+            if !expired { finished.Task.GetAwaiter().GetResult() }
         } catch (Exception) {
             // A reporting failure must not change the process exit code.
         }

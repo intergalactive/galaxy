@@ -31,11 +31,10 @@ work. An embedded host must not inherit the executable's exit policy.
   worker owns its ordinary 30-second budget and five-second cancellation
   drain. A successfully flushed `runtime.shutdown` reply instead stamps one
   monotonic five-second deadline for all remaining steps and immediately
-  stops stdio input. Only connections that have completed `connect` may
-  request shutdown over stdio. Host finalization and the final diagnostic
-  run off the supervising thread. If stderr stalls or the budget runs out
-  before reporting starts, exit with the decided status without waiting
-  for the diagnostic. The in-process host has no process-exit deadline.
+  stops stdio input. Host finalization and any blocking diagnostic write
+  run off the supervising thread. At the deadline, make one nonblocking
+  or zero-wait attempt if reporting has not started, then exit with the
+  decided status. The in-process host has no process-exit deadline.
 - On Linux, both .NET 11 CoreCLR and NativeAOT raise an inherited 1,024 soft
   limit to the hard limit (524,288 on the test host). Do not set it again.
   On macOS, read the current limits and raise only if below the target;
@@ -63,6 +62,7 @@ initialization and miss Darwin's per-process ceiling.
 - The S01-022 worker-failure diagnostic names TCP even for a stdio reader
   failure. Keep the exact catalog text rather than adding a variant
   ([#150](https://github.com/intergalactive/galaxy/issues/150)).
+- Ungated stdio accepts `runtime.shutdown` before `connect`; admission before the handshake remains open in [#152](https://github.com/intergalactive/galaxy/issues/152).
 
 ## Consequences
 

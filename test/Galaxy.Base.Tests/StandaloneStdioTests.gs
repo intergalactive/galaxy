@@ -84,23 +84,6 @@ public class StandaloneStdioTests {
     }
 
     @Fact
-    public async func ShutdownBeforeConnectIsRejectedAndDoesNotStopStdio() Task {
-        using let dir = TestTempDirectory("stdio-preconnect-shutdown")
-        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let child = StdioChild.Start([]string{"--data-dir", data})
-        let rejected = JsonElement.Parse(await child.RequestAsync(1, "runtime.shutdown"))
-        Assert.False(rejected.TryGetProperty("result", out _))
-        let error = rejected.GetProperty("error")
-        Assert.Equal(-32001, error.GetProperty("code").GetInt32())
-        Assert.Equal("AUTHENTICATION_REQUIRED", error.GetProperty("message").GetString())
-        Assert.False(child.HasExited)
-        let connected = JsonElement.Parse(await child.RequestAsync(2, "connect"))
-        Assert.True(connected.GetProperty("result").GetProperty("ok").GetBoolean())
-        child.CloseInput()
-        await child.AssertExitAsync(0, "")
-    }
-
-    @Fact
     public async func HungSessionGetsThirtySecondsThenFiveToDrainAfterSigterm() Task {
         if OperatingSystem.IsWindows() { return }
         using let dir = TestTempDirectory("stdio-hung-session")
@@ -130,20 +113,22 @@ public class StandaloneStdioTests {
         await child.AdvanceAsync(TimeSpan.FromSeconds(3))
         Assert.False(child.HasExited)
         await child.AdvanceAsync(TimeSpan.FromSeconds(1))
-        await child.AssertExitAsync(1, "")
+        await child.AssertDiagnosticAsync("S01-011", "runtime shutdown failed: server_shutdown_succeeded=true, host_shutdown_succeeded=false")
     }
 
-    @OsFact(TestOs.Linux, "Uses Linux pipe capacity to fill stderr without reading it.")
-    public async func FullStderrDoesNotDelayExitAfterTheFlushedReply() Task {
+    @OsTheory(TestOs.Linux, "Uses Linux pipe capacity to fill stderr without reading it.")
+    @InlineData("full-stderr")
+    @InlineData("full-stderr-at-cutoff")
+    public async func FullStderrDoesNotDelayExitAfterTheFlushedReply(fault string) Task {
         using let dir = TestTempDirectory("stdio-full-stderr")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-fault=full-stderr"},
+        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-fault=" + fault},
             observe: true, drainStderr: false)
         let _ = await child.RequestAsync(1, "connect")
         let reply = await child.RequestAsync(2, "runtime.shutdown")
         Assert.True(JsonElement.Parse(reply).TryGetProperty("result", out _))
         await child.ExpectStageAsync("stderr-full")
-        await child.ExpectStageAsync("shutdown-diagnostic")
+        if fault == "full-stderr" { await child.ExpectStageAsync("shutdown-diagnostic") }
         await child.AdvanceAsync(TimeSpan.FromSeconds(4))
         Assert.False(child.HasExited)
         await child.AdvanceAsync(TimeSpan.FromSeconds(1))

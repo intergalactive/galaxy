@@ -92,14 +92,14 @@ internal shared class WrapperProbe {
     }
 
     internal func FinalizeHostAsync(runtime StandaloneRuntime, serverId uint32) Task[bool] {
-        if Fails("full-stderr") {
+        if Fails("full-stderr") || Fails("full-stderr-at-cutoff") {
             // Fill the Linux pipe exactly; the parent deliberately does not read it.
             let capacity = LinuxPipeCapacity(2, 1032) // F_GETPIPE_SZ
             if capacity <= 0 { throw IOException("Expected stderr to be a Linux pipe.") }
             using let output = Console.OpenStandardError()
             output.Write([capacity]uint8)
             Stage("stderr-full")
-            return Task.FromResult(false)
+            return if Fails("full-stderr-at-cutoff") { TaskCompletionSource[bool]().Task } else { Task.FromResult(false) }
         }
         if !Fails("hung-host") { return runtime.HostShutdownAsync(serverId) }
         Stage("host-shutdown")

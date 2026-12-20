@@ -564,8 +564,8 @@ public class RuntimeScopeTests {
 
     @Fact
     public func UnauthenticatedTokenRequiredConnectionClearsRegistrationsWithoutReaping() {
-        using let engine = NewProcess().OpenEngine(Launch("/a"))
-        using let connection = engine.OpenConnection(tokenRequired: true)
+        using let engine = NewProcess().OpenEngine(Launch("/a"), connectionToken: ConnectionToken.From("t"))
+        using let connection = engine.OpenConnection()
         using let session = engine.OpenSession(CancellationToken.None)
         using let attachment = connection.AttachSession(session)
         connection.Registry.CallbackFlags.Add("fixture", true)

@@ -25,6 +25,85 @@ import Xunit
 
 public class RequestPipelineTests {
     @Fact
+    public async func TcpTokenAdmissionRequiresASuccessfulConnect() Task {
+        let notices = List[string]()
+        let observed = Signal()
+        let hooks = RequestPipelineHooks{OnNotification: (method, _, _) -> {
+            notices.Add(method)
+            if method == "fixture.after" { observed.SetResult() }
+            return Task.CompletedTask
+        }}
+        await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory),
+            requestHooks: hooks, connectionToken: ConnectionToken.From("t"))
+        using let connection = engine.OpenConnection(authenticated: true)
+        await using let host = WireHost(connection)
+        Assert.Equal(ConnectionPhase.Unauthenticated, connection.Phase)
+        await host.SendAsync("{\"jsonrpc\":\"2.0\",\"method\":\"fixture.before\"}")
+        connection.EnqueueHostEvent(Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"method\":\"fixture.outbound\"}"))
+        await host.SendAsync(RequestBody("1", "ping"))
+        Error(await host.ReadAsync(), "1", -32001, "AUTHENTICATION_REQUIRED")
+        await host.SendAsync(RequestBody("2", "fixture.unknown"))
+        Error(await host.ReadAsync(), "2", -32001, "AUTHENTICATION_REQUIRED")
+        let authenticationFailed = InterfaceStrings.Format("S02-006")
+        var id = 2
+        for args in []string{"{\"token\":\"u\"}", "{}"} {
+            id++
+            await host.SendAsync(RequestBody("$id", "connect", args))
+            Error(await host.ReadAsync(), "$id", -32002, authenticationFailed)
+        }
+        await host.SendAsync(RequestBody("6", "connect", "{\"token\":\"t\",\"experimental\":1}"))
+        Error(await host.ReadAsync(), "6", -32602, "Invalid params")
+        Assert.Equal(ConnectionPhase.Unauthenticated, connection.Phase)
+        await host.SendAsync(RequestBody("7", "connect", "{\"token\":\"t\"}"))
+        let accepted = await host.ReadAsync()
+        Assert.True(accepted.TryGetProperty("result", out let negotiated), accepted.GetRawText())
+        Assert.True(negotiated.GetProperty("ok").GetBoolean())
+        Assert.Equal(ConnectionPhase.Active, connection.Phase)
+        await host.SendAsync(RequestBody("8", "connect"))
+        Error(await host.ReadAsync(), "8", -32002, authenticationFailed)
+        await host.SendAsync(RequestBody("9", "ping"))
+        Assert.Equal("pong", (await host.ReadAsync()).GetProperty("result").GetProperty("message").GetString())
+        await host.SendAsync("{\"jsonrpc\":\"2.0\",\"method\":\"fixture.after\"}")
+        await observed.Task.WaitAsync(HangLimit)
+        Assert.Equal([]string{"fixture.after"}, notices.ToArray())
+    }
+
+    @Theory
+    @InlineData(nil)
+    @InlineData("")
+    public async func TcpWithoutANonEmptyConfiguredTokenIsUngated(token string?) Task {
+        await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration(), connectionToken: ConnectionToken.From(token))
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection)
+        Assert.Equal(ConnectionPhase.Active, connection.Phase)
+        await host.SendAsync(RequestBody("1", "ping"))
+        Assert.Equal("pong", (await host.ReadAsync()).GetProperty("result").GetProperty("message").GetString())
+    }
+
+    @Theory
+    @InlineData(false, -32602)
+    @InlineData(true, -32002)
+    public async func ConnectRejectsPresentNonStringTokens(gated bool, code int32) Task {
+        let token = if gated { ConnectionToken.From("t") } else { nil }
+        await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory),
+            connectionToken: token)
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection)
+        await host.SendAsync(RequestBody("1", "connect", "{\"token\":null}"))
+        Error(await host.ReadAsync(), "1", code, gated ? InterfaceStrings.Format("S02-006") : "Invalid params")
+    }
+
+    @Theory
+    @InlineData("t", true)
+    @InlineData("u", false)
+    @InlineData("tt", false)
+    public func ConnectionTokenComparesFixedSizeDigests(candidate string, expected bool) {
+        Assert.Equal(32, ConnectionToken.Hash("t").Length)
+        Assert.Equal(32, ConnectionToken.Hash(candidate).Length)
+        Assert.Equal(expected, ConnectionToken.From("t")!!.Matches(candidate))
+    }
+
+    @Fact
     public async func FramedConnectReportsLaunchConfigurationAndNegotiatesConnectionState() Task {
         let data = Path.Combine(AppContext.BaseDirectory, "handshake-data")
         let first = Path.Combine(data, "first")
@@ -502,8 +581,8 @@ public class RequestPipelineTests {
         }, hooks: hooks)
         using let connection = engine.OpenConnection()
         await using let host = DuplexTestHost(connection)
-        let original = "{\"token\":\"first\",\"clientInfo\":$info,\"to\\u006ben\":\"escaped\",$extra,\"token\":\"last\"}"
-        let failed = "{\"clientInfo\":$replacement,\"token\":\"other\"}"
+        let original = "{\"token\":\"first\",\"clientInfo\":$info,\"to\\u006ben\":\"escaped\",$extra,\"token\":\"\"}"
+        let failed = "{\"clientInfo\":$replacement,\"token\":\"\"}"
         let pending = await host.StartRawAsync(RequestBody("1", "connect", original), CancellationToken.None)
         try {
             Assert.Same(entered.Task, await Task.WhenAny(entered.Task, pending.Completion))
@@ -1156,10 +1235,17 @@ public class RequestPipelineTests {
         await CallbackError(pending, -32096, "connection closed")
         await CallbackError(Call(connection, method), -32096, "no live connection ${connection.ConnectionId}")
         Assert.Equal(0, connection.PendingCallbacks)
+    }
 
-        using let gated = engine.OpenConnection(tokenRequired: true)
+    @Fact
+    public async func UnauthenticatedTcpRejectsRuntimeCallbacksWithoutWriting() Task {
+        let method = "fixture.callback"
+        await using let engine = OpenProcess(registry -> registry.RegisterOutbound("clientSession", method)).OpenEngine(
+            LaunchConfiguration(), contract: []NativeContractRoute{Route(method, "clientSession")}, connectionToken: ConnectionToken.From("t"))
+        using let gated = engine.OpenConnection()
         await using let gatedHost = WireHost(gated)
         await CallbackError(Call(gated, method), -32001, "AUTHENTICATION_REQUIRED")
+        await gatedHost.FinishInputAsync()
         Assert.False(gatedHost.HasFrame())
     }
 
@@ -1807,8 +1893,8 @@ public class RequestPipelineTests {
                 Assert.Equal(attachmentEdges.Contains((from, to)), ConnectionLifecycle.Allows(from, to))
             }
         }
-        using let engine = Open([]NativeContractRoute{}, _ -> {})
-        using let tcp = engine.OpenConnection(tokenRequired: true)
+        using let engine = OpenProcess(_ -> {}).OpenEngine(LaunchConfiguration(), connectionToken: ConnectionToken.From("t"))
+        using let tcp = engine.OpenConnection()
         using let ws = engine.OpenConnection(authenticated: true, transport: ConnectionTransport.WebSocket)
         using let stdio = engine.OpenConnection(transport: ConnectionTransport.Stdio)
         Assert.Equal(ConnectionPhase.Active, stdio.Phase)

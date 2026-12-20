@@ -86,6 +86,7 @@ public shared class InterfaceStrings {
             "", []SlotBinding{SlotBinding("value", "value")}),
         StringEntry("S02-003", "Unhandled method <method>", "", []SlotBinding{SlotBinding("method", "method")}),
         StringEntry("S02-004", "Session not found for sessionId: <id>", "", []SlotBinding{SlotBinding("id", "id")}),
+        StringEntry("S02-006", "AUTHENTICATION_FAILED"),
         StringEntry.Alias("S02-007", StringKeys.S01_001),
         StringEntry(StringKeys.S02_008, "Unsupported Content-Type '<value>'; expected application/json, application/vscode-jsonrpc; charset=utf-8 or application/msgpack",
             "", []SlotBinding{SlotBinding("value", "value")}),

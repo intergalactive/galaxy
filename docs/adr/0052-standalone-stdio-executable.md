@@ -66,7 +66,8 @@ initialization and miss Darwin's per-process ceiling.
   server-shutdown timeout and five-second cancellation drain do not apply
   to host finalization. A hung finalizer can therefore keep the process
   alive on these paths. Keep the specified shutdown sequence rather than
-  choosing a cutoff for it.
+  choosing a cutoff for it
+  ([#168](https://github.com/intergalactive/galaxy/issues/168)).
 - Windows console Close uses a flag-only handler.
   [Windows terminates the process when the console Close callback
   returns](https://learn.microsoft.com/windows/console/handlerroutine#remarks).

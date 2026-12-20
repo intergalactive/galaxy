@@ -390,7 +390,9 @@ public class RuntimeScopeTests {
     @InlineData(false)
     @InlineData(true)
     public async func EngineJoinsUnframedLifetimeCallbacksWithoutPropagatingTheirFaults(direct bool) Task {
-        let engine = NewProcess().OpenEngine(Launch("/a"))
+        let clock = ManualTimeProvider()
+        // Unframed connection cleanup uses the engine's clock, not the disposal join's clock.
+        let engine = NewProcess().OpenEngine(Launch("/a"), clock: clock)
         let connection = direct ? engine.OpenDirectConnection() : engine.OpenConnection()
         await connection.Tasks.RequestDisposal().WaitAsync(TestLiveness.Watchdog)
         let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -403,7 +405,7 @@ public class RuntimeScopeTests {
         var close Task? = nil
         try {
             if !direct { connection.Dispose() }
-            close = engine.DisposeAsync(ManualTimeProvider()).AsTask()
+            close = engine.DisposeAsync(clock).AsTask()
             Assert.True(connection.LifetimeToken.IsCancellationRequested)
             await entered.Task.WaitAsync(TestLiveness.Watchdog)
             Assert.False(close.IsCompleted)

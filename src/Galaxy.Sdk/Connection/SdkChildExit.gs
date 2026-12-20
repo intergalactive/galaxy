@@ -11,10 +11,10 @@ import System.Threading.Tasks
 internal interface ISdkStdioChild : IDisposable {
     prop Input Stream { get; }
     prop Output Stream { get; }
-    prop Error Stream { get; }
+    func TakeError() Stream;
     func WatchExit() Task[int32];
     func TryGetExitCode() int32?;
-    func Kill();
+    func Kill(force bool);
 }
 
 internal class SdkChildExit {
@@ -34,14 +34,15 @@ internal class SdkChildExit {
         watcher = Task.Factory.StartNew(ObserveExit, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)
     }
 
-    internal func Kill() {
+    internal func Kill(force bool) {
         lock gate {
             if ProbeExitLocked() != nil { return }
             if let handle = process {
                 SdkWindowsStdio.RequestKill(handle)
             } else {
                 let mac = RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
-                let status = mac ? MacKill(pid, 9) : LinuxKill(pid, 9)
+                let signal = force ? 9 : 15
+                let status = mac ? MacKill(pid, signal) : LinuxKill(pid, signal)
                 if status != 0 && Marshal.GetLastWin32Error() != 3 {
                     throw Win32Exception(Marshal.GetLastWin32Error(), "Could not stop the runtime process.")
                 }

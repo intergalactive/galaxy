@@ -13,6 +13,28 @@ import Xunit
 
 public class SdkRpcRequestsTests {
     @Fact
+    public async func ExitAtWriteAdmissionStopsWritesWithoutClosingReader() Task {
+        var exited = false
+        let flush = SdkFlushGate()
+        let _ = flush.Release.TrySetResult(nil)
+        let peer = RequestPeer(FramingKind.ContentLength, flushGate: flush, serializer: request -> {
+            if request.Method == "after-exit" { exited = true }
+            return JsonSerializer.SerializeToUtf8Bytes(request, SdkJsonContext.Outgoing.SdkOutboundRequest)
+        }, childExited: () -> exited)
+        try {
+            let pending = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
+            let sent = await peer.ReadAsync()
+            let suppressed = peer.Requests.CallAsync("after-exit", nil, CancellationToken.None)
+            await peer.Requests.WriterCompletion!!.WaitAsync(peer.Deadline)
+            Assert.Equal(1, flush.Writes)
+            await peer.ReplyAsync(sent.GetProperty("id").GetRawText(), "\"result\":true")
+            Assert.True((await pending).GetBoolean())
+            peer.CloseReplies()
+            let _ = await Assert.ThrowsAsync[GalaxyProtocolException](() -> suppressed)
+        } finally { await peer.FinishAsync() }
+    }
+
+    @Fact
     public async func UnrelatedMemberComparisonFailureDoesNotHideRecognizedReplyFields() Task {
         var faults = 0
         let beforeCompare Action[JsonProperty] = property -> {
@@ -237,11 +259,11 @@ internal class RequestPeer {
                   beforeMemberCompare Action[JsonProperty]? = nil,
                   flushGate SdkFlushGate? = nil,
                   connectionStop CancellationToken = default(CancellationToken),
-                  maxOutboundBodyBytes int32 = Limits.MaxContentLengthBodyBytes) {
+                  maxOutboundBodyBytes int32 = Limits.MaxContentLengthBodyBytes, childExited Func[bool]? = nil) {
         wire = SdkJsonTransport(requests.Reader, replies.Writer, framing)
         let output PipeWriter = flushGate == nil ? requests.Writer : GatedSdkPipeWriter(requests.Writer, flushGate)
         Requests = SdkRpcRequests(SdkJsonTransport(replies.Reader, output, framing, decoder, maxOutboundBodyBytes), dispatch, serializer,
-            callbackSerializer, scheduleCallback, logger, beforeEnvelopeLookup, beforeMemberCompare)
+            callbackSerializer, scheduleCallback, logger, beforeEnvelopeLookup, beforeMemberCompare, childExited: childExited)
         run = Requests.RunAsync(connectionStop)
     }
 

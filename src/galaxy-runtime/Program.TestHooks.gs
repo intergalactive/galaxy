@@ -105,7 +105,7 @@ internal shared class WrapperProbe {
     }
 
     internal func HostShutdownWaitStarted() {
-        if Fails("hung-host") { StageWhenReady("host-shutdown", ref finalizerReady) }
+        if Fails("hung-host") || Fails("tcp-hung-host") { StageWhenReady("host-shutdown", ref finalizerReady) }
         if Fails("full-stderr") || Fails("full-stderr-at-cutoff") { StageWhenReady("stderr-full", ref finalizerReady) }
     }
 
@@ -115,7 +115,11 @@ internal shared class WrapperProbe {
     }
 
     internal func FinalizeHostAsync(runtime StandaloneRuntime, serverId uint32) Task[bool] {
-        if Fails("hung-host") {
+        if Fails("tcp-broken-stdout") {
+            Stage("tcp-before-host-finalize")
+            AwaitObserverRelease()
+        }
+        if Fails("hung-host") || Fails("tcp-hung-host") {
             StageWhenReady("host-shutdown", ref finalizerReady)
             return TaskCompletionSource[bool]().Task
         }
@@ -143,6 +147,51 @@ internal shared class WrapperProbe {
 
     internal func Stage(stage string) {
         lock gate { events?.WriteLine(stage) }
+    }
+
+    internal func BeforeTcpReadiness(port int32) {
+        if !Fails("tcp-broken-stdout") { return }
+        Stage("tcp-before-readiness")
+        Stage(port.ToString(CultureInfo.InvariantCulture))
+        AwaitObserverRelease()
+    }
+
+    private func AwaitObserverRelease() {
+        if observer!!.GetStream().ReadByte() != 1 { throw IOException("Expected the test observer to release the checkpoint.") }
+    }
+
+    internal func TcpCheckpoint(stage string) {
+        if Fails(stage) { throw IOException("injected " + stage + " failure") }
+    }
+
+    internal func TcpConnectionCheckpoint(stage string, id int64) {
+        if id == 1L && Fails("tcp-full-stderr") && stage == "tcp-read" {
+            FillStderrPipe()
+            Stage("tcp-stderr-full")
+            throw IOException("injected read failure")
+        }
+        if id == 1L && Fails("tcp-peer-faults") && stage == "tcp-open" {
+            throw IOException("injected open failure")
+        }
+        if id == 2L && Fails("tcp-peer-faults") && stage == "tcp-read" {
+            throw IOException("injected read failure")
+        }
+    }
+
+    internal func TcpSendAsync(socket Socket, id int64, bytes ReadOnlyMemory[uint8], token CancellationToken) ValueTask[int32] {
+        if id == 3L && Fails("tcp-peer-faults") { return ValueTask[int32](0) }
+        if id == 1L && Fails("tcp-write-stall") {
+            return ValueTask[int32](StallTcpSendAsync(token))
+        }
+        return socket.SendAsync(if Fails("tcp-split") { bytes.Slice(0, Math.Min(bytes.Length, 7)) } else { bytes },
+            SocketFlags.None, token)
+    }
+
+    private async func StallTcpSendAsync(token CancellationToken) Task[int32] {
+        let pending = Task.Delay(Timeout.InfiniteTimeSpan, token)
+        Stage("tcp-send-pending")
+        await pending.ConfigureAwait(false)
+        return 0
     }
 
     internal func HostStarted(process ProcessScope, serverId uint32) {

@@ -24,7 +24,8 @@ public class WrapperArgumentTests {
         let rows = [](string, []string, string){
             ("S01-002", []string{"--yolo"}, "unsupported argument '--yolo'"),
             ("S01-002", []string{"--config-dir", "x"}, "unsupported argument '--config-dir'"),
-            ("S01-002", []string{"--port=90", "--stdio"}, "unsupported argument '--port=90'"),
+            ("S01-005", []string{"--port=90", "--stdio"}, "--stdio cannot be combined with --port"),
+            ("S01-004", []string{"--stdio", "--port=-1", "--no-color"}, "invalid port '-1'; expected an integer from 0 through 65535"),
             ("S01-002", []string{"--stdio=true"}, "unsupported argument '--stdio=true'"),
             ("S01-002", []string{"--no-color", "--yolo"}, "unsupported argument '--no-color'"),
             ("S01-002", []string{"--framing=xml", "--yolo"}, "unsupported argument '--yolo'"),

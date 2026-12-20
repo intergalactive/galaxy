@@ -9,6 +9,12 @@ for ownership and enforcement.
 
 ## Verify and regenerate
 
+Editor descriptions for `settings.json` live in
+[`SettingsStrings`](../src/Galaxy.Base.Strings/SettingsStrings.gs), separate
+from the tier-2 message IDs. Every description in the settings metadata and
+schema is mapped to `SettingsArtifactsAreDeterministicAndUseCatalogAnnotations`
+in [SettingsTests](../test/Galaxy.SchemaGen.Tests/SettingsTests.gs).
+
 From the repository root, build the managed assemblies before checking them:
 
 ```sh

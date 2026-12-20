@@ -80,6 +80,16 @@ class SchemaGatePushTests(unittest.TestCase):
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual(f"base_ref={parent}\nrun=true\n", self.output.read_text())
 
+    def test_settings_metadata_source_alone_requires_schema_checks(self):
+        baseline = self.git(self.checkout, "rev-parse", "HEAD")
+        source = self.checkout / "src/Galaxy.Base/Configuration/SettingsMetadata.gs"
+        source.parent.mkdir(parents=True)
+        source.write_text("// Settings metadata changed.\n")
+        self.commit(self.checkout)
+        result = self.detect(baseline)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(f"base_ref={baseline}\nrun=true\n", self.output.read_text())
+
 
 class CheckpointSchemaEvidenceTests(unittest.TestCase):
     def test_successful_schema_job_without_evidence_cannot_pass_full_checkpoint(self):

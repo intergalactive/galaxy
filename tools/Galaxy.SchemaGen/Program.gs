@@ -1,5 +1,6 @@
 package Galaxy.Tools.SchemaGen
 
+import Galaxy.Base.Configuration
 import System
 import System.Collections.Generic
 import System.Globalization
@@ -16,8 +17,32 @@ func Main(args []string) int32 {
         case "generate": RunGenerate(args)
         case "compat": RunCompat(args)
         case "golden": RunGolden(args)
+        case "settings": RunSettings(args)
         default: Usage()
     }
+}
+
+func RunSettings(args []string) int32 {
+    if args.Length != 3 || (args[1] != "--check" && args[1] != "--update") {
+        return Usage()
+    }
+    let update = args[1] == "--update"
+    let directory = args[2]
+    return RunErrors(() -> {
+        let errors = List[string]()
+        if update { let _ = Directory.CreateDirectory(directory) }
+        for artifact in [](string, []uint8){
+            (SettingsArtifacts.SchemaFile, SettingsArtifacts.GenerateSchema()),
+            (SettingsArtifacts.MetadataFile, SettingsArtifacts.GenerateMetadata())} {
+            let (name, bytes) = artifact
+            let path = Path.Combine(directory, name)
+            if update { File.WriteAllBytes(path, bytes) }
+            else if !File.Exists(path) || !bytes.AsSpan().SequenceEqual(File.ReadAllBytes(path)) {
+                errors.Add("SETTINGS: missing or stale generated file: $path")
+            }
+        }
+        return errors.ToArray()
+    })
 }
 
 func RunLint(args []string) int32 {
@@ -243,5 +268,6 @@ func Usage() int32 {
     Console.Error.WriteLine("       Galaxy.SchemaGen generate [--schema-dir <dir>] [--out-dir <dir>]")
     Console.Error.WriteLine("       Galaxy.SchemaGen compat (--base-git <ref> | --base-dir <dir>) [--candidate <dir>] [--labels <csv>] [--waive-experimental] [--as-of <YYYY-MM-DD>]")
     Console.Error.WriteLine("       Galaxy.SchemaGen golden --check|--update [--schema-dir <dir>] [--golden-dir <dir>]")
+    Console.Error.WriteLine("       Galaxy.SchemaGen settings --check|--update <dir>")
     return 2
 }

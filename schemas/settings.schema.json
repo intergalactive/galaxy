@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://galaxy.intergalactive.dev/docs/schemas/settings/1.schema.json",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "description": "Editor schema reference; Galaxy does not fetch it.",
+      "default": null,
+      "type": "string"
+    },
+    "enabledFeatureFlags": {
+      "description": "Boolean overrides keyed by feature flag name.",
+      "default": null,
+      "type": "object",
+      "additionalProperties": {
+        "type": "boolean"
+      }
+    },
+    "logLevel": {
+      "description": "Logging verbosity.",
+      "default": null,
+      "type": "string",
+      "enum": [
+        "none",
+        "error",
+        "warning",
+        "info",
+        "debug",
+        "all",
+        "default"
+      ]
+    },
+    "proxyKerberosServicePrincipal": {
+      "description": "Service principal override for Negotiate proxy authentication.",
+      "default": null,
+      "type": "string"
+    },
+    "proxyMode": {
+      "description": "Proxy selection for command-line launches.",
+      "default": null,
+      "type": "string",
+      "enum": [
+        "environment",
+        "ambient"
+      ]
+    },
+    "proxyUrl": {
+      "description": "Explicit proxy URL for HTTP and HTTPS requests.",
+      "default": null,
+      "type": "string"
+    },
+    "telemetry": {
+      "description": "Telemetry settings.",
+      "default": null,
+      "type": "object",
+      "properties": {
+        "capture": {
+          "description": "Opt-ins for recording content in telemetry.",
+          "default": null,
+          "type": "object",
+          "properties": {
+            "identity": {
+              "description": "Capture identity information.",
+              "default": false,
+              "type": "boolean"
+            },
+            "policyDetail": {
+              "description": "Capture policy details.",
+              "default": false,
+              "type": "boolean"
+            },
+            "prompts": {
+              "description": "Capture prompts.",
+              "default": false,
+              "type": "boolean"
+            },
+            "responses": {
+              "description": "Capture responses.",
+              "default": false,
+              "type": "boolean"
+            },
+            "toolArguments": {
+              "description": "Capture tool arguments.",
+              "default": false,
+              "type": "boolean"
+            },
+            "toolOutput": {
+              "description": "Capture tool output.",
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "patternProperties": {
+            "^[iI][dD][eE][nN][tT][iI][tT][yY](?![\\s\\S])": {
+              "$ref": "#/properties/telemetry/properties/capture/properties/identity"
+            },
+            "^[pP][oO][lL][iI][cC][yY][-_]?[dD][eE][tT][aA][iI][lL](?![\\s\\S])": {
+              "$ref": "#/properties/telemetry/properties/capture/properties/policyDetail"
+            },
+            "^[pP][rR][oO][mM][pP][tT][sS](?![\\s\\S])": {
+              "$ref": "#/properties/telemetry/properties/capture/properties/prompts"
+            },
+            "^[rR][eE][sS][pP][oO][nN][sS][eE][sS](?![\\s\\S])": {
+              "$ref": "#/properties/telemetry/properties/capture/properties/responses"
+            },
+            "^[tT][oO][oO][lL][-_]?[aA][rR][gG][uU][mM][eE][nN][tT][sS](?![\\s\\S])": {
+              "$ref": "#/properties/telemetry/properties/capture/properties/toolArguments"
+            },
+            "^[tT][oO][oO][lL][-_]?[oO][uU][tT][pP][uU][tT](?![\\s\\S])": {
+              "$ref": "#/properties/telemetry/properties/capture/properties/toolOutput"
+            }
+          },
+          "additionalProperties": true
+        },
+        "headersProvider": {
+          "description": "Command that refreshes telemetry exporter headers without invoking a shell.",
+          "default": null,
+          "type": "object",
+          "properties": {
+            "args": {
+              "description": "Arguments passed to the headers provider.",
+              "default": null,
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "path": {
+              "description": "Executable for the headers provider.",
+              "default": null,
+              "type": "string"
+            },
+            "refreshIntervalMs": {
+              "description": "Headers refresh interval in milliseconds.",
+              "default": null,
+              "type": "integer"
+            }
+          },
+          "patternProperties": {
+            "^[aA][rR][gG][sS](?![\\s\\S])": {
+              "$ref": "#/properties/telemetry/properties/headersProvider/properties/args"
+            },
+            "^[pP][aA][tT][hH](?![\\s\\S])": {
+              "$ref": "#/properties/telemetry/properties/headersProvider/properties/path"
+            },
+            "^[rR][eE][fF][rR][eE][sS][hH][-_]?[iI][nN][tT][eE][rR][vV][aA][lL][-_]?[mM][sS](?![\\s\\S])": {
+              "$ref": "#/properties/telemetry/properties/headersProvider/properties/refreshIntervalMs"
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "patternProperties": {
+        "^[cC][aA][pP][tT][uU][rR][eE](?![\\s\\S])": {
+          "$ref": "#/properties/telemetry/properties/capture"
+        },
+        "^[hH][eE][aA][dD][eE][rR][sS][-_]?[pP][rR][oO][vV][iI][dD][eE][rR](?![\\s\\S])": {
+          "$ref": "#/properties/telemetry/properties/headersProvider"
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "patternProperties": {
+    "^[eE][nN][aA][bB][lL][eE][dD][-_]?[fF][eE][aA][tT][uU][rR][eE][-_]?[fF][lL][aA][gG][sS](?![\\s\\S])": {
+      "$ref": "#/properties/enabledFeatureFlags"
+    },
+    "^[lL][oO][gG][-_]?[lL][eE][vV][eE][lL](?![\\s\\S])": {
+      "$ref": "#/properties/logLevel"
+    },
+    "^[pP][rR][oO][xX][yY][-_]?[kK][eE][rR][bB][eE][rR][oO][sS][-_]?[sS][eE][rR][vV][iI][cC][eE][-_]?[pP][rR][iI][nN][cC][iI][pP][aA][lL](?![\\s\\S])": {
+      "$ref": "#/properties/proxyKerberosServicePrincipal"
+    },
+    "^[pP][rR][oO][xX][yY][-_]?[mM][oO][dD][eE](?![\\s\\S])": {
+      "$ref": "#/properties/proxyMode"
+    },
+    "^[pP][rR][oO][xX][yY][-_]?[uU][rR][lL](?![\\s\\S])": {
+      "$ref": "#/properties/proxyUrl"
+    },
+    "^[tT][eE][lL][eE][mM][eE][tT][rR][yY](?![\\s\\S])": {
+      "$ref": "#/properties/telemetry"
+    }
+  },
+  "additionalProperties": true
+}

@@ -54,6 +54,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Galaxy.Base.Tests" />
+    <InternalsVisibleTo Include="Galaxy.SchemaGen.Tests" />
     <InternalsVisibleTo Include="ContainmentFixture" />
   </ItemGroup>
 

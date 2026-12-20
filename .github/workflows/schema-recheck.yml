@@ -32,7 +32,7 @@ jobs:
       group: schema-${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && 'label' || github.workflow }}-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     outputs:
-      checkpoint_verified: ${{ steps.lint.outcome == 'success' && steps.compat.outcome == 'success' && steps.golden.outcome == 'success' && steps.regenerate.outcome == 'success' }}
+      checkpoint_verified: ${{ steps.lint.outcome == 'success' && steps.compat.outcome == 'success' && steps.golden.outcome == 'success' && steps.settings.outcome == 'success' && steps.regenerate.outcome == 'success' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -50,7 +50,9 @@ jobs:
           CHECKPOINT: ${{ inputs.checkpoint == true }}
         run: |
           set -euo pipefail
-          schema_paths=(schema/ tools/Galaxy.SchemaGen/ src/Galaxy.Contracts/Generated/ .gitattributes
+          schema_paths=(schema/ schemas/ tools/Galaxy.SchemaGen/ src/Galaxy.Contracts/Generated/
+            'src/Galaxy.Base/Configuration/Settings*.gs' src/Galaxy.Base/Galaxy.Base.gsproj
+            src/Galaxy.Base.Strings/SettingsStrings.gs src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj .gitattributes
             .github/workflows/ci.yml .github/workflows/schema-recheck.yml
             Directory.Build.props Directory.Build.targets Directory.Packages.props global.json)
           if [ "$EVENT_NAME" = "pull_request" ]; then
@@ -144,6 +146,11 @@ jobs:
           dotnet tools/Galaxy.SchemaGen/bin/Release/net11.0/Galaxy.SchemaGen.dll \
             golden --check --schema-dir schema --golden-dir src/Galaxy.Contracts/Generated
 
+      - name: Settings schema and metadata golden gate
+        id: settings
+        if: ${{ steps.detect.outputs.run == 'true' }}
+        run: dotnet tools/Galaxy.SchemaGen/bin/Release/net11.0/Galaxy.SchemaGen.dll settings --check schemas
+
       - name: Compare two fresh generations byte for byte
         id: regenerate
         if: ${{ inputs.checkpoint }}
@@ -152,5 +159,6 @@ jobs:
           cli=tools/Galaxy.SchemaGen/bin/Release/net11.0/Galaxy.SchemaGen.dll
           for output in artifacts/schema-repeat/{first,second}; do
             dotnet "$cli" golden --update --schema-dir schema --golden-dir "$output"
+            dotnet "$cli" settings --update "$output/schemas"
           done
           diff -r artifacts/schema-repeat/first artifacts/schema-repeat/second

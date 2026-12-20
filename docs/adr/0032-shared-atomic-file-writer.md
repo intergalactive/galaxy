@@ -38,7 +38,7 @@ user. Set-ID and sticky bits, ACLs, and extended attributes are not copied.
 An existing Unix target with an extended access ACL is rejected before
 staging. On Linux, its group mode bits are the ACL mask; copying the mask
 into an ACL-less file can grant the owning group access it did not have.
-This is the interim policy pending a decision on extended ACL handling.
+The interim Unix ACL policy is superseded by the revision below.
 The writer removes a Linux staging file's inherited ACL before raising
 permissions; creation at `0600` initially masks all non-owner entries.
 On macOS, the writer rejects a parent with inheritable entries before
@@ -128,6 +128,33 @@ async-discipline allowlist entry and holds no managed lock. A failure cleans
 up the temporary file; if deletion also fails, both errors are reported.
 The Unix implementation uses the pinned .NET runtime's portable open flags
 and native stat layout; verify those shims when upgrading .NET.
+
+## Revision — 2026-12-19
+
+[#81](https://github.com/intergalactive/galaxy/issues/81) replaces the Unix
+ACL refusal with exact preservation. Before writing any bytes, the stage
+receives the existing target's group, permission bits (`0777`), and ACL:
+Linux `system.posix_acl_access` or macOS `ACL_TYPE_EXTENDED`, including
+inherited flags. Linux applies the ACL and its associated mode together;
+exposing the mask as ordinary group mode bits would transiently grant access.
+No other extended attributes are copied. The writer refuses a target
+owned by another user and fails closed if it cannot apply or verify its
+metadata, including on filesystems that cannot honor Unix permissions.
+It checks the stage metadata before writing and after flushing, and
+includes the target ACL in commit-time revalidation.
+
+Unix stages are created with at most `0600` permissions, and any inherited
+ACL is removed before setting the final metadata. New files are `0600`
+with no ACL, and replacements of ACL-less files keep no ACL. On macOS,
+an inheritable allow entry on the parent is refused unless it names only
+the current user; non-inheritable entries and deny entries do not by
+themselves prevent staging. The writer also refuses an unexpected inherited
+grant to another principal found on the open stage: removing it could not
+revoke rights already obtained through an open handle.
+
+Windows retains the existing replacement and new-file behavior: protected
+owner-only staging for replacements, and default inheritance with an
+exclusive staging handle for new files.
 
 ## Alternatives considered
 

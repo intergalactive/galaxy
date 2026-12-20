@@ -47,8 +47,7 @@ before publishing output, changing the current directory, or starting a host.
   itself, but ignores `InheritOnly` ACEs such as `CREATOR OWNER` templates.
   Deny ACEs do not offset allow ACEs; the scan fails closed rather than
   computing effective access. Windows uses the same S01-037 diagnostic.
-  This is the interim policy pending
-  [intergalactive/galaxy#111](https://github.com/intergalactive/galaxy/issues/111).
+  The interim Windows scan is superseded by the revision below.
   Path preflight does not pin the directory for subsequent startup. It does
   not probe the OS keychain or open a secret store.
 - Use ordinal flag and value spellings. Where the contract is silent about
@@ -82,6 +81,26 @@ before publishing output, changing the current directory, or starting a host.
   wrapper alongside the clock fixture; the test does not invoke a build.
   One outer watchdog diagnoses hangs without timing the socket handshake.
   Non-test builds do not compile that entry point or its hook implementation.
+
+## Revision — 2026-12-19
+
+[#111](https://github.com/intergalactive/galaxy/issues/111) requires ownership
+by the current user and privacy. Inspect the final directory entry without
+following a symlink or reparse point; do not inspect existing descendants.
+Unix still requires mode bits `077` clear. macOS also rejects any allow
+entry and any inheritable entry, but accepts non-inheritable denies.
+
+On Windows, a null DACL fails and an empty DACL passes. Every allow ACE
+must name the current user, OWNER RIGHTS, SYSTEM, or BUILTIN\Administrators.
+CREATOR OWNER is allowed only on inherit-only ACEs. Inheritable and
+inherit-only allows are checked as well as direct allows, since newly
+created files can inherit those grants. Unknown ACE types fail closed;
+denies never offset allows. S01-037 is unchanged.
+
+The CLI home creation slice must create a missing home at `0700` on Unix.
+On Windows it must create it with a protected DACL granting full control
+only to the current user, SYSTEM, and BUILTIN\Administrators, with object
+and container inheritance enabled for all three grants.
 
 ## Consequences
 

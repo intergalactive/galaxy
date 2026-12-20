@@ -2,9 +2,9 @@ package Galaxy.Base.Tests
 
 import Galaxy.Base.IO
 import Galaxy.Testing.Common
+import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Generic
-import System.ComponentModel
 import System.Diagnostics
 import System.IO
 import System.Linq
@@ -405,69 +405,85 @@ public class AtomicFileWriterTests {
         Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
     }
 
-    @OsFact(TestOs.Linux, "Uses a POSIX access ACL with a group mask broader than the group entry.")
-    public func ExtendedLinuxTargetAclFailsBeforeStaging() {
+    @SkippableTheory
+    @InlineData(false)
+    @InlineData(true)
+    public func LinuxCopiesExactAccessAclAndRejectsLateAclChange(changeTarget bool) {
+        Skip.IfNot(TestOsFilter.IsCurrentOsIncluded(TestOs.Linux), TestOsFilter.ValidateAndFormatSkipReason(
+            TestOs.Linux, "Uses a POSIX access ACL with a group mask broader than the group entry."))
         using let dir = TestTempDirectory("atomic-linux-acl")
         let path = dir.ChildPath("entry")
         File.WriteAllText(path, "old")
-        {
-            using let handle = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite)
-            if !TestAtomicAcl.InstallLinuxAcl(handle) { return }
-        }
-        let failure = Assert.Throws[IOException](() -> AtomicFileWriter.WriteCore(path, false,
-            _ -> Assert.Fail("No file staged."), (_, _) -> Assert.Fail("No file staged."),
-            _ -> Assert.Fail("Unexpected retry.")))
+        using let original = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite)
+        TestAtomicAcl.InstallLinuxAcl(original)
+        let expected = TestAtomicAcl.ReadLinuxAccessAcl(original)
+        Assert.NotEmpty(expected)
+        let mode = UnixFilePermissions.Read(original).PermissionBits
+        let run = () -> AtomicFileWriter.WriteCore(path, false, stream -> {
+            Assert.Equal[uint8](expected, TestAtomicAcl.ReadLinuxAccessAcl(stream.SafeFileHandle))
+            Assert.Equal(mode, UnixFilePermissions.Read(stream.SafeFileHandle).PermissionBits)
+            if changeTarget { TestAtomicAcl.InstallLinuxAcl(original, namedRights: 4) }
+            stream.WriteByte(42)
+        }, (stream, durable) -> stream.Flush(durable), _ -> Assert.Fail("Unexpected retry."))
 
-        Assert.Contains("extended ACL", failure.Message)
-        Assert.Equal("old", File.ReadAllText(path))
+        if changeTarget {
+            Assert.Throws[IOException](run)
+            Assert.Equal("old", File.ReadAllText(path))
+        } else {
+            run()
+            using let published = File.OpenHandle(path)
+            Assert.Equal[uint8](expected, TestAtomicAcl.ReadLinuxAccessAcl(published))
+            Assert.Equal(mode, UnixFilePermissions.Read(published).PermissionBits)
+            Assert.Equal[uint8]([]uint8{42}, File.ReadAllBytes(path))
+        }
         Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
     }
 
-    @OsTheory(TestOs.Linux, "Requires Linux POSIX default ACLs and setfacl.")
-    @InlineData(false)
-    @InlineData(true)
-    public func ClearsInheritedLinuxAccessAclBeforeWritingAndPublishing(replace bool) {
+    @SkippableTheory
+    @InlineData(0)
+    @InlineData(1)
+    @InlineData(2)
+    public func LinuxDefaultAclDoesNotOverrideDestinationPolicy(targetKind int32) {
+        Skip.IfNot(OperatingSystem.IsLinux(), TestOsFilter.ValidateAndFormatSkipReason(TestOs.Linux, "Uses POSIX default ACLs."))
+        if !OperatingSystem.IsLinux() { return }
         using let dir = TestTempDirectory("atomic-linux-default-acl")
         let path = dir.ChildPath("entry")
         let privateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
         let groupReadable = privateMode | UnixFileMode.GroupRead
-        if replace {
+        if targetKind == 1 {
             File.WriteAllText(path, "old")
             File.SetUnixFileMode(path, groupReadable)
         }
-        let setfacl = ProcessStartInfo{FileName: "setfacl", UseShellExecute: false, RedirectStandardError: true}
-        setfacl.Environment["LC_ALL"] = "C"
-        setfacl.ArgumentList.Add("-m")
-        // A named entry survives a 0600 create, masked off until group bits are raised.
-        setfacl.ArgumentList.Add("d:u::rwx,d:u:65534:r--,d:g::r--,d:m::r--,d:o::---")
-        setfacl.ArgumentList.Add(dir.Path)
-        var tool Process?
-        try {
-            tool = Process.Start(setfacl)
-        } catch (e Win32Exception) when e.NativeErrorCode == 2 {
-            return
+        {
+            using let directory = UnixFilePermissions.OpenDirectory(dir.Path)
+            TestAtomicAcl.InstallLinuxAcl(directory, defaults: true)
         }
-        using let process = tool!!
-        Assert.True(process.WaitForExit(10000), "setfacl did not finish.")
-        let error = process.StandardError.ReadToEnd()
-        if process.ExitCode != 0 && error.Contains("Operation not supported", StringComparison.Ordinal) { return }
-        Assert.True(process.ExitCode == 0, error)
         let probe = dir.ChildPath("inherited")
         {
             let options = FileStreamOptions{Mode: FileMode.CreateNew, Access: FileAccess.Write, UnixCreateMode: privateMode}
             using let stream = FileStream(probe, options)
-            Assert.True(TestAtomicAcl.HasLinuxAccessAcl(stream.SafeFileHandle))
+            Skip.If(TestAtomicAcl.ReadLinuxAccessAcl(stream.SafeFileHandle).Length == 0,
+                "The test filesystem does not inherit POSIX default ACLs.")
         }
-        File.Delete(probe)
+        var expected = Array.Empty[uint8]()
+        var mode = if targetKind == 1 { groupReadable } else { privateMode }
+        if targetKind == 2 {
+            File.Move(probe, path)
+            using let handle = File.OpenHandle(path)
+            expected = TestAtomicAcl.ReadLinuxAccessAcl(handle)
+            mode = File.GetUnixFileMode(handle)
+        } else {
+            File.Delete(probe)
+        }
 
         AtomicFileWriter.WriteCore(path, false, stream -> {
-            Assert.False(TestAtomicAcl.HasLinuxAccessAcl(stream.SafeFileHandle))
+            Assert.Equal[uint8](expected, TestAtomicAcl.ReadLinuxAccessAcl(stream.SafeFileHandle))
             stream.WriteByte(42)
         }, (stream, durable) -> stream.Flush(durable), _ -> Assert.Fail("Unexpected retry."))
 
         using let published = File.OpenHandle(path)
-        Assert.False(TestAtomicAcl.HasLinuxAccessAcl(published))
-        Assert.Equal(if replace { groupReadable } else { privateMode }, File.GetUnixFileMode(published))
+        Assert.Equal[uint8](expected, TestAtomicAcl.ReadLinuxAccessAcl(published))
+        Assert.Equal(mode, File.GetUnixFileMode(published))
         Assert.Equal[uint8]([]uint8{42}, File.ReadAllBytes(path))
         Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
     }
@@ -475,21 +491,69 @@ public class AtomicFileWriterTests {
     @OsFact(TestOs.MacOS, "Checks for inheritable Darwin ACL entries before staging.")
     public func DarwinRejectsInheritableParentAclBeforeCreatingAStage() {
         using let dir = TestTempDirectory("atomic-darwin-acl")
-        let chmod = ProcessStartInfo{FileName: "/bin/chmod", UseShellExecute: false}
-        chmod.ArgumentList.Add("+a")
-        chmod.ArgumentList.Add("everyone allow read,file_inherit")
-        chmod.ArgumentList.Add(dir.Path)
-        using let process = Process.Start(chmod)!!
-        Assert.True(process.WaitForExit(10000), "chmod did not finish.")
-        Assert.Equal(0, process.ExitCode)
         let path = dir.ChildPath("entry")
+        File.WriteAllText(path, "old")
+        DarwinChmod(dir.Path, "+a", "everyone allow read,file_inherit")
 
         let failure = Assert.Throws[IOException](() -> AtomicFileWriter.WriteCore(path, false,
             _ -> Assert.Fail("No file staged."), (_, _) -> Assert.Fail("No file staged."),
             _ -> Assert.Fail("Unexpected retry.")))
 
         Assert.Contains("inheritable ACL", failure.Message)
-        Assert.Empty(Directory.GetFileSystemEntries(dir.Path))
+        Assert.Equal("old", File.ReadAllText(path))
+        Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
+    }
+
+    @OsTheory(TestOs.MacOS, "Uses explicit or inherited Darwin ACLs on the target.")
+    @InlineData(false)
+    @InlineData(true)
+    public func DarwinCopiesTargetAclAndAcceptsDenyOnlyParent(inherit bool) {
+        using let dir = TestTempDirectory("atomic-darwin-target-acl")
+        let path = dir.ChildPath("entry")
+        DarwinChmod(dir.Path, "+a", if inherit { "everyone deny execute,file_inherit" } else { "everyone deny delete" })
+        try {
+            File.WriteAllText(path, "old")
+            if !inherit { DarwinChmod(path, "+a", "everyone allow read") }
+            using let original = File.OpenHandle(path)
+            let expected = UnixFilePermissions.ReadAcl(original)
+            Assert.NotEmpty(expected)
+
+            AtomicFileWriter.WriteCore(path, false, stream -> {
+                Assert.Equal[uint8](expected, UnixFilePermissions.ReadAcl(stream.SafeFileHandle))
+                stream.WriteByte(42)
+            }, (stream, durable) -> stream.Flush(durable), _ -> Assert.Fail("Unexpected retry."))
+
+            using let published = File.OpenHandle(path)
+            Assert.Equal[uint8](expected, UnixFilePermissions.ReadAcl(published))
+            Assert.Equal[uint8]([]uint8{42}, File.ReadAllBytes(path))
+        } finally {
+            DarwinChmod(dir.Path, "-N")
+        }
+    }
+
+    @OsFact(TestOs.MacOS, "Uses a Darwin inheritable allow entry naming only the current user.")
+    public func DarwinRemovesSafeInheritedAclOnNewFile() {
+        using let dir = TestTempDirectory("atomic-darwin-new")
+        let path = dir.ChildPath("entry")
+        DarwinChmod(dir.Path, "+a", "user:${Environment.UserName} allow read,file_inherit")
+        AtomicFileWriter.WriteCore(path, false, stream -> {
+            Assert.Empty(UnixFilePermissions.ReadAcl(stream.SafeFileHandle))
+            stream.WriteByte(42)
+        }, (stream, durable) -> stream.Flush(durable), _ -> Assert.Fail("Unexpected retry."))
+
+        using let published = File.OpenHandle(path)
+        Assert.Empty(UnixFilePermissions.ReadAcl(published))
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, UnixFilePermissions.Read(published).PermissionBits)
+    }
+
+    private func DarwinChmod(path string, option string, entry string? = nil) {
+        let chmod = ProcessStartInfo{FileName: "/bin/chmod", UseShellExecute: false}
+        chmod.ArgumentList.Add(option)
+        if entry != nil { chmod.ArgumentList.Add(entry) }
+        chmod.ArgumentList.Add(path)
+        using let process = Process.Start(chmod)!!
+        Assert.True(process.WaitForExit(10000), "chmod did not finish.")
+        Assert.Equal(0, process.ExitCode)
     }
 
     @Fact
@@ -802,6 +866,24 @@ public class AtomicFileWriterTests {
         Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
     }
 
+    @OsFact(TestOs.Windows, "Injects a failure while applying the replacement DACL.")
+    public func WindowsDaclApplyFailureLeavesTargetUnchanged() {
+        using let dir = TestTempDirectory("atomic-dacl-apply")
+        let path = dir.ChildPath("entry")
+        File.WriteAllText(path, "old")
+        let info = FileInfo(path)
+        let expected = FileSystemAclExtensions.GetAccessControl(info, AccessControlSections.Access)
+            .GetSecurityDescriptorSddlForm(AccessControlSections.Access)
+        let injected = IOException("injected DACL apply failure")
+        let error = Assert.Throws[IOException](() -> AtomicFileWriter.WriteCore(path, false,
+            _ -> Assert.Fail("Payload must not be written."), (_, _) -> Assert.Fail("Payload must not be flushed."),
+            _ -> Assert.Fail("Unexpected retry."), applyWindowsDacl: _ -> { throw injected }))
+        Assert.Same(injected, error)
+        Assert.Equal("old", File.ReadAllText(path))
+        AssertDaclEntries(expected, FileSystemAclExtensions.GetAccessControl(info, AccessControlSections.Access))
+        Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
+    }
+
     private func AssertDaclEntries(expectedSddl string, actual FileSecurity) {
         let expected = RawSecurityDescriptor(expectedSddl)
         let descriptor = RawSecurityDescriptor(actual.GetSecurityDescriptorSddlForm(AccessControlSections.Access))
@@ -944,34 +1026,47 @@ public class AtomicFileWriterUmaskTests {
 }
 
 internal shared class TestAtomicAcl {
-    internal func HasLinuxAccessAcl(handle Microsoft.Win32.SafeHandles.SafeFileHandle) bool {
+    internal func ReadLinuxAccessAcl(handle SafeFileHandle) []uint8 {
         let name = Marshal.StringToCoTaskMemUTF8("system.posix_acl_access")
         try {
-            if GetXattr(handle, name, IntPtr.Zero, UIntPtr.Zero) != IntPtr(-1) { return true }
-            Assert.Equal(61, Marshal.GetLastPInvokeError()) // ENODATA
-            return false
+            let length = GetXattr(handle, name, IntPtr.Zero, UIntPtr.Zero)
+            if length == IntPtr(-1) {
+                let error = Marshal.GetLastPInvokeError()
+                Skip.If(error == 95, "The test filesystem does not support POSIX ACLs.")
+                Assert.Equal(61, error) // ENODATA
+                return Array.Empty[uint8]()
+            }
+            let buffer = Marshal.AllocHGlobal(length)
+            try {
+                Assert.Equal(length, GetXattr(handle, name, buffer, nuint(length.ToInt64())))
+                let bytes = [length.ToInt32()]uint8
+                Marshal.Copy(buffer, bytes, 0, bytes.Length)
+                return bytes
+            } finally {
+                Marshal.FreeHGlobal(buffer)
+            }
         } finally {
             Marshal.FreeCoTaskMem(name)
         }
     }
 
-    internal func InstallLinuxAcl(handle Microsoft.Win32.SafeHandles.SafeFileHandle) bool {
-        // Linux POSIX ACL xattr v2: owner rw, named user r, owning group none, mask r, other none.
+    internal func InstallLinuxAcl(handle SafeFileHandle, defaults bool = false, namedRights uint8 = 6) {
+        // Linux POSIX ACL xattr v2: named user rw, owning group r, mask rw, other none.
         let acl = []uint8{
             2, 0, 0, 0,
-            1, 0, 6, 0, 255, 255, 255, 255,
-            2, 0, 4, 0, 254, 255, 0, 0,
-            4, 0, 0, 0, 255, 255, 255, 255,
-            16, 0, 4, 0, 255, 255, 255, 255,
+            1, 0, if defaults { uint8(7) } else { uint8(6) }, 0, 255, 255, 255, 255,
+            2, 0, namedRights, 0, if UnixFilePermissions.EffectiveUser() == 65534 { uint8(253) } else { uint8(254) }, 255, 0, 0,
+            4, 0, 4, 0, 255, 255, 255, 255,
+            16, 0, 6, 0, 255, 255, 255, 255,
             32, 0, 0, 0, 255, 255, 255, 255
         }
-        let name = Marshal.StringToCoTaskMemUTF8("system.posix_acl_access")
+        let name = Marshal.StringToCoTaskMemUTF8(if defaults { "system.posix_acl_default" } else { "system.posix_acl_access" })
         let bytes = Marshal.AllocHGlobal(acl.Length)
         try {
             Marshal.Copy(acl, 0, bytes, acl.Length)
-            if SetXattr(handle, name, bytes, nuint(acl.Length), 0) == 0 { return true }
+            if SetXattr(handle, name, bytes, nuint(acl.Length), 0) == 0 { return }
             let error = Marshal.GetLastPInvokeError()
-            if error == 95 { return false } // ENOTSUP
+            Skip.If(error == 95, "The test filesystem does not support POSIX ACLs.")
             throw IOException("Could not install the Linux ACL fixture (errno $error).")
         } finally {
             Marshal.FreeHGlobal(bytes)
@@ -980,10 +1075,10 @@ internal shared class TestAtomicAcl {
     }
 
     @DllImport("libc", EntryPoint: "fsetxattr", SetLastError: true)
-    private func SetXattr(fd Microsoft.Win32.SafeHandles.SafeFileHandle, name nint, value nint, size nuint, flags int32) int32;
+    private func SetXattr(fd SafeFileHandle, name nint, value nint, size nuint, flags int32) int32;
 
     @DllImport("libc", EntryPoint: "fgetxattr", SetLastError: true)
-    private func GetXattr(fd Microsoft.Win32.SafeHandles.SafeFileHandle, name nint, value nint, size nuint) nint;
+    private func GetXattr(fd SafeFileHandle, name nint, value nint, size nuint) nint;
 }
 
 internal shared class TestUnixGroups {

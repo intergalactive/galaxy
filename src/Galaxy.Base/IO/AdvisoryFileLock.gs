@@ -206,11 +206,14 @@ public shared class AdvisoryFileLock {
             var acquired = false
             try {
                 if created && (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()) {
+                    if OperatingSystem.IsMacOS() { UnixFilePermissions.PrepareStageAcl(handle, path) }
                     File.SetUnixFileMode(handle, UnixFileMode(0x180))
                 }
                 CheckLeaseFile(path, UnixFilePermissions.Read(handle), user)
                 let darwin = OperatingSystem.IsMacOS()
-                if darwin { UnixFilePermissions.RejectTargetAcl(directory, name, path) }
+                if darwin && UnixFilePermissions.ReadAcl(handle).Length != 0 {
+                    throw IOException("Cannot lock '$path': an extended ACL is present.")
+                }
                 let locked = if darwin { DarwinFlock(handle, 6) } else { LinuxFlock(handle, 6) } // LOCK_EX | LOCK_NB
                 if locked == 0 {
                     acquired = true

@@ -104,12 +104,21 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
 
     shared {
         private let activeScopes AsyncLocal[ScopeFrame?] = AsyncLocal[ScopeFrame?]()
+        private let cancellationDomains Dictionary[int32, OwnedTaskDomain] = Dictionary[int32, OwnedTaskDomain]()
+        private const DomainShutdownError string = "Cannot await shutdown from work owned by the same domain."
 
         internal func ThrowIfReentrantDomainShutdown(domain OwnedTaskDomain) {
+            if let runner = Task.CurrentId {
+                lock cancellationDomains {
+                    if cancellationDomains.TryGetValue(runner, out let owner) && Object.ReferenceEquals(owner, domain) {
+                        throw InvalidOperationException(DomainShutdownError)
+                    }
+                }
+            }
             var frame = activeScopes.Value
             while frame != nil {
                 if frame.IsActive && Object.ReferenceEquals(frame.Owner.domain, domain) {
-                    throw InvalidOperationException("Cannot await shutdown from work owned by the same domain.")
+                    throw InvalidOperationException(DomainShutdownError)
                 }
                 frame = frame.Parent
             }
@@ -481,8 +490,10 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
     }
 
     private async func RunCancelAsync() Task {
+        var cancelling Task? = nil
         try {
-            await scopeCts.CancelAsync().ConfigureAwait(false)
+            cancelling = StartCancellation()
+            await cancelling.ConfigureAwait(false)
         } catch (ex AggregateException) {
             for inner in ex.Flatten().InnerExceptions {
                 RecordFault(inner)
@@ -490,6 +501,9 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
         } catch (ex Exception) {
             RecordFault(ex)
         } finally {
+            if domain != nil && cancelling != nil {
+                lock cancellationDomains { let _ = cancellationDomains.Remove(cancelling.Id) }
+            }
             var disposeScopeCts = false
             var cancelDone TaskCompletionSource? = nil
             lock gate {
@@ -505,6 +519,17 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
             if disposeScopeCts {
                 DisposeCancellation()
             }
+        }
+    }
+
+    private func StartCancellation() Task {
+        guard let owner = domain else { return scopeCts.CancelAsync() }
+        lock cancellationDomains {
+            // CancelAsync runs callbacks on its returned task, even when they
+            // restore a different execution context. Publish before a guard can enter.
+            let runner = scopeCts.CancelAsync()
+            if !runner.IsCompleted { cancellationDomains.Add(runner.Id, owner) }
+            return runner
         }
     }
 

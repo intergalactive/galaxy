@@ -620,6 +620,60 @@ public class ServerShutdownTests {
     }
 
     @Fact
+    public async func SessionCancellationCallbackCannotJoinItsEngineShutdown() Task {
+        let process = ProcessScope(HostScopeFixture.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: ManualTimeProvider())
+        using let session = engine.OpenSession(CancellationToken.None)
+        let rejected = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let worker = session.Tasks.Spawn[CancellationTokenRegistration]((token) ->
+            Task.FromResult(token.Register(() -> {
+                let join = process.ServerShutdownAsync(engine.ServerId)
+                rejected.SetResult(join.IsCompletedSuccessfully && !join.Result)
+            })))
+        using let registration = await worker.Completion.WaitAsync(watchdog)
+
+        Assert.True(await process.ServerShutdownAsync(engine.ServerId).WaitAsync(watchdog))
+        Assert.True(await rejected.Task.WaitAsync(watchdog))
+    }
+
+    @Fact
+    public async func SessionOwnedWorkerCannotDispatchDirectShutdown() Task {
+        let host = RecordingHost()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: ManualTimeProvider())
+        using let session = engine.OpenSession(CancellationToken.None)
+        let direct = engine.OpenDirectConnection()
+        let worker = session.Tasks.Spawn(async (token CancellationToken) -> {
+            let result = Assert.IsType[NativeResult](direct.Dispatch(ServerShutdown.Method, default(JsonElement), nil, token))
+            let failure = await Assert.ThrowsAsync[InvalidOperationException](() -> result.Response.WaitAsync(watchdog))
+            Assert.Equal(InterfaceStrings.Format("S02-023"), failure.Message)
+        })
+        await worker.Completion.WaitAsync(watchdog)
+        Assert.Equal(RequestShutdownPhase.Running, engine.ShutdownPhase)
+        Assert.Empty(host.Calls)
+    }
+
+    @Fact
+    public async func WorkScheduledByHostEventCanShutDownEngineAfterCallbackReturns() Task {
+        let process = ProcessScope(HostScopeFixture.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: ManualTimeProvider())
+        let release = Signal()
+        let scheduled = TaskCompletionSource[Task[bool]](TaskCreationOptions.RunContinuationsAsynchronously)
+        try {
+            Assert.True(engine.HostEvents.TryPost(() -> {
+                scheduled.SetResult(Task.Run[bool](async () -> {
+                    await release.Task.WaitAsync(watchdog)
+                    return await process.ServerShutdownAsync(engine.ServerId).WaitAsync(watchdog)
+                }))
+            }))
+            await engine.HostEvents.DrainPendingAsync(CancellationToken.None).WaitAsync(watchdog)
+            release.SetResult()
+            let shutdown = await scheduled.Task.WaitAsync(watchdog)
+            Assert.True(await shutdown.WaitAsync(watchdog))
+        } finally { let _ = release.TrySetResult() }
+    }
+
+    @Fact
     public async func ShutdownReportsTheFirstFailureInOrdinalOrderAndRetriesUnfinishedSessions() Task {
         let process = ProcessScope(HostScopeFixture.CreateRegistry())
         Assert.True(process.Logging.TryRegisterHostSink())

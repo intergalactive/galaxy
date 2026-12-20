@@ -22,9 +22,7 @@ internal sealed class ServerShutdown {
 
         private async func InvokeAsync(connection ConnectionScope, args JsonElement, token CancellationToken) Task[JsonElement] {
             let engine = connection.Engine
-            if engine.IsInsideWork {
-                throw InvalidOperationException(InterfaceStrings.Format("S02-023"))
-            }
+            CheckReentrancy(connection, engine)
             if let error = RequestAdmission.CheckShutdownCaller(connection) {
                 throw StructuredRequestException(error)
             }
@@ -41,6 +39,18 @@ internal sealed class ServerShutdown {
             let attempt = await engine.Shutdown.SelectAsync(nil, waitToken).ConfigureAwait(false)
             await attempt.Completion.WaitAsync(waitToken).ConfigureAwait(false)
             return JsonSerializer.SerializeToElement(RuntimeShutdownResult(), RpcJsonContext.Default.RuntimeShutdownResult)
+        }
+
+        private func CheckReentrancy(connection ConnectionScope, engine EngineScope) {
+            if engine.IsInsideWork { RejectReentrantShutdown() }
+            if connection.IsDirect {
+                try { engine.RequireExternalShutdownCaller() }
+                catch (InvalidOperationException) { RejectReentrantShutdown() }
+            }
+        }
+
+        private func RejectReentrantShutdown() {
+            throw InvalidOperationException(InterfaceStrings.Format("S02-023"))
         }
 
         private async func AuthorizeAsync(connection ConnectionScope, waitToken CancellationToken) Task {

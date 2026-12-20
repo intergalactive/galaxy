@@ -18,11 +18,12 @@ internal class SdkClientConnection {
     private let drain Lazy[Task]
     private let cleanup Lazy[Task]
     private let engine Task
-    private let stopSerial SemaphoreSlim = SemaphoreSlim(1)
+    private let stopGate object = Object()
+    private var stopAttempt SdkConnectionStop?
     private var rpcStopped bool
     internal prop Rpc SdkRpcRequests { get; }
     internal let Exit Task[int32]
-    internal prop StartupInterrupted bool -> Exit.IsCompleted || Rpc.Termination.IsCompleted
+    internal prop StartupInterrupted bool -> child.TryGetExitCode() != nil || Exit.IsCompleted || Rpc.Termination.IsCompleted
     internal prop HasExited bool {
         get {
             try { return child.TryGetExitCode() != nil }
@@ -42,7 +43,7 @@ internal class SdkClientConnection {
             framing == RuntimeFraming.Ndjson ? FramingKind.Ndjson : FramingKind.ContentLength),
             dispatch, logger: logger, notify: notify, childExited: () -> HasExited)
         diagnostics = SdkStderrDiagnostics(echo)
-        stderr = SdkStderrPump(child.Error, diagnostics.CaptureAndEchoAsync, clock, logger)
+        stderr = SdkStderrPump(child.Error, diagnostics.EchoAsync, clock, logger, diagnostics.Capture)
         drain = Lazy[Task](stderr.FinishAtExitAsync)
         cleanup = Lazy[Task](DisposeConnectionAsync)
         Exit = child.WatchExit()
@@ -73,11 +74,13 @@ internal class SdkClientConnection {
         token.ThrowIfCancellationRequested()
         // The child's stdio EOF and native process exit are independent signals.
         // Briefly arbitrate a transport failure so a launch refusal can report stderr.
-        if Rpc.Termination.IsCompleted && !Exit.IsCompleted {
+        var exited = child.TryGetExitCode()
+        if exited == nil && Rpc.Termination.IsCompleted && !Exit.IsCompleted {
             await ArbitrateExitAsync(token).ConfigureAwait(false)
+            exited = child.TryGetExitCode()
         }
         let closed = Rpc.Termination.IsCompleted
-        let exited = closed || Exit.IsCompleted ? child.TryGetExitCode() : nil
+        if exited == nil && (closed || Exit.IsCompleted) { exited = child.TryGetExitCode() }
         if let code = exited {
             let _ = await CaptureFailureAsync(drain.Value).ConfigureAwait(false)
             let message = SdkErrorMessages.RuntimeExited(code)
@@ -88,18 +91,39 @@ internal class SdkClientConnection {
         if Exit.IsFaulted { let _ = await Exit.ConfigureAwait(false) }
     }
 
-    internal async func StopAsync() Task {
-        await stopSerial.WaitAsync().ConfigureAwait(false)
-        let failure = await CaptureFailureAsync(StopAttemptAsync()).ConfigureAwait(false)
-        let _ = stopSerial.Release()
-        failure?.Throw()
+    internal func StopAsync() Task -> ClaimStop().Completion
+
+    internal func ClaimStop() SdkConnectionStop {
+        lock stopGate {
+            let current = stopAttempt
+            if current != nil && !current.Completion.IsCompleted { return current }
+            let next = SdkConnectionStop(StopAttemptAsync)
+            stopAttempt = next
+            return next
+        }
     }
 
     internal async func DrainOutputAtExitAsync() Task {
+        Observe(drain.Value)
         Rpc.SuppressWrites()
         let termination Task = Rpc.Termination
         let _ = await CaptureFailureAsync(termination.WaitAsync(
             TimeSpan.FromMilliseconds(SdkTimeouts.StdoutExitDrainMilliseconds), clock)).ConfigureAwait(false)
+    }
+
+    internal class SdkConnectionStop {
+        internal let Completion Task
+
+        internal init(stop Func[Task]) { Completion = Task.Run(stop) }
+    }
+
+    internal func CompleteStartup() { diagnostics.KeepTailOnly() }
+
+    internal func DescribeLoss(cause Exception?) Exception {
+        let captured = diagnostics.Read()
+        let message = cause?.Message ?? "The runtime connection closed."
+        if captured.Length == 0 && cause != nil { return cause }
+        return GalaxyProtocolException(captured.Length == 0 ? message : message + "\n" + captured, cause)
     }
 
     private async func ArbitrateExitAsync(token CancellationToken) Task {

@@ -33,15 +33,20 @@ needs a single owner for startup, negotiated metadata, and forced teardown.
   exit without reaping first so the PID cannot be reused between the kill
   decision and the signal. Windows observes exit through the process handle.
   At a kill timeout, keep ownership and reject a replacement start until a
-  later stop retries the kill or confirms exit. The client stays in `error`
-  after failed startup until stopped.
+  later stop retries the kill or confirms exit. Overlapping stops share one
+  kill deadline. The client stays in `error` after failed startup until stopped.
 - On observed child exit, suppress further writes and give stdout a separate
   five-second drain so already-flushed replies can settle pending calls. If
-  stdout stays open, fail unresolved calls when that drain ends.
+  stdout stays open, fail unresolved calls when that drain ends. The stdout
+  and stderr deadlines start together, and cleanup joins the active stderr drain.
 - Buffer startup stderr without a size cap and echo it with a
-  `[galaxy-runtime]` prefix on each line. The 8 KiB tail limit is for
-  readiness-timeout diagnostics, not the startup exit error. Preserve Unix
-  signal exits as `128 + signal`.
+  `[galaxy-runtime]` prefix on each line. The echo queue has four slots and
+  never blocks diagnostic capture. At readiness, release the full startup
+  buffer and keep the last 8 KiB for loss diagnostics, matching the defined
+  recovery tail size rather than filling a spec gap. This limit does not
+  apply to the startup exit error.
+  Probe native exit before accepting a reply and again at the readiness fence.
+  Preserve Unix signal exits as `128 + signal`.
 - Treat missing features as no optional capabilities and leave absent
   configuration or digest unknown. Reject unsupported negotiated encoding
   and treat a non-integer protocol version as not reported.
@@ -60,6 +65,9 @@ generic connection error and could misreport a live child.
   unconfirmed.
 - Cancellation of a shared `StartAsync()` wait is caller-local. It does not
   cancel startup for another caller.
+- Stderr echo backpressure is unspecified. Drop echo chunks when the queue
+  is full so a blocked SDK stderr sink cannot stall the child. Diagnostic
+  capture is unaffected by echo drops.
 
 ## Consequences
 

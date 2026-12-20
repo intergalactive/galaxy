@@ -7,9 +7,11 @@ import System.Threading
 import System.Threading.Tasks
 
 internal class SdkStderrDiagnostics {
-    private let captured MemoryStream = MemoryStream()
+    private let gate object = Object()
+    private var startup MemoryStream? = MemoryStream()
+    private let tail []uint8 = [8192]uint8
+    private var tailLength int32
     private let sink Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]
-    private var echoFailed bool
     private var atLineStart bool = true
 
     shared {
@@ -27,27 +29,51 @@ internal class SdkStderrDiagnostics {
     }
 
     internal func Read() string {
-        lock captured {
-            return Encoding.UTF8.GetString(captured.ToArray()).TrimEnd('\r', '\n')
+        lock gate {
+            let text = if let buffer = startup {
+                Encoding.UTF8.GetString(buffer.GetBuffer(), 0, int32(buffer.Length))
+            } else {
+                Encoding.UTF8.GetString(tail, 0, tailLength)
+            }
+            return text.TrimEnd('\r', '\n')
         }
     }
 
-    internal async func CaptureAndEchoAsync(chunk ReadOnlyMemory[uint8], token CancellationToken) ValueTask {
+    internal func KeepTailOnly() {
+        lock gate {
+            if let buffer = startup {
+                let length = int32(buffer.Length)
+                tailLength = Math.Min(length, tail.Length)
+                Array.Copy(buffer.GetBuffer(), length - tailLength, tail, 0, tailLength)
+                startup = nil
+                buffer.Dispose()
+            }
+        }
+    }
+
+    internal func Capture(chunk ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] {
         let bytes = chunk.ToArray()
-        lock captured { captured.Write(bytes, 0, bytes.Length) }
-        if echoFailed { return }
-        let failure = await SdkClientConnection.CaptureFailureAsync(
-            EchoAsync(PrefixLines(bytes), token)).ConfigureAwait(false)
-        echoFailed = failure != nil
+        lock gate {
+            if let buffer = startup { buffer.Write(bytes, 0, bytes.Length) }
+            else {
+                let count = Math.Min(bytes.Length, tail.Length)
+                let keep = Math.Min(tailLength, tail.Length - count)
+                Array.Copy(tail, tailLength - keep, tail, 0, keep)
+                Array.Copy(bytes, bytes.Length - count, tail, keep, count)
+                tailLength = keep + count
+            }
+        }
+        return ReadOnlyMemory[uint8](bytes)
     }
 
-    private async func EchoAsync(bytes ReadOnlyMemory[uint8], token CancellationToken) Task {
-        await sink.Invoke(bytes, token).ConfigureAwait(false)
-    }
+    internal func EchoAsync(bytes ReadOnlyMemory[uint8], token CancellationToken) ValueTask ->
+        sink.Invoke(PrefixLines(bytes), token)
 
-    private func PrefixLines(bytes []uint8) ReadOnlyMemory[uint8] {
+    private func PrefixLines(bytes ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] {
         using let echo = MemoryStream()
-        for value in bytes {
+        let chunk = bytes.Span
+        for var i = 0; i < chunk.Length; i++ {
+            let value = chunk[i]
             if atLineStart { echo.Write(prefix, 0, prefix.Length) }
             echo.WriteByte(value)
             atLineStart = value == 10

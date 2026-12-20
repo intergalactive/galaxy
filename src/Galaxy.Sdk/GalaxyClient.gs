@@ -166,6 +166,7 @@ public class GalaxyClient {
         lock gate {
             if stopping != nil { throw SdkErrorMessages.InitializationInterrupted() }
             if candidate.StartupInterrupted { return false }
+            candidate.CompleteStartup()
             connected = candidate
             owned = candidate
             metadata = negotiated
@@ -214,10 +215,9 @@ public class GalaxyClient {
     private async func MonitorConnectionAsync(candidate SdkClientConnection, attempt SdkStartAttempt) Task {
         let cause = await ReadLossAsync(candidate).ConfigureAwait(false)
         if !BeginLoss(attempt) { return }
-        let exited = candidate.HasExited
-        if exited { candidate.Rpc.SuppressWrites() }
+        let output = candidate.HasExited ? candidate.DrainOutputAtExitAsync() : Task.CompletedTask
         CancelInitialization(attempt.Lifetime)
-        if exited { await candidate.DrainOutputAtExitAsync().ConfigureAwait(false) }
+        await output.ConfigureAwait(false)
         let failure = await SdkClientConnection.CaptureFailureAsync(candidate.StopAsync()).ConfigureAwait(false)
         PublishLoss(candidate, attempt, cause ?? failure?.SourceException)
     }
@@ -238,7 +238,7 @@ public class GalaxyClient {
                 lock gate {
                     if stopping != nil || epoch != attempt.Epoch || state != GalaxyClientState.Recovering { return }
                 }
-                try { supervisor.OnUnexpectedConnectionLoss(cause ?? GalaxyProtocolException("The runtime connection closed.")) }
+                try { supervisor.OnUnexpectedConnectionLoss(candidate.DescribeLoss(cause)) }
                 catch (Exception) { }
             }
         }
@@ -246,7 +246,7 @@ public class GalaxyClient {
 
     public func ForceStopAsync(cancellationToken CancellationToken = default(CancellationToken)) Task {
         var stop SdkStopAttempt
-        var candidate SdkClientConnection?
+        var connectionStop SdkConnectionStop?
         var attempt SdkStartAttempt?
         var source CancellationTokenSource?
         lock gate {
@@ -255,14 +255,14 @@ public class GalaxyClient {
             stopping = stop
             activeEpoch = 0
             source = lifetime
-            candidate = owned
+            connectionStop = owned?.ClaimStop()
             attempt = starting
         }
-        stop.Worker = ForceStopCoreAsync(stop.Completion, candidate, attempt, source)
+        stop.Worker = ForceStopCoreAsync(stop.Completion, connectionStop, attempt, source)
         return WaitForCaller(stop.Completion.Task, cancellationToken)
     }
 
-    private async func ForceStopCoreAsync(completion TaskCompletionSource[bool], candidate SdkClientConnection?,
+    private async func ForceStopCoreAsync(completion TaskCompletionSource[bool], connectionStop SdkConnectionStop?,
                                          attempt SdkStartAttempt?, source CancellationTokenSource?) Task {
         CancelInitialization(source)
         var failure = CancelRecovery()
@@ -270,8 +270,8 @@ public class GalaxyClient {
             let _ = await SdkClientConnection.CaptureFailureAsync(attempt.Completion.Task).ConfigureAwait(false)
             failure ??= attempt.CleanupError
         }
-        if candidate != nil {
-            let stopFailure = await SdkClientConnection.CaptureFailureAsync(candidate.StopAsync()).ConfigureAwait(false)
+        if connectionStop != nil {
+            let stopFailure = await SdkClientConnection.CaptureFailureAsync(connectionStop.Completion).ConfigureAwait(false)
             failure = stopFailure?.SourceException ?? failure
         }
         CompleteStop(completion, failure)

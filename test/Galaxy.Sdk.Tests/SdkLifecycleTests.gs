@@ -133,6 +133,27 @@ public class SdkLifecycleTests {
         Assert.Equal(0, peer.Kills)
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func SuccessfulReplyCannotHideNativeExitBeforeEitherNotification(exitAtFence bool) Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer(diagnostics: "exited after replying\n")
+        let exit Action = () -> peer.Exit(17, signal: false, close: false)
+        let log = LifecycleLog(exitAtFence ? exit : nil)
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, ManualTimeProvider(),
+            logger: log, spawn: () -> peer)
+        let start = client.StartAsync()
+        let _ = await peer.ReadAsync()
+        if !exitAtFence { exit.Invoke() }
+        Assert.False(peer.Exited.Task.IsCompleted)
+        await peer.ReplyAsync("{\"ok\":true,\"protocolVersion\":1,\"contractDigest\":\"different\"}")
+        let error = await Assert.ThrowsAsync[GalaxyStartupException](() -> start)
+        Assert.Equal(SdkErrorMessages.RuntimeExited(17) + "\nexited after replying", error.Message)
+        Assert.Equal(GalaxyClientState.Error, client.State)
+        Assert.Equal(0, peer.Kills)
+    }
+
     @Fact
     public async func ExitDrainsAnAlreadyWrittenReplyBeforeClosingPendingCalls() Task {
         using let data = SdkPrivateDirectory()
@@ -156,18 +177,38 @@ public class SdkLifecycleTests {
     @Fact
     public async func ExitFailsAnUnresolvedCallAtTheStdoutDrainDeadline() Task {
         using let data = SdkPrivateDirectory()
-        let peer = LifecyclePeer()
+        let stderr = PumpStream(true)
+        let peer = LifecyclePeer(stderr: stderr)
         let clock = LifecycleClock(SdkTimeouts.StdoutExitDrainMilliseconds)
         let client = Client(data, peer, clock)
         await ConnectAsync(client, peer)
         let call = client.PingAsync()
         let _ = await peer.ReadAsync()
         peer.Exit(0, close: false)
-        await clock.Armed.Task
+        await stderr.ReadEntered.Task
+        await clock.BothArmed.Task
         Assert.False(call.IsCompleted)
         clock.Advance(SdkTimeouts.StdoutExitDrainMilliseconds)
         let _ = await Assert.ThrowsAsync[GalaxyProtocolException](() -> call)
+        await stderr.Disposed.Task
         await client.ForceStopAsync()
+    }
+
+    @Fact
+    public async func ForceStopJoinsTheKillAlreadyInProgressAfterTransportLoss() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer(survivesKill: true)
+        let clock = LifecycleClock(SdkTimeouts.KilledProcessExitMilliseconds)
+        let client = Client(data, peer, clock)
+        await ConnectAsync(client, peer)
+        peer.CloseOutput()
+        await clock.Armed.Task
+        let stop = client.ForceStopAsync()
+        clock.Advance(SdkTimeouts.KilledProcessExitMilliseconds)
+        let _ = await Assert.ThrowsAsync[TimeoutException](() -> stop)
+        Assert.Equal(1, peer.Kills)
+        await client.ForceStopAsync()
+        Assert.Equal(2, peer.Kills)
     }
 
     @Fact
@@ -365,13 +406,13 @@ internal class LifecyclePeer : ISdkStdioChild {
     public prop Output Stream { get; }
     public prop Error Stream { get; }
 
-    internal init(survivesKill bool = false, diagnostics string = "", holdReply bool = false) {
+    internal init(survivesKill bool = false, diagnostics string = "", holdReply bool = false, stderr Stream? = nil) {
         this.survivesKill = survivesKill
         Input = fromSdk.Writer.AsStream()
         let stream = toSdk.Reader.AsStream()
         ReplyGate = holdReply ? LifecycleReadGate(stream) : nil
         Output = ReplyGate ?? stream
-        Error = MemoryStream(Encoding.UTF8.GetBytes(diagnostics))
+        Error = stderr ?? MemoryStream(Encoding.UTF8.GetBytes(diagnostics))
         wire = SdkJsonTransport(fromSdk.Reader, toSdk.Writer, FramingKind.ContentLength)
     }
 
@@ -455,24 +496,35 @@ internal class LifecyclePeer : ISdkStdioChild {
 internal class LifecycleClock : TimeProvider {
     private let clock ManualTimeProvider = ManualTimeProvider()
     private let watched TimeSpan
+    private var armedCount int32
     internal let Armed TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+    internal let BothArmed TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
 
     internal init(milliseconds int32) { watched = TimeSpan.FromMilliseconds(milliseconds) }
     public override func GetUtcNow() DateTimeOffset -> clock.GetUtcNow()
     public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
         let timer = clock.CreateTimer(callback, state, dueTime, period)
-        if dueTime == watched { let _ = Armed.TrySetResult(true) }
+        if dueTime == watched {
+            let count = Interlocked.Increment(ref armedCount)
+            if count == 1 { let _ = Armed.TrySetResult(true) }
+            if count == 2 { let _ = BothArmed.TrySetResult(true) }
+        }
         return timer
     }
     internal func Advance(milliseconds int32) { clock.Advance(TimeSpan.FromMilliseconds(milliseconds)) }
 }
 
 internal class LifecycleLog : ILogger {
+    private let mismatch Action?
     internal prop Mismatches int32 { get; private set; }
+    internal init(mismatch Action? = nil) { this.mismatch = mismatch }
     public func BeginScope[TState](state TState) IDisposable? -> nil
     public func IsEnabled(level LogLevel) bool -> true
     public func Log[TState](level LogLevel, eventId EventId, state TState, error Exception?, format Func[TState, Exception?, string]) {
-        if level == LogLevel.Information && eventId.Name == "SdkContractDigestMismatch" { Mismatches += 1 }
+        if level == LogLevel.Information && eventId.Name == "SdkContractDigestMismatch" {
+            Mismatches += 1
+            mismatch?.Invoke()
+        }
     }
 }
 

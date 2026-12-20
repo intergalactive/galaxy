@@ -1,14 +1,13 @@
 package Galaxy.Architecture.Tests
 
 import Galaxy.Architecture.Metadata
-import Galaxy.Testing.Common
+import Galaxy.Runtime.Core
 import System
 import System.Collections.Generic
 import System.IO
 import System.Linq
 import System.Reflection
 import System.Reflection.Metadata
-import System.Xml.Linq
 import Xunit
 
 public class RegistrationGuardTests {
@@ -20,28 +19,28 @@ public class RegistrationGuardTests {
     private let exceptions Dictionary[Binding, string] = Dictionary[Binding, string]()
     private let registryType string = "[Galaxy.Runtime.Core]Galaxy.Runtime.Core.SeamRegistry"
     private let wireContract string = "[Galaxy.Runtime.Core]Galaxy.Runtime.Core.INativeHandlerRegistrar"
+    private let hookMarker string = "[Galaxy.Runtime.Core]Galaxy.Runtime.Core.IFeatureHook"
+    private let flagMixin string = "[Galaxy.Runtime.Core]Galaxy.Runtime.Core.IFeatureFlagConsumer"
 
     @Fact
     public func EveryProductHookIsRegisteredOrExplicitlyExempted() {
         let types = Dictionary[string, ProductType](StringComparer.Ordinal)
         let assemblies = List[ManagedAssembly]()
         try {
-            let source = Path.Combine(RepoPaths.FindRepoRoot(), "src")
-            for path in Directory.EnumerateFiles(source, "*.gsproj", SearchOption.AllDirectories) {
-                let name = XDocument.Load(path).Descendants("AssemblyName").LastOrDefault()?.Value
-                    ?? Path.GetFileNameWithoutExtension(path)
-                let assembly = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "$name.dll"))
+            let outputs = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "registration-guard-products.txt"))
+            Assert.NotEmpty(outputs)
+            for path in outputs {
+                Assert.True(File.Exists(path), "Expected product assembly is missing: $path.")
+                let assembly = ManagedAssembly(path)
                 assemblies.Add(assembly)
-                Assert.Equal(name, assembly.Name)
-                for handle in assembly.Metadata.TypeDefinitions {
-                    let definition = assembly.Metadata.GetTypeDefinition(handle)
-                    types.Add(TypeKey(assembly, handle), ProductType(assembly, definition))
-                }
+                IndexTypes(assembly, types)
             }
 
             let slots = ReadSlots(types[registryType])
             let contracts = HashSet[string](slots.Values.Select(slot -> slot.Contract), StringComparer.Ordinal)
-            CheckCoreContracts(types, contracts)
+            let missing = MissingCoreContracts(types, contracts, "Galaxy.Runtime.Core")
+            Assert.True(missing.Count == 0, "Core seams without registry slots: ${string.Join(", ", missing)}.")
+            let _ = contracts.Remove(wireContract)
             let singleSeams = HashSet[string](slots.Values.Where(slot -> slot.IsSingle).Select(slot -> slot.Contract), StringComparer.Ordinal)
             let required = HashSet[Binding]()
             let inherited = Dictionary[string, HashSet[string]](StringComparer.Ordinal)
@@ -49,15 +48,14 @@ public class RegistrationGuardTests {
                 if (entry.Value.Definition.Attributes & (TypeAttributes.Abstract | TypeAttributes.Interface)) != 0 {
                     continue
                 }
-                for contract in ImplementedSeams(entry.Key, types, contracts, inherited) {
+                for contract in MatchingContracts(entry.Key, types, contracts, inherited) {
                     let _ = required.Add(Binding(contract, entry.Key))
                 }
             }
 
             let registered = List[Binding]()
             let catalogType = types["[Galaxy.Runtime]Galaxy.Runtime.FeatureRegistrationCatalog"]
-            let catalog = Assert.Single(catalogType.Definition.GetMethods().Select(handle -> catalogType.Assembly.Metadata.GetMethodDefinition(handle))
-                .Where(method -> catalogType.Assembly.Metadata.GetString(method.Name) == "CreateRegistry"))
+            let catalog = FindMethod(catalogType, "CreateRegistry")
             Assert.Equal(registryType, ReadBody(catalogType.Assembly, catalog, types, slots, registered, 0))
             let errors = Check(required, registered, singleSeams, exceptions)
             Assert.True(errors.Count == 0, string.Join("\n", errors))
@@ -67,6 +65,50 @@ public class RegistrationGuardTests {
             }
         }
     }
+
+    @Theory
+    @InlineData("PassRegistryToConstructor", "SeamRegistry")
+    @InlineData("PassSlotToConstructor", "SessionConstruction")
+    @InlineData("PassSlotToHelper", "SessionConstruction")
+    public func RegistryAndSlotsCannotEscapeCatalogCalls(method string, escaped string) {
+        using let core = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "Galaxy.Runtime.Core.dll"))
+        using let fixture = OpenFixtureAssembly()
+        let types = Dictionary[string, ProductType](StringComparer.Ordinal)
+        IndexTypes(core, types)
+        IndexTypes(fixture, types)
+        let slots = ReadSlots(types[registryType])
+        let catalog = FindMethod(types["[${fixture.Name}]Galaxy.Architecture.Tests.RegistrationGuardFixture"], method)
+        let error = Assert.Throws[InvalidOperationException](() -> ReadBody(fixture, catalog, types, slots, List[Binding](), 0))
+        Assert.Contains("cannot escape an untraced catalog call", error.Message)
+        Assert.Contains(escaped, error.Message)
+    }
+
+    @Fact
+    public func IndirectHookDeclarationNeedsARegistrySlot() {
+        using let core = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "Galaxy.Runtime.Core.dll"))
+        using let fixture = OpenFixtureAssembly()
+        let types = Dictionary[string, ProductType](StringComparer.Ordinal)
+        IndexTypes(core, types)
+        IndexTypes(fixture, types)
+        let seam = "[${fixture.Name}]Galaxy.Architecture.Tests.IIndirectRegistrationGuardSeam"
+        let declaration = types[seam].Definition
+        let directParents = declaration.GetInterfaceImplementations().Select(handle -> TypeKey(fixture, fixture.Metadata.GetInterfaceImplementation(handle).Interface))
+        Assert.Equal([]string{flagMixin}, directParents)
+        Assert.Equal([]string{seam}, MissingCoreContracts(types, HashSet[string](), fixture.Name))
+    }
+
+    private func OpenFixtureAssembly() ManagedAssembly ->
+        ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "Galaxy.Architecture.Tests.dll"))
+
+    private func IndexTypes(assembly ManagedAssembly, types Dictionary[string, ProductType]) {
+        for handle in assembly.Metadata.TypeDefinitions {
+            types.Add(TypeKey(assembly, handle), ProductType(assembly, assembly.Metadata.GetTypeDefinition(handle)))
+        }
+    }
+
+    private func FindMethod(type ProductType, name string) MethodDefinition ->
+        Assert.Single(type.Definition.GetMethods().Select(handle -> type.Assembly.Metadata.GetMethodDefinition(handle))
+            .Where(method -> type.Assembly.Metadata.GetString(method.Name) == name))
 
     @Fact
     public func RegistrationForOneContractDoesNotCoverAnother() {
@@ -164,40 +206,40 @@ public class RegistrationGuardTests {
         return slots
     }
 
-    private func CheckCoreContracts(types Dictionary[string, ProductType], contracts HashSet[string]) {
-        let prefix = "[Galaxy.Runtime.Core]Galaxy.Runtime.Core."
+    private func MissingCoreContracts(types Dictionary[string, ProductType], contracts HashSet[string], coreAssembly string) List[string] {
+        let marker = HashSet[string]([]string{hookMarker}, StringComparer.Ordinal)
+        let inherited = Dictionary[string, HashSet[string]](StringComparer.Ordinal)
+        let missing = List[string]()
         for entry in types {
             let type = entry.Value
-            if type.Assembly.Name != "Galaxy.Runtime.Core" || (type.Definition.Attributes & TypeAttributes.Interface) == 0 ||
-               entry.Key == prefix + "IFeatureFlagConsumer" {
-                continue
-            }
-            for handle in type.Definition.GetInterfaceImplementations() {
-                if TypeKey(type.Assembly, type.Assembly.Metadata.GetInterfaceImplementation(handle).Interface) == prefix + "IFeatureHook" {
-                    Assert.True(contracts.Contains(entry.Key), "Core seam ${entry.Key} has no registry slot.")
-                }
+            if type.Assembly.Name == coreAssembly && (type.Definition.Attributes & TypeAttributes.Interface) != 0 &&
+               entry.Key != hookMarker && entry.Key != flagMixin && !contracts.Contains(entry.Key) &&
+               MatchingContracts(entry.Key, types, marker, inherited).Contains(hookMarker) {
+                missing.Add(entry.Key)
             }
         }
+        missing.Sort(StringComparer.Ordinal)
+        return missing
     }
 
-    private func ImplementedSeams(key string, types Dictionary[string, ProductType], contracts HashSet[string],
-                                  cache Dictionary[string, HashSet[string]]) HashSet[string] {
+    private func MatchingContracts(key string, types Dictionary[string, ProductType], contracts HashSet[string],
+                                   cache Dictionary[string, HashSet[string]]) HashSet[string] {
         if cache.TryGetValue(key, out let cached) {
             return cached
         }
         let result = HashSet[string](StringComparer.Ordinal)
-        if contracts.Contains(key) && key != wireContract {
+        if contracts.Contains(key) {
             let _ = result.Add(key)
         }
         if types.TryGetValue(key, out let type) {
             let metadata = type.Assembly.Metadata
             for handle in type.Definition.GetInterfaceImplementations() {
                 let parent = TypeKey(type.Assembly, metadata.GetInterfaceImplementation(handle).Interface)
-                result.UnionWith(ImplementedSeams(parent, types, contracts, cache))
+                result.UnionWith(MatchingContracts(parent, types, contracts, cache))
             }
             if !type.Definition.BaseType.IsNil {
                 let parent = TypeKey(type.Assembly, type.Definition.BaseType)
-                result.UnionWith(ImplementedSeams(parent, types, contracts, cache))
+                result.UnionWith(MatchingContracts(parent, types, contracts, cache))
             }
             cache.Add(key, result)
         }
@@ -212,6 +254,14 @@ public class RegistrationGuardTests {
             default: throw InvalidOperationException("Unsupported catalog method token: ${token.Kind}.")
         }
         return TypeKey(assembly, owner)
+    }
+
+    private func RejectEscapingRegistry(stack Stack[string], count int32, slots Dictionary[string, Slot], target string) {
+        for value in stack.Take(count) {
+            if value == registryType || slots.ContainsKey(value) {
+                throw InvalidOperationException("$value cannot escape an untraced catalog call to $target.")
+            }
+        }
     }
 
     // Deliberately interpret only the straight-line catalog and parameterless provider factories.
@@ -249,6 +299,7 @@ public class RegistrationGuardTests {
                     ?? throw InvalidOperationException("Unresolved catalog call in $context.")
                 let owner = MethodOwner(assembly, instruction.Token)
                 if op == ILOpCode.Newobj {
+                    RejectEscapingRegistry(stack, call.PopCount, slots, call.Target.FullKey())
                     for _ in 0 ... call.PopCount {
                         let _ = stack.Pop()
                     }
@@ -270,6 +321,7 @@ public class RegistrationGuardTests {
                     Assert.True(depth == 0 && !built, "Expected a single Build in the catalog.")
                     built = true
                 } else {
+                    RejectEscapingRegistry(stack, call.PopCount, slots, call.Target.FullKey())
                     Assert.True(op == ILOpCode.Call && call.PopCount == 0 && call.PushesResult, "Unsupported catalog call ${call.Target.FullKey()} in $context.")
                     let factoryType = types[owner]
                     let factoryNames = UninstantiatedTypeNames(factoryType.Assembly)
@@ -289,5 +341,41 @@ public class RegistrationGuardTests {
             }
         }
         throw InvalidOperationException("No return in $context.")
+    }
+}
+
+internal interface IIndirectRegistrationGuardSeam : IFeatureFlagConsumer { }
+
+internal shared class RegistrationGuardFixture {
+    internal func PassRegistryToConstructor() SeamRegistry {
+        let registry = SeamRegistry()
+        let hooks = DuplicateHook(registry)
+        registry.SessionConstruction.Register(hooks)
+        registry.Build()
+        return registry
+    }
+
+    internal func PassSlotToConstructor() SeamRegistry {
+        let registry = SeamRegistry()
+        let hooks = DuplicateHook(registry.SessionConstruction)
+        registry.SessionConstruction.Register(hooks)
+        registry.Build()
+        return registry
+    }
+
+    internal func PassSlotToHelper() SeamRegistry {
+        let registry = SeamRegistry()
+        let hooks = MakeHook(registry.SessionConstruction)
+        registry.SessionConstruction.Register(hooks)
+        registry.Build()
+        return registry
+    }
+
+    private func MakeHook(slot SingleRequired[ISessionConstruction]) DuplicateHook -> DuplicateHook(slot)
+
+    private class DuplicateHook : ISessionConstruction {
+        public prop FeatureId string -> "duplicate"
+        internal init(registry SeamRegistry) { registry.SessionConstruction.Register(this) }
+        internal init(slot SingleRequired[ISessionConstruction]) { slot.Register(this) }
     }
 }

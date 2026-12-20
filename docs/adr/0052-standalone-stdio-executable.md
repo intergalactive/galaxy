@@ -61,6 +61,12 @@ initialization and miss Darwin's per-process ceiling.
 
 ## Spec gaps and conservative choices
 
+- No overall host-finalization timeout is specified for stdin EOF, SIGINT,
+  or SIGTERM without a flushed `runtime.shutdown` reply. The 30-second
+  server-shutdown timeout and five-second cancellation drain do not apply
+  to host finalization. A hung finalizer can therefore keep the process
+  alive on these paths. Keep the specified shutdown sequence rather than
+  choosing a cutoff for it.
 - Windows console Close uses a flag-only handler.
   [Windows terminates the process when the console Close callback
   returns](https://learn.microsoft.com/windows/console/handlerroutine#remarks).

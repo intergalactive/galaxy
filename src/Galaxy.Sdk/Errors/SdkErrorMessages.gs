@@ -1,5 +1,6 @@
 package Galaxy.Sdk
 
+import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import System.Collections.Generic
 import System.Globalization
@@ -18,4 +19,18 @@ internal shared class SdkErrorMessages {
 
     internal func S16022(fields IEnumerable[string]) string ->
         InterfaceStrings.Format(StringKeys.S16_022, []StringSlot{StringSlot("fields", string.Join(", ", fields))})
+
+    internal func ProtocolMismatch(version string?) string {
+        let min = StringSlot("min", Limits.MinimumProtocolVersion.ToString(CultureInfo.InvariantCulture))
+        let max = StringSlot("max", SdkContractInfo.ProtocolVersion.ToString(CultureInfo.InvariantCulture))
+        return version == nil ? InterfaceStrings.Format(StringKeys.S16_007, 1, []StringSlot{min, max}) :
+            InterfaceStrings.Format(StringKeys.S16_007, []StringSlot{min, max, StringSlot("n", version)})
+    }
+
+    internal func RuntimeExited(code int32) string ->
+        InterfaceStrings.Format(StringKeys.S16_024, []StringSlot{StringSlot("n", code.ToString(CultureInfo.InvariantCulture))})
+
+    internal func StartupClosed() GalaxyStartupException -> GalaxyStartupException(InterfaceStrings.Format(StringKeys.S16_008))
+
+    internal func InitializationInterrupted() GalaxyStartupException -> GalaxyStartupException(InterfaceStrings.Format(StringKeys.S16_009))
 }

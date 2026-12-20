@@ -5,11 +5,52 @@ import Galaxy.Sdk
 import Microsoft.Extensions.Logging
 import System
 import System.IO
+import System.IO.Pipelines
+import System.Text
 import System.Threading
 import System.Threading.Tasks
 import Xunit
 
 public class SdkStderrPumpTests {
+    @Fact
+    public async func BlockedEchoDropsOverflowWithoutStallingDiagnosticCapture() Task {
+        let pipe = Pipe(PipeOptions(pauseWriterThreshold: 8192L, resumeWriterThreshold: 4096L))
+        let entered = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let diagnostics = SdkStderrDiagnostics(nil)
+        var echoes = 0
+        let pump = SdkStderrPump(pipe.Reader.AsStream(), (_, _) -> {
+            echoes += 1
+            let _ = entered.TrySetResult(true)
+            return ValueTask(release.Task)
+        }, ManualTimeProvider(), capture: diagnostics.Capture)
+        let first = "first\n"
+        let rest = String('x', 8192 * 8) + "\nlast"
+        try {
+            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(first).AsMemory())
+            await entered.Task
+            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(rest).AsMemory())
+            Assert.Equal(1, echoes)
+        } finally {
+            pipe.Writer.Complete()
+            let _ = release.TrySetResult(true)
+        }
+        await pump.FinishAtExitAsync()
+        Assert.Equal(first + rest, diagnostics.Read())
+        Assert.InRange(echoes, 2, 6)
+    }
+
+    @Fact
+    public func ReadinessReleasesStartupHistoryAndKeepsTheLastEightKiB() {
+        let diagnostics = SdkStderrDiagnostics(nil)
+        let startup = "discarded" + String('a', 8192)
+        let _ = diagnostics.Capture(Encoding.UTF8.GetBytes(startup).AsMemory())
+        Assert.Equal(startup, diagnostics.Read())
+        diagnostics.KeepTailOnly()
+        let _ = diagnostics.Capture(Encoding.UTF8.GetBytes("latest").AsMemory())
+        Assert.Equal(String('a', 8192 - 6) + "latest", diagnostics.Read())
+    }
+
     @Fact
     public async func EofFinishesWithoutWarning() Task {
         let clock = ManualTimeProvider()

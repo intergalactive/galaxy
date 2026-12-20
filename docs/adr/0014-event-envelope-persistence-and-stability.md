@@ -8,8 +8,7 @@
 The session log interleaves public events and internal receipts. A public
 parent chain must survive dropped ephemeral events and redundant prompts.
 Readers also need to accept historical timestamps and UUIDs that a current
-writer would never emit. SDK stability and persistence are separate promises
-(03 §4.1–§4.4, 03 §10.7, and 02 §5.6).
+writer would never emit. SDK stability and persistence are separate promises.
 
 ## Decision
 

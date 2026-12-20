@@ -20,7 +20,10 @@ internal data class WrapperLaunch(Framing FramingKind, WorkingDirectory string?,
                                   Port int32?, Host string)
 
 internal shared class WrapperArguments {
-    internal func Parse(args []string) (WrapperLaunch?, WrapperDiagnostic?) {
+    internal func Parse(args []string) (WrapperLaunch?, WrapperDiagnostic?) -> Parse(args, out _)
+
+    internal func Parse(args []string, out configuration LaunchConfiguration?) (WrapperLaunch?, WrapperDiagnostic?) {
+        configuration = nil
         let launch = List[string]()
         var transports = WrapperTransport.None
         var framingText string? = nil
@@ -96,10 +99,11 @@ internal shared class WrapperArguments {
             if !FramingSelector.TryParse(value, out framing) { return (nil, InvalidFraming(value)) }
         }
 
-        let (_, failure, _) = LaunchArguments.Parse(launch)
+        let (parsed, failure, _) = LaunchArguments.Parse(launch)
         if failure != nil {
             return (nil, WrapperDiagnostic(failure.Id, failure.SlotName, failure.SlotValue))
         }
+        configuration = parsed
         return (WrapperLaunch(framing, workingDirectory, nil, ToArgvJson(launch), port, host), nil)
     }
 

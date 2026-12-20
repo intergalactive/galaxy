@@ -161,8 +161,9 @@ internal shared class WrapperCommand {
             try { Directory.SetCurrentDirectory(directory) }
             catch (error Exception) { return Report(WrapperDiagnostic.WorkingDirectoryFailure(directory, error.Message), stderr) }
         }
+        using let clock = WrapperProbe.CreateClock()
         var signals ProcessSignals
-        try { signals = WrapperProbe.InstallSignals() }
+        try { signals = WrapperProbe.InstallSignals(clock.Clock, plan.Port == nil) }
         catch (Exception) { return Report(WrapperDiagnostic("S01-021"), stderr) }
         using let installed = signals
         let (temp, settingsFailure) = WrapperStartupEnvironment.Start(configuration!!, stderr)
@@ -170,19 +171,21 @@ internal shared class WrapperCommand {
             return Report(WrapperStartupEnvironment.Diagnostic(settingsFailure.Value), stderr)
         }
         using let startupTemp = temp!!
-        using let clock = WrapperProbe.CreateClock()
         let runtime = StandaloneRuntime(RuntimeHost.Process, clock.Clock, stderr ?? Console.Error, connectionToken)
         connectionToken = nil
         let serverId = WrapperProbe.StartHost(runtime, Encoding.UTF8.GetBytes(plan.ArgvJson), knobs.ReadRuntimeProcessFileLogging())
         if serverId == 0U { return Report(WrapperDiagnostic("S01-008"), stderr) }
-        WrapperProbe.HostStarted(RuntimeHost.Process, serverId)
+        WrapperProbe.HostStarted(RuntimeHost.Process, serverId, signals)
         if plan.Port != nil {
-            let tcp = TcpLifetime(runtime, clock.Clock, stderr)
+            let tcp = TcpLifetime(runtime, clock.Clock, stderr, signals)
             let failure = tcp.Run(serverId, plan, plan.Port.Value)
             return if failure == nil { 0 } else { tcp.ReportFailure(failure) }
         }
-        let lifetime = StdioLifetime(runtime, clock.Clock)
+        let lifetime = StdioLifetime(runtime, clock.Clock, signals)
         let failure = lifetime.Run(serverId, plan.Framing)
+        // Windows can terminate the process as soon as the Close callback returns.
+        if signals.CloseCutoff != nil { startupTemp.Dispose() }
+        WrapperProbe.CompleteShutdown(signals)
         return if failure == nil { 0 } else { lifetime.ReportFailure(failure, stderr) }
     }
 

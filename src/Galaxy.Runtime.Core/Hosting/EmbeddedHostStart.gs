@@ -88,6 +88,7 @@ internal shared class EmbeddedHostStart {
                 if root.ValueKind == JsonValueKind.Object {
                     for item in root.EnumerateObject() {
                         if item.Value.ValueKind != JsonValueKind.String { return false }
+                        if windows && !Ascii.IsValid(item.Name.AsSpan()) { return false }
                         let name = EnvironmentSnapshot.CanonicalKey(item.Name, windows)
                         let value = item.Value.GetString()!!
                         if windows {
@@ -118,39 +119,38 @@ internal shared class EmbeddedHostStart {
         let settings = process.PrepareSettings(launch)
         let level = RuntimeLogLevels.Resolve(launch.ExplicitLogLevel, settings.Snapshot.Get("logLevel")?.GetString())
         let logging = process.Logging
-        let staged = StagedHostLogging(level)
-        try {
-            let _ = logging.TryStageStderr(staged, stderr)
-            for key in duplicateKeys {
-                let safeKey = SafeSlot(process, key)
-                logging.EnqueueStartupWarning(staged,
-                    "Warning: Duplicate process environment key '$safeKey'; keeping the ordinal-first spelling.")
-            }
-            if (options & FileLoggingOption) != 0U && level != RuntimeLogLevel.None {
-                try {
-                    if !logging.TryStageFile(staged, data, logDirectory, knobs, clock, createDirectory: standalone) {
-                        throw InvalidOperationException("The process file logger is already configured.")
+        let requested = HostLoggingSettings(level, logDirectory,
+            (options & FileLoggingOption) != 0U && level != RuntimeLogLevel.None)
+        var fileFailure Exception? = nil
+        let engine = process.OpenEngine(launch, clock: clock, environment: environment, runtimeInstanceId: Guid.NewGuid(),
+            prepared: settings, connectionToken: connectionToken, completeLaunch: started -> {
+                started.OwnedStderr = logging.RegisterStderr(stderr)
+                let (effective, failure, published) = logging.CommitHostLogging(requested, data, knobs, clock)
+                fileFailure = failure
+                if !published {
+                    let differences = List[string]()
+                    if requested.Level != effective.Level { differences.Add("--log-level") }
+                    let comparison = if windows { StringComparison.OrdinalIgnoreCase } else { StringComparison.Ordinal }
+                    if !string.Equals(requested.Directory, effective.Directory, comparison) { differences.Add("--log-dir") }
+                    if requested.FileLogging != effective.FileLogging { differences.Add("fileLogging") }
+                    if differences.Count != 0 {
+                        logging.QueueStartDiagnostic(stderr,
+                            "Warning: Using the process logging settings; ignoring differences in ${string.Join(", ", differences)}.")
                     }
-                } catch (error Exception) {
-                    Report(stderr, "S01-027", SafeSlot(process, error.Message), variant: 2, standalone: standalone)
                 }
-            }
-            let instanceId = Guid.NewGuid()
-            let config = LaunchConfiguration(data, launch.ConfigSources, proxyMode: launch.ProxyMode, logLevel: level,
-                logDirectory: logDirectory, offline: launch.Offline, offlineAllowedHosts: launch.OfflineAllowedHosts,
-                fileLoggingEnabled: staged.File != nil)
-            return process.OpenEngine(config, clock: clock, environment: environment, runtimeInstanceId: instanceId,
-                hostLogging: staged, prepared: settings, connectionToken: connectionToken).ServerId
-        } catch (Exception) {
-            let cleanup = logging.AbortHostLoggingAsync(staged)
-            cleanup.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {
-                let fault = cleanup.Exception
-                if fault != nil && !standalone {
-                    Report(stderr, "S01-027", SafeSlot(process, fault.GetBaseException().Message), variant: 3)
-                }
+                return LaunchConfiguration(data, launch.ConfigSources, proxyMode: launch.ProxyMode, logLevel: effective.Level,
+                    logDirectory: effective.Directory, offline: launch.Offline, offlineAllowedHosts: launch.OfflineAllowedHosts,
+                    fileLoggingEnabled: effective.FileLogging)
             })
-            rethrow
+        if fileFailure != nil {
+            Report(stderr, "S01-027", SafeSlot(process, fileFailure.Message), variant: 2, standalone: standalone)
         }
+        for key in duplicateKeys {
+            let safeKey = SafeSlot(process, key)
+            logging.EnqueueStartupWarning(
+                "Warning: Duplicate process environment key '$safeKey'; keeping the ordinal-first spelling.")
+        }
+        return engine.ServerId
     }
 
     private func SafeSlot(process ProcessScope, value string) string {
@@ -170,7 +170,7 @@ internal shared class EmbeddedHostStart {
 
     private func WriteDiagnostic(stderr TextWriter, text string) {
         try {
-            stderr.WriteLine(text)
+            StderrDispatcher.ForWriter(stderr).WriteDiagnosticLine(text)
         } catch (Exception) {
             // A broken caller-owned stderr must not replace the operation's failure sentinel.
         }

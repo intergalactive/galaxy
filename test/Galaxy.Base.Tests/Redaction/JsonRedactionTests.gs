@@ -57,14 +57,18 @@ public class JsonRedactionTests {
     }
 
     @Fact
-    public func EmbeddedJsonSharesTheUnicodeInteriorMatchingGap() {
-        Assert.True(filter.AddClientValues([]string{"41private\n", "20private\n"}))
-        // https://github.com/intergalactive/galaxy/issues/106: an interior
-        // suffix of a Unicode escape is not a decoded match start.
-        for escaped in []string{"\\u0041private\\n", "\\uD83C\\uDF20private\\n"} {
-            let nested = "{\"text\":\"" + escaped + "\"}"
-            Assert.Equal(nested, Extract(filter.RedactJson(Wrap(nested))))
-        }
+    public func EmbeddedJsonRewritesSecondRoundMatchesPerStringValue() {
+        Assert.True(filter.AddClientValues([]string{"private\n"}))
+        let nested = "{\"text\":" + Quote("prefix priv\\u0061te\\\\n suffix") + ",\"other\":\"keep\"}"
+        Assert.Equal("{\"text\":\"prefix ****** suffix\",\"other\":\"keep\"}", Extract(filter.RedactJson(Wrap(nested))))
+    }
+
+    @Fact
+    public func SecondRoundMatchCrossingJsonDelimitersMasksTheOwningString() {
+        using let document = filter.Register("{\"a\":\"s\",\"b\":\"drop\"}")
+        using let leaf = filter.Register("drop")
+        let embedded = "{\"a\":\"\\\\u0073\",\"b\":\"drop\"}"
+        Assert.Equal("******", Extract(filter.RedactJson(Wrap(embedded))))
     }
 
     @Fact
@@ -75,6 +79,14 @@ public class JsonRedactionTests {
         Assert.Equal("******", result.RootElement[0].GetString())
         Assert.Equal("unchanged", result.RootElement[1].GetString())
         Assert.Equal("******", Extract(filter.RedactJson(embedded)))
+    }
+
+    @Fact
+    public func DecodedRewriteCannotHideAnOriginalSerializationMatch() {
+        using let serialized = filter.Register("\\u0041visible")
+        using let other = filter.Register("drop")
+        let json = "{\"text\":\"prefix \\u0041visible drop suffix\"}"
+        Assert.Equal("******", Extract(filter.RedactJson(json)))
     }
 
     @Fact

@@ -29,8 +29,9 @@ transport switches or process lifecycle.
 - This startup snapshot is a narrow exception to
   [ADR-0028](0028-environment-knob-registry.md)'s bulk-read prohibition; the
   architecture check permits only the snapshot's direct call. It confers no
-  new environment-based configuration. Reject Windows override key collisions,
-  use upper-case keys, and select the ordinal-first process spelling while
+  new environment-based configuration. On Windows, reject non-ASCII override
+  names and override key collisions, uppercase only ASCII letters in names,
+  and select the ordinal-first process spelling while
   offering one redacted stderr warning per duplicate key without values
   to the bounded sink. This bypasses the runtime log ceiling and does not
   wait for the writer. Invalid entries are discarded; no variable is copied
@@ -62,7 +63,7 @@ transport switches or process lifecycle.
 
 ## Spec gaps and conservative choices
 
-- Hosting §9.2 says not to create the directory when resolving it but does not
+- Resolving the log directory must not create it. The startup rules do not
   define enabled file logging if that directory is absent. Embedded startup
   keeps file logging enabled without creating directories. Writes cannot
   succeed until the directory exists; existing sink drop accounting applies.
@@ -74,6 +75,9 @@ transport switches or process lifecycle.
   U+FFFD in an inherited entry; strictly decoded JSON overrides preserve it.
   Changes made through native Unix APIs that are not visible to .NET are not
   part of this snapshot.
+- The snapshot does not build shell or MCP child environments. When those
+  paths land, remove Windows secrets on an ASCII uppercase match or, when
+  either name is non-ASCII, on a Unicode simple uppercase match.
 
 ## Alternatives considered
 
@@ -82,3 +86,40 @@ arguments that the host must ignore. Move configuration to environment
 variables: that would let an unrelated caller's settings change paths or
 offline state. Create the log directory on the first write: that would
 violate the embedded directory-ownership requirement.
+
+## Amendment — 2026-12-20
+
+[Issue #142](https://github.com/intergalactive/galaxy/issues/142) and
+[issue #144](https://github.com/intergalactive/galaxy/issues/144) supersede the
+interim log-directory and publication decisions above.
+
+- Resolve and report an absolute log directory without creating it. Launch
+  validation checks non-empty `--log-dir` after `--log-level` (items 11 and 10
+  respectively). Relative paths fail with S01-075; an empty value uses
+  `<data-dir>/logs`.
+- Enabled process file logging creates only the final directory component
+  (`0700` on Unix); its parent must exist. The process logger opens the final
+  component without following links and opens the lock and log relative to
+  that verified handle. If directory creation or file opening fails, or the
+  path is not a directory, emit S01-027 to stderr and continue with
+  `runtimeConfiguration.logging.fileLogging: false`. Disabled file logging
+  creates nothing.
+- A start stages its requested level, resolved directory and file-logging
+  setting without configuring the logger. After successful engine construction,
+  the first start to commit configures and publishes those settings in one
+  serialized step. A failed engine construction publishes nothing. A file
+  setup failure still commits, with file logging off. Later starts use and
+  report the published settings, queue one warning naming any differences to
+  that start's stderr, and do not reset a runtime ceiling change. Warnings use
+  the same serialized writer as normal stderr records, but are best effort:
+  they do not depend on a host keeping its stderr sink open and do not count
+  toward the host's stderr drain. Each record
+  reads the ceiling, file sink and file debug override from one immutable
+  snapshot; runtime ceiling changes replace the snapshot atomically. The
+  process writer remains shared across host shutdowns; shutdown flushes pending
+  file records without stopping the writer.
+- The process logger exposes a shared, once-per-process retention entry point.
+  File logging uses it after opening the process log. A future extension host
+  can use it after opening the first stderr sidecar with file logging off. An
+  unarchived extension sidecar with no owner log uses its own PID and
+  modification time for protection. This amendment adds no sidecar writer.

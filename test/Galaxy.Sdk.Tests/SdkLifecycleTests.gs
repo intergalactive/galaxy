@@ -8,6 +8,7 @@ import Galaxy.Testing.Common
 import Microsoft.Extensions.Logging
 import System
 import System.Collections.Generic
+import System.ComponentModel
 import System.IO
 import System.IO.Pipelines
 import System.Security.AccessControl
@@ -212,6 +213,33 @@ public class SdkLifecycleTests {
         Assert.Equal(0, peer.Kills)
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func NativeProbeFailureReportsUnknownExitAndPreservesCause(atFence bool) Task {
+        using let data = SdkPrivateDirectory()
+        let stderr = Pipe()
+        let peer = LifecyclePeer(stderr: stderr.Reader.AsStream())
+        let clock = LifecycleClock(SdkTimeouts.StderrDrainMilliseconds)
+        let cause = Win32Exception(10, "Child was already reaped.")
+        let failProbe Action = () -> peer.FailNextExitProbe(cause)
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, clock,
+            spawn: () -> peer, beforeReadiness: atFence ? failProbe : nil,
+            stderrEcho: (_, _) -> ValueTask.CompletedTask)
+        let start = client.StartAsync()
+        let _ = await peer.ReadAsync()
+        if !atFence { failProbe.Invoke() }
+        await peer.ReplyAsync("{\"ok\":true,\"protocolVersion\":1}")
+        // Make stderr readable only after the drain starts, so an early error snapshot misses it.
+        await clock.Armed.Task
+        let _ = await stderr.Writer.WriteAsync(Encoding.UTF8.GetBytes("buffered stderr\n"))
+        await stderr.Writer.CompleteAsync()
+        let error = await Assert.ThrowsAsync[GalaxyStartupException](() -> start)
+        let message = InterfaceStrings.Format(StringKeys.S16_024, []StringSlot{StringSlot("n", "-1")})
+        Assert.Equal(message + "\nbuffered stderr", error.Message)
+        Assert.Same(cause, error.InnerException)
+    }
+
     @Fact
     public async func ExitDrainsAnAlreadyWrittenReplyBeforeClosingPendingCalls() Task {
         using let data = SdkPrivateDirectory()
@@ -250,6 +278,32 @@ public class SdkLifecycleTests {
         let _ = await Assert.ThrowsAsync[GalaxyProtocolException](() -> call)
         await stderr.Disposed.Task
         await client.ForceStopAsync()
+    }
+
+    @Fact
+    public async func InvalidContentLengthDispatchesEarlierReplyAndClosesWithoutWriting() Task {
+        using let data = SdkPrivateDirectory()
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        let peer = LifecyclePeer()
+        await using let client = Client(data, peer)
+        await ConnectAsync(client, peer).WaitAsync(deadline.Token)
+        Assert.Equal(GalaxyClientState.Connected, client.State)
+        let delivered = client.CallAsync("ping")
+        let first = (await peer.ReadAsync().AsTask().WaitAsync(deadline.Token))!!
+        let pending = client.CallAsync("status.get")
+        let _ = await peer.ReadAsync().AsTask().WaitAsync(deadline.Token)
+        let writesBeforeFault = peer.Stdin.Writes
+        let id = first.GetProperty("id").GetRawText()
+        let response = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":true}"
+        await peer.SendWireAsync("Content-Length: ${response.Length}\r\n\r\n$response" +
+            "Content-Length: abc\r\n\r\n", deadline.Token)
+
+        Assert.True((await delivered.WaitAsync(deadline.Token)).GetBoolean())
+        let error = await Assert.ThrowsAsync[GalaxyProtocolException](() -> pending.WaitAsync(deadline.Token))
+        Assert.Equal("Invalid Content-Length header.", Assert.IsType[InvalidDataException](error.InnerException).Message)
+        while client.State != GalaxyClientState.Error { await Task.Delay(1, deadline.Token) }
+        Assert.Null(await peer.ReadAsync().AsTask().WaitAsync(deadline.Token))
+        Assert.Equal(writesBeforeFault, peer.Stdin.Writes)
     }
 
     @Fact
@@ -651,6 +705,7 @@ internal class LifecyclePeer : ISdkStdioChild {
     private var error Stream?
     private var outputClosed int32
     private var nativeExit int32 = int32.MinValue
+    private var exitProbeFailure Exception?
     private var exitSignal SdkChildExitSignal?
     internal prop ReplyGate LifecycleReadGate? { get; }
     internal let Exited TaskCompletionSource[int32] = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -684,11 +739,14 @@ internal class LifecyclePeer : ISdkStdioChild {
     }
 
     public func TryGetExitCode() int32? {
+        if let failure = Interlocked.Exchange(ref exitProbeFailure, nil) { throw failure }
         let code = Volatile.Read(in nativeExit)
         if code == int32.MinValue { return nil }
         PublishExit(code)
         return code
     }
+
+    internal func FailNextExitProbe(error Exception) { let _ = Interlocked.Exchange(ref exitProbeFailure, error) }
 
     public func Kill(force bool) {
         Kills += 1
@@ -805,6 +863,10 @@ internal class LifecyclePeer : ISdkStdioChild {
 
     internal async func WriteStdoutAsync(text string) Task {
         let _ = await toSdk.Writer.WriteAsync(Encoding.UTF8.GetBytes(text))
+    }
+
+    internal async func SendWireAsync(bytes string, token CancellationToken) Task {
+        let _ = await toSdk.Writer.WriteAsync(Encoding.ASCII.GetBytes(bytes), token)
     }
 }
 

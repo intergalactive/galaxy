@@ -106,6 +106,7 @@ public shared class InterfaceStrings {
             "", []SlotBinding{SlotBinding("value", "value")}),
         StringEntry("S01-074", "invalid --log-level '<value>'; expected none, error, warn, info, debug or trace",
             "", []SlotBinding{SlotBinding("value", "value")}),
+        StringEntry("S01-075", "--log-dir requires an absolute path"),
         StringEntry("S02-003", "Unhandled method <method>", "", []SlotBinding{SlotBinding("method", "method")}),
         StringEntry("S02-004", "Session not found for sessionId: <id>", "", []SlotBinding{SlotBinding("id", "id")}),
         StringEntry("S02-006", "AUTHENTICATION_FAILED"),

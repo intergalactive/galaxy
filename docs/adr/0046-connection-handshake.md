@@ -5,8 +5,8 @@
 
 ## Context
 
-The protocol (§§5.1, 5.6, 6.1 and 9.1) separates connection state from
-launch configuration and requires an experimental opt-in before a request
+The protocol separates connection state from launch configuration and
+requires an experimental opt-in before a request
 can have side effects. Features describe complete implementations, not merely
 method names in the schema.
 
@@ -60,9 +60,11 @@ would lose redaction when a client disconnected.
 
 ## Consequences and open points
 
-- The specification does not define “look like versions”. Accept dotted
-  numeric versions, optionally with prerelease/build suffixes. Ignore other
-  version strings, but reject wrongly typed identity fields.
+- Accept ASCII dotted numeric versions with at least two components, optionally
+  followed by prerelease and build suffixes. Treat other version strings,
+  `clientInfo: null`, and null identity fields as absent. Reject other
+  non-object identity values or non-string field values. SDKs continue to
+  omit absent identity fields in the canonical request shape.
 - The standalone wrapper does not yet compose a validated launch snapshot
   with a live framed engine. An embedding that has not supplied absolute
   launch paths cannot get a successful handshake; the runtime does not

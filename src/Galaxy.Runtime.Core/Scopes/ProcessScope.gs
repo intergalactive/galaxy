@@ -70,7 +70,7 @@ public class ProcessScope {
                              contract IReadOnlyList[NativeContractRoute]? = nil, clock TimeProvider? = nil,
                              requestHooks RequestPipelineHooks? = nil, captureHostLogs bool = false,
                              environment EnvironmentSnapshot? = nil, runtimeInstanceId Guid? = nil,
-                             hostLogging StagedHostLogging? = nil, prepared EngineSettings? = nil,
+                             completeLaunch Func[EngineScope, LaunchConfiguration]? = nil, prepared EngineSettings? = nil,
                              connectionToken ConnectionToken? = nil) EngineScope {
         ArgumentNullException.ThrowIfNull(launch)
         let settings = prepared ?? PrepareSettings(launch)
@@ -97,13 +97,19 @@ public class ProcessScope {
         var engine EngineScope
         lock gate {
             engine = EngineScope(this, launch, providerGates, router, servers, hosts, engineClock,
-                captureHostLogs, requestHooks, queries, environment, runtimeInstanceId ?? Guid.NewGuid(), hostLogging,
+                captureHostLogs, requestHooks, queries, environment, runtimeInstanceId ?? Guid.NewGuid(), completeLaunch != nil,
                 settings.Resolution, settings.Snapshot, settings.Sources, connectionToken)
-            if hostLogging == nil { engine.IsPublished = true }
+            if completeLaunch == nil { engine.IsPublished = true }
         }
-        if hostLogging != nil {
-            // Reserve IDs during construction, but publish logging without the registry gate.
-            Logging.PublishHostLogging(hostLogging)
+        if completeLaunch != nil {
+            // Reserve IDs during construction, but commit launch settings without the registry gate.
+            try {
+                engine.SetLaunchConfiguration(completeLaunch(engine))
+            } catch (Exception) {
+                engine.SetLaunchConfiguration(launch)
+                engine.Dispose()
+                rethrow
+            }
             lock gate { engine.IsPublished = true }
         }
         return engine

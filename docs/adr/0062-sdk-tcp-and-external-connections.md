@@ -68,3 +68,18 @@ connect either without duplicating RPC framing, dispatch, or lifecycle logic.
 The SDK supports owned and external TCP with Content-Length or NDJSON
 framing. URI connections are plaintext; use only trusted networks.
 WebSocket, Unix domain socket, and named-pipe transport remain follow-ups.
+
+## Amendment — 2026-12-20 ([#179](https://github.com/intergalactive/galaxy/issues/179), [#212](https://github.com/intergalactive/galaxy/issues/212), [#187](https://github.com/intergalactive/galaxy/issues/187))
+
+The 30-second `connect` reply deadline is separate from readiness and transport
+dialing. Owned TCP continues to capture the stdout tail after readiness so
+the handshake timeout can include both output tails. See
+[ADR-0057](0057-sdk-start-and-force-stop.md) for S16-025 and the replacement
+of the interim `-1` exit code with S16-032 or `unknown`, as applicable.
+
+A refused or reset dial before its ten-second cutoff fails immediately with
+S16-033 and the socket error as its cause, without retry. S16-026 is reserved
+for an expired dial deadline. A peer reset or close-wait expiry during stop
+still counts as connection loss, not as a stop error. If the owned child
+survives termination, [ADR-0060](0060-sdk-graceful-stop.md) describes how
+ownership is retained and replacement starts are refused.

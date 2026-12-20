@@ -11,6 +11,7 @@ import System.Threading
 import System.Threading.Tasks
 
 internal class SdkRpcRequests {
+    private let handshakeBudget TimeSpan = TimeSpan.FromMilliseconds(SdkTimeouts.ConnectHandshakeMilliseconds)
     private let transport SdkJsonTransport
     private let clock TimeProvider
     private let serializeRequest Func[SdkOutboundRequest, []uint8]?
@@ -107,7 +108,8 @@ internal class SdkRpcRequests {
     }
 
     internal async func CallAsync(method string, parameters JsonElement?, token CancellationToken,
-                                  timeoutMilliseconds int32 = SdkTimeouts.SendAndWaitMilliseconds) Task[JsonElement] {
+                                  timeoutMilliseconds int32 = SdkTimeouts.SendAndWaitMilliseconds,
+                                  handshake bool = false) Task[JsonElement] {
         token.ThrowIfCancellationRequested()
         let ownedParameters = parameters?.Clone()
         let startedAt = timing == nil ? 0L : SdkDispatchTiming.Start()
@@ -119,17 +121,18 @@ internal class SdkRpcRequests {
             if nextId == int64.MaxValue { throw InvalidOperationException("SDK request IDs exhausted.") }
             nextId += 1L
             let id = nextId
-            call = PendingSdkRequest(id, token)
+            call = PendingSdkRequest(id, token, handshake)
             pending.Add(id, call)
             call.QueuedWrite = Enqueue(RequestWrite(SdkRequestWrite(call, SdkOutboundRequest(id, method, ownedParameters))))
         }
         try {
             using let registration = token.Register(() -> ScheduleCancellation(call))
-            using let timer = clock.CreateTimer(_ -> FailRequest(call, timeoutMilliseconds == SdkTimeouts.SendAndWaitMilliseconds ?
+            using let timer = handshake ? nil : clock.CreateTimer(_ -> FailRequest(call, timeoutMilliseconds == SdkTimeouts.SendAndWaitMilliseconds ?
                 RpcErrors.SendAndWaitTimeout() : TimeoutException("The runtime did not reply to $method before the deadline.")), nil,
                 TimeSpan.FromMilliseconds(timeoutMilliseconds), Timeout.InfiniteTimeSpan)
             return await call.Completion.Task.ConfigureAwait(false)
         } finally {
+            call.HandshakeTimer?.Dispose()
             timing?.Record(startedAt, false)
         }
     }
@@ -187,6 +190,23 @@ internal class SdkRpcRequests {
         let _ = call.Completion.TrySetException(error)
     }
 
+    private func HandshakeExpired(call PendingSdkRequest) bool ->
+        call.HandshakeTimer != nil && clock.GetElapsedTime(call.HandshakeSent) >= handshakeBudget
+
+    private func CheckHandshakeDeadline(call PendingSdkRequest) {
+        lock gate {
+            if !IsPending(call) { return }
+            let remaining = handshakeBudget - clock.GetElapsedTime(call.HandshakeSent)
+            if remaining > TimeSpan.Zero {
+                let _ = call.HandshakeTimer!!.Change(TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds)),
+                    Timeout.InfiniteTimeSpan)
+            } else {
+                let _ = pending.Remove(call.Id)
+                let _ = call.Completion.TrySetException(SdkHandshakeTimeoutException())
+            }
+        }
+    }
+
     private func Close(stop CancellationTokenSource, error Exception, eof bool = false, writeLoss bool = false) bool {
         var remaining List[PendingSdkRequest]
         var activeCallbacks List[SdkInboundCall]
@@ -198,6 +218,7 @@ internal class SdkRpcRequests {
             for call in pending.Values {
                 call.QueuedWrite = nil
                 if WasCancelledBeforeAdmission(call) { let _ = call.Completion.TrySetCanceled(call.Token) }
+                else if HandshakeExpired(call) { let _ = call.Completion.TrySetException(SdkHandshakeTimeoutException()) }
                 else { remaining.Add(call) }
             }
             activeCallbacks = List[SdkInboundCall](callbacks.Values)
@@ -280,7 +301,14 @@ internal class SdkRpcRequests {
                     if let write = request {
                         let call = write.Call
                         if !IsPending(call) || CancelBeforeAdmissionLocked(call) { continue }
-                        if write.Request != nil { call.Admitted = true }
+                        if write.Request != nil {
+                            call.Admitted = true
+                            if call.Handshake {
+                                call.HandshakeSent = clock.GetTimestamp()
+                                call.HandshakeTimer = clock.CreateTimer(_ -> CheckHandshakeDeadline(call), nil,
+                                    handshakeBudget, Timeout.InfiniteTimeSpan)
+                            }
+                        }
                     }
                 }
             }
@@ -474,6 +502,10 @@ internal class SdkRpcRequests {
             if !pending.TryGetValue(response.Key, out let current) || !current.Admitted { return }
             call = current
             let _ = pending.Remove(response.Key)
+            if HandshakeExpired(call) {
+                let _ = call.Completion.TrySetException(SdkHandshakeTimeoutException())
+                return
+            }
         }
         call.Settle(() -> {
             if response.Malformed { throw GalaxyProtocolException("Invalid SDK RPC response.") }
@@ -562,11 +594,17 @@ internal class PendingSdkRequest {
     internal var QueuedWrite LinkedListNode[SdkWireWrite]?
     internal var Admitted bool
     internal var CancelQueued bool
+    internal let Handshake bool
+    internal var HandshakeSent int64
+    internal var HandshakeTimer ITimer?
 
-    internal init(id int64, token CancellationToken) {
+    internal init(id int64, token CancellationToken, handshake bool) {
         Id = id
         Token = token
+        Handshake = handshake
     }
+
+    internal class SdkHandshakeTimeoutException : TimeoutException { }
 
     internal func Settle(read Func[JsonElement]) {
         try { let _ = Completion.TrySetResult(read.Invoke()) }

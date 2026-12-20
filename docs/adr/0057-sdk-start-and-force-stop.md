@@ -80,3 +80,16 @@ Only owned stdio startup is implemented here. Other transports, public
 connection-level registrations, session shutdown, and recovery are follow-up
 work. Scripted peers exercise handshake and lifecycle races; the built
 runtime verifies stdio interoperability and launch refusal.
+
+## Amendment — 2026-12-20 ([#179](https://github.com/intergalactive/galaxy/issues/179), [#212](https://github.com/intergalactive/galaxy/issues/212))
+
+The `connect` handshake now has its own 30-second budget on every connection
+kind, starting when the writer sends `connect`. The SDK clock determines if
+the reply arrived before the cutoff, even if the timer is late. Expiry reports
+S16-025, the startup timeout also used for missing readiness, and appends the
+last 8 KiB of each nonempty output stream for an owned child. Failed startup
+still uses forced cleanup. Other requests keep their existing budgets.
+
+Spawn failure or loss of the process handle before a confirmed exit reports
+S16-032 with the underlying error as its cause. When the SDK confirms exit
+but cannot read the code, S16-024 reports `unknown` and retains the cause.

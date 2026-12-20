@@ -2,6 +2,7 @@ package Galaxy.Sdk
 
 internal shared class SdkTimeouts {
     internal const SendAndWaitMilliseconds int32 = 60000
+    internal const ConnectHandshakeMilliseconds int32 = 30000
     internal const ReadinessLineMilliseconds int32 = 30000
     internal const TransportConnectMilliseconds int32 = 10000
     internal const StderrDrainMilliseconds int32 = 5000

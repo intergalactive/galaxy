@@ -59,3 +59,10 @@ also treats stdin EOF as a shutdown request
 
 Only owned stdio is implemented. Socket shutdown, embedded-host teardown,
 session-specific cleanup, and automatic recovery remain follow-ups.
+
+## Amendment — 2026-12-20 ([#187](https://github.com/intergalactive/galaxy/issues/187))
+
+A kill timeout leaves the client disconnected but still responsible for the
+child. A replacement `start()` fails before spawning with S16-034. A later
+`stop()` or `forceStop()` confirms exit or retries termination, releasing
+ownership only once exit is confirmed. A new start can then proceed.

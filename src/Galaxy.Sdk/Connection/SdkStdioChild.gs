@@ -23,9 +23,9 @@ internal class SdkStdioChild : ISdkStdioChild {
     public func TakeError() Stream -> Interlocked.Exchange(ref error, nil) ??
         throw InvalidOperationException("The runtime stderr stream is no longer owned by the child.")
     internal prop StopFailure Exception? -> stopFailure
-    public func WatchExit(signal SdkChildExitSignal? = nil) Task[int32] ->
+    public func WatchExit(signal SdkChildExitSignal? = nil) Task[SdkObservedExit] ->
         (lifetime ??= SdkChildExit(Id, process, signal)).Completion
-    public func TryGetExitCode() int32? -> lifetime!!.TryGetExitCode()
+    public func ProbeExit() SdkObservedExit? -> lifetime!!.ProbeExit()
     public func Kill(force bool) { lifetime!!.Kill(force) }
 
     private init(id int32, input Stream, output Stream, error Stream, process SafeFileHandle?) {

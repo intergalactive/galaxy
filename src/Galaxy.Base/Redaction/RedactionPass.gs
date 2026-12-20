@@ -367,7 +367,7 @@ internal class RedactionPass {
     }
 
     internal func Run(index MatcherSnapshot?, text string, boundary int32, limit MatchBudget?,
-            literalHits List[StreamMatch]? = nil, offset int64 = 0, preceding char = char(0),
+            literalHits List[RegisteredMatch]? = nil, offset int64 = 0, preceding char = char(0),
             proxyText string? = nil, proxyOffset int32 = 0, scanTokens bool = true) string {
         cut = boundary
         atInputStart = offset == 0

@@ -347,33 +347,22 @@ public class StreamingTests {
     }
 
     @Fact
-    public func EscapedClientMatchesCanStartAtEitherBackslashParity() {
-        for secret in []string{"🌠-secret", "\\🌠-secret"} {
-            let filter = RedactionFilter(TimeProvider.System)
-            Assert.True(filter.AddClientValues([]string{secret}))
-            let spelling = JsonEncodedText.Encode(secret).ToString()
-            Assert.Contains("\\uD83C\\uDF20", spelling, StringComparison.OrdinalIgnoreCase)
-            let notRecursive = "\\u005cuD83C\\uDF20-secret"
-            Assert.Equal(notRecursive, filter.Redact(notRecursive))
-            for lead in []string{"", "\\", "\\\\", "\\u005c"} {
-                for split in []int32{1, 2, 5, 8, 11} {
-                    let prefix = String('.', 8192 - split)
-                    let suffix = "!end"
-                    let expected = prefix + lead + "******" + suffix
-                    Assert.Equal(expected, filter.Redact(prefix + lead + spelling + suffix))
-                    using let output = StringWriter()
-                    using let stream = filter.CreateStream(output)
-                    stream.Write(prefix)
-                    for c in lead + spelling {
-                        stream.Write(String(c, 1))
-                    }
-                    Assert.StartsWith(prefix.Substring(0, prefix.Length - 192), output.ToString())
-                    stream.Write(suffix)
-                    stream.Complete()
-                    Assert.Equal(expected, output.ToString())
-                }
-            }
+    public func SecondRoundMapsMixedSpellingsAndSurrogatePairsAcrossWrites() {
+        let filter = RedactionFilter(TimeProvider.System)
+        Assert.True(filter.AddClientValues([]string{"Secr\t/🌠"}))
+        let spelling = "S\\u0065c\\u005cu0072\\\\t\\u005c/\\\\ud83c\\u005cuDf20"
+        let prefix = String('.', 8187)
+        let expected = prefix + "******!end"
+        Assert.Equal(expected, filter.Redact(prefix + spelling + "!end"))
+        using let output = StringWriter()
+        using let stream = filter.CreateStream(output)
+        stream.Write(prefix)
+        for c in spelling {
+            stream.Write(String(c, 1))
         }
+        stream.Write("!end")
+        stream.Complete()
+        Assert.Equal(expected, output.ToString())
     }
 
     @Fact
@@ -398,52 +387,47 @@ public class StreamingTests {
     }
 
     @Fact
-    public func OddAlignedMatchDisplacedByLaterBackslashRunIsARecordedGap() {
+    public func SecondRoundKeepsLongMatchesAcrossMultipleDrains() {
         let filter = RedactionFilter(TimeProvider.System)
         let body = String('p', 8192 - 12)
-        Assert.True(filter.AddClientValues([]string{"\nA\\u0042/end" + body, "B/end"}))
+        let secret = "\nA\\u0042/end" + body
+        Assert.True(filter.AddClientValues([]string{secret, "B/end"}))
+        let spelling = JsonEncodedText.Encode(JsonEncodedText.Encode(secret).ToString()).ToString()
         let prefix = String('.', 8187)
-        let collision = "\\\\nA\\\\"
         let unrelated = String('.', 8192)
-        let trailing = "u0042/end" + body + unrelated
-        // https://github.com/intergalactive/galaxy/issues/106: the second
-        // run re-anchors the alternate before the odd-aligned match finishes.
-        // Only the independently matched B/end spelling is masked.
-        let expected = prefix + "\\\\nA\\******" + body + unrelated
-        Assert.Equal(expected, filter.Redact(prefix + collision + trailing))
+        let expected = prefix + "******" + unrelated
+        Assert.Equal(expected, filter.Redact(prefix + spelling + unrelated))
         using let output = StringWriter()
         using let stream = filter.CreateStream(output)
-        stream.Write(prefix + collision)
-        stream.Write(trailing)
-        Assert.StartsWith(prefix + "\\\\nA\\******" + body + String('.', 1024), output.ToString())
+        stream.Write(prefix + spelling.Substring(0, 10))
+        stream.Write(spelling.Substring(10) + unrelated)
         stream.Complete()
         Assert.Equal(expected, output.ToString())
     }
 
     @Fact
-    public func MatchesStartingInsideUnicodeEscapesAreARecordedGap() {
+    public func MalformedEscapesArePreservedInTheDecodedRoundsIncludingAtEnd() {
         let filter = RedactionFilter(TimeProvider.System)
-        Assert.True(filter.AddClientValues([]string{"41private\n", "20private\n"}))
-        // https://github.com/intergalactive/galaxy/issues/106: the decoder
-        // does not restart inside the hex digits of a Unicode escape.
-        for retained in []string{"\\u00", "\\uD83C\\uDF"} {
-            let ending = if retained.EndsWith("DF", StringComparison.Ordinal) { "20" } else { "41" }
-            let secret = ending + "private\\n"
-            for split in []int32{1, 3, 5, 9} {
-                let prefix = String('.', 8192 - split)
-                let expected = prefix + retained + secret + "!end"
-                Assert.Equal(expected, filter.Redact(prefix + retained + secret + "!end"))
-                using let output = StringWriter()
-                using let stream = filter.CreateStream(output)
-                stream.Write(prefix)
-                for c in retained + secret {
-                    stream.Write(String(c, 1))
-                }
-                stream.Write("!end")
-                stream.Complete()
-                Assert.Equal(expected, output.ToString())
-            }
-        }
+        Assert.True(filter.AddClientValues([]string{"start\n\\q/end", "done\t\\u12"}))
+        // The ! proves the second Unicode escape malformed without being
+        // part of the match. The final escape stays pending until completion.
+        let input = "start\\n\\q\\/end done\\\\t\\\\u12! done\\\\t\\\\u12"
+        Assert.Equal("****** ******! ******", filter.Redact(input))
+        using let output = StringWriter()
+        using let stream = filter.CreateStream(output)
+        stream.Write(input.Substring(0, input.Length - 2))
+        stream.Write("12")
+        stream.Complete()
+        Assert.Equal("****** ******! ******", output.ToString())
+    }
+
+    @Fact
+    public func MatchesStartingInsideUnicodeEscapesAreNotRequired() {
+        let filter = RedactionFilter(TimeProvider.System)
+        Assert.True(filter.AddClientValues([]string{"41private\n"}))
+        // #106: neither decoded view starts a match inside the hex digits.
+        let text = "\\u0041private\\n"
+        Assert.Equal(text, filter.Redact(text))
     }
 
     @Fact
@@ -469,17 +453,17 @@ public class StreamingTests {
     }
 
     @Fact
-    public func PendingAlternateKeepsItsActivationAcrossCompaction() {
+    public func PendingSecondRoundKeepsItsActivationAcrossCompaction() {
         let filter = RedactionFilter(TimeProvider.System)
         Assert.True(filter.AddClientValues([]string{"🌠-old"}))
-        let spelling = "\\uD83C\\uDF20"
+        let spelling = "\\\\uD83C\\\\uDF20"
         using let output = StringWriter()
         using let stream = filter.CreateStream(output)
         stream.Write("\\\\uD8")
         Assert.True(filter.AddClientValues([]string{"🌠-new"}))
-        stream.Write("3C\\uDF20-new \\" + spelling + "-old \\" + spelling + "-new")
+        stream.Write("3C\\\\uDF20-new " + spelling + "-old " + spelling + "-new")
         stream.Complete()
-        Assert.Equal("\\" + spelling + "-new \\****** \\******", output.ToString())
+        Assert.Equal(spelling + "-new ****** ******", output.ToString())
     }
 
     @Fact
@@ -531,6 +515,24 @@ public class StreamingTests {
             writer.Flush()
             Assert.Equal("****** ****** buffered-secret", output.ToString())
         }
+    }
+
+    @Fact
+    public func ExpiringProviderTokenUsesBothDecodedRounds() {
+        let clock = ManualTimeProvider()
+        let filter = RedactionFilter(clock)
+        using let lease = filter.RegisterProviderKey("host", "provider\n/end", clock.GetUtcNow().AddSeconds(1))
+        let first = "provid\\u0065r\\u000a\\/end"
+        let second = "provid\\u005cu0065r\\\\u000a\\u005c/end"
+        Assert.Equal("****** ******", filter.Redact(first + " " + second))
+        using let output = StringWriter()
+        using let stream = filter.CreateStream(output)
+        stream.Write(second.Substring(0, 10))
+        clock.Advance(TimeSpan.FromSeconds(2))
+        stream.Write(second.Substring(10) + " " + second)
+        stream.Complete()
+        Assert.Equal("****** " + second, output.ToString())
+        Assert.Equal(first + " " + second, filter.Redact(first + " " + second))
     }
 
     @Fact

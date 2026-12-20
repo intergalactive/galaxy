@@ -136,19 +136,26 @@ public class RegistrationTests {
         }
         Assert.InRange(states, 19000000, worstStates)
         Assert.InRange(bytes, 190000000L, int64(worstStates) * 10L)
+        let plain = String('x', 16384)
+        let plainBefore = GC.GetAllocatedBytesForCurrentThread()
+        let unchanged = filter.Redact(plain)
+        let plainBytes = GC.GetAllocatedBytesForCurrentThread() - plainBefore
+        Assert.Equal(plain, unchanged)
+        Assert.InRange(plainBytes, 0L, 64L * 1024L)
         Assert.Equal("******", filter.Redact(Convert.ToBase64String(Encoding.UTF8.GetBytes(values[511]))))
         let encoded = JsonEncodedText.Encode(values[1023]).ToString()
         let relaxed = JsonEncodedText.Encode(values[1023], JavaScriptEncoder.UnsafeRelaxedJsonEscaping).ToString()
         Assert.NotEqual(encoded, relaxed)
         Assert.Equal("******", filter.Redact(relaxed))
+        let twice = JsonEncodedText.Encode(encoded).ToString()
         using let output = StringWriter()
         using let stream = filter.CreateStream(output)
-        stream.Write("!" + encoded.Substring(0, 30000))
-        stream.Write(encoded.Substring(30000) + "!")
+        stream.Write("!" + twice.Substring(0, 30000))
+        stream.Write(twice.Substring(30000) + "!")
         Assert.InRange(stream.ClientWindowCapacity, 10924, 16384)
         stream.Complete()
         Assert.Equal("!******!", output.ToString())
-        Assert.InRange(stream.ClientSteps, 1L, 32L * (encoded.Length + 2))
+        Assert.InRange(stream.ClientSteps, 1L, 32L * (twice.Length + 2))
     }
 
     @Fact
@@ -165,6 +172,20 @@ public class RegistrationTests {
         handle.Dispose()
         handle.Dispose()
         Assert.Equal(input, filter.Redact(input))
+    }
+
+    @Fact
+    public func PlainTextCombinesRawAndBase64MatchesUnderTheSameBudget() {
+        let filter = RedactionFilter(clock)
+        Assert.True(filter.AddClientValues([]string{"client-tail"}))
+        using let suffix = filter.Register("tail")
+        using let disposable = filter.Register("disposable!")
+        let client64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("client-tail"))
+        let rotating64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("disposable!"))
+        let text = "[xclient-tail!y${rotating64}z $client64]"
+        let snapshot = filter.Snapshot()
+        Assert.Equal("[x******!y******z ******]", snapshot.Redact(text, MatchBudget(3), false))
+        let _ = Assert.Throws[RedactionLimitException](() -> snapshot.Redact(text, MatchBudget(2), false))
     }
 
     @Fact

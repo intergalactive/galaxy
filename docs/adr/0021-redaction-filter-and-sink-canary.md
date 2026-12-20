@@ -194,3 +194,41 @@ Unknown formats still need explicit registration. The [benchmark](../../bench/RE
 records latency and throughput for 1 MiB against 100 registrations and
 1,024 shared-prefix near misses. Both are opt-in and report-only, not CI
 performance gates.
+
+## 2026-12-20 amendment: Two decoded rounds
+
+[Issue #106](https://github.com/intergalactive/galaxy/issues/106) replaces the
+interim alignment rule above. Keep the 8 KiB per-value and 1,024 client-value
+caps, with no spelling budget. Match all registered values (including
+environment values, expiring provider tokens, rotating keys, client values
+and export `redactValues`) raw and as standard UTF-8 Base64 at every offset.
+Disposable indexes may still match their extra literal escape spellings.
+
+Scan two canonical views: read the full text left to right as a JSON string
+body, then decode that result once more. Both rounds recognize the JSON short
+escapes and `\uXXXX` with either hex case. A surrogate pair is represented by
+its two adjacent UTF-16 code units. Malformed or unfinished escapes pass
+through as written. A match in either round masks its original source span,
+including when it mixes short escapes, Unicode escapes and literal text.
+Round two carries source offsets forward from round one; neither round needs
+to materialize the decoded text. Streams preserve decoder state across writes
+and apply activation, expiry and retirement at the first source character.
+The client index is unchanged. For client values alone the two scan histories
+use at most 320 KiB of array payload after rounding, with one source offset and
+one UTF-16 code unit per slot. A live prefix holds at most 36 source code units
+per decoded unit (six per round), apart from incomplete escapes and the
+existing stream lookahead.
+
+For complete text without backslashes, both decoded views equal the source.
+Scan only the raw and Base64 index in that case, with the same match budget.
+Do not apply this shortcut to individual stream writes: later text may extend
+a decoded match that starts in an earlier chunk.
+
+No match is required when the spelling starts inside another escape (for
+example `41private` plus a newline within `\u0041private\n`), or when decoding
+would require more than two rounds. Extra matches are allowed. JSON still
+checks individual string values, with the existing depth-eight and match
+limits. A match in either decoded round that touches an embedded document's
+structural syntax masks the owning string, while a leaf-local match can be
+rewritten in that leaf. A decoded rewrite must also account for matches in
+the original serialized string body before re-encoding normalizes its escapes.

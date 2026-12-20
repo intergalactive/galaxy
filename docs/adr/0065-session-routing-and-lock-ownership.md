@@ -41,7 +41,9 @@ answers needed to settle already-admitted work.
   Only attachments eligible to keep a session alive hold connection references;
   collected connections release theirs when the weak index is pruned. On
   disconnect, orphan retirement takes the lifecycle and close locks outside
-  the engine transaction and rechecks the route, references, and admissions.
+  the engine transaction and rechecks the route, references, and admissions
+  within the connection cleanup budget. After committing retirement, it
+  releases both locks; the session owns teardown and keeps the route reserved.
 
 ## Alternatives Considered
 
@@ -58,3 +60,7 @@ use the ID helpers and lifecycle operation API as they are registered. Until
 those handlers supply lifecycle metadata, the optional generation and route
 generation fields have no default policy; neither substitutes for the
 registry key.
+
+## Open Items
+
+- [#257](https://github.com/intergalactive/galaxy/issues/257): A queued orphan reap can override a later supervised owner's retention.

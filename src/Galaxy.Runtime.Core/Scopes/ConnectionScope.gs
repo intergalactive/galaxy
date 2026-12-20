@@ -875,7 +875,7 @@ internal class ConnectionScope : IDisposable {
         try {
             await cleanupCompletion.ConfigureAwait(false)
         } finally {
-            // Framed cleanup must let callback rejection proceed while session work drains.
+            // Framed cleanup must let callback rejection proceed while retirement is pending.
             await orphanRetirement.ConfigureAwait(false)
         }
     }

@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core
 
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
+import Galaxy.Base.Protocol
 import System
 import System.Runtime.ExceptionServices
 import System.Text.Json
@@ -101,12 +102,14 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             _ -> ShutdownUnderLifecycleAsync(kind, token, checkActive, trackClose), token)
 
     internal async func RetireOrphanAsync() Task {
-        let token = Tasks.Token
+        using let deadline = CancellationTokenSource(Limits.ConnectionCloseCleanupTimeout, Engine.Clock)
+        using let stopping = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, Tasks.Token)
+        let token = stopping.Token
         let key = Route!!.Key
         try {
             for {
                 let attempt = Engine.Routes.Lifecycle.RunSessionAsync[OrphanRetirementWait?](PublicId, false, true,
-                    _ -> TryRetireOrphanAsync(key, token), token)
+                    _ -> Task.FromResult(TryRetireOrphan(key, token)), token)
                 let pending = await attempt.ConfigureAwait(false)
                 if pending == nil { return }
                 // Do not hold the lifecycle locks while an admitted operation drains.
@@ -117,7 +120,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         }
     }
 
-    private async func TryRetireOrphanAsync(key RegistryKey, token CancellationToken) Task[OrphanRetirementWait?] {
+    private func TryRetireOrphan(key RegistryKey, token CancellationToken) OrphanRetirementWait? {
         lock Engine.SessionGate {
             token.ThrowIfCancellationRequested()
             if Engine.ShutdownPhase != RequestShutdownPhase.Running ||
@@ -128,8 +131,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             if retirement == SessionRetirement.AdmissionBusy { return OrphanRetirementWait(released!!) }
             if retirement != SessionRetirement.Started { return nil }
         }
+        // The session owns the remaining drain and keeps the route reserved.
         BeginClose()
-        await disposal.ConfigureAwait(false)
         return nil
     }
 

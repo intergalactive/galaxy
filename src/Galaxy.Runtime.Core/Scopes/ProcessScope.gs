@@ -134,6 +134,8 @@ public class ProcessScope {
     internal func ServerShutdownAsync(serverId uint32) Task[bool] {
         guard let engine = FindServer(serverId) else { return Task.FromResult(false) }
         if engine.IsInsideWork { return Task.FromResult(false) }
+        try { engine.RequireExternalShutdownCaller() }
+        catch (InvalidOperationException) { return Task.FromResult(false) }
         let start = engine.Clock.GetTimestamp()
         return ReportShutdownAsync(engine.Shutdown.WaitInProcessAsync(start))
     }

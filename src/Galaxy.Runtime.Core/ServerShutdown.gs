@@ -6,6 +6,7 @@ import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Contracts
 import System
+import System.Collections.Generic
 import System.Runtime.ExceptionServices
 import System.Text.Json
 import System.Threading
@@ -34,13 +35,18 @@ internal sealed class ServerShutdown {
                 throw StructuredRequestException(RequestErrorEnvelope(RequestErrorCode.InvalidParams, "Invalid params", nil))
             }
             using let waiter = CancellationTokenSource.CreateLinkedTokenSource(token, connection.LifetimeToken)
-            let authorizing = engine.InvokeWorkAsync(() -> engine.Process.SessionHost.AuthorizeRuntimeShutdownAsync(connection, waiter.Token))
-            await authorizing.ConfigureAwait(false)
-            let attempt = await engine.Shutdown.SelectAsync(nil, waiter.Token).ConfigureAwait(false)
-            await attempt.Completion.WaitAsync(waiter.Token).ConfigureAwait(false)
+            let waitToken = waiter.Token
+            let authorizing = engine.InvokeWorkAsync(() -> engine.Process.SessionHost.AuthorizeRuntimeShutdownAsync(connection, waitToken))
+            ObserveFault(authorizing)
+            await authorizing.WaitAsync(waitToken).ConfigureAwait(false)
+            let attempt = await engine.Shutdown.SelectAsync(nil, waitToken).ConfigureAwait(false)
+            await attempt.Completion.WaitAsync(waitToken).ConfigureAwait(false)
             return JsonSerializer.SerializeToElement(RuntimeShutdownResult(), RpcJsonContext.Default.RuntimeShutdownResult)
         }
 
+        private func ObserveFault(work Task) {
+            work.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> { let _ = work.Exception })
+        }
     }
 
     internal sealed class Attempt {
@@ -48,16 +54,15 @@ internal sealed class ServerShutdown {
         private let engine EngineScope
         private let drainGate object = Object()
         private let drainExpired TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        private let deadlineDrainExpired TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        private let sessionCloses List[Task] = List[Task]()
         private var drainDeadline BudgetDeadline?
         private var drainStart int64
         private var drainBudget TimeSpan
         private var earliestStart int64?
-        private var succeededAt int64?
+        private var finishedAt int64?
+        private var succeeded bool
         private var cancelled bool
         private var cleanupFinished bool
-        private var deadlineCancelled int32
-        internal prop DeadlineDrainExpired Task -> deadlineDrainExpired.Task
         internal prop Stopped Task { get; private set; }
         internal prop Completion Task { get; private set; }
 
@@ -85,8 +90,8 @@ internal sealed class ServerShutdown {
                         throw TimeoutException()
                     }
                 }
-                if succeededAt != nil { return true }
-                if Completion.IsCompleted { return false }
+                if succeeded { return true }
+                if finishedAt != nil || Completion.IsCompleted { return false }
                 EnforceDeadlineLocked(now)
                 if cancelled { return false }
                 if let timestamp = start {
@@ -98,11 +103,12 @@ internal sealed class ServerShutdown {
             }
         }
 
-        internal func SucceededWithin(start int64) bool {
+        internal func OutcomeWithin(start int64) bool? {
             lock drainGate {
-                return if let timestamp = succeededAt {
-                    engine.Clock.GetElapsedTime(start, timestamp) < Limits.ServerShutdownTimeout
-                } else { false }
+                if let timestamp = finishedAt {
+                    if engine.Clock.GetElapsedTime(start, timestamp) < Limits.ServerShutdownTimeout { return succeeded }
+                }
+                return nil
             }
         }
 
@@ -113,16 +119,14 @@ internal sealed class ServerShutdown {
 
         internal func CancelAtDeadline(start int64) {
             lock drainGate {
-                if succeededAt == nil && !Completion.IsCompleted {
+                if !succeeded {
                     CancelForDeadlineLocked(start)
                 }
             }
         }
 
         private func CancelForDeadlineLocked(start int64) {
-            Volatile.Write(ref deadlineCancelled, 1)
             CancelLocked(start, Limits.ServerShutdownTimeout + Limits.AbortedShutdownDrainTimeout)
-            if drainExpired.Task.IsCompleted { let _ = deadlineDrainExpired.TrySetResult() }
         }
 
         private func CancelLocked(start int64, budget TimeSpan) {
@@ -153,13 +157,16 @@ internal sealed class ServerShutdown {
 
         private func OnDrainExpired() {
             let _ = drainExpired.TrySetResult()
-            if Volatile.Read(in deadlineCancelled) != 0 { let _ = deadlineDrainExpired.TrySetResult() }
         }
+
+        internal func TrackSessionClose(drain Task) { sessionCloses.Add(drain) }
 
         private async func FinishAsync() Task {
             try { await Completion.ConfigureAwait(false) }
             catch (Exception) { } // The attempt's result and the scope's drain are independent.
             await owner.RequestDisposal().ConfigureAwait(false)
+            // Only the worker appends drains, before publishing Completion.
+            await Task.WhenAll(sessionCloses).ConfigureAwait(false)
             var fenced bool
             lock drainGate {
                 fenced = drainExpired.Task.IsCompleted ||
@@ -192,11 +199,17 @@ internal sealed class ServerShutdown {
         }
 
         private async func RunAsync(token CancellationToken) Task {
-            await engine.Shutdown.RunAsync(this, token).ConfigureAwait(false)
-            lock drainGate {
-                let now = engine.Clock.GetTimestamp()
-                CheckActiveLocked(token, now)
-                succeededAt = now
+            try {
+                await engine.Shutdown.RunAsync(this, token).ConfigureAwait(false)
+                lock drainGate {
+                    let now = engine.Clock.GetTimestamp()
+                    CheckActiveLocked(token, now)
+                    succeeded = true
+                    finishedAt = now
+                }
+            } catch (Exception) {
+                lock drainGate { finishedAt = engine.Clock.GetTimestamp() }
+                rethrow
             }
         }
     }
@@ -223,6 +236,8 @@ internal sealed class ServerShutdown {
     }
 
     private let engine EngineScope
+    private let gateWaiters object = Object()
+    private var gateAvailable TaskCompletionSource?
     // Both attempt publication and session adoption use the routing gate.
     private var current Attempt?
     private let replyFlushed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -236,30 +251,31 @@ internal sealed class ServerShutdown {
         let call = EmbeddingCall(clock, start)
         using let deadline = BudgetDeadline(clock, start, Limits.ServerShutdownTimeout, call.Expire)
         deadline.Arm()
-        let selection = SelectAsync(call, CancellationToken.None)
-        if Object.ReferenceEquals(await Task.WhenAny(selection, call.Expired.Task).ConfigureAwait(false), selection) {
-            let attempt = await selection.ConfigureAwait(false)
-            let result = await Task.WhenAny(attempt.Completion, call.Expired.Task, attempt.DeadlineDrainExpired).ConfigureAwait(false)
-            if attempt.SucceededWithin(start) { return true }
-            if Object.ReferenceEquals(result, attempt.DeadlineDrainExpired) { return false }
-            if !call.HasExpired && !call.Expired.Task.IsCompleted { return false }
-        } else {
-            selection.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> { let _ = selection.Exception })
-        }
+        let attempt = await SelectAsync(call, CancellationToken.None).ConfigureAwait(false)
+        let _ = await Task.WhenAny(attempt.Completion, call.Expired.Task).ConfigureAwait(false)
+        if let result = attempt.OutcomeWithin(start) { return result }
+        if !call.HasExpired { return false }
         call.Expire()
         await call.Expired.Task.ConfigureAwait(false)
-        if let attempt = call.Joined {
-            if attempt.SucceededWithin(start) { return true }
-            await attempt.CancelAndDrainAsync(start, Limits.ServerShutdownTimeout + Limits.AbortedShutdownDrainTimeout).ConfigureAwait(false)
-        }
+        if let result = attempt.OutcomeWithin(start) { return result }
+        await WaitForCallerDrainAsync(attempt, start).ConfigureAwait(false)
         return false
+    }
+
+    private async func WaitForCallerDrainAsync(attempt Attempt, start int64) Task {
+        if attempt.Stopped.IsCompleted { return }
+        let cutoff = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let timer = BudgetDeadline(engine.Clock, start, Limits.ServerShutdownTimeout + Limits.AbortedShutdownDrainTimeout,
+            () -> { let _ = cutoff.TrySetResult() })
+        timer.Arm()
+        let _ = await Task.WhenAny(attempt.Stopped, cutoff.Task).ConfigureAwait(false)
     }
 
     private async func SelectAsync(call EmbeddingCall?, caller CancellationToken) Task[Attempt] {
         // A contended routing gate must not block the deadline or the wire waiter.
         let selection = QueueSelection(call, caller)
         if !caller.CanBeCanceled { return await selection.ConfigureAwait(false) }
-        selection.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> { let _ = selection.Exception })
+        ObserveFault(selection)
         return await selection.WaitAsync(caller).ConfigureAwait(false)
     }
 
@@ -272,23 +288,54 @@ internal sealed class ServerShutdown {
 
     private async func SelectCoreAsync(call EmbeddingCall?, caller CancellationToken) Task[Attempt] {
         for {
-            var selection (Attempt?, Task?)
-            lock engine.SessionGate {
-                if call != nil {
-                    lock call.Gate { selection = SelectLocked(call, caller) }
-                } else { selection = SelectLocked(nil, caller) }
-            }
-            let (attempt, prior) = selection
+            CheckSelectionBudget(call, caller)
+            let (attempt, pending) = TrySelect(call, caller)
             if attempt != nil { return attempt }
-            if call != nil {
-                let _ = await Task.WhenAny(prior!!, call.Expired.Task).ConfigureAwait(false)
-            } else { await prior!!.WaitAsync(caller).ConfigureAwait(false) }
+            await WaitForSelectionAsync(pending!!, call, caller).ConfigureAwait(false)
         }
     }
 
-    private func SelectLocked(call EmbeddingCall?, caller CancellationToken) (Attempt?, Task?) {
+    private func TrySelect(call EmbeddingCall?, caller CancellationToken) (Attempt?, Task?) {
+        if !Monitor.TryEnter(engine.SessionGate) { return (nil, WaitForRoutingGate()) }
+        try {
+            if call == nil { return SelectLocked(nil, caller) }
+            lock call.Gate { return SelectLocked(call, caller) }
+        } finally { Monitor.Exit(engine.SessionGate) }
+    }
+
+    private func WaitForRoutingGate() Task {
+        lock gateWaiters {
+            if let pending = gateAvailable { return pending.Task }
+            let available = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            gateAvailable = available
+            // Only this shared waiter enters the monitor synchronously. Each
+            // caller can detach its own wait without leaving a blocked worker.
+            let _ = ThreadPool.UnsafeQueueUserWorkItem((_ object?) -> {
+                lock engine.SessionGate { }
+                lock gateWaiters {
+                    gateAvailable = nil
+                    available.SetResult()
+                }
+            }, nil)
+            return available.Task
+        }
+    }
+
+    private async func WaitForSelectionAsync(pending Task, call EmbeddingCall?, caller CancellationToken) Task {
+        if call == nil {
+            await pending.WaitAsync(caller).ConfigureAwait(false)
+        } else {
+            let _ = await Task.WhenAny(pending, call.Expired.Task).ConfigureAwait(false)
+        }
+    }
+
+    private func CheckSelectionBudget(call EmbeddingCall?, caller CancellationToken) {
         caller.ThrowIfCancellationRequested()
-        if call?.HasExpired == true { throw TimeoutException() }
+        if call?.HasExpired == true || call?.Expired.Task.IsCompleted == true { throw TimeoutException() }
+    }
+
+    private func SelectLocked(call EmbeddingCall?, caller CancellationToken) (Attempt?, Task?) {
+        CheckSelectionBudget(call, caller)
         if engine.IsClosingLocked || engine.IsFinalizationClaimedLocked { throw ObjectDisposedException("EngineScope") }
         if let prior = current {
             if prior.TryJoin(call?.Start) {
@@ -336,7 +383,7 @@ internal sealed class ServerShutdown {
         for session in engine.SnapshotSessionsForShutdown() {
             attempt.CheckActive(token)
             let failure = await CaptureFailureAsync(session.ShutdownAsync(SessionShutdownKind.ServerShutdown, token,
-                () -> attempt.CheckActive(token))).ConfigureAwait(false)
+                () -> attempt.CheckActive(token), attempt.TrackSessionClose)).ConfigureAwait(false)
             first ??= failure
         }
         let hostFailure = await CaptureFailureAsync(InvokeStage(() -> host.ShutdownServerAsync(engine, token), attempt, token)).ConfigureAwait(false)

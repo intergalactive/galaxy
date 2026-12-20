@@ -102,7 +102,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
 
     internal func DisposeAsync(clock TimeProvider) ValueTask -> DisposeAsync(TimeSpan.FromSeconds(30), clock)
 
-    internal async func ShutdownAsync(kind SessionShutdownKind, token CancellationToken, checkActive Action? = nil) Task {
+    internal async func ShutdownAsync(kind SessionShutdownKind, token CancellationToken, checkActive Action? = nil,
+                                     trackClose Action[Task]? = nil) Task {
         await requests.RetireWhenIdleAsync(token).ConfigureAwait(false)
         var failure ExceptionDispatchInfo? = nil
         if !resourceReleased {
@@ -120,7 +121,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         failure?.Throw()
         checkActive?.Invoke()
         token.ThrowIfCancellationRequested()
-        BeginClose()
+        BeginClose(trackClose)
         await drained.Task.WaitAsync(token).ConfigureAwait(false)
     }
 
@@ -169,10 +170,11 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         }
     }
 
-    private func BeginClose() {
+    private func BeginClose(trackClose Action[Task]? = nil) {
         if Interlocked.Exchange(ref closing, 1) != 0 {
             return
         }
+        trackClose?.Invoke(drained.Task)
         let _ = registration.Unregister()
         let completion = Tasks.RequestDisposal()
         HostEvents.Dispose()

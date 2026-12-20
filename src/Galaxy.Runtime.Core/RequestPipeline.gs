@@ -349,8 +349,11 @@ internal class RequestPipeline {
                 dispatch.HandshakeReply = Handshake.Connect(connection, parameters, token)
                 return Task.FromResult(default(JsonElement))
             }
-            if let result = hooks.DispatchLifecycle?.Invoke(connection, method, parameters, token) {
-                return result.Response
+            if let lifecycle = hooks.DispatchLifecycle {
+                return engine.InvokeWorkAsync[JsonElement](() -> {
+                    if let result = lifecycle.Invoke(connection, method, parameters, token) { return result.Response }
+                    throw RequestRejectedException(RequestStage.Routing, RequestAdmission.Unhandled(method))
+                })
             }
             throw RequestRejectedException(RequestStage.Routing, RequestAdmission.Unhandled(method))
         }

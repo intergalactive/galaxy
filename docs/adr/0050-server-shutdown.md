@@ -95,10 +95,17 @@ stages; host finalization may proceed.
 Same-engine shutdown awaited from an active request handler, callback,
 after-response hook, or host-event callback fails before latching or joining.
 Wire requests report the plain S02-023 error; the in-process API returns
-`false`. A captured invocation context no longer counts once its invocation
-has ended. Close hooks may not join their own engine's disposal.
+`false`. The in-process API also rejects shutdown awaited by an active
+engine-owned worker. Captured context no longer counts once its invocation
+or worker has ended. Close hooks may not join their own engine's disposal.
 
 Settlements admitted before disposal are drained before the disposer runs.
 Settlements admitted during disposal are sealed and drained before shutdown
 advances. Cancelling the drain does not discard those leases: a retry must
 drain them before proceeding.
+
+The stop barrier also includes session-close drains initiated by the attempt.
+A caller can leave at its own cutoff without letting a retry overlap those
+callbacks. Routing-gate contention uses one shared waiter per engine;
+individual callers can leave that wait or a pending authorization without
+cancelling engine work.

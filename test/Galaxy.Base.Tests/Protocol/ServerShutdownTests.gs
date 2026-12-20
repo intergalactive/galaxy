@@ -349,6 +349,33 @@ public class ServerShutdownTests {
     }
 
     @Fact
+    public async func CancellingDuringAuthorizationDoesNotWaitForTheHostOrStartShutdown() Task {
+        let entered = Signal()
+        let release = Signal()
+        let host = RecordingHost(authorize: (_ CancellationToken) -> {
+            entered.SetResult()
+            return release.Task
+        })
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        using let engine = process.OpenEngine(LaunchConfiguration())
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let connection = OpenTracked(process, engine, replies.Writer)
+        try {
+            await SendTrackedAsync(process, connection, RequestBody(1, ServerShutdown.Method))
+            await entered.Task.WaitAsync(watchdog)
+            await SendTrackedAsync(process, connection, "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":1}}")
+            let reply = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            Assert.Equal(1, reply.GetProperty("id").GetInt32())
+            Assert.Equal(-32800, reply.GetProperty("error").GetProperty("code").GetInt32())
+            Assert.Equal(RequestShutdownPhase.Running, engine.ShutdownPhase)
+            Assert.True(await process.ConnectionCloseAndWaitAsync(connection, 1000U).WaitAsync(watchdog))
+            Assert.False(host.Preparing.Task.IsCompleted)
+        } finally {
+            let _ = release.TrySetException(InvalidOperationException("Late authorization fault."))
+        }
+    }
+
+    @Fact
     public async func RetryCannotStartWhileCancellationCallbacksRun() Task {
         let clock = ShutdownClock()
         let entered = Signal()
@@ -394,6 +421,65 @@ public class ServerShutdownTests {
             let _ = releaseWork.TrySetResult()
             let _ = releaseCallback.TrySetResult()
         }
+    }
+
+    @Fact
+    public async func RetryWaitsForSessionCloseCallbacksAfterTheAttemptDeadline() Task {
+        let clock = ShutdownClock()
+        let callbackEntered = Signal()
+        let releaseCallback = Signal()
+        let host = RecordingHost()
+        host.ReleasePreparation.SetResult()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        using let session = engine.OpenSession(CancellationToken.None)
+        using let registration = NonblockingCancellationRegistration(session.Tasks.Token.UnsafeRegister(_ -> {
+            callbackEntered.SetResult()
+            let _ = releaseCallback.Task.Wait(watchdog)
+        }, nil))
+        try {
+            let first = process.ServerShutdownAsync(engine.ServerId)
+            await clock.WaitForDeadlineAsync(watchdog)
+            await callbackEntered.Task.WaitAsync(watchdog)
+            let attempt = CurrentAttempt(engine)
+            clock.Advance(TimeSpan.FromSeconds(35))
+            Assert.False(await first.WaitAsync(watchdog))
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> attempt.Completion.WaitAsync(watchdog))
+            Assert.False(attempt.Stopped.IsCompleted)
+
+            let retry = process.ServerShutdownAsync(engine.ServerId)
+            await clock.WaitForDeadlineAsync(watchdog)
+            clock.Advance(TimeSpan.FromSeconds(30))
+            Assert.False(await retry.WaitAsync(watchdog))
+            Assert.Same(attempt, CurrentAttempt(engine))
+            Assert.Equal([]string{"prepare"}, host.Calls.ToArray())
+
+            releaseCallback.SetResult()
+            Assert.True(await process.ServerShutdownAsync(engine.ServerId).WaitAsync(watchdog))
+            Assert.Equal([]string{"prepare", "prepare", "shutdown"}, host.Calls.ToArray())
+        } finally { let _ = releaseCallback.TrySetResult() }
+    }
+
+    @Fact
+    public async func SessionOwnedWorkerCannotAwaitShutdownButItsScheduledWorkCan() Task {
+        let process = ProcessScope(HostScopeFixture.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: ManualTimeProvider())
+        using let session = engine.OpenSession(CancellationToken.None)
+        let resumeScheduled = Signal()
+        var scheduled Task[bool]? = nil
+        try {
+            let worker = session.Tasks.Spawn(async (_ CancellationToken) -> {
+                scheduled = Task.Run[bool](async () -> {
+                    await resumeScheduled.Task.WaitAsync(watchdog)
+                    return await process.ServerShutdownAsync(engine.ServerId).WaitAsync(watchdog)
+                })
+                Assert.False(await process.ServerShutdownAsync(engine.ServerId).WaitAsync(watchdog))
+            })
+            await worker.Completion.WaitAsync(watchdog)
+            Assert.Equal(RequestShutdownPhase.Running, engine.ShutdownPhase)
+            resumeScheduled.SetResult()
+            Assert.True(await scheduled!!.WaitAsync(watchdog))
+        } finally { let _ = resumeScheduled.TrySetResult() }
     }
 
     @Fact
@@ -447,8 +533,19 @@ public class ServerShutdownTests {
     @InlineData("direct")
     @InlineData("post-response")
     @InlineData("host-event")
+    @InlineData("lifecycle")
     public async func SameEngineShutdownFromActiveWorkFailsWithoutLatching(kind string) Task {
         var invoke Func[CancellationToken, Task] = _ -> Task.CompletedTask
+        let lifecycleEntered = Signal()
+        let lifecycleRelease = Signal()
+        let lifecycleMethod = "fixture.lifecycle"
+        let lifecycle Func[CancellationToken, Task[JsonElement]] = async (token CancellationToken) -> {
+            lifecycleEntered.SetResult()
+            await lifecycleRelease.Task.WaitAsync(watchdog)
+            await invoke(token)
+            return JsonElement.Parse("true")
+        }
+        let hooks = RequestPipelineHooks{DispatchLifecycle: (_, _, _, token) -> NativeResult(lifecycle(token))}
         let registrar = DrainFixture(Signal(), Signal(), Signal(), Signal(),
             reenter: (token CancellationToken) -> invoke(token), registerShutdown: true,
             directReentry: kind == "direct")
@@ -456,9 +553,10 @@ public class ServerShutdownTests {
         let routes = []NativeContractRoute{
             NativeContractRoute("fixture.work", "session", "fixture.work", true, nil, ContractAccess(false, false, false), "stable", "fixture", "public", false),
             NativeContractRoute(ServerShutdown.Method, "server", ServerShutdown.Method, true, nil, ContractAccess(false, false, false), "stable", "fixture", "public", false),
+            NativeContractRoute(lifecycleMethod, "server", lifecycleMethod, true, nil, ContractAccess(false, false, false), "stable", "fixture", "public", true),
             SettlementRoutes()[1], SettlementRoutes()[2]
         }
-        using let engine = process.OpenEngine(LaunchConfiguration(), contract: routes)
+        using let engine = process.OpenEngine(LaunchConfiguration(), contract: routes, requestHooks: hooks)
         using let session = engine.OpenSession(CancellationToken.None, publicId: "leased")
         let direct = engine.OpenDirectConnection()
         let rejection = TaskCompletionSource[Exception](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -487,6 +585,14 @@ public class ServerShutdownTests {
                 let replies = Channel.CreateUnbounded[JsonElement]()
                 let connection = OpenTracked(process, engine, replies.Writer)
                 await SendTrackedAsync(process, connection, RequestBody(1, "fixture.work", "{\"sessionId\":\"leased\"}"))
+                Assert.True((await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)).GetProperty("result").GetBoolean())
+            }
+            case "lifecycle" {
+                let replies = Channel.CreateUnbounded[JsonElement]()
+                let connection = OpenTracked(process, engine, replies.Writer)
+                await SendTrackedAsync(process, connection, RequestBody(1, lifecycleMethod))
+                await lifecycleEntered.Task.WaitAsync(watchdog)
+                lifecycleRelease.SetResult()
                 Assert.True((await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)).GetProperty("result").GetBoolean())
             }
             case _ {
@@ -1000,7 +1106,7 @@ public class ServerShutdownTests {
     }
 
     private class RecordingHost(stop Func[CancellationToken, Task]? = nil, finish Func[EngineScope, Task]? = nil,
-                                onClose Action[EngineScope]? = nil)
+                                onClose Action[EngineScope]? = nil, authorize Func[CancellationToken, Task]? = nil)
             : SessionHost, IHostProtocolEngine {
         internal let Calls ConcurrentQueue[string] = ConcurrentQueue[string]()
         internal let Preparing TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -1015,7 +1121,7 @@ public class ServerShutdownTests {
         internal override func AuthorizeRuntimeShutdownAsync(connection ConnectionScope, token CancellationToken) Task {
             Calls.Enqueue("authorize")
             if Interlocked.Increment(ref authorizations) == 2 { SecondAuthorization.SetResult() }
-            return Task.CompletedTask
+            return authorize?.Invoke(token) ?? Task.CompletedTask
         }
 
         internal override func PrepareServerShutdownAsync(engine EngineScope, token CancellationToken) Task {

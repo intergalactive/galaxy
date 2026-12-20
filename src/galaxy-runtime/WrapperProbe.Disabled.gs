@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Host
 
+import Galaxy.Base.Configuration
 import Galaxy.Base.Protocol
 import Galaxy.Base.Time
 import Galaxy.Runtime.Core
@@ -9,6 +10,8 @@ import System.Threading.Tasks
 internal shared class WrapperProbe {
     internal func CreateClock() RuntimeClockScope -> RuntimeClock.CreateForProcess()
     internal func InstallSignals() ProcessSignals -> ProcessSignals()
+    internal func ResolveStartupEnvironment(configuration LaunchConfiguration, tempDirectory string) StartupEnvironmentChanges? ->
+        WrapperStartupEnvironment.Resolve(configuration, tempDirectory)
     internal func StartHost(runtime StandaloneRuntime, argv ReadOnlyMemory[uint8], fileLogging bool) uint32 ->
         runtime.HostStartWithOptions(argv, fileLogging)
     internal func OpenConnection(runtime StandaloneRuntime, serverId uint32, framing FramingKind,

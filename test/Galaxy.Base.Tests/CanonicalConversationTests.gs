@@ -1,0 +1,163 @@
+package Galaxy.Base.Tests
+
+import Galaxy.Runtime.Core.Providers
+import System
+import System.Buffers
+import System.Collections.Generic
+import System.Text.Json
+import Xunit
+
+public class CanonicalConversationTests {
+    @Theory
+    @InlineData("openai-responses", false)
+    @InlineData("anthropic-messages", true)
+    @InlineData("gemini-interactions", false)
+    @InlineData("openrouter-chat", false)
+    public func RoundTripsAssistantFieldsAndOpaqueEnvelopes(provider string, ordered bool) {
+        let fields = "\"role\":\"assistant\",\"content\":null,\"name\":\"agent\"," +
+            "\"tool_calls\":[{\"id\":\"call\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]," +
+            "\"reasoning_text\":\"summary\",\"reasoning_opaque\":\"opaque\",\"apiCallId\":\"1\",\"providerId\":\"provider\"," +
+            "\"phase\":\"commentary\",\"responses_message_status\":\"in_progress\",\"refusal\":\"refused\"," +
+            "\"reasoningBlocks\":{\"provider\":\"" + provider + "\",\"blocks\":[{\"signature\":\"opaque\",\"extra\":[1,null]}]" +
+            (if ordered { ",\"orderedBlocks\":[{\"type\":\"thinking\"},{\"type\":\"text\"}]" } else { "" }) +
+            "},\"serverTools\":{\"rawContentBlocks\":[{\"type\":\"server_tool_use\"}],\"providerMetadata\":{\"value\":true}}"
+        let input = "{" + fields + ",\"unrecognized\":true}"
+        let message = Read(input)
+        Assert.Equal("server_tool_use", message.ServerTools!!.RawContentBlocks.Value[0].GetProperty("type").GetString())
+        AssertJson("{" + fields + "}", Write(writer -> CanonicalMessageJson.Write(writer, message)))
+    }
+
+    @Theory
+    @InlineData("{\"role\":\"system\",\"content\":{\"blocks\":[{\"content\":\"one\",\"cache_control\":{\"type\":\"ephemeral\"}},{\"content\":\"two\"}]}}")
+    @InlineData("{\"role\":\"developer\",\"content\":\"instruction\"}")
+    @InlineData("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"See\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.test/image\",\"detail\":\"high\"}},{\"type\":\"file\",\"file\":{\"filename\":\"a.pdf\",\"file_data\":\"data:application/pdf;base64,QQ==\"}}]}")
+    @InlineData("{\"role\":\"tool\",\"tool_call_id\":\"call\",\"content\":[{\"type\":\"tool_reference\",\"tool_name\":\"read\"}]}")
+    @InlineData("{\"role\":\"function\",\"name\":\"legacy\",\"content\":\"result\"}")
+    @InlineData("{\"role\":\"sdk_tool_update\"}")
+    public func RoundTripsRolesAndContentShapes(json string) {
+        let message = Read(json)
+        AssertJson(json, Write(writer -> CanonicalMessageJson.Write(writer, message)))
+        if message.Content is SegmentedSystemContent segmented {
+            Assert.Equal("one\n\ntwo", segmented.Flatten())
+        }
+    }
+
+    @Theory
+    @InlineData(nil, nil, "catalog/model", "catalog/model")
+    @InlineData("behavior", nil, "behavior", "catalog/model")
+    @InlineData(nil, "deployment", "catalog/model", "deployment")
+    @InlineData("behavior", "deployment", "behavior", "deployment")
+    public func KeepsSelectionBehaviorAndWireIdsSeparate(modelId string?, wireModel string?, behavior string, wire string) {
+        let identity = ModelIdentity.Resolve("provider", "catalog/model", modelId, wireModel)
+        Assert.Equal("provider/catalog/model", identity.SelectionId)
+        Assert.Equal(behavior, identity.BehaviorId)
+        Assert.Equal(wire, identity.WireModel)
+    }
+
+    @Theory
+    @InlineData("application/pdf", true)
+    @InlineData("text/plain", false)
+    public func DocumentEligibilityComesFromTheRouteSet(mimeType string, native bool) {
+        let routeDocuments = HashSet[string](StringComparer.OrdinalIgnoreCase){"application/pdf"}
+        Assert.Equal(if native { DocumentDelivery.Native } else { DocumentDelivery.Inline },
+            DocumentRouting.Choose(mimeType, routeDocuments))
+    }
+
+    @Fact
+    public func CoalescesOnlyAdjacentChunksOfTheSameBoundCallOutsideResponses() {
+        let first = Assistant("one")
+        let next = Assistant("two")
+        let otherProvider = Assistant("three") with { ProviderId = "other" }
+        let otherCall = Assistant("four") with { ApiCallId = "another" }
+        let noCall = Assistant("partial") with { ApiCallId = nil }
+        let user = CanonicalMessage(MessageRole.User, TextContent("reply"))
+        let history = []CanonicalMessage{first, next, otherProvider, otherCall, noCall, noCall, user, next}
+        let merged = AssistantChunkCoalescer.Coalesce(history, ClientKind.Chat)
+        Assert.Equal(7, merged.Count)
+        Assert.Equal("onetwo", Assert.IsType[TextContent](merged[0].Content).Value)
+        Assert.Same(otherProvider, merged[1])
+        Assert.Same(otherCall, merged[2])
+        Assert.Same(noCall, merged[3])
+        Assert.Same(noCall, merged[4])
+        Assert.Same(user, merged[5])
+        Assert.Same(next, merged[6])
+        Assert.Same(history, AssistantChunkCoalescer.Coalesce(history, ClientKind.WebSocketResponses))
+    }
+
+    @Theory
+    @InlineData("anthropic-messages")
+    @InlineData("gemini-interactions")
+    @InlineData("openrouter-chat")
+    public func CoalescingDoesNotRelocateSignedReasoning(family string) {
+        let signed = Assistant("signed") with {
+            ReasoningBlocks = ReasoningEnvelope(family, []JsonElement{JsonElement.Parse("{\"signature\":\"opaque\"}")})
+        }
+        let before = Assistant("before")
+        let after = Assistant("after")
+        let history = AssistantChunkCoalescer.Coalesce([]CanonicalMessage{before, signed, after}, ClientKind.Anthropic)
+        Assert.Equal(3, history.Count)
+        Assert.Same(before, history[0])
+        Assert.Same(signed, history[1])
+        Assert.Same(after, history[2])
+    }
+
+    @Fact
+    public func StreamsOnlyValidToolDeltasAndAccountsForUtf8Bytes() {
+        let stream = StreamingChunkBuilder("stream")
+        let first = stream.Build(true, content: "é", reasoningContent: "思", toolCallDeltas: []ToolCallDelta{
+            ToolCallDelta("", "ignored", "ignored"),
+            ToolCallDelta("call", "", "ignored"),
+            ToolCallDelta("call", "{", "réad", StreamToolType.Function)
+        })
+        Assert.Equal("call", Assert.Single(first.ToolCallDeltas).ToolCallId)
+        Assert.Equal(11L, first.Size)
+        Assert.True(first.TokenEvent)
+        Assert.True(first.CarriesOutput)
+        Assert.Equal(StreamOutput.Answer, first.Output)
+        let second = stream.Build(true, toolCallDeltas: []ToolCallDelta{ToolCallDelta("call", "}", "réad")})
+        Assert.Equal(1L, second.Size)
+        Assert.Equal(StreamOutput.Answer, second.Output)
+        let hidden = stream.Build(true, hiddenReasoning: "思")
+        Assert.Equal(3L, hidden.Size)
+        Assert.True(hidden.TokenEvent)
+        Assert.False(hidden.CarriesOutput)
+        Assert.Equal(StreamOutput.Reasoning, hidden.Output)
+        let separator = stream.Build(false, reasoningContent: "\n\n")
+        Assert.False(separator.TokenEvent)
+        Assert.True(separator.CarriesOutput)
+    }
+
+    @Fact
+    public func ProviderUsageOmitsUnreportedCountsButKeepsReportedZero() {
+        let completion = CanonicalCompletion("completion", "model", 1,
+            []CompletionChoice{CompletionChoice(0, Assistant("answer"), "stop")}, nil,
+            ProviderReportedUsage(InputTokens: 7, OutputTokens: 0, CacheWriteTokens: 2, ReasoningTokens: 1))
+        let json = Write(writer -> completion.Write(writer))
+        AssertJson("{\"inputTokens\":7,\"outputTokens\":0,\"cacheWriteTokens\":2,\"reasoningTokens\":1}",
+            json.GetProperty("providerReportedUsage"))
+        Assert.Equal("chat.completion", json.GetProperty("object").GetString())
+        let choice = json.GetProperty("choices")[0]
+        Assert.Equal("answer", choice.GetProperty("message").GetProperty("content").GetString())
+        Assert.Equal("stop", choice.GetProperty("finish_reason").GetString())
+    }
+
+    private func Assistant(text string) CanonicalMessage ->
+        CanonicalMessage(MessageRole.Assistant, TextContent(text), ApiCallId: "call", ProviderId: "provider")
+
+    private func Read(json string) CanonicalMessage {
+        using let doc = JsonDocument.Parse(json)
+        return CanonicalMessageJson.Read(doc.RootElement)
+    }
+
+    private func Write(write Action[Utf8JsonWriter]) JsonElement {
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer)
+        write(writer)
+        writer.Flush()
+        return JsonElement.Parse(buffer.WrittenSpan)
+    }
+
+    private func AssertJson(expected string, actual JsonElement) {
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(expected), actual), actual.GetRawText())
+    }
+}

@@ -16,6 +16,7 @@ internal class SdkClientConnection {
     private let child ISdkStdioChild?
     private let connectionToken string?
     private let clock TimeProvider
+    private let exitSignal SdkChildExitSignal?
     private let stop CancellationTokenSource = CancellationTokenSource()
     private let diagnostics SdkStderrDiagnostics
     private let drain Lazy[Task]
@@ -44,9 +45,11 @@ internal class SdkClientConnection {
         this.connectionToken = connectionToken
         diagnostics = SdkStderrDiagnostics(echo, tailOnly: child == nil, connectionToken: connectionToken)
         if child != nil {
-            let stderr = SdkStderrPump(child.TakeError(), diagnostics.EchoAsync, clock, logger, diagnostics.Capture)
+            let stderr = SdkStderrPump(child.TakeError(), diagnostics.EchoAsync, clock, logger, diagnostics.Capture,
+                diagnostics.CompleteCapture)
             drain = Lazy[Task](stderr.FinishAtExitAsync)
-            Exit = child.WatchExit()
+            exitSignal = kind == RuntimeConnectionKind.Tcp ? SdkChildExitSignal(clock) : nil
+            Exit = child.WatchExit(exitSignal)
             Exit.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {
                 if Exit.Status == TaskStatus.RanToCompletion {
                     Interlocked.CompareExchange(ref rpc, nil, nil)?.SuppressWrites()
@@ -75,12 +78,12 @@ internal class SdkClientConnection {
         engine = RunEngineAsync(input, output)
     }
 
-    internal async func OpenTcpAsync(address RuntimeAddress?, connect Func[Socket, string, int32, Task],
+    internal async func OpenTcpAsync(address RuntimeAddress?, bindHost string?, connect Func[Socket, string, int32, Task],
                                     token CancellationToken) Task {
         var target = address
         if target == nil {
             let port = await WaitForReadinessAsync(token).ConfigureAwait(false)
-            target = RuntimeAddress.OwnedTcp(port)
+            target = RuntimeAddress.OwnedTcp(port, bindHost)
         }
         await OpenSocketAsync(target, connect, token).ConfigureAwait(false)
     }
@@ -90,7 +93,7 @@ internal class SdkClientConnection {
         token.ThrowIfCancellationRequested()
         let connection = Socket(SocketType.Stream, ProtocolType.Tcp)
         socket = connection
-        let race = SdkTcpStartupRace(clock, SdkTimeouts.TransportConnectMilliseconds, token, child == nil ? nil : Exit)
+        let race = SdkTcpStartupRace(clock, SdkTimeouts.TransportConnectMilliseconds, token, exitSignal)
         let connecting = ConnectAsync(connect, connection, target, race)
         Observe(connecting)
         let result = await race.WaitAsync().ConfigureAwait(false)
@@ -114,7 +117,7 @@ internal class SdkClientConnection {
     }
 
     private async func WaitForReadinessAsync(token CancellationToken) Task[int32] {
-        let race = SdkTcpStartupRace(clock, SdkTimeouts.ReadinessLineMilliseconds, token, Exit)
+        let race = SdkTcpStartupRace(clock, SdkTimeouts.ReadinessLineMilliseconds, token, exitSignal)
         let readiness = SdkTcpReadiness(child!!.Output, connectionToken, race.Ready)
         let result = await race.WaitAsync().ConfigureAwait(false)
         if result.Signal == SdkTcpStartupSignal.Deadline {

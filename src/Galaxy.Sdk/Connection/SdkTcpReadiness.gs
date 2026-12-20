@@ -9,7 +9,7 @@ internal class SdkTcpReadiness {
     private const Marker string = "listening on port "
     private let reportPort Action[int32]
     private let stdout SdkStderrDiagnostics
-    private let pump Task
+    internal let Completion Task
     private var announced bool
     private var rejected bool
     private var marker string = Marker
@@ -22,15 +22,18 @@ internal class SdkTcpReadiness {
     internal init(input Stream, connectionToken string?, reportPort Action[int32]) {
         this.reportPort = reportPort
         stdout = SdkStderrDiagnostics(nil, tailOnly: true, connectionToken: connectionToken)
-        pump = Task.Run(() -> ReadAsync(input))
-        SdkClientConnection.Observe(pump)
+        Completion = Task.Run(() -> ReadAsync(input))
+        SdkClientConnection.Observe(Completion)
     }
 
     private async func ReadAsync(input Stream) Task {
         let bytes = [8192]uint8
         while true {
             let count = await input.ReadAsync(bytes, 0, bytes.Length).ConfigureAwait(false)
-            if count == 0 { return }
+            if count == 0 {
+                let _ = stdout.CompleteCapture()
+                return
+            }
             if !announced {
                 let _ = stdout.Capture(ReadOnlyMemory[uint8](bytes, 0, count))
                 for var i = 0; i < count && !announced; i++ { Scan(char(bytes[i])) }

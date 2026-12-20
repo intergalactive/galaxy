@@ -18,14 +18,47 @@ import Xunit
 
 public class SdkTcpTests {
     @Theory
-    @InlineData("--host", "::1")
-    @InlineData("--host=::", "--offline")
-    public func OwnedTcpRejectsBindHostOverrides(first string, second string) {
+    @InlineData("--host")
+    @InlineData("--host=")
+    public func OwnedTcpRejectsMissingBindHostValue(arg string) {
         let error = Assert.Throws[GalaxyClientOptionsException](() -> {
             let _ = GalaxyClient(GalaxyClientOptions{DataDirectory: AppContext.BaseDirectory,
-                Connection: RuntimeConnection.ForTcp(args: []string{first, second})})
+                Connection: RuntimeConnection.ForTcp(args: []string{arg})})
         })
-        Assert.Contains("cannot override the bind host", Assert.Single(error.Problems))
+        Assert.Contains("missing a value for --host", Assert.Single(error.Problems))
+    }
+
+    @Theory
+    @InlineData("--host", "::1", "::1")
+    @InlineData("--host=::", "--offline", "::1")
+    @InlineData("--host=127.0.0.2", "--offline", "127.0.0.2")
+    @InlineData("--host=127.0.0.2", "--host=0.0.0.0", "127.0.0.1")
+    @InlineData("--host=::ffff:127.0.0.2", "--offline", "127.0.0.2")
+    public async func OwnedTcpDialsEffectiveBindHost(first string, second string, expected string) Task {
+        using let data = SdkPrivateDirectory()
+        using let output = ObservedOutput("Runtime listening on port 1234\n")
+        let peer = LifecyclePeer(stdout: output)
+        var host string? = nil
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path,
+            Connection: RuntimeConnection.ForTcp(args: []string{first, second})}, ManualTimeProvider(),
+            spawnTcp: _ -> peer, connectTcp: (_, target, _) -> {
+                host = target
+                return Task.FromException(SocketException(int32(SocketError.ConnectionRefused)))
+            })
+        let _ = await Assert.ThrowsAsync[GalaxyStartupException](() -> client.StartAsync())
+        Assert.Equal(expected, host)
+    }
+
+    @Theory
+    @InlineData("]a", "]aa", "*a")
+    @InlineData("a[", "aa[", "a*")
+    @InlineData("caller token", "panic", "panic")
+    public async func StdoutDiagnosticsCannotRecreateTokenAndPreserveUnmatchedEof(token string, text string,
+                                                                           expected string) Task {
+        using let output = ObservedOutput(text, chunkSize: 1)
+        let readiness = SdkTcpReadiness(output, token, _ -> throw InvalidOperationException())
+        await readiness.Completion
+        Assert.Equal(expected, readiness.ReadTail())
     }
 
     @Fact
@@ -35,6 +68,7 @@ public class SdkTcpTests {
         let path = Path.Combine(AppContext.BaseDirectory, executable)
         Assert.True(File.Exists(path), "The built runtime apphost was not copied to the SDK tests: $path")
         let options = GalaxyClientOptions{DataDirectory: data.Path, Connection: RuntimeConnection.ForTcp(path: path,
+            args: []string{"--host=0.0.0.0"},
             framing: RuntimeFraming.Ndjson)}
         var child SdkStdioChild? = nil
         var port = 0
@@ -61,6 +95,19 @@ public class SdkTcpTests {
             Assert.Equal(0, await child!!.WatchExit())
             Assert.Equal(0, child!!.TryGetExitCode())
         } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func InvalidBindAddressReportsRuntimeStartupError() Task {
+        using let data = SdkPrivateDirectory()
+        let executable = OperatingSystem.IsWindows() ? "galaxy-runtime.exe" : "galaxy-runtime"
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path,
+            Connection: RuntimeConnection.ForTcp(path: Path.Combine(AppContext.BaseDirectory, executable),
+                args: []string{"--host=localhost"})})
+        let error = await Assert.ThrowsAsync[GalaxyStartupException](() -> client.StartAsync())
+        let exit = InterfaceStrings.Format(StringKeys.S16_024, []StringSlot{StringSlot("n", "1")})
+        Assert.StartsWith(exit + "\n", error.Message)
+        Assert.Contains("Expected an IP address.", error.Message)
     }
 
     @Fact
@@ -134,18 +181,20 @@ public class SdkTcpTests {
     public async func EarlyExitIncludesStderrAndEchoesEachLine() Task {
         using let data = SdkPrivateDirectory()
         using let echo = MemoryStream()
-        using let stderr = ObservedOutput("first diagnostic caller token\nlast diagnostic\n", chunkSize: 24)
+        using let stderr = ObservedOutput("first diagnostic caller token\npanic", chunkSize: 24)
         let peer = LifecyclePeer(stderr: stderr)
         let clock = LifecycleClock(SdkTimeouts.ReadinessLineMilliseconds)
         let client = GalaxyClient(Options(data), clock, spawnTcp: _ -> peer,
             stderrEcho: (bytes, token) -> echo.WriteAsync(bytes, token))
         let started = client.StartAsync()
         await clock.Armed.Task
-        peer.Exit(17)
+        clock.Advance(SdkTimeouts.ReadinessLineMilliseconds - 1)
+        // Cross the deadline before the exit task and any of its continuations can run.
+        peer.Exit(17, beforeExitTask: () -> clock.Advance(1))
         let error = await Assert.ThrowsAsync[GalaxyStartupException](() -> started)
         Assert.Equal(InterfaceStrings.Format(StringKeys.S16_024, []StringSlot{StringSlot("n", "17")}) +
-            "\nfirst diagnostic [redacted]\nlast diagnostic", error.Message)
-        Assert.Equal("[galaxy-runtime] first diagnostic [redacted]\n[galaxy-runtime] last diagnostic\n",
+            "\nfirst diagnostic [redacted]\npanic", error.Message)
+        Assert.Equal("[galaxy-runtime] first diagnostic [redacted]\n[galaxy-runtime] panic",
             Encoding.UTF8.GetString(echo.ToArray()))
         Assert.Equal(0, peer.Kills)
     }

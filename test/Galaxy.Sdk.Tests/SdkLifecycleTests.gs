@@ -651,6 +651,7 @@ internal class LifecyclePeer : ISdkStdioChild {
     private var error Stream?
     private var outputClosed int32
     private var nativeExit int32 = int32.MinValue
+    private var exitSignal SdkChildExitSignal?
     internal prop ReplyGate LifecycleReadGate? { get; }
     internal let Exited TaskCompletionSource[int32] = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
     internal let Disposed TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -674,12 +675,18 @@ internal class LifecyclePeer : ISdkStdioChild {
         wire = SdkJsonTransport(fromSdk.Reader, toSdk.Writer, FramingKind.ContentLength)
     }
 
-    public func WatchExit() Task[int32] -> Exited.Task
+    public func WatchExit(signal SdkChildExitSignal? = nil) Task[int32] {
+        if signal != nil {
+            exitSignal = signal
+            if Exited.Task.IsCompleted { signal.Record() }
+        }
+        return Exited.Task
+    }
 
     public func TryGetExitCode() int32? {
         let code = Volatile.Read(in nativeExit)
         if code == int32.MinValue { return nil }
-        let _ = Exited.TrySetResult(code)
+        PublishExit(code)
         return code
     }
 
@@ -689,10 +696,16 @@ internal class LifecyclePeer : ISdkStdioChild {
         if !survivesKill || Kills > 1 { Exit(force ? 137 : 143) }
     }
 
-    internal func Exit(code int32, signal bool = true, close bool = true) {
+    internal func Exit(code int32, signal bool = true, close bool = true, beforeExitTask Action? = nil) {
         Volatile.Write(ref nativeExit, code)
-        if signal { let _ = Exited.TrySetResult(code) }
+        if signal { PublishExit(code, beforeExitTask) }
         if close { CloseOutput() }
+    }
+
+    private func PublishExit(code int32, beforeExitTask Action? = nil) {
+        exitSignal?.Record()
+        beforeExitTask?.Invoke()
+        let _ = Exited.TrySetResult(code)
     }
 
     internal class LifecycleReadGate : Stream {

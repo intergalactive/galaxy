@@ -156,7 +156,7 @@ public class GalaxyClient : IAsyncDisposable {
         let candidate = CreateConnection(effectiveToken)
         attempt.Candidate = candidate
         if Connection.Kind != RuntimeConnectionKind.Stdio {
-            await candidate.OpenTcpAsync(configuration.ExternalAddress, connectTcp, token).ConfigureAwait(false)
+            await candidate.OpenTcpAsync(configuration.ExternalAddress, configuration.BindHost, connectTcp, token).ConfigureAwait(false)
         }
         candidate.AttachRpc(Connection.Framing, logger,
             (method, parameters, cancel) -> Dispatch(attempt.Epoch, method, parameters, cancel),

@@ -9,11 +9,13 @@ internal class ClientConfiguration {
     internal prop Options GalaxyClientOptions { get; }
     internal prop Connection RuntimeConnection { get; }
     internal prop ExternalAddress RuntimeAddress? { get; }
+    internal prop BindHost string? { get; }
 
-    private init(options GalaxyClientOptions, connection RuntimeConnection, externalAddress RuntimeAddress?) {
+    private init(options GalaxyClientOptions, connection RuntimeConnection, externalAddress RuntimeAddress?, bindHost string?) {
         Options = options
         Connection = connection
         ExternalAddress = externalAddress
+        BindHost = bindHost
     }
 
     shared {
@@ -44,6 +46,7 @@ internal class ClientConfiguration {
             ValidateLaunchOptions(snapshot, connection.OwnsRuntime, problems)
             ValidateEnv(env, "Env", problems, OptionCollections.WindowsEnvironment)
             ValidateConnection(connection, env != nil, problems)
+            let bindHost = connection.Kind == RuntimeConnectionKind.Tcp ? ReadBindHost(connection.Args, problems) : nil
             var address RuntimeAddress? = nil
             if connection.Kind == RuntimeConnectionKind.Uri {
                 address = RuntimeAddress.Parse(connection.Url)
@@ -57,7 +60,33 @@ internal class ClientConfiguration {
             let validatedConnection = connection.WithValidatedEnv()
             snapshot.Connection = validatedConnection
             snapshot.Env = OptionCollections.FreezeValidatedEnv(env, OptionCollections.WindowsEnvironment)
-            return ClientConfiguration(snapshot, validatedConnection, address)
+            return ClientConfiguration(snapshot, validatedConnection, address, bindHost)
+        }
+
+        private func ReadBindHost(args IReadOnlyList[string]?, problems List[string]) string? {
+            if args == nil { return nil }
+            var host string? = nil
+            for var index = 0; index < args.Count; index++ {
+                let arg = args[index]
+                if arg == nil { continue }
+                var value string? = nil
+                let flagIndex = index
+                if arg == "--host" {
+                    if index + 1 < args.Count {
+                        let next = args[index + 1]
+                        if next != nil && (next.Length <= 1 || next[0] != '-') {
+                            index += 1
+                            value = next
+                        }
+                    }
+                } else if arg.StartsWith("--host=", StringComparison.Ordinal) {
+                    value = arg.Substring("--host=".Length)
+                } else { continue }
+                if value == nil || value.Length == 0 {
+                    problems.Add("Connection.Args[$flagIndex] is missing a value for --host.")
+                } else { host = value }
+            }
+            return host
         }
 
         private func ValidateLaunchOptions(options GalaxyClientOptions, ownsRuntime bool, problems List[string]) {
@@ -147,9 +176,6 @@ internal class ClientConfiguration {
                     let arg = args[index]
                     if arg == nil || arg.IndexOf('\0') >= 0 {
                         problems.Add("Connection.Args[$index] must be a string without NUL characters.")
-                    } else if connection.Kind == RuntimeConnectionKind.Tcp &&
-                        (arg == "--host" || arg.StartsWith("--host=", StringComparison.Ordinal)) {
-                        problems.Add("Connection.Args[$index] cannot override the bind host for an owned TCP runtime.")
                     }
                 }
             }

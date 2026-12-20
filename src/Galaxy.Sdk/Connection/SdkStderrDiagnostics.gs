@@ -57,8 +57,13 @@ internal class SdkStderrDiagnostics {
         }
     }
 
-    internal func Capture(chunk ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] {
-        let bytes = tokenFilter?.Filter(chunk) ?? chunk.ToArray()
+    internal func Capture(chunk ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] ->
+        Retain(tokenFilter?.Filter(chunk) ?? chunk.ToArray())
+
+    internal func CompleteCapture() ReadOnlyMemory[uint8] ->
+        tokenFilter == nil ? ReadOnlyMemory[uint8].Empty : Retain(tokenFilter.Finish())
+
+    private func Retain(bytes []uint8) ReadOnlyMemory[uint8] {
         lock gate {
             if let buffer = startup { buffer.Write(bytes, 0, bytes.Length) }
             else {

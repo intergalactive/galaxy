@@ -22,12 +22,14 @@ connect either without duplicating RPC framing, dispatch, or lifecycle logic.
   prefixed stderr echo and full startup stderr for process-exit diagnostics.
   The readiness deadline is 30 seconds; TCP connect gets a separate
   ten-second deadline. Both use the SDK clock. Each stage latches its first
-  published outcome; a signal observed at or after the cutoff cannot displace
-  the timeout, and a delayed continuation does not probe for a later exit.
+  published outcome. The process watcher records and publishes child exit
+  synchronously on that clock: a pre-deadline exit wins even if its task
+  has not resumed, and an exit at or after the cutoff cannot replace timeout.
 - Strip the effective TCP token from child diagnostics before the SDK stores
   or echoes them. The filter recognizes the literal UTF-8 token across
-  read boundaries on both streams. An unresolved token prefix at the end of
-  a capture is omitted rather than printed.
+  read boundaries on both streams and cannot recreate the token across a
+  redaction marker. Live diagnostic snapshots omit unresolved token prefixes;
+  a confirmed EOF flushes them as ordinary output.
 - Hand both forms to the existing framed RPC engine and its single ordered
   writer. The external forms accept an explicit TCP port; `http://` is an
   address alias, not a protocol upgrade. External connections never launch a
@@ -41,13 +43,13 @@ connect either without duplicating RPC framing, dispatch, or lifecycle logic.
 
 ## Spec gaps and conservative choices
 
-- An owned launch always dials IPv4 loopback on the announced port,
-  matching the standalone listener default. Reject `--host` and `--host=…`
-  in the caller's launch arguments during client construction, so the listener
-  cannot bind an address the SDK does not dial. Use `ForUri` for an externally
-  configured listener. The port announcement must end in a newline and
-  contain a decimal port from 1 through 65535; a malformed line does not
-  trigger a connect.
+- An owned launch dials its effective bind host on the announced port.
+  It defaults to IPv4 loopback. `--host value` and `--host=value` pass through
+  unchanged; the last value wins, and a wildcard is dialed via the same
+  address family's loopback. A missing value is an SDK options error; the
+  runtime reports invalid or unavailable bind addresses. The port announcement
+  must end in a newline and contain a decimal port from 1 through 65535;
+  a malformed line does not trigger a connect.
 - Startup faults with no available process exit code use `-1` and preserve
   the underlying exception. A refused socket connect reports a startup
   exception with its cause; only a missed deadline uses the timeout text.

@@ -61,22 +61,29 @@ public shared class ContractGenerator {
             rpc.Definitions(inputs.Documents["lifecycle-diagnostics.schema.json"])
             for leaf in methods {
                 if leaf.HasParams {
+                    leaf.SharedParamsType = rpc.CrossDocumentType(Field(leaf.Schema, "params"))
+                }
+                if leaf.HasParams && leaf.SharedParamsType == nil {
                     rpc.Emit(api, leaf.ParamsName, Field(leaf.Schema, "params"), true)
                 }
                 if !leaf.Notification {
-                    rpc.Emit(api, leaf.ResultName, Field(leaf.Schema, "result"), true)
+                    leaf.SharedResultType = rpc.CrossDocumentType(Field(leaf.Schema, "result"))
+                    if leaf.SharedResultType == nil {
+                        rpc.Emit(api, leaf.ResultName, Field(leaf.Schema, "result"), true)
+                    }
                 }
             }
             let validation = EventValidationEmitter(references).Emit(inputs.Events.AllCases)
             session.Events(events, inputs.Events)
-            let sessionTypes = session.Finish()
-            let builders = EventBuilderEmitter(session).Emit()
+            session.ImportAssignmentTypes(rpc)
+            let sessionTypes = session.Finish(rpc)
+            let builders = EventBuilderEmitter(session, rpc).Emit()
             let sdk = RpcEmitter(methods, types, references, rpc)
             using let stream = typeof(ContractGenerator).Assembly.GetManifestResourceStream("ContractSupport.gs")!!
             using let reader = StreamReader(stream)
             let sources = Dictionary[string, string](StringComparer.Ordinal) {
                 ["ContractSupport.g.gs"] = reader.ReadToEnd().ReplaceLineEndings("\n"),
-                ["RpcTypes.g.gs"] = rpc.Finish(),
+                ["RpcTypes.g.gs"] = rpc.Finish(session),
                 ["SessionEvents.g.gs"] = sessionTypes,
                 ["SessionEventPersistence.g.gs"] = inputs.Events.PersistenceSource(),
                 ["SessionEventValidation.g.gs"] = validation,
@@ -208,11 +215,8 @@ func Target(references ApiReferences, site JsonElement, keyword string, anchor J
         throw InvalidDataException("Unresolved schema reference '${Field(site, keyword).GetString()}'.")
 }
 
-// Protocol lint inspects locally available assertions even inside opaque wire values.
+// Protocol lint inspects assertions even inside opaque wire values.
 func AssertionTarget(references ApiReferences, site JsonElement, keyword string, anchor JsonElement?) JsonElement? {
-    if references.AllowsUnavailableReference(site, Text(site, keyword)) {
-        return TryTarget(references, site, keyword, anchor)
-    }
     return Target(references, site, keyword, anchor)
 }
 
@@ -618,8 +622,10 @@ internal class RpcLeaf {
     internal let Path string
     internal let Method string
     internal var TypeStem string
-    internal prop ParamsName string -> TypeStem + "Params"
-    internal prop ResultName string -> TypeStem + "Result"
+    internal var SharedParamsType string? = nil
+    internal var SharedResultType string? = nil
+    internal prop ParamsName string -> SharedParamsType ?? (TypeStem + "Params")
+    internal prop ResultName string -> SharedResultType ?? (TypeStem + "Result")
     internal let HasParams bool
     internal let Notification bool
     internal let NullableResult bool

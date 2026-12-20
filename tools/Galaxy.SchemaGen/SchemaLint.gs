@@ -12,16 +12,23 @@ public shared class SchemaLint {
     internal func Load(schemaDir string) SchemaInputs {
         let inputs = LoadForGeneration(schemaDir)
         if inputs.Errors.Count == 0 && inputs.Documents.TryGetValue("session-events.schema.json", out let events) {
-            let session = WireEmitter("SessionEventsJsonContext", HashSet[string](StringComparer.Ordinal), inputs.References)
+            let names = HashSet[string](StringComparer.Ordinal)
+            let session = WireEmitter("SessionEventsJsonContext", names, inputs.References)
+            let rpc = if inputs.References.HasEventDependencies { WireEmitter("RpcJsonContext", names, inputs.References) } else { nil }
             try {
+                if let peer = rpc {
+                    peer.Definitions(inputs.Documents["api.schema.json"])
+                    peer.Definitions(inputs.Documents["lifecycle-diagnostics.schema.json"])
+                    session.ImportAssignmentTypes(peer)
+                }
                 session.Events(events, inputs.Events)
-                let _ = session.Finish()
+                let _ = session.Finish(rpc)
             } catch (_ InvalidDataException) {
                 // Other projection diagnostics remain the responsibility of contract generation.
                 return inputs
             }
             try {
-                EventBuilderEmitter(session).ValidateTraversal()
+                EventBuilderEmitter(session, rpc).ValidateTraversal()
             } catch (e InvalidDataException) {
                 inputs.Errors.Add("SG024: ${e.Message}")
             }
@@ -33,9 +40,6 @@ public shared class SchemaLint {
     internal func LoadForGeneration(schemaDir string) SchemaInputs {
         let inputs = SchemaInputs(schemaDir)
         if inputs.Errors.Count == 0 {
-            inputs.References.CheckLocalTargets(inputs.Errors, validateRecursiveTargets: true)
-        }
-        if inputs.Errors.Count == 0 {
             GenerationProfile.Check(inputs)
         }
         inputs.CheckEvents()
@@ -46,7 +50,7 @@ public shared class SchemaLint {
 internal class SchemaInputs {
     internal let Errors List[string] = List[string]()
     internal let Documents Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
-    internal let References ApiReferences = ApiReferences()
+    internal let References ApiReferences = ApiReferences(contractProfile: true)
     internal let Events EventCatalog = EventCatalog()
     internal var Version int32 = 0
 
@@ -67,6 +71,8 @@ internal class SchemaInputs {
         }
 
         let rules = SchemaRules(Errors, References, true)
+        var apiRules ApiRules? = nil
+        let definitionOwners = Dictionary[string, string](StringComparer.Ordinal)
         for name in []string{"api.schema.json", "session-events.schema.json", "lifecycle-diagnostics.schema.json", "remote.schema.json"} {
             if name == "remote.schema.json" && !File.Exists(Path.Combine(schemaDir, name)) {
                 continue
@@ -83,8 +89,17 @@ internal class SchemaInputs {
             if !schema.TryGetProperty("$$schema", out _) {
                 Errors.Add("SG002 $path/$$schema: expected ${SchemaRules.Draft201909}.")
             }
+            if SchemaBundle.IsBundleSchema(name) && Field(schema, "definitions").ValueKind == JsonValueKind.Object {
+                for item in Field(schema, "definitions").EnumerateObject() {
+                    if !definitionOwners.TryAdd(item.Name, name) {
+                        Errors.Add("SG026 $path/definitions/${SchemaRules.Escape(item.Name)}: definition '${item.Name}' is also declared in ${definitionOwners[item.Name]}.")
+                    }
+                }
+            }
             if name == "api.schema.json" {
-                ApiRules(schema, Errors, rules, path).Check()
+                let checker = ApiRules(schema, Errors, rules, path)
+                checker.Register()
+                apiRules = checker
             } else {
                 let isEvents = name == "session-events.schema.json"
                 let position = ApiPosition(path, path)
@@ -106,6 +121,8 @@ internal class SchemaInputs {
                 }
             }
         }
+        References.CheckContractTargets(Errors)
+        apiRules?.CheckReferences()
         rules.CheckFeatures()
     }
 
@@ -141,4 +158,5 @@ internal class SchemaInputs {
             Errors.Add("SG001 $file: ${e.Message}")
         }
     }
+
 }

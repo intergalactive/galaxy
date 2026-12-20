@@ -67,6 +67,12 @@ func CheckSerialization() {
     let decoded = JsonSerializer.Deserialize(envelope, events.SessionEvent)
     Check(decoded is UnknownSessionEvent && JsonSerializer.Serialize(decoded, events.SessionEvent) == envelope,
           "unknown event preserves opaque data")
+    let crossDocument = "{\"sequence\":1,\"data\":{},\"event\":$envelope}"
+    let withEvent = JsonSerializer.Deserialize(crossDocument, rpc.FixtureRecord)
+    Check(withEvent.Event is UnknownSessionEvent && JsonSerializer.Serialize(withEvent, rpc.FixtureRecord) == crossDocument,
+          "the RPC context round-trips the shared event type without a second declaration")
+    let sharedModel = FixtureSharedModelBuilder(LifecycleDiagnostic{Message: "test"}).Build()
+    Check(sharedModel.Diagnostic?.Message == "test", "event builders use the shared diagnostics DTO")
     let annotated = envelope.Replace("\"id\":", "\"__galaxyOriginatingMessageId\":\"private\",\"id\":")
     Check(JsonSerializer.Serialize(JsonSerializer.Deserialize(annotated, events.SessionEvent), events.SessionEvent) == envelope,
           "external event serialization removes private envelope state")

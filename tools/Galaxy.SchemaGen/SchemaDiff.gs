@@ -12,11 +12,15 @@ internal class SchemaDiffEngine {
     private let hasBreakOk bool
     private let asOf DateTimeOffset
     private let findings List[CompatFinding] = List[CompatFinding]()
+    private let baseBundle CompatSchemaSet
+    private let candidateBundle CompatSchemaSet
     internal let Errors List[string] = List[string]()
 
-    internal init(hasBreakOk bool, asOf DateTimeOffset) {
+    internal init(hasBreakOk bool, asOf DateTimeOffset, baseBundle CompatSchemaSet, candidateBundle CompatSchemaSet) {
         this.hasBreakOk = hasBreakOk
         this.asOf = asOf
+        this.baseBundle = baseBundle
+        this.candidateBundle = candidateBundle
     }
 
     internal func Finish() []CompatFinding ->
@@ -49,8 +53,8 @@ internal class SchemaDiffEngine {
 
     private func DiffDocument(file string, baseRoot JsonElement, candRoot JsonElement, api bool, remote bool, persisted bool,
                                bumped bool, remoteIncrease (CompatRemoteVersion, CompatRemoteVersion)? = nil) {
-        let baseIndex = CompatSchemaIndex(baseRoot)
-        let candIndex = CompatSchemaIndex(candRoot)
+        let baseIndex = CompatSchemaIndex(baseRoot, file, baseBundle)
+        let candIndex = CompatSchemaIndex(candRoot, file, candidateBundle)
         if api {
             baseIndex.RegisterApiGroups(remote)
             candIndex.RegisterApiGroups(remote)

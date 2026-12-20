@@ -13,6 +13,21 @@ import System.Threading.Tasks
 import Xunit
 
 public class PeerSchemaValidationTests {
+    @Fact
+    public func BundledReferencesResolveAtTheirDefiningDocument() {
+        let bundle = PeerJson.Parse(
+            "{\"api\":{\"server\":{\"probe\":{\"rpcMethod\":\"probe\",\"params\":{\"$$ref\":\"session-events.schema.json#/definitions/Probe\"}}}}," +
+            "\"sessionEvents\":{\"definitions\":{\"Probe\":{\"type\":\"object\",\"required\":[\"count\"]," +
+            "\"properties\":{\"count\":{\"$$ref\":\"#/definitions/Count\"}}},\"Count\":{\"type\":\"integer\"}}}}")
+        let validator = ApiSchemaValidator.FromBundleElement(bundle)
+        let pending = Dictionary[string, string](StringComparer.Ordinal)
+        Assert.Equal(FrameKind.Request, validator.ValidateClientToPeer(
+            PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"probe\",\"params\":{\"count\":3}}"), pending))
+        let ex = Assert.Throws[InvalidDataException](() -> validator.ValidateClientToPeer(
+            PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"probe\",\"params\":{\"count\":\"bad\"}}"), pending))
+        Assert.Contains("failed schema validation", ex.Message, StringComparison.Ordinal)
+    }
+
     @Theory
     @InlineData("1", "1.0")
     @InlineData("1e0", "1.0")

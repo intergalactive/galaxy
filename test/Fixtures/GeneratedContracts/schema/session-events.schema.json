@@ -4,6 +4,13 @@
     "SessionEvent": {
       "oneOf": [{ "$ref": "#/definitions/FixtureNoticeWire" }]
     },
+    "FixtureSharedModel": {
+      "type": "object",
+      "required": ["diagnostic"],
+      "properties": {
+        "diagnostic": { "$ref": "lifecycle-diagnostics.schema.json#/definitions/LifecycleDiagnostic" }
+      }
+    },
     "FixtureNoticeWire": {
       "type": "object",
       "stability": "experimental",

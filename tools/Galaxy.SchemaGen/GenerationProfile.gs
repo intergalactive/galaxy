@@ -64,11 +64,9 @@ internal shared class GenerationProfile {
             }
             let reference = Field(node, "$$ref")
             if reference.ValueKind != JsonValueKind.Undefined {
-                let authored = reference.GetString()!!
                 let target = references.Resolve(node, reference)
-                if !authored.StartsWith('#') || !Uri.UnescapeDataString(authored.Substring(1)).StartsWith('/') ||
-                   target == nil || !visible.Contains(target.Value) {
-                    Error(inputs.Errors, "$path/$$ref", "reference must target a visible same-document JSON Pointer schema", "SG026")
+                if target == nil || !visible.Contains(target.Value) {
+                    Error(inputs.Errors, "$path/$$ref", "reference must target a visible definition", "SG026")
                 } else if NullArm(target.Value) {
                     Error(inputs.Errors, "$path/$$ref", "the null arm of a nullable reference is not a standalone type", "SG026")
                 } else if ReferenceCycle(references, node) {

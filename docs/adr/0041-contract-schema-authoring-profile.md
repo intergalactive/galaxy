@@ -31,19 +31,17 @@ Draft syntax, protocol-specific lint and compatibility checks still apply.
 | Discriminated union | Use `oneOf` over references to object definitions. Each branch has exactly one required nonempty string literal discriminator, declared in its own properties or inherited from one `allOf` part. Tags must be unique. Session-event dispatch uses `type`; decisions and results use `kind`. A union cannot add a separate set of enclosing property constraints; declare `dependentRequired` on the applicable variants, not on a union alias. |
 | Composition | Use a definition with a single shared base `$ref` and its own object properties. Write the own properties on the definition or in a separate `allOf` part. Do not redeclare a base property. If a composition uses typed `additionalProperties`, it may have only one restricting `additionalProperties` declaration. Put the complete value schema there; explicit `true` elsewhere does not restrict it. |
 | Nullable | Use a primitive type paired with `"null"` in `type`, or `anyOf: [{"$ref": "…"}, {"type": "null"}]` for a reference. Do not narrow a nullable reference choice with outer assertions. Nullable RPC parameters remain unsupported; nullable members and results are supported. |
-| Constraints | Value constraints such as `minimum`, `pattern`, `maxLength`, `format` and `minItems` do not select generated types. The generator does not validate instances. References outside opaque members use same-document pointer fragments. |
+| Constraints | Value constraints such as `minimum`, `pattern`, `maxLength`, `format` and `minItems` do not select generated types. The generator does not validate instances. |
+| Reference | Use `#/definitions/<Name>` in the same document, or `<file>#/definitions/<Name>` to reach a top-level definition in another bundled document. Every reference must resolve, including inside opaque members. |
 | Opaque member | Use `"x-raw-json": true` for a member or definition with an otherwise unsupported schema. This includes `if`/`then`/`else`, `not`, `dependentSchemas`, `patternProperties`, `unevaluatedProperties`, arbitrary compositions and untyped values. |
 
 G#/.NET is the only generator target today. Opaque members and the values in
 opaque definition wrappers use `JsonElement`, independent of their inner
 schema. Generated event validators also stop at the opaque boundary; the
 schema bundle retains inner constraints for schema validation. Protocol lint
-checks locally available assertions inside opaque schemas without requiring
-external references there to resolve. The authoring profile still requires
-local JSON Pointer references within union arms and disallows recursive or
-dynamic references and anchors there, including in opaque schemas
-([ADR-0046](0046-connection-handshake.md)). Opacity does not erase a local
-protocol discriminator literal. For example, the JSON-RPC request ID
+still checks assertions inside opaque schemas. Dynamic references and anchors
+remain disallowed in union arms ([ADR-0046](0046-connection-handshake.md)).
+Opacity does not erase a protocol discriminator literal. For example, the JSON-RPC request ID
 remains string, number or null on the wire,
 but is explicitly opaque to the generator. The validation-only event writer
 definition is opaque because its `propertyNames` constraint uses `not`.
@@ -51,6 +49,27 @@ Its canonical writer constraints do not change.
 The lifecycle `contextTier` fields retain their legacy `JsonElement` API.
 An explicit event check preserves their closed nullable enum on read and
 write without walking the opaque schema.
+
+### 2026-12-20 amendment: reference scope
+
+[Issue #76](https://github.com/intergalactive/galaxy/issues/76) defines the
+only accepted reference forms. The cross-document filename must be exactly
+`api.schema.json`, `session-events.schema.json`, or
+`lifecycle-diagnostics.schema.json`, with no path, scheme, or query. These
+refer to the documents `runtime.getSchema` serves as `api`, `sessionEvents`,
+and `lifecycleDiagnostics` in the bundle. `remote.schema.json` is
+self-contained: it uses only same-document references and is not a target
+for bundle references.
+
+Lint reports the file and JSON Pointer for unresolved references, other
+reference forms (including `#/$defs/...`, named fragments, and nested
+pointers), and any `$id`, `$anchor`, `$recursiveRef`, or `$recursiveAnchor`.
+Each definition name occurs at most once across the three bundled
+documents, and generated references use the type from the defining
+document. `x-raw-json` changes typing, not reference resolution.
+
+Schema retrieval preserves the authored `$ref` strings. This rule does not
+change how `contractDigest` is computed.
 
 Declare event members and explicit extension data on `SessionEventEnvelope` or
 the variants, not only at the document root. Lint rejects root members whose

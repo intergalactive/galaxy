@@ -36,12 +36,22 @@ internal sealed class ServerShutdown {
             }
             using let waiter = CancellationTokenSource.CreateLinkedTokenSource(token, connection.LifetimeToken)
             let waitToken = waiter.Token
-            let authorizing = engine.InvokeWorkAsync(() -> engine.Process.SessionHost.AuthorizeRuntimeShutdownAsync(connection, waitToken))
-            ObserveFault(authorizing)
-            await authorizing.WaitAsync(waitToken).ConfigureAwait(false)
+            await AuthorizeAsync(connection, waitToken).ConfigureAwait(false)
+            waitToken.ThrowIfCancellationRequested()
             let attempt = await engine.Shutdown.SelectAsync(nil, waitToken).ConfigureAwait(false)
             await attempt.Completion.WaitAsync(waitToken).ConfigureAwait(false)
             return JsonSerializer.SerializeToElement(RuntimeShutdownResult(), RpcJsonContext.Default.RuntimeShutdownResult)
+        }
+
+        private async func AuthorizeAsync(connection ConnectionScope, waitToken CancellationToken) Task {
+            let engine = connection.Engine
+            // The scope observes late faults and cancels the hook without joining it.
+            using let owner = engine.CreateOwnedTaskScope()
+            let authorizing = owner.Spawn(hookToken -> {
+                waitToken.ThrowIfCancellationRequested()
+                return engine.InvokeWorkAsync(() -> engine.Process.SessionHost.AuthorizeRuntimeShutdownAsync(connection, hookToken))
+            })
+            await authorizing.Completion.WaitAsync(waitToken).ConfigureAwait(false)
         }
 
         private func ObserveFault(work Task) {
@@ -54,7 +64,7 @@ internal sealed class ServerShutdown {
         private let engine EngineScope
         private let drainGate object = Object()
         private let drainExpired TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        private let sessionCloses List[Task] = List[Task]()
+        private var sessionCloses List[Task]?
         private var drainDeadline BudgetDeadline?
         private var drainStart int64
         private var drainBudget TimeSpan
@@ -159,14 +169,20 @@ internal sealed class ServerShutdown {
             let _ = drainExpired.TrySetResult()
         }
 
-        internal func TrackSessionClose(drain Task) { sessionCloses.Add(drain) }
+        internal func TrackSessionClose(drain Task) {
+            sessionCloses ??= List[Task]()
+            sessionCloses!!.Add(drain)
+        }
 
         private async func FinishAsync() Task {
             try { await Completion.ConfigureAwait(false) }
             catch (Exception) { } // The attempt's result and the scope's drain are independent.
             await owner.RequestDisposal().ConfigureAwait(false)
             // Only the worker appends drains, before publishing Completion.
-            await Task.WhenAll(sessionCloses).ConfigureAwait(false)
+            if let drains = sessionCloses {
+                try { await Task.WhenAll(drains).ConfigureAwait(false) }
+                finally { sessionCloses = nil }
+            }
             var fenced bool
             lock drainGate {
                 fenced = drainExpired.Task.IsCompleted ||

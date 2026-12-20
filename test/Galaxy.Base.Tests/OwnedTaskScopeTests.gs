@@ -742,6 +742,19 @@ public class OwnedTaskScopeTests {
     }
 
     @Fact
+    public async func CancellationCallbackCannotJoinItsScopeAfterRegisteringWorkerCompletes() Task {
+        using let taskScope = OwnedTaskScope()
+        let attemptedJoin = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
+        let worker = taskScope.Spawn[CancellationTokenRegistration]((token) ->
+            Task.FromResult(token.Register(() -> attemptedJoin.SetResult(taskScope.DisposeAsync().AsTask()))))
+        using let registration = await worker.Completion.WaitAsync(TestLiveness.Watchdog)
+
+        await taskScope.DisposeAsync().AsTask().WaitAsync(TestLiveness.Watchdog)
+        let join = await attemptedJoin.Task.WaitAsync(TestLiveness.Watchdog)
+        let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> join)
+    }
+
+    @Fact
     public async func ReentrantShutdownFromOwnedTask_ThrowsInvalidOperationExceptionWithoutDeadlock() Task {
         // Regression test for Issue #4: an owned worker awaiting ShutdownAsync or DisposeAsync on
         // its own scope (including nested scopes) must be rejected immediately rather than deadlocking.

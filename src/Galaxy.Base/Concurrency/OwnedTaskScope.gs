@@ -412,7 +412,9 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
     public func ThrowIfReentrantShutdown() {
         var frame = activeScopes.Value
         while frame != nil {
-            if frame.IsActive && Object.ReferenceEquals(frame.Owner, this) {
+            // Cancellation callbacks can restore a finished worker's frame
+            // and are still part of the scope's own drain.
+            if Object.ReferenceEquals(frame.Owner, this) {
                 throw InvalidOperationException(
                     "Cannot await ShutdownAsync or DisposeAsync on an OwnedTaskScope from within one of its own tasks; call RequestShutdown() instead."
                 )

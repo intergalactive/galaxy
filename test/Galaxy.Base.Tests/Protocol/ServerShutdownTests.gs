@@ -348,12 +348,16 @@ public class ServerShutdownTests {
         }
     }
 
-    @Fact
-    public async func CancellingDuringAuthorizationDoesNotWaitForTheHostOrStartShutdown() Task {
+    @Theory
+    @InlineData(false, false)
+    @InlineData(true, false)
+    @InlineData(true, true)
+    public async func CancellingDuringAuthorizationDoesNotWaitForTheHostOrStartShutdown(blocks bool, disconnect bool) Task {
         let entered = Signal()
         let release = Signal()
         let host = RecordingHost(authorize: (_ CancellationToken) -> {
             entered.SetResult()
+            if blocks { release.Task.WaitAsync(watchdog).GetAwaiter().GetResult() }
             return release.Task
         })
         let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
@@ -363,12 +367,14 @@ public class ServerShutdownTests {
         try {
             await SendTrackedAsync(process, connection, RequestBody(1, ServerShutdown.Method))
             await entered.Task.WaitAsync(watchdog)
-            await SendTrackedAsync(process, connection, "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":1}}")
-            let reply = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
-            Assert.Equal(1, reply.GetProperty("id").GetInt32())
-            Assert.Equal(-32800, reply.GetProperty("error").GetProperty("code").GetInt32())
-            Assert.Equal(RequestShutdownPhase.Running, engine.ShutdownPhase)
+            if !disconnect {
+                await SendTrackedAsync(process, connection, "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":1}}")
+                let reply = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+                Assert.Equal(1, reply.GetProperty("id").GetInt32())
+                Assert.Equal(-32800, reply.GetProperty("error").GetProperty("code").GetInt32())
+            }
             Assert.True(await process.ConnectionCloseAndWaitAsync(connection, 1000U).WaitAsync(watchdog))
+            Assert.Equal(RequestShutdownPhase.Running, engine.ShutdownPhase)
             Assert.False(host.Preparing.Task.IsCompleted)
         } finally {
             let _ = release.TrySetException(InvalidOperationException("Late authorization fault."))

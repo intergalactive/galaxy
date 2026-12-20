@@ -32,7 +32,20 @@ if (args is ["--sdk-read-key", _, "--stdio", ..])
     int key = Array.IndexOf(args, "--secret-store-key");
     if (key < 0 || !string.Equals(args[key + 1], "fd:" + args[1], StringComparison.Ordinal))
         throw new InvalidOperationException("The child did not receive the requested key argument.");
-    using var handle = new SafeFileHandle((IntPtr)int.Parse(args[1], CultureInfo.InvariantCulture), ownsHandle: true);
+    int keyFd = int.Parse(args[1], CultureInfo.InvariantCulture);
+    if (OperatingSystem.IsLinux())
+    {
+        const string descriptors = "/proc/thread-self/fd";
+        string keyPath = Path.Combine(descriptors, args[1]);
+        // Linux reports an anonymous pipe's identity as pipe:[inode], shared by all its descriptors.
+        string identity = new FileInfo(keyPath).LinkTarget;
+        if (identity is null || !identity.StartsWith("pipe:[", StringComparison.Ordinal))
+            throw new InvalidOperationException("The key descriptor does not refer to an anonymous pipe.");
+        foreach (string path in Directory.EnumerateFileSystemEntries(descriptors))
+            if (path != keyPath && string.Equals(new FileInfo(path).LinkTarget, identity, StringComparison.Ordinal))
+                throw new InvalidOperationException($"Descriptor {Path.GetFileName(path)} also refers to the key pipe.");
+    }
+    using var handle = new SafeFileHandle((IntPtr)keyFd, ownsHandle: true);
     using var stream = new FileStream(handle, FileAccess.Read);
     Console.WriteLine(stream.ReadByte());
     Console.WriteLine(Console.ReadLine());

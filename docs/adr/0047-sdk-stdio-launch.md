@@ -88,6 +88,8 @@ scheduling a close for every lower descriptor. If the key's number is at or
 above the current soft open-file limit, launch refuses with a
 `GalaxyStartupException` that identifies the key descriptor: the final
 duplication cannot target that number. The SDK does not change the limit.
+[Issue #162](https://github.com/intergalactive/galaxy/issues/162) tracks the
+open question of whether to keep this restriction.
 
 Resolve descriptor isolation before registering the child working directory.
 If libc lacks the spawn working-directory action, report a

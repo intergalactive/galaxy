@@ -33,7 +33,7 @@ public class CanonicalConversationTests {
     @InlineData("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"See\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.test/image\",\"detail\":\"high\"}},{\"type\":\"file\",\"file\":{\"filename\":\"a.pdf\",\"file_data\":\"data:application/pdf;base64,QQ==\"}}]}")
     @InlineData("{\"role\":\"tool\",\"tool_call_id\":\"call\",\"content\":[{\"type\":\"tool_reference\",\"tool_name\":\"read\"}]}")
     @InlineData("{\"role\":\"function\",\"name\":\"legacy\",\"content\":\"result\"}")
-    @InlineData("{\"role\":\"sdk_tool_update\"}")
+    @InlineData("{\"role\":\"sdk_tool_update\",\"content\":{\"nested\":[{\"enabled\":true},null]},\"extension\":{\"value\":7}}")
     public func RoundTripsRolesAndContentShapes(json string) {
         let message = Read(json)
         AssertJson(json, Write(writer -> CanonicalMessageJson.Write(writer, message)))
@@ -85,6 +85,18 @@ public class CanonicalConversationTests {
     }
 
     @Theory
+    @InlineData(nil, "agent")
+    @InlineData("agent", nil)
+    public func CoalescingDoesNotExtendParticipantAttribution(firstName string?, secondName string?) {
+        let first = Assistant("one") with { Name = firstName }
+        let second = Assistant("two") with { Name = secondName }
+        let history = AssistantChunkCoalescer.Coalesce([]CanonicalMessage{first, second}, ClientKind.Chat)
+        Assert.Equal(2, history.Count)
+        Assert.Same(first, history[0])
+        Assert.Same(second, history[1])
+    }
+
+    @Theory
     @InlineData("anthropic-messages")
     @InlineData("gemini-interactions")
     @InlineData("openrouter-chat")
@@ -125,6 +137,31 @@ public class CanonicalConversationTests {
         let separator = stream.Build(false, reasoningContent: "\n\n")
         Assert.False(separator.TokenEvent)
         Assert.True(separator.CarriesOutput)
+    }
+
+    @Fact
+    public func BuffersSplitSurrogatesPerChannelAndToolCall() {
+        let stream = StreamingChunkBuilder("stream")
+        let first = stream.Build(true, content: "x\uD83D", reasoningContent: "\uD834", hiddenReasoning: "\uD83D",
+            toolCallDeltas: []ToolCallDelta{
+                ToolCallDelta("first", "\uD83D", "a", StreamToolType.Function),
+                ToolCallDelta("second", "\uD834", "bb", StreamToolType.Custom)
+            })
+        Assert.Equal("x", first.Content)
+        Assert.Null(first.ReasoningContent)
+        Assert.Empty(first.ToolCallDeltas)
+        Assert.Equal(1L, first.Size)
+
+        let second = stream.Build(true, content: "\uDE00", reasoningContent: "\uDD1E", hiddenReasoning: "\uDE00",
+            toolCallDeltas: []ToolCallDelta{
+                ToolCallDelta("second", "\uDD1E"),
+                ToolCallDelta("first", "\uDE00")
+            })
+        Assert.Equal("😀", second.Content)
+        Assert.Equal("𝄞", second.ReasoningContent)
+        Assert.Equal(ToolCallDelta("second", "𝄞", "bb", StreamToolType.Custom), second.ToolCallDeltas[0])
+        Assert.Equal(ToolCallDelta("first", "😀", "a", StreamToolType.Function), second.ToolCallDeltas[1])
+        Assert.Equal(23L, second.Size)
     }
 
     @Fact

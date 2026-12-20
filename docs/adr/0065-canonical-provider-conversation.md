@@ -17,17 +17,19 @@ reported zero from a count that the provider omitted.
   selection, behavior, and wire model ids do not substitute for each other.
   The converter contract does not add a registration seam.
 - Use Chat Completions field names for canonical messages. The codec ignores
-  unknown message keys, but retains provider blocks and hosted items as opaque
-  JSON, including fields Galaxy does not understand. The canonical codec is
-  not a wire serializer: a converter must strip runtime metadata and may only
-  replay reasoning to a compatible provider family.
+  unknown message keys, but retains SDK tool updates, provider blocks, and
+  hosted items as opaque JSON, including fields Galaxy does not understand.
+  The canonical codec is not a wire serializer: a converter must strip
+  runtime metadata and may only replay reasoning to a compatible provider
+  family.
 - Coalesce adjacent assistant chunks by both call and provider id on
   non-Responses routes. Do not merge across a signed or ordered envelope, a
-  hosted payload, or conflicting message metadata; the merged shape could not
-  retain both boundaries without changing ownership or replay order.
+  hosted payload, or differing per-message metadata, including a field
+  present on only one chunk. Merging would change attribution or replay order.
 - A reducer supplies which wire events count as tokens. The stream builder
-  derives visible output classification and UTF-8 byte counts, tracking the
-  first accepted tool delta per id for one stream. Normalize usage separately
+  derives visible output classification and UTF-8 byte counts, holding
+  split scalars separately per text channel and tool call. Count the tool
+  name only on its first emitted delta. Normalize usage separately
   from provider-reported counts; omit any unreported field from the side
   object.
 
@@ -46,3 +48,9 @@ format. Existing provider payloads remain intact across canonical
 serialization. Hosted replay, SDK tool-update payload conversion, and
 provider-specific token event mappings belong to the converter work, not the
 canonical codec.
+
+## Open items
+
+[intergalactive/galaxy#251](https://github.com/intergalactive/galaxy/issues/251)
+tracks the opaque tool-update and hosted-item shapes and the coalescing rules
+for differing metadata.

@@ -99,7 +99,8 @@ internal data class CanonicalMessage(
     ProviderId string? = nil,
     Phase string? = nil,
     ResponsesMessageStatus string? = nil,
-    Refusal string? = nil
+    Refusal string? = nil,
+    OpaqueToolUpdate JsonElement? = nil
 ) {
     internal prop CoalesceKey AssistantCoalesceKey? ->
         if Role == MessageRole.Assistant && ApiCallId != nil && ApiCallId != "" && ProviderId != nil && ProviderId != "" {

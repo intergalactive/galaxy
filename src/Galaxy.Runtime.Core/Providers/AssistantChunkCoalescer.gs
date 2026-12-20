@@ -25,9 +25,9 @@ internal class AssistantChunkCoalescer {
             // Never change a signed envelope's owning message or the position of hosted blocks.
             if key == nil || nextKey == nil || key.ApiCallId != nextKey.ApiCallId || key.ProviderId != nextKey.ProviderId ||
                IsAnchored(first) || IsAnchored(next) ||
-               Conflict(first.Name, next.Name) || Conflict(first.ToolCallId, next.ToolCallId) ||
-               Conflict(first.Phase, next.Phase) || Conflict(first.ResponsesMessageStatus, next.ResponsesMessageStatus) ||
-               Conflict(first.ReasoningOpaque, next.ReasoningOpaque) {
+               first.Name != next.Name || first.ToolCallId != next.ToolCallId ||
+               first.Phase != next.Phase || first.ResponsesMessageStatus != next.ResponsesMessageStatus ||
+               first.ReasoningOpaque != next.ReasoningOpaque {
                 return nil
             }
             var reasoning = first.ReasoningBlocks ?? next.ReasoningBlocks
@@ -38,14 +38,9 @@ internal class AssistantChunkCoalescer {
             }
             return first with {
                 Content = JoinContent(first.Content, next.Content),
-                Name = first.Name ?? next.Name,
                 ToolCalls = Join[JsonElement](first.ToolCalls, next.ToolCalls),
-                ToolCallId = first.ToolCallId ?? next.ToolCallId,
                 ReasoningText = JoinText(first.ReasoningText, next.ReasoningText),
-                ReasoningOpaque = first.ReasoningOpaque ?? next.ReasoningOpaque,
                 ReasoningBlocks = reasoning,
-                Phase = first.Phase ?? next.Phase,
-                ResponsesMessageStatus = first.ResponsesMessageStatus ?? next.ResponsesMessageStatus,
                 Refusal = JoinText(first.Refusal, next.Refusal)
             }
         }
@@ -54,8 +49,6 @@ internal class AssistantChunkCoalescer {
             message.ServerTools != nil || message.Content is SegmentedSystemContent ||
             (message.ReasoningBlocks != nil && (message.ReasoningBlocks.Provider != ReasoningFamily.OpenAiResponses ||
                 message.ReasoningBlocks.OrderedBlocks != nil))
-
-        private func Conflict(first string?, next string?) bool -> first != nil && next != nil && first != next
 
         private func JoinText(first string?, next string?) string? ->
             if first == nil { next } else { first + (next ?? "") }

@@ -10,6 +10,8 @@ internal class StreamToolType {
 
 internal data class ToolCallDelta(ToolCallId string, InputDelta string, ToolName string? = nil, ToolType string? = nil)
 
+internal data class PendingToolScalar(High char, Name string?, Type string?)
+
 internal class ServerToolProgressKind {
     internal const WebSearch string = "web_search"
 }
@@ -48,28 +50,72 @@ internal data class StreamingChunk(
 // supplied by the reducer: synthetic visible separators and hidden tokens differ.
 internal class StreamingChunkBuilder(streamingId string) {
     private let startedTools HashSet[string] = HashSet[string](System.StringComparer.Ordinal)
+    private let pendingTools Dictionary[string, PendingToolScalar] = Dictionary[string, PendingToolScalar](System.StringComparer.Ordinal)
+    private var pendingContent char = '\0'
+    private var pendingReasoning char = '\0'
+    private var pendingHiddenReasoning char = '\0'
 
     internal func Build(tokenEvent bool, content string? = nil, reasoningContent string? = nil,
                         toolCallDeltas IReadOnlyList[ToolCallDelta]? = nil, messageStart bool? = nil,
                         phase string? = nil, chunkBoundary bool? = nil, serverToolProgress ServerToolProgress? = nil,
                         advisorStarted bool? = nil, advisorCompleted bool? = nil, hiddenReasoning string? = nil) StreamingChunk {
         let accepted = List[ToolCallDelta]()
-        var size int64 = ByteCount(content) + ByteCount(reasoningContent) + ByteCount(hiddenReasoning)
+        let visibleText = CompleteScalars(content, ref pendingContent)
+        let visibleReasoning = CompleteScalars(reasoningContent, ref pendingReasoning)
+        let hidden = CompleteScalars(hiddenReasoning, ref pendingHiddenReasoning)
+        var size int64 = ByteCount(visibleText) + ByteCount(visibleReasoning) + ByteCount(hidden)
         if toolCallDeltas != nil {
             for delta in toolCallDeltas {
                 if delta.ToolCallId == "" || delta.InputDelta == "" { continue }
-                accepted.Add(delta)
-                size += ByteCount(delta.InputDelta)
+                let pending = if pendingTools.Remove(delta.ToolCallId, out let previous) { previous } else { nil }
+                var high = pending?.High ?? '\0'
+                let input = CompleteScalars(delta.InputDelta, ref high)
+                let name = pending?.Name ?? delta.ToolName
+                let toolType = pending?.Type ?? delta.ToolType
+                if high != '\0' {
+                    // A held-only delta has not yet exposed the tool's metadata.
+                    pendingTools[delta.ToolCallId] = if input == nil {
+                        PendingToolScalar(high, name, toolType)
+                    } else { PendingToolScalar(high, nil, nil) }
+                }
+                if input == nil { continue }
+                accepted.Add(if pending == nil && input == delta.InputDelta {
+                    delta
+                } else { delta with { InputDelta = input, ToolName = name, ToolType = toolType } })
+                size += ByteCount(input)
                 if startedTools.Add(delta.ToolCallId) {
-                    size += ByteCount(delta.ToolName)
+                    size += ByteCount(name)
                 }
             }
         }
-        let answer = !string.IsNullOrEmpty(content) || accepted.Count > 0
-        let observable = answer || !string.IsNullOrEmpty(reasoningContent)
+        let answer = !string.IsNullOrEmpty(visibleText) || accepted.Count > 0
+        let observable = answer || !string.IsNullOrEmpty(visibleReasoning)
         return StreamingChunk(streamingId, accepted.AsReadOnly(), size, tokenEvent, observable,
             if answer { StreamOutput.Answer } else { StreamOutput.Reasoning },
-            content, reasoningContent, messageStart, phase, chunkBoundary, serverToolProgress, advisorStarted, advisorCompleted)
+            visibleText, visibleReasoning, messageStart, phase, chunkBoundary, serverToolProgress, advisorStarted, advisorCompleted)
+    }
+
+    private func CompleteScalars(text string?, ref pending char) string? {
+        if text == nil || text.Length == 0 { return text }
+        var value = if pending == '\0' { text } else { pending.ToString() + text }
+        // A terminal high surrogate belongs to a later delta on this same channel.
+        // If the stream ends here, it never becomes a scalar and is not emitted.
+        pending = '\0'
+        if char.IsHighSurrogate(value[value.Length - 1]) {
+            pending = value[value.Length - 1]
+            value = value.Substring(0, value.Length - 1)
+        }
+        if value.Length == 0 { return nil }
+        for var i = 0; i < value.Length; i++ {
+            if !char.IsSurrogate(value[i]) { continue }
+            if char.IsHighSurrogate(value[i]) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]) {
+                i++
+                continue
+            }
+            // Apply the same UTF-8 replacement to emitted text and its byte count.
+            return Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(value))
+        }
+        return value
     }
 
     private func ByteCount(text string?) int64 -> if text == nil { 0 } else { Encoding.UTF8.GetByteCount(text) }

@@ -9,6 +9,9 @@ internal class CanonicalMessageJson {
         internal func Read(value JsonElement) CanonicalMessage {
             let role = ReadRequiredString(value, "role")
             if !MessageRole.IsKnown(role) { throw JsonException("Unknown canonical message role.") }
+            if role == MessageRole.SdkToolUpdate {
+                return CanonicalMessage(role, OpaqueToolUpdate: value.Clone())
+            }
             let content = ReadContent(value, role)
             let toolCallId = ReadString(value, "tool_call_id")
             if (role == MessageRole.System || role == MessageRole.User || role == MessageRole.Tool) &&
@@ -33,6 +36,12 @@ internal class CanonicalMessageJson {
         }
 
         internal func Write(writer Utf8JsonWriter, message CanonicalMessage) {
+            if message.Role == MessageRole.SdkToolUpdate {
+                if let update = message.OpaqueToolUpdate {
+                    update.WriteTo(writer)
+                    return
+                }
+            }
             writer.WriteStartObject()
             writer.WriteString("role", message.Role)
             if let content = message.Content {

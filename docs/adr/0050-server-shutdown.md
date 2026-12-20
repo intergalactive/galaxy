@@ -78,3 +78,27 @@ race disposal and return different results to concurrent callers.
   cannot satisfy both. After the drain expires the API returns `false`; host
   removal may proceed, but the cancelled worker cannot enter another
   lifecycle stage when that disposer eventually returns.
+
+## Amendment — 2026-12-20 (#137, #139)
+
+The engine now owns the attempt from publication through cleanup. Cancelling
+or disconnecting a wire caller, including the initiator, ends only its wait.
+An embedding deadline can cancel the joined attempt. Failed or cancelled
+attempts are not replaced until their worker and cancellation callbacks stop.
+
+Each embedding call measures its 30-second deadline and five-second drain
+from its own start, including waits for the routing gate and prior work. Only
+success before the deadline counts. The drain never converts a timeout to
+success. Work that outlasts the drain is fenced from subsequent shutdown
+stages; host finalization may proceed.
+
+Same-engine shutdown awaited from an active request handler, callback,
+after-response hook, or host-event callback fails before latching or joining.
+Wire requests report the plain S02-023 error; the in-process API returns
+`false`. A captured invocation context no longer counts once its invocation
+has ended. Close hooks may not join their own engine's disposal.
+
+Settlements admitted before disposal are drained before the disposer runs.
+Settlements admitted during disposal are sealed and drained before shutdown
+advances. Cancelling the drain does not discard those leases: a retry must
+drain them before proceeding.

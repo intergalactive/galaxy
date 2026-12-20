@@ -132,26 +132,10 @@ public class ProcessScope {
     }
 
     internal func ServerShutdownAsync(serverId uint32) Task[bool] {
-        if ManagedConnection.InCallback { return Task.FromResult(false) }
         guard let engine = FindServer(serverId) else { return Task.FromResult(false) }
+        if engine.IsInsideWork { return Task.FromResult(false) }
         let start = engine.Clock.GetTimestamp()
-        var attempt ServerShutdown.Attempt
-        try {
-            engine.RequireExternalShutdownCaller()
-            attempt = engine.Shutdown.Start(CancellationToken.None)
-        } catch (Exception) {
-            return Task.FromResult(false)
-        }
-        return ReportShutdownAsync(AwaitServerShutdownAsync(attempt, engine.Clock, start))
-    }
-
-    private async func AwaitServerShutdownAsync(attempt ServerShutdown.Attempt, clock TimeProvider, start int64) Task[bool] {
-        let completion = attempt.Completion
-        if await attempt.CompletesBeforeTimeoutAsync(clock, start).ConfigureAwait(false) {
-            return completion.IsCompletedSuccessfully
-        }
-        await attempt.WaitForDrainAsync().ConfigureAwait(false)
-        return false
+        return ReportShutdownAsync(engine.Shutdown.WaitInProcessAsync(start))
     }
 
     @ProcessGlobalMutator

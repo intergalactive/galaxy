@@ -59,11 +59,57 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
     private let hostClose TaskCompletionSource[Task[CloseSnapshot]] =
         TaskCompletionSource[Task[CloseSnapshot]](TaskCreationOptions.RunContinuationsAsynchronously)
-    private let finalizerContext AsyncLocal[bool] = AsyncLocal[bool]()
+    private let activeWork AsyncLocal[WorkFrame?] = AsyncLocal[WorkFrame?]()
     private var closed bool = false
     internal prop IsClosingLocked bool -> closed
     internal prop IsFinalizationClaimedLocked bool { get; private set; }
     private var direct ConnectionScope? = nil
+
+    private sealed class WorkFrame(context AsyncLocal[WorkFrame?], parent WorkFrame?, closeHook bool) : IDisposable {
+        private var active int32 = 1
+        internal let Parent WorkFrame? = parent
+        internal let IsCloseHook bool = closeHook
+        internal prop IsActive bool -> Volatile.Read(in active) != 0
+
+        public func Dispose() {
+            Volatile.Write(ref active, 0)
+            context.Value = Parent
+        }
+    }
+
+    internal prop IsInsideWork bool -> HasActiveWork(closeHooksOnly: false)
+
+    private func HasActiveWork(closeHooksOnly bool) bool {
+        var frame = activeWork.Value
+        while frame != nil {
+            if frame.IsActive && (!closeHooksOnly || frame.IsCloseHook) { return true }
+            frame = frame.Parent
+        }
+        return false
+    }
+
+    internal func EnterWork() IDisposable -> PushWork(closeHook: false)
+
+    internal func EnterCloseHook() IDisposable -> PushWork(closeHook: true)
+
+    private func PushWork(closeHook bool) IDisposable {
+        // A captured execution context may retain the frame, but not its active lifetime.
+        let frame = WorkFrame(activeWork, activeWork.Value, closeHook)
+        activeWork.Value = frame
+        return frame
+    }
+
+    internal async func InvokeWorkAsync(invoke Func[Task]) Task {
+        using let work = EnterWork()
+        let pending = invoke()
+        await pending.ConfigureAwait(false)
+    }
+
+    internal async func InvokeWorkAsync[T](invoke Func[Task[T]]) Task[T] {
+        using let work = EnterWork()
+        let pending = invoke()
+        return await pending.ConfigureAwait(false)
+    }
 
     private sealed class CloseSnapshot(sessions List[SessionScope], finalization Task) {
         internal let Sessions List[SessionScope] = sessions
@@ -227,6 +273,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                     let _ = connection.AddAttachmentLocked(session, false)
                 }
                 try {
+                    using let work = EnterWork()
                     Process.SessionHost.SessionRouteRegistered(session)
                 } catch (Exception) {
                     session.Dispose()
@@ -335,11 +382,11 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     public func Dispose() {
-        if finalizerContext.Value { return }
         let _ = TryStartClose(flushHostEvents: false)
     }
 
     internal async func CloseHostAsync() Task[bool] {
+        if IsInsideWork { return false }
         RequireExternalShutdownCaller()
         if !TryStartClose(flushHostEvents: true) { return false }
         let closing = await hostClose.Task.Unwrap().ConfigureAwait(false)
@@ -364,7 +411,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     private async func RunClaimedCloseAsync(attempt ServerShutdown.Attempt?, flushHostEvents bool) Task[CloseSnapshot] {
         if attempt != nil {
-            await attempt.CancelAndDrainAsync(Clock, Clock.GetTimestamp(), Limits.AbortedShutdownDrainTimeout).ConfigureAwait(false)
+            await attempt.CancelAndDrainAsync(Clock.GetTimestamp(), Limits.AbortedShutdownDrainTimeout).ConfigureAwait(false)
         }
         let sessions = BeginClaimedClose(flushHostEvents)
         return CaptureClose(sessions, StartFinalization(sessions, flushHostEvents))
@@ -393,9 +440,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     private async func FinalizeHostAsync(closing List[SessionScope]) Task {
         for session in closing { session.Dispose() }
-        // The async method isolates this marker from independent callers.
-        finalizerContext.Value = true
-        await Process.SessionHost.FinalizeServerShutdownAsync(this).ConfigureAwait(false)
+        using let work = EnterCloseHook()
+        let finalizing = Process.SessionHost.FinalizeServerShutdownAsync(this)
+        await finalizing.ConfigureAwait(false)
     }
 
     private async func FinishHostCloseAsync(finalizing Task[ExceptionDispatchInfo?]) Task {
@@ -432,8 +479,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     internal async func DisposeAsync(clock TimeProvider) ValueTask {
         ArgumentNullException.ThrowIfNull(clock)
-        if finalizerContext.Value { return }
+        if HasActiveWork(closeHooksOnly: true) { return }
         RequireExternalShutdownCaller()
+        if IsInsideWork { throw InvalidOperationException("Cannot await engine disposal from inside its own work.") }
         let _ = TryStartClose(flushHostEvents: false)
         let closing = await hostClose.Task.Unwrap().ConfigureAwait(false)
         let finalizerFailure = await CaptureCloseFailureAsync(closing.Finalization).ConfigureAwait(false)

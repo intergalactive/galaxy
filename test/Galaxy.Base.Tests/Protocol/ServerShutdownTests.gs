@@ -2,6 +2,7 @@ package Galaxy.Base.Tests.Protocol
 
 import Galaxy.Base.Configuration
 import Galaxy.Base.Protocol
+import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import Galaxy.Contracts
 import Galaxy.Runtime.Core
@@ -144,6 +145,11 @@ public class ServerShutdownTests {
         let denied = Assert.Throws[StructuredRequestException](() -> { let _ = ping() })
         Assert.Equal(-32000, denied.Error.Code)
         let _ = Assert.IsType[NativeEngine](direct.Dispatch("status.get", default(JsonElement), nil, CancellationToken.None))
+        direct.Dispose()
+        let inactive = Assert.Throws[StructuredRequestException](() -> {
+            let _ = direct.Dispatch(ServerShutdown.Method, default(JsonElement), nil, CancellationToken.None)
+        })
+        Assert.Equal(-32096, inactive.Error.Code)
     }
 
     @Fact
@@ -311,6 +317,197 @@ public class ServerShutdownTests {
     }
 
     @Fact
+    public async func CancellingTheInitiatorLeavesTheJoinedAttemptRunning() Task {
+        let host = RecordingHost()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: ManualTimeProvider())
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let connection = OpenTracked(process, engine, replies.Writer)
+        try {
+            await SendTrackedAsync(process, connection, RequestBody(1, ServerShutdown.Method))
+            await host.Preparing.Task.WaitAsync(watchdog)
+            let attempt = CurrentAttempt(engine)
+            await SendTrackedAsync(process, connection, RequestBody(2, ServerShutdown.Method))
+            await host.SecondAuthorization.Task.WaitAsync(watchdog)
+            await SendTrackedAsync(process, connection, "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":1}}")
+            let cancelled = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            Assert.Equal(1, cancelled.GetProperty("id").GetInt32())
+            Assert.Equal(-32800, cancelled.GetProperty("error").GetProperty("code").GetInt32())
+            Assert.False(attempt.Completion.IsCompleted)
+            Assert.NotEqual(RequestShutdownPhase.Running, engine.ShutdownPhase)
+
+            host.ReleasePreparation.SetResult()
+            let joined = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            Assert.Equal(2, joined.GetProperty("id").GetInt32())
+            Assert.Equal("{}", joined.GetProperty("result").GetRawText())
+            Assert.Same(attempt, CurrentAttempt(engine))
+            Assert.Equal([]string{"authorize", "prepare", "authorize", "shutdown"}, host.Calls.ToArray())
+            Assert.True(await process.ConnectionCloseAndWaitAsync(connection, 1000U).WaitAsync(watchdog))
+        } finally {
+            let _ = host.ReleasePreparation.TrySetResult()
+        }
+    }
+
+    @Fact
+    public async func RetryCannotStartWhileCancellationCallbacksRun() Task {
+        let clock = ShutdownClock()
+        let entered = Signal()
+        let releaseWork = Signal()
+        let callbackEntered = Signal()
+        let releaseCallback = Signal()
+        var passes = 0
+        let host = RecordingHost(async (token CancellationToken) -> {
+            if Interlocked.Increment(ref passes) != 1 { return }
+            using let registration = NonblockingCancellationRegistration(token.UnsafeRegister(_ -> {
+                callbackEntered.SetResult()
+                let _ = releaseCallback.Task.Wait(watchdog)
+            }, nil))
+            entered.SetResult()
+            await releaseWork.Task.WaitAsync(watchdog)
+        })
+        host.ReleasePreparation.SetResult()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        try {
+            let first = process.ServerShutdownAsync(engine.ServerId)
+            await clock.WaitForDeadlineAsync(watchdog)
+            await entered.Task.WaitAsync(watchdog)
+            let attempt = CurrentAttempt(engine)
+            clock.Advance(TimeSpan.FromSeconds(30))
+            await callbackEntered.Task.WaitAsync(watchdog)
+            releaseWork.SetResult()
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> attempt.Completion.WaitAsync(watchdog))
+
+            let retry = process.ServerShutdownAsync(engine.ServerId)
+            await clock.WaitForDeadlineAsync(watchdog)
+            clock.Advance(TimeSpan.FromSeconds(30))
+            Assert.False(await first.WaitAsync(watchdog))
+            Assert.False(await retry.WaitAsync(watchdog))
+            Assert.Same(attempt, CurrentAttempt(engine))
+            Assert.Equal(1, Volatile.Read(in passes))
+
+            let next = process.ServerShutdownAsync(engine.ServerId)
+            releaseCallback.SetResult()
+            Assert.True(await next.WaitAsync(watchdog))
+            Assert.Equal(2, Volatile.Read(in passes))
+        } finally {
+            let _ = releaseWork.TrySetResult()
+            let _ = releaseCallback.TrySetResult()
+        }
+    }
+
+    @Fact
+    public async func CompletionOneMillisecondAfterTheDeadlineDoesNotSucceed() Task {
+        let clock = ShutdownClock()
+        let entered = Signal()
+        let release = Signal()
+        let host = RecordingHost((_ CancellationToken) -> {
+            entered.SetResult()
+            return release.Task
+        })
+        host.ReleasePreparation.SetResult()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        let first = process.ServerShutdownAsync(engine.ServerId)
+        try {
+            await clock.WaitForDeadlineAsync(watchdog)
+            await entered.Task.WaitAsync(watchdog)
+            // Advance monotonic time without delivering the armed timer.
+            clock.ElapseWithoutTimers(TimeSpan.FromMilliseconds(30001))
+            release.SetResult()
+            Assert.False(await first.WaitAsync(watchdog))
+        } finally { let _ = release.TrySetResult() }
+    }
+
+    @Fact
+    public async func DeadlineIncludesWaitingForTheSessionGate() Task {
+        let clock = ShutdownClock()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        let held = Signal()
+        let release = Signal()
+        let holder = TestLiveness.RunDedicated[bool](() -> {
+            lock engine.SessionGate {
+                held.SetResult()
+                return release.Task.Wait(watchdog)
+            }
+        })
+        try {
+            await held.Task.WaitAsync(watchdog)
+            let call = process.ServerShutdownAsync(engine.ServerId)
+            await clock.WaitForDeadlineAsync(watchdog)
+            clock.Advance(TimeSpan.FromSeconds(30))
+            Assert.False(await call.WaitAsync(watchdog))
+            Assert.Equal(RequestShutdownPhase.Running, engine.ShutdownPhase)
+        } finally { let _ = release.TrySetResult() }
+        Assert.True(await holder.WaitAsync(watchdog))
+    }
+
+    @Theory
+    @InlineData("direct")
+    @InlineData("post-response")
+    @InlineData("host-event")
+    public async func SameEngineShutdownFromActiveWorkFailsWithoutLatching(kind string) Task {
+        var invoke Func[CancellationToken, Task] = _ -> Task.CompletedTask
+        let registrar = DrainFixture(Signal(), Signal(), Signal(), Signal(),
+            reenter: (token CancellationToken) -> invoke(token), registerShutdown: true,
+            directReentry: kind == "direct")
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(registrar: registrar))
+        let routes = []NativeContractRoute{
+            NativeContractRoute("fixture.work", "session", "fixture.work", true, nil, ContractAccess(false, false, false), "stable", "fixture", "public", false),
+            NativeContractRoute(ServerShutdown.Method, "server", ServerShutdown.Method, true, nil, ContractAccess(false, false, false), "stable", "fixture", "public", false),
+            SettlementRoutes()[1], SettlementRoutes()[2]
+        }
+        using let engine = process.OpenEngine(LaunchConfiguration(), contract: routes)
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "leased")
+        let direct = engine.OpenDirectConnection()
+        let rejection = TaskCompletionSource[Exception](TaskCreationOptions.RunContinuationsAsynchronously)
+        let resumeScheduled = Signal()
+        var scheduled Task[bool]? = nil
+        invoke = async (token CancellationToken) -> {
+            try {
+                if kind == "direct" {
+                    scheduled = Task.Run[bool](async () -> {
+                        await resumeScheduled.Task.WaitAsync(watchdog)
+                        return await process.ServerShutdownAsync(engine.ServerId).WaitAsync(watchdog)
+                    })
+                }
+                Assert.False(await process.ServerShutdownAsync(engine.ServerId).WaitAsync(watchdog))
+                let result = Assert.IsType[NativeResult](direct.Dispatch(ServerShutdown.Method, default(JsonElement), nil, token))
+                let _ = await result.Response.WaitAsync(watchdog)
+                rejection.SetException(InvalidOperationException("Shutdown unexpectedly succeeded."))
+            } catch (error Exception) { rejection.SetResult(error) }
+        }
+        switch kind {
+            case "direct" {
+                let result = Assert.IsType[NativeResult](direct.Dispatch("fixture.work", default(JsonElement), session, CancellationToken.None))
+                let _ = await result.Response.WaitAsync(watchdog)
+            }
+            case "post-response" {
+                let replies = Channel.CreateUnbounded[JsonElement]()
+                let connection = OpenTracked(process, engine, replies.Writer)
+                await SendTrackedAsync(process, connection, RequestBody(1, "fixture.work", "{\"sessionId\":\"leased\"}"))
+                Assert.True((await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)).GetProperty("result").GetBoolean())
+            }
+            case _ {
+                Assert.True(engine.HostEvents.TryPost(() -> { invoke(CancellationToken.None).GetAwaiter().GetResult() }))
+            }
+        }
+        let failure = Assert.IsType[InvalidOperationException](await rejection.Task.WaitAsync(watchdog))
+        let expected = InterfaceStrings.Format("S02-023")
+        Assert.Equal("runtime.shutdown cannot be called from inside work of the runtime it would shut down.", expected)
+        Assert.Equal(expected, failure.Message)
+        Assert.Equal(-32603, RequestErrorFinalization.FromException(ServerShutdown.Method, failure).Error.Code)
+        Assert.Equal(RequestShutdownPhase.Running, engine.ShutdownPhase)
+        if kind == "direct" {
+            resumeScheduled.SetResult()
+            Assert.True(await scheduled!!.WaitAsync(watchdog))
+        } else {
+            Assert.True(await process.ServerShutdownAsync(engine.ServerId).WaitAsync(watchdog))
+        }
+    }
+
+    @Fact
     public async func ShutdownReportsTheFirstFailureInOrdinalOrderAndRetriesUnfinishedSessions() Task {
         let process = ProcessScope(HostScopeFixture.CreateRegistry())
         Assert.True(process.Logging.TryRegisterHostSink())
@@ -382,9 +579,11 @@ public class ServerShutdownTests {
             }
         })
         let shutdown = process.ServerShutdownAsync(engine.ServerId)
-        let attempt = engine.Shutdown.Start(CancellationToken.None)
+        var attempt ServerShutdown.Attempt? = nil
         try {
+            await clock.WaitForDeadlineAsync(watchdog)
             await disposing.Task.WaitAsync(watchdog)
+            attempt = CurrentAttempt(engine)
             Assert.False(cancelled.Task.IsCompleted)
             if jumpThroughDrain { clock.Advance(TimeSpan.FromSeconds(35)) }
             else {
@@ -402,7 +601,7 @@ public class ServerShutdownTests {
         } finally {
             release.SetResult()
         }
-        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> attempt.Completion.WaitAsync(watchdog))
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> attempt!!.Completion.WaitAsync(watchdog))
         Assert.True(await process.ServerShutdownAsync(engine.ServerId).WaitAsync(watchdog))
         Assert.True(session.IsClosing)
         Assert.Equal(1, Volatile.Read(in disposals))
@@ -523,22 +722,37 @@ public class ServerShutdownTests {
             let shutdown = await started.WaitAsync(watchdog)
             Assert.False(session.IsClosing)
             Assert.False(shutdown.IsCompleted)
-            if retry { cancel.Cancel() }
-            release.SetResult()
-            Assert.True((await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)).GetProperty("result").GetBoolean())
+            var retried Task? = nil
             if retry {
+                cancel.Cancel()
                 let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> shutdown.WaitAsync(watchdog))
                 Assert.False(session.IsClosing)
-                await session.ShutdownAsync(SessionShutdownKind.ServerShutdown, CancellationToken.None).WaitAsync(watchdog)
-            } else {
-                await shutdown.WaitAsync(watchdog)
+                retried = session.ShutdownAsync(SessionShutdownKind.ServerShutdown, CancellationToken.None)
+                Assert.False(retried.IsCompleted)
             }
+            release.SetResult()
+            Assert.True((await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)).GetProperty("result").GetBoolean())
+            await (retried ?? shutdown).WaitAsync(watchdog)
             Assert.Equal(1, disposals)
             Assert.True(session.IsClosing)
             Assert.True(await process.ConnectionCloseAndWaitAsync(connection, 1000U).WaitAsync(watchdog))
         } finally {
             let _ = release.TrySetResult()
         }
+    }
+
+    @Fact
+    public async func UnframedCloseHookCannotJoinItsEngineDisposal() Task {
+        let host = RecordingHost(onClose: (engine EngineScope) -> {
+            Assert.True(engine.DisposeAsync().AsTask().Wait(watchdog))
+        })
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        using let engine = process.OpenEngine(LaunchConfiguration())
+        using let connection = engine.OpenConnection()
+
+        await engine.DisposeAsync().AsTask().WaitAsync(watchdog)
+        Assert.True(host.Closed.Task.IsCompletedSuccessfully)
+        Assert.False(connection.IsOpen())
     }
 
     @Fact
@@ -590,9 +804,9 @@ public class ServerShutdownTests {
         let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
         using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
         let graceful = process.ServerShutdownAsync(engine.ServerId)
-        let attempt = engine.Shutdown.Start(CancellationToken.None)
         try {
             let token = await started.Task.WaitAsync(watchdog)
+            let attempt = CurrentAttempt(engine)
             clock.Advance(TimeSpan.FromSeconds(30))
             Assert.True(token.IsCancellationRequested)
             await callbackEntered.Task.WaitAsync(watchdog)
@@ -723,6 +937,10 @@ public class ServerShutdownTests {
 
     private func Signal() TaskCompletionSource -> TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
+    private func CurrentAttempt(engine EngineScope) ServerShutdown.Attempt {
+        lock engine.SessionGate { return engine.Shutdown.CurrentAttemptLocked!! }
+    }
+
     private func WriteSessionLog(engine EngineScope, sessionId string, message string) {
         let fields = JsonElement.Parse("{\"session_id\":\"" + JsonEncodedText.Encode(sessionId).ToString() + "\"}")
         engine.Process.Logging.Write(RuntimeLogLevel.Info, "test", message, fields, engine)
@@ -750,11 +968,19 @@ public class ServerShutdownTests {
 
     private class DrainFixture(entered TaskCompletionSource, settled TaskCompletionSource, release TaskCompletionSource,
                                disposeSettled TaskCompletionSource, releaseDisposerSettlement TaskCompletionSource? = nil,
-                               afterResponse Func[CancellationToken, Task]? = nil)
+                               afterResponse Func[CancellationToken, Task]? = nil,
+                               reenter Func[CancellationToken, Task]? = nil, registerShutdown bool = false,
+                               directReentry bool = false)
             : INativeHandlerRegistrar {
         public prop FeatureId string -> "fixture"
         public func RegisterNativeHandlers(registry NativeHandlerRegistry) {
+            if registerShutdown { ServerShutdown.Register(registry) }
             registry.RegisterSession("fixture.work", async (_, _, token) -> {
+                if let nested = reenter {
+                    if directReentry { await nested.Invoke(token) }
+                    else { RuntimeContext.Dispatch.Current!!.RunAfterResponse(nested) }
+                    return JsonElement.Parse("true")
+                }
                 if afterResponse != nil { RuntimeContext.Dispatch.Current!!.RunAfterResponse(afterResponse) }
                 entered.SetResult()
                 await settled.Task.WaitAsync(token)
@@ -773,7 +999,8 @@ public class ServerShutdownTests {
         }
     }
 
-    private class RecordingHost(stop Func[CancellationToken, Task]? = nil, finish Func[EngineScope, Task]? = nil)
+    private class RecordingHost(stop Func[CancellationToken, Task]? = nil, finish Func[EngineScope, Task]? = nil,
+                                onClose Action[EngineScope]? = nil)
             : SessionHost, IHostProtocolEngine {
         internal let Calls ConcurrentQueue[string] = ConcurrentQueue[string]()
         internal let Preparing TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -793,7 +1020,7 @@ public class ServerShutdownTests {
 
         internal override func PrepareServerShutdownAsync(engine EngineScope, token CancellationToken) Task {
             Calls.Enqueue("prepare")
-            Preparing.SetResult()
+            let _ = Preparing.TrySetResult()
             return ReleasePreparation.Task.WaitAsync(token)
         }
 
@@ -809,6 +1036,7 @@ public class ServerShutdownTests {
 
         internal override func ConnectionClosed(connection ConnectionScope) {
             Calls.Enqueue("closed")
+            onClose?.Invoke(connection.Engine)
             let _ = Closed.TrySetResult()
         }
         internal override func SessionOrphaned(session SessionScope) -> Calls.Enqueue("orphaned")
@@ -839,18 +1067,37 @@ public class ServerShutdownTests {
         private let inner ManualTimeProvider = ManualTimeProvider()
         private var timestamp int64
         internal let TimerCreated TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        private let armed Channel[bool] = Channel.CreateUnbounded[bool]()
+
+        private class ObservedTimer(timer ITimer, armed ChannelWriter[bool]) : ITimer {
+            public func Change(dueTime TimeSpan, period TimeSpan) bool {
+                let changed = timer.Change(dueTime, period)
+                if changed && dueTime == TimeSpan.FromSeconds(30) {
+                    let _ = armed.TryWrite(true)
+                }
+                return changed
+            }
+
+            public func Dispose() { timer.Dispose() }
+            public func DisposeAsync() ValueTask -> timer.DisposeAsync()
+        }
+
+        internal func WaitForDeadlineAsync(timeout TimeSpan) Task -> armed.Reader.ReadAsync().AsTask().WaitAsync(timeout)
 
         internal func Advance(amount TimeSpan) {
             // Make the entire jump visible before waking any timer continuations.
-            let _ = Interlocked.Add(ref timestamp, amount.Ticks)
+            ElapseWithoutTimers(amount)
             inner.Advance(amount)
+        }
+        internal func ElapseWithoutTimers(amount TimeSpan) {
+            let _ = Interlocked.Add(ref timestamp, amount.Ticks)
         }
         public override func GetTimestamp() int64 -> Volatile.Read(in timestamp)
         public override prop TimestampFrequency int64 -> inner.TimestampFrequency
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
             let timer = inner.CreateTimer(callback, state, dueTime, period)
             let _ = TimerCreated.TrySetResult()
-            return timer
+            return ObservedTimer(timer, armed.Writer)
         }
     }
 }

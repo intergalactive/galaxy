@@ -197,6 +197,7 @@ internal class EngineHostEvents : IDisposable {
     }
 
     private func RunWork(work Action) {
+        using let invocation = engine.EnterWork()
         try {
             work()
         } catch (error Exception) {

@@ -31,7 +31,11 @@ internal class ManagedConnection {
     internal init(connection ConnectionScope, callback Action[ReadOnlyMemory[uint8]], framing FramingKind,
                   inputEnded Action?, completed Action?) {
         clock = connection.Engine.Clock
-        deliver = callback
+        let engine = connection.Engine
+        deliver = frame -> {
+            using let work = engine.EnterWork()
+            callback(frame)
+        }
         // Both stdio codecs consume scanned prefixes, even for frames larger than this window.
         let pause = connection.Transport == ConnectionTransport.Stdio ? 1048576L : int64.MaxValue
         let resume = connection.Transport == ConnectionTransport.Stdio ? 524288L : pause - 1L

@@ -28,10 +28,15 @@ internal sealed class NativeResult : NativeDispatch {
 internal data class BoundRoute(Metadata NativeContractRoute?, Handler NativeHandler?) {
     internal func Invoke(connection ConnectionScope, session SessionScope?, args JsonElement, token CancellationToken) NativeDispatch {
         if let native = Handler {
-            return NativeResult(native.Body(connection, session, if Metadata?.DeclaresParams == false { default(JsonElement) } else { args }, token))
+            let parameters = if Metadata?.DeclaresParams == false { default(JsonElement) } else { args }
+            if Metadata?.WireName == ServerShutdown.Method {
+                return NativeResult(native.Body(connection, session, parameters, token))
+            }
+            return NativeResult(connection.Engine.InvokeWorkAsync[JsonElement](() -> native.Body(connection, session, parameters, token)))
         }
         return NativeEngine(Metadata!!)
     }
+
 }
 
 internal sealed class NativeRouter {

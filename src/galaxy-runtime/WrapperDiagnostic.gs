@@ -135,18 +135,19 @@ internal shared class WrapperCommand {
             try { Directory.SetCurrentDirectory(directory) }
             catch (error Exception) { return Report(WrapperDiagnostic.WorkingDirectoryFailure(directory, error.Message), stderr) }
         }
+        using let clock = WrapperProbe.CreateClock()
         var signals ProcessSignals
-        try { signals = WrapperProbe.InstallSignals() }
+        try { signals = WrapperProbe.InstallSignals(clock.Clock) }
         catch (Exception) { return Report(WrapperDiagnostic("S01-021"), stderr) }
         using let installed = signals
-        using let clock = WrapperProbe.CreateClock()
         let runtime = StandaloneRuntime(RuntimeHost.Process, clock.Clock, stderr ?? Console.Error, connectionToken)
         connectionToken = nil
         let serverId = WrapperProbe.StartHost(runtime, Encoding.UTF8.GetBytes(plan.ArgvJson), knobs.ReadRuntimeProcessFileLogging())
         if serverId == 0U { return Report(WrapperDiagnostic("S01-008"), stderr) }
-        WrapperProbe.HostStarted(RuntimeHost.Process, serverId)
-        let lifetime = StdioLifetime(runtime, clock.Clock)
+        WrapperProbe.HostStarted(RuntimeHost.Process, serverId, signals)
+        let lifetime = StdioLifetime(runtime, clock.Clock, signals)
         let failure = lifetime.Run(serverId, plan.Framing)
+        WrapperProbe.CompleteShutdown(signals)
         return if failure == nil { 0 } else { lifetime.ReportFailure(failure, stderr) }
     }
 

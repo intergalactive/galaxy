@@ -6,23 +6,19 @@ import System.ComponentModel
 import System.IO
 import System.Runtime.InteropServices
 import System.Threading
+import System.Threading.Tasks
 
 internal unsafe sealed class ProcessSignals : IDisposable {
     shared {
-        private var requested int32
-        internal prop Requested bool -> Volatile.Read(in requested) != 0
-
-        private func Request(context PosixSignalContext) {
-            context.Cancel = true
-            Volatile.Write(ref requested, 1)
-        }
+        private const ConsoleClose uint32 = 2U
+        private let CloseBudget TimeSpan = TimeSpan.FromMilliseconds(4500)
+        private var active ProcessSignals?
 
         @UnmanagedCallersOnly
-        private func HandleConsoleSignal(kind uint32) int32 {
-            if kind > 2U { return 0 }
-            Volatile.Write(ref requested, 1)
-            return 1
-        }
+        private func HandleConsoleSignal(kind uint32) int32 -> DispatchConsoleSignal(kind)
+
+        internal func DispatchConsoleSignal(kind uint32) int32 ->
+            Volatile.Read(in active)?.RequestConsoleSignal(kind) ?? 0
 
         @DllImport("kernel32.dll", SetLastError: true)
         private func SetConsoleCtrlHandler(handler nint, add int32) int32;
@@ -33,10 +29,24 @@ internal unsafe sealed class ProcessSignals : IDisposable {
 
     private let interrupt PosixSignalRegistration?
     private let terminate PosixSignalRegistration?
+    private let clock TimeProvider
+    private let closeWait Func[Task, int64, TimeSpan, bool]?
+    private let completed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private let expired TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private var requested int32
+    internal prop Requested bool -> Volatile.Read(in requested) != 0
+    internal prop CloseExpired Task -> expired.Task
 
-    internal init() {
+    internal init(clock TimeProvider, closeWait Func[Task, int64, TimeSpan, bool]? = nil) {
+        this.clock = clock
+        this.closeWait = closeWait
         if OperatingSystem.IsWindows() {
-            if !WindowsHandler(true) { throw Win32Exception(Marshal.GetLastPInvokeError()) }
+            Volatile.Write(ref active, this)
+            if !WindowsHandler(true) {
+                let error = Marshal.GetLastPInvokeError()
+                Volatile.Write(ref active, nil)
+                throw Win32Exception(error)
+            }
         } else {
             let registration = PosixSignalRegistration.Create(PosixSignal.SIGINT, Request)
             try {
@@ -49,8 +59,39 @@ internal unsafe sealed class ProcessSignals : IDisposable {
         }
     }
 
+    private func Request(context PosixSignalContext) {
+        context.Cancel = true
+        Volatile.Write(ref requested, 1)
+    }
+
+    private func RequestConsoleSignal(kind uint32) int32 {
+        if kind > ConsoleClose { return 0 }
+        if kind != ConsoleClose {
+            Volatile.Write(ref requested, 1)
+            return 1
+        }
+        let started = clock.GetTimestamp()
+        Volatile.Write(ref requested, 1)
+        if !WaitForShutdown(started) { let _ = expired.TrySetResult() }
+        return 1
+    }
+
+    private func WaitForShutdown(started int64) bool {
+        if let wait = closeWait { return wait(completed.Task, started, CloseBudget) }
+        // A native handler's time limit must not depend on a thread-pool timer.
+        let remaining = CloseBudget - clock.GetElapsedTime(started)
+        let milliseconds = int32(Math.Max(0.0, Math.Ceiling(remaining.TotalMilliseconds)))
+        return completed.Task.Wait(milliseconds)
+    }
+
+    internal func CompleteShutdown() { let _ = completed.TrySetResult() }
+
     public func Dispose() {
-        if OperatingSystem.IsWindows() { let _ = WindowsHandler(false) }
+        CompleteShutdown()
+        if OperatingSystem.IsWindows() {
+            let _ = WindowsHandler(false)
+            Volatile.Write(ref active, nil)
+        }
         interrupt?.Dispose()
         terminate?.Dispose()
     }

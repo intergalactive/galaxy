@@ -8,7 +8,8 @@ import System.Threading.Tasks
 
 internal shared class WrapperProbe {
     internal func CreateClock() RuntimeClockScope -> RuntimeClock.CreateForProcess()
-    internal func InstallSignals() ProcessSignals -> ProcessSignals()
+    internal func InstallSignals(clock TimeProvider) ProcessSignals -> ProcessSignals(clock)
+    internal func CompleteShutdown(signals ProcessSignals) { signals.CompleteShutdown() }
     internal func StartHost(runtime StandaloneRuntime, argv ReadOnlyMemory[uint8], fileLogging bool) uint32 ->
         runtime.HostStartWithOptions(argv, fileLogging)
     internal func OpenConnection(runtime StandaloneRuntime, serverId uint32, framing FramingKind,
@@ -27,5 +28,5 @@ internal shared class WrapperProbe {
     internal func FinalizeHostAsync(runtime StandaloneRuntime, serverId uint32) Task[bool] ->
         runtime.HostShutdownAsync(serverId)
     internal func Stage(stage string) { }
-    internal func HostStarted(process ProcessScope, serverId uint32) { }
+    internal func HostStarted(process ProcessScope, serverId uint32, signals ProcessSignals) { }
 }

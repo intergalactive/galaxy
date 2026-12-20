@@ -106,6 +106,34 @@ public class StandaloneStdioTests {
         Assert.IsType[EndOfStream](await child.ReadNextAsync())
     }
 
+    @OsFact(TestOs.Windows, "Runs the Windows console Close dispatch path.")
+    public async func IdleConsoleCloseWaitsForShutdownAndExitsCleanly() Task {
+        using let dir = TestTempDirectory("stdio-close")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-watch-signal"}, observe: true)
+        await child.SignalAsync(close: true)
+        await child.ExpectStageAsync("shutdown-complete")
+        await child.ExpectStageAsync("close-returned")
+        await child.AssertExitAsync(0, "")
+    }
+
+    @OsFact(TestOs.Windows, "Runs the Windows console Close dispatch path.")
+    public async func ConsoleCloseReturnsAtDeadlineWithHungServerShutdown() Task {
+        using let dir = TestTempDirectory("stdio-close-hung")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-watch-signal",
+            "--test-wrapper-fault=hung-session"}, observe: true)
+        await child.SignalAsync(close: true)
+        await child.ExpectStageAsync("dispose")
+        // SignalAsync advances 500 ms after both the Close deadline and the poll timers are armed.
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(3999))
+        Assert.False(child.HasExited)
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(1))
+        await child.ExpectStageAsync("close-expired:4500")
+        await child.ExpectStageAsync("close-returned")
+        await child.AssertExitCodeAsync(1)
+    }
+
     @Fact
     public async func UngatedStdioServesBeforeConnectAndFlushedShutdownDisposesOnce() Task {
         using let dir = TestTempDirectory("stdio-shutdown")
@@ -387,14 +415,14 @@ internal sealed class StdioChild : IDisposable {
         }
     }
 
-    internal async func SignalAsync() Task {
+    internal async func SignalAsync(close bool = false) Task {
         await ExpectStageAsync("supervising")
         if !readerReady { await ExpectStageAsync("reader-ready") }
-        if OperatingSystem.IsWindows() { observer!!.GetStream().WriteByte(1) }
+        if OperatingSystem.IsWindows() { observer!!.GetStream().WriteByte(uint8(if close { 2 } else { 1 })) }
         else {
             Assert.Equal(0, if OperatingSystem.IsMacOS() { MacKill(Pid, 15) } else { LinuxKill(Pid, 15) })
         }
-        await ExpectStageAsync("signal")
+        await ExpectStageAsync(if close { "close-armed" } else { "signal" })
         await AdvanceAsync(TimeSpan.FromMilliseconds(250))
         await ExpectStageAsync("reader-grace")
         await AdvanceAsync(TimeSpan.FromMilliseconds(250))

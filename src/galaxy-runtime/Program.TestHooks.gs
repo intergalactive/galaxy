@@ -27,6 +27,8 @@ internal shared class WrapperProbe {
     private var observer TcpClient?
     private var events StreamWriter?
     private var watchSignal bool
+    private var simulatingClose int32
+    private let closeReturned ManualResetEventSlim = ManualResetEventSlim(false)
     private var disposerReady int32
     private var finalizerReady int32
     private let gate object = Object()
@@ -56,9 +58,32 @@ internal shared class WrapperProbe {
 
     internal func CreateClock() RuntimeClockScope -> RuntimeClock.CreateForProcess()
 
-    internal func InstallSignals() ProcessSignals {
+    internal func InstallSignals(clock TimeProvider) ProcessSignals {
         if Fails("signals") { throw InvalidOperationException() }
-        return ProcessSignals()
+        return if Object.ReferenceEquals(clock, TimeProvider.System) { ProcessSignals(clock) } else {
+            ProcessSignals(clock, (completed, started, budget) -> WaitForClose(completed, clock, started, budget))
+        }
+    }
+
+    private func WaitForClose(completed Task, clock TimeProvider, started int64, budget TimeSpan) bool {
+        let timedOut = TaskCompletionSource[TimeSpan](TaskCreationOptions.RunContinuationsAsynchronously)
+        using let deadline = BudgetDeadline(clock, started, budget,
+            () -> { let _ = timedOut.TrySetResult(clock.GetElapsedTime(started)) })
+        deadline.Arm()
+        Stage("close-armed")
+        let winner = Task.WhenAny(completed, timedOut.Task).GetAwaiter().GetResult()
+        if Object.ReferenceEquals(winner, completed) { return true }
+        let elapsed = timedOut.Task.Result.TotalMilliseconds.ToString(CultureInfo.InvariantCulture)
+        Stage("close-expired:$elapsed")
+        return false
+    }
+
+    internal func CompleteShutdown(signals ProcessSignals) {
+        let synthetic = Volatile.Read(in simulatingClose) != 0
+        if synthetic && !Fails("hung-session") { Stage("shutdown-complete") }
+        signals.CompleteShutdown()
+        // The synthetic callback must be observable before the child exits.
+        if synthetic { closeReturned.Wait() }
     }
 
     internal func StartHost(runtime StandaloneRuntime, argv ReadOnlyMemory[uint8], fileLogging bool) uint32 ->
@@ -141,7 +166,7 @@ internal shared class WrapperProbe {
         lock gate { events?.WriteLine(stage) }
     }
 
-    internal func HostStarted(process ProcessScope, serverId uint32) {
+    internal func HostStarted(process ProcessScope, serverId uint32, signals ProcessSignals) {
         if events == nil { return }
         let key = "GALAXY_CONNECTION_TOKEN"
         let clean = Environment.GetEnvironmentVariable(key) == nil &&
@@ -160,16 +185,27 @@ internal shared class WrapperProbe {
             })
         }
         if watchSignal {
-            let _ = DedicatedThreadFactory.Start("test-signal-observer", ThreadStart(ObserveSignal))
+            let _ = DedicatedThreadFactory.Start("test-signal-observer", ThreadStart(() -> ObserveSignal(signals)))
         }
     }
 
-    private func ObserveSignal() {
+    private func ObserveSignal(signals ProcessSignals) {
         if OperatingSystem.IsWindows() {
             let input = observer!!.GetStream()
-            if input.ReadByte() == 1 && GenerateConsoleCtrlEvent(1U, 0U) == 0 { Stage("ctrl-break-failed") }
+            let kind = input.ReadByte()
+            if kind == 2 {
+                // GenerateConsoleCtrlEvent supports only Ctrl-C and Ctrl-Break.
+                Volatile.Write(ref simulatingClose, 1)
+                try {
+                    if ProcessSignals.DispatchConsoleSignal(2U) == 1 { Stage("close-returned") }
+                } finally {
+                    closeReturned.Set()
+                }
+                return
+            }
+            if kind == 1 && GenerateConsoleCtrlEvent(1U, 0U) == 0 { Stage("ctrl-break-failed") }
         }
-        while !ProcessSignals.Requested { let _ = Thread.Yield() }
+        while !signals.Requested { let _ = Thread.Yield() }
         Stage("signal")
     }
 

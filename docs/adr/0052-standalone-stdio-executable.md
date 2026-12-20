@@ -91,3 +91,20 @@ Stdin EOF, an I/O failure, a process signal, or a flushed shutdown reply
 all release the host through the same ordered path. Test builds inject
 faults and advance the same clock used by the wrapper and engine; ordinary
 builds contain no fault switches or observer endpoint.
+
+## Amendment — 2026-12-20: bounded Windows console Close wait
+
+Per [#150](https://github.com/intergalactive/galaxy/issues/150), the Windows
+Close handler requests shutdown but performs no teardown. It waits until the
+supervisor completes the shutdown sequence or until 4.5 seconds after handler
+entry, whichever comes first, then returns. This single monotonic deadline
+caps the entire sequence, including any shutdown step already in progress.
+If a flushed `runtime.shutdown` reply also applies, the earlier cutoff wins
+for teardown. Windows can terminate the process on callback return, so
+cleanup after Close is bounded, not guaranteed. Ctrl-C and Ctrl-Break still
+return immediately and do not impose a Close deadline.
+
+The Windows tests dispatch Close through the handler's managed entry
+point: `GenerateConsoleCtrlEvent` cannot send Close. The idle test checks
+the executable's own zero exit status, not the exit status Windows chooses
+if it terminates the process first.

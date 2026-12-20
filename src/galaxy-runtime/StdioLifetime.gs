@@ -8,7 +8,7 @@ import System.IO
 import System.Threading
 import System.Threading.Tasks
 
-internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvider) {
+internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvider, signals ProcessSignals) {
     private let wake AutoResetEvent = AutoResetEvent(false)
     private let reply ShutdownReply = ShutdownReply()
     private var readerDone int32
@@ -44,7 +44,7 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
             Volatile.Write(ref stopped, 1)
         }
 
-        let shutdown = StandaloneShutdown(runtime, clock, reply)
+        let shutdown = StandaloneShutdown(runtime, clock, reply, signals.CloseExpired)
         let (drained, serverStopped, hostStopped) = shutdown.RunAsync(serverId, connectionId).Result
         if !reply.HasArrived {
             failure ??= Volatile.Read(in writeError)
@@ -63,14 +63,14 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
 
     private func Supervise() WrapperDiagnostic? {
         var first = true
-        while !reply.HasArrived && Volatile.Read(in connectionDone) == 0 && !ProcessSignals.Requested {
+        while !reply.HasArrived && Volatile.Read(in connectionDone) == 0 && !signals.Requested {
             if let error = Volatile.Read(in readerError) { return error }
             if let error = Volatile.Read(in writeError) { return error }
             WaitForWake(if first { "supervising" } else { nil })
             first = false
         }
         if reply.HasArrived { return nil }
-        if ProcessSignals.Requested && Volatile.Read(in readerDone) == 0 && Volatile.Read(in connectionDone) == 0 {
+        if signals.Requested && Volatile.Read(in readerDone) == 0 && Volatile.Read(in connectionDone) == 0 {
             Volatile.Write(ref stopped, 1)
             WaitForWake("reader-grace")
         }
@@ -127,7 +127,7 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
     }
 
     private func MayRead() bool ->
-        Volatile.Read(in stopped) == 0 && Volatile.Read(in inputEnded) == 0 && !ProcessSignals.Requested && !reply.HasArrived
+        Volatile.Read(in stopped) == 0 && Volatile.Read(in inputEnded) == 0 && !signals.Requested && !reply.HasArrived
 
     private func Write(output Stream, bytes ReadOnlyMemory[uint8]) {
         try {
@@ -165,7 +165,7 @@ internal sealed class ShutdownReply {
     }
 }
 
-internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimeProvider, reply ShutdownReply) {
+internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimeProvider, reply ShutdownReply, closeExpired Task) {
     private let closeBudget TimeSpan = TimeSpan.FromSeconds(30)
 
     internal async func RunAsync(serverId uint32, connectionId uint32) Task[(bool, bool, bool)] {
@@ -185,7 +185,7 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
         let started = clock.GetTimestamp()
         for var attempt = 0; attempt < 30; attempt++ {
             let available = closeBudget - clock.GetElapsedTime(started)
-            if available <= TimeSpan.Zero { break }
+            if available <= TimeSpan.Zero || closeExpired.IsCompleted { break }
             let interval = uint32(Math.Clamp(Math.Ceiling(available.TotalMilliseconds), 1.0, 1000.0))
             let close = WrapperProbe.CloseConnectionAsync(runtime, connectionId, interval, clock)
             if await WaitAsync(close).ConfigureAwait(false) { return true }
@@ -221,6 +221,7 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
             if work.IsCompleted {
                 return await work.ConfigureAwait(false)
             }
+            if closeExpired.IsCompleted { return false }
             return await WaitBeforeReplyDeadlineAsync(work).ConfigureAwait(false)
         } catch (Exception) {
             return false
@@ -237,7 +238,7 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
     }
 
     private async func WorkWonAsync(work Task, signal Task) Task[bool] {
-        let winner = await Task.WhenAny(work, signal).ConfigureAwait(false)
+        let winner = await Task.WhenAny(work, signal, closeExpired).ConfigureAwait(false)
         await winner.ConfigureAwait(false)
         return Object.ReferenceEquals(winner, work)
     }

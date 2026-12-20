@@ -87,6 +87,8 @@ jobs:
           dotnet run --project bench/Galaxy.Bench/Galaxy.Bench.gsproj -c Release -- \
             run bench/echo.json report.json --runtime "$runtime" --rid "${{ matrix.rid }}" --runner-label "${{ matrix.runner }}" --n 30
           dotnet bench/Galaxy.Bench/bin/Release/net11.0/galaxy-bench.dll \
+            record-startup-baseline report.json startup-baseline
+          dotnet bench/Galaxy.Bench/bin/Release/net11.0/galaxy-bench.dll \
             compare-startup report.json bench/baselines bench/tolerances.json --mode report --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Benchmark SDK startup and stdio fixture on native musl
@@ -110,14 +112,24 @@ jobs:
                 run bench/echo.json report.json --runtime src/galaxy-runtime/bin/Release/net11.0/galaxy-runtime \
                 --rid "$BENCH_RID" --runner-label "$BENCH_LABEL" --n 30
               dotnet bench/Galaxy.Bench/bin/Release/net11.0/galaxy-bench.dll \
+                record-startup-baseline report.json startup-baseline
+              dotnet bench/Galaxy.Bench/bin/Release/net11.0/galaxy-bench.dll \
                 compare-startup report.json bench/baselines bench/tolerances.json --mode report --summary bench-startup-summary.md
             '
           if [[ -f bench-startup-summary.md ]]; then cat bench-startup-summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Require the measured startup baseline for this RID
+        shell: bash
+        env:
+          RID: ${{ matrix.rid }}
+        run: test -s "startup-baseline/$RID.json"
 
       - name: Upload benchmark report
         uses: actions/upload-artifact@v4
         with:
           name: bench-${{ matrix.rid }}
-          path: report.json
+          path: |
+            report.json
+            startup-baseline/${{ matrix.rid }}.json
           if-no-files-found: error
           retention-days: 14

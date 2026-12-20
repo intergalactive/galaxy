@@ -63,6 +63,7 @@ public class GalaxyClient : IAsyncDisposable {
     internal prop Identity ClientIdentity? -> identity
     internal prop Clock TimeProvider -> clock
     internal prop RecoverySupervisor IGalaxyRecoverySupervisor? -> recoverySupervisor
+    internal prop ActiveConnection SdkClientConnection? { get { lock gate { return connected } } }
 
     internal func SpawnStdio(logger ILogger? = nil) SdkStdioChild ->
         SdkStdioLaunch.Spawn(configuration, logger, beforeStdioSpawn: beforeStdioSpawn)

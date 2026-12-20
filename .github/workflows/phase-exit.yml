@@ -10,6 +10,7 @@ on:
         options:
           - P00
           - P01
+          - P02
 
 permissions:
   contents: read
@@ -38,7 +39,7 @@ jobs:
   benchmarks:
     name: Benchmarks
     needs: verify-ref
-    if: ${{ inputs.phase == 'P00' }}
+    if: ${{ inputs.phase == 'P00' || inputs.phase == 'P02' }}
     uses: ./.github/workflows/benchmark-matrix.yml
 
   evidence:
@@ -59,13 +60,13 @@ jobs:
             echo "## $PHASE exit evidence"
             echo "Commit: \`$GITHUB_SHA\`"
             echo "- Release branch: $REF_RESULT"
-            echo "- CI (including verdicts, schema, and wire test reports): $CI_RESULT"
+            echo "- CI (including verdicts, schema, and P01/P02 checkpoint reports): $CI_RESULT"
             echo "- Benchmarks: $BENCH_RESULT"
           } >> "$GITHUB_STEP_SUMMARY"
           test "$REF_RESULT" = success
           test "$CI_RESULT" = success
           case "$PHASE" in
-            P00) test "$BENCH_RESULT" = success ;;
+            P00|P02) test "$BENCH_RESULT" = success ;;
             P01) test "$BENCH_RESULT" = skipped ;;
             *) exit 1 ;;
           esac

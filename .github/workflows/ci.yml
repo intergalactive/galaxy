@@ -65,6 +65,7 @@ jobs:
       RUN_PUBLISH: ${{ needs.changes.outputs.run_publish == 'true' }}
       GALAXY_CONCURRENCY_STRESS: ${{ contains(fromJSON('["linux-x64","osx-arm64","win-x64"]'), matrix.rid) && '1' || '0' }}
       GALAXY_P01_JUNIT_PATH: ${{ contains(fromJSON('["linux-x64","osx-arm64","win-x64"]'), matrix.rid) && 'artifacts/checkpoint-p01/selftest.xml' || '' }}
+      GALAXY_P02_WIRE_JUNIT_PATH: artifacts/checkpoint-p02/wire.xml
     strategy:
       fail-fast: false
       matrix:
@@ -177,6 +178,7 @@ jobs:
             -e TARGET_RID="$TARGET_RID" \
             -e RUNNER_MODE="$RUNNER_MODE" \
             -e RUN_PUBLISH \
+            -e GALAXY_P02_WIRE_JUNIT_PATH \
             -e EXPECTED_SHA="$EXPECTED_SHA" \
             -e CI_RUN_ID="$CI_RUN_ID" \
             -e DOTNET_CLI_TELEMETRY_OPTOUT=1 \
@@ -215,6 +217,25 @@ jobs:
         with:
           name: checkpoint-p01-${{ matrix.rid }}
           path: ${{ env.GALAXY_P01_JUNIT_PATH }}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+      - name: Collect checkpoint-p02 from existing test results
+        shell: bash
+        env:
+          RID: ${{ matrix.rid }}
+          PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
+        run: |
+          "$PYTHON" ci/checkpoint_p02.py collect "artifacts/trx/$RID" "$RID" artifacts/checkpoint-p02/checkpoint.xml
+
+      - name: Upload P02 JUnit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkpoint-p02-${{ matrix.rid }}
+          path: |
+            artifacts/checkpoint-p02/checkpoint.xml
+            artifacts/checkpoint-p02/wire.xml
           if-no-files-found: error
           overwrite: true
           retention-days: 14
@@ -439,6 +460,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      - name: Checkout checkpoint verifier
+        if: ${{ needs.changes.outputs.run_product_matrix == 'true' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) }}
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - name: Require CI results
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
@@ -516,3 +543,17 @@ jobs:
                   raise SystemExit(f"{rid}: expected a passing, non-empty wire self-test report")
               print(f"{rid}: {tests} wire self-tests passed")
           PY
+
+      - name: Download checkpoint-p02 reports
+        if: ${{ needs.changes.outputs.run_product_matrix == 'true' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: checkpoint-p02-*
+          path: checkpoint-reports
+
+      - name: Require checkpoint-p02 on every product RID
+        if: ${{ needs.changes.outputs.run_product_matrix == 'true' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) }}
+        run: |
+          python3 -m unittest discover -s ci -p test_checkpoint_p02.py
+          python3 ci/checkpoint_p02.py verify checkpoint-reports | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash

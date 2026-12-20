@@ -76,3 +76,20 @@ the weekly retained matrix adds a fixed cost offset by retiring two full
 matrices and removing spike pushes. The realized savings depend on change
 volume. Once `gate` is green on `main`, changing required checks remains the
 repository owner's responsibility.
+
+## Amendment — 2026-12-20: P02 phase exit
+
+The `P02` dispatch requires full CI and the hosted, report-only benchmark
+matrix on the same `main` commit. When the product matrix runs, `gate` requires
+`checkpoint-p02` JUnit from every product RID. The reports extract named
+passing cases from the existing product test results: the SDK stdio and
+TCP lifecycle checks, the wrapper diagnostics table, and the .NET wire suite.
+The runner's JUnit must also show a pass for each required wire scenario ID,
+including the SDK error rows. No additional product jobs or test runs are
+required. Lightweight PR and release-tag behavior is unchanged.
+
+Hosted startup artifacts are advisory. Pinned nightly enforcement and
+baseline provenance remain governed by
+[ADR-0063](0063-pinned-startup-benchmarks.md); runner provisioning is tracked
+in [#214](https://github.com/intergalactive/galaxy/issues/214). Record the exit
+verdict and artifact links in [P02](../checkpoints/P02.md).

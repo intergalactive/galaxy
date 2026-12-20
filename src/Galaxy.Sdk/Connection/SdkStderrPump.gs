@@ -31,8 +31,16 @@ internal class SdkStderrPump {
     private let drain Task
     private var echoCancellation Task?
     private var owner int32
+    private var bytesAtEof int64 = -1
     // The echo worker and the decision to schedule cancellation each own one claim.
     private var echoUsers int32 = 2
+
+    internal prop BytesAtEof int64? {
+        get {
+            let count = Interlocked.CompareExchange(ref bytesAtEof, -1L, -1L)
+            return count < 0 ? nil : count
+        }
+    }
 
     shared {
         private const Drained int32 = 1
@@ -102,14 +110,17 @@ internal class SdkStderrPump {
 
     private async func CopyAsync(token CancellationToken) Task {
         let bytes = [8192]uint8
+        var total int64 = 0
         for !DeadlineWon() {
             token.ThrowIfCancellationRequested()
             let count = await input.ReadAsync(bytes, 0, bytes.Length, token).ConfigureAwait(false)
             if DeadlineWon() { return }
             if count == 0 {
+                let _ = Interlocked.Exchange(ref bytesAtEof, total)
                 completeCapture?.Invoke()
                 return
             }
+            total += count
             let chunk = ReadOnlyMemory[uint8](bytes, 0, count)
             capture?.Invoke(chunk)
             QueueEcho(chunk)

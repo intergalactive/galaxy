@@ -100,7 +100,7 @@ public class SdkTcpTests {
             framing: RuntimeFraming.Ndjson)}
         var child SdkStdioChild? = nil
         var port = 0
-        let client = GalaxyClient(options, ManualTimeProvider(),
+        let client = GalaxyClient(options, TimeProvider.System,
             spawnTcp: token -> {
                 Assert.True(Guid.TryParse(token, out let _))
                 child = SdkStdioLaunch.Spawn(ClientConfiguration.Validate(options), nil, tcpToken: token)
@@ -118,9 +118,8 @@ public class SdkTcpTests {
                 let error = await Assert.ThrowsAsync[GalaxyRpcException](() -> bad.StartAsync())
                 Assert.Equal(-32002, error.Code)
             } finally { await bad.ForceStopAsync() }
-            Assert.Equal("pong: tcp", (await client.PingAsync("tcp")).Message)
-            Assert.Empty(await client.StopAsync())
-            Assert.Equal(0, (await child!!.WatchExit()).Code)
+            await SdkLifecycleTests.AssertBuiltRuntimeRoundTripAsync(client, data.Path)
+            await SdkLifecycleTests.AssertCleanRuntimeStopAsync(client)
             Assert.Equal(0, child!!.ProbeExit()!!.Code)
         } finally { await client.ForceStopAsync() }
     }

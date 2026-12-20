@@ -19,6 +19,7 @@ internal class SdkClientConnection {
     private let exitSignal SdkChildExitSignal?
     private let stop CancellationTokenSource = CancellationTokenSource()
     private let diagnostics SdkStderrDiagnostics
+    private let stderr SdkStderrPump?
     private var tcpOutput SdkTcpReadiness?
     private var stdioOutput SdkStartupOutput?
     private let drain Lazy[Task]
@@ -32,6 +33,7 @@ internal class SdkClientConnection {
     private var startupProbeFailure Exception?
     internal prop Rpc SdkRpcRequests -> rpc!!
     internal let Exit Task[SdkObservedExit]
+    internal prop StderrBytesAtEof int64? -> stderr?.BytesAtEof
     internal prop StartupInterrupted bool -> ProbeStartupExit() != nil || startupProbeFailure != nil || Exit.IsCompleted || Rpc.ClosedError != nil
     internal prop HasLiveChild bool -> child != nil && !HasExited
     internal prop HasExited bool {
@@ -49,9 +51,10 @@ internal class SdkClientConnection {
         this.connectionToken = connectionToken
         diagnostics = SdkStderrDiagnostics(echo, tailOnly: child == nil, connectionToken: connectionToken)
         if child != nil {
-            let stderr = SdkStderrPump(child.TakeError(), diagnostics.EchoAsync, clock, logger, diagnostics.Capture,
+            let pump = SdkStderrPump(child.TakeError(), diagnostics.EchoAsync, clock, logger, diagnostics.Capture,
                 diagnostics.CompleteCapture, diagnostics.EchoDroppedAsync, diagnostics.CompleteEchoAsync)
-            drain = Lazy[Task](stderr.FinishAtExitAsync)
+            stderr = pump
+            drain = Lazy[Task](pump.FinishAtExitAsync)
             exitSignal = SdkChildExitSignal(clock)
             Exit = child.WatchExit(exitSignal)
             Exit.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {

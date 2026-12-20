@@ -45,6 +45,11 @@ class ScheduledFailureTests(unittest.TestCase):
         self.previous_jobs = []
         self.assertEqual("P1", self.report()[1][0][1]["labels"][-1])
 
+    def test_explicit_priority_overrides_previous_success(self):
+        _, [(_, payload)] = plan(self.run_data, self.jobs, self.logs, self.previous_jobs, [],
+                                 "refs/heads/main", priority="P1")
+        self.assertEqual(["scheduled-failure", "bug", "P1"], payload["labels"])
+
     def test_priority_matches_job_before_it_moved_to_a_reusable_workflow(self):
         self.jobs[0]["name"] = "Run benchmarks / linux-x64 (report only)"
         self.previous_jobs = [{"name": "linux-x64 (report only)", "conclusion": "success"}]

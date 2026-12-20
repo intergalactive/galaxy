@@ -4,6 +4,9 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "commit", "rid", "form", "runnerLabel", "warmup", "n", "metrics"],
+  "if": { "required": ["startupWorkload"] },
+  "then": { "properties": { "metrics": { "required": ["startup.time_to_first_response"] } } },
+  "else": { "properties": { "metrics": { "not": { "required": ["startup.time_to_first_response"] } } } },
   "properties": {
     "schemaVersion": { "const": 1 },
     "commit": { "$ref": "#/$defs/text" },
@@ -12,6 +15,7 @@
     "runnerLabel": { "$ref": "#/$defs/text" },
     "warmup": { "type": "integer", "minimum": 0 },
     "n": { "type": "integer", "minimum": 1 },
+    "startupWorkload": { "const": "sdk-stdio" },
     "metrics": {
       "type": "object",
       "additionalProperties": false,
@@ -23,6 +27,7 @@
       ],
       "properties": {
         "startup.cold_to_connect": { "$ref": "#/$defs/latency" },
+        "startup.time_to_first_response": { "$ref": "#/$defs/latency" },
         "recovery.crash_to_first_response": { "$ref": "#/$defs/latency" },
         "transport.per_frame_overhead.stdio": { "$ref": "#/$defs/latency" },
         "transport.per_frame_overhead.socket": { "$ref": "#/$defs/deferredTransport" },

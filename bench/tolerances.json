@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "startup.cold_to_connect": {
+    "linux": { "p50Percent": 10, "p95Percent": 15 },
+    "macos": { "p50Percent": 10, "p95Percent": 15 },
+    "windows": { "p50Percent": 10, "p95Percent": 15 }
+  }
+}

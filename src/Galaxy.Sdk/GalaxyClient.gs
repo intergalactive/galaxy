@@ -57,7 +57,11 @@ public class GalaxyClient : IAsyncDisposable {
     internal prop Clock TimeProvider -> clock
     internal prop RecoverySupervisor IGalaxyRecoverySupervisor? -> recoverySupervisor
 
-    internal func SpawnStdio(logger ILogger? = nil) SdkStdioChild -> SdkStdioLaunch.Spawn(configuration, logger)
+    internal func SpawnStdio(logger ILogger? = nil) SdkStdioChild ->
+        SdkStdioLaunch.Spawn(configuration, logger, beforeStdioSpawn: beforeStdioSpawn)
+
+    private let beforeStdioSpawn Action?
+    private let afterConnectResponse Action?
 
     public convenience init(options GalaxyClientOptions) { init(options, TimeProvider.System) }
 
@@ -69,7 +73,9 @@ public class GalaxyClient : IAsyncDisposable {
                   notify Action[string, JsonElement?]? = nil,
                   registrations IReadOnlyList[SdkConnectionRegistration]? = nil,
                   stderrEcho Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]? = nil,
-                  beforeReadiness Action? = nil) {
+                  beforeReadiness Action? = nil,
+                  beforeStdioSpawn Action? = nil,
+                  afterConnectResponse Action? = nil) {
         configuration = ClientConfiguration.Validate(options)
         identity = ClientIdentity.FromOptions(configuration.Options)
         this.clock = clock ?? throw ArgumentNullException("clock")
@@ -80,6 +86,8 @@ public class GalaxyClient : IAsyncDisposable {
         this.notify = notify
         this.stderrEcho = stderrEcho
         this.beforeReadiness = beforeReadiness
+        this.beforeStdioSpawn = beforeStdioSpawn
+        this.afterConnectResponse = afterConnectResponse
         this.registrations = registrations ?? Array.Empty[SdkConnectionRegistration]()
     }
 
@@ -150,6 +158,7 @@ public class GalaxyClient : IAsyncDisposable {
         let token = attempt.Lifetime.Token
         let reply = await candidate.StartupCallAsync("connect",
             SdkHandshake.ConnectParameters(Connection, identity, configuration.Options.Experimental), token).ConfigureAwait(false)
+        afterConnectResponse?.Invoke()
         let negotiated = SdkHandshake.Read(reply)
         await RegisterAsync(candidate, negotiated.Features, token).ConfigureAwait(false)
         await candidate.CheckStartupAsync(token).ConfigureAwait(false)

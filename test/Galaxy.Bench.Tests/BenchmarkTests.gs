@@ -115,6 +115,67 @@ public class BenchmarkTests {
     }
 
     @Fact
+    public async func SdkStartup_DelayIsMeasuredAndReportMatchesSchema() Task {
+        let exe = OperatingSystem.IsWindows() ? "galaxy-runtime.exe" : "galaxy-runtime"
+        let trial = await StartupSuite.MeasureAsync(Path.Combine(AppContext.BaseDirectory, exe), () -> Thread.Sleep(500))
+        Assert.True(trial.ConnectMs >= 500, "The delay was outside the connect interval.")
+        Assert.True(trial.FirstResponseMs >= trial.ConnectMs)
+        let json = StartupReport(trial.ConnectMs, trial.ConnectMs, trial.FirstResponseMs)
+        Assert.True(ValidateSchema(json), json)
+        Assert.False(ValidateSchema(json.Replace("\"startup.time_to_first_response\"", "\"unknown\"")))
+    }
+
+    @Theory
+    @InlineData(110.0, 115.0, true, 0, "PASS")
+    @InlineData(111.0, 115.0, true, 1, "REGRESSION (enforced)")
+    @InlineData(110.0, 116.0, true, 1, "REGRESSION (enforced)")
+    @InlineData(600.0, 600.0, true, 1, "REGRESSION (enforced)")
+    @InlineData(600.0, 600.0, false, 0, "REGRESSION (report only)")
+    public func StartupComparison_UsesBothPercentilesAndOnlyEnforcesWhenRequested(
+        median float64, p95 float64, enforce bool, expected int32, message string
+    ) {
+        using let temp = TestTempDirectory("bench-startup")
+        let candidate = temp.ChildPath("report.json")
+        let baseline = temp.ChildPath("source.json")
+        let baselines = temp.ChildPath("baselines")
+        let tolerances = Path.Combine(RepoPaths.FindRepoRoot(), "bench", "tolerances.json")
+        File.WriteAllText(baseline, StartupReport(100, 100, 120))
+        File.WriteAllText(candidate, StartupReport(median, p95, 900))
+        StartupComparison.Record(baseline, baselines, TextWriter.Null)
+        using let summary = StringWriter()
+        Assert.Equal(expected, StartupComparison.Compare(candidate, baselines, tolerances, enforce, summary))
+        Assert.Contains(message, summary.ToString())
+        Assert.Contains("startup.time_to_first_response", summary.ToString())
+    }
+
+    @Fact
+    public func StartupComparison_MissingBaselineIsReportOnlyEvenWhenEnforcing() {
+        using let temp = TestTempDirectory("bench-missing-baseline")
+        let candidate = temp.ChildPath("report.json")
+        let baselines = temp.ChildPath("baselines")
+        let _ = Directory.CreateDirectory(baselines)
+        File.WriteAllText(candidate, StartupReport(600, 600, 900))
+        using let summary = StringWriter()
+        Assert.Equal(0, StartupComparison.Compare(candidate, baselines, "", true, summary))
+        Assert.Contains("No recorded baseline for linux-x64; report only.", summary.ToString())
+    }
+
+    @Fact
+    public func RecordingStartupBaseline_RejectsFixtureOnlyReports() {
+        using let temp = TestTempDirectory("bench-fixture-baseline")
+        let source = temp.ChildPath("report.json")
+        let trial = Trial(1, 1, 1, 1, 1, 1, 1)
+        File.WriteAllText(source, BenchmarkReport(options, []Trial{trial, trial}, nil).ToJson())
+        let _ = Assert.Throws[InvalidDataException](() -> StartupComparison.Record(source, temp.ChildPath("baselines"), TextWriter.Null))
+    }
+
+    private func StartupReport(median float64, p95 float64, first float64) string {
+        let startup []StartupTrial = []StartupTrial{StartupTrial(2 * median - p95, first), StartupTrial(p95, first)}
+        let trial = Trial(1, 1, 1, 1, 1, 1, 1)
+        return BenchmarkReport(options with { Rid = "linux-x64" }, []Trial{trial, trial}, nil, startup).ToJson()
+    }
+
+    @Fact
     public func Recovery_TerminatesLongLivedColdTargetHelper() {
         using let temp = TestTempDirectory("bench-tree")
         let pidFile = temp.ChildPath("helper.pid")

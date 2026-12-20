@@ -87,14 +87,17 @@ internal shared class SdkStdioLaunch {
         return entries
     }
 
-    internal func Spawn(configuration ClientConfiguration, logger ILogger?, bundledRuntime string? = nil) SdkStdioChild {
+    internal func Spawn(configuration ClientConfiguration, logger ILogger?, bundledRuntime string? = nil,
+                        beforeStdioSpawn Action? = nil) SdkStdioChild {
         try {
             if RuntimeInformation.IsOSPlatform(OSPlatform.Linux) {
                 if let fd = SdkLaunchArguments.KeyDescriptor(configuration) {
                     SdkUnixSpawn.ValidateLinuxKeyDestination(fd)
                 }
             }
-            return SdkStdioChild.Start(Prepare(configuration, logger, bundledRuntime))
+            let launch = Prepare(configuration, logger, bundledRuntime)
+            beforeStdioSpawn?.Invoke()
+            return SdkStdioChild.Start(launch)
         } catch (error Win32Exception) {
             throw GalaxyStartupException("Could not start the runtime executable.", error)
         } catch (error IOException) {

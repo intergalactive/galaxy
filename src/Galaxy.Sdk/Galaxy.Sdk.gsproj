@@ -37,6 +37,7 @@
     <PackageReference Include="Microsoft.Extensions.AI.Abstractions" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
     <InternalsVisibleTo Include="Galaxy.Sdk.Tests" />
+    <InternalsVisibleTo Include="galaxy-bench" />
     <InternalsVisibleTo Include="SdkTrimProbe" />
     <None Include="../../docs/sdk/connections.md" Pack="true" PackagePath="/" />
   </ItemGroup>

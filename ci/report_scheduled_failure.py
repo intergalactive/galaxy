@@ -71,7 +71,7 @@ def normalized_job_name(name):
     return name.split(" / ", 1)[-1]
 
 
-def plan(run, jobs, logs, previous_jobs, issues, ref):
+def plan(run, jobs, logs, previous_jobs, issues, ref, priority=None):
     if run.get("conclusion") == "cancelled" or any(job["conclusion"] == "cancelled" for job in jobs):
         return "Run cancelled; no issues filed.", []
 
@@ -109,7 +109,7 @@ def plan(run, jobs, logs, previous_jobs, issues, ref):
             previous_result = previous_results.get(name, alias_result)
             writes.append(("issues", {
                 "title": title[:240],
-                "labels": [LABEL, "bug", "P0" if previous_result == "success" else "P1"],
+                "labels": [LABEL, "bug", priority or ("P0" if previous_result == "success" else "P1")],
                 "body": f"{marker}\n{details}\n\nFirst error:\n\n    {first}\n\nLog tail:\n\n{log_block}\n",
             }))
     if len(summary) == 2:
@@ -166,6 +166,8 @@ def main():
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--ref", default=os.environ.get("GITHUB_REF", ""))
     parser.add_argument("--summary", type=Path, default=os.environ.get("GITHUB_STEP_SUMMARY"))
+    parser.add_argument("--priority", choices=["P0", "P1", "P2", "P3"],
+                        default=os.environ.get("SCHEDULED_FAILURE_PRIORITY") or None)
     args = parser.parse_args()
     if args.fixture and not args.dry_run:
         parser.error("--fixture requires --dry-run")
@@ -175,11 +177,11 @@ def main():
         data = json.loads(args.fixture.read_text())
         summary, writes = plan(
             data["run"], data["jobs"], data.get("logs", {}), data.get("previous_jobs", []),
-            data.get("issues", []), args.ref,
+            data.get("issues", []), args.ref, args.priority,
         )
     else:
         run_id = os.environ["GITHUB_RUN_ID"]
-        summary, writes = plan(*collect(repo, run_id, args.ref), args.ref)
+        summary, writes = plan(*collect(repo, run_id, args.ref), args.ref, args.priority)
     if args.summary:
         with args.summary.open("a") as output:
             print(summary, file=output)

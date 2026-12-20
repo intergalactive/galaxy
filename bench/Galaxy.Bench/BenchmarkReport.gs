@@ -32,11 +32,13 @@ public class BenchmarkReport {
     private let options RunOptions
     private let trials []Trial
     private let hotPath Dictionary[string, []float64]?
+    private let startup []?StartupTrial
 
-    internal init(options RunOptions, trials []Trial, hotPath Dictionary[string, []float64]?) {
+    internal init(options RunOptions, trials []Trial, hotPath Dictionary[string, []float64]?, startup []?StartupTrial = nil) {
         this.options = options
         this.trials = trials
         this.hotPath = hotPath
+        this.startup = startup
     }
 
     public func ToJson() string {
@@ -50,9 +52,17 @@ public class BenchmarkReport {
         writer.WriteString("runnerLabel", options.RunnerLabel)
         writer.WriteNumber("warmup", options.Warmup)
         writer.WriteNumber("n", options.N)
+        if startup != nil {
+            writer.WriteString("startupWorkload", "sdk-stdio")
+        }
 
         writer.WriteStartObject("metrics")
-        WriteMetric(writer, "startup.cold_to_connect", "ms", trials.Select(t -> t.StartupMs).ToArray())
+        if let sdk = startup {
+            WriteMetric(writer, "startup.cold_to_connect", "ms", sdk.Select(t -> t.ConnectMs).ToArray())
+            WriteMetric(writer, "startup.time_to_first_response", "ms", sdk.Select(t -> t.FirstResponseMs).ToArray())
+        } else {
+            WriteMetric(writer, "startup.cold_to_connect", "ms", trials.Select(t -> t.StartupMs).ToArray())
+        }
         WriteMetric(writer, "recovery.crash_to_first_response", "ms", trials.Select(t -> t.RecoveryMs).ToArray())
         WriteMetric(writer, "transport.per_frame_overhead.stdio", "ms", trials.Select(t -> t.FrameMs).ToArray())
         for transport in []string{"socket", "inprocess"} {

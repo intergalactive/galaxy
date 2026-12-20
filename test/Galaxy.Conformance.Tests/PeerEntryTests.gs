@@ -218,17 +218,18 @@ public class PeerEntryTests {
         }
 
         using let proc = Process.Start(PeerStart(script))!!
-        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(5))
-        let token = watchdog.Token
+        let hangGuard = TimeSpan.FromSeconds(30)
         try {
             // Both frames fit in one pipe write. The initial frame releases the script
             // with the tail already buffered, without a separate state-file notification.
             let bytes = input.ToArray()
-            await proc.StandardInput.BaseStream.WriteAsync(bytes, 0, bytes.Length, token).WaitAsync(token)
-            await proc.StandardInput.BaseStream.FlushAsync(token).WaitAsync(token)
-            await proc.WaitForExitAsync(token)
+            using let setupGuard = CancellationTokenSource(hangGuard)
+            let setupToken = setupGuard.Token
+            await proc.StandardInput.BaseStream.WriteAsync(bytes, 0, bytes.Length, setupToken).WaitAsync(setupToken)
+            await proc.StandardInput.BaseStream.FlushAsync(setupToken).WaitAsync(setupToken)
+            await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5))
             Assert.Equal(1, proc.ExitCode)
-            let err = await proc.StandardError.ReadToEndAsync(token).WaitAsync(token)
+            let err = await proc.StandardError.ReadToEndAsync().WaitAsync(hangGuard)
             Assert.Contains(if partial { "EOF in Content-Length body" } else { "unexpected queued inbound frame" },
                 err, StringComparison.OrdinalIgnoreCase)
         } finally {

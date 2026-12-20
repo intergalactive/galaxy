@@ -78,3 +78,38 @@ race disposal and return different results to concurrent callers.
   cannot satisfy both. After the drain expires the API returns `false`; host
   removal may proceed, but the cancelled worker cannot enter another
   lifecycle stage when that disposer eventually returns.
+
+## Amendment — 2026-12-20 (#137, #139)
+
+The engine now owns the attempt from publication through cleanup. Cancelling
+or disconnecting a wire caller, including the initiator, ends only its wait.
+An embedding deadline can cancel the joined attempt. Failed or cancelled
+attempts are not replaced until their worker and cancellation callbacks stop.
+
+Each embedding call measures its 30-second deadline and five-second drain
+from its own start, including waits for the routing gate and prior work. Only
+success before the deadline counts. The drain never converts a timeout to
+success. Work that outlasts the drain is fenced from subsequent shutdown
+stages; host finalization may proceed.
+
+Same-engine shutdown awaited from an active request handler, callback,
+after-response hook, or host-event callback fails before latching or joining.
+Wire requests report the plain S02-023 error; the in-process API returns
+`false`. The in-process API also rejects shutdown awaited by an active
+engine-owned worker. Captured context no longer counts once its invocation
+or worker has ended. Framed notification and writer pumps are infrastructure:
+only active notification handlers, sink writes and flushes (including receive
+callbacks), and reply-flushed observers count as engine work.
+A close hook may initiate engine disposal but does not wait for finalization or
+drains that depend on the hook returning.
+
+Settlements admitted before disposal are drained before the disposer runs.
+Settlements admitted during disposal are sealed and drained before shutdown
+advances. Cancelling the drain does not discard those leases: a retry must
+drain them before proceeding.
+
+The stop barrier also includes session-close drains the attempt starts or joins.
+A caller can leave at its own cutoff without letting a retry overlap those
+callbacks. Routing-gate contention uses one shared waiter per engine;
+individual callers can leave that wait or a pending authorization without
+cancelling engine work.

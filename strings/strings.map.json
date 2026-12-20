@@ -323,6 +323,12 @@
     "testType": "Galaxy.Base.Tests.Protocol.SessionHostTests",
     "testMethod": "StandaloneVocabularyIsTotalAndFallsThrough"
   },
+  "S02-023": {
+    "sliceId": "P02.15",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ServerShutdownTests",
+    "testMethod": "SameEngineShutdownFromActiveWorkFailsWithoutLatching"
+  },
   "S03-001": {
     "sliceId": "P03.11",
     "testAssembly": "Galaxy.StringCatalog.Tests",

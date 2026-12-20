@@ -94,6 +94,7 @@ internal class ConnectionScope : IDisposable {
         Dictionary[int64, TaskCompletionSource[CallbackReply]]()
     private var callbackId int64
     private var writer OutboundFrameWriter?
+    private var transportTasks OwnedTaskScope?
     private var preserveWriterDrain Func[bool]?
     private var transportStarted bool
     private var framedKind FramingKind
@@ -181,11 +182,21 @@ internal class ConnectionScope : IDisposable {
         closeTransport Action, token CancellationToken, budget RetainedBytesBudget? = nil,
         report Action[TeardownDiagnostic]? = nil, onInputEnd Action? = nil, onWriter Action[OutboundFrameWriter]? = nil,
         preserveWriterDrain Func[bool]? = nil) Task {
-        let transport = FramedJsonRpcConnection(input, framing, sink, Tasks, clock, closeTransport,
-            budget: budget, tryAcceptResponse: MayAcceptReply, mayAcceptResponse: MayAcceptReply)
+        ArgumentNullException.ThrowIfNull(sink)
+        var transport FramedJsonRpcConnection
         lock Engine.SessionGate {
             if closed { throw ObjectDisposedException("ConnectionScope") }
             if transportStarted || writer != nil { throw InvalidOperationException("The connection already has a writer or running transport.") }
+            // The pumps own I/O, not engine work. Each client invocation has its own work frame.
+            let infrastructure = OwnedTaskScope(clock, Tasks.Token)
+            try {
+                transport = FramedJsonRpcConnection(input, framing, EngineFrameSink(Engine, sink), infrastructure, clock, closeTransport,
+                    budget: budget, tryAcceptResponse: MayAcceptReply, mayAcceptResponse: MayAcceptReply)
+            } catch (Exception) {
+                infrastructure.Dispose()
+                rethrow
+            }
+            transportTasks = infrastructure
             transportStarted = true
             framedKind = framing
             transportClock = clock
@@ -407,16 +418,17 @@ internal class ConnectionScope : IDisposable {
     }
 
     internal func MatchesSettlement(request Request) bool {
-        let parameters = request.Message.Parameters ?? default(JsonElement)
-        if parameters.ValueKind != JsonValueKind.Object ||
-           !parameters.TryGetProperty("sessionId", out let binding) || binding.ValueKind != JsonValueKind.String {
-            return false
-        }
-        let sessionId = binding.GetString()
-        let requestId = request.Message.Id
-        let id = ReadSettlementId(requestId)
-        if id == nil { return false }
         lock Engine.SessionGate {
+            if settlements.Count == 0 { return false }
+            let parameters = request.Message.Parameters ?? default(JsonElement)
+            if parameters.ValueKind != JsonValueKind.Object ||
+               !parameters.TryGetProperty("sessionId", out let binding) || binding.ValueKind != JsonValueKind.String {
+                return false
+            }
+            let sessionId = binding.GetString()
+            let requestId = request.Message.Id
+            let id = ReadSettlementId(requestId)
+            if id == nil { return false }
             for entry in settlements {
                 if entry.Method == request.Method && entry.SessionId == sessionId &&
                    entry.IdKind == requestId.ValueKind && entry.Id == id { return true }
@@ -459,6 +471,7 @@ internal class ConnectionScope : IDisposable {
             return DispatchResolvedSession(method, args, session, token)
         }
         if IsDirect {
+            if !IsOpen() { throw StructuredRequestException(RequestAdmission.Inactive(ConnectionId)) }
             if let error = RequestAdmission.CheckShutdown(Engine.ShutdownPhase, this, method) {
                 throw StructuredRequestException(error)
             }
@@ -568,8 +581,10 @@ internal class ConnectionScope : IDisposable {
                 if attachments.Remove(session, out let removed) {
                     session.Attachments.Remove(this)
                     session.HostEvents.RoutingChanged()
-                    orphaned = !removed.Borrowed && CanOwnForCleanupLocked() && IsOrphanedLocked(session) &&
-                        ClaimOrphanNoticeLocked(session)
+                    if !removed.Borrowed && (CanOwnForCleanupLocked() || couldOwnAtClose) && IsOrphanedLocked(session) {
+                        orphaned = ClaimOrphanNoticeLocked(session)
+                        if closeReason != nil { ReapOrphanOnCloseLocked(session) }
+                    }
                 }
             }
         }
@@ -690,6 +705,7 @@ internal class ConnectionScope : IDisposable {
         }
         if !IsDirect { Engine.Process.CloseConnection(this) }
         if !IsDirect {
+            using let work = Engine.EnterCloseHook()
             try { Engine.Process.SessionHost.ConnectionClosed(this) }
             catch (error Exception) { Engine.HostEvents.ReportDeliveryFailure(error) }
         }
@@ -738,10 +754,7 @@ internal class ConnectionScope : IDisposable {
             for entry in former {
                 if !entry.Borrowed && IsOrphanedLocked(entry.Session) {
                     if ClaimOrphanNoticeLocked(entry.Session) { orphaned.Add(entry.Session) }
-                    if !SupervisedHost && Engine.ShutdownPhase == RequestShutdownPhase.Running &&
-                        Engine.LaunchConfiguration.KeepOwnerlessSessions <= TimeSpan.Zero {
-                        entry.Session.Dispose()
-                    }
+                    ReapOrphanOnCloseLocked(entry.Session)
                 }
             }
         }
@@ -751,6 +764,13 @@ internal class ConnectionScope : IDisposable {
     private func IsOrphanedLocked(session SessionScope) bool ->
         Engine.IsSessionLiveLocked(session) && !Engine.Process.HasSessionCleanupOwner(session)
 
+    private func ReapOrphanOnCloseLocked(session SessionScope) {
+        if !SupervisedHost && Engine.ShutdownPhase == RequestShutdownPhase.Running &&
+            Engine.LaunchConfiguration.KeepOwnerlessSessions <= TimeSpan.Zero {
+            session.Dispose()
+        }
+    }
+
     private func ClaimOrphanNoticeLocked(session SessionScope) bool {
         if session.OrphanNotifiedLocked { return false }
         session.OrphanNotifiedLocked = true
@@ -758,6 +778,7 @@ internal class ConnectionScope : IDisposable {
     }
 
     private func NotifyOrphaned(session SessionScope) {
+        using let work = Engine.EnterWork()
         try { Engine.Process.SessionHost.SessionOrphaned(session) }
         catch (error Exception) { Engine.HostEvents.ReportDeliveryFailure(error) }
     }
@@ -800,7 +821,8 @@ internal class ConnectionScope : IDisposable {
 
     private func FinishClose() {
         try {
-            let completion = Task.WhenAll(Tasks.RequestDisposal(), cleanupCompletion, lifetimeCompletion)
+            let completion = Task.WhenAll(Tasks.RequestDisposal(), transportTasks?.RequestDisposal() ?? Task.CompletedTask,
+                cleanupCompletion, lifetimeCompletion)
             drained.SetResult(completion)
             if completion.IsCompleted {
                 ForgetDrain()
@@ -822,5 +844,19 @@ internal class ConnectionScope : IDisposable {
             source.Dispose()
         })
         Engine.RemoveConnectionDrain(closeDrain)
+    }
+
+    private sealed class EngineFrameSink(engine EngineScope, sink IOutboundFrameSink) : IOutboundFrameSink {
+        public async func WriteFrameAsync(frame ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask {
+            using let work = engine.EnterWork()
+            let writing = sink.WriteFrameAsync(frame, cancellationToken)
+            await writing.ConfigureAwait(false)
+        }
+
+        public async func FlushAsync(cancellationToken CancellationToken) ValueTask {
+            using let work = engine.EnterWork()
+            let flushing = sink.FlushAsync(cancellationToken)
+            await flushing.ConfigureAwait(false)
+        }
     }
 }

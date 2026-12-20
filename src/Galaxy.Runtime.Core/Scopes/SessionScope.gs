@@ -30,7 +30,6 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private let disposeResource Func[SessionShutdownKind, CancellationToken, Task]?
     private let requests AdmissionGate = AdmissionGate()
     private var settlements AdmissionGate = AdmissionGate()
-    private var settlementsSealed bool
     private var resourceReleased bool
     private let drained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var closing int32 = 0
@@ -85,8 +84,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
 
     internal func InvokeHostEffectAsync(effect string, args JsonElement, token CancellationToken,
                                         callerExtensionId string? = nil) Task[CallbackReply] ->
-        Engine.Process.SessionHost.InvokeAsync(this,
-            SessionHostEffectRequest(PublicId, effect, args, callerExtensionId), token)
+        Engine.InvokeWorkAsync[CallbackReply](() -> Engine.Process.SessionHost.InvokeAsync(this,
+            SessionHostEffectRequest(PublicId, effect, args, callerExtensionId), token))
 
     internal func TouchActivityLocked() {
         Volatile.Write(ref lastActivity, Engine.Clock.GetTimestamp())
@@ -103,39 +102,50 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
 
     internal func DisposeAsync(clock TimeProvider) ValueTask -> DisposeAsync(TimeSpan.FromSeconds(30), clock)
 
-    internal async func ShutdownAsync(kind SessionShutdownKind, token CancellationToken) Task {
+    internal async func ShutdownAsync(kind SessionShutdownKind, token CancellationToken, checkActive Action? = nil,
+                                     trackClose Action[Task]? = nil) Task {
         await requests.RetireWhenIdleAsync(token).ConfigureAwait(false)
-        token.ThrowIfCancellationRequested()
-        if settlementsSealed && !resourceReleased {
-            // An unfinished session can receive settlements again on retry.
-            lock Engine.SessionGate { settlements = AdmissionGate() }
-        }
         var failure ExceptionDispatchInfo? = nil
         if !resourceReleased {
-            failure = await CaptureDisposalFailureAsync(StartResourceDisposal(kind, token)).ConfigureAwait(false)
+            await BeginDisposalAdmissionAsync(token).ConfigureAwait(false)
+            checkActive?.Invoke()
+            token.ThrowIfCancellationRequested()
+            failure = await CaptureDisposalFailureAsync(kind, token).ConfigureAwait(false)
             resourceReleased = failure == nil
         }
-        settlementsSealed = true
-        // The outer shutdown drain cutoff bounds this wait, not the initial cancellation.
-        await settlements.RetireAsync(CancellationToken.None).ConfigureAwait(false)
+        // Seal admission before draining settlements from the disposer. Request-owned
+        // handlers can outlive this wait; the next attempt must drain the same gate.
+        var drain Task
+        lock Engine.SessionGate { drain = settlements.RetireAsync(token) }
+        await drain.ConfigureAwait(false)
         failure?.Throw()
+        checkActive?.Invoke()
         token.ThrowIfCancellationRequested()
-        BeginClose()
+        BeginClose(trackClose)
         await drained.Task.WaitAsync(token).ConfigureAwait(false)
     }
 
-    private func StartResourceDisposal(kind SessionShutdownKind, token CancellationToken) Task {
-        if IsClosing || disposeResource == nil { return Task.CompletedTask }
-        try {
-            return disposeResource.Invoke(kind, token)
-        } catch (error Exception) {
-            return Task.FromException(error)
+    private async func BeginDisposalAdmissionAsync(token CancellationToken) Task {
+        for {
+            var drain Task
+            lock Engine.SessionGate {
+                token.ThrowIfCancellationRequested()
+                if settlements.TryRetireIfIdle() {
+                    // This is the disposal claim. Earlier settlements are done;
+                    // later ones can settle callbacks made by the disposer.
+                    settlements = AdmissionGate()
+                    return
+                }
+                drain = settlements.WaitForDrainAsync(token)
+            }
+            await drain.ConfigureAwait(false)
         }
     }
 
-    private async func CaptureDisposalFailureAsync(disposal Task) Task[ExceptionDispatchInfo?] {
+    private async func CaptureDisposalFailureAsync(kind SessionShutdownKind, token CancellationToken) Task[ExceptionDispatchInfo?] {
+        if IsClosing || disposeResource == nil { return nil }
         try {
-            await disposal.ConfigureAwait(false)
+            await Engine.InvokeWorkAsync(() -> disposeResource!!.Invoke(kind, token)).ConfigureAwait(false)
             return nil
         } catch (error Exception) {
             return ExceptionDispatchInfo.Capture(error)
@@ -160,7 +170,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         }
     }
 
-    private func BeginClose() {
+    private func BeginClose(trackClose Action[Task]? = nil) {
+        trackClose?.Invoke(drained.Task)
         if Interlocked.Exchange(ref closing, 1) != 0 {
             return
         }

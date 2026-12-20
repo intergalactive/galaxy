@@ -85,12 +85,13 @@ internal class RequestDispatch {
             enqueued = publish(WriteResponse(request, result, error), error == nil ? notifications : nil, nil)
         }
         if !enqueued || error != nil { return Task.CompletedTask }
-        return RunPostWorkAsync(token)
+        return RunPostWorkAsync(connection.Engine, token)
     }
 
-    private async func RunPostWorkAsync(token CancellationToken) Task {
+    private async func RunPostWorkAsync(engine EngineScope, token CancellationToken) Task {
         for i in 0 ... postWork.Count {
-            await postWork[i].Invoke(token).ConfigureAwait(false)
+            let hook = postWork[i]
+            await engine.InvokeWorkAsync(() -> hook.Invoke(token)).ConfigureAwait(false)
         }
     }
 
@@ -169,7 +170,9 @@ internal class RequestPipeline {
     internal func Stop() Task -> tasks.RequestDisposal()
 
     internal func HandleConnectionClose(connection ConnectionScope, token CancellationToken) Task {
-        if let close = hooks.OnConnectionClose { return close.Invoke(connection, token) }
+        if let close = hooks.OnConnectionClose {
+            return engine.InvokeWorkAsync(() -> close.Invoke(connection, token))
+        }
         return Task.CompletedTask
     }
 
@@ -188,7 +191,7 @@ internal class RequestPipeline {
         token.ThrowIfCancellationRequested()
         if let message = inbound.Classification as Notification {
             if let notify = hooks.OnNotification {
-                return notify.Invoke(message.Method, message.Message.Parameters, token)
+                return engine.InvokeWorkAsync(() -> notify.Invoke(message.Method, message.Message.Parameters, token))
             }
         }
         return Task.CompletedTask
@@ -202,6 +205,7 @@ internal class RequestPipeline {
         }
         let (_, pending) = QueueCallback(connection, method, args, sessionId, token)
         let reply = await pending.ConfigureAwait(false)
+        using let work = engine.EnterWork()
         switch reply {
             case result is CallbackResult {
                 try { return decode(result.Value) }
@@ -265,8 +269,10 @@ internal class RequestPipeline {
         try {
             try {
                 result = await InvokeAsync(connection, request, dispatch, lifetime, admissionToken, token).ConfigureAwait(false)
-                if dispatch.HandshakeReply != nil && hooks.BeforeHandshakeReply != nil {
-                    await hooks.BeforeHandshakeReply.Invoke(request, token).ConfigureAwait(false)
+                if dispatch.HandshakeReply != nil {
+                    if let beforeReply = hooks.BeforeHandshakeReply {
+                        await engine.InvokeWorkAsync(() -> beforeReply.Invoke(request, token)).ConfigureAwait(false)
+                    }
                 }
             } catch (rejection RequestRejectedException) {
                 error = rejection.Error
@@ -277,6 +283,7 @@ internal class RequestPipeline {
                         cancel.CancellationToken == admissionToken && admissionToken.IsCancellationRequested
                     } else {
                         token.IsCancellationRequested ||
+                            (request.Method == ServerShutdown.Method && connection.LifetimeToken.IsCancellationRequested) ||
                             (cancel.CancellationToken == lifetime.PeerToken && lifetime.PeerToken.IsCancellationRequested)
                     }
                     if cancelled {
@@ -333,6 +340,7 @@ internal class RequestPipeline {
             parameters = SessionPreparation.WithoutMember(parameters, "token")
         }
         if metadata?.EngineHandled == true {
+            using let work = engine.EnterWork()
             lifetime.EnterHandler(token)
             if method == ServerQueries.StatusMethod && engine.Queries != nil {
                 return engine.Queries.GetStatus(parameters, token)
@@ -341,8 +349,11 @@ internal class RequestPipeline {
                 dispatch.HandshakeReply = Handshake.Connect(connection, parameters, token)
                 return Task.FromResult(default(JsonElement))
             }
-            if let result = hooks.DispatchLifecycle?.Invoke(connection, method, parameters, token) {
-                return result.Response
+            if let lifecycle = hooks.DispatchLifecycle {
+                return engine.InvokeWorkAsync[JsonElement](() -> {
+                    if let result = lifecycle.Invoke(connection, method, parameters, token) { return result.Response }
+                    throw RequestRejectedException(RequestStage.Routing, RequestAdmission.Unhandled(method))
+                })
             }
             throw RequestRejectedException(RequestStage.Routing, RequestAdmission.Unhandled(method))
         }

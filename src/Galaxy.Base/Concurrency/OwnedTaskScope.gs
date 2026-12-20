@@ -84,6 +84,10 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
     private class ScopeFrame {
         internal let Owner OwnedTaskScope
         internal let Parent ScopeFrame?
+        private var active int32 = 1
+        internal prop IsActive bool -> Volatile.Read(in active) != 0
+
+        internal func Deactivate() -> Volatile.Write(ref active, 0)
 
         internal init(owner OwnedTaskScope, parent ScopeFrame?) {
             Owner = owner
@@ -100,12 +104,21 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
 
     shared {
         private let activeScopes AsyncLocal[ScopeFrame?] = AsyncLocal[ScopeFrame?]()
+        private let cancellationDomains Dictionary[int32, OwnedTaskDomain] = Dictionary[int32, OwnedTaskDomain]()
+        private const DomainShutdownError string = "Cannot await shutdown from work owned by the same domain."
 
         internal func ThrowIfReentrantDomainShutdown(domain OwnedTaskDomain) {
+            if let runner = Task.CurrentId {
+                lock cancellationDomains {
+                    if cancellationDomains.TryGetValue(runner, out let owner) && Object.ReferenceEquals(owner, domain) {
+                        throw InvalidOperationException(DomainShutdownError)
+                    }
+                }
+            }
             var frame = activeScopes.Value
             while frame != nil {
-                if Object.ReferenceEquals(frame.Owner.domain, domain) {
-                    throw InvalidOperationException("Cannot await shutdown from work owned by the same domain.")
+                if frame.IsActive && Object.ReferenceEquals(frame.Owner.domain, domain) {
+                    throw InvalidOperationException(DomainShutdownError)
                 }
                 frame = frame.Parent
             }
@@ -408,6 +421,8 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
     public func ThrowIfReentrantShutdown() {
         var frame = activeScopes.Value
         while frame != nil {
+            // Cancellation callbacks can restore a finished worker's frame
+            // and are still part of the scope's own drain.
             if Object.ReferenceEquals(frame.Owner, this) {
                 throw InvalidOperationException(
                     "Cannot await ShutdownAsync or DisposeAsync on an OwnedTaskScope from within one of its own tasks; call RequestShutdown() instead."
@@ -475,8 +490,10 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
     }
 
     private async func RunCancelAsync() Task {
+        var cancelling Task? = nil
         try {
-            await scopeCts.CancelAsync().ConfigureAwait(false)
+            cancelling = StartCancellation()
+            await cancelling.ConfigureAwait(false)
         } catch (ex AggregateException) {
             for inner in ex.Flatten().InnerExceptions {
                 RecordFault(inner)
@@ -484,6 +501,9 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
         } catch (ex Exception) {
             RecordFault(ex)
         } finally {
+            if domain != nil && cancelling != nil {
+                lock cancellationDomains { let _ = cancellationDomains.Remove(cancelling.Id) }
+            }
             var disposeScopeCts = false
             var cancelDone TaskCompletionSource? = nil
             lock gate {
@@ -499,6 +519,17 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
             if disposeScopeCts {
                 DisposeCancellation()
             }
+        }
+    }
+
+    private func StartCancellation() Task {
+        guard let owner = domain else { return scopeCts.CancelAsync() }
+        lock cancellationDomains {
+            // CancelAsync runs callbacks on its returned task, even when they
+            // restore a different execution context. Publish before a guard can enter.
+            let runner = scopeCts.CancelAsync()
+            if !runner.IsCompleted { cancellationDomains.Add(runner.Id, owner) }
+            return runner
         }
     }
 
@@ -552,7 +583,7 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
     ) Task {
         var claimed = false
         var previous ScopeFrame? = nil
-        var installing = false
+        var frame ScopeFrame? = nil
         var initialized = false
         try {
             if !claim.TryRun() {
@@ -561,8 +592,7 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
             claimed = true
             previous = activeScopes.Value
             beforeFrameInstall?.Invoke()
-            let frame = ScopeFrame(this, previous)
-            installing = true
+            frame = ScopeFrame(this, previous)
             activeScopes.Value = frame
             initialized = true
             using let reset = LockOwnerScope.ResetForIndependentWork()
@@ -571,8 +601,10 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
                 throw InvalidOperationException("Spawned work delegate returned a null Task.")
             }
             await task.ConfigureAwait(false)
+            frame.Deactivate()
             let _ = completion.TrySetResult()
         } catch (ex Exception) {
+            frame?.Deactivate()
             if initialized && ex is OperationCanceledException && token.IsCancellationRequested {
                 let _ = completion.TrySetCanceled(token)
             } else {
@@ -586,7 +618,7 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
         } finally {
             if claimed {
                 try {
-                    if installing {
+                    if frame != nil {
                         activeScopes.Value = previous
                     }
                 } finally {
@@ -605,7 +637,7 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
     ) Task {
         var claimed = false
         var previous ScopeFrame? = nil
-        var installing = false
+        var frame ScopeFrame? = nil
         var initialized = false
         try {
             if !claim.TryRun() {
@@ -614,8 +646,7 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
             claimed = true
             previous = activeScopes.Value
             beforeFrameInstall?.Invoke()
-            let frame = ScopeFrame(this, previous)
-            installing = true
+            frame = ScopeFrame(this, previous)
             activeScopes.Value = frame
             initialized = true
             using let reset = LockOwnerScope.ResetForIndependentWork()
@@ -624,8 +655,10 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
                 throw InvalidOperationException("Spawned work delegate returned a null Task.")
             }
             let value = await task.ConfigureAwait(false)
+            frame.Deactivate()
             let _ = completion.TrySetResult(value)
         } catch (ex Exception) {
+            frame?.Deactivate()
             if initialized && ex is OperationCanceledException && token.IsCancellationRequested {
                 let _ = completion.TrySetCanceled(token)
             } else {
@@ -639,7 +672,7 @@ public class OwnedTaskScope : IAsyncDisposable, IDisposable {
         } finally {
             if claimed {
                 try {
-                    if installing {
+                    if frame != nil {
                         activeScopes.Value = previous
                     }
                 } finally {

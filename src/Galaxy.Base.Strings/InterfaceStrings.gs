@@ -119,6 +119,7 @@ public shared class InterfaceStrings {
             "", []SlotBinding{SlotBinding("method", "method")}),
         StringEntry(StringKeys.S02_021, []string{"Message nesting exceeds 1000 levels", "Message id exceeds 4096 bytes"}),
         StringEntry("S02-022", "Session host effect not implemented."),
+        StringEntry("S02-023", "runtime.shutdown cannot be called from inside work of the runtime it would shut down."),
         StringEntry.Alias(StringKeys.S03_001, StringKeys.S18_019),
         StringEntry(StringKeys.S05_001, "Tool '<tool name>' does not exist.", "",
             []SlotBinding{SlotBinding("tool name", "tool name")}),

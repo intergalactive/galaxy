@@ -67,6 +67,9 @@ pointers), and any `$id`, `$anchor`, `$recursiveRef`, or `$recursiveAnchor`.
 Each definition name occurs at most once across the three bundled
 documents, and generated references use the type from the defining
 document. `x-raw-json` changes typing, not reference resolution.
+The compatibility gate follows persisted event references across the
+bundle in both revisions. A breaking change to a type used by persisted
+events cannot be waived just because its definition lives in another document.
 
 Schema retrieval preserves the authored `$ref` strings. This rule does not
 change how `contractDigest` is computed.

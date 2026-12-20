@@ -71,6 +71,10 @@ func CheckSerialization() {
     let withEvent = JsonSerializer.Deserialize(crossDocument, rpc.FixtureRecord)
     Check(withEvent.Event is UnknownSessionEvent && JsonSerializer.Serialize(withEvent, rpc.FixtureRecord) == crossDocument,
           "the RPC context round-trips the shared event type without a second declaration")
+    let crossDocumentLists = "{\"sequence\":1,\"data\":{},\"sharedLists\":[[{\"diagnostic\":{\"message\":\"test\"}}]]}"
+    let withLists = JsonSerializer.Deserialize(crossDocumentLists, rpc.FixtureRecord)
+    Check(JsonSerializer.Serialize(withLists, rpc.FixtureRecord) == crossDocumentLists,
+          "the RPC context round-trips shared collections and their nested converter dependencies")
     let sharedModel = FixtureSharedModelBuilder(LifecycleDiagnostic{Message: "test"}).Build()
     Check(sharedModel.Diagnostic?.Message == "test", "event builders use the shared diagnostics DTO")
     let annotated = envelope.Replace("\"id\":", "\"__galaxyOriginatingMessageId\":\"private\",\"id\":")

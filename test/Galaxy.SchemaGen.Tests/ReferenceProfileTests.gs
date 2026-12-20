@@ -72,16 +72,26 @@ public class ReferenceProfileTests {
     public func CrossDocumentReferencesReuseTheDefiningTypeAndPreserveAuthoredStrings() {
         using let fixture = SchemaFixture()
         let reference = "session-events.schema.json#/definitions/SessionEvent"
+        let nullable = "session-events.schema.json#/definitions/MaybePayload"
         fixture.Api["definitions"]!!["EventBatch"] = JsonNode.Parse(
-            "{\"type\":\"object\",\"properties\":{\"event\":{\"$$ref\":\"$reference\"}," +
+            "{\"type\":\"object\",\"required\":[\"maybe\"],\"properties\":{\"event\":{\"$$ref\":\"$reference\"}," +
             "\"events\":{\"type\":\"array\",\"items\":{\"$$ref\":\"$reference\"}}," +
+            "\"maybe\":{\"$$ref\":\"$nullable\"}," +
             "\"opaque\":{\"x-raw-json\":true,\"$$ref\":\"lifecycle-diagnostics.schema.json#/definitions/A~1B~0%20C\"}}}")
         let diagnostics = Read(fixture, "lifecycle-diagnostics.schema.json")
         diagnostics["definitions"]!!["A/B~ C"] = JsonNode.Parse("{\"type\":\"string\"}")
         diagnostics["definitions"]!!["Alias"] = JsonNode.Parse("{\"x-raw-json\":true,\"$$ref\":\"api.schema.json#/definitions/EventBatch\"}")
         Write(fixture, "lifecycle-diagnostics.schema.json", diagnostics)
+        let eventSchema = Read(fixture, "session-events.schema.json")
+        eventSchema["definitions"]!!["MaybePayload"] = JsonNode.Parse(
+            "{\"anyOf\":[{\"$$ref\":\"#/definitions/Payload\"},{\"type\":\"null\"}]}")
+        eventSchema["definitions"]!!["Payload"] = JsonNode.Parse(
+            "{\"type\":\"object\",\"properties\":{\"note\":{\"type\":\"string\"}}}")
+        Write(fixture, "session-events.schema.json", eventSchema)
         let leaf = fixture.Leaf("server", "preview", "preview", "experimental", "server")
         leaf["result"] = JsonNode.Parse("{\"$$ref\":\"$reference\"}")
+        let maybeLeaf = fixture.Leaf("server", "maybePreview", "maybePreview", "experimental", "server")
+        maybeLeaf["result"] = JsonNode.Parse("{\"$$ref\":\"$nullable\"}")
         fixture.Save()
 
         Assert.Empty(SchemaLint.Check(fixture.Dir))
@@ -94,11 +104,16 @@ public class ReferenceProfileTests {
         let events = Encoding.UTF8.GetString(generated["SessionEvents.g.gs"])
         Assert.Contains("public prop Event SessionEvent?", rpc, StringComparison.Ordinal)
         Assert.Contains("public prop Events List[SessionEvent]?", rpc, StringComparison.Ordinal)
+        Assert.Contains("public prop Maybe MaybePayload?", rpc, StringComparison.Ordinal)
         Assert.Contains("public prop Opaque JsonElement", rpc, StringComparison.Ordinal)
         Assert.Contains("@JsonSerializable(typeof(SessionEvent))", rpc, StringComparison.Ordinal)
-        Assert.Contains("Task[SessionEvent]", Encoding.UTF8.GetString(generated["RpcProxies.g.gs"]), StringComparison.Ordinal)
+        let proxies = Encoding.UTF8.GetString(generated["RpcProxies.g.gs"])
+        Assert.Contains("Task[SessionEvent]", proxies, StringComparison.Ordinal)
+        Assert.Contains("Task[MaybePayload?]", proxies, StringComparison.Ordinal)
         Assert.DoesNotContain("class SessionEvent ", rpc, StringComparison.Ordinal)
+        Assert.DoesNotContain("class MaybePreviewResult ", rpc, StringComparison.Ordinal)
         Assert.Contains("class SessionEvent ", events, StringComparison.Ordinal)
+        Assert.Contains("class MaybePayload ", events, StringComparison.Ordinal)
 
         let output = Path.Combine(fixture.Dir, "bundle")
         Assert.Empty(SchemaBundle.Generate(fixture.Dir, "0.1.0", output))

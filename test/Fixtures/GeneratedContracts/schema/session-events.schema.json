@@ -4,6 +4,14 @@
     "SessionEvent": {
       "oneOf": [{ "$ref": "#/definitions/FixtureNoticeWire" }]
     },
+    "FixtureSharedLists": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/FixtureSharedList" }
+    },
+    "FixtureSharedList": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/FixtureSharedModel" }
+    },
     "FixtureSharedModel": {
       "type": "object",
       "required": ["diagnostic"],

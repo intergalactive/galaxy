@@ -6,7 +6,7 @@ import System.Globalization
 import System.Linq
 import System.Text.Json
 
-internal enum CompatDirection { Request, Response, Invariant }
+internal enum CompatDirection { Request, Response, Invariant, Persisted }
 
 internal class SchemaDiffEngine {
     private let hasBreakOk bool
@@ -81,6 +81,10 @@ internal class SchemaDiffEngine {
         }
         AddUses(baseRoot, baseUses, groups, persisted)
         AddUses(candRoot, candUses, groups, persisted)
+        if SchemaBundle.IsBundleSchema(file) {
+            if let events = baseBundle.SessionEvents { AddPersistedUses(events, baseUses) }
+            if let events = candidateBundle.SessionEvents { AddPersistedUses(events, candUses) }
+        }
         let policy = DocumentProof(this, file, baseUses, candUses, persisted, bumped, remoteIncrease)
         policy.CompareRoot(baseRoot, candRoot, groups)
     }
@@ -89,12 +93,7 @@ internal class SchemaDiffEngine {
         let excluded = HashSet[string](groups, StringComparer.Ordinal)
         if persisted {
             let _ = excluded.Add("events")
-            uses.RegisterEventUnion(root)
-            for key in []string{"definitions", "$$defs"} {
-                let declarations = Field(root, key)
-                uses.RegisterEventUnion(Field(declarations, "SessionEvent"))
-                uses.RegisterEventUnion(Field(declarations, "SessionEventEnvelope"))
-            }
+            RegisterEventUnions(root, uses)
         }
         uses.AddRoot(root, false, CompatDirection.Invariant, excluded)
         uses.AddDeclarationUses(root)
@@ -104,6 +103,32 @@ internal class SchemaDiffEngine {
         if persisted && Field(root, "events").ValueKind == JsonValueKind.Object {
             for entry in Field(root, "events").EnumerateObject() {
                 uses.AddRoot(entry.Value, false, CompatDirection.Invariant)
+            }
+        }
+    }
+
+    private func RegisterEventUnions(root JsonElement, uses CompatUseSites) {
+        uses.RegisterEventUnion(root)
+        for key in []string{"definitions", "$$defs"} {
+            let declarations = Field(root, key)
+            uses.RegisterEventUnion(Field(declarations, "SessionEvent"))
+            uses.RegisterEventUnion(Field(declarations, "SessionEventEnvelope"))
+        }
+    }
+
+    private func AddPersistedUses(events JsonElement, uses CompatUseSites) {
+        RegisterEventUnions(events, uses)
+        uses.AddRoot(events, false, CompatDirection.Persisted, HashSet[string](StringComparer.Ordinal){"events"})
+        for key in []string{"definitions", "$$defs"} {
+            let declarations = Field(events, key)
+            for name in []string{"SessionEvent", "SessionEventEnvelope"} {
+                uses.AddRoot(Field(declarations, name), false, CompatDirection.Persisted)
+            }
+        }
+        let payloads = Field(events, "events")
+        if payloads.ValueKind == JsonValueKind.Object {
+            for entry in payloads.EnumerateObject() {
+                uses.AddRoot(entry.Value, false, CompatDirection.Persisted)
             }
         }
     }

@@ -19,7 +19,8 @@
         "status": { "type": ["string", "null"] },
         "data": { "x-raw-json": true },
         "optionalCount": { "type": ["integer", "null"] },
-        "event": { "$ref": "session-events.schema.json#/definitions/SessionEvent" }
+        "event": { "$ref": "session-events.schema.json#/definitions/SessionEvent" },
+        "sharedLists": { "$ref": "session-events.schema.json#/definitions/FixtureSharedLists" }
       }
     }
   },

@@ -715,6 +715,35 @@ public class CompatTests {
         }
     }
 
+    @Theory
+    @InlineData(true, true)
+    @InlineData(true, false)
+    @InlineData(false, true)
+    @InlineData(false, false)
+    public func PersistedCrossDocumentTargetsCannotUseBreakWaiver(wasPersisted bool, isPersisted bool) {
+        using let pair = CompatFixturePair()
+        let payload = "{\"x-stability\":\"experimental\",\"$$ref\":\"api.schema.json#/definitions/EventPayload\"}"
+        let branch = "{\"type\":\"object\",\"stability\":\"experimental\",\"required\":[\"type\",\"ephemeral\"]," +
+            "\"properties\":{\"type\":{\"const\":\"preview\"},\"ephemeral\":{\"const\":EPHEMERAL}," +
+            "\"data\":$payload}}"
+        let events = "{\"definitions\":{\"SessionEvent\":{\"oneOf\":[$branch]}}}"
+        pair.Change("session-events.schema.json", events.Replace("EPHEMERAL", if wasPersisted { "false" } else { "true" }),
+            events.Replace("EPHEMERAL", if isPersisted { "false" } else { "true" }))
+        let api = "{\"definitions\":{\"EventPayload\":{\"x-stability\":\"experimental\"," +
+            "\"$$ref\":\"lifecycle-diagnostics.schema.json#/definitions/Payload\"}}}"
+        pair.Change("api.schema.json", api, api)
+        let diagnostics = "{\"definitions\":{\"Payload\":{\"x-stability\":\"experimental\",\"type\":\"string\"}}}"
+        pair.Change("lifecycle-diagnostics.schema.json", diagnostics, diagnostics.Replace("\"string\"", "\"integer\""))
+
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        if wasPersisted || isPersisted {
+            Assert.False(Assert.Single(report.BlockingFindings, f -> f.File == "lifecycle-diagnostics.schema.json").Waivable)
+        } else {
+            Assert.Single(report.WaivedFindings)
+        }
+    }
+
     @Fact
     public func CannotDemoteStableEventsOrMakePinnedEventsDurable() {
         using let pair = CompatFixturePair()

@@ -68,7 +68,7 @@ internal partial class WireEmitter {
     private let references ApiReferences
     private let registered SortedSet[string] = SortedSet[string](StringComparer.Ordinal)
     private let referencedTypes SortedSet[string] = SortedSet[string](StringComparer.Ordinal)
-    private let collections SortedSet[string] = SortedSet[string](StringComparer.Ordinal)
+    private let memberKinds Dictionary[string, List[string]] = Dictionary[string, List[string]](StringComparer.Ordinal)
     private let expandingCollections HashSet[(JsonElement, JsonElement?)] = HashSet[(JsonElement, JsonElement?)]()
     private let activeNames Dictionary[(JsonElement, JsonElement?), string] = Dictionary[(JsonElement, JsonElement?), string]()
     private let inlineNames Dictionary[(JsonElement, JsonElement?), string] = Dictionary[(JsonElement, JsonElement?), string]()
@@ -97,10 +97,23 @@ internal partial class WireEmitter {
     }
 
     internal func Finish(peer WireEmitter? = nil) string {
+        let metadata = SortedSet[string](registered, StringComparer.Ordinal)
+        for name in referencedTypes {
+            if !registered.Contains(name) && peer?.registered.Contains(name) != true {
+                throw InvalidDataException("'$context' references generated type '$name', but no declaration was emitted.")
+            }
+            let _ = metadata.Add(name)
+        }
+        let collections = SortedSet[string](StringComparer.Ordinal)
+        let seen = HashSet[string](StringComparer.Ordinal)
+        for name in List[string](metadata) {
+            CollectMetadata(name, peer, metadata, collections, seen)
+        }
         // gsgen 0.6.85 cannot parse a constructed generic in JsonSerializable.
         // Root collections used only inside converters through ordinary props.
         if collections.Count > 0 {
             Register("${context}Collections")
+            let _ = metadata.Add("${context}Collections")
             source.Line("public partial class ${context}Collections {")
             let initializers = List[string]()
             for kind in collections {
@@ -126,18 +139,39 @@ internal partial class WireEmitter {
         }
         source.Line("    GenerationMode = JsonSourceGenerationMode.Metadata, Converters = []Type{typeof(ContractRawJsonConverter)$converterList})")
         source.Line("@JsonSerializable(typeof(JsonElement))")
-        let metadata = SortedSet[string](registered, StringComparer.Ordinal)
-        for name in referencedTypes {
-            if !registered.Contains(name) && peer?.registered.Contains(name) != true {
-                throw InvalidDataException("'$context' references generated type '$name', but no declaration was emitted.")
-            }
-            let _ = metadata.Add(name)
-        }
         for name in metadata {
             source.Line("@JsonSerializable(typeof($name))")
         }
         source.Line("public partial class $context : JsonSerializerContext { }")
         return source.Finish()
+    }
+
+    private func CollectMetadata(kind string, peer WireEmitter?, metadata SortedSet[string],
+                                 collections SortedSet[string], seen HashSet[string]) {
+        let name = kind.TrimEnd('?')
+        if !seen.Add(name) { return }
+        for prefix in []string{"List[", "Dictionary[string, "} {
+            if name.StartsWith(prefix, StringComparison.Ordinal) {
+                CollectMetadata(name.Substring(prefix.Length, name.Length - prefix.Length - 1), peer, metadata, collections, seen)
+                return
+            }
+        }
+        let emitter = if registered.Contains(name) { this } else { peer }
+        if emitter == nil || !emitter.registered.Contains(name) { return }
+        let _ = metadata.Add(name)
+        if emitter.memberKinds.TryGetValue(name, out let members) {
+            for member in members {
+                CollectMetadata(member, peer, metadata, collections, seen)
+            }
+        }
+        let optional = emitter.OptionalReferenceKinds.GetValueOrDefault(name)
+        if let value = optional ?? emitter.EmittedScalars.GetValueOrDefault(name) {
+            // These converters query the caller's options, not the defining context.
+            if value.Contains('[') || (optional != nil && Primitive(value)) {
+                let _ = collections.Add(value)
+            }
+            CollectMetadata(value, peer, metadata, collections, seen)
+        }
     }
 
     internal func Reserve(name string) {
@@ -194,7 +228,7 @@ internal partial class WireEmitter {
             return
         }
         Register(name)
-        if let sharedType = CrossDocumentType(node) {
+        if let sharedType = CrossDocumentType(node, anchor) {
             Scalar(name, default(JsonElement), sharedType)
             return
         }
@@ -234,7 +268,6 @@ internal partial class WireEmitter {
             let shape = ObjectShape(references, branch, branchAnchor, opaqueRaw: true)
             if array || (objectShape && shape.Fields.Count == 0 && shape.Additional.ValueKind == JsonValueKind.Object) {
                 let collection = CollectionType(root, name, schema, schemaAnchor, shape, array)
-                let _ = collections.Add(collection)
                 Scalar(name, schema, collection)
             } else if types == DeclaredTypes.Object {
                 ObjectDto(root, name, shape, preserveExtras: shape.Fields.Count == 0 && shape.Additional.ValueKind != JsonValueKind.False)
@@ -278,6 +311,8 @@ internal partial class WireEmitter {
         }
         if preserveExtras || shape.HasExtensionData { let _ = symbols.Member(shape.ExtensionDataMember()) }
         var order = 0
+        let dependencies = List[string]()
+        memberKinds.Add(name, dependencies)
         for wire, field in shape.Fields {
             let member = symbols.Member(Identifier(wire))
             let required = shape.Required.Contains(wire)
@@ -309,6 +344,7 @@ internal partial class WireEmitter {
             }
             let nullable = !raw && !optionalNull && (!required || allowsNull || !Primitive(kind))
             let typeName = if nullable { "$kind?" } else { kind }
+            dependencies.Add(kind)
             let isValueType = raw || optionalNull || (Primitive(kind) && kind != "string")
             objectInfo.Properties.Add(EmittedPropertyInfo(wire, member, kind, typeName, required, enumType, allowsNull, isValueType))
             let initial = if nullable { "nil" } else if kind == "string" { "\"\"" } else { "default($kind)" }
@@ -420,6 +456,11 @@ internal partial class WireEmitter {
 
     private func MemberType(root JsonElement, suggested string, wire string, field JsonElement, anchor JsonElement?) string {
         let model = ResolveMember(wire, field, anchor)
+        if !IsRawJson(model.Schema) {
+            if let sharedType = CrossDocumentType(field, anchor) {
+                return sharedType
+            }
+        }
         let branch = model.Branch
         let branchAnchor = model.BranchAnchor
         let branchReference = ReferenceName(branch, branchAnchor)
@@ -540,9 +581,6 @@ internal partial class WireEmitter {
         Register(name)
         Reserve(name + "Converter")
         OptionalReferenceKinds.Add(name, kind)
-        if Primitive(kind) || kind.Contains('[') {
-            let _ = collections.Add(kind)
-        }
         source.Line("@JsonConverter(typeof(${name}Converter))")
         source.Line("public struct $name {")
         source.Line("    public let Present bool")
@@ -581,8 +619,10 @@ internal partial class WireEmitter {
         return ""
     }
 
-    internal func CrossDocumentType(node JsonElement) string? {
-        let (branch, anchor) = ValueBranch(references, node, nil)
+    internal func CrossDocumentType(node JsonElement, anchor JsonElement? = nil) string? {
+        if IsRawJson(node) { return nil }
+        // Inspect the authored use, not the branch obtained by unwrapping its target.
+        let branch = if IsCrossDocumentRef(node) { node } else { NullableReferenceArm(Field(node, "anyOf")) ?? node }
         if IsCrossDocumentRef(branch) {
             let name = ReferenceName(branch, anchor)
             if name != "" {

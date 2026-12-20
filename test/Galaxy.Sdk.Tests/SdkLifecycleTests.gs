@@ -812,21 +812,24 @@ internal class LifecycleClock : TimeProvider {
     private let clock ManualTimeProvider = ManualTimeProvider()
     private let watched TimeSpan
     private let watchStderr bool
+    private let earlyBy int32
     private var armedCount int32
     internal let Armed TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     internal let BothArmed TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     internal let ThirdArmed TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     internal let StderrArmed TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
 
-    internal init(milliseconds int32, watchStderr bool = false) {
+    internal init(milliseconds int32, watchStderr bool = false, earlyBy int32 = 0) {
         watched = TimeSpan.FromMilliseconds(milliseconds)
         this.watchStderr = watchStderr
+        this.earlyBy = earlyBy
     }
     public override func GetUtcNow() DateTimeOffset -> clock.GetUtcNow()
     public override prop TimestampFrequency int64 -> clock.TimestampFrequency
     public override func GetTimestamp() int64 -> clock.GetTimestamp()
     public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
-        let timer = clock.CreateTimer(callback, state, dueTime, period)
+        let scheduled = dueTime == watched ? dueTime - TimeSpan.FromMilliseconds(earlyBy) : dueTime
+        let timer = clock.CreateTimer(callback, state, scheduled, period)
         if dueTime == watched {
             let count = Interlocked.Increment(ref armedCount)
             if count == 1 { let _ = Armed.TrySetResult(true) }

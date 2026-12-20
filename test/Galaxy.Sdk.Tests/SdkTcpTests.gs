@@ -183,7 +183,7 @@ public class SdkTcpTests {
         using let echo = MemoryStream()
         using let stderr = ObservedOutput("first diagnostic caller token\npanic", chunkSize: 24)
         let peer = LifecyclePeer(stderr: stderr)
-        let clock = LifecycleClock(SdkTimeouts.ReadinessLineMilliseconds)
+        let clock = LifecycleClock(SdkTimeouts.ReadinessLineMilliseconds, earlyBy: 1)
         let client = GalaxyClient(Options(data), clock, spawnTcp: _ -> peer,
             stderrEcho: (bytes, token) -> echo.WriteAsync(bytes, token))
         let started = client.StartAsync()

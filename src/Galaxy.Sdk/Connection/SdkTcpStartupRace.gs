@@ -45,6 +45,7 @@ internal class SdkTcpStartupRace {
     private let timer ITimer
     private let exit SdkChildExitSignal?
     private let gate object
+    private var timerStopped bool
 
     internal init(clock TimeProvider, milliseconds int32, token CancellationToken, exit SdkChildExitSignal?) {
         this.clock = clock
@@ -54,9 +55,10 @@ internal class SdkTcpStartupRace {
         budget = TimeSpan.FromMilliseconds(milliseconds)
         exit?.SetObserver(PublishExit)
         cancellation = token.Register(() -> Publish(SdkTcpStartupResult(SdkTcpStartupSignal.Cancelled)))
-        let remaining = budget - clock.GetElapsedTime(started)
-        timer = clock.CreateTimer(_ -> Publish(SdkTcpStartupResult(SdkTcpStartupSignal.Deadline)),
-            nil, remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, Timeout.InfiniteTimeSpan)
+        lock gate {
+            timer = clock.CreateTimer(_ -> OnTimer(), nil,
+                TimerDelay(clock.GetTimestamp()), Timeout.InfiniteTimeSpan)
+        }
     }
 
     internal func Ready(port int32) { Publish(SdkTcpStartupResult(SdkTcpStartupSignal.Ready, port)) }
@@ -76,10 +78,28 @@ internal class SdkTcpStartupRace {
         let _ = completion.TrySetResult(winner)
     }
 
+    private func TimerDelay(stamp int64) TimeSpan {
+        let remaining = budget - clock.GetElapsedTime(started, stamp)
+        // A system timer can truncate a fractional millisecond in its due time.
+        return remaining <= TimeSpan.Zero ? TimeSpan.Zero : TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds))
+    }
+
+    private func OnTimer() {
+        lock gate {
+            if timerStopped { return }
+            let delay = TimerDelay(clock.GetTimestamp())
+            if delay > TimeSpan.Zero { let _ = timer.Change(delay, Timeout.InfiniteTimeSpan) }
+            else { let _ = completion.TrySetResult(SdkTcpStartupResult(SdkTcpStartupSignal.Deadline)) }
+        }
+    }
+
     internal async func WaitAsync() Task[SdkTcpStartupResult] {
         let result = await completion.Task.ConfigureAwait(false)
         exit?.SetObserver(nil)
-        timer.Dispose()
+        lock gate {
+            timerStopped = true
+            timer.Dispose()
+        }
         cancellation.Dispose()
         return result
     }

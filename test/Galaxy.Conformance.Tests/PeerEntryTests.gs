@@ -211,38 +211,35 @@ public class PeerEntryTests {
         start.ArgumentList.Add("--state-file")
         start.ArgumentList.Add(state)
         using let proc = Process.Start(start)!!
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(30))
+        let token = watchdog.Token
+        var phase = "start the release wait"
+        var diagnostic string? = nil
         try {
+            Assert.Equal("entering release wait", await proc.StandardError.ReadLineAsync(token).AsTask().WaitAsync(token))
+            phase = "send input and release the peer"
             if partial {
                 let bytes = Encoding.ASCII.GetBytes("Content-Length: 30\r\n\r\n{")
-                await proc.StandardInput.BaseStream.WriteAsync(bytes, 0, bytes.Length)
-                await proc.StandardInput.BaseStream.FlushAsync()
+                await proc.StandardInput.BaseStream.WriteAsync(bytes, 0, bytes.Length, token)
+                await proc.StandardInput.BaseStream.FlushAsync(token)
             } else {
                 await ContentLengthWriter(proc.StandardInput.BaseStream).WriteFrameAsync(
-                    PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}"), CancellationToken.None)
+                    PeerJson.Parse("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}"), token)
             }
             File.AppendAllText(state, "{\"step\":\"release\",\"outcome\":null}\n")
-            let exitBound = TimeSpan.FromSeconds(5)
-            try {
-                // Leave stdin open: closing it here would provide the EOF this test must not need.
-                await proc.WaitForExitAsync().WaitAsync(exitBound)
-            } catch (e TimeoutException) {
-                let exited = proc.HasExited
-                let stateAtTimeout = if exited { "exit code ${proc.ExitCode}" } else { "still running" }
-                if !exited { proc.Kill(true) }
-                var stderr = "(stderr did not close after termination)"
-                using let capture = CancellationTokenSource(TimeSpan.FromSeconds(1))
-                try {
-                    stderr = await proc.StandardError.ReadToEndAsync(capture.Token).WaitAsync(capture.Token)
-                } catch (OperationCanceledException) when (capture.IsCancellationRequested) {
-                }
-                throw TimeoutException("Peer ${proc.Id} exit wait timed out ($stateAtTimeout) after stdin was written " +
-                    "and the release step was appended (stdin was left open). Captured stderr:\n$stderr", e)
-            }
+            // Prove the terminal drain while stdin is open, independently of process teardown.
+            phase = "report the terminal drain"
+            diagnostic = await proc.StandardError.ReadLineAsync(token).AsTask().WaitAsync(TimeSpan.FromSeconds(5), token)
+            Assert.StartsWith(if partial { "galaxy-conformance-peer: framing error: unexpected EOF in Content-Length body" }
+                              else { "galaxy-conformance-peer: unexpected queued inbound frame for method 'ping' received before exit" },
+                              diagnostic ?? "(stderr closed)", StringComparison.Ordinal)
+            phase = "exit after the terminal drain"
+            await proc.WaitForExitAsync(token)
             Assert.Equal(1, proc.ExitCode)
-            let err = await proc.StandardError.ReadToEndAsync().WaitAsync(exitBound)
-            let expected = if partial { "unexpected EOF in Content-Length body" }
-                           else { "unexpected queued inbound frame for method 'ping' received before exit" }
-            Assert.Contains(expected, err, StringComparison.Ordinal)
+        } catch (e Exception) when (e is TimeoutException || (e is OperationCanceledException && token.IsCancellationRequested)) {
+            let stateAtTimeout = if proc.HasExited { "exit code ${proc.ExitCode}" } else { "still running" }
+            throw TimeoutException("Peer ${proc.Id} timed out waiting to $phase ($stateAtTimeout; stdin remains open). " +
+                "Drain diagnostic: ${diagnostic ?? "(not observed)"}", e)
         } finally {
             if !proc.HasExited { proc.Kill(true) }
         }

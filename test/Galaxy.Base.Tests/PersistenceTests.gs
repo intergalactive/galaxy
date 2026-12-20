@@ -278,11 +278,18 @@ public class PersistenceTests {
 
     @Fact
     public async func RevisionsRejectStaleReplaceAndSameValueRewriteButAllowUnrelatedEdits() Task {
+        using let watchdog = CancellationTokenSource(TestLiveness.Watchdog)
+        let token = watchdog.Token
+        // Bound the driver even if native filesystem work blocks before returning a task.
+        await TestLiveness.RunDedicated[Task](() -> CheckRevisionsAsync(token)).Unwrap().WaitAsync(token)
+    }
+
+    private async func CheckRevisionsAsync(token CancellationToken) Task {
         using let dir = TestTempDirectory()
         let path = dir.ChildPath("settings.json")
         File.WriteAllText(path, "{\"key\":null,\"other\":false}")
-        let token = CancellationToken.None
-        let store = JsonFileStore(path, ManualTimeProvider())
+        // This fixture does not test deadlines; any incidental lease backoff must be able to finish.
+        let store = JsonFileStore(path, TimeProvider.System)
         let initial = await store.ReadAsync(token)
         let _ = await store.WriteKeyAsync("other", JsonElement.Parse("true"), token)
         let _ = await Assert.ThrowsAsync[StaleConfigurationException](() -> store.ReplaceAsync(initial, JsonElement.Parse("{}"), token))

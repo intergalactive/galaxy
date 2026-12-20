@@ -1033,6 +1033,15 @@
       ]
     },
     {
+      "id": "S02-022",
+      "slots": {},
+      "parts": [
+        {
+          "text": "Session host effect not implemented."
+        }
+      ]
+    },
+    {
       "id": "S03-001",
       "aliasOf": "S18-019",
       "slots": {},

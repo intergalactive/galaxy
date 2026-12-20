@@ -94,6 +94,7 @@ internal class ConnectionScope : IDisposable {
         Dictionary[int64, TaskCompletionSource[CallbackReply]]()
     private var callbackId int64
     private var writer OutboundFrameWriter?
+    private var transportTasks OwnedTaskScope?
     private var preserveWriterDrain Func[bool]?
     private var transportStarted bool
     private var framedKind FramingKind
@@ -181,11 +182,20 @@ internal class ConnectionScope : IDisposable {
         closeTransport Action, token CancellationToken, budget RetainedBytesBudget? = nil,
         report Action[TeardownDiagnostic]? = nil, onInputEnd Action? = nil, onWriter Action[OutboundFrameWriter]? = nil,
         preserveWriterDrain Func[bool]? = nil) Task {
-        let transport = FramedJsonRpcConnection(input, framing, sink, Tasks, clock, closeTransport,
-            budget: budget, tryAcceptResponse: MayAcceptReply, mayAcceptResponse: MayAcceptReply)
+        var transport FramedJsonRpcConnection
         lock Engine.SessionGate {
             if closed { throw ObjectDisposedException("ConnectionScope") }
             if transportStarted || writer != nil { throw InvalidOperationException("The connection already has a writer or running transport.") }
+            // The pumps own I/O, not engine work. Each client invocation has its own work frame.
+            let infrastructure = OwnedTaskScope(clock, Tasks.Token)
+            try {
+                transport = FramedJsonRpcConnection(input, framing, sink, infrastructure, clock, closeTransport,
+                    budget: budget, tryAcceptResponse: MayAcceptReply, mayAcceptResponse: MayAcceptReply)
+            } catch (Exception) {
+                infrastructure.Dispose()
+                rethrow
+            }
+            transportTasks = infrastructure
             transportStarted = true
             framedKind = framing
             transportClock = clock
@@ -810,7 +820,8 @@ internal class ConnectionScope : IDisposable {
 
     private func FinishClose() {
         try {
-            let completion = Task.WhenAll(Tasks.RequestDisposal(), cleanupCompletion, lifetimeCompletion)
+            let completion = Task.WhenAll(Tasks.RequestDisposal(), transportTasks?.RequestDisposal() ?? Task.CompletedTask,
+                cleanupCompletion, lifetimeCompletion)
             drained.SetResult(completion)
             if completion.IsCompleted {
                 ForgetDrain()

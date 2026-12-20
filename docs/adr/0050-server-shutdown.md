@@ -97,7 +97,10 @@ after-response hook, or host-event callback fails before latching or joining.
 Wire requests report the plain S02-023 error; the in-process API returns
 `false`. The in-process API also rejects shutdown awaited by an active
 engine-owned worker. Captured context no longer counts once its invocation
-or worker has ended. Close hooks may not join their own engine's disposal.
+or worker has ended. Framed notification and writer pumps are infrastructure:
+only the active notification handler or receive callback counts as engine work.
+A close hook may initiate engine disposal but does not wait for finalization or
+drains that depend on the hook returning.
 
 Settlements admitted before disposal are drained before the disposer runs.
 Settlements admitted during disposal are sealed and drained before shutdown

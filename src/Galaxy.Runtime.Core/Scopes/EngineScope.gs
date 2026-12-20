@@ -395,9 +395,12 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         return true
     }
 
-    private func TryStartClose(flushHostEvents bool) bool {
+    private func TryStartClose(flushHostEvents bool, deferClose bool = false) bool {
         if !TryClaimHostFinalization(out let attempt) { return false }
-        PublishHostClose(RunClaimedCloseAsync(attempt, flushHostEvents))
+        let closing = if deferClose {
+            Task.Run[CloseSnapshot](() -> RunClaimedCloseAsync(attempt, flushHostEvents))
+        } else { RunClaimedCloseAsync(attempt, flushHostEvents) }
+        PublishHostClose(closing)
         return true
     }
 
@@ -480,7 +483,11 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     internal async func DisposeAsync(clock TimeProvider) ValueTask {
         ArgumentNullException.ThrowIfNull(clock)
-        if HasActiveWork(closeHooksOnly: true) { return }
+        if HasActiveWork(closeHooksOnly: true) {
+            // Claim closure without running or joining callbacks on the close hook's stack.
+            let _ = TryStartClose(flushHostEvents: false, deferClose: true)
+            return
+        }
         RequireExternalShutdownCaller()
         if IsInsideWork { throw InvalidOperationException("Cannot await engine disposal from inside its own work.") }
         let _ = TryStartClose(flushHostEvents: false)

@@ -673,6 +673,48 @@ public class ServerShutdownTests {
         } finally { let _ = release.TrySetResult() }
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func WorkScheduledByTransportCallbackCanShutDownEngineAfterCallbackReturns(notification bool) Task {
+        let process = ProcessScope(HostScopeFixture.CreateRegistry())
+        let secondInvocation = Signal()
+        let release = Signal()
+        let rejected = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let scheduled = TaskCompletionSource[Task[bool]](TaskCreationOptions.RunContinuationsAsynchronously)
+        var serverId uint32 = 0U
+        let invoke Action = () -> {
+            if scheduled.Task.IsCompleted {
+                secondInvocation.SetResult()
+                return
+            }
+            let nested = process.ServerShutdownAsync(serverId)
+            rejected.SetResult(nested.IsCompletedSuccessfully && !nested.Result)
+            scheduled.SetResult(Task.Run[bool](async () -> {
+                await release.Task.WaitAsync(watchdog)
+                return await process.ServerShutdownAsync(serverId).WaitAsync(watchdog)
+            }))
+        }
+        let hooks = RequestPipelineHooks{OnNotification: (_, _, _) -> {
+            invoke()
+            return Task.CompletedTask
+        }}
+        using let engine = process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory),
+            clock: ManualTimeProvider(), requestHooks: hooks)
+        serverId = engine.ServerId
+        let connection = process.ConnectionOpenTracked(serverId, _ -> { if !notification { invoke() } })
+        Assert.NotEqual(0U, connection)
+        try {
+            let first = notification ? "{\"jsonrpc\":\"2.0\",\"method\":\"fixture.notify\"}" : RequestBody(1, "connect")
+            await SendTrackedAsync(process, connection, first)
+            Assert.True(await rejected.Task.WaitAsync(watchdog))
+            await SendTrackedAsync(process, connection, notification ? first : RequestBody(2, "status.get"))
+            await secondInvocation.Task.WaitAsync(watchdog)
+            release.SetResult()
+            Assert.True(await (await scheduled.Task.WaitAsync(watchdog)).WaitAsync(watchdog))
+        } finally { let _ = release.TrySetResult() }
+    }
+
     @Fact
     public async func ShutdownReportsTheFirstFailureInOrdinalOrderAndRetriesUnfinishedSessions() Task {
         let process = ProcessScope(HostScopeFixture.CreateRegistry())
@@ -919,6 +961,32 @@ public class ServerShutdownTests {
         await engine.DisposeAsync().AsTask().WaitAsync(watchdog)
         Assert.True(host.Closed.Task.IsCompletedSuccessfully)
         Assert.False(connection.IsOpen())
+    }
+
+    @Fact
+    public async func UnframedCloseHookStartsDisposalOfRunningEngine() Task {
+        let finalizing = Signal()
+        let releaseFinalizer = Signal()
+        let host = RecordingHost(finish: (_ EngineScope) -> {
+            finalizing.SetResult()
+            return releaseFinalizer.Task
+        }, onClose: (engine EngineScope) -> {
+            Assert.True(engine.DisposeAsync().AsTask().Wait(watchdog))
+        })
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        using let engine = process.OpenEngine(LaunchConfiguration())
+        using let session = engine.OpenSession(CancellationToken.None)
+        using let connection = engine.OpenConnection()
+        try {
+            connection.Dispose()
+            await host.Closed.Task.WaitAsync(watchdog)
+            await finalizing.Task.WaitAsync(watchdog)
+            Assert.True(session.IsClosing)
+            let disposal = engine.DisposeAsync().AsTask()
+            Assert.False(disposal.IsCompleted)
+            releaseFinalizer.SetResult()
+            await disposal.WaitAsync(watchdog)
+        } finally { let _ = releaseFinalizer.TrySetResult() }
     }
 
     @Fact

@@ -386,20 +386,27 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         let _ = TryStartClose(flushHostEvents: false)
     }
 
-    internal async func CloseHostAsync() Task[bool] {
-        if IsInsideWork { return false }
-        RequireExternalShutdownCaller()
-        if !TryStartClose(flushHostEvents: true) { return false }
+    internal async func CloseHostAsync(completed Action[bool]? = nil) Task[bool] {
+        var started = false
+        try {
+            if !IsInsideWork {
+                RequireExternalShutdownCaller()
+                started = TryStartClose(flushHostEvents: true, completed: completed)
+            }
+        } finally {
+            if !started { completed?.Invoke(false) }
+        }
+        if !started { return false }
         let closing = await hostClose.Task.Unwrap().ConfigureAwait(false)
         await closing.Finalization.ConfigureAwait(false)
         return true
     }
 
-    private func TryStartClose(flushHostEvents bool, deferClose bool = false) bool {
+    private func TryStartClose(flushHostEvents bool, deferClose bool = false, completed Action[bool]? = nil) bool {
         if !TryClaimHostFinalization(out let attempt) { return false }
         let closing = if deferClose {
-            Task.Run[CloseSnapshot](() -> RunClaimedCloseAsync(attempt, flushHostEvents))
-        } else { RunClaimedCloseAsync(attempt, flushHostEvents) }
+            Task.Run[CloseSnapshot](() -> RunClaimedCloseAsync(attempt, flushHostEvents, completed))
+        } else { RunClaimedCloseAsync(attempt, flushHostEvents, completed) }
         PublishHostClose(closing)
         return true
     }
@@ -413,17 +420,24 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         closing.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> { let _ = closing.Exception })
     }
 
-    private async func RunClaimedCloseAsync(attempt ServerShutdown.Attempt?, flushHostEvents bool) Task[CloseSnapshot] {
-        if attempt != nil {
-            await attempt.CancelAndDrainAsync(Clock.GetTimestamp(), Limits.AbortedShutdownDrainTimeout).ConfigureAwait(false)
+    private async func RunClaimedCloseAsync(attempt ServerShutdown.Attempt?, flushHostEvents bool,
+                                           completed Action[bool]?) Task[CloseSnapshot] {
+        var sessions List[SessionScope]
+        try {
+            if attempt != nil {
+                await attempt.CancelAndDrainAsync(Clock.GetTimestamp(), Limits.AbortedShutdownDrainTimeout).ConfigureAwait(false)
+            }
+            sessions = BeginClaimedClose(flushHostEvents)
+        } catch (Exception) {
+            completed?.Invoke(false)
+            rethrow
         }
-        let sessions = BeginClaimedClose(flushHostEvents)
-        return CaptureClose(sessions, StartFinalization(sessions, flushHostEvents))
+        return CaptureClose(sessions, StartFinalization(sessions, flushHostEvents, completed))
     }
 
-    private func StartFinalization(sessions List[SessionScope], flushHostEvents bool) Task {
+    private func StartFinalization(sessions List[SessionScope], flushHostEvents bool, completed Action[bool]?) Task {
         let finalizing = CaptureFinalizationFailureAsync(FinalizeHostAsync(sessions), flushHostEvents)
-        return FinishHostCloseAsync(finalizing)
+        return FinishHostCloseAsync(finalizing, completed)
     }
 
     private func CaptureClose(sessions List[SessionScope], finalization Task) CloseSnapshot {
@@ -449,17 +463,24 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         await finalizing.ConfigureAwait(false)
     }
 
-    private async func FinishHostCloseAsync(finalizing Task[ExceptionDispatchInfo?]) Task {
-        var failure ExceptionDispatchInfo?
-        var logging Task
+    private async func FinishHostCloseAsync(finalizing Task[ExceptionDispatchInfo?], completed Action[bool]?) Task {
+        var succeeded = false
         try {
-            failure = await finalizing.ConfigureAwait(false)
+            var failure ExceptionDispatchInfo?
+            var logging Task
+            try {
+                failure = await finalizing.ConfigureAwait(false)
+            } finally {
+                logging = StartLoggingClose()
+            }
+            let loggingFailure = await CaptureCloseFailureAsync(logging).ConfigureAwait(false)
+            failure?.Throw()
+            loggingFailure?.Throw()
+            succeeded = true
         } finally {
-            logging = StartLoggingClose()
+            // Publish at the end of teardown, before completing the finalization task.
+            completed?.Invoke(succeeded)
         }
-        let loggingFailure = await CaptureCloseFailureAsync(logging).ConfigureAwait(false)
-        failure?.Throw()
-        loggingFailure?.Throw()
     }
 
     private async func CaptureFinalizationFailureAsync(finalizing Task, flushHostEvents bool) Task[ExceptionDispatchInfo?] {

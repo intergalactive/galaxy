@@ -35,6 +35,7 @@ internal shared class WrapperProbe {
     private var combinedReady int32
     private var combinedTimerReported int32
     private var finalizerReady int32
+    private let hostPublished ManualResetEventSlim = ManualResetEventSlim(false)
     private let gate object = Object()
 
     internal func Configure(args []string) []string {
@@ -63,7 +64,8 @@ internal shared class WrapperProbe {
     private func Fails(stage string) bool -> fault == stage
     private func CloseDuringHostShutdown() bool -> Fails("close-during-host-shutdown")
     private func HostFinalizerHangs() bool ->
-        Fails("hung-host") || Fails("hung-host-after-reply") || Fails("hung-host-after-io") || CloseDuringHostShutdown()
+        Fails("hung-host") || Fails("hung-host-after-reply") || Fails("hung-host-after-io") ||
+        Fails("hung-host-after-tcp-accept") || CloseDuringHostShutdown()
     private func HostFinalizerControlled() bool -> HostFinalizerHangs() || Fails("release-host")
     private func StderrIsFull() bool ->
         Fails("full-stderr") || Fails("full-stderr-at-cutoff") || Fails("full-stderr-after-eof")
@@ -160,14 +162,20 @@ internal shared class WrapperProbe {
 
     // The test watchdog bounds writable-stderr assertions without racing the production handoff window.
     internal func HostTimeoutDiagnosticWaitMilliseconds(bound int32) int32 ->
-        if events != nil && HostFinalizerHangs() { Timeout.Infinite } else { bound }
+        if events != nil && HostFinalizerControlled() { Timeout.Infinite } else { bound }
 
     // The worker and its supervising wait can reach their checkpoints in either order.
     private func StageWhenReady(stage string, ref ready int32) {
         if Interlocked.Increment(ref ready) == 2 { Stage(stage) }
     }
 
-    internal func FinalizeHostAsync(runtime StandaloneRuntime, serverId uint32) Task[bool] {
+    internal func BeforeHostCompletionObservation() {
+        if !Fails("release-host") { return }
+        hostPublished.Wait()
+        AwaitObserverRelease()
+    }
+
+    internal func FinalizeHostAsync(runtime StandaloneRuntime, serverId uint32, completed Action[bool]) Task[bool] {
         if Fails("tcp-broken-stdout") {
             Stage("tcp-before-host-finalize")
             AwaitObserverRelease()
@@ -179,14 +187,22 @@ internal shared class WrapperProbe {
         if Fails("release-host") {
             StageWhenReady("host-shutdown", ref finalizerReady)
             AwaitObserverRelease()
-            return runtime.HostShutdownAsync(serverId)
+            return runtime.HostShutdownAsync(serverId, succeeded -> {
+                completed(succeeded)
+                Stage("host-shutdown-published")
+                hostPublished.Set()
+            })
         }
         if StderrIsFull() {
             FillStderrPipe()
             StageWhenReady("stderr-full", ref finalizerReady)
-            return if Fails("full-stderr") { Task.FromResult(false) } else { TaskCompletionSource[bool]().Task }
+            if Fails("full-stderr") {
+                completed(false)
+                return Task.FromResult(false)
+            }
+            return TaskCompletionSource[bool]().Task
         }
-        return runtime.HostShutdownAsync(serverId)
+        return runtime.HostShutdownAsync(serverId, completed)
     }
 
     private func FillStderrPipe() {
@@ -219,7 +235,9 @@ internal shared class WrapperProbe {
     }
 
     internal func TcpCheckpoint(stage string) {
-        if Fails(stage) { throw IOException("injected " + stage + " failure") }
+        if Fails(stage) || (stage == "tcp-accept" && Fails("hung-host-after-tcp-accept")) {
+            throw IOException("injected " + stage + " failure")
+        }
     }
 
     internal func TcpConnectionCheckpoint(stage string, id int64) {

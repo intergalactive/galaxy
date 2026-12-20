@@ -474,16 +474,26 @@ public class StandaloneStdioTests {
         await child.AssertDiagnosticAsync("S01-011", "runtime shutdown failed: server_shutdown_succeeded=false, host_shutdown_succeeded=true")
     }
 
-    @Fact
-    public async func HostFinalizationFinishesJustBeforeTheEofCutoff() Task {
+    @Theory
+    @InlineData(4999, true)
+    @InlineData(5000, false)
+    public async func HostFinalizationPublishedNearTheEofCutoffUsesPublicationTime(publishedAt int32, timely bool) Task {
         using let dir = TestTempDirectory("stdio-host-release")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
         using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-fault=release-host"}, observe: true)
         child.CloseInput()
         await child.ExpectStageAsync("host-shutdown")
-        await child.AdvanceAsync(TimeSpan.FromMilliseconds(4999))
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(publishedAt))
         child.ReleaseObserverCheckpoint()
-        await child.AssertExitAsync(0, "")
+        await child.ExpectStageAsync("host-shutdown-published")
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(5001 - publishedAt))
+        child.ReleaseObserverCheckpoint()
+        if timely {
+            await child.AssertExitAsync(0, "")
+        } else {
+            await child.AssertDiagnosticAsync("S01-011",
+                "runtime shutdown failed: server_shutdown_succeeded=true, host_shutdown_succeeded=false")
+        }
     }
 
     @Theory

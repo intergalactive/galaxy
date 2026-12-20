@@ -120,9 +120,10 @@ first.
 Per [#168](https://github.com/intergalactive/galaxy/issues/168), after stdin
 EOF, fatal transport I/O, SIGINT/SIGTERM, or Ctrl-C/Ctrl-Break, the executable
 gives `host_shutdown` five seconds from the start of that step. A completion
-must precede the monotonic cutoff, irrespective of wakeup order. At the
-cutoff, the executable treats the step as failed, reports S01-011 with
-`host_shutdown_succeeded=false` even if an earlier transport error triggered
+must precede the monotonic cutoff, irrespective of wakeup order. The host
+shutdown producer publishes the outcome and timestamp before releasing the
+supervisor. At the cutoff, the executable treats the step as failed and
+reports S01-011 with `host_shutdown_succeeded=false` even if a transport error triggered
 shutdown, and exits 1. The background worker retains ownership of finalization;
 exit does not join it or run startup-directory cleanup. Diagnostic delivery is
 best-effort: a dedicated writer gets a bounded handoff so blocked stderr

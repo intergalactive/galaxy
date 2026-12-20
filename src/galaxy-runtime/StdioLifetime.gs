@@ -196,7 +196,7 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
         internal prop Notification Task -> finished.Task
 
         internal func Publish(succeeded bool) {
-            lock gate { finished.SetResult((succeeded, clock.GetTimestamp())) }
+            lock gate { let _ = finished.TrySetResult((succeeded, clock.GetTimestamp())) }
         }
 
         internal func Observe() (bool, bool, int64) {
@@ -254,7 +254,7 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
 
     private func FinalizeHost(serverId uint32, completion Completion) {
         try {
-            StampCompletionAsync(WrapperProbe.FinalizeHostAsync(runtime, serverId), completion).GetAwaiter().GetResult()
+            let _ = WrapperProbe.FinalizeHostAsync(runtime, serverId, completion.Publish).Result
         } catch (Exception) {
             completion.Publish(false)
         }
@@ -284,6 +284,7 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
                 if flushed == nil { pending.Add(reply.Arrival) }
                 pending.Add(completion.Notification)
                 let _ = await Task.WhenAny(pending).ConfigureAwait(false)
+                if hostCutoff != nil { WrapperProbe.BeforeHostCompletionObservation() }
                 // Observe completion and its timestamp together, independently of notification order.
                 let (completed, succeeded, timestamp) = completion.Observe()
                 let (active, before) = ShutdownCutoff.Evaluate(clock, signals.CloseCutoff, reply.Cutoff, timestamp, hostCutoff)

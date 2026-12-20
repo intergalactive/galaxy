@@ -68,4 +68,7 @@ public sealed class StandaloneRuntime {
     public func ServerBeginShutdown(serverId uint32) bool -> process.ServerBeginShutdown(serverId)
 
     public func HostShutdownAsync(serverId uint32) Task[bool] -> process.HostShutdownAsync(serverId)
+
+    public func HostShutdownAsync(serverId uint32, completed Action[bool]) Task[bool] ->
+        process.HostShutdownAsync(serverId, completed)
 }

@@ -456,6 +456,7 @@ public class SdkLifecycleTests {
         Assert.False(stop.IsCompleted)
         clock.Advance(1)
         await clock.StderrArmed.Task
+        await stderr.ReadEntered.Task
         clock.Advance(4999)
         Assert.False(stop.IsCompleted)
         Assert.False(stderr.ReadEnded.Task.IsCompleted)
@@ -467,7 +468,7 @@ public class SdkLifecycleTests {
         Assert.IsType[TimeoutException](errors[1])
         Assert.True(stderr.ReadEnded.Task.IsCompleted)
         Assert.Equal(1, stderr.Disposals)
-        Assert.Equal(GalaxyClientState.Error, client.State)
+        Assert.Equal(GalaxyClientState.Disconnected, client.State)
         let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> client.StartAsync())
         await client.ForceStopAsync()
         Assert.Equal(2, peer.Kills)
@@ -488,8 +489,10 @@ public class SdkLifecycleTests {
         Assert.Null(await peer.ReadAsync())
     }
 
-    @Fact
-    public async func BrokenStdinRecordsStderrTailAndFencesLaterWrites() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func BrokenStdinRecordsStderrTailAndFencesLaterWrites(graceful bool) Task {
         using let data = SdkPrivateDirectory()
         let captured = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         let peer = LifecyclePeer(diagnostics: "old diagnostic\n" + String('x', 8192) + "\nlast diagnostic\n")
@@ -502,13 +505,24 @@ public class SdkLifecycleTests {
         await captured.Task
         let writesBeforeLoss = peer.Stdin.Writes
         peer.Stdin.BreakPipe()
-        let error = await Assert.ThrowsAnyAsync[GalaxyError](() -> client.CallAsync("ping"))
+        var error Exception
+        if graceful {
+            let stopping = client.StopAsync()
+            Assert.Null(await peer.ReadAsync())
+            error = client.TransportError!!
+            Assert.Equal(GalaxyClientState.Error, client.State)
+            Assert.Equal(0, peer.Kills)
+            peer.Exit(0)
+            Assert.Same(error, Assert.Single(await stopping))
+        } else {
+            error = await Assert.ThrowsAnyAsync[GalaxyError](() -> client.CallAsync("ping"))
+            await peer.Disposed.Task
+            Assert.Equal(GalaxyClientState.Error, client.State)
+            Assert.Same(error, client.TransportError)
+        }
         Assert.IsType[IOException](error.InnerException)
         Assert.EndsWith("last diagnostic", error.Message)
         Assert.DoesNotContain("old diagnostic", error.Message)
-        await peer.Disposed.Task
-        Assert.Equal(GalaxyClientState.Error, client.State)
-        Assert.Same(error, client.TransportError)
         let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> client.CallAsync("ping"))
         Assert.Equal(writesBeforeLoss + 1, peer.Stdin.Writes)
         Assert.Empty(await client.StopAsync())

@@ -136,7 +136,8 @@ public class GalaxyClient : IAsyncDisposable {
         try {
             return SdkClientConnection(child, Connection.Framing, clock, logger,
                 (method, parameters, token) -> Dispatch(attempt.Epoch, method, parameters, token),
-                (method, parameters) -> Notify(attempt.Epoch, method, parameters), stderrEcho)
+                (method, parameters) -> Notify(attempt.Epoch, method, parameters), stderrEcho,
+                error -> RecordWriteLoss(attempt.Epoch, error))
         } catch (Exception) {
             child.Dispose()
             rethrow
@@ -210,21 +211,25 @@ public class GalaxyClient : IAsyncDisposable {
         return failure?.SourceException
     }
 
-    private func BeginLoss(attempt SdkStartAttempt, cause Exception?) bool {
+    private func RecordWriteLoss(sourceEpoch int64, cause Exception) {
+        lock gate {
+            if epoch != sourceEpoch || (connected == nil && starting == nil) || stopping?.Graceful == false { return }
+            transportError = cause
+            if connected != nil { state = GalaxyClientState.Error }
+        }
+    }
+
+    private func BeginLoss(attempt SdkStartAttempt) bool {
         lock gate {
             if stopping != nil || activeEpoch != attempt.Epoch { return false }
             losing = true
-            if cause is SdkStdioTransportException {
-                transportError = cause
-                state = GalaxyClientState.Error
-            }
             return true
         }
     }
 
     private async func MonitorConnectionAsync(candidate SdkClientConnection, attempt SdkStartAttempt) Task {
         let cause = await ReadLossAsync(candidate).ConfigureAwait(false)
-        if !BeginLoss(attempt, cause) { return }
+        if !BeginLoss(attempt) { return }
         let output = candidate.HasExited ? candidate.DrainOutputAtExitAsync() : Task.CompletedTask
         CancelInitialization(attempt.Lifetime)
         await output.ConfigureAwait(false)
@@ -276,23 +281,26 @@ public class GalaxyClient : IAsyncDisposable {
     private func BeginStop(graceful bool) SdkStopAttempt {
         var stop SdkStopAttempt
         var connection SdkClientConnection?
+        var connectionStop SdkConnectionStop?
         var attempt SdkStartAttempt?
         var source CancellationTokenSource?
         lock gate {
             if let existing = stopping { return existing }
-            stop = SdkStopAttempt()
+            stop = SdkStopAttempt(graceful)
             stopping = stop
             activeEpoch = 0
             source = lifetime
             connection = owned
+            connectionStop = connection?.ActiveStop()
             attempt = starting
         }
-        stop.Worker = StopCoreAsync(stop.Completion, connection, attempt, source, graceful)
+        stop.Worker = StopCoreAsync(stop.Completion, connection, connectionStop, attempt, source, graceful)
         return stop
     }
 
     private async func StopCoreAsync(completion TaskCompletionSource[IReadOnlyList[Exception]], connection SdkClientConnection?,
-                                    attempt SdkStartAttempt?, source CancellationTokenSource?, graceful bool) Task {
+                                    connectionStop SdkConnectionStop?, attempt SdkStartAttempt?,
+                                    source CancellationTokenSource?, graceful bool) Task {
         let errors = List[Exception]()
         CancelInitialization(source)
         let recoveryFailure = CancelRecovery()
@@ -309,14 +317,15 @@ public class GalaxyClient : IAsyncDisposable {
         }
         // Only a connection in the ownership slot can send runtime.shutdown.
         if connection != nil {
-            errors.AddRange(await connection.ClaimStop(graceful).Completion.ConfigureAwait(false))
+            let teardown = connectionStop ?? connection.ClaimStop(graceful)
+            errors.AddRange(await teardown.Completion.ConfigureAwait(false))
             if !graceful && recoveryFailure != nil { errors.Add(recoveryFailure) }
         }
         if attempt != nil {
             let _ = await SdkClientConnection.CaptureFailureAsync(attempt.Completion.Task).ConfigureAwait(false)
             errors.AddRange(attempt.CleanupErrors)
         }
-        CompleteStop(completion, errors.AsReadOnly())
+        CompleteStop(completion, errors.AsReadOnly(), graceful)
     }
 
     private func CancelRecovery() Exception? {
@@ -329,7 +338,7 @@ public class GalaxyClient : IAsyncDisposable {
         return nil
     }
 
-    private func CompleteStop(completion TaskCompletionSource[IReadOnlyList[Exception]], errors IReadOnlyList[Exception]) {
+    private func CompleteStop(completion TaskCompletionSource[IReadOnlyList[Exception]], errors IReadOnlyList[Exception], graceful bool) {
         lock gate {
             connected = nil
             if owned?.HasExited == true { owned = nil }
@@ -337,7 +346,7 @@ public class GalaxyClient : IAsyncDisposable {
             lifetime = nil
             transportError = nil
             losing = false
-            state = owned == nil ? GalaxyClientState.Disconnected : GalaxyClientState.Error
+            state = graceful || owned == nil ? GalaxyClientState.Disconnected : GalaxyClientState.Error
             stopping = nil
             let _ = completion.TrySetResult(errors)
         }
@@ -431,8 +440,11 @@ internal class SdkStartAttempt {
     }
 
     internal class SdkStopAttempt {
+        internal let Graceful bool
         internal let Completion TaskCompletionSource[IReadOnlyList[Exception]] =
             TaskCompletionSource[IReadOnlyList[Exception]](TaskCreationOptions.RunContinuationsAsynchronously)
         internal prop Worker Task?
+
+        internal init(graceful bool) { Graceful = graceful }
     }
 }

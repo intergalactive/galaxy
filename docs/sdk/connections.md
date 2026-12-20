@@ -109,7 +109,8 @@ be configured but are not yet supported by `StartAsync()`.
 stop. It asks only an owned runtime to shut down, with a ten-second reply
 deadline, and then closes stdin. If the child is still running ten seconds
 later, it requests termination and waits up to another ten seconds. An
-unconfirmed exit leaves the client in `Error` and blocks a replacement start.
+unconfirmed exit is reported in the list. The client resets to `Disconnected`
+but keeps the child and blocks a replacement start until exit is confirmed.
 `DisposeAsync()` performs the same stop without returning the error list.
 `ForceStopAsync()` skips the shutdown RPC and requests a hard kill.
 Overlapping stops join the teardown already in progress.

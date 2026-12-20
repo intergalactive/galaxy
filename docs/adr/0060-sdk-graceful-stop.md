@@ -32,22 +32,28 @@ also treats stdin EOF as a shutdown request
   error, and close RPC without trying the pipe again. Process exit suppresses
   writes without preventing stdout from draining already-flushed replies.
 
-## Spec gaps and conservative choices
+## Spec gaps
 
 - The interaction between graceful and forced stops is unspecified. The
   first teardown attempt owns the mode and deadline; an overlapping caller
-  joins it rather than sending another signal or RPC. An interrupted,
-  unpublished start uses its existing forced rollback; graceful stop waits
-  for it rather than sending RPCs on a partially initialized connection.
-- If the child still has not exited, the client stays in `Error` rather than
-  allowing a replacement. A later stop can retry or confirm exit.
+  joins that exact attempt even if it completes before the caller awaits it.
+- Graceful stop resets to `Disconnected` even after a kill timeout. It is
+  unspecified when to release ownership of a child whose exit is unconfirmed.
+  Retain ownership until a later stop confirms exit, retrying termination
+  if necessary. Refuse replacement starts while ownership remains.
 - On Unix the default termination signal is `SIGTERM`; Windows has no
   equivalent for this isolated child, so use the existing handle-based
   termination after the EOF grace period.
-- No public loss-error accessor or exact diagnostic is specified. The
-  transport error is retained internally until stop resets the client and is
-  also delivered to pending RPC callers. It snapshots stderr already captured
-  at write failure, without delaying notification for more output.
+
+## Choices within the spec
+
+- An interrupted, unpublished start uses its existing forced rollback.
+  Graceful stop waits for it rather than sending RPCs on a partially
+  initialized connection.
+- Report the stderr already captured when the write fails instead of waiting
+  for more output. Record the transport error even during graceful shutdown
+  until writes are intentionally suppressed. That error cannot start another
+  teardown while a stop is active.
 
 ## Consequences
 

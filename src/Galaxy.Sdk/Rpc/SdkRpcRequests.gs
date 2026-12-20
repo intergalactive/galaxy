@@ -29,6 +29,7 @@ internal class SdkRpcRequests {
     private let suppressWrites CancellationTokenSource = CancellationTokenSource()
     private let childExited Func[bool]?
     private let describeWriteLoss Func[Exception, Exception]?
+    private let recordWriteLoss Action[Exception]?
     private let outgoing LinkedList[SdkWireWrite] = LinkedList[SdkWireWrite]()
     private var nextId int64
     private var started bool
@@ -47,7 +48,7 @@ internal class SdkRpcRequests {
                   beforeEnvelopeLookup Action[JsonElement, string]? = nil,
                   beforeMemberCompare Action[JsonProperty]? = nil, notify Action[string, JsonElement?]? = nil,
                   childExited Func[bool]? = nil, clock TimeProvider? = nil,
-                  describeWriteLoss Func[Exception, Exception]? = nil) {
+                  describeWriteLoss Func[Exception, Exception]? = nil, recordWriteLoss Action[Exception]? = nil) {
         this.transport = transport
         this.clock = clock ?? TimeProvider.System
         this.serializeRequest = serializeRequest
@@ -60,6 +61,7 @@ internal class SdkRpcRequests {
         this.notify = notify
         this.childExited = childExited
         this.describeWriteLoss = describeWriteLoss
+        this.recordWriteLoss = recordWriteLoss
         Termination = termination.Task
     }
 
@@ -179,18 +181,23 @@ internal class SdkRpcRequests {
         let _ = call.Completion.TrySetException(error)
     }
 
-    private func Close(stop CancellationTokenSource, error Exception, eof bool = false) bool {
+    private func Close(stop CancellationTokenSource, error Exception, eof bool = false, writeLoss bool = false) bool {
         var remaining List[PendingSdkRequest]
         var activeCallbacks List[SdkInboundCall]
         lock gate {
-            if closed != nil { return false }
+            if closed != nil || (writeLoss && suppressWrites.IsCancellationRequested) { return false }
             closed = error
-            let _ = termination.TrySetResult(eof ? nil : error)
+            if !writeLoss { let _ = termination.TrySetResult(eof ? nil : error) }
             remaining = List[PendingSdkRequest]()
             for call in pending.Values {
                 call.QueuedWrite = nil
                 if WasCancelledBeforeAdmission(call) { let _ = call.Completion.TrySetCanceled(call.Token) }
                 else { remaining.Add(call) }
+            }
+            if writeLoss {
+                // Record the loss before waking callers, without nesting the RPC and lifecycle gates.
+                recordWriteLoss?.Invoke(error)
+                let _ = termination.TrySetResult(error)
             }
             activeCallbacks = List[SdkInboundCall](callbacks.Values)
             for callback in activeCallbacks { callback.Abandon() }
@@ -213,7 +220,7 @@ internal class SdkRpcRequests {
         let outputLost = ex is IOException || ex is ObjectDisposedException || ex is OperationCanceledException
         if outputLost && KeepReadingAfterWriteLoss() { return }
         let error = outputLost ? describeWriteLoss?.Invoke(ex) ?? ex : ex
-        if !Close(stop, error) && outputLost { return }
+        if !Close(stop, error, writeLoss: outputLost) && outputLost { return }
         failure.Throw()
     }
 
@@ -258,21 +265,29 @@ internal class SdkRpcRequests {
                 case _ is InvalidRequestWrite { frame = transport.PrepareFrame(invalidRequest) }
                 default { throw InvalidOperationException("Unknown SDK writer item.") }
             }
-            // Claim a prepared write against close, without holding the gate during I/O.
+            // Claim against close and confirmed exit without holding the gate during I/O.
+            var exited bool
             lock gate {
                 if closed != nil { return }
-                if let write = request {
-                    let call = write.Call
-                    if !IsPending(call) || CancelBeforeAdmissionLocked(call) { continue }
-                    if write.Request != nil { call.Admitted = true }
+                exited = childExited?.Invoke() == true
+                if !exited {
+                    if let write = request {
+                        let call = write.Call
+                        if !IsPending(call) || CancelBeforeAdmissionLocked(call) { continue }
+                        if write.Request != nil { call.Admitted = true }
+                    }
                 }
+            }
+            if exited {
+                SuppressWrites()
+                return
             }
             token.ThrowIfCancellationRequested()
             let flush = await transport.WriteFrameAsync(frame, token).ConfigureAwait(false)
             if flush.IsCompleted || flush.IsCanceled {
                 if KeepReadingAfterWriteLoss() { return }
                 let error = GalaxyProtocolException("The SDK request output closed.")
-                if Close(stop, describeWriteLoss?.Invoke(error) ?? error) { throw error }
+                if Close(stop, describeWriteLoss?.Invoke(error) ?? error, writeLoss: true) { throw error }
                 return
             }
         }

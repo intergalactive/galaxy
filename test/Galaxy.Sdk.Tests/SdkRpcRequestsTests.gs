@@ -13,6 +13,35 @@ import Xunit
 
 public class SdkRpcRequestsTests {
     @Fact
+    public async func ExitAtWriteAdmissionStopsWritesWithoutClosingReader() Task {
+        var exited = false
+        let observed = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let peer = RequestPeer(FramingKind.ContentLength, serializer: request -> {
+            if request.Method == "after-exit" { exited = true }
+            return JsonSerializer.SerializeToUtf8Bytes(request, SdkJsonContext.Outgoing.SdkOutboundRequest)
+        }, childExited: () -> {
+            if exited { let _ = observed.TrySetResult(true) }
+            return exited
+        })
+        try {
+            let pending = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
+            let sent = await peer.ReadAsync()
+            let suppressed = peer.Requests.CallAsync("after-exit", nil, CancellationToken.None)
+            using let reading = CancellationTokenSource()
+            let unexpected = peer.ReadAsync(reading.Token)
+            try { Assert.Same(observed.Task, await Task.WhenAny(observed.Task, unexpected)) }
+            finally {
+                reading.Cancel()
+                let _ = await SdkClientConnection.CaptureFailureAsync(unexpected)
+            }
+            await peer.ReplyAsync(sent.GetProperty("id").GetRawText(), "\"result\":true")
+            Assert.True((await pending).GetBoolean())
+            peer.CloseReplies()
+            let _ = await Assert.ThrowsAsync[GalaxyProtocolException](() -> suppressed)
+        } finally { await peer.FinishAsync() }
+    }
+
+    @Fact
     public async func UnrelatedMemberComparisonFailureDoesNotHideRecognizedReplyFields() Task {
         var faults = 0
         let beforeCompare Action[JsonProperty] = property -> {
@@ -237,11 +266,11 @@ internal class RequestPeer {
                   beforeMemberCompare Action[JsonProperty]? = nil,
                   flushGate SdkFlushGate? = nil,
                   connectionStop CancellationToken = default(CancellationToken),
-                  maxOutboundBodyBytes int32 = Limits.MaxContentLengthBodyBytes) {
+                  maxOutboundBodyBytes int32 = Limits.MaxContentLengthBodyBytes, childExited Func[bool]? = nil) {
         wire = SdkJsonTransport(requests.Reader, replies.Writer, framing)
         let output PipeWriter = flushGate == nil ? requests.Writer : GatedSdkPipeWriter(requests.Writer, flushGate)
         Requests = SdkRpcRequests(SdkJsonTransport(replies.Reader, output, framing, decoder, maxOutboundBodyBytes), dispatch, serializer,
-            callbackSerializer, scheduleCallback, logger, beforeEnvelopeLookup, beforeMemberCompare)
+            callbackSerializer, scheduleCallback, logger, beforeEnvelopeLookup, beforeMemberCompare, childExited: childExited)
         run = Requests.RunAsync(connectionStop)
     }
 
@@ -285,7 +314,10 @@ internal class RequestPeer {
     }
 
     internal async func ReadAsync() Task[JsonElement] ->
-        await wire.ReadAsync(Deadline) ?? throw InvalidOperationException("Unexpected end of peer input.")
+        await ReadAsync(Deadline)
+
+    internal async func ReadAsync(token CancellationToken) Task[JsonElement] ->
+        await wire.ReadAsync(token) ?? throw InvalidOperationException("Unexpected end of peer input.")
 
     internal func ReplyAsync(id string, body string) Task ->
         SendAsync("{\"jsonrpc\":\"2.0\",\"id\":" + id + "," + body + "}")

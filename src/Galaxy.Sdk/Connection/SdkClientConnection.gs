@@ -35,7 +35,8 @@ internal class SdkClientConnection {
     internal init(child ISdkStdioChild, framing RuntimeFraming, clock TimeProvider, logger ILogger?,
                   dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?],
                   notify Action[string, JsonElement?],
-                  echo Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]?) {
+                  echo Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]?,
+                  recordWriteLoss Action[Exception]) {
         this.child = child
         this.clock = clock
         let input = PipeReader.Create(child.Output, StreamPipeReaderOptions(leaveOpen: true))
@@ -44,7 +45,7 @@ internal class SdkClientConnection {
         Rpc = SdkRpcRequests(SdkJsonTransport(input, output,
             framing == RuntimeFraming.Ndjson ? FramingKind.Ndjson : FramingKind.ContentLength),
             dispatch, logger: logger, notify: notify, childExited: () -> HasExited, clock: clock,
-            describeWriteLoss: DescribeWriteLoss)
+            describeWriteLoss: DescribeWriteLoss, recordWriteLoss: recordWriteLoss)
         stderr = SdkStderrPump(child.TakeError(), diagnostics.EchoAsync, clock, logger, diagnostics.Capture)
         drain = Lazy[Task](stderr.FinishAtExitAsync)
         cleanup = Lazy[Task](DisposeConnectionAsync)
@@ -94,6 +95,13 @@ internal class SdkClientConnection {
         }
         if closed { throw SdkErrorMessages.StartupClosed() }
         if Exit.IsFaulted { let _ = await Exit.ConfigureAwait(false) }
+    }
+
+    internal func ActiveStop() SdkConnectionStop? {
+        lock stopGate {
+            let current = stopAttempt
+            return current != nil && !current.Completion.IsCompleted ? current : nil
+        }
     }
 
     internal func ClaimStop(graceful bool = false) SdkConnectionStop {

@@ -27,7 +27,6 @@ public sealed class SettingsFile {
     private let store JsonFileStore
     private let metadata SettingsMetadata
     private let repository bool
-    private let source string
 
     public convenience init(path string, clock TimeProvider, repository bool = false) {
         init(path, clock, SettingsRegistry.Product, repository)
@@ -38,7 +37,6 @@ public sealed class SettingsFile {
         store = JsonFileStore(this.path, clock)
         this.metadata = metadata
         this.repository = repository
-        source = if repository { ConfigurationSource.Repo } else { ConfigurationSource.User }
     }
 
     public async func ReadAsync(cancellationToken CancellationToken) Task[SettingsSnapshot] {
@@ -73,12 +71,47 @@ public sealed class SettingsFile {
     }
 
     private func Project(raw JsonFileSnapshot) SettingsSnapshot {
+        let source = if repository { ConfigurationSource.Repo } else { ConfigurationSource.User }
+        return SettingsProjection(path, metadata, source, repository, true).Project(raw.Values,
+            List[ConfigurationProblem](raw.Problems.Select(p ->
+                ConfigurationProblem(p.Code, source, p.Path, p.Key, p.Line, p.ByteOffset))))
+    }
+}
+
+internal sealed class SettingsProjection(path string, metadata SettingsMetadata, source string,
+                                         repository bool = false, includeDefaults bool = false) {
+    internal func Read(bytes ReadOnlyMemory[uint8]?) SettingsSnapshot {
         let problems = List[ConfigurationProblem]()
-        for problem in raw.Problems {
-            problems.Add(ConfigurationProblem(problem.Code, source, problem.Path, problem.Key, problem.Line, problem.ByteOffset))
+        if bytes != nil {
+            let payload = PersistenceJson.WithoutBom(bytes.Value)
+            try {
+                using let json = PersistenceJson.ParseJsonc(payload)
+                return Project(PersistenceJson.CopyObject(json.RootElement.Clone()), problems)
+            } catch (e JsonException) {
+                if !PersistenceJson.IsTriviaOnly(payload.Span) {
+                    problems.Add(ConfigurationProblem(ConfigurationProblemCodes.MalformedFile, source, path, nil,
+                        e.LineNumber, e.BytePositionInLine))
+                }
+            } catch (InvalidOperationException) {
+                Report(problems, ConfigurationProblemCodes.MalformedFile, nil)
+            }
         }
+        return Project(OrderedDictionary[string, JsonElement](), problems)
+    }
+
+    internal func ReadObject(value JsonElement) SettingsSnapshot {
+        let problems = List[ConfigurationProblem]()
         try {
-            return SettingsSnapshot(ProjectObject(raw.Values, metadata.Root, problems, ""), problems)
+            return Project(PersistenceJson.CopyObject(value.Clone()), problems)
+        } catch (e Exception) when (e is JsonException or InvalidOperationException) {
+            Report(problems, ConfigurationProblemCodes.MalformedFile, nil)
+            return Project(OrderedDictionary[string, JsonElement](), problems)
+        }
+    }
+
+    internal func Project(values IReadOnlyDictionary[string, JsonElement], problems List[ConfigurationProblem]) SettingsSnapshot {
+        try {
+            return SettingsSnapshot(ProjectObject(values, metadata.Root, problems, ""), problems)
         } catch (InvalidOperationException) {
             // JsonElement cannot decode a property name containing an isolated surrogate.
             problems.Clear()
@@ -108,10 +141,12 @@ public sealed class SettingsFile {
             if value != nil { result[child.Name] = value.Value }
             else { let _ = result.Remove(child.Name) }
         }
-        for child in node.Children.Values {
-            if !result.ContainsKey(child.Name) {
-                let fallback = Fallback(child)
-                if fallback != nil { result.Add(child.Name, fallback.Value) }
+        if includeDefaults {
+            for child in node.Children.Values {
+                if !result.ContainsKey(child.Name) {
+                    let fallback = Fallback(child)
+                    if fallback != nil { result.Add(child.Name, fallback.Value) }
+                }
             }
         }
         return result
@@ -172,6 +207,7 @@ public sealed class SettingsFile {
     private func Join(location string, key string) string -> if location.Length == 0 { key } else { location + "." + key }
 
     private func Fallback(node SettingsNode) JsonElement? {
+        if !includeDefaults { return nil }
         let leaf = node.Leaf
         if leaf != nil { return leaf.DefaultValue }
         let defaults = OrderedDictionary[string, JsonElement](StringComparer.Ordinal)

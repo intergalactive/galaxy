@@ -2,6 +2,7 @@ package Galaxy.Base.Configuration
 
 import System
 import System.Buffers
+import System.Collections.Generic
 import System.Text.Json
 
 internal shared class SettingsInput {
@@ -58,6 +59,16 @@ internal shared class SettingsInput {
     internal func WriteRaw(writer Utf8JsonWriter, value JsonElement) {
         writer.WriteRawValue(value.GetRawText(), skipInputValidation: true)
     }
+
+    internal func EncodeObject(values IEnumerable[KeyValuePair[string, JsonElement]]) JsonElement ->
+        Encode(writer -> {
+            writer.WriteStartObject()
+            for entry in values {
+                writer.WritePropertyName(entry.Key)
+                WriteRaw(writer, entry.Value)
+            }
+            writer.WriteEndObject()
+        })
 
     internal func Encode(write Action[Utf8JsonWriter]) JsonElement {
         let buffer = ArrayBufferWriter[uint8]()

@@ -201,12 +201,9 @@ public sealed class JsonFileStore {
         let source = if global { ConfigurationSource.Local } else { ConfigurationSource.User }
         var valid = true
         if bytes != nil {
-            let raw = bytes.Value
-            let bom = raw.Length >= 3 && raw.Span[0] == 0xEF && raw.Span[1] == 0xBB && raw.Span[2] == 0xBF
-            let payload = raw.Slice(if bom { 3 } else { 0 })
+            let payload = PersistenceJson.WithoutBom(bytes.Value)
             try {
-                using let json = JsonDocument.Parse(payload,
-                    JsonDocumentOptions{CommentHandling: JsonCommentHandling.Skip, AllowTrailingCommas: true})
+                using let json = PersistenceJson.ParseJsonc(payload)
                 let root = json.RootElement.Clone()
                 if root.ValueKind != JsonValueKind.Object { throw JsonException("Expected a JSON object.") }
                 let seen = if global { HashSet[string](StringComparer.Ordinal) } else { nil }

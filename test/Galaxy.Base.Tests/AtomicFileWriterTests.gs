@@ -978,8 +978,10 @@ public class AtomicFileWriterTests {
         Assert.True(inspected)
     }
 
-    @WindowsAtomicFact("Needs a Windows token default owner.")
+    @SkippableFact
     public func WindowsNewFileUsesTokenDefaultOwnerWhenItDiffersFromUser() {
+        Skip.IfNot(TestOsFilter.IsCurrentOsIncluded(TestOs.Windows), TestOsFilter.ValidateAndFormatSkipReason(
+            TestOs.Windows, "Needs a Windows token default owner."))
         using let identity = WindowsIdentity.GetCurrent()
         if !identity.User!!.Equals(identity.Owner) {
             VerifyNewFileTokenOwner()
@@ -1093,9 +1095,9 @@ public class AtomicFileWriterWindowsUncTests {
 
 @AttributeUsage(AttributeTargets.Method, AllowMultiple: false)
 public class WindowsAtomicFactAttribute : SkippableFactAttribute {
-    public init(reason string = "Uses Windows file symlinks or SMB shares.") {
+    public init() {
         if !OperatingSystem.IsWindows() {
-            Skip = TestOsFilter.ValidateAndFormatSkipReason(TestOs.Windows, reason)
+            Skip = TestOsFilter.ValidateAndFormatSkipReason(TestOs.Windows, "Uses Windows file symlinks or SMB shares.")
         }
     }
 }

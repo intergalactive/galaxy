@@ -398,7 +398,11 @@ internal sealed class ServerShutdown {
 
     internal func MarkReplyFlushed() {
         let timestamp = engine.Clock.GetTimestamp()
-        if replyFlushed.TrySetResult() { Volatile.Read(in standaloneReplyObserver)?.Invoke(timestamp) }
+        if !replyFlushed.TrySetResult() { return }
+        if let observer = Volatile.Read(in standaloneReplyObserver) {
+            using let work = engine.EnterWork()
+            observer.Invoke(timestamp)
+        }
     }
 
     private async func RunAsync(attempt Attempt, token CancellationToken) Task {

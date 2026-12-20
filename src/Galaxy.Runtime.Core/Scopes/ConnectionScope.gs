@@ -182,6 +182,7 @@ internal class ConnectionScope : IDisposable {
         closeTransport Action, token CancellationToken, budget RetainedBytesBudget? = nil,
         report Action[TeardownDiagnostic]? = nil, onInputEnd Action? = nil, onWriter Action[OutboundFrameWriter]? = nil,
         preserveWriterDrain Func[bool]? = nil) Task {
+        ArgumentNullException.ThrowIfNull(sink)
         var transport FramedJsonRpcConnection
         lock Engine.SessionGate {
             if closed { throw ObjectDisposedException("ConnectionScope") }
@@ -189,7 +190,7 @@ internal class ConnectionScope : IDisposable {
             // The pumps own I/O, not engine work. Each client invocation has its own work frame.
             let infrastructure = OwnedTaskScope(clock, Tasks.Token)
             try {
-                transport = FramedJsonRpcConnection(input, framing, sink, infrastructure, clock, closeTransport,
+                transport = FramedJsonRpcConnection(input, framing, EngineFrameSink(Engine, sink), infrastructure, clock, closeTransport,
                     budget: budget, tryAcceptResponse: MayAcceptReply, mayAcceptResponse: MayAcceptReply)
             } catch (Exception) {
                 infrastructure.Dispose()
@@ -843,5 +844,19 @@ internal class ConnectionScope : IDisposable {
             source.Dispose()
         })
         Engine.RemoveConnectionDrain(closeDrain)
+    }
+
+    private sealed class EngineFrameSink(engine EngineScope, sink IOutboundFrameSink) : IOutboundFrameSink {
+        public async func WriteFrameAsync(frame ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask {
+            using let work = engine.EnterWork()
+            let writing = sink.WriteFrameAsync(frame, cancellationToken)
+            await writing.ConfigureAwait(false)
+        }
+
+        public async func FlushAsync(cancellationToken CancellationToken) ValueTask {
+            using let work = engine.EnterWork()
+            let flushing = sink.FlushAsync(cancellationToken)
+            await flushing.ConfigureAwait(false)
+        }
     }
 }

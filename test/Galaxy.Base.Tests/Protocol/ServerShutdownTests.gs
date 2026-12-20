@@ -30,6 +30,11 @@ public class ServerShutdownTests {
         using let engine = process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory), requestHooks: hooks,
             connectionToken: ConnectionToken.From("t"))
         using let connection = engine.OpenConnection()
+        let observerRejected = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        engine.Shutdown.ObserveStandaloneReply(_ -> {
+            let nested = process.ServerShutdownAsync(engine.ServerId)
+            observerRejected.SetResult(nested.IsCompletedSuccessfully && !nested.Result)
+        })
         let replies = Channel.CreateUnbounded[JsonElement]()
         let pipe = Pipe()
         let sink = GatedSink(replies.Writer, -1, Signal(), Signal())
@@ -57,6 +62,7 @@ public class ServerShutdownTests {
             let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(6, "runtime.shutdown") + "\n")).AsTask().WaitAsync(watchdog)
             let allowed = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
             Assert.Equal("{}", allowed.GetProperty("result").GetRawText())
+            Assert.True(await observerRejected.Task.WaitAsync(watchdog))
         } finally {
             pipe.Writer.Complete()
             await serving.WaitAsync(watchdog)
@@ -715,6 +721,60 @@ public class ServerShutdownTests {
         } finally { let _ = release.TrySetResult() }
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func SuspendedSinkRejectsShutdownButItsDeferredWorkCanShutDown(flush bool) Task {
+        let process = ProcessScope(HostScopeFixture.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: ManualTimeProvider())
+        using let connection = engine.OpenConnection()
+        let suspended = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
+        let resume = Signal()
+        let nextInvocation = Signal()
+        let release = Signal()
+        let scheduled = TaskCompletionSource[Task[bool]](TaskCreationOptions.RunContinuationsAsynchronously)
+        let invoke Func[CancellationToken, Task] = async (token CancellationToken) -> {
+            if scheduled.Task.IsCompleted {
+                nextInvocation.SetResult()
+                return
+            }
+            await resume.Task.WaitAsync(token)
+            let nested = process.ServerShutdownAsync(engine.ServerId)
+            if !nested.IsCompletedSuccessfully || nested.Result {
+                scheduled.SetResult(Task.FromResult(false))
+                return
+            }
+            let disposal = engine.DisposeAsync().AsTask()
+            if !(disposal.Exception?.InnerException is InvalidOperationException) {
+                scheduled.SetResult(Task.FromResult(false))
+                return
+            }
+            scheduled.SetResult(Task.Run[bool](async () -> {
+                await release.Task.WaitAsync(watchdog)
+                return await process.ServerShutdownAsync(engine.ServerId).WaitAsync(watchdog)
+            }))
+        }
+        let pipe = Pipe()
+        let serving = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, CallbackSink(flush, invoke, suspended),
+            engine.Clock, () -> {}, CancellationToken.None)
+        try {
+            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(1, "status.get") + "\n")).AsTask().WaitAsync(watchdog)
+            Assert.False((await suspended.Task.WaitAsync(watchdog)).IsCompleted)
+            resume.SetResult()
+            let deferred = await scheduled.Task.WaitAsync(watchdog)
+            Assert.False(deferred.IsCompleted)
+            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(RequestBody(2, "status.get") + "\n")).AsTask().WaitAsync(watchdog)
+            await nextInvocation.Task.WaitAsync(watchdog)
+            release.SetResult()
+            Assert.True(await deferred.WaitAsync(watchdog))
+        } finally {
+            let _ = resume.TrySetResult()
+            let _ = release.TrySetResult()
+            pipe.Writer.Complete()
+            await serving.WaitAsync(watchdog)
+        }
+    }
+
     @Fact
     public async func ShutdownReportsTheFirstFailureInOrdinalOrderAndRetriesUnfinishedSessions() Task {
         let process = ProcessScope(HostScopeFixture.CreateRegistry())
@@ -1274,6 +1334,20 @@ public class ServerShutdownTests {
             let _ = Closed.TrySetResult()
         }
         internal override func SessionOrphaned(session SessionScope) -> Calls.Enqueue("orphaned")
+    }
+
+    private class CallbackSink(flush bool, invoke Func[CancellationToken, Task], invoked TaskCompletionSource[Task]) : IOutboundFrameSink {
+        public func WriteFrameAsync(frame ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask ->
+            flush ? ValueTask.CompletedTask : Run(cancellationToken)
+
+        public func FlushAsync(cancellationToken CancellationToken) ValueTask ->
+            flush ? Run(cancellationToken) : ValueTask.CompletedTask
+
+        private func Run(cancellationToken CancellationToken) ValueTask {
+            let pending = invoke(cancellationToken)
+            let _ = invoked.TrySetResult(pending)
+            return ValueTask(pending)
+        }
     }
 
     private class GatedSink(replies ChannelWriter[JsonElement], gatedId int32,

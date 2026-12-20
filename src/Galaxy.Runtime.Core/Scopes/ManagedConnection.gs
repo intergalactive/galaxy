@@ -33,13 +33,7 @@ internal class ManagedConnection {
                   inputEnded Action?, completed Action?, sink IOutboundFrameSink?) {
         clock = connection.Engine.Clock
         asyncSink = sink != nil
-        if let receive = callback {
-            let engine = connection.Engine
-            deliver = frame -> {
-                using let work = engine.EnterWork()
-                receive(frame)
-            }
-        }
+        deliver = callback
         // The stream codecs consume scanned prefixes, even for frames larger than this window.
         let bounded = connection.Transport is ConnectionTransport.Stdio or ConnectionTransport.Tcp
         let pause = bounded ? 1048576L : int64.MaxValue

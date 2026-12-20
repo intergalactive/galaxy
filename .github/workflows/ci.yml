@@ -553,5 +553,7 @@ jobs:
 
       - name: Require checkpoint-p02 on every product RID
         if: ${{ needs.changes.outputs.run_product_matrix == 'true' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) }}
-        run: python3 ci/checkpoint_p02.py verify checkpoint-reports | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          python3 -m unittest discover -s ci -p test_checkpoint_p02.py
+          python3 ci/checkpoint_p02.py verify checkpoint-reports | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash

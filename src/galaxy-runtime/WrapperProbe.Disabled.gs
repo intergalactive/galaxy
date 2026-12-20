@@ -22,6 +22,8 @@ internal shared class WrapperProbe {
         runtime.ConnectionWriteAsync(connectionId, bytes)
     internal func CloseConnectionAsync(runtime StandaloneRuntime, connectionId uint32, interval uint32, clock TimeProvider) Task[bool] ->
         runtime.ConnectionCloseAndWaitAsync(connectionId, interval)
+    internal func ServerShutdownArmed() { }
+    internal func HostShutdownWaitStarted() { }
     internal func FinalizeHostAsync(runtime StandaloneRuntime, serverId uint32) Task[bool] ->
         runtime.HostShutdownAsync(serverId)
     internal func Stage(stage string) { }

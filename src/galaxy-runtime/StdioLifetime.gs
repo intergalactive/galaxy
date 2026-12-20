@@ -171,9 +171,13 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
     internal async func RunAsync(serverId uint32, connectionId uint32) Task[(bool, bool, bool)] {
         let drained = connectionId == 0U || await DrainAsync(connectionId).ConfigureAwait(false)
         // The core runs the shared server attempt on its worker and applies the ordinary 30 s + 5 s budget.
-        let stopped = await WaitAsync(runtime.ServerShutdownAsync(serverId)).ConfigureAwait(false)
+        let stopping = runtime.ServerShutdownAsync(serverId)
+        WrapperProbe.ServerShutdownArmed()
+        let stopped = await WaitAsync(stopping).ConfigureAwait(false)
         if !stopped { let _ = runtime.ServerBeginShutdown(serverId) }
-        let finalized = await WaitAsync(StartFinalizer(serverId)).ConfigureAwait(false)
+        let finalizing = WaitAsync(StartFinalizer(serverId))
+        WrapperProbe.HostShutdownWaitStarted()
+        let finalized = await finalizing.ConfigureAwait(false)
         return (drained, stopped, finalized)
     }
 

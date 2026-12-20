@@ -27,6 +27,8 @@ internal shared class WrapperProbe {
     private var observer TcpClient?
     private var events StreamWriter?
     private var watchSignal bool
+    private var disposerReady int32
+    private var finalizerReady int32
     private let gate object = Object()
 
     internal func Configure(args []string) []string {
@@ -94,14 +96,28 @@ internal shared class WrapperProbe {
         return await runtime.ConnectionCloseAndWaitAsync(connectionId, interval).ConfigureAwait(false)
     }
 
+    internal func ServerShutdownArmed() {
+        if Fails("hung-session") { StageWhenReady("dispose", ref disposerReady) }
+    }
+
+    internal func HostShutdownWaitStarted() {
+        if Fails("hung-host") { StageWhenReady("host-shutdown", ref finalizerReady) }
+        if Fails("full-stderr") || Fails("full-stderr-at-cutoff") { StageWhenReady("stderr-full", ref finalizerReady) }
+    }
+
+    // The worker and its supervising wait can reach their checkpoints in either order.
+    private func StageWhenReady(stage string, ref ready int32) {
+        if Interlocked.Increment(ref ready) == 2 { Stage(stage) }
+    }
+
     internal func FinalizeHostAsync(runtime StandaloneRuntime, serverId uint32) Task[bool] {
         if Fails("hung-host") {
-            Stage("host-shutdown")
+            StageWhenReady("host-shutdown", ref finalizerReady)
             return TaskCompletionSource[bool]().Task
         }
         if Fails("full-stderr") || Fails("full-stderr-at-cutoff") {
             FillStderrPipe()
-            Stage("stderr-full")
+            StageWhenReady("stderr-full", ref finalizerReady)
             return if Fails("full-stderr-at-cutoff") { TaskCompletionSource[bool]().Task } else { Task.FromResult(false) }
         }
         return runtime.HostShutdownAsync(serverId)
@@ -133,10 +149,13 @@ internal shared class WrapperProbe {
         Stage(if clean { "token-removed" } else { "token-present" })
         if Fails("hung-session") || Fails("count-dispose") {
             StandaloneRuntimeProbe.SeedSession(process, serverId, token -> {
-                Stage("dispose")
-                if !Fails("hung-session") { return Task.CompletedTask }
+                if !Fails("hung-session") {
+                    Stage("dispose")
+                    return Task.CompletedTask
+                }
                 let completion = TaskCompletionSource()
                 let _ = token.UnsafeRegister((_) -> Stage("dispose-cancelled"), nil)
+                StageWhenReady("dispose", ref disposerReady)
                 return completion.Task
             })
         }

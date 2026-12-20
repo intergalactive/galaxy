@@ -115,6 +115,10 @@ internal shared class WrapperProbe {
     }
 
     internal func FinalizeHostAsync(runtime StandaloneRuntime, serverId uint32) Task[bool] {
+        if Fails("tcp-broken-stdout") {
+            Stage("tcp-before-host-finalize")
+            AwaitObserverRelease()
+        }
         if Fails("hung-host") || Fails("tcp-hung-host") {
             StageWhenReady("host-shutdown", ref finalizerReady)
             return TaskCompletionSource[bool]().Task
@@ -143,6 +147,17 @@ internal shared class WrapperProbe {
 
     internal func Stage(stage string) {
         lock gate { events?.WriteLine(stage) }
+    }
+
+    internal func BeforeTcpReadiness(port int32) {
+        if !Fails("tcp-broken-stdout") { return }
+        Stage("tcp-before-readiness")
+        Stage(port.ToString(CultureInfo.InvariantCulture))
+        AwaitObserverRelease()
+    }
+
+    private func AwaitObserverRelease() {
+        if observer!!.GetStream().ReadByte() != 1 { throw IOException("Expected the test observer to release the checkpoint.") }
     }
 
     internal func TcpCheckpoint(stage string) {

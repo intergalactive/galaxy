@@ -151,6 +151,32 @@ public class StandaloneTcpTests {
     }
 
     @Fact
+    public async func BrokenReadinessStdoutClosesListenerBeforeExit() Task {
+        using let dir = TestTempDirectory("tcp-broken-stdout")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let tcp = StdioChild.Start([]string{"--data-dir", data, "--port=0", "--test-wrapper-fault=tcp-broken-stdout"},
+            observe: true, drainStderr: false, connectionToken: nil)
+        let port = int32.Parse(await tcp.ReadStageValueAsync("tcp-before-readiness"), CultureInfo.InvariantCulture)
+        tcp.CloseOutput()
+        tcp.ReleaseObserverCheckpoint()
+
+        await tcp.ExpectStageAsync("tcp-before-host-finalize")
+        Assert.False(tcp.HasExited)
+        using let refused = TcpClient()
+        let error = await Assert.ThrowsAsync[SocketException](async () -> {
+            await refused.ConnectAsync(IPAddress.Loopback, port, tcp.Watchdog)
+        })
+        Assert.Equal(SocketError.ConnectionRefused, error.SocketErrorCode)
+        tcp.ReleaseObserverCheckpoint()
+
+        let prefix = "galaxy-runtime: " + InterfaceStrings.Format("S01-020", []StringSlot{StringSlot("error", "")})
+        let diagnostic = Assert.IsType[string](await tcp.ReadStderrLineAsync())
+        Assert.StartsWith(prefix, diagnostic, StringComparison.Ordinal)
+        Assert.True(diagnostic.Length > prefix.Length)
+        await tcp.AssertExitAsync(1, "")
+    }
+
+    @Fact
     public async func Connection129IsClosedWithoutBytes() Task {
         using let dir = TestTempDirectory("tcp-cap")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)

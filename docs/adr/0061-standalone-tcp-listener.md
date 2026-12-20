@@ -69,5 +69,7 @@ Port-zero startup, token isolation, capacity, slow writes and reply-driven
 shutdown are exercised with real loopback sockets. Faults and deadline
 checkpoints exist only in the test build. The write-deadline test injects
 a cancellable pending send rather than relying on OS socket buffer sizes.
+The readiness failure test closes the real redirected stdout reader and
+checks that the listener is closed before the child exits.
 If a peer exceeds its drain budget, the worker disconnects and returns;
 writer quiescence removes the tracked entry without another shutdown wait.

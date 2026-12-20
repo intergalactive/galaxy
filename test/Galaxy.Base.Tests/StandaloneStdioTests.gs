@@ -500,6 +500,8 @@ internal sealed class StdioChild : IDisposable {
 
     internal func CloseInput() { process.StandardInput.Close() }
 
+    internal func CloseOutput() { process.StandardOutput.Close() }
+
     internal func ReadStdoutLineAsync() ValueTask[string?] -> process.StandardOutput.ReadLineAsync(watchdog.Token)
 
     internal async func ReadUnframedAsync() Task[[]uint8] {
@@ -548,8 +550,10 @@ internal sealed class StdioChild : IDisposable {
 
     internal async func AssertDiagnosticLineAsync(id string, text string) Task {
         Assert.StartsWith("S01-", id)
-        Assert.Equal("galaxy-runtime: " + text, await process.StandardError.ReadLineAsync(watchdog.Token))
+        Assert.Equal("galaxy-runtime: " + text, await ReadStderrLineAsync())
     }
+
+    internal func ReadStderrLineAsync() ValueTask[string?] -> process.StandardError.ReadLineAsync(watchdog.Token)
 
     internal async func AssertExitAsync(code int32, diagnostic string) Task {
         await AssertExitCodeAsync(code)
@@ -584,6 +588,13 @@ internal sealed class StdioChild : IDisposable {
         Assert.Null(wanted)
     }
 
+    internal async func ReadStageValueAsync(wanted string) Task[string] {
+        await ExpectStageAsync(wanted)
+        return Assert.IsType[string](await ReadStageAsync(false))
+    }
+
+    internal func ReleaseObserverCheckpoint() { observer!!.GetStream().WriteByte(1) }
+
     private async func ReadStageAsync(expectEnd bool) Task[string?] {
         try {
             return await events!!.ReadLineAsync(watchdog.Token)
@@ -609,7 +620,7 @@ internal sealed class StdioChild : IDisposable {
     }
 
     internal func RequestSignal() {
-        if OperatingSystem.IsWindows() { observer!!.GetStream().WriteByte(1) }
+        if OperatingSystem.IsWindows() { ReleaseObserverCheckpoint() }
         else {
             Assert.Equal(0, if OperatingSystem.IsMacOS() { MacKill(Pid, 15) } else { LinuxKill(Pid, 15) })
         }

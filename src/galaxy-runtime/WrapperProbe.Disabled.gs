@@ -33,6 +33,7 @@ internal shared class WrapperProbe {
         runtime.HostShutdownAsync(serverId)
     internal func Stage(stage string) { }
     internal func HostStarted(process ProcessScope, serverId uint32) { }
+    internal func BeforeTcpReadiness(port int32) { }
     internal func TcpCheckpoint(stage string) { }
     internal func TcpConnectionCheckpoint(stage string, id int64) { }
     internal func TcpSendAsync(socket Socket, id int64, bytes ReadOnlyMemory[uint8], token CancellationToken) ValueTask[int32] ->

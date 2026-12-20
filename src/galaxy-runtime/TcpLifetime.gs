@@ -83,6 +83,7 @@ internal sealed class TcpLifetime {
         } catch (error Exception) {
             return WrapperDiagnostic("S01-016", "error", error.Message)
         }
+        WrapperProbe.BeforeTcpReadiness(bound.Port)
         try {
             using let stdout = StreamWriter(StandalonePlatform.OpenStdout(), UTF8Encoding(false, true))
             stdout.WriteLine(InterfaceStrings.Format(StringKeys.S01_001, 0,

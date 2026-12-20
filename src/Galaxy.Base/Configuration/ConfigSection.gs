@@ -19,6 +19,8 @@ public shared class ConfigurationProblemCodes {
     public const UnknownKey string = "unknown-key"
     public const UnsupportedRepoKey string = "unsupported-repo-key"
     public const InvalidValue string = "invalid-value"
+    public const UnreadableFile string = "unreadable-file"
+    public const OversizedFile string = "oversized-file"
 }
 
 public data class ConfigurationProblem(Code string, Source string, Path string, Key string?,

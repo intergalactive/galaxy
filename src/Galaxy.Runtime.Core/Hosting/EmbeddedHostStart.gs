@@ -113,8 +113,10 @@ internal shared class EmbeddedHostStart {
         let environment = EnvironmentSnapshot.Create(processEnvironment, overrides, windows, duplicateKeys.Add)
         let data = launch.DataDirectory!!
         let logDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(launch.LogDirectory ?? Path.Combine(data, "logs")))
+        let settings = process.PrepareSettings(launch)
+        let level = RuntimeLogLevels.Resolve(launch.ExplicitLogLevel, settings.Snapshot.Get("logLevel")?.GetString())
         let logging = process.Logging
-        let staged = StagedHostLogging(launch.LogLevel)
+        let staged = StagedHostLogging(level)
         try {
             let _ = logging.TryStageStderr(staged, stderr)
             for key in duplicateKeys {
@@ -122,7 +124,7 @@ internal shared class EmbeddedHostStart {
                 logging.EnqueueStartupWarning(staged,
                     "Warning: Duplicate process environment key '$safeKey'; keeping the ordinal-first spelling.")
             }
-            if (options & FileLoggingOption) != 0U && launch.LogLevel != RuntimeLogLevel.None {
+            if (options & FileLoggingOption) != 0U && level != RuntimeLogLevel.None {
                 try {
                     if !logging.TryStageFile(staged, data, logDirectory, knobs, clock, createDirectory: false) {
                         throw InvalidOperationException("The process file logger is already configured.")
@@ -132,11 +134,11 @@ internal shared class EmbeddedHostStart {
                 }
             }
             let instanceId = Guid.NewGuid()
-            let config = LaunchConfiguration(data, launch.ConfigSources, proxyMode: launch.ProxyMode, logLevel: launch.LogLevel,
+            let config = LaunchConfiguration(data, launch.ConfigSources, proxyMode: launch.ProxyMode, logLevel: level,
                 logDirectory: logDirectory, offline: launch.Offline, offlineAllowedHosts: launch.OfflineAllowedHosts,
                 fileLoggingEnabled: staged.File != nil)
             return process.OpenEngine(config, clock: clock, environment: environment, runtimeInstanceId: instanceId,
-                hostLogging: staged).ServerId
+                hostLogging: staged, prepared: settings).ServerId
         } catch (Exception) {
             let cleanup = logging.AbortHostLoggingAsync(staged)
             cleanup.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> {

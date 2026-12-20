@@ -1,6 +1,9 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Contracts
+import System
 import System.Collections.Generic
+import System.Text.Json
 
 // Each feature owns a distinct contract, even before its operations land.
 public interface IFeatureHook {
@@ -46,4 +49,11 @@ public interface IMaterializedPluginInstaller : IFeatureHook { }
 public interface IModelList : IFeatureHook { }
 public interface IAhpLauncher : IFeatureHook { }
 public interface ICatalogReader : IFeatureHook { }
-public interface IDiscoveryManagedSettingsProvider : IFeatureHook { }
+public interface IDiscoveryManagedSettingsProvider : IFeatureHook {
+    func ReadSettings() (JsonElement?, IReadOnlyList[ManagedPolicySource]);
+}
+
+public interface IRepositorySettingsReader : IFeatureHook {
+    // Missing files return nil. Read at most maximumBytes + 1 bytes, including the oversize sentinel.
+    func ReadSettings(path string, maximumBytes int32) ReadOnlyMemory[uint8]?;
+}

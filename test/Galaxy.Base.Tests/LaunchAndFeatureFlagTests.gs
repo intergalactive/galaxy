@@ -16,8 +16,9 @@ public class LaunchAndFeatureFlagTests {
     @Fact
     public func ConfigurationAndFlagsDoNotComeFromTheEnvironment() {
         let names = []string{"GALAXY_HOME", "GALAXY_RUNTIME_PATH", "GALAXY_ENABLED_FEATURE_FLAGS",
-                             "GALAXY_NO_UPDATE_CHECK", "ANTHROPIC_API_KEY", "GALAXY_FEATURE_FLAGS", "TOOL_SEARCH"}
-        let values = []string{"ignored-home", "ignored-runtime", "MCP_SKILLS", "1", "synthetic-key", "MCP_APPS", "true"}
+                             "GALAXY_NO_UPDATE_CHECK", "ANTHROPIC_API_KEY", "GALAXY_FEATURE_FLAGS", "TOOL_SEARCH",
+                             "GITHUB_COPILOT_PROVIDER", "CLAUDE_AGENT_PROVIDER"}
+        let values = []string{"ignored-home", "ignored-runtime", "MCP_SKILLS", "1", "synthetic-key", "MCP_APPS", "true", "true", "true"}
         let saved = List[string?]()
         for name in names {
             saved.Add(Environment.GetEnvironmentVariable(name))

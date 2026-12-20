@@ -6,6 +6,7 @@ import Galaxy.Base.Ids
 import Galaxy.Base.Protocol
 import System
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.IO
 import System.Linq
 import System.Runtime.ExceptionServices
@@ -26,6 +27,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     private let launchConfiguration SetOnce[LaunchConfiguration] = SetOnce[LaunchConfiguration]()
     internal prop LaunchConfiguration LaunchConfiguration -> launchConfiguration.Value
     internal let ProviderGates ProviderGates
+    internal let RuntimeSettings SettingsSnapshot
+    internal let ManagedPolicySources ImmutableArray[(string?, string)]
+    private let settingsResolution SettingsResolution
     internal let Clock TimeProvider
     internal let HostEvents EngineHostEvents
     internal let Router NativeRouter
@@ -69,7 +73,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal init(process ProcessScope, launch LaunchConfiguration, providerGates ProviderGates, router NativeRouter,
                   servers IdTable[EngineScope], hosts IdTable[EngineScope], clock TimeProvider,
                   captureHostLogs bool, requestHooks RequestPipelineHooks?, queries ServerQueries?,
-                  environment EnvironmentSnapshot?, runtimeInstanceId Guid, hostLogging StagedHostLogging?) {
+                  environment EnvironmentSnapshot?, runtimeInstanceId Guid, hostLogging StagedHostLogging?,
+                  settingsResolution SettingsResolution, runtimeSettings SettingsSnapshot,
+                  policySources ImmutableArray[(string?, string)]) {
         Process = process
         SetLaunchConfiguration(launch)
         RuntimeInstanceId = runtimeInstanceId
@@ -85,6 +91,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         if environment != nil { Environment.SetOrThrow(environment) }
         this.hostLogging = hostLogging
         ProviderGates = providerGates
+        this.settingsResolution = settingsResolution
+        RuntimeSettings = runtimeSettings
+        ManagedPolicySources = policySources
         Clock = clock
         Router = router
         Queries = queries
@@ -178,8 +187,21 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                               overrides IReadOnlyDictionary[string, bool]? = nil, owner ConnectionScope? = nil,
                               mirroredState JsonElement = default(JsonElement), localContext LocalSessionContext? = nil,
                               publicId string? = nil, nativeId string? = nil,
-                              disposeResource Func[SessionShutdownKind, CancellationToken, Task]? = nil) SessionScope {
-        let flags = FeatureFlagResolver.ResolveSession(ProviderGates, isExperimentalMode, hostBase, settings, overrides)
+                              disposeResource Func[SessionShutdownKind, CancellationToken, Task]? = nil,
+                              cwd string? = nil, enableConfigDiscovery bool = false, trusted bool = false,
+                              includeClaudeSettings bool = true, clientManagedSettings JsonElement? = nil,
+                              enforceManagedModelDefaults bool = false, settingsOptions JsonElement? = nil) SessionScope {
+        let reader = Process.FeatureHooks.RepositorySettingsReader.Lookup()
+        var read Func[string, int32, ReadOnlyMemory[uint8]?]? = nil
+        if !reader.IsCompiledOut { read = reader.Provider.ReadSettings }
+        let repo = RepositorySettingsResolver.Resolve(cwd, enableConfigDiscovery, trusted, read, includeClaudeSettings)
+        let resolved = if !enableConfigDiscovery && clientManagedSettings == nil && !enforceManagedModelDefaults && settingsOptions == nil {
+            RuntimeSettings
+        } else {
+            settingsResolution.Resolve(repo, settingsOptions, clientManagedSettings, enforceManagedModelDefaults)
+        }
+        let flags = FeatureFlagResolver.ResolveSession(ProviderGates, isExperimentalMode, hostBase,
+            FeatureFlagResolver.CombineSettings(resolved, settings), overrides)
         let id = publicId ?? nativeId ?? Guid.NewGuid().ToString("D")
         lock SessionGate {
             if closed {
@@ -196,7 +218,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             if FindSessionLocked(id) != nil {
                 throw InvalidOperationException("The session id is already active.")
             }
-            let session = SessionScope(this, flags, caller, mirroredState, localContext, id, nativeId ?? id, disposeResource)
+            let session = SessionScope(this, flags, caller, mirroredState, localContext, id, nativeId ?? id, disposeResource, resolved, repo)
             let _ = sessions.Add(session)
             if IsSessionLiveLocked(session) {
                 publicSessions.Add(id, session)

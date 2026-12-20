@@ -1,8 +1,10 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Base.Configuration
 import System
 import System.Collections.Generic
 import System.Collections.Immutable
+import System.Text.Json
 
 internal sealed class ProviderGates {
     internal let GitHubCopilot bool
@@ -53,6 +55,50 @@ internal sealed class SessionFeatureFlags {
 internal shared class FeatureFlagResolver {
     private const GitHub string = "GITHUB_COPILOT_PROVIDER"
     private const Claude string = "CLAUDE_AGENT_PROVIDER"
+
+    internal func CombineSettings(settings SettingsSnapshot, overlay IReadOnlyDictionary[string, bool]?) IReadOnlyDictionary[string, bool] {
+        let flags = ImmutableDictionary.CreateBuilder[string, bool](StringComparer.Ordinal)
+        let memory = Nested(settings.Get("memory"), "enabled")
+        if IsBoolean(memory) { flags["galaxy-feature-agentic-memory-disabled"] = !memory.GetBoolean() }
+        let search = settings.Get("toolSearch") ?? default(JsonElement)
+        if IsBoolean(search) {
+            flags["TOOL_SEARCH"] = search.GetBoolean()
+            flags["TOOL_SEARCH_DISABLED"] = !search.GetBoolean()
+        }
+        let context = settings.Get("contextManagementTools") ?? default(JsonElement)
+        if IsBoolean(context) { flags["CONTEXT_MANAGEMENT_TOOLS"] = context.GetBoolean() }
+        let subagents = Nested(settings.Get("subagents"), "contextManagementTools")
+        if IsBoolean(subagents) { flags["CONTEXT_MANAGEMENT_TOOLS_SUBAGENTS"] = subagents.GetBoolean() }
+        let enabled = settings.Get("enabledFeatureFlags")
+        if enabled?.ValueKind == JsonValueKind.Object {
+            Apply(flags, ReadSettingsFlags(enabled.Value), true)
+        }
+        Apply(flags, overlay, true)
+        return flags.ToImmutable()
+    }
+
+    internal func NormalizeSettingsFlags(layer JsonElement) JsonElement {
+        let canonical = ImmutableDictionary.CreateBuilder[string, bool](StringComparer.Ordinal)
+        Apply(canonical, ReadSettingsFlags(layer), true)
+        let entries = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
+        let disabled = JsonElement.Parse("false")
+        for flag in canonical { entries.Add(flag.Key, if flag.Value { SettingsMerge.True } else { disabled }) }
+        return SettingsInput.EncodeObject(entries)
+    }
+
+    private func ReadSettingsFlags(layer JsonElement) IReadOnlyDictionary[string, bool] {
+        let entries = Dictionary[string, bool](StringComparer.Ordinal)
+        for entry in layer.EnumerateObject() {
+            if IsBoolean(entry.Value) { entries[entry.Name] = entry.Value.GetBoolean() }
+        }
+        return entries
+    }
+
+    private func IsBoolean(value JsonElement) bool ->
+        value.ValueKind is JsonValueKind.True or JsonValueKind.False
+
+    private func Nested(value JsonElement?, key string) JsonElement ->
+        if value?.ValueKind == JsonValueKind.Object && value.Value.TryGetProperty(key, out let field) { field } else { default(JsonElement) }
 
     internal func ResolveProviderGates(settings IReadOnlyDictionary[string, bool]?) ProviderGates {
         let values = Defaults(false)

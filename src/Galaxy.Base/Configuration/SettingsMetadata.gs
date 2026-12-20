@@ -161,6 +161,7 @@ internal sealed class SettingsMetadata {
 
 internal shared class SettingsRegistry {
     internal let Product SettingsMetadata = SettingsMetadata(ProductLeaves(), [](string, string, bool){
+        ("memory", SettingsStrings.Description("memory"), true),
         ("telemetry", SettingsStrings.Description("telemetry"), false),
         ("telemetry.capture", SettingsStrings.Description("telemetry.capture"), false),
         ("telemetry.headersProvider", SettingsStrings.Description("telemetry.headersProvider"), false)

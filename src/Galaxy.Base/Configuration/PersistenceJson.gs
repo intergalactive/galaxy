@@ -7,6 +7,12 @@ import System.Text
 import System.Text.Json
 
 internal shared class PersistenceJson {
+    internal func WithoutBom(raw ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] ->
+        if raw.Length >= 3 && raw.Span[0] == 0xEF && raw.Span[1] == 0xBB && raw.Span[2] == 0xBF { raw.Slice(3) } else { raw }
+
+    internal func ParseJsonc(payload ReadOnlyMemory[uint8]) JsonDocument ->
+        JsonDocument.Parse(payload, JsonDocumentOptions{CommentHandling: JsonCommentHandling.Skip, AllowTrailingCommas: true})
+
     internal func Encode(values OrderedDictionary[string, JsonElement]) []uint8 {
         let output = StringBuilder()
         WriteObject(output, values, 0)
@@ -113,7 +119,7 @@ internal shared class PersistenceJson {
         let _ = output.Append('\n').Append(' ', 2 * depth)
     }
 
-    private func DecodeString(value JsonElement) string {
+    internal func DecodeString(value JsonElement) string {
         try {
             return value.GetString()!!
         } catch (InvalidOperationException) {

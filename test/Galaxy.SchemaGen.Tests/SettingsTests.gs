@@ -173,6 +173,7 @@ public class SettingsTests {
     @InlineData("{\"LOG-LEVEL\":\"warning\",\"PROXYMODE\":\"ambient\",\"proxy_kerberosService-PRINCIPAL\":\"SPN\"}", true)
     @InlineData("{\"telemetry\":{\"CAPTURE\":{\"tool-output\":true,\"other\":2},\"HEADERS-PROVIDER\":{\"path\":\"command\",\"args\":[\"x\"],\"REFRESH_INTERVAL_MS\":1200}}}", true)
     @InlineData("{\"ENABLED-FEATURE-FLAGS\":{\"FLAG_Name\":false},\"log_level\\n\":12}", true)
+    @InlineData("{\"MEMORY\":false}", true)
     @InlineData("{\"logLevel\":\"verbose\"}", false)
     @InlineData("{\"logLevel\":{\"\\ud800\":1}}", false)
     @InlineData("{\"log-level\":0,\"logLevel\":\"info\"}", false)
@@ -182,6 +183,7 @@ public class SettingsTests {
     @InlineData("{\"TELEMETRY\":{\"HEADERS_PROVIDER\":{\"args\":[\"valid\",42]}}}", false)
     @InlineData("{\"telemetry\":{\"headersProvider\":{\"refreshIntervalMs\":1.5}}}", false)
     @InlineData("{\"telemetry\":[],\"$$schema\":false}", false)
+    @InlineData("{\"memory\":\"false\"}", false)
     public async func CommittedSchemaAndLoaderAgreeOnShapes(input string, accepted bool) Task {
         using let dir = TestTempDirectory()
         let path = dir.ChildPath("settings.json")

@@ -75,6 +75,7 @@ public class SeamRegistryTests {
         CompiledOut("AhpLauncher", registry.AhpLauncher.Lookup())
         CompiledOut("CatalogReader", registry.CatalogReader.Lookup())
         CompiledOut("DiscoveryManagedSettingsProvider", registry.DiscoveryManagedSettingsProvider.Lookup())
+        CompiledOut("RepositorySettingsReader", registry.RepositorySettingsReader.Lookup())
     }
 
     private func CompiledOut[T](name string, result SeamLookupResult[T]) {

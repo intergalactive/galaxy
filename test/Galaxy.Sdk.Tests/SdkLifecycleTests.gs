@@ -535,15 +535,161 @@ public class SdkLifecycleTests {
         Assert.True(stop.IsCancellationRequested)
         let error = await Assert.ThrowsAsync[GalaxyStartupException](() -> client.StartAsync())
         Assert.Equal(InterfaceStrings.Format(StringKeys.S16_009), error.Message)
-        let force = client.ForceStopAsync()
         await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}")
         Assert.Null(await peer.ReadAsync())
         Assert.False(stopping.IsCompleted)
         peer.Exit(0)
         Assert.Empty(await stopping)
-        await force
         Assert.Equal(0, peer.Kills)
         Assert.Equal(GalaxyClientState.Disconnected, client.State)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func ForceStopEscalatesDuringGracefulWait(afterReply bool) Task {
+        using let data = SdkPrivateDirectory()
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(5))
+        let peer = LifecyclePeer(survivesKill: true)
+        let clock = LifecycleClock(SdkTimeouts.RuntimeShutdownMilliseconds)
+        let client = Client(data, peer, clock)
+        await ConnectAsync(client, peer)
+        let stop = client.StopAsync()
+        let request = (await peer.ReadAsync().AsTask().WaitAsync(deadline.Token))!!
+        Assert.Equal("runtime.shutdown", request.GetProperty("method").GetString())
+        let writes = peer.Stdin.Writes
+        await clock.Armed.Task.WaitAsync(deadline.Token)
+        if afterReply {
+            await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}")
+            Assert.Null(await peer.ReadAsync().AsTask().WaitAsync(deadline.Token))
+            await clock.BothArmed.Task.WaitAsync(deadline.Token)
+        }
+
+        let force = client.ForceStopAsync()
+        await (afterReply ? clock.ThirdArmed.Task : clock.BothArmed.Task).WaitAsync(deadline.Token)
+        Assert.Equal(1, peer.Kills)
+        Assert.True(peer.Forced)
+        Assert.False(stop.IsCompleted)
+        Assert.False(force.IsCompleted)
+        peer.Exit(137)
+        Assert.Empty(await stop.WaitAsync(deadline.Token))
+        await force.WaitAsync(deadline.Token)
+        Assert.Equal(writes, peer.Stdin.Writes)
+        Assert.Equal(1, peer.Kills)
+    }
+
+    @Fact
+    public async func ForceStopBeforeGracefulCommitStillTerminatesSurvivingChild() Task {
+        using let data = SdkPrivateDirectory()
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        let resume = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let committing = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let peer = LifecyclePeer(survivesKill: true)
+        let clock = LifecycleClock(SdkTimeouts.ProcessExitMilliseconds)
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, clock, spawn: () -> peer,
+            beforeStopCommit: () -> {
+                let _ = committing.TrySetResult(true)
+                return resume.Task
+            })
+        await ConnectAsync(client, peer)
+        let stop = client.StopAsync()
+        try {
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(deadline.Token))!!
+            Assert.Equal("runtime.shutdown", request.GetProperty("method").GetString())
+            await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}")
+            await clock.BothArmed.Task.WaitAsync(deadline.Token)
+            clock.Advance(SdkTimeouts.ProcessExitMilliseconds)
+            await clock.ThirdArmed.Task.WaitAsync(deadline.Token)
+            clock.Advance(SdkTimeouts.KilledProcessExitMilliseconds)
+            await committing.Task.WaitAsync(deadline.Token)
+            Assert.Equal(1, peer.Kills)
+            Assert.False(peer.Forced)
+
+            let force = client.ForceStopAsync()
+            Assert.False(force.IsCompleted)
+            let _ = resume.TrySetResult(true)
+            let error = await Assert.ThrowsAsync[TimeoutException](() -> force.WaitAsync(deadline.Token))
+            Assert.Same(error, Assert.Single(await stop.WaitAsync(deadline.Token)))
+            Assert.Equal(2, peer.Kills)
+            Assert.True(peer.Forced)
+            Assert.True(peer.Exited.Task.IsCompletedSuccessfully)
+        } finally { let _ = resume.TrySetResult(true) }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func ForceStopEscalatesWhileWaitingForSoftTerminationOrStderr(waitingForStderr bool) Task {
+        using let data = SdkPrivateDirectory()
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        let eof = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let stderr = PumpStream(blockRead: false, eof: eof.Task)
+        let peer = LifecyclePeer(survivesKill: true, stderr: stderr)
+        let clock = LifecycleClock(SdkTimeouts.RuntimeShutdownMilliseconds, watchStderr: true)
+        let client = Client(data, peer, clock)
+        await ConnectAsync(client, peer)
+        let stop = client.StopAsync()
+        try {
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(deadline.Token))!!
+            Assert.Equal("runtime.shutdown", request.GetProperty("method").GetString())
+            await clock.Armed.Task.WaitAsync(deadline.Token)
+            clock.Advance(SdkTimeouts.RuntimeShutdownMilliseconds)
+            await clock.BothArmed.Task.WaitAsync(deadline.Token)
+            clock.Advance(SdkTimeouts.ProcessExitMilliseconds)
+            await clock.ThirdArmed.Task.WaitAsync(deadline.Token)
+            if waitingForStderr {
+                clock.Advance(SdkTimeouts.KilledProcessExitMilliseconds)
+                await clock.StderrArmed.Task.WaitAsync(deadline.Token)
+                await stderr.ReadEntered.Task.WaitAsync(deadline.Token)
+            }
+            Assert.Equal(1, peer.Kills)
+            Assert.False(peer.Forced)
+            Assert.False(peer.Exited.Task.IsCompleted)
+
+            let force = client.ForceStopAsync()
+            let joined = client.StopAsync()
+            let _ = await peer.Exited.Task.WaitAsync(deadline.Token)
+            Assert.Equal(2, peer.Kills)
+            Assert.True(peer.Forced)
+            Assert.False(stop.IsCompleted)
+            Assert.False(joined.IsCompleted)
+            Assert.False(force.IsCompleted)
+
+            let _ = eof.TrySetResult(true)
+            let errors = await stop.WaitAsync(deadline.Token)
+            Assert.Equal(waitingForStderr ? 2 : 1, errors.Count)
+            Assert.Contains("runtime.shutdown", errors[0].Message)
+            Assert.Same(errors, await joined.WaitAsync(deadline.Token))
+            let first = await Assert.ThrowsAsync[TimeoutException](() -> force.WaitAsync(deadline.Token))
+            Assert.Same(errors[0], first)
+            Assert.Equal(2, peer.Kills)
+        } finally { let _ = eof.TrySetResult(true) }
+    }
+
+    @Fact
+    public async func GracefulStopJoinsForcedStopAndReturnsItsErrorsWithoutSendingRpc() Task {
+        using let data = SdkPrivateDirectory()
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(5))
+        let peer = LifecyclePeer(survivesKill: true)
+        let clock = LifecycleClock(SdkTimeouts.KilledProcessExitMilliseconds)
+        let client = Client(data, peer, clock)
+        await ConnectAsync(client, peer)
+        let writes = peer.Stdin.Writes
+        let force = client.ForceStopAsync()
+        await clock.Armed.Task.WaitAsync(deadline.Token)
+        let stop = client.StopAsync()
+        let another = client.StopAsync()
+        Assert.False(stop.IsCompleted)
+        Assert.False(another.IsCompleted)
+        Assert.False(force.IsCompleted)
+        clock.Advance(SdkTimeouts.KilledProcessExitMilliseconds)
+        let error = await Assert.ThrowsAsync[TimeoutException](() -> force.WaitAsync(deadline.Token))
+        let errors = await stop.WaitAsync(deadline.Token)
+        Assert.Same(error, Assert.Single(errors))
+        Assert.Same(errors, await another.WaitAsync(deadline.Token))
+        Assert.Equal(writes, peer.Stdin.Writes)
+        Assert.Equal(1, peer.Kills)
+        await client.ForceStopAsync().WaitAsync(deadline.Token)
     }
 
     @Fact
@@ -690,6 +836,32 @@ public class SdkLifecycleTests {
         let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> client.CallAsync("ping"))
         Assert.Equal(writesBeforeLoss + 1, peer.Stdin.Writes)
         Assert.Empty(await client.StopAsync())
+    }
+
+    @Fact
+    public async func EscalationPreservesWriteLossClaimedBeforeRecording() Task {
+        using let data = SdkPrivateDirectory()
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        using let resume = ManualResetEventSlim(false)
+        let claimed = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let peer = LifecyclePeer()
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, ManualTimeProvider(), spawn: () -> peer,
+            beforeRecordWriteLoss: () -> {
+                let _ = claimed.TrySetResult(true)
+                resume.Wait(deadline.Token)
+            })
+        await ConnectAsync(client, peer)
+        peer.Stdin.BreakPipe()
+        let stop = client.StopAsync()
+        try {
+            await claimed.Task.WaitAsync(deadline.Token)
+            let force = client.ForceStopAsync()
+            Assert.False(force.IsCompleted)
+            resume.Set()
+            let error = await Assert.ThrowsAsync[SdkTransportWriteException](() -> force.WaitAsync(deadline.Token))
+            Assert.IsType[IOException](error.InnerException)
+            Assert.Same(error, Assert.Single(await stop.WaitAsync(deadline.Token)))
+        } finally { resume.Set() }
     }
 
     @Fact

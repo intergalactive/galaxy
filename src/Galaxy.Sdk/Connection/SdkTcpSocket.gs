@@ -9,11 +9,12 @@ internal shared class SdkTcpSocket {
     internal func Connect(socket Socket, host string, port int32) Task ->
         SocketTaskExtensions.ConnectAsync(socket, host, port)
 
-    internal async func CloseAsync(socket Socket, engine Task, exit Task, clock TimeProvider) Task {
+    internal async func CloseAsync(socket Socket, engine Task, exit Task, clock TimeProvider, escalation CancellationToken) Task {
         let failure = await SdkClientConnection.CaptureFailureAsync(
-            WaitForCloseAsync(socket, engine, exit, clock)).ConfigureAwait(false)
+            WaitForCloseAsync(socket, engine, exit, clock, escalation)).ConfigureAwait(false)
         socket.Dispose()
-        if !IsPeerReset(failure?.SourceException) { failure?.Throw() }
+        let error = failure?.SourceException
+        if !IsPeerReset(error) && !SdkClientConnection.IsStopEscalation(error, escalation) { failure?.Throw() }
     }
 
     internal func IsPeerReset(error Exception?) bool {
@@ -27,12 +28,12 @@ internal shared class SdkTcpSocket {
         return false
     }
 
-    private async func WaitForCloseAsync(socket Socket, engine Task, exit Task, clock TimeProvider) Task {
-        if exit.IsCompleted || !HalfClose(socket) { return }
+    private async func WaitForCloseAsync(socket Socket, engine Task, exit Task, clock TimeProvider, escalation CancellationToken) Task {
+        if escalation.IsCancellationRequested || exit.IsCompleted || !HalfClose(socket) { return }
         let drain = DrainAsync(socket, engine)
         SdkClientConnection.Observe(drain)
         await WaitForSignalAsync(Task.WhenAny(drain, exit),
-            TimeSpan.FromMilliseconds(SdkTimeouts.SocketCloseMilliseconds), clock, CancellationToken.None).ConfigureAwait(false)
+            TimeSpan.FromMilliseconds(SdkTimeouts.SocketCloseMilliseconds), clock, escalation).ConfigureAwait(false)
         if drain.IsCompleted { await drain.ConfigureAwait(false) }
     }
 

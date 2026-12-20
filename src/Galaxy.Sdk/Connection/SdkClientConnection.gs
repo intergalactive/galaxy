@@ -221,11 +221,11 @@ internal class SdkClientConnection {
         }
     }
 
-    internal func ClaimStop(graceful bool = false) SdkConnectionStop {
+    internal func ClaimStop(graceful bool = false, escalation SdkStopEscalation? = nil) SdkConnectionStop {
         lock stopGate {
             let current = stopAttempt
             if current != nil && !current.Completion.IsCompleted { return current }
-            let next = SdkConnectionStop(() -> StopAttemptAsync(graceful))
+            let next = SdkConnectionStop(() -> StopAttemptAsync(graceful, escalation))
             stopAttempt = next
             return next
         }
@@ -279,59 +279,84 @@ internal class SdkClientConnection {
         }
     }
 
-    private async func KillAndWaitAsync(force bool, errors List[Exception]) Task {
+    internal func HardTerminateChildAsync(errors List[Exception]) Task -> KillAndWaitAsync(true, errors)
+
+    private async func KillAndWaitAsync(force bool, errors List[Exception], escalation CancellationToken = default(CancellationToken)) Task {
         if !HasLiveChild { return }
         try { child!!.Kill(force) }
         catch (error Exception) { errors.Add(error) }
-        let failure = await WaitForExitAsync(SdkTimeouts.KilledProcessExitMilliseconds).ConfigureAwait(false)
+        let failure = await WaitForExitAsync(SdkTimeouts.KilledProcessExitMilliseconds, escalation).ConfigureAwait(false)
         if failure is TimeoutException {
             errors.Add(TimeoutException("The runtime did not exit after termination was requested.", failure))
         } else if failure != nil { errors.Add(failure) }
     }
 
-    private async func WaitForExitAsync(milliseconds int32) Task[Exception?] {
-        let failure = await CaptureFailureAsync(Exit.WaitAsync(TimeSpan.FromMilliseconds(milliseconds), clock)).ConfigureAwait(false)
-        return failure == nil || HasExited ? nil : failure.SourceException
+    private async func WaitForExitAsync(milliseconds int32, escalation CancellationToken) Task[Exception?] {
+        let failure = await CaptureFailureAsync(Exit.WaitAsync(TimeSpan.FromMilliseconds(milliseconds), clock, escalation)).ConfigureAwait(false)
+        let error = failure?.SourceException
+        return error == nil || IsStopEscalation(error, escalation) || HasExited ? nil : error
     }
 
-    private async func StopAttemptAsync(graceful bool) Task[IReadOnlyList[Exception]] {
+    private async func StopAttemptAsync(graceful bool, escalation SdkStopEscalation?) Task[IReadOnlyList[Exception]] {
         let errors = List[Exception]()
         let closeTransport = !rpcStopped
         if closeTransport {
-            if graceful { await CloseGracefullyAsync(errors).ConfigureAwait(false) }
+            if graceful && escalation?.Requested != true { await CloseGracefullyAsync(errors, escalation).ConfigureAwait(false) }
             else {
                 TryCloseRpc(errors)
                 socket?.Dispose()
             }
         }
-        await KillAndWaitAsync(!graceful, errors).ConfigureAwait(false)
-        if closeTransport {
-            AddFailure(errors, await CaptureFailureAsync(cleanup.Value).ConfigureAwait(false))
-            // A claimed write loss publishes termination only after recording the error.
-            if rpc?.ClosedError is SdkTransportWriteException { let _ = await Rpc.Termination.ConfigureAwait(false) }
-        }
+        let force = !graceful || escalation?.TryClaim() == true
+        await KillAndWaitAsync(force, errors, force ? CancellationToken.None : escalation?.Token ?? CancellationToken.None).ConfigureAwait(false)
+        await FinishStopAsync(closeTransport ? cleanup.Value : Task.CompletedTask, force, errors, escalation).ConfigureAwait(false)
         return errors.AsReadOnly()
     }
 
-    private async func CloseGracefullyAsync(errors List[Exception]) Task {
-        if HasLiveChild && rpc?.Termination.IsCompleted == false {
-            let failure = await CaptureFailureAsync(
-                Rpc.CallAsync("runtime.shutdown", nil, CancellationToken.None, SdkTimeouts.RuntimeShutdownMilliseconds))
-                .ConfigureAwait(false)
-            if socket == nil || !SdkTcpSocket.IsPeerReset(failure?.SourceException) { AddFailure(errors, failure) }
+    private async func FinishStopAsync(transportCleanup Task, force bool, errors List[Exception], escalation SdkStopEscalation?) Task {
+        // A surviving child must still be force-stoppable while the stderr drain is active.
+        if !force && HasLiveChild && escalation?.Requested != true {
+            let _ = await CaptureFailureAsync(transportCleanup.WaitAsync(
+                Timeout.InfiniteTimeSpan, clock, escalation?.Token ?? CancellationToken.None)).ConfigureAwait(false)
+        }
+        if !force && escalation?.TryClaim() == true { await KillAndWaitAsync(true, errors).ConfigureAwait(false) }
+        AddFailure(errors, await CaptureFailureAsync(transportCleanup).ConfigureAwait(false))
+    }
+
+    private async func CloseGracefullyAsync(errors List[Exception], escalation SdkStopEscalation?) Task {
+        let signal = escalation?.Token ?? CancellationToken.None
+        if escalation?.Requested != true && HasLiveChild && rpc?.Termination.IsCompleted == false {
+            let failure = await WaitForShutdownAsync(escalation).ConfigureAwait(false)
+            let error = failure?.SourceException
+            if !IsStopEscalation(error, signal) && (socket == nil || !SdkTcpSocket.IsPeerReset(error)) {
+                AddFailure(errors, failure)
+            }
         }
         TryCloseRpc(errors)
+        if escalation?.Requested == true {
+            socket?.Dispose()
+            return
+        }
         try { if socket == nil { child?.Input.Dispose() } }
         catch (error Exception) { errors.Add(error) }
         if let connection = socket {
             if !HasExited {
-                AddFailure(errors, await CaptureFailureAsync(SdkTcpSocket.CloseAsync(connection, engine, Exit, clock)).ConfigureAwait(false))
+                AddFailure(errors, await CaptureFailureAsync(
+                    SdkTcpSocket.CloseAsync(connection, engine, Exit, clock, signal)).ConfigureAwait(false))
             } else { connection.Dispose() }
         }
-        if HasLiveChild {
-            let failure = await WaitForExitAsync(SdkTimeouts.ProcessExitMilliseconds).ConfigureAwait(false)
+        if escalation?.Requested != true && HasLiveChild {
+            let failure = await WaitForExitAsync(SdkTimeouts.ProcessExitMilliseconds, signal).ConfigureAwait(false)
             if failure != nil && !(failure is TimeoutException) { errors.Add(failure) }
         }
+    }
+
+    private func WaitForShutdownAsync(escalation SdkStopEscalation?) Task[ExceptionDispatchInfo?] {
+        let call = Rpc.CallAsync("runtime.shutdown", nil, CancellationToken.None, SdkTimeouts.RuntimeShutdownMilliseconds,
+            escalation: escalation)
+        Observe(call)
+        // Drop the request before admission or stop waiting for its reply; never send a cancellation frame.
+        return CaptureFailureAsync(call.WaitAsync(Timeout.InfiniteTimeSpan, clock, escalation?.Token ?? CancellationToken.None))
     }
 
     private func AddFailure(errors List[Exception], failure ExceptionDispatchInfo?) {
@@ -352,6 +377,8 @@ internal class SdkClientConnection {
             Observe(Exit)
         }
         Observe(engine)
+        // A claimed write loss publishes termination only after recording the error.
+        if rpc?.ClosedError is SdkTransportWriteException { let _ = await Rpc.Termination.ConfigureAwait(false) }
         failure?.Throw()
     }
 
@@ -366,6 +393,10 @@ internal class SdkClientConnection {
 
     shared {
         private let neverExited Task[SdkObservedExit] = TaskCompletionSource[SdkObservedExit]().Task
+
+        internal func IsStopEscalation(error Exception?, token CancellationToken) bool {
+            return token.CanBeCanceled && error is OperationCanceledException cancelled && cancelled.CancellationToken == token
+        }
 
         internal async func CaptureFailureAsync(task Task) Task[ExceptionDispatchInfo?] {
             try { await task.ConfigureAwait(false) }

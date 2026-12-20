@@ -13,15 +13,16 @@ internal interface ISdkStopSession {
 
 internal shared class SdkSessionShutdown {
     internal async func DetachAsync(sessions IReadOnlyList[ISdkStopSession], clock TimeProvider,
-                                   isClosed Func[bool]) Task[IReadOnlyList[Exception]] {
-        if sessions.Count == 0 || isClosed.Invoke() { return Array.Empty[Exception]() }
-        let deadline = CancellationTokenSource()
+                                   isClosed Func[bool], escalation CancellationToken = default(CancellationToken)) Task[IReadOnlyList[Exception]] {
+        if sessions.Count == 0 || escalation.IsCancellationRequested || isClosed.Invoke() { return Array.Empty[Exception]() }
+        let deadline = escalation.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(escalation) : CancellationTokenSource()
         let timer = clock.CreateTimer(_ -> {
             try { deadline.Cancel() }
             catch (ObjectDisposedException) { }
             catch (AggregateException) { }
         }, nil, TimeSpan.FromMilliseconds(SdkTimeouts.DetachBudgetMilliseconds), Timeout.InfiniteTimeSpan)
-        return await ReleaseDeadlineAsync(DetachSessionsAsync(sessions, clock, isClosed, deadline.Token), deadline, timer)
+        let ended Func[bool] = () -> escalation.IsCancellationRequested || isClosed.Invoke()
+        return await ReleaseDeadlineAsync(DetachSessionsAsync(sessions, clock, ended, deadline.Token), deadline, timer)
             .ConfigureAwait(false)
     }
 

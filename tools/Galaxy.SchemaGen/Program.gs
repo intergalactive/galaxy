@@ -12,7 +12,8 @@ func Main(args []string) int32 {
     let command = args[0]
     return switch command {
         case "lint": RunLint(args)
-        case "bundle": RunBundle(args)
+        case "bundle": RunBundle(args, false)
+        case "sdk-info": RunBundle(args, true)
         case "generate": RunGenerate(args)
         case "compat": RunCompat(args)
         case "golden": RunGolden(args)
@@ -29,13 +30,13 @@ func RunLint(args []string) int32 {
     return RunErrors(() -> SchemaLint.Check(options["--schema-dir"]))
 }
 
-func RunBundle(args []string) int32 {
+func RunBundle(args []string, sdkInfo bool) int32 {
     let options = Dictionary[string, string](StringComparer.Ordinal)
     if !ParseKeyValues(args, []string{"--schema-dir", "--runtime-version", "--out-dir"}, Array.Empty[string](), options) ||
        options.Count != 3 {
         return Usage()
     }
-    return RunErrors(() -> SchemaBundle.Generate(options["--schema-dir"], options["--runtime-version"], options["--out-dir"]))
+    return RunErrors(() -> SchemaBundle.Generate(options["--schema-dir"], options["--runtime-version"], options["--out-dir"], sdkInfo))
 }
 
 func RunGenerate(args []string) int32 {
@@ -240,6 +241,7 @@ func RunErrors(action Func[[]string]) int32 {
 func Usage() int32 {
     Console.Error.WriteLine("Usage: Galaxy.SchemaGen lint [--schema-dir <dir>]")
     Console.Error.WriteLine("       Galaxy.SchemaGen bundle --schema-dir <dir> --runtime-version <version> --out-dir <dir>")
+    Console.Error.WriteLine("       Galaxy.SchemaGen sdk-info --schema-dir <dir> --runtime-version <version> --out-dir <dir>")
     Console.Error.WriteLine("       Galaxy.SchemaGen generate [--schema-dir <dir>] [--out-dir <dir>]")
     Console.Error.WriteLine("       Galaxy.SchemaGen compat (--base-git <ref> | --base-dir <dir>) [--candidate <dir>] [--labels <csv>] [--waive-experimental] [--as-of <YYYY-MM-DD>]")
     Console.Error.WriteLine("       Galaxy.SchemaGen golden --check|--update [--schema-dir <dir>] [--golden-dir <dir>]")

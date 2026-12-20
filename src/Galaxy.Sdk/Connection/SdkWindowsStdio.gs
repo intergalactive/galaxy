@@ -10,7 +10,7 @@ import System.Runtime.InteropServices
 import System.Text
 
 internal shared class SdkWindowsStdio {
-    private const ProcessStopAccess uint32 = 0x00100001 // SYNCHRONIZE | PROCESS_TERMINATE
+    private const ProcessStopAccess uint32 = 0x00101001 // SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE
     private const WaitSignaled uint32 = 0
     private const WaitTimedOut uint32 = 258
     private const AccessDenied int32 = 5
@@ -119,6 +119,31 @@ internal shared class SdkWindowsStdio {
         }
     }
 
+    internal func RequestKill(process SafeFileHandle) {
+        if Terminate(process, 1) == 0 {
+            let code = Marshal.GetLastWin32Error()
+            // Windows can deny termination while a process is already exiting.
+            if code != AccessDenied { throw Win32Exception(code, "Could not stop the runtime process.") }
+        }
+    }
+
+    internal func WaitForExit(process SafeFileHandle) int32 {
+        if Wait(process, uint32.MaxValue) != WaitSignaled { Check(0) }
+        return ReadExitCode(process)
+    }
+
+    internal func TryGetExitCode(process SafeFileHandle) int32? {
+        let state = Wait(process, 0)
+        if state == WaitTimedOut { return nil }
+        if state != WaitSignaled { Check(0) }
+        return ReadExitCode(process)
+    }
+
+    private func ReadExitCode(process SafeFileHandle) int32 {
+        Check(GetExitCode(process, out let code))
+        return unchecked(int32(code))
+    }
+
     private func Check(result int32) {
         if result == 0 { throw Win32Exception(Marshal.GetLastWin32Error()) }
     }
@@ -146,4 +171,6 @@ internal shared class SdkWindowsStdio {
     private func Wait(process SafeFileHandle, milliseconds uint32) uint32;
     @DllImport("kernel32.dll", EntryPoint: "TerminateProcess", SetLastError: true)
     private func Terminate(process SafeFileHandle, code uint32) int32;
+    @DllImport("kernel32.dll", EntryPoint: "GetExitCodeProcess", SetLastError: true)
+    private func GetExitCode(process SafeFileHandle, out code uint32) int32;
 }

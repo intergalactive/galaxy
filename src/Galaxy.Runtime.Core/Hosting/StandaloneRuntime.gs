@@ -5,6 +5,7 @@ import Galaxy.Base.Protocol
 import Galaxy.Runtime.Core.Hosting
 import System
 import System.IO
+import System.Threading
 import System.Threading.Tasks
 
 public sealed class StandaloneRuntime {
@@ -30,6 +31,16 @@ public sealed class StandaloneRuntime {
             ProcessOptions | (if fileLogging { EmbeddedHostStart.FileLoggingOption } else { 0U }),
             stderr, EnvironmentKnobRegistry.Process, clock, standalone: true, connectionToken: connectionToken)
 
+    public prop HasConnectionToken bool -> connectionToken != nil
+
+    public func ObserveTcpShutdownReply(serverId uint32, replyFlushed Action[int64]) {
+        process.FindServer(serverId)!!.Shutdown.ObserveStandaloneReply(replyFlushed)
+    }
+
+    public func TcpConnectionOpenTracked(serverId uint32, framing FramingKind, deliver Action[ReadOnlyMemory[uint8]],
+                                         inputEnded Action) uint32 ->
+        process.ConnectionOpenTracked(serverId, deliver, ConnectionTransport.Tcp, framing, inputEnded)
+
     public func ConnectionOpenTracked(serverId uint32, framing FramingKind, deliver Action[ReadOnlyMemory[uint8]],
                                       replyFlushed Action[int64], inputEnded Action, completed Action) uint32 {
         guard let engine = process.FindServer(serverId) else { return 0U }
@@ -41,8 +52,9 @@ public sealed class StandaloneRuntime {
         }
     }
 
-    public func ConnectionWriteAsync(connectionId uint32, bytes ReadOnlyMemory[uint8]) Task[bool] ->
-        process.ConnectionWriteAsync(connectionId, bytes)
+    public func ConnectionWriteAsync(connectionId uint32, bytes ReadOnlyMemory[uint8],
+                                     cancellationToken CancellationToken = default(CancellationToken)) Task[bool] ->
+        process.ConnectionWriteAsync(connectionId, bytes, cancellationToken)
 
     public func ConnectionCompleteInput(connectionId uint32) { process.ConnectionCompleteInput(connectionId) }
 

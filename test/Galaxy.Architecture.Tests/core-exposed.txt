@@ -101,11 +101,14 @@ method Public Galaxy.Runtime.Core.StandaloneRuntime::.ctor(Galaxy.Runtime.Core.P
 method Public Galaxy.Runtime.Core.StandaloneRuntime::ConnectionCloseAndWaitAsync(UInt32, UInt32):[System.Runtime]System.Threading.Tasks.Task`1<Boolean>
 method Public Galaxy.Runtime.Core.StandaloneRuntime::ConnectionCompleteInput(UInt32):Void
 method Public Galaxy.Runtime.Core.StandaloneRuntime::ConnectionOpenTracked(UInt32, [Galaxy.Base]Galaxy.Base.Protocol.FramingKind, [System.Runtime]System.Action`1<[System.Runtime]System.ReadOnlyMemory`1<Byte>>, [System.Runtime]System.Action`1<Int64>, [System.Runtime]System.Action, [System.Runtime]System.Action):UInt32
-method Public Galaxy.Runtime.Core.StandaloneRuntime::ConnectionWriteAsync(UInt32, [System.Runtime]System.ReadOnlyMemory`1<Byte>):[System.Runtime]System.Threading.Tasks.Task`1<Boolean>
+method Public Galaxy.Runtime.Core.StandaloneRuntime::ConnectionWriteAsync(UInt32, [System.Runtime]System.ReadOnlyMemory`1<Byte>, [System.Runtime]System.Threading.CancellationToken):[System.Runtime]System.Threading.Tasks.Task`1<Boolean>
 method Public Galaxy.Runtime.Core.StandaloneRuntime::HostShutdownAsync(UInt32):[System.Runtime]System.Threading.Tasks.Task`1<Boolean>
 method Public Galaxy.Runtime.Core.StandaloneRuntime::HostStartWithOptions([System.Runtime]System.ReadOnlyMemory`1<Byte>, Boolean):UInt32
+method Public Galaxy.Runtime.Core.StandaloneRuntime::ObserveTcpShutdownReply(UInt32, [System.Runtime]System.Action`1<Int64>):Void
 method Public Galaxy.Runtime.Core.StandaloneRuntime::ServerBeginShutdown(UInt32):Boolean
 method Public Galaxy.Runtime.Core.StandaloneRuntime::ServerShutdownAsync(UInt32):[System.Runtime]System.Threading.Tasks.Task`1<Boolean>
+method Public Galaxy.Runtime.Core.StandaloneRuntime::TcpConnectionOpenTracked(UInt32, [Galaxy.Base]Galaxy.Base.Protocol.FramingKind, [System.Runtime]System.Action`1<[System.Runtime]System.ReadOnlyMemory`1<Byte>>, [System.Runtime]System.Action):UInt32
+method Public Galaxy.Runtime.Core.StandaloneRuntime::get_HasConnectionToken():Boolean
 method Public static Galaxy.Runtime.Core.NativeHandlerErrors::ApplicationFailure(String):[System.Text.Json]System.Text.Json.JsonElement
 method Public static Galaxy.Runtime.Core.NativeHandlerErrors::Offline(String):[System.Runtime]System.Exception
 method Public static Galaxy.Runtime.Core.NativeHandlerErrors::Structured(Int32, String, [System.Runtime]System.Nullable`1<[System.Text.Json]System.Text.Json.JsonElement>):[System.Runtime]System.Exception
@@ -122,6 +125,7 @@ property Galaxy.Runtime.Core.IFeatureFlagConsumer::ConsumedFlags():[System.Runti
 property Galaxy.Runtime.Core.IFeatureHook::FeatureId():String
 property Galaxy.Runtime.Core.SeamLookupResult`1::IsCompiledOut():Boolean
 property Galaxy.Runtime.Core.SeamLookupResult`1::Provider():!0
+property Galaxy.Runtime.Core.StandaloneRuntime::HasConnectionToken():Boolean
 type Public Galaxy.Runtime.Core.Events.EnvelopeReadResult : [System.Runtime]System.Object
 type Public Galaxy.Runtime.Core.Events.EnvelopeStatus : [System.Runtime]System.Enum
 type Public Galaxy.Runtime.Core.Events.EventEnvelopeReader : [System.Runtime]System.Object

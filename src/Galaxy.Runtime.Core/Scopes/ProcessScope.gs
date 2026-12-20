@@ -226,8 +226,9 @@ public class ProcessScope {
         }
     }
 
-    internal func ConnectionWriteAsync(id uint32, bytes ReadOnlyMemory[uint8]) Task[bool] {
-        if let entry = FindManaged(id) { return entry.WriteAsync(bytes) }
+    internal func ConnectionWriteAsync(id uint32, bytes ReadOnlyMemory[uint8],
+                                       cancellationToken CancellationToken = default(CancellationToken)) Task[bool] {
+        if let entry = FindManaged(id) { return entry.WriteAsync(bytes, cancellationToken) }
         return Task.FromResult(false)
     }
 

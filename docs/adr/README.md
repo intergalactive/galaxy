@@ -77,6 +77,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0056](0056-settings-precedence-and-layers.md) | Settings precedence and layers | Accepted | 2026-12-19 |
 | [0057](0057-sdk-start-and-force-stop.md) | .NET SDK startup and forced shutdown | Accepted | 2026-12-20 |
 | [0058](0058-connection-token-admission.md) | Connection-token admission | Accepted | 2026-12-20 |
+| [0061](0061-standalone-tcp-listener.md) | Standalone TCP listener | Accepted | 2026-12-20 |
 
 ## Template
 

@@ -32,9 +32,10 @@ internal class ManagedConnection {
                   inputEnded Action?, completed Action?) {
         clock = connection.Engine.Clock
         deliver = callback
-        // Both stdio codecs consume scanned prefixes, even for frames larger than this window.
-        let pause = connection.Transport == ConnectionTransport.Stdio ? 1048576L : int64.MaxValue
-        let resume = connection.Transport == ConnectionTransport.Stdio ? 524288L : pause - 1L
+        // The stream codecs consume scanned prefixes, even for frames larger than this window.
+        let bounded = connection.Transport is ConnectionTransport.Stdio or ConnectionTransport.Tcp
+        let pause = bounded ? 1048576L : int64.MaxValue
+        let resume = bounded ? 524288L : pause - 1L
         let pipe = Pipe(PipeOptions(pauseWriterThreshold: pause, resumeWriterThreshold: resume))
         input = pipe.Writer
         let end Action = () -> {
@@ -60,13 +61,13 @@ internal class ManagedConnection {
         }
     }
 
-    internal async func WriteAsync(bytes ReadOnlyMemory[uint8]) Task[bool] {
+    internal async func WriteAsync(bytes ReadOnlyMemory[uint8], cancellationToken CancellationToken) Task[bool] {
         var flush ValueTask[FlushResult]
         lock gate {
             if phase != ManagedConnectionPhase.Open { return false }
             guard let active = input else { return false }
             // The pipe schedules asynchronous reader continuations outside this gate.
-            flush = active.WriteAsync(bytes)
+            flush = active.WriteAsync(bytes, cancellationToken)
         }
         let result = await flush.ConfigureAwait(false)
         return !result.IsCompleted && !result.IsCanceled

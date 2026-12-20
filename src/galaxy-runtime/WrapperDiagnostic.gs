@@ -35,7 +35,8 @@ internal class WrapperDiagnostic {
 
     private func Render() string {
         let slots = if let name = slotName { []StringSlot{SafeSlot(name, slotValue)} } else { prepared }
-        return "galaxy-runtime: " + InterfaceStrings.Format(Id, variant, slots)
+        let text = InterfaceStrings.Format(Id, variant, slots)
+        return if Id is "S01-023" or "S01-024" { text } else { "galaxy-runtime: " + text }
     }
 
     internal func ReportToProcess() int32 -> ReportUtf8(Console.OpenStandardError())
@@ -77,6 +78,12 @@ internal class WrapperDiagnostic {
     }
 
     shared {
+        internal func TcpBindFailure(host string, port string, reason string) WrapperDiagnostic {
+            let diagnostic = WrapperDiagnostic("S01-013")
+            diagnostic.prepared = []StringSlot{SafeSlot("host", host), SafeSlot("port", port), SafeSlot("error", reason)}
+            return diagnostic
+        }
+
         private func SafeSlot(name string, raw string) StringSlot {
             let value = RuntimeCore.RedactDiagnostic(RuntimeHost.Process, raw)
             let escaped = LaunchDiagnostic.Escape(value)
@@ -145,6 +152,11 @@ internal shared class WrapperCommand {
         let serverId = WrapperProbe.StartHost(runtime, Encoding.UTF8.GetBytes(plan.ArgvJson), knobs.ReadRuntimeProcessFileLogging())
         if serverId == 0U { return Report(WrapperDiagnostic("S01-008"), stderr) }
         WrapperProbe.HostStarted(RuntimeHost.Process, serverId)
+        if plan.Port != nil {
+            let tcp = TcpLifetime(runtime, clock.Clock, stderr)
+            let failure = tcp.Run(serverId, plan, plan.Port.Value, stdout)
+            return if failure == nil { 0 } else { tcp.ReportFailure(failure) }
+        }
         let lifetime = StdioLifetime(runtime, clock.Clock)
         let failure = lifetime.Run(serverId, plan.Framing)
         return if failure == nil { 0 } else { lifetime.ReportFailure(failure, stderr) }

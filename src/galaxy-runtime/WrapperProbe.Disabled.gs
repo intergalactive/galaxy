@@ -4,6 +4,8 @@ import Galaxy.Base.Protocol
 import Galaxy.Base.Time
 import Galaxy.Runtime.Core
 import System
+import System.Net.Sockets
+import System.Threading
 import System.Threading.Tasks
 
 internal shared class WrapperProbe {
@@ -28,4 +30,9 @@ internal shared class WrapperProbe {
         runtime.HostShutdownAsync(serverId)
     internal func Stage(stage string) { }
     internal func HostStarted(process ProcessScope, serverId uint32) { }
+    internal func TcpCheckpoint(stage string) { }
+    internal func TcpConnectionCheckpoint(stage string, id int64) { }
+    internal func ConfigureTcpPeer(socket Socket, id int64) { }
+    internal func TcpSendAsync(socket Socket, id int64, bytes ReadOnlyMemory[uint8], token CancellationToken) ValueTask[int32] ->
+        socket.SendAsync(bytes, SocketFlags.None, token)
 }

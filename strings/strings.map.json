@@ -17,6 +17,12 @@
     "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
     "testMethod": "ArgumentFailuresUseExactCatalogText"
   },
+  "S01-004": {
+    "sliceId": "P02.27",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.StandaloneTcpTests",
+    "testMethod": "StartupDiagnosticsAreExactWithoutStdout"
+  },
   "S01-005": {
     "sliceId": "P02.12",
     "testAssembly": "Galaxy.Base.Tests",
@@ -46,6 +52,30 @@
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.StandaloneStdioTests",
     "testMethod": "ExactDiagnosticsAndExitStatusForLaunchAndTransportFailures"
+  },
+  "S01-013": {
+    "sliceId": "P02.27",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.StandaloneTcpTests",
+    "testMethod": "StartupDiagnosticsAreExactWithoutStdout"
+  },
+  "S01-014": {
+    "sliceId": "P02.27",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.StandaloneTcpTests",
+    "testMethod": "StartupDiagnosticsAreExactWithoutStdout"
+  },
+  "S01-015": {
+    "sliceId": "P02.27",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.StandaloneTcpTests",
+    "testMethod": "StartupDiagnosticsAreExactWithoutStdout"
+  },
+  "S01-016": {
+    "sliceId": "P02.27",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.StandaloneTcpTests",
+    "testMethod": "StartupDiagnosticsAreExactWithoutStdout"
   },
   "S01-017": {
     "sliceId": "P02.16",
@@ -82,6 +112,18 @@
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.StandaloneStdioTests",
     "testMethod": "ExactDiagnosticsAndExitStatusForLaunchAndTransportFailures"
+  },
+  "S01-023": {
+    "sliceId": "P02.27",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.StandaloneTcpTests",
+    "testMethod": "OpenReadAndZeroWriteFailuresAreNonFatal"
+  },
+  "S01-024": {
+    "sliceId": "P02.27",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.StandaloneTcpTests",
+    "testMethod": "OpenReadAndZeroWriteFailuresAreNonFatal"
   },
   "S01-026": {
     "sliceId": "P02.14",

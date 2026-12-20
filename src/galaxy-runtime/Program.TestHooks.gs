@@ -29,6 +29,7 @@ internal shared class WrapperProbe {
     private var watchSignal bool
     private var disposerReady int32
     private var finalizerReady int32
+    private var tcpPending int32
     private let gate object = Object()
 
     internal func Configure(args []string) []string {
@@ -101,7 +102,7 @@ internal shared class WrapperProbe {
     }
 
     internal func HostShutdownWaitStarted() {
-        if Fails("hung-host") { StageWhenReady("host-shutdown", ref finalizerReady) }
+        if Fails("hung-host") || Fails("tcp-hung-host") { StageWhenReady("host-shutdown", ref finalizerReady) }
         if Fails("full-stderr") || Fails("full-stderr-at-cutoff") { StageWhenReady("stderr-full", ref finalizerReady) }
     }
 
@@ -111,7 +112,7 @@ internal shared class WrapperProbe {
     }
 
     internal func FinalizeHostAsync(runtime StandaloneRuntime, serverId uint32) Task[bool] {
-        if Fails("hung-host") {
+        if Fails("hung-host") || Fails("tcp-hung-host") {
             StageWhenReady("host-shutdown", ref finalizerReady)
             return TaskCompletionSource[bool]().Task
         }
@@ -139,6 +140,36 @@ internal shared class WrapperProbe {
 
     internal func Stage(stage string) {
         lock gate { events?.WriteLine(stage) }
+    }
+
+    internal func TcpCheckpoint(stage string) {
+        if Fails(stage) { throw IOException("injected " + stage + " failure") }
+    }
+
+    internal func TcpConnectionCheckpoint(stage string, id int64) {
+        if id == 1L && Fails("tcp-peer-faults") && stage == "tcp-open" {
+            throw IOException("injected open failure")
+        }
+        if id == 2L && Fails("tcp-peer-faults") && stage == "tcp-read" {
+            throw IOException("injected read failure")
+        }
+    }
+
+    internal func ConfigureTcpPeer(socket Socket, id int64) {
+        if id == 1L && Fails("tcp-write-stall") { socket.SendBufferSize = 4096 }
+    }
+
+    internal func TcpSendAsync(socket Socket, id int64, bytes ReadOnlyMemory[uint8], token CancellationToken) ValueTask[int32] {
+        if id == 3L && Fails("tcp-peer-faults") { return ValueTask[int32](0) }
+        if id == 1L && Fails("tcp-write-stall") {
+            let send = socket.SendAsync(bytes, SocketFlags.None, token)
+            if bytes.Length > 65536 && !send.IsCompleted && Interlocked.Exchange(ref tcpPending, 1) == 0 {
+                Stage("tcp-send-pending")
+            }
+            return send
+        }
+        return socket.SendAsync(if Fails("tcp-split") { bytes.Slice(0, Math.Min(bytes.Length, 7)) } else { bytes },
+            SocketFlags.None, token)
     }
 
     internal func HostStarted(process ProcessScope, serverId uint32) {

@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Host
 
+import Galaxy.Base.Configuration
 import Galaxy.Base.Time
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Protocol
@@ -60,6 +61,9 @@ internal shared class WrapperProbe {
         if Fails("signals") { throw InvalidOperationException() }
         return ProcessSignals()
     }
+
+    internal func ResolveStartupEnvironment(configuration LaunchConfiguration, tempDirectory string) StartupEnvironmentChanges? ->
+        if Fails("startup-environment") { nil } else { WrapperStartupEnvironment.Resolve(configuration, tempDirectory) }
 
     internal func StartHost(runtime StandaloneRuntime, argv ReadOnlyMemory[uint8], fileLogging bool) uint32 ->
         if Fails("host-start") { 0U } else { runtime.HostStartWithOptions(argv, fileLogging) }

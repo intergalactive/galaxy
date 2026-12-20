@@ -53,8 +53,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="galaxy-runtime" />
     <InternalsVisibleTo Include="Galaxy.Base.Tests" />
     <InternalsVisibleTo Include="Galaxy.SchemaGen.Tests" />
+    <InternalsVisibleTo Include="ConnectionTokenProbe" />
     <InternalsVisibleTo Include="ContainmentFixture" />
   </ItemGroup>
 

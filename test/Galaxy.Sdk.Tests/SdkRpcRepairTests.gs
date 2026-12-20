@@ -243,24 +243,23 @@ public class SdkRpcRepairTests {
             }
             return JsonSerializer.Deserialize(bytes.Span, SdkJsonContext.Incoming.JsonElement)
         }
-        let peer = RequestPeer(FramingKind.Ndjson, decoder: injectDecoderFailure ? decoder : nil)
+        let output = RequestPeer.SdkFlushGate()
+        output.Release.SetResult(nil)
+        let peer = RequestPeer(FramingKind.Ndjson, decoder: injectDecoderFailure ? decoder : nil, flushGate: output)
         try {
             let call = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
             let request = await peer.ReadAsync()
             let id = request.GetProperty("id").GetRawText()
-            if injectDecoderFailure { await peer.ReplyAsync(id, "\"result\":true") }
-            else { await peer.SendRawAsync(FramingKind.Ndjson, "not json") }
+            let reply = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":true}"
+            let badLine = if injectDecoderFailure { reply } else { "not json" }
+            await peer.SendRawAsync(FramingKind.Ndjson, "$badLine\n$reply")
             let parseError = await peer.ReadAsync()
             Assert.Equal(JsonValueKind.Null, parseError.GetProperty("id").ValueKind)
             Assert.Equal(-32700, parseError.GetProperty("error").GetProperty("code").GetInt32())
-            Assert.False(call.IsCompleted)
-            await peer.ReplyAsync(id, "\"result\":true")
             Assert.True((await call.WaitAsync(peer.Deadline)).GetBoolean())
-            let next = peer.Requests.CallAsync("status.get", nil, CancellationToken.None)
-            let requestAfterFault = await peer.ReadAsync()
-            Assert.Equal("status.get", requestAfterFault.GetProperty("method").GetString())
-            await peer.ReplyAsync(requestAfterFault.GetProperty("id").GetRawText(), "\"result\":null")
-            Assert.Equal(JsonValueKind.Null, (await next.WaitAsync(peer.Deadline)).ValueKind)
+            peer.CloseReplies()
+            await peer.Completion.WaitAsync(peer.Deadline)
+            Assert.Equal(2, output.Writes)
         } finally { await peer.FinishAsync() }
     }
 

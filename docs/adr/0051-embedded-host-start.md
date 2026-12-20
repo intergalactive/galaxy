@@ -63,7 +63,7 @@ transport switches or process lifecycle.
 
 ## Spec gaps and conservative choices
 
-- Hosting §9.2 says not to create the directory when resolving it but does not
+- Resolving the log directory must not create it. The startup rules do not
   define enabled file logging if that directory is absent. Embedded startup
   keeps file logging enabled without creating directories. Writes cannot
   succeed until the directory exists; existing sink drop accounting applies.

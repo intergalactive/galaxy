@@ -5,8 +5,8 @@
 
 ## Context
 
-The protocol (§§5.1, 5.6, 6.1 and 9.1) separates connection state from
-launch configuration and requires an experimental opt-in before a request
+The protocol separates connection state from launch configuration and
+requires an experimental opt-in before a request
 can have side effects. Features describe complete implementations, not merely
 method names in the schema.
 

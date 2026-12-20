@@ -72,10 +72,9 @@ identity and orphan. Windows joins a non-breakaway Job Object at creation and
 requires zero active job processes. On macOS the private session owns the original
 group and observed descendants: the root must be reaped, the original group must
 contain no other member, and all observed descendants must be gone, replaced or
-zombies. Unsuccessful in-scope lookups cannot prove exit (08 §10.9). A macOS
+zombies. Unsuccessful in-scope lookups cannot prove exit. A macOS
 descendant that leaves the original group before it is observed is outside
-that proof. See [the process ownership decision](https://github.com/intergalactive/galaxy/issues/66)
-(16 §12.6).
+that proof. See [the process ownership decision](https://github.com/intergalactive/galaxy/issues/66).
 The runner merges `client` with `client.new` arguments, fills the private
 data directory for owned connections, and sends compact UTF-8 NDJSON commands
 with IDs. The duplex transport pumps stdout and stderr continuously from

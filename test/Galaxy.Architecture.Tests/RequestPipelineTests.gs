@@ -827,23 +827,53 @@ public class RequestPipelineTests {
     }
 
     @Fact
-    public async func ShutdownAllowsStatusDuringPreparationAndDetachOnlyForSupervisedHostsAfterward() Task {
+    public async func ShutdownGatesRequestsButStillAcceptsResponsesAndCancellation() Task {
+        let waiting = Signal()
+        let callbackMethod = "fixture.callback"
+        let bypassMethod = "session.permissions.handlePendingPermissionRequest"
         let lifecycle = RequestPipelineHooks{DispatchLifecycle: (_, method, _, _) ->
             if method == "status.get" { NativeResult(Task.FromResult(JsonElement.Parse("{}"))) } else { nil }}
         await using let engine = Open([]NativeContractRoute{
-            Route("status.get", "server", engineHandled: true), Route("session.detach", "server", engineHandled: true)
-        }, _ -> {}, hooks: lifecycle)
+            Route("status.get", "server", engineHandled: true), Route("session.detach", "server", engineHandled: true),
+            Route("fixture.wait", "server"), Route(callbackMethod, "clientSession"), Route(bypassMethod, "session")
+        }, registry -> {
+            registry.RegisterOutbound("clientSession", callbackMethod)
+            registry.RegisterSession(bypassMethod, (_, _, _) -> Task.FromResult(JsonElement.Parse("true")))
+            registry.RegisterServer("fixture.wait", async (_, token) -> {
+                waiting.SetResult()
+                await Task.Delay(Timeout.InfiniteTimeSpan, token)
+                return JsonElement.Parse("true")
+            })
+        }, hooks: lifecycle)
         using let standard = engine.OpenConnection()
         using let supervised = engine.OpenConnection(transport: ConnectionTransport.InProcess, supervisedHost: true)
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "public")
+        await using let host = WireHost(standard)
+        await host.SendAsync(RequestBody("4", "fixture.wait"))
+        await waiting.Task.WaitAsync(HangLimit)
+        let callback = Call(standard, callbackMethod)
+        let callbackId = (await host.ReadAsync()).GetProperty("id").GetRawText()
+
         engine.BeginShutdownPreparation()
-        let preparing = await PlayAsync(standard, []string{RequestBody("1", "status.get"), RequestBody("2", "fixture.other")})
-        Assert.Equal(JsonValueKind.Object, preparing[0].GetProperty("result").ValueKind)
-        Error(preparing[1], "2", -32000, "SERVER_SHUTTING_DOWN")
+        await host.SendAsync(RequestBody("1", "status.get"))
+        Assert.Equal(JsonValueKind.Object, (await host.ReadAsync()).GetProperty("result").ValueKind)
+        await host.SendAsync(RequestBody("2", "fixture.other"))
+        Error(await host.ReadAsync(), "2", -32000, "SERVER_SHUTTING_DOWN")
 
         engine.FinishShutdownPreparation()
         let detach = []string{RequestBody("3", "session.detach")}
         Error(Assert.Single[JsonElement](await PlayAsync(supervised, detach)), "3", -32601, "Unhandled method session.detach")
-        Error(Assert.Single[JsonElement](await PlayAsync(standard, detach)), "3", -32000, "SERVER_SHUTTING_DOWN")
+        await host.SendAsync(detach[0])
+        Error(await host.ReadAsync(), "3", -32000, "SERVER_SHUTTING_DOWN")
+        await host.SendAsync(RequestBody("5", bypassMethod, "{\"sessionId\":\"public\"}"))
+        Error(await host.ReadAsync(), "5", -32000, "SERVER_SHUTTING_DOWN")
+
+        await host.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":$callbackId,\"result\":42}")
+        Assert.Equal(42L, await callback.WaitAsync(HangLimit))
+        await host.SendAsync(Notice("$/cancelRequest", "{\"id\":4}"))
+        Error(await host.ReadAsync(), "4", -32800, InterfaceStrings.Format("SX-004", 2))
+        await host.FinishInputAsync()
+        Assert.False(host.HasFrame())
     }
 
     @Fact

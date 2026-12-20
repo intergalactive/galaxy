@@ -19,7 +19,9 @@ redirects, reconnects, and alternate transports outside that policy.
   same admission API.
 - The HTTP adapter disables platform redirects and handles each hop explicitly.
   `sameOrigin` returns a cross-origin redirect without following it;
-  `rejectCrossOrigin` fails it. Followed cross-origin hops carry only
+  `rejectCrossOrigin` fails it. Automatic HTTPS-to-HTTP redirects are
+  always refused, regardless of method, body, or replay opt-in.
+  Followed cross-origin hops carry only
   `Accept`, `Accept-Encoding`, and `Accept-Language` from caller headers,
   even if a later hop returns to the original origin. An internal explicit
   opt-in is required to replay a body; method rewrites that remove the body
@@ -82,9 +84,13 @@ public emSign root and a live local chain exercise the distrust rule.
   remote bundle paths are allowed, how to treat filesystem aliases or
   network mounts, or whether the host allowlist should apply to filesystem
   access. Explicit UNC/device paths, mapped Windows drives, and Windows
-  reparse points are refused offline. This is not a guarantee against
-  egress through ordinary paths on network-mounted filesystems; those
-  require a platform-specific filesystem policy.
+  reparse points are refused offline. On Windows, `Path.GetFullPath` can
+  touch the filesystem during short-name expansion before those checks.
+  Directory enumeration and bundle import then reopen a checked path by
+  name, so it can resolve differently between the check and the open.
+  Either can still reach SMB. Ordinary paths on network-mounted filesystems
+  are also not guaranteed local. Tracked in
+  [intergalactive/galaxy#255](https://github.com/intergalactive/galaxy/issues/255).
 - **Shared-fetch revocation:** The TLS contract calls for native-app
   revocation behavior but does not define cache-only checks, treatment of
   missing/stale evidence, or how CRL, OCSP, and AIA retrieval is admitted.

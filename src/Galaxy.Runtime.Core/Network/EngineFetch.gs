@@ -167,6 +167,9 @@ internal sealed class EngineFetch : IDisposable {
                     throw HttpRequestException("Cross-origin HTTP redirect refused.")
                 }
                 Admission.Demand(next)
+                if target.Scheme == "https" && next.Scheme == "http" {
+                    throw HttpRequestException("HTTPS-to-HTTP redirect refused.")
+                }
                 if ((status == 301 || status == 302) && method == HttpMethod.Post) ||
                     (status == 303 && method != HttpMethod.Head && method != HttpMethod.Get) {
                     method = HttpMethod.Get

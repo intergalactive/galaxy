@@ -273,6 +273,7 @@ public class FetchTests {
                 Assert.Contains("HTTPS Host", failure.Message)
                 Assert.False(listener.Pending())
             }
+            await AssertDowngradesNeverDialAsync(certificate, path, watchdog.Token)
             if !OperatingSystem.IsWindows() {
                 let warnings = List[string]()
                 let remoteLikePath = "/$path"
@@ -292,6 +293,28 @@ public class FetchTests {
             await ProbeIsolatedTrustAsync(FetchTrustRoots(_ -> nil, _ -> {}, deny), root, certificate, false, watchdog.Token)
         } finally {
             File.Delete(path)
+        }
+    }
+
+    private async func AssertDowngradesNeverDialAsync(certificate X509Certificate2, path string, token CancellationToken) Task {
+        using let fetch = EngineFetch(LaunchConfiguration(offline: true), TimeProvider.System,
+            key -> if key == "SSL_CERT_FILE" { path } else { nil }, key -> { throw InvalidOperationException(key) })
+        for (status, withBody) in [](int32, bool){(307, true), (308, true), (303, false)} {
+            using let source = Listen()
+            using let plaintext = Listen()
+            let redirect = "HTTP/1.1 $status Redirect\r\nLocation: ${LocalUrl(plaintext).AbsoluteUri}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            let payload = if withBody { "payload" } else { nil }
+            let peer = ServeAsync(source, []string{redirect}, token, certificate: certificate, expectedBody: payload)
+            let request = FetchRequest(LocalUrl(source, "https"))
+            if payload != nil {
+                request.Method = HttpMethod.Post
+                request.Body = Encoding.ASCII.GetBytes(payload).AsMemory()
+            }
+            request.AllowCrossOriginBodyReplay = withBody
+            let failure = await Assert.ThrowsAsync[HttpRequestException](() -> fetch.OpenAsync(request, token))
+            Assert.Contains("HTTPS-to-HTTP redirect refused.", failure.Message)
+            Assert.False(plaintext.Pending())
+            await peer
         }
     }
 

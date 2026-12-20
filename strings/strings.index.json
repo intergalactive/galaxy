@@ -9671,6 +9671,17 @@
       ]
     },
     {
+      "id": "S16-031",
+      "slots": {
+        "n": "n"
+      },
+      "parts": [
+        {
+          "text": "[galaxy-runtime] <n> bytes of runtime stderr were dropped"
+        }
+      ]
+    },
+    {
       "id": "S16-032",
       "slots": {
         "error": "error"

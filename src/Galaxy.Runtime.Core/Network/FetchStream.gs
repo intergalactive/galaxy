@@ -1,0 +1,88 @@
+package Galaxy.Runtime.Core
+
+import System
+import System.Collections.Generic
+import System.IO
+import System.Net.Http
+import System.Threading
+import System.Threading.Tasks
+
+internal sealed class FetchStream(url Uri, response HttpResponseMessage, body Stream, lease FetchClientPool.Lease) : IDisposable {
+    internal let Url Uri = url
+    internal let Status int32 = int32(response.StatusCode)
+    internal let StatusText string = response.ReasonPhrase ?? ""
+    internal let Headers []FetchHeader = ReadHeaders(response)
+    internal prop Location Uri? -> response.Headers.Location
+    private var clock TimeProvider = TimeProvider.System
+    private var deadline CancellationTokenSource? = nil
+    private var lifetime CancellationTokenSource? = nil
+    private var original CancellationToken
+    private var registration FetchCancellation.Registration? = nil
+    private var readMs int32 = 700000
+    private var limit int64? = nil
+    private var read int64 = 0
+    private var busy int32 = 0
+    private var disposed int32 = 0
+
+    internal func SetLifetime(clock TimeProvider, deadline CancellationTokenSource, lifetime CancellationTokenSource,
+                              original CancellationToken, registration FetchCancellation.Registration?, readMs int32, limit int64?) {
+        this.clock = clock
+        this.deadline = deadline
+        this.lifetime = lifetime
+        this.original = original
+        this.registration = registration
+        this.readMs = readMs
+        this.limit = limit
+    }
+
+    internal async func ReadAsync(buffer Memory[uint8], cancellation CancellationToken) ValueTask[int32] {
+        ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
+        if Interlocked.CompareExchange(ref busy, 1, 0) != 0 {
+            throw InvalidOperationException("Only one HTTP body read may be pending.")
+        }
+        using let idle = CancellationTokenSource(TimeSpan.FromMilliseconds(readMs), clock)
+        using let linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime!!.Token, idle.Token, cancellation)
+        try {
+            let pending = body.ReadAsync(buffer, linked.Token)
+            let count = await pending.ConfigureAwait(false)
+            linked.Token.ThrowIfCancellationRequested()
+            read += count
+            if read > limit { throw HttpRequestException("HTTP response body limit exceeded.") }
+            return count
+        } catch (error Exception) {
+            Dispose()
+            if error is OperationCanceledException && !original.IsCancellationRequested &&
+                !cancellation.IsCancellationRequested && registration?.Token.IsCancellationRequested != true &&
+                (idle.IsCancellationRequested || deadline!!.IsCancellationRequested) {
+                throw TimeoutException("HTTP response body deadline expired.", error)
+            }
+            rethrow
+        } finally {
+            Volatile.Write(ref busy, 0)
+        }
+    }
+
+    public func Dispose() {
+        if Interlocked.Exchange(ref disposed, 1) != 0 { return }
+        try { response.Dispose() }
+        finally {
+            lease.Dispose()
+            lifetime?.Dispose()
+            deadline?.Dispose()
+            registration?.Dispose()
+        }
+    }
+
+    shared {
+        private func ReadHeaders(response HttpResponseMessage) []FetchHeader {
+            let headers = List[FetchHeader]()
+            for field in response.Headers.NonValidated {
+                for value in field.Value { headers.Add(FetchHeader(field.Key, value)) }
+            }
+            for field in response.Content.Headers.NonValidated {
+                for value in field.Value { headers.Add(FetchHeader(field.Key, value)) }
+            }
+            return headers.ToArray()
+        }
+    }
+}

@@ -676,8 +676,11 @@ public class RequestPipelineTests {
             registry.RegisterServer("fixture.failure", (args, _) -> {
                 throw InvalidOperationException(args.GetProperty("detail").GetString())
             })
-            registry.RegisterServer("fixture.offline", (_, _) -> { throw NativeHandlerErrors.Offline("fixture.invalid") })
-        })
+            registry.RegisterServerWithConnection("fixture.offline", async (connection, _, token) -> {
+                let _ = await connection.Engine.Fetch.SendAsync(FetchRequest(Uri("https://fixture.invalid/")), token)
+                return JsonElement.Parse("{}")
+            })
+        }, launch: LaunchConfiguration(offline: true))
         using let connection = engine.OpenConnection()
         let replies = await PlayAsync(connection, []string{
             RequestBody("1", "fixture.failure", "{\"detail\":\"boom\"}"),
@@ -2160,8 +2163,8 @@ public class RequestPipelineTests {
             "stable", "fixture", "public", engineHandled)
 
     private func Open(routes []NativeContractRoute, register Action[NativeHandlerRegistry], clock TimeProvider? = nil,
-                      hooks RequestPipelineHooks? = nil) EngineScope {
-        return OpenProcess(register).OpenEngine(LaunchConfiguration(), contract: routes, clock: clock, requestHooks: hooks)
+                      hooks RequestPipelineHooks? = nil, launch LaunchConfiguration? = nil) EngineScope {
+        return OpenProcess(register).OpenEngine(launch ?? LaunchConfiguration(), contract: routes, clock: clock, requestHooks: hooks)
     }
 
     private func OpenProcess(register Action[NativeHandlerRegistry]) ProcessScope {

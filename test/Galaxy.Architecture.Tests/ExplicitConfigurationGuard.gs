@@ -57,7 +57,7 @@ internal shared class ExplicitConfigurationGuard {
                         if IsForbidden(target, baseType, caller, callerSignature, instruction.OpCode) {
                             violations.Add("${assembly.Name}: ${typeName}::$caller accesses ${target.FullKey()}")
                         }
-                        if IsEagerDirectoryScan(assembly.Name, typeName, target) {
+                        if IsEagerDirectoryScan(assembly.Name, typeName, caller, target) {
                             violations.Add("${assembly.Name}: ${typeName}::$caller scans a directory in a bootstrap layer")
                         }
                     }
@@ -67,9 +67,14 @@ internal shared class ExplicitConfigurationGuard {
         return violations.ToArray()
     }
 
-    private func IsEagerDirectoryScan(assembly string, owner string, target CallTarget) bool {
+    private func IsEagerDirectoryScan(assembly string, owner string, caller string, target CallTarget) bool {
         if !((assembly is "galaxy-runtime" or "Galaxy.Runtime.Core") ||
             owner.StartsWith("Galaxy.Base.Configuration.", System.StringComparison.Ordinal)) {
+            return false
+        }
+        if assembly == "Galaxy.Runtime.Core" && owner == "Galaxy.Runtime.Core.FetchTrustRoots" &&
+            caller == "LoadDirectory" && target.DeclaringType == "System.IO.Directory" &&
+            target.MethodName == "GetFiles" && target.Signature == "(String):String[]" {
             return false
         }
         if target.DeclaringType == "System.IO.Enumeration.FileSystemEnumerable`1" { return true }

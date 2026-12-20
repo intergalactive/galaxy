@@ -43,7 +43,6 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let Environment SetOnce[EnvironmentSnapshot] = SetOnce[EnvironmentSnapshot]()
     private let completeHostLaunch bool
     internal var OwnedStderr StderrLogSink? = nil
-    internal var StartupDiagnostic Task = Task.CompletedTask
     // Guarded by the process registry gate.
     internal var IsPublished bool = false
     internal let State ScopeSlots = ScopeSlots()
@@ -329,7 +328,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     private func StartLoggingClose() Task {
         try {
-            if completeHostLaunch { return Process.Logging.FlushHostLoggingAsync(OwnedStderr, StartupDiagnostic) }
+            if completeHostLaunch { return Process.Logging.FlushHostLoggingAsync(OwnedStderr) }
             return Task.CompletedTask
         } catch (error Exception) {
             return Task.FromException(error)

@@ -10,7 +10,6 @@ import System.IO
 import System.Text
 import System.Text.Json
 import System.Threading
-import System.Threading.Channels
 import System.Threading.Tasks
 
 internal data class HostLoggingSettings(Level RuntimeLogLevel, Directory string, FileLogging bool)
@@ -21,7 +20,6 @@ internal class ProcessLogging {
     private let startGate object = Object()
     private let retentionGate object = Object()
     private let redaction RedactionFilter
-    private let inSink AsyncLocal[bool] = AsyncLocal[bool]()
     private var stderr StderrLogSink? = nil
     private var live LiveProcessLogging = LiveProcessLogging(RuntimeLogLevels.Rank(RuntimeLogLevel.Info), nil, false)
     private var settings HostLoggingSettings? = nil
@@ -118,7 +116,7 @@ internal class ProcessLogging {
     internal func RegisterStderr(writer TextWriter) StderrLogSink? {
         lock gate {
             if stderr != nil { return nil }
-            let sink = StderrLogSink(writer, inSink, Drop)
+            let sink = StderrLogSink(StderrDispatcher.ForWriter(writer), Drop)
             Volatile.Write(ref stderr, sink)
             return sink
         }
@@ -134,12 +132,14 @@ internal class ProcessLogging {
         }
     }
 
-    internal func QueueStartDiagnostic(writer TextWriter, warning string) Task {
-        let text = redaction.RedactRegistered(warning + Environment.NewLine)
-        let line = if text.EndsWith('\n') { text } else { text + Environment.NewLine }
-        let sink = StderrLogSink(writer, inSink, Drop)
-        if !sink.TryOffer(line) { Drop() }
-        return sink.StopAsync()
+    internal func QueueStartDiagnostic(writer TextWriter, warning string) {
+        try {
+            let text = redaction.RedactRegistered(warning + Environment.NewLine)
+            let line = if text.EndsWith('\n') { text } else { text + Environment.NewLine }
+            if !StderrDispatcher.ForWriter(writer).TryOffer(line, Drop) { Drop() }
+        } catch (Exception) {
+            Drop()
+        }
     }
 
     internal func StopStderrAsync() Task {
@@ -147,18 +147,17 @@ internal class ProcessLogging {
         return Task.CompletedTask
     }
 
-    internal func FlushHostLoggingAsync(ownedStderr StderrLogSink?, startupDiagnostic Task) Task {
+    internal func FlushHostLoggingAsync(ownedStderr StderrLogSink?) Task {
         let currentFile = Volatile.Read(in live).File
         if ownedStderr == nil {
-            if currentFile == nil { return startupDiagnostic }
-            let fileCompletion = currentFile.FlushAsync()
-            return Task.WhenAll(fileCompletion, startupDiagnostic)
+            if currentFile == nil { return Task.CompletedTask }
+            return currentFile.FlushAsync()
         }
         let stopping = ownedStderr.StopAsync()
         let stderrCompletion = ReleaseStderrAsync(stopping, ownedStderr)
-        if currentFile == nil { return Task.WhenAll(stderrCompletion, startupDiagnostic) }
+        if currentFile == nil { return stderrCompletion }
         let fileCompletion = currentFile.FlushAsync()
-        return Task.WhenAll(stderrCompletion, fileCompletion, startupDiagnostic)
+        return Task.WhenAll(stderrCompletion, fileCompletion)
     }
 
     private async func ReleaseStderrAsync(completion Task, sink StderrLogSink) Task {
@@ -190,7 +189,7 @@ internal class ProcessLogging {
             let fileSink = current.File
             let fileEnabled = fileSink != nil && rank <= (if current.FileDebug { RuntimeLogLevels.Rank(RuntimeLogLevel.Debug) } else { global })
             if !fileEnabled && rank > global { return }
-            if inSink.Value {
+            if StderrDispatcher.InCallback {
                 Drop()
                 return
             }
@@ -270,52 +269,5 @@ internal class ProcessLogging {
 
         private func OneLine(text string) string -> text.Replace("\r", "\\r").Replace("\n", "\\n")
             .Replace("\u0085", "\\u0085").Replace("\u2028", "\\u2028").Replace("\u2029", "\\u2029")
-    }
-}
-
-internal class StderrLogSink {
-    private let queue Channel[string] = Channel.CreateBounded[string](BoundedChannelOptions(64))
-    private let writer TextWriter
-    private let inSink AsyncLocal[bool]
-    private let dropped Action
-    private let worker Task
-    private var queuedChars int64
-
-    internal init(writer TextWriter, inSink AsyncLocal[bool], dropped Action) {
-        this.writer = writer
-        this.inSink = inSink
-        this.dropped = dropped
-        worker = HostEventWorkers.Start(() -> Task.Run(DrainAsync))
-    }
-
-    internal func TryOffer(line string) bool {
-        let size = int64(line.Length)
-        if Interlocked.Add(ref queuedChars, size) <= 2 * ProcessLogFiles.SegmentBytes && queue.Writer.TryWrite(line) {
-            return true
-        }
-        let _ = Interlocked.Add(ref queuedChars, -size)
-        return false
-    }
-
-    internal func StopAsync() Task {
-        let _ = queue.Writer.TryComplete()
-        return worker
-    }
-
-    private async func DrainAsync() Task {
-        while await queue.Reader.WaitToReadAsync().ConfigureAwait(false) {
-            while queue.Reader.TryRead(out let line) {
-                let _ = Interlocked.Add(ref queuedChars, -int64(line.Length))
-                try {
-                    inSink.Value = true
-                    writer.Write(line)
-                    writer.Flush()
-                } catch (Exception) {
-                    dropped()
-                } finally {
-                    inSink.Value = false
-                }
-            }
-        }
     }
 }

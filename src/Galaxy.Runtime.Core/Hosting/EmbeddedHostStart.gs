@@ -133,7 +133,7 @@ internal shared class EmbeddedHostStart {
                     if !string.Equals(requested.Directory, effective.Directory, comparison) { differences.Add("--log-dir") }
                     if requested.FileLogging != effective.FileLogging { differences.Add("fileLogging") }
                     if differences.Count != 0 {
-                        started.StartupDiagnostic = logging.QueueStartDiagnostic(stderr,
+                        logging.QueueStartDiagnostic(stderr,
                             "Warning: Using the process logging settings; ignoring differences in ${string.Join(", ", differences)}.")
                     }
                 }
@@ -169,7 +169,7 @@ internal shared class EmbeddedHostStart {
 
     private func WriteDiagnostic(stderr TextWriter, text string) {
         try {
-            stderr.WriteLine(text)
+            StderrDispatcher.ForWriter(stderr).WriteDiagnosticLine(text)
         } catch (Exception) {
             // A broken caller-owned stderr must not replace the operation's failure sentinel.
         }

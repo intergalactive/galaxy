@@ -8,6 +8,7 @@ import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import Galaxy.Testing.Common
 import System
+import System.Collections.Concurrent
 import System.Collections.Generic
 import System.IO
 import System.Linq
@@ -157,7 +158,7 @@ public class EmbeddedHostStartTests {
                     if firstFails { throw InvalidOperationException("injected engine failure") }
                 }
             })))
-        using let errors = StringWriter()
+        using let errors = WarningWriter()
         using let secondErrors = StringWriter()
         let first = Start(process, []string{"--data-dir=$data", "--log-level=debug", "--log-dir=$firstPath"}, errors,
             options: if firstFails { EmbeddedHostStart.FileLoggingOption } else { 0U })
@@ -191,13 +192,13 @@ public class EmbeddedHostStartTests {
             if let engine = process.FindServer(firstId) { await engine.DisposeAsync().AsTask().WaitAsync(limit) }
             if let engine = process.FindServer(secondId) { await engine.DisposeAsync().AsTask().WaitAsync(limit) }
         }
-        let output = errors.ToString()
         if firstFails {
+            let output = errors.ToString()
             Assert.Contains("Failed to configure standalone runtime: injected engine failure", output, StringComparison.Ordinal)
             Assert.DoesNotContain("ignoring differences", output, StringComparison.Ordinal)
         } else {
             Assert.Equal("Warning: Using the process logging settings; ignoring differences in --log-level, --log-dir, fileLogging." +
-                Environment.NewLine, output)
+                Environment.NewLine, await errors.Warning.WaitAsync(limit))
         }
         let log = Assert.Single(Directory.GetFiles(secondPath, "process-*.log"))
         let contents = File.ReadAllText(log)
@@ -220,7 +221,7 @@ public class EmbeddedHostStartTests {
                 }
             })))
         using let originalErrors = StringWriter()
-        using let laterErrors = StringWriter()
+        using let laterErrors = WarningWriter()
         let first = await Start(process, []string{"--data-dir=$data"}, originalErrors)
         Assert.NotEqual(0U, first)
         let later = Start(process, []string{"--data-dir=$data", "--log-level=debug"}, laterErrors)
@@ -237,7 +238,50 @@ public class EmbeddedHostStartTests {
         }
         Assert.Equal("", originalErrors.ToString())
         Assert.Equal("Warning: Using the process logging settings; ignoring differences in --log-level." +
-            Environment.NewLine, laterErrors.ToString())
+            Environment.NewLine, await laterErrors.Warning.WaitAsync(limit))
+    }
+
+    @Fact
+    public async func BlockedSettingsWarningDoesNotStopLaterHostShutdown() Task {
+        using let temp = TestTempDirectory("embedded-blocked-settings-warning")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let process = NewProcess()
+        using let release = ManualResetEventSlim()
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let lines = ConcurrentQueue[string]()
+        using let writer = ActionWriter((line string) -> {
+            if line.Contains("ignoring differences in --log-dir", StringComparison.Ordinal) {
+                entered.SetResult()
+                release.Wait()
+            }
+            lines.Enqueue(line)
+        })
+        let first = await Start(process, []string{"--data-dir=$data", "--log-level=info"}, writer)
+        Assert.NotEqual(0U, first)
+        var later = 0U
+        var another = 0U
+        try {
+            let path = temp.ChildPath("other-logs")
+            later = await Start(process, []string{"--data-dir=$data", "--log-level=info", "--log-dir=$path"}, writer)
+            Assert.NotEqual(0U, later)
+            await entered.Task.WaitAsync(limit)
+            another = await Start(process, []string{"--data-dir=$data", "--log-level=debug"}, writer)
+            Assert.NotEqual(0U, another)
+            process.Logging.Write(RuntimeLogLevel.Info, "embedded.test", "ordinary stderr record")
+            await process.FindServer(later)!!.DisposeAsync().AsTask().WaitAsync(limit)
+            await process.FindServer(another)!!.DisposeAsync().AsTask().WaitAsync(limit)
+            Assert.Empty(lines)
+        } finally {
+            release.Set()
+            if let engine = process.FindServer(later) { await engine.DisposeAsync().AsTask().WaitAsync(limit) }
+            if let engine = process.FindServer(another) { await engine.DisposeAsync().AsTask().WaitAsync(limit) }
+            await process.FindServer(first)!!.DisposeAsync().AsTask().WaitAsync(limit)
+        }
+        let output = lines.ToArray()
+        Assert.Equal(3, output.Length)
+        Assert.Contains("ignoring differences in --log-dir.", output[0], StringComparison.Ordinal)
+        Assert.Contains("ignoring differences in --log-level.", output[1], StringComparison.Ordinal)
+        Assert.Contains("ordinary stderr record", output[2], StringComparison.Ordinal)
     }
 
     @Fact
@@ -406,7 +450,7 @@ public class EmbeddedHostStartTests {
             await engine.DisposeAsync().AsTask().WaitAsync(limit)
         }
         let retryPath = temp.ChildPath("retry")
-        using let retryErrors = StringWriter()
+        using let retryErrors = WarningWriter()
         let retry = await Start(process, []string{"--data-dir=$data", "--log-dir=$retryPath"}, retryErrors,
             options: EmbeddedHostStart.FileLoggingOption)
         Assert.NotEqual(0U, retry)
@@ -419,7 +463,7 @@ public class EmbeddedHostStartTests {
             await process.FindServer(retry)!!.DisposeAsync().AsTask().WaitAsync(limit)
         }
         Assert.Equal("Warning: Using the process logging settings; ignoring differences in --log-dir, fileLogging." +
-            Environment.NewLine, retryErrors.ToString())
+            Environment.NewLine, await retryErrors.Warning.WaitAsync(limit))
     }
 
     @Fact
@@ -582,6 +626,19 @@ public class EmbeddedHostStartTests {
         }
 
         public func TakeConnectionToken() string? -> nil
+    }
+
+    private class WarningWriter : StringWriter {
+        private let delivered TaskCompletionSource[string] =
+            TaskCompletionSource[string](TaskCreationOptions.RunContinuationsAsynchronously)
+        internal prop Warning Task[string] -> delivered.Task
+
+        public override func Write(value string?) {
+            base.Write(value)
+            if value != nil && value.StartsWith("Warning: Using the process logging settings;", StringComparison.Ordinal) {
+                let _ = delivered.TrySetResult(value)
+            }
+        }
     }
 
     private class StartRegistrar(onRegister Action) : INativeHandlerRegistrar {

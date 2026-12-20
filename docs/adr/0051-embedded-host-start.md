@@ -106,8 +106,10 @@ interim log-directory and publication decisions above.
   serialized step. A failed engine construction publishes nothing. A file
   setup failure still commits, with file logging off. Later starts use and
   report the published settings, queue one warning naming any differences to
-  that start's stderr, and do not reset a runtime ceiling change. A warning
-  does not depend on another host keeping its stderr sink open. Each record
+  that start's stderr, and do not reset a runtime ceiling change. Warnings use
+  the same serialized writer as normal stderr records, but are best effort:
+  they do not depend on a host keeping its stderr sink open and do not count
+  toward the host's stderr drain. Each record
   reads the ceiling, file sink and file debug override from one immutable
   snapshot; runtime ceiling changes replace the snapshot atomically. The
   process writer remains shared across host shutdowns; shutdown flushes pending

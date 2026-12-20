@@ -39,7 +39,7 @@
     "sliceId": "P02.16",
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.StandaloneStdioTests",
-    "testMethod": "HungHostGetsOnlyTimeLeftAfterTheFlushedReply"
+    "testMethod": "HungHostReportsExactDiagnosticDuringTheReservedSlice"
   },
   "S01-012": {
     "sliceId": "P02.16",

@@ -114,8 +114,8 @@ public class StandaloneStdioTests {
         await child.AdvanceAsync(TimeSpan.FromMilliseconds(3899))
         Assert.False(child.HasExited)
         await child.AdvanceAsync(TimeSpan.FromMilliseconds(1))
-        Assert.Equal("galaxy-runtime: runtime shutdown failed: server_shutdown_succeeded=true, host_shutdown_succeeded=false",
-            await child.ReadStderrLineAsync())
+        await child.AssertDiagnosticLineAsync("S01-011",
+            "runtime shutdown failed: server_shutdown_succeeded=true, host_shutdown_succeeded=false")
         Assert.False(child.HasExited)
         await child.AdvanceAsync(TimeSpan.FromMilliseconds(100))
         await child.AssertExitAsync(1, "")
@@ -293,7 +293,10 @@ internal sealed class StdioChild : IDisposable {
         return bytes
     }
 
-    internal func ReadStderrLineAsync() ValueTask[string?] -> process.StandardError.ReadLineAsync(watchdog.Token)
+    internal async func AssertDiagnosticLineAsync(id string, text string) Task {
+        Assert.StartsWith("S01-", id)
+        Assert.Equal("galaxy-runtime: " + text, await process.StandardError.ReadLineAsync(watchdog.Token))
+    }
 
     internal async func AssertExitAsync(code int32, diagnostic string) Task {
         await AssertExitCodeAsync(code)

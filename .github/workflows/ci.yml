@@ -65,6 +65,7 @@ jobs:
       RUN_PUBLISH: ${{ needs.changes.outputs.run_publish == 'true' }}
       GALAXY_CONCURRENCY_STRESS: ${{ contains(fromJSON('["linux-x64","osx-arm64","win-x64"]'), matrix.rid) && '1' || '0' }}
       GALAXY_P01_JUNIT_PATH: ${{ contains(fromJSON('["linux-x64","osx-arm64","win-x64"]'), matrix.rid) && 'artifacts/checkpoint-p01/selftest.xml' || '' }}
+      GALAXY_P02_WIRE_JUNIT_PATH: artifacts/checkpoint-p02/wire.xml
     strategy:
       fail-fast: false
       matrix:
@@ -177,6 +178,7 @@ jobs:
             -e TARGET_RID="$TARGET_RID" \
             -e RUNNER_MODE="$RUNNER_MODE" \
             -e RUN_PUBLISH \
+            -e GALAXY_P02_WIRE_JUNIT_PATH \
             -e EXPECTED_SHA="$EXPECTED_SHA" \
             -e CI_RUN_ID="$CI_RUN_ID" \
             -e DOTNET_CLI_TELEMETRY_OPTOUT=1 \
@@ -231,7 +233,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: checkpoint-p02-${{ matrix.rid }}
-          path: artifacts/checkpoint-p02/checkpoint.xml
+          path: |
+            artifacts/checkpoint-p02/checkpoint.xml
+            artifacts/checkpoint-p02/wire.xml
           if-no-files-found: error
           overwrite: true
           retention-days: 14

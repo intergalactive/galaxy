@@ -83,8 +83,9 @@ The `P02` dispatch requires full CI and the hosted, report-only benchmark
 matrix on the same `main` commit. When the product matrix runs, `gate` requires
 `checkpoint-p02` JUnit from every product RID. The reports extract named
 passing cases from the existing product test results: the SDK stdio and
-TCP lifecycle checks, the wrapper diagnostics table, and the .NET wire suite
-(including SDK error rows). No additional product jobs or test runs are
+TCP lifecycle checks, the wrapper diagnostics table, and the .NET wire suite.
+The runner's JUnit must also show a pass for each required wire scenario ID,
+including the SDK error rows. No additional product jobs or test runs are
 required. Lightweight PR and release-tag behavior is unchanged.
 
 Hosted startup artifacts are advisory. Pinned nightly enforcement and

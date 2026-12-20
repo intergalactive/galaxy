@@ -100,7 +100,6 @@ public class SdkTcpTests {
             framing: RuntimeFraming.Ndjson)}
         var child SdkStdioChild? = nil
         var port = 0
-        using let stderr = MemoryStream()
         let client = GalaxyClient(options, TimeProvider.System,
             spawnTcp: token -> {
                 Assert.True(Guid.TryParse(token, out let _))
@@ -110,7 +109,7 @@ public class SdkTcpTests {
             connectTcp: (socket, host, announcedPort) -> {
                 port = announcedPort
                 return SdkTcpSocket.Connect(socket, host, port)
-            }, stderrEcho: (bytes, token) -> stderr.WriteAsync(bytes, token))
+            })
         try {
             await client.StartAsync()
             let bad = GalaxyClient(GalaxyClientOptions{Connection: RuntimeConnection.ForUri("http://127.0.0.1:$port",
@@ -120,10 +119,8 @@ public class SdkTcpTests {
                 Assert.Equal(-32002, error.Code)
             } finally { await bad.ForceStopAsync() }
             await SdkLifecycleTests.AssertBuiltRuntimeRoundTripAsync(client, data.Path)
-            Assert.Empty(await client.StopAsync())
-            Assert.Equal(0, (await child!!.WatchExit()).Code)
+            await SdkLifecycleTests.AssertCleanRuntimeStopAsync(client)
             Assert.Equal(0, child!!.ProbeExit()!!.Code)
-            Assert.Equal(0L, stderr.Length)
         } finally { await client.ForceStopAsync() }
     }
 

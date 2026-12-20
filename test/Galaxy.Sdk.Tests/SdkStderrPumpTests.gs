@@ -51,6 +51,7 @@ public class SdkStderrPumpTests {
             // Writer completion alone would let the pump race echo while processing its last reads.
             await eof.Task.WaitAsync(timeout)
             Assert.Equal(delivered + String.Concat(overflow), diagnostics.Read())
+            Assert.Equal[int64?](int64(Encoding.UTF8.GetByteCount(delivered + String.Concat(overflow))), pump.BytesAtEof)
         } finally {
             let _ = release.TrySetResult(true)
             await pump.FinishAtExitAsync().WaitAsync(timeout)
@@ -121,7 +122,10 @@ public class SdkStderrPumpTests {
             }
         } finally { let _ = releaseRead.TrySetResult(true) }
         await finish.WaitAsync(TimeSpan.FromSeconds(15))
-        if blockRead { Assert.True(input.ReadEnded.Task.IsCompletedSuccessfully) }
+        if blockRead {
+            Assert.True(input.ReadEnded.Task.IsCompletedSuccessfully)
+            Assert.Null(pump.BytesAtEof)
+        }
         else { await echoEnded.Task.WaitAsync(TimeSpan.FromSeconds(15)) }
         await logger.Logged.Task.WaitAsync(TimeSpan.FromSeconds(15))
         Assert.True(input.Disposed.Task.IsCompletedSuccessfully)

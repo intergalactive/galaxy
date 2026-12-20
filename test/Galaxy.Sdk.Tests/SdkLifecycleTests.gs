@@ -45,20 +45,12 @@ public class SdkLifecycleTests {
     @Fact
     public async func BuiltRuntimeConnectsAndSurvivesUnknownRawCall() Task {
         using let data = SdkPrivateDirectory()
-        let options = GalaxyClientOptions{DataDirectory: data.Path}
-        var child SdkStdioChild? = nil
-        using let stderr = MemoryStream()
-        let client = GalaxyClient(options, TimeProvider.System, spawn: () -> {
-            child = SdkStdioLaunch.Spawn(ClientConfiguration.Validate(options), nil, bundledRuntime: BuiltRuntimePath())
-            return child
-        }, stderrEcho: (bytes, token) -> stderr.WriteAsync(bytes, token))
+        let client = GalaxyClient(RuntimeOptions(data.Path))
         try {
             await client.StartAsync()
             Assert.Equal(SdkContractInfo.ContractDigest, client.ContractDigest)
             await AssertBuiltRuntimeRoundTripAsync(client, data.Path)
-            Assert.Empty(await client.StopAsync())
-            Assert.Equal(0, (await child!!.WatchExit()).Code)
-            Assert.Equal(0L, stderr.Length)
+            await AssertCleanRuntimeStopAsync(client)
         } finally { await client.ForceStopAsync() }
     }
 
@@ -71,6 +63,13 @@ public class SdkLifecycleTests {
             Assert.Equal(-32601, error.Code)
             Assert.Equal(InterfaceStrings.Format("S02-003", []StringSlot{StringSlot("method", "models.list")}), error.Message)
             Assert.Equal("pong: after", (await client.PingAsync("after")).Message)
+        }
+
+        internal async func AssertCleanRuntimeStopAsync(client GalaxyClient) Task {
+            let connection = client.ActiveConnection!!
+            Assert.Empty(await client.StopAsync())
+            Assert.Equal(0, (await connection.Exit).Code)
+            Assert.Equal[int64?](0L, connection.StderrBytesAtEof)
         }
     }
 

@@ -43,7 +43,7 @@
 
   <ItemGroup Condition="'$(TargetFramework)' != '' and '$(TargetFramework)' != 'net11.0'">
     <Compile Remove="**/*.gs" />
-    <Compile Include="Protocol/FrameCodec.gs;Protocol/ContentLengthCodec.gs;Protocol/NdjsonCodec.gs;Protocol/JsonSurrogateRepair.gs;Protocol/Limits.gs;Protocol/RetainedBytesBudget.gs" />
+    <Compile Include="Protocol/FrameCodec.gs;Protocol/ContentLengthCodec.gs;Protocol/NdjsonCodec.gs;Protocol/Limits.gs;Protocol/RetainedBytesBudget.gs" />
   </ItemGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
     <Compile Include="../Shared/WindowsProcessStructures.gs" Link="Processes/WindowsProcessStructures.gs" />
@@ -54,7 +54,6 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Galaxy.Base.Tests" />
-    <InternalsVisibleTo Include="Galaxy.Sdk" />
   </ItemGroup>
 
   <ItemGroup>

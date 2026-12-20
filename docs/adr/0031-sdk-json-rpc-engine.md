@@ -70,8 +70,9 @@ same lock that removes calls on cancellation or close, then invokes the
 application outside the lock. If removal wins before the start claim, the
 worker skips dispatch. Callback dispatch runs off the reader, and replies
 use the same FIFO writer as outbound requests. An expected serialization
-failure before writing a callback result produces `-32603` without affecting
-other calls; a pipe failure remains terminal. Callback
+or size failure before writing a callback result produces `-32603` with
+fixed text and the original ID, without affecting other calls. A pipe
+failure remains terminal. Callback
 completion and peer cancellation compete for the same inbound entry: the
 winner removes it and queues one reply. Peer cancellation queues `-32800`;
 close abandons the entry without a reply. Both signal the handler's token
@@ -83,7 +84,9 @@ unhandled methods return `-32601`.
 A recognizable callback request with an invalid version or an inbound ID token
 over 4,096 bytes receives `-32600` with `id: null` through the same writer.
 Replies to valid callbacks echo the original token as specified in
-[ADR-0024](0024-content-length-and-ndjson-framing.md). A wrong-version
+[ADR-0024](0024-content-length-and-ndjson-framing.md). The callback map
+compares string IDs by exact UTF-16 code units and numeric IDs by exact
+decimal value, independently of their token spelling. A wrong-version
 notification does not get a reply, and malformed responses still only settle
 a matched outbound call rather than generating a response.
 Classify envelopes before changing request ownership or scheduling callbacks.

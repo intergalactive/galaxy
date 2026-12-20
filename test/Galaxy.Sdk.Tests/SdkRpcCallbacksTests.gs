@@ -11,6 +11,28 @@ import System.Text.Json
 import Xunit
 
 public class SdkRpcCallbacksTests {
+    @Theory
+    @InlineData("1", "1.0", true)
+    @InlineData("1", "1e0", true)
+    @InlineData("-0.00", "0e99", true)
+    @InlineData("0.001", "1e-3", true)
+    @InlineData("10e2147483648", "1E+2147483649", true)
+    @InlineData("9007199254740993", "9007199254740992.0", false)
+    @InlineData("1.0000000000000000000000000001", "1", false)
+    @InlineData("0.1000000000000000000000000001", "0.1", false)
+    @InlineData("\"1\"", "1", false)
+    @InlineData("\"a\\uD800\\n\"", "\"\\u0061\\ud800\\u000a\"", true)
+    @InlineData("\"\\uD800\"", "\"\\uD801\"", false)
+    @InlineData("\"\\uD800\"", "\"\\uFFFD\"", false)
+    @InlineData("\"\\uD83D\\uDE00\"", "\"😀\"", true)
+    public func CallbackComparisonPreservesExactIdentity(left string, right string, same bool) {
+        let a = SdkCallbackId.ComparisonKey(JsonElement.Parse(left))
+        let b = SdkCallbackId.ComparisonKey(JsonElement.Parse(right))
+        Assert.NotNull(a)
+        Assert.NotNull(b)
+        Assert.Equal(same, String.Equals(a, b, StringComparison.Ordinal))
+    }
+
     @Fact
     public async func SharedRpcEchoVectorsKeepWireIds() Task {
         using let vectors = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "framing-vectors.json")))
@@ -228,11 +250,10 @@ public class SdkRpcCallbacksTests {
     @InlineData(false)
     @InlineData(true)
     public async func CallbackResultFailureIsLocalButCallbackPipeFailureIsTerminal(overCap bool) Task {
-        let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?] =
-            (_, _, _) -> Task.FromResult(JsonElement.Parse("true"))
+        let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?] = (method, _, _) ->
+            Task.FromResult(JsonElement.Parse(method.Length > 256 ? "\"" + String('x', 256) + "\"" : "true"))
         let serializer Func[SdkCancellationId.SdkCallbackReply, []uint8] = reply -> {
-            if reply.Id.ValueKind == JsonValueKind.String {
-                if overCap { return [257]uint8 }
+            if !overCap && reply.Id.ValueKind == JsonValueKind.String {
                 throw NotSupportedException("Injected callback serializer failure")
             }
             return JsonSerializer.SerializeToUtf8Bytes(reply, SdkJsonContext.Outgoing.SdkCallbackReply)
@@ -242,9 +263,12 @@ public class SdkRpcCallbacksTests {
         try {
             let outbound = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
             let id = (await peer.ReadAsync()).GetProperty("id").GetRawText()
-            await peer.ReplyAsync("\"callback\"", "\"method\":\"model.resolve\"")
+            let callbackId = "\"call\\u0062ack\""
+            let method = overCap ? String('m', 257) : "model.resolve"
+            await peer.SendRawAsync(FramingKind.ContentLength, "{\"jsonrpc\":\"2.0\",\"id\":" + callbackId +
+                ",\"method\":\"" + method + "\"}")
             let rejected = await peer.ReadAsync()
-            Assert.Equal("callback", rejected.GetProperty("id").GetString())
+            Assert.Equal(callbackId, rejected.GetProperty("id").GetRawText())
             Assert.Equal(-32603, rejected.GetProperty("error").GetProperty("code").GetInt32())
             Assert.False(outbound.IsCompleted)
             await peer.ReplyAsync(id, "\"result\":true")
@@ -329,11 +353,13 @@ public class SdkRpcCallbacksTests {
             let outbound = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
             let request = await peer.ReadAsync()
             let id = request.GetProperty("id").GetRawText()
-            await peer.ReplyAsync(id, "\"method\":\"model.resolve\",\"params\":{}")
+            let callbackId = id + ".0"
+            await peer.SendRawAsync(framing, "{\"jsonrpc\":\"2.0\",\"id\":" + callbackId +
+                ",\"method\":\"model.resolve\",\"params\":{}}")
             await started.Task.WaitAsync(peer.Deadline)
             await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":" + id + "}}")
             let reply = await peer.ReadAsync()
-            Assert.Equal(id, reply.GetProperty("id").GetRawText())
+            Assert.Equal(callbackId, reply.GetProperty("id").GetRawText())
             Assert.Equal(-32800, reply.GetProperty("error").GetProperty("code").GetInt32())
             Assert.Equal(InterfaceStrings.Format("SX-004", 2), reply.GetProperty("error").GetProperty("message").GetString())
             await cancelled.Task.WaitAsync(peer.Deadline)

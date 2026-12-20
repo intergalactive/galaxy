@@ -4,7 +4,6 @@ import Galaxy.Base.Protocol
 import Microsoft.Extensions.Logging
 import System
 import System.Collections.Generic
-import System.Globalization
 import System.IO
 import System.Text
 import System.Text.Json
@@ -203,7 +202,7 @@ internal class SdkRpcRequests {
                     request = outbound.Work
                 }
                 case response is CallbackWrite {
-                    if let prepared = PrepareReply(response.Reply, response.Method) { frame = prepared }
+                    if let prepared = PrepareReply(response.Reply) { frame = prepared }
                     else { continue }
                 }
                 case _ is ParseErrorWrite { frame = transport.PrepareFrame(parseError) }
@@ -251,7 +250,7 @@ internal class SdkRpcRequests {
         return true
     }
 
-    private func PrepareReply(reply SdkCallbackReply, method string) ReadOnlyMemory[uint8]? {
+    private func PrepareReply(reply SdkCallbackReply) ReadOnlyMemory[uint8]? {
         let info = SdkJsonContext.Outgoing.SdkCallbackReply
         try {
             let serializer = serializeCallbackResult
@@ -262,7 +261,7 @@ internal class SdkRpcRequests {
             if !IsSerializationFailure(ex) { rethrow }
         }
         try {
-            return transport.PrepareFrame(JsonSerializer.SerializeToUtf8Bytes(SdkCallbackReply.Failure(reply.Id, method), info))
+            return transport.PrepareFrame(JsonSerializer.SerializeToUtf8Bytes(SdkCallbackReply.SerializationFailure(reply.Id), info))
         } catch (ex Exception) {
             if !IsSerializationFailure(ex) { rethrow }
             return nil
@@ -329,7 +328,7 @@ internal class SdkRpcRequests {
             }
             let hasId = idState == SdkEnvelopeMember.Present
             recognizedRequest = hasId && (id.ValueKind == JsonValueKind.String || id.ValueKind == JsonValueKind.Number)
-            let key = recognizedRequest ? CallbackKey(id) : nil
+            let key = recognizedRequest ? SdkCallbackId.ComparisonKey(id) : nil
             if recognizedRequest && key == nil { return InvalidInboundRequest{} }
             let method = rawMethod.GetString()!!
             if !HasVersion(message, members.Version) { return recognizedRequest ? InvalidInboundRequest{} : IgnoreEnvelope{} }
@@ -338,7 +337,7 @@ internal class SdkRpcRequests {
                 if !hasId && hasParams && parameters.ValueKind == JsonValueKind.Object {
                     let cancellation = SdkRpcMembers.Scan(parameters, SdkRpcObjectKind.Cancellation, beforeMemberCompare)
                     if LookupScannedMember(parameters, "id", cancellation.Id, out let target) {
-                        if let targetKey = CallbackKey(target) { return InboundCancellation(targetKey) }
+                        if let targetKey = SdkCallbackId.ComparisonKey(target) { return InboundCancellation(targetKey) }
                     }
                 }
                 return IgnoreEnvelope{}
@@ -431,7 +430,7 @@ internal class SdkRpcRequests {
         lock gate {
             if callbacks.TryGetValue(call.Key, out let active) && Object.ReferenceEquals(call, active) {
                 let _ = callbacks.Remove(call.Key)
-                let _ = Enqueue(CallbackWrite(reply, call.Method))
+                let _ = Enqueue(CallbackWrite(reply))
             }
         }
     }
@@ -443,23 +442,9 @@ internal class SdkRpcRequests {
             call = active
             let _ = callbacks.Remove(key)
             call.Abandon()
-            let _ = Enqueue(CallbackWrite(SdkCallbackReply(call.Id, nil, SdkCallbackError(-32800, SdkErrorMessages.RequestCancelled())), call.Method))
+            let _ = Enqueue(CallbackWrite(SdkCallbackReply(call.Id, nil, SdkCallbackError(-32800, SdkErrorMessages.RequestCancelled()))))
         }
         call.SignalCancellation()
-    }
-
-    private func CallbackKey(id JsonElement) string? {
-        if id.ValueKind != JsonValueKind.String && id.ValueKind != JsonValueKind.Number { return nil }
-        let raw = id.GetRawText()
-        if Encoding.UTF8.GetByteCount(raw) > Limits.MaxRawRequestIdBytes { return nil }
-        if id.ValueKind == JsonValueKind.Number {
-            return "n:" + (id.TryGetInt64(out let number) ? number.ToString(CultureInfo.InvariantCulture) : raw)
-        }
-        if let text = ReadString(id) { return "s:" + text }
-        // Sanitize only the comparison key. The reply still carries the original token.
-        let repaired = JsonSurrogateRepair.Repair(Encoding.UTF8.GetBytes(raw))
-        using let document = JsonDocument.Parse(ReadOnlyMemory[uint8](repaired))
-        return "s:" + document.RootElement.GetString()
     }
 
     private func ReadString(value JsonElement) string? {
@@ -531,7 +516,7 @@ internal enum SdkIncomingEnvelope {
 
 internal enum SdkWireWrite {
     RequestWrite(Work SdkRequestWrite);
-    CallbackWrite(Reply SdkCallbackReply, Method string);
+    CallbackWrite(Reply SdkCallbackReply);
     ParseErrorWrite;
     InvalidRequestWrite
 }

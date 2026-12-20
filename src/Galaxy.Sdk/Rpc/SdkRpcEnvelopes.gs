@@ -76,6 +76,9 @@ internal class SdkCancellationId {
         shared {
             internal func Failure(id JsonElement, method string) SdkCallbackReply ->
                 SdkCallbackReply(id, nil, SdkCallbackError(-32603, "Request $method failed unexpectedly without providing any details."))
+
+            internal func SerializationFailure(id JsonElement) SdkCallbackReply ->
+                SdkCallbackReply(id, nil, SdkCallbackError(-32603, "Internal error"))
         }
     }
 

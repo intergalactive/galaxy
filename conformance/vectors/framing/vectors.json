@@ -156,9 +156,23 @@
       "terminal": "eof"
     },
     {
+      "name": "ndjson-unterminated-whitespace-tail",
+      "framing": "ndjson",
+      "wire": "{}\n \t\r  ",
+      "frames": [{"body": "{}", "encoding": "json"}],
+      "terminal": "eof"
+    },
+    {
+      "name": "ndjson-truncated-stream-bom",
+      "framing": "ndjson",
+      "wireHex": "efbb",
+      "frames": [],
+      "terminal": "fatal"
+    },
+    {
       "name": "ndjson-truncated-line",
       "framing": "ndjson",
-      "wire": "{}",
+      "wire": "{} \t",
       "frames": [],
       "terminal": "fatal"
     }

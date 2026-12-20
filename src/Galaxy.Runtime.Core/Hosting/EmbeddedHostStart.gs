@@ -121,7 +121,6 @@ internal shared class EmbeddedHostStart {
         let requested = HostLoggingSettings(level, logDirectory,
             (options & FileLoggingOption) != 0U && level != RuntimeLogLevel.None)
         var fileFailure Exception? = nil
-        var ignored List[string]? = nil
         let engine = process.OpenEngine(launch, clock: clock, environment: environment, runtimeInstanceId: Guid.NewGuid(),
             prepared: settings, connectionToken: connectionToken, completeLaunch: started -> {
                 started.OwnedStderr = logging.RegisterStderr(stderr)
@@ -133,7 +132,10 @@ internal shared class EmbeddedHostStart {
                     let comparison = if windows { StringComparison.OrdinalIgnoreCase } else { StringComparison.Ordinal }
                     if !string.Equals(requested.Directory, effective.Directory, comparison) { differences.Add("--log-dir") }
                     if requested.FileLogging != effective.FileLogging { differences.Add("fileLogging") }
-                    if differences.Count != 0 { ignored = differences }
+                    if differences.Count != 0 {
+                        started.StartupDiagnostic = logging.QueueStartDiagnostic(stderr,
+                            "Warning: Using the process logging settings; ignoring differences in ${string.Join(", ", differences)}.")
+                    }
                 }
                 return LaunchConfiguration(data, launch.ConfigSources, proxyMode: launch.ProxyMode, logLevel: effective.Level,
                     logDirectory: effective.Directory, offline: launch.Offline, offlineAllowedHosts: launch.OfflineAllowedHosts,
@@ -141,9 +143,6 @@ internal shared class EmbeddedHostStart {
             })
         if fileFailure != nil {
             Report(stderr, "S01-027", SafeSlot(process, fileFailure.Message), variant: 2, standalone: standalone)
-        }
-        if ignored != nil {
-            logging.EnqueueStartupWarning("Warning: Using the process logging settings; ignoring differences in ${string.Join(", ", ignored)}.")
         }
         for key in duplicateKeys {
             let safeKey = SafeSlot(process, key)

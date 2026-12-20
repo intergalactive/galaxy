@@ -14,6 +14,7 @@ import System.Threading.Channels
 import System.Threading.Tasks
 
 internal data class HostLoggingSettings(Level RuntimeLogLevel, Directory string, FileLogging bool)
+internal data class LiveProcessLogging(Ceiling int32, File ProcessFileLogSink?, FileDebug bool)
 
 internal class ProcessLogging {
     private let gate object = Object()
@@ -22,19 +23,24 @@ internal class ProcessLogging {
     private let redaction RedactionFilter
     private let inSink AsyncLocal[bool] = AsyncLocal[bool]()
     private var stderr StderrLogSink? = nil
-    private var file ProcessFileLogSink? = nil
+    private var live LiveProcessLogging = LiveProcessLogging(RuntimeLogLevels.Rank(RuntimeLogLevel.Info), nil, false)
     private var settings HostLoggingSettings? = nil
     private var retention Task? = nil
-    private var fileDebug bool = false
     private var captureHost int32 = 0
-    private var ceiling int32 = RuntimeLogLevels.Rank(RuntimeLogLevel.Info)
     private var dropped int64 = 0
 
     internal init(redaction RedactionFilter) { this.redaction = redaction }
 
     internal prop DroppedCount int64 -> Interlocked.Read(in dropped)
     internal func Drop() { let _ = Interlocked.Increment(ref dropped) }
-    internal func SetCeiling(level RuntimeLogLevel) { Volatile.Write(ref ceiling, RuntimeLogLevels.Rank(level)) }
+    internal func SetCeiling(level RuntimeLogLevel) {
+        let rank = RuntimeLogLevels.Rank(level)
+        while true {
+            let current = Volatile.Read(in live)
+            let next = LiveProcessLogging(rank, current.File, current.FileDebug)
+            if Object.ReferenceEquals(Interlocked.CompareExchange(ref live, next, current), current) { return }
+        }
+    }
     internal func TryRegisterHostSink() bool -> Interlocked.CompareExchange(ref captureHost, 1, 0) == 0
 
     internal func TryRegisterStderr(writer TextWriter) bool -> RegisterStderr(writer) != nil
@@ -44,22 +50,27 @@ internal class ProcessLogging {
                                   out sink ProcessFileLogSink?, pidAlive Func[int32, bool]? = nil) bool {
         sink = nil
         lock startGate {
-            if settings != nil || file != nil || Volatile.Read(in ceiling) == 0 ||
+            let current = Volatile.Read(in live)
+            if settings != nil || current.File != nil || current.Ceiling == 0 ||
                 (!requested && !knobs.ReadRuntimeProcessFileLogging()) { return false }
-            sink = ConfigureFile(dataDirectory, logDirectory, knobs, clock, pidAlive)
+            let (file, debug) = ConfigureFile(dataDirectory, logDirectory, knobs, clock, pidAlive)
+            while true {
+                let latest = Volatile.Read(in live)
+                let next = LiveProcessLogging(latest.Ceiling, file, debug)
+                if Object.ReferenceEquals(Interlocked.CompareExchange(ref live, next, latest), latest) { break }
+            }
+            sink = file
             return true
         }
     }
 
     private func ConfigureFile(dataDirectory string, logDirectory string?, knobs EnvironmentKnobRegistry,
-                               clock TimeProvider, pidAlive Func[int32, bool]?) ProcessFileLogSink {
+                               clock TimeProvider, pidAlive Func[int32, bool]?) (ProcessFileLogSink, bool) {
         let debug = knobs.ReadDebug() || knobs.ReadAgentDebug()
         let files = ProcessLogFiles(dataDirectory, logDirectory, knobs.ReadProcessLogFile(), clock)
         let sink = ProcessFileLogSink(files, clock, Drop,
             () -> PruneOnceAsync(files.DirectoryPath, clock, pidAlive, files))
-        fileDebug = debug
-        Volatile.Write(ref file, sink)
-        return sink
+        return (sink, debug)
     }
 
     internal func PruneOnceAsync(directory string, clock TimeProvider, pidAlive Func[int32, bool]? = nil) Task ->
@@ -84,16 +95,21 @@ internal class ProcessLogging {
         lock startGate {
             if let published = settings { return (published, nil, false) }
             var failure Exception? = nil
+            let current = Volatile.Read(in live)
+            var file = current.File
+            var debug = current.FileDebug
             if request.FileLogging {
                 try {
                     if file != nil { throw InvalidOperationException("The process file logger is already configured.") }
-                    let _ = ConfigureFile(dataDirectory, request.Directory, knobs, clock, nil)
+                    let (opened, fileDebug) = ConfigureFile(dataDirectory, request.Directory, knobs, clock, nil)
+                    file = opened
+                    debug = fileDebug
                 } catch (error Exception) {
                     failure = error
                 }
             }
             let effective = HostLoggingSettings(request.Level, request.Directory, request.FileLogging && failure == nil)
-            SetCeiling(effective.Level)
+            Volatile.Write(ref live, LiveProcessLogging(RuntimeLogLevels.Rank(effective.Level), file, debug))
             settings = effective
             return (effective, failure, true)
         }
@@ -118,22 +134,31 @@ internal class ProcessLogging {
         }
     }
 
+    internal func QueueStartDiagnostic(writer TextWriter, warning string) Task {
+        let text = redaction.RedactRegistered(warning + Environment.NewLine)
+        let line = if text.EndsWith('\n') { text } else { text + Environment.NewLine }
+        let sink = StderrLogSink(writer, inSink, Drop)
+        if !sink.TryOffer(line) { Drop() }
+        return sink.StopAsync()
+    }
+
     internal func StopStderrAsync() Task {
         if let sink = Volatile.Read(in stderr) { return sink.StopAsync() }
         return Task.CompletedTask
     }
 
-    internal func FlushHostLoggingAsync(ownedStderr StderrLogSink?) Task {
-        let currentFile = Volatile.Read(in file)
+    internal func FlushHostLoggingAsync(ownedStderr StderrLogSink?, startupDiagnostic Task) Task {
+        let currentFile = Volatile.Read(in live).File
         if ownedStderr == nil {
-            if currentFile == nil { return Task.CompletedTask }
-            return currentFile.FlushAsync()
+            if currentFile == nil { return startupDiagnostic }
+            let fileCompletion = currentFile.FlushAsync()
+            return Task.WhenAll(fileCompletion, startupDiagnostic)
         }
         let stopping = ownedStderr.StopAsync()
         let stderrCompletion = ReleaseStderrAsync(stopping, ownedStderr)
-        if currentFile == nil { return stderrCompletion }
+        if currentFile == nil { return Task.WhenAll(stderrCompletion, startupDiagnostic) }
         let fileCompletion = currentFile.FlushAsync()
-        return Task.WhenAll(stderrCompletion, fileCompletion)
+        return Task.WhenAll(stderrCompletion, fileCompletion, startupDiagnostic)
     }
 
     private async func ReleaseStderrAsync(completion Task, sink StderrLogSink) Task {
@@ -159,10 +184,11 @@ internal class ProcessLogging {
                         engine EngineScope? = nil, clock TimeProvider? = nil) {
         try {
             let rank = RuntimeLogLevels.Rank(level)
-            let global = Volatile.Read(in ceiling)
+            let current = Volatile.Read(in live)
+            let global = current.Ceiling
             if rank == 0 || global == 0 { return }
-            let fileSink = Volatile.Read(in file)
-            let fileEnabled = fileSink != nil && rank <= (if fileDebug { RuntimeLogLevels.Rank(RuntimeLogLevel.Debug) } else { global })
+            let fileSink = current.File
+            let fileEnabled = fileSink != nil && rank <= (if current.FileDebug { RuntimeLogLevels.Rank(RuntimeLogLevel.Debug) } else { global })
             if !fileEnabled && rank > global { return }
             if inSink.Value {
                 Drop()

@@ -274,7 +274,7 @@ internal shared class UnixAtomicFile {
         }
     }
 
-    private func Rename(directory SafeFileHandle, source string, target string, exists bool) {
+    internal func Rename(directory SafeFileHandle, source string, target string, exists bool) {
         let from = Marshal.StringToCoTaskMemUTF8(source)
         let to = Marshal.StringToCoTaskMemUTF8(target)
         try {

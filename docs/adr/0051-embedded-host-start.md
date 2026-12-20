@@ -94,19 +94,24 @@ interim log-directory and publication decisions above.
   respectively). Relative paths fail with S01-075; an empty value uses
   `<data-dir>/logs`.
 - Enabled process file logging creates only the final directory component
-  (`0700` on Unix); its parent must exist. If directory creation or file
-  opening fails, or the path is not a directory, emit S01-027 to stderr and
-  continue with `runtimeConfiguration.logging.fileLogging: false`. Disabled
-  file logging creates nothing.
+  (`0700` on Unix); its parent must exist. The process logger opens the final
+  component without following links and opens the lock and log relative to
+  that verified handle. If directory creation or file opening fails, or the
+  path is not a directory, emit S01-027 to stderr and continue with
+  `runtimeConfiguration.logging.fileLogging: false`. Disabled file logging
+  creates nothing.
 - A start stages its requested level, resolved directory and file-logging
   setting without configuring the logger. After successful engine construction,
   the first start to commit configures and publishes those settings in one
   serialized step. A failed engine construction publishes nothing. A file
   setup failure still commits, with file logging off. Later starts use and
-  report the published settings, emit one warning naming any differences, and
-  do not reset a runtime ceiling change. The process writer remains shared
-  across host shutdowns; shutdown flushes pending file records without stopping
-  the writer.
+  report the published settings, queue one warning naming any differences to
+  that start's stderr, and do not reset a runtime ceiling change. A warning
+  does not depend on another host keeping its stderr sink open. Each record
+  reads the ceiling, file sink and file debug override from one immutable
+  snapshot; runtime ceiling changes replace the snapshot atomically. The
+  process writer remains shared across host shutdowns; shutdown flushes pending
+  file records without stopping the writer.
 - The process logger exposes a shared, once-per-process retention entry point.
   File logging uses it after opening the process log. A future extension host
   can use it after opening the first stderr sidecar with file logging off. An

@@ -147,9 +147,7 @@ public class EmbeddedHostStartTests {
         let firstPath = temp.ChildPath("first")
         let secondPath = temp.ChildPath("second")
         using let releaseFirst = ManualResetEventSlim()
-        using let releaseSecond = ManualResetEventSlim()
         let firstEntered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        let secondEntered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         var attempts = 0
         let process = ProcessScope(HostScopeFixture.CreateRegistry(RuntimeCore.CreateStandaloneHostProtocolEngine(),
             StartRegistrar(() -> {
@@ -157,47 +155,39 @@ public class EmbeddedHostStartTests {
                     firstEntered.SetResult()
                     if !releaseFirst.Wait(limit) { throw TimeoutException("first start gate") }
                     if firstFails { throw InvalidOperationException("injected engine failure") }
-                } else {
-                    secondEntered.SetResult()
-                    if !releaseSecond.Wait(limit) { throw TimeoutException("second start gate") }
                 }
             })))
         using let errors = StringWriter()
+        using let secondErrors = StringWriter()
         let first = Start(process, []string{"--data-dir=$data", "--log-level=debug", "--log-dir=$firstPath"}, errors,
-            options: EmbeddedHostStart.FileLoggingOption)
+            options: if firstFails { EmbeddedHostStart.FileLoggingOption } else { 0U })
         var firstId = 0U
         var secondId = 0U
         try {
             await firstEntered.Task.WaitAsync(limit)
-            let second = Start(process, []string{"--data-dir=$data", "--log-level=warn", "--log-dir=$secondPath"}, errors,
-                options: if firstFails { EmbeddedHostStart.FileLoggingOption } else { 0U })
-            await secondEntered.Task.WaitAsync(limit)
             Assert.False(Directory.Exists(firstPath))
-            Assert.False(Directory.Exists(secondPath))
+            secondId = await Start(process, []string{"--data-dir=$data", "--log-level=warn", "--log-dir=$secondPath"},
+                secondErrors, options: EmbeddedHostStart.FileLoggingOption)
+            Assert.NotEqual(0U, secondId)
+            Assert.False(first.IsCompleted)
+            process.Logging.SetCeiling(RuntimeLogLevel.Error)
             releaseFirst.Set()
             firstId = await first
             Assert.Equal(firstFails, firstId == 0U)
-            if !firstFails { process.Logging.SetCeiling(RuntimeLogLevel.Error) }
-            releaseSecond.Set()
-            secondId = await second
-            Assert.NotEqual(0U, secondId)
-            let expectedPath = if firstFails { secondPath } else { firstPath }
-            let expectedLevel = if firstFails { "warn" } else { "debug" }
             let reported = (await Connect(process, secondId)).GetProperty("logging")
-            Assert.Equal(expectedPath, reported.GetProperty("directory").GetString())
-            Assert.Equal(expectedLevel, reported.GetProperty("level").GetString())
+            Assert.Equal(secondPath, reported.GetProperty("directory").GetString())
+            Assert.Equal("warn", reported.GetProperty("level").GetString())
             Assert.True(reported.GetProperty("fileLogging").GetBoolean())
             if !firstFails {
                 let original = (await Connect(process, firstId)).GetProperty("logging")
                 Assert.Equal(original.GetRawText(), reported.GetRawText())
                 await process.FindServer(firstId)!!.DisposeAsync().AsTask().WaitAsync(limit)
             }
-            Assert.False(Directory.Exists(if firstFails { firstPath } else { secondPath }))
+            Assert.False(Directory.Exists(firstPath))
             process.Logging.Write(RuntimeLogLevel.Warn, "embedded.test", "runtime ceiling respected")
             process.Logging.Write(RuntimeLogLevel.Error, "embedded.test", "winner sink still writes")
         } finally {
             releaseFirst.Set()
-            releaseSecond.Set()
             if let engine = process.FindServer(firstId) { await engine.DisposeAsync().AsTask().WaitAsync(limit) }
             if let engine = process.FindServer(secondId) { await engine.DisposeAsync().AsTask().WaitAsync(limit) }
         }
@@ -209,10 +199,45 @@ public class EmbeddedHostStartTests {
             Assert.Equal("Warning: Using the process logging settings; ignoring differences in --log-level, --log-dir, fileLogging." +
                 Environment.NewLine, output)
         }
-        let log = Assert.Single(Directory.GetFiles(if firstFails { secondPath } else { firstPath }, "process-*.log"))
+        let log = Assert.Single(Directory.GetFiles(secondPath, "process-*.log"))
         let contents = File.ReadAllText(log)
         Assert.Contains("winner sink still writes", contents, StringComparison.Ordinal)
-        if !firstFails { Assert.DoesNotContain("runtime ceiling respected", contents, StringComparison.Ordinal) }
+        Assert.DoesNotContain("runtime ceiling respected", contents, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public async func LaterStartQueuesItsWarningEvenWhenTheOriginalStderrSinkCloses() Task {
+        using let temp = TestTempDirectory("embedded-settings-warning")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        using let continueStart = ManualResetEventSlim()
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        var starts = 0
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(RuntimeCore.CreateStandaloneHostProtocolEngine(),
+            StartRegistrar(() -> {
+                if Interlocked.Increment(ref starts) == 2 {
+                    entered.SetResult()
+                    if !continueStart.Wait(limit) { throw TimeoutException("later start gate") }
+                }
+            })))
+        using let originalErrors = StringWriter()
+        using let laterErrors = StringWriter()
+        let first = await Start(process, []string{"--data-dir=$data"}, originalErrors)
+        Assert.NotEqual(0U, first)
+        let later = Start(process, []string{"--data-dir=$data", "--log-level=debug"}, laterErrors)
+        try {
+            await entered.Task.WaitAsync(limit)
+            // Close the queue while the first host still owns its registration.
+            await process.Logging.StopStderrAsync().WaitAsync(limit)
+        } finally {
+            continueStart.Set()
+            let id = await later
+            Assert.NotEqual(0U, id)
+            await process.FindServer(id)!!.DisposeAsync().AsTask().WaitAsync(limit)
+            await process.FindServer(first)!!.DisposeAsync().AsTask().WaitAsync(limit)
+        }
+        Assert.Equal("", originalErrors.ToString())
+        Assert.Equal("Warning: Using the process logging settings; ignoring differences in --log-level." +
+            Environment.NewLine, laterErrors.ToString())
     }
 
     @Fact

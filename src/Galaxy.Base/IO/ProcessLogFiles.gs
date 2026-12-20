@@ -1,5 +1,6 @@
 package Galaxy.Base.IO
 
+import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Generic
 import System.Diagnostics
@@ -17,6 +18,7 @@ internal class ProcessLogFiles {
     private let directory string
     private let lockDelay Action[TimeSpan]
     private let inheritedPath string?
+    private let activeName string
     internal let ActivePath string
     internal prop DirectoryPath string -> directory
 
@@ -31,55 +33,59 @@ internal class ProcessLogFiles {
         directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(
             if string.IsNullOrEmpty(logDirectory) { Path.Combine(dataDirectory, "logs") } else { logDirectory }))
         EnsureDirectory(directory)
-        ActivePath = Initialize()
+        activeName = Initialize()
+        ActivePath = Path.Combine(directory, activeName)
     }
 
     private func Initialize() string {
-        if !ValidateDirectory(directory) { throw DirectoryNotFoundException() }
-        using let held = LockDirectoryWithRetry()
-        let inherited = InheritedPath(inheritedPath)
+        using let opened = ProcessLogDirectory(directory)
+        using let held = LockDirectoryWithRetry(opened)
+        let inherited = InheritedName(opened, inheritedPath)
         let now = clock.GetUtcNow()
         let suffix = ProcessIdText()
         var stamp = now.ToUnixTimeMilliseconds()
-        var path = inherited ?? Path.Combine(directory, "process-${stamp.ToString(CultureInfo.InvariantCulture)}-$suffix.log")
-        while inherited == nil && Attributes(path) != nil {
+        var name = inherited ?? "process-${stamp.ToString(CultureInfo.InvariantCulture)}-$suffix.log"
+        while inherited == nil && opened.Exists(name) {
             stamp++
-            path = Path.Combine(directory, "process-${stamp.ToString(CultureInfo.InvariantCulture)}-$suffix.log")
+            name = "process-${stamp.ToString(CultureInfo.InvariantCulture)}-$suffix.log"
         }
-        {
-            using let stream = Open(path, if Attributes(path) == nil { FileMode.CreateNew } else { FileMode.Append }, FileShare.Read)
-        }
-        File.SetLastWriteTimeUtc(path, now.UtcDateTime)
-        return path
+        using let file = opened.Open(name, if inherited == nil { FileMode.CreateNew } else { FileMode.OpenOrCreate })
+        File.SetLastWriteTimeUtc(file, now.UtcDateTime)
+        return name
     }
 
     internal func Append(batch ReadOnlySpan[uint8]) {
         if batch.IsEmpty { return }
         if batch.Length > SegmentBytes { throw ArgumentOutOfRangeException(nameof(batch)) }
         lock gate {
-            using let held = LockDirectoryWithRetry()
-            let attributes = Attributes(ActivePath)
-            if attributes != nil {
-                EnsureRegular(ActivePath, attributes.Value)
-                let length = FileInfo(ActivePath).Length
-                if length + batch.Length > SegmentBytes {
-                    Rotate()
+            using let opened = ProcessLogDirectory(directory)
+            using let held = LockDirectoryWithRetry(opened)
+            {
+                using let file = opened.Open(activeName, FileMode.Append)
+                let length = RandomAccess.GetLength(file)
+                if length + batch.Length <= SegmentBytes {
+                    WriteBatch(file, batch, length)
+                    return
                 }
             }
-            {
-                using let stream = Open(ActivePath, FileMode.Append, FileShare.Read)
-                stream.Write(batch)
-            }
-            File.SetLastWriteTimeUtc(ActivePath, clock.GetUtcNow().UtcDateTime)
+            Rotate(opened)
+            using let file = opened.Open(activeName, FileMode.Append)
+            WriteBatch(file, batch, RandomAccess.GetLength(file))
         }
+    }
+
+    private func WriteBatch(file SafeFileHandle, batch ReadOnlySpan[uint8], offset int64) {
+        RandomAccess.Write(file, batch, offset)
+        File.SetLastWriteTimeUtc(file, clock.GetUtcNow().UtcDateTime)
     }
 
     internal func Heartbeat() {
         lock gate {
-            using let held = LockDirectory()
-            if let attributes = Attributes(ActivePath) {
-                EnsureRegular(ActivePath, attributes)
-                File.SetLastWriteTimeUtc(ActivePath, clock.GetUtcNow().UtcDateTime)
+            using let opened = ProcessLogDirectory(directory)
+            using let held = opened.OpenLock()
+            if opened.Exists(activeName, regularOnly: true) {
+                using let file = opened.Open(activeName, FileMode.Open)
+                File.SetLastWriteTimeUtc(file, clock.GetUtcNow().UtcDateTime)
             }
         }
     }
@@ -88,7 +94,7 @@ internal class ProcessLogFiles {
         lock gate { PruneDirectory(directory, clock, pidAlive) }
     }
 
-    private func InheritedPath(value string?) string? {
+    private func InheritedName(opened ProcessLogDirectory, value string?) string? {
         if string.IsNullOrEmpty(value) || !Path.IsPathFullyQualified(value) { return nil }
         try {
             let name = Path.GetFileName(value)
@@ -97,32 +103,27 @@ internal class ProcessLogFiles {
             let canonical = Path.Combine(directory, name)
             let comparison = if OperatingSystem.IsWindows() { StringComparison.OrdinalIgnoreCase } else { StringComparison.Ordinal }
             if !string.Equals(canonical, value, comparison) { return nil }
-            if let attributes = Attributes(canonical) { EnsureRegular(canonical, attributes) }
-            return canonical
+            let _ = opened.Exists(name, regularOnly: true)
+            return name
         } catch (Exception) {
             return nil
         }
     }
 
-    private func Rotate() {
-        let stem = ActivePath.Substring(0, ActivePath.Length - 4)
+    private func Rotate(opened ProcessLogDirectory) {
+        let stem = activeName.Substring(0, activeName.Length - 4)
         for var n = Archives; n >= 1; n-- {
             let destination = "${stem}.${n}.log"
-            let source = if n == 1 { ActivePath } else { "${stem}.${n - 1}.log" }
-            if let attributes = Attributes(source) {
-                EnsureRegular(source, attributes)
-                File.Move(source, destination, true)
-            }
+            let source = if n == 1 { activeName } else { "${stem}.${n - 1}.log" }
+            opened.Rotate(source, destination)
         }
     }
 
-    private func LockDirectory() FileStream -> Open(Path.Combine(directory, ".galaxy-log.lock"), FileMode.OpenOrCreate, FileShare.None)
-
-    private func LockDirectoryWithRetry() FileStream {
+    private func LockDirectoryWithRetry(opened ProcessLogDirectory) SafeFileHandle {
         var retries = 0
         while true {
             try {
-                return LockDirectory()
+                return opened.OpenLock()
             } catch (error IOException) {
                 let code = error.HResult
                 let contended = if OperatingSystem.IsWindows() { code == -2147024864 || code == -2147024863 }
@@ -164,7 +165,8 @@ internal class ProcessLogFiles {
         internal func PruneDirectory(directory string, clock TimeProvider, pidAlive Func[int32, bool]) {
             try {
                 if !ValidateDirectory(directory) { return }
-                using let held = Open(Path.Combine(directory, ".galaxy-log.lock"), FileMode.OpenOrCreate, FileShare.None)
+                using let opened = ProcessLogDirectory(directory)
+                using let held = opened.OpenLock()
                 PruneLocked(directory, clock.GetUtcNow().UtcDateTime, pidAlive)
             } catch (Exception) {
                 // Retention must never prevent logging or startup.
@@ -251,15 +253,6 @@ internal class ProcessLogFiles {
             if !OperatingSystem.IsWindows() && (UnixFilePermissions.Read(path).Mode & 0xF000) != 0x8000 {
                 throw IOException("A log file must be a regular file.")
             }
-        }
-
-        private func Open(path string, mode FileMode, share FileShare) FileStream {
-            if let attributes = Attributes(path) { EnsureRegular(path, attributes) }
-            let options = FileStreamOptions{Mode: mode, Access: FileAccess.Write, Share: share}
-            if !OperatingSystem.IsWindows() {
-                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
-            }
-            return FileStream(path, options)
         }
 
         private func ProcessIdText() string {

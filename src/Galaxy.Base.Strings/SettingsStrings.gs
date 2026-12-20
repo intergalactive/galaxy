@@ -1,0 +1,25 @@
+package Galaxy.Base.Strings
+
+public shared class SettingsStrings {
+    public func Description(path string) string -> switch path {
+        case "$$schema": "Editor schema reference; Galaxy does not fetch it."
+        case "proxyMode": "Proxy selection for command-line launches."
+        case "proxyUrl": "Explicit proxy URL for HTTP and HTTPS requests."
+        case "proxyKerberosServicePrincipal": "Service principal override for Negotiate proxy authentication."
+        case "logLevel": "Logging verbosity."
+        case "telemetry": "Telemetry settings."
+        case "telemetry.capture": "Opt-ins for recording content in telemetry."
+        case "telemetry.capture.identity": "Capture identity information."
+        case "telemetry.capture.prompts": "Capture prompts."
+        case "telemetry.capture.responses": "Capture responses."
+        case "telemetry.capture.toolArguments": "Capture tool arguments."
+        case "telemetry.capture.toolOutput": "Capture tool output."
+        case "telemetry.capture.policyDetail": "Capture policy details."
+        case "telemetry.headersProvider": "Command that refreshes telemetry exporter headers without invoking a shell."
+        case "telemetry.headersProvider.path": "Executable for the headers provider."
+        case "telemetry.headersProvider.args": "Arguments passed to the headers provider."
+        case "telemetry.headersProvider.refreshIntervalMs": "Headers refresh interval in milliseconds."
+        case "enabledFeatureFlags": "Boolean overrides keyed by feature flag name."
+        default: throw System.ArgumentOutOfRangeException(nameof(path))
+    }
+}

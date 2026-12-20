@@ -149,7 +149,7 @@ public sealed class JsonFileStore {
         }, cancellationToken)
     }
 
-    private async func MutateAsync(apply Func[JsonFileSnapshot, OrderedDictionary[string, JsonElement], IEnumerable[string]],
+    internal async func MutateAsync(apply Func[JsonFileSnapshot, OrderedDictionary[string, JsonElement], IEnumerable[string]],
                                    cancellationToken CancellationToken) Task[JsonFileSnapshot] {
         using let lease = await AdvisoryFileLock.AcquireAsync(path, clock, cancellationToken).ConfigureAwait(false)
         let file = lease.TargetPath

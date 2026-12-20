@@ -12,9 +12,11 @@ import System.Threading.Tasks
 public sealed class SettingsSnapshot : IConfigSection {
     public let Values IReadOnlyDictionary[string, JsonElement]
     public let Problems IReadOnlyList[ConfigurationProblem]
+    internal let LayerValues IReadOnlyDictionary[string, JsonElement]
 
     internal init(values OrderedDictionary[string, JsonElement], problems List[ConfigurationProblem]) {
-        Values = ReadOnlyDictionary[string, JsonElement](values)
+        LayerValues = ReadOnlyDictionary[string, JsonElement](values)
+        Values = SettingsMerge.EffectiveValues(LayerValues)
         Problems = problems.AsReadOnly()
     }
 
@@ -191,6 +193,7 @@ internal sealed class SettingsProjection(path string, metadata SettingsMetadata,
             if node.Description == nil { return Opaque(raw) }
         }
         Report(problems, ConfigurationProblemCodes.InvalidValue, location)
+        if node.Path == SettingsMerge.HeadersProviderPath { return SettingsMerge.DisabledHeadersProvider }
         return Fallback(node)
     }
 

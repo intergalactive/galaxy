@@ -8,11 +8,26 @@ import System.Text.Json
 internal enum SettingsMergeKind { Overlay, UnmanagedOverlay, RepositoryStack, RepositoryFold, ClientPolicy, ManagedControls }
 
 internal shared class SettingsMerge {
+    internal const HeadersProviderPath string = "telemetry.headersProvider"
+    // Keep an invalid provider distinct from an absent one until all layers have merged.
+    internal let DisabledHeadersProvider JsonElement = JsonElement.Parse("null")
     internal let True JsonElement = JsonElement.Parse("true")
     private let False JsonElement = JsonElement.Parse("false")
     private let Disable JsonElement = JsonElement.Parse("\"disable\"")
     private let EmptyArray JsonElement = JsonElement.Parse("[]")
     private let EmptyObject JsonElement = JsonElement.Parse("{}")
+
+    internal func EffectiveValues(values IReadOnlyDictionary[string, JsonElement]) IReadOnlyDictionary[string, JsonElement] {
+        if !values.TryGetValue("telemetry", out let telemetry) || telemetry.ValueKind != JsonValueKind.Object ||
+            !telemetry.TryGetProperty("headersProvider", out let provider) || provider.ValueKind != JsonValueKind.Null {
+            return values
+        }
+        let fields = PersistenceJson.CopyObject(telemetry)
+        let _ = fields.Remove("headersProvider")
+        let effective = OrderedDictionary[string, JsonElement](values, StringComparer.Ordinal)
+        effective["telemetry"] = SettingsInput.EncodeObject(fields)
+        return System.Collections.ObjectModel.ReadOnlyDictionary[string, JsonElement](effective)
+    }
 
     internal func Apply(target OrderedDictionary[string, JsonElement], source IReadOnlyDictionary[string, JsonElement],
                         kind SettingsMergeKind) {
@@ -110,7 +125,7 @@ internal shared class SettingsMerge {
             "telemetry.exporter"
 
     private func IsObjectGroup(path string, kind SettingsMergeKind) bool {
-        if path is "communication" or "sandbox.userPolicy.network.proxy" { return false }
+        if path is "communication" or "sandbox.userPolicy.network.proxy" or HeadersProviderPath { return false }
         if kind is SettingsMergeKind.RepositoryStack or SettingsMergeKind.RepositoryFold {
             return path is "hooks" or "permissions" or "verifier"
         }

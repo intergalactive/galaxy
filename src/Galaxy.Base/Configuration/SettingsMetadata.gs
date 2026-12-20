@@ -67,8 +67,24 @@ internal sealed class SettingLeaf(path string, kind SettingKind, description str
         }
     }
 
-    private func IsAbsolutePath(value string) bool ->
-        System.IO.Path.IsPathFullyQualified(value) && Regex.IsMatch(value, AbsolutePathPattern)
+    private func IsAbsolutePath(value string) bool {
+        if !System.IO.Path.IsPathFullyQualified(value) || value.Contains('\0') { return false }
+        return !OperatingSystem.IsWindows() || !IsWindowsSeparator(value[0]) || HasUncShare(value)
+    }
+
+    private func HasUncShare(value string) bool {
+        let separators = []char{'/', '\\'}
+        var start = 2
+        if value.Length >= 7 && (value[2] == '?' || value[2] == '.') && IsWindowsSeparator(value[3]) &&
+            value.AsSpan(4, 3).Equals("UNC".AsSpan(), StringComparison.OrdinalIgnoreCase) {
+            if value.Length == 7 { return false }
+            if IsWindowsSeparator(value[7]) { start = 8 }
+        }
+        let shareSeparator = value.IndexOfAny(separators, start)
+        return shareSeparator > start && shareSeparator + 1 < value.Length && !IsWindowsSeparator(value[shareSeparator + 1])
+    }
+
+    private func IsWindowsSeparator(ch char) bool -> ch == '/' || ch == '\\'
 
     private func Number(value int32) JsonElement ->
         JsonElement.Parse(value.ToString(System.Globalization.CultureInfo.InvariantCulture))

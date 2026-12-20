@@ -89,6 +89,11 @@ internal shared class SdkStdioLaunch {
 
     internal func Spawn(configuration ClientConfiguration, logger ILogger?, bundledRuntime string? = nil) SdkStdioChild {
         try {
+            if RuntimeInformation.IsOSPlatform(OSPlatform.Linux) {
+                if let fd = SdkLaunchArguments.KeyDescriptor(configuration) {
+                    SdkUnixSpawn.ValidateLinuxKeyDestination(fd)
+                }
+            }
             return SdkStdioChild.Start(Prepare(configuration, logger, bundledRuntime))
         } catch (error Win32Exception) {
             throw GalaxyStartupException("Could not start the runtime executable.", error)

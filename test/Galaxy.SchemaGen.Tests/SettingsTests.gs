@@ -254,6 +254,24 @@ public class SettingsTests {
         Assert.Equal("{\"\\ud800\":1}", opaque.GetRawText())
     }
 
+    @OsTheory(TestOs.Windows, "Windows UNC paths require both a server and a share.")
+    @InlineData("//server/share/provider.exe", true)
+    @InlineData("//server", false)
+    @InlineData("//server/", false)
+    @InlineData("\\\\server\\share\\provider.exe", true)
+    @InlineData("\\\\server", false)
+    @InlineData("\\\\server\\", false)
+    @InlineData("\\\\?\\UNC\\server\\share\\provider.exe", true)
+    @InlineData("\\\\?\\UNC\\server\\", false)
+    public func WindowsHeadersProviderRequiresACompleteUncPath(path string, accepted bool) {
+        let encoded = JsonEncodedText.Encode(path).ToString()
+        let input = JsonElement.Parse("{\"telemetry\":{\"headersProvider\":{\"path\":\"$encoded\"}}}")
+        let loaded = SettingsProjection("", SettingsRegistry.Product, ConfigurationSource.User).ReadObject(input)
+        Assert.Equal(accepted, loaded.Get("telemetry")!!.TryGetProperty("headersProvider", out _))
+        if accepted { Assert.Empty(loaded.Problems) }
+        else { Assert.Equal(ConfigurationProblemCodes.InvalidValue, Assert.Single(loaded.Problems).Code) }
+    }
+
     @Theory
     @InlineData(0, 0, true)
     @InlineData(1000, 536870912, false)

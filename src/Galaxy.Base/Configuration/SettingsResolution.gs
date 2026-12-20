@@ -16,7 +16,7 @@ internal sealed class SettingsResolution(user SettingsSnapshot, machine JsonElem
         let problems = List[ConfigurationProblem](baseline.Problems)
         problems.AddRange(client.Problems)
         problems.AddRange(user.Problems)
-        let managed = OrderedDictionary[string, JsonElement](client.Values, StringComparer.Ordinal)
+        let managed = OrderedDictionary[string, JsonElement](client.LayerValues, StringComparer.Ordinal)
         if managed.TryGetValue("enabledFeatureFlags", out let flags) {
             managed["enabledFeatureFlags"] = normalizeFlags(flags)
         }
@@ -36,7 +36,7 @@ internal sealed class SettingsResolution(user SettingsSnapshot, machine JsonElem
                 SettingsMerge.Add(values, entry.Key, entry.Value, SettingsMergeKind.Overlay)
             }
         }
-        SettingsMerge.Apply(values, user.Values, SettingsMergeKind.UnmanagedOverlay)
+        SettingsMerge.Apply(values, user.LayerValues, SettingsMergeKind.UnmanagedOverlay)
         let repo = repository?.Settings
         if repo != nil {
             problems.AddRange(repo.Problems)
@@ -96,7 +96,7 @@ internal sealed class SettingsResolution(user SettingsSnapshot, machine JsonElem
 
         private func ApplyLayer(target OrderedDictionary[string, JsonElement], source SettingsSnapshot,
                                kind SettingsMergeKind, normalizeFlags Func[JsonElement, JsonElement]) {
-            for entry in source.Values {
+            for entry in source.LayerValues {
                 let value = if entry.Key == "enabledFeatureFlags" { normalizeFlags(entry.Value) } else { entry.Value }
                 SettingsMerge.Add(target, entry.Key, value, kind)
             }

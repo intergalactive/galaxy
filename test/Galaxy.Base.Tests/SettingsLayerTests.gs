@@ -203,6 +203,27 @@ public class SettingsLayerTests {
         Assert.Equal(enabled, flags.IsEnabled("BUILTIN_TOOL_DEFERRAL"))
     }
 
+    @Fact
+    public func InvalidHigherPriorityHeadersProviderDisablesLowerProvider() {
+        using let dir = TestTempDirectory()
+        let higher = Directory.CreateDirectory(dir.ChildPath("higher")).FullName
+        let lower = Directory.CreateDirectory(dir.ChildPath("lower")).FullName
+        let higherFile = Path.Combine(higher, "settings.json")
+        let providerPath = JsonEncodedText.Encode(Path.Combine(lower, "headers-provider")).ToString()
+        File.WriteAllText(Path.Combine(lower, "settings.json"),
+            "{\"telemetry\":{\"headersProvider\":{\"path\":\"$providerPath\"},\"capture\":{\"toolOutput\":true}}}")
+        File.WriteAllText(higherFile, "{\"telemetry\":{\"headersProvider\":{\"args\":[]}}}")
+
+        using let engine = Process(nil, nil).OpenEngine(LaunchConfiguration(configSources: []string{higher, lower}))
+        let telemetry = engine.RuntimeSettings.Get("telemetry")!!
+        Assert.False(telemetry.TryGetProperty("headersProvider", out _))
+        Assert.True(telemetry.GetProperty("capture").GetProperty("toolOutput").GetBoolean())
+        let problem = Assert.Single(engine.RuntimeSettings.Problems)
+        Assert.Equal(ConfigurationProblemCodes.InvalidValue, problem.Code)
+        Assert.Equal("telemetry.headersProvider", problem.Key)
+        Assert.Equal(higherFile, problem.Path)
+    }
+
     @Theory
     @InlineData("[]", false)
     @InlineData("[{\"name\":\"duplicate\",\"origin\":\"local\"},{\"name\":\"local\",\"origin\":\"local\"}]", true)

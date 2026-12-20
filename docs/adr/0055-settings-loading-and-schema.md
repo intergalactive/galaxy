@@ -99,10 +99,11 @@ limits. Source layering, trust, and schema publication remain separate work.
 absolute executable path on the host. `args` is a string array and defaults
 to `[]`. `refreshIntervalMs` is an integer and defaults to 900,000 ms; values
 outside 60,000–86,400,000 ms are clamped. An absent provider is off. Invalid
-shapes, including extra fields, report `invalid-value` and do not produce a
-provider in the loaded settings. The portable editor schema recognizes Unix
-and Windows path forms; the loader also checks that the path is fully qualified
-on the current host.
+shapes, including extra fields, report `invalid-value` and disable any
+lower-priority provider. An omitted setting does not override another layer.
+The portable editor schema recognizes Unix and Windows path forms; the loader
+also checks that the path is fully qualified on the current host, including
+both a server and share for Windows UNC paths.
 
 Execution belongs to the telemetry slice. The exporter will invoke `path`
 directly with `args`, without a shell, at startup and then at the configured

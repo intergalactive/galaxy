@@ -465,6 +465,15 @@ static int ProbeSpawnRefusesDescriptors()
             if (highFd < 0)
                 throw new InvalidOperationException("Could not open an inheritable descriptor above the new soft limit.");
             using var inherited = new SafeFileHandle((IntPtr)highFd, ownsHandle: true);
+            var keyed = new SdkProcessLaunch("/bin/true", [], false, keyFd: highFd);
+            using var pinnedKey = keyed.PinKeyDescriptor();
+            var client = new GalaxyClient(new GalaxyClientOptions
+            {
+                DataDirectory = AppContext.BaseDirectory,
+                SecretStore = new SecretStore(SecretStoreKind.EncryptedFile,
+                    new SecretStoreKey(SecretStoreKeyKind.FileDescriptor, highFd)),
+                Connection = RuntimeConnection.ForStdio(path: "/bin/true"),
+            });
             const int openFileLimit = 7;
             if (UnixProbe.GetLimit(openFileLimit, out var limits) != 0)
                 throw new InvalidOperationException("Could not read the probe's descriptor limits.");
@@ -476,9 +485,24 @@ static int ProbeSpawnRefusesDescriptors()
             if (glibc)
                 CheckRefusal(() => launch.SpawnUnix(outputFd, outputFd, useLinuxCloseFrom: false));
 
-            var keyed = new SdkProcessLaunch("/bin/true", [], false, keyFd: highFd);
-            using var pinnedKey = keyed.PinKeyDescriptor();
             CheckRefusal(() => keyed.SpawnUnix(outputFd, outputFd, keySource: pinnedKey));
+            CheckRefusal(() =>
+            {
+                var low = limits;
+                low.Current = 4; // Pinning the key requires a duplicate at descriptor 4 or higher.
+                if (UnixProbe.SetLimit(openFileLimit, ref low) != 0)
+                    throw new InvalidOperationException("Could not lower the descriptor limit below the pinning range.");
+                try
+                {
+                    using var child = client.SpawnStdio();
+                    return child.Id;
+                }
+                finally
+                {
+                    if (UnixProbe.SetLimit(openFileLimit, ref limits) != 0)
+                        throw new InvalidOperationException("Could not restore the descriptor limit after the launch attempt.");
+                }
+            });
         }
         catch (Exception error) { failure = error; }
     });

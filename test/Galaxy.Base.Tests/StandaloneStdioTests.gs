@@ -39,7 +39,9 @@ public class StandaloneStdioTests {
         }
         using let stderr = StringWriter()
         let changes = ResolveStartup(dir, snapshot, dir.ChildPath("private-tmp"))
-        Assert.Null(WrapperStartupEnvironment.Apply(changes, (name, value) -> UpdateSnapshot(snapshot, name, value), stderr))
+        let (failure, note) = WrapperStartupEnvironment.Apply(changes, (name, value) -> UpdateSnapshot(snapshot, name, value), stderr)
+        Assert.Null(failure)
+        note?.Join()
         Assert.Equal("http://explicit:8080", snapshot[explicitName])
         if explicitName != "https_proxy" { Assert.False(snapshot.ContainsKey("https_proxy")) }
         if applied {
@@ -68,7 +70,8 @@ public class StandaloneStdioTests {
         Assert.Equal("HTTP@saved", saved.Values!![spn])
         snapshot[spn] = "HTTP@explicit"
         let explicit = ResolveStartup(dir, snapshot, temp.Path)
-        Assert.Null(WrapperStartupEnvironment.Apply(explicit, (name, value) -> UpdateSnapshot(snapshot, name, value), nil))
+        let (failure, _) = WrapperStartupEnvironment.Apply(explicit, (name, value) -> UpdateSnapshot(snapshot, name, value), nil)
+        Assert.Null(failure)
         Assert.Equal("HTTP@explicit", snapshot[spn])
         Assert.Equal(temp.Path, snapshot["TMPDIR"])
         Assert.Equal(2, snapshot.Count)
@@ -99,23 +102,54 @@ public class StandaloneStdioTests {
         Assert.True(Directory.Exists(replacement))
     }
 
+    @OsTheory(TestOs.Unix, "Uses Unix search access and private directory permissions.")
+    @InlineData(0xC0)  // 0300: owner write and search, without read.
+    @InlineData(0x5C0) // 02700: owner access with setgid inheritance.
+    public func StartupTempUsesPrivateParentWithoutRequiringReadAccess(mode int32) {
+        Skip.If(UnixFilePermissions.EffectiveUser() == 0, "Root can open a directory without read permission.")
+        using let dir = TestTempDirectory("startup-parent-mode")
+        let parent = WrapperArgumentTests.PrivateDataDirectory(dir)
+        let previous = File.GetUnixFileMode(parent)
+        try {
+            File.SetUnixFileMode(parent, UnixFileMode(mode))
+            Assert.Equal(UnixFileMode(mode), File.GetUnixFileMode(parent))
+            using let temp = StartupTempDirectory(parent)
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+                UnixFilePermissions.Read(temp.Path).PermissionBits)
+        } finally {
+            File.SetUnixFileMode(parent, previous)
+        }
+        Assert.Empty(Directory.GetFileSystemEntries(parent))
+    }
+
     @Fact
-    public func ProxyNoteWriterFailureDoesNotFailEnvironmentApplication() {
+    public func BlockedProxyNoteWriterDoesNotDelayEnvironmentApplication() {
         let snapshot = Dictionary[string, string]()
         let values = Dictionary[string, string]()
         values.Add("HTTPS_PROXY", "http://proxy:8080")
         let changes = StartupEnvironmentChanges(values, Array.Empty[string](), values["HTTPS_PROXY"])
-        using let stderr = FailingStartupWriter()
-        Assert.Null(WrapperStartupEnvironment.Apply(changes, (name, value) -> UpdateSnapshot(snapshot, name, value), stderr))
-        Assert.True(stderr.Attempted)
-        Assert.Equal("http://proxy:8080", snapshot["HTTPS_PROXY"])
+        using let entered = ManualResetEventSlim()
+        using let release = ManualResetEventSlim()
+        using let stderr = BlockedStartupWriter(entered, release)
+        let (failure, note) = WrapperStartupEnvironment.Apply(changes, (name, value) -> UpdateSnapshot(snapshot, name, value), stderr)
+        try {
+            Assert.Null(failure)
+            Assert.NotNull(note)
+            entered.Wait()
+            Assert.True(note!!.IsAlive)
+            Assert.Equal("http://proxy:8080", snapshot["HTTPS_PROXY"])
+        } finally {
+            release.Set()
+            note?.Join()
+        }
     }
 
-    private sealed class FailingStartupWriter : StringWriter {
-        internal var Attempted bool
+    private sealed class BlockedStartupWriter(entered ManualResetEventSlim, release ManualResetEventSlim) : StringWriter {
+        private let caller int32 = Environment.CurrentManagedThreadId
 
         public override func WriteLine(value string?) {
-            Attempted = true
+            entered.Set()
+            if Environment.CurrentManagedThreadId != caller { release.Wait() }
             throw IOException("The diagnostic sink is unavailable.")
         }
     }
@@ -160,8 +194,10 @@ public class StandaloneStdioTests {
 
     private func AssertInvalid(changes StartupEnvironmentChanges, expected StartupEnvironmentFailure) {
         using let stderr = StringWriter()
-        Assert.Equal[StartupEnvironmentFailure?](expected, WrapperStartupEnvironment.Apply(changes,
-            (_, _) -> { throw InvalidOperationException("Environment mutation preceded validation.") }, stderr))
+        let (failure, note) = WrapperStartupEnvironment.Apply(changes,
+            (_, _) -> { throw InvalidOperationException("Environment mutation preceded validation.") }, stderr)
+        Assert.Equal[StartupEnvironmentFailure?](expected, failure)
+        Assert.Null(note)
         Assert.Empty(stderr.ToString())
     }
 

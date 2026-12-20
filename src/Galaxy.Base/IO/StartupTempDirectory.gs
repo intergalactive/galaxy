@@ -56,7 +56,7 @@ internal sealed class StartupTempDirectory : IDisposable {
         private func OpenUnix(root string, name string) (SafeFileHandle, SafeFileHandle) {
             let mac = OperatingSystem.IsMacOS()
             let directory = if mac { UnixFilePermissions.OpenDarwinSearchDirectory(root) }
-                else { UnixFilePermissions.OpenDirectory(root) }
+                else { UnixFilePermissions.OpenLinuxPathDirectory(root) }
             try {
                 if LaunchDirectory.CheckUnixPermissions(UnixFilePermissions.Read(directory)) != LaunchDirectoryStatus.Valid ||
                     (mac && UnixFilePermissions.HasUnsafeDarwinDirectoryAcl(directory)) {

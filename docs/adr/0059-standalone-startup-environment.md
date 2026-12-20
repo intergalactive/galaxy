@@ -22,17 +22,21 @@ children. Embedded callers retain control of their own environment.
   defined on case-sensitive platforms.
 - Validate the entire typed change set before applying it, removing names
   before setting values. Update both the managed and Unix native process
-  environments. Emit S01-025 on stderr on a best-effort basis, only after
-  applying a saved proxy. A diagnostic sink failure does not fail startup.
-  On failure, emit S01-009 with an S01-028 reason and exit 1 before starting
-  the host. Do not include an exception or an environment value in the error.
+  environments. Hand off S01-025 to a background stderr writer only after
+  applying a saved proxy. Neither a blocked sink nor a sink failure holds
+  up startup or process exit.
+  If environment application fails, emit S01-009 with an S01-028 reason and
+  exit 1 before starting the host. Do not include an exception or an
+  environment value in the error.
 
 ## Choices within the spec
 
 - Create a fresh directory relative to the data-directory handle, after
-  validating that handle's ownership and privacy. Verify the created
-  directory through its handle: use mode `0700` on Unix or a protected
-  owner/SYSTEM/Administrators DACL on Windows whose grants are inheritable.
+  validating that handle's ownership and privacy. Pin the Unix parent with
+  `O_PATH` on Linux or `O_SEARCH` on macOS, without requiring read access.
+  Verify the created directory through its handle: use mode `0700` on Unix
+  or a protected owner/SYSTEM/Administrators DACL on Windows whose grants
+  are inheritable.
   On ordinary exit, remove only the empty original directory using the
   pinned parent on Unix or a delete handle reopened from the metadata
   handle and identity-checked on Windows. The exported `TMPDIR` remains a

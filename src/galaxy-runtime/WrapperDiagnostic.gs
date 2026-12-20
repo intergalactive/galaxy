@@ -77,13 +77,22 @@ internal class WrapperDiagnostic {
     }
 
     shared {
-        internal func ReportAppliedProxy(proxy string, stderr TextWriter?) {
-            let line = InterfaceStrings.Format("S01-025", 0, []StringSlot{SafeSlot("proxyUrl", proxy)})
-            if stderr != nil {
-                stderr.WriteLine(line)
-            } else {
-                using let output = StreamWriter(Console.OpenStandardError(), UTF8Encoding(false, true), 1024, true)
-                output.WriteLine(line)
+        internal func QueueAppliedProxy(proxy string, stderr TextWriter?) Thread? {
+            try {
+                let line = InterfaceStrings.Format("S01-025", 0, []StringSlot{SafeSlot("proxyUrl", proxy)})
+                return DedicatedThreadFactory.Start("runtime-startup-diagnostic", ThreadStart(() -> {
+                    try {
+                        if stderr != nil {
+                            stderr.WriteLine(line)
+                            stderr.Flush()
+                        } else {
+                            using let output = StreamWriter(Console.OpenStandardError(), UTF8Encoding(false, true), 1024, true)
+                            output.WriteLine(line)
+                        }
+                    } catch (Exception) { }
+                }))
+            } catch (Exception) {
+                return nil
             }
         }
 

@@ -5,6 +5,7 @@ import Galaxy.Base.IO
 import Galaxy.Base.Strings
 import System
 import System.IO
+import System.Threading
 
 internal enum StartupEnvironmentFailure {
     Rejected, MissingRemovalList, MissingValues, InvalidName, InvalidValue
@@ -17,7 +18,7 @@ internal shared class WrapperStartupEnvironment {
         try {
             temp = StartupTempDirectory(configuration.DataDirectory!!)
             let changes = WrapperProbe.ResolveStartupEnvironment(configuration, temp.Path)
-            let failure = Apply(changes, OperationalKnobEnvironment.WriteStartupVariable, stderr)
+            let (failure, _) = Apply(changes, OperationalKnobEnvironment.WriteStartupVariable, stderr)
             if failure == nil { return (temp, nil) }
             temp.Dispose()
             return (nil, failure)
@@ -32,29 +33,28 @@ internal shared class WrapperStartupEnvironment {
             OperationalKnobEnvironment.ReadStartupVariable)
 
     internal func Apply(changes StartupEnvironmentChanges?, write Action[string, string?],
-                        stderr TextWriter?) StartupEnvironmentFailure? {
-        if changes == nil { return StartupEnvironmentFailure.Rejected }
-        guard let remove = changes.Remove else { return StartupEnvironmentFailure.MissingRemovalList }
-        guard let values = changes.Values else { return StartupEnvironmentFailure.MissingValues }
+                        stderr TextWriter?) (StartupEnvironmentFailure?, Thread?) {
+        if changes == nil { return (StartupEnvironmentFailure.Rejected, nil) }
+        guard let remove = changes.Remove else { return (StartupEnvironmentFailure.MissingRemovalList, nil) }
+        guard let values = changes.Values else { return (StartupEnvironmentFailure.MissingValues, nil) }
         for name in remove {
-            if !ValidName(name) { return StartupEnvironmentFailure.InvalidName }
+            if !ValidName(name) { return (StartupEnvironmentFailure.InvalidName, nil) }
         }
         for entry in values {
-            if !ValidName(entry.Key) { return StartupEnvironmentFailure.InvalidName }
-            if entry.Value == nil || entry.Value.Contains('\0') { return StartupEnvironmentFailure.InvalidValue }
+            if !ValidName(entry.Key) { return (StartupEnvironmentFailure.InvalidName, nil) }
+            if entry.Value == nil || entry.Value.Contains('\0') { return (StartupEnvironmentFailure.InvalidValue, nil) }
         }
 
         try {
             for name in remove { write(name, nil) }
             for entry in values { write(entry.Key, entry.Value) }
         } catch (Exception) {
-            return StartupEnvironmentFailure.Rejected
+            return (StartupEnvironmentFailure.Rejected, nil)
         }
         if let proxy = changes.AppliedProxyForLog {
-            try { WrapperDiagnostic.ReportAppliedProxy(proxy, stderr) }
-            catch (Exception) { } // The environment is already applied; this note is best-effort.
+            return (nil, WrapperDiagnostic.QueueAppliedProxy(proxy, stderr))
         }
-        return nil
+        return (nil, nil)
     }
 
     private func ValidName(name string?) bool ->

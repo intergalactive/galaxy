@@ -82,7 +82,7 @@ internal shared class WrapperProbe {
         if Fails("connection-write") { Task.FromResult(false) } else { runtime.ConnectionWriteAsync(connectionId, bytes) }
 
     internal async func CloseConnectionAsync(runtime StandaloneRuntime, connectionId uint32, interval uint32, clock TimeProvider) Task[bool] {
-        if Fails("connection-close") || Fails("hung-host") {
+        if Fails("connection-close") || Fails("failed-host") || Fails("full-stderr-at-cutoff") {
             let delay = Task.Delay(TimeSpan.FromMilliseconds(interval), clock)
             Stage("connection-close")
             await delay.ConfigureAwait(false)
@@ -91,19 +91,37 @@ internal shared class WrapperProbe {
         return await runtime.ConnectionCloseAndWaitAsync(connectionId, interval).ConfigureAwait(false)
     }
 
-    internal func FinalizeHostAsync(runtime StandaloneRuntime, serverId uint32) Task[bool] {
+    internal func FinalizeHostAsync(runtime StandaloneRuntime, serverId uint32, clock TimeProvider) Task[bool] {
+        if Fails("failed-host") {
+            let delay = Task.Delay(TimeSpan.FromSeconds(3), clock)
+            Stage("host-shutdown")
+            return FailAfterAsync(delay)
+        }
         if Fails("full-stderr") || Fails("full-stderr-at-cutoff") {
-            // Fill the Linux pipe exactly; the parent deliberately does not read it.
-            let capacity = LinuxPipeCapacity(2, 1032) // F_GETPIPE_SZ
-            if capacity <= 0 { throw IOException("Expected stderr to be a Linux pipe.") }
-            using let output = Console.OpenStandardError()
-            output.Write([capacity]uint8)
+            FillStderrPipe()
             Stage("stderr-full")
             return if Fails("full-stderr-at-cutoff") { TaskCompletionSource[bool]().Task } else { Task.FromResult(false) }
         }
-        if !Fails("hung-host") { return runtime.HostShutdownAsync(serverId) }
-        Stage("host-shutdown")
-        return TaskCompletionSource[bool]().Task
+        return runtime.HostShutdownAsync(serverId)
+    }
+
+    private async func FailAfterAsync(delay Task) Task[bool] {
+        await delay.ConfigureAwait(false)
+        return false
+    }
+
+    private func FillStderrPipe() {
+        // Linux reports POLLOUT for a free pipe buffer. The fixture is the only
+        // writer at this point, and the parent does not read until exit.
+        var pipe = LinuxPollFd{Descriptor: 2, Events: 4} // POLLOUT
+        let page = [Environment.SystemPageSize]uint8
+        using let output = Console.OpenStandardError()
+        while true {
+            let ready = LinuxPoll(ref pipe, nuint(1), 0)
+            if ready == 0 { return }
+            if ready != 1 || pipe.ReturnedEvents != pipe.Events { throw IOException("Expected writable stderr pipe.") }
+            output.Write(page)
+        }
     }
 
     internal func Stage(stage string) {
@@ -162,8 +180,15 @@ internal shared class WrapperProbe {
     private func GenerateConsoleCtrlEvent(kind uint32, group uint32) int32;
     @DllImport("libc", EntryPoint: "getenv")
     private func LinuxGetEnv(name string) nint;
-    @DllImport("libc", EntryPoint: "fcntl")
-    private func LinuxPipeCapacity(fd int32, command int32) int32;
+    @StructLayout(LayoutKind.Sequential)
+    private struct LinuxPollFd {
+        internal var Descriptor int32
+        internal var Events int16
+        internal var ReturnedEvents int16
+    }
+
+    @DllImport("libc", EntryPoint: "poll")
+    private func LinuxPoll(ref pipe LinuxPollFd, count nuint, timeout int32) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "getenv")
     private func MacGetEnv(name string) nint;
 }

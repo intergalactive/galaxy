@@ -54,6 +54,7 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
     internal func ReportFailure(failure WrapperDiagnostic, stderr TextWriter?) int32 {
         if !reply.HasArrived { return failure.ReportTo(stderr) }
         failure.ReportUntil(stderr, clock, reply.Timestamp, ShutdownReply.ExitBudget)
+        StandalonePlatform.ExitImmediately(1)
         return 1
     }
 
@@ -185,7 +186,7 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
 
     private func FinalizeHost(serverId uint32, completion TaskCompletionSource[bool]) {
         try {
-            let stopped = WrapperProbe.FinalizeHostAsync(runtime, serverId).Result
+            let stopped = WrapperProbe.FinalizeHostAsync(runtime, serverId, clock).Result
             completion.SetResult(stopped && (!reply.HasArrived || ReplyTimeLeft() >= TimeSpan.Zero))
         } catch (Exception) { completion.SetResult(false) }
     }

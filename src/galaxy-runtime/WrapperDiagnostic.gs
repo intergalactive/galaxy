@@ -53,23 +53,24 @@ internal class WrapperDiagnostic {
         using let cutoff = BudgetDeadline(clock, started, budget, () -> { let _ = finished.TrySetResult() })
         try {
             cutoff.Arm()
-            let expired = clock.GetElapsedTime(started) >= budget
-            if expired && stderr == nil &&
-                StandalonePlatform.TryWriteStderrNow(Encoding.UTF8.GetBytes(Render() + Environment.NewLine)) {
-                return
-            }
+            let text = Render()
             let _ = DedicatedThreadFactory.Start("runtime-shutdown-diagnostic", ThreadStart(() -> {
                 try {
                     WrapperProbe.Stage("shutdown-diagnostic")
-                    let _ = ReportTo(stderr)
-                    stderr?.Flush()
+                    if stderr == nil {
+                        using let output = StreamWriter(Console.OpenStandardError(), UTF8Encoding(false, true), 1024, true)
+                        output.WriteLine(text)
+                    } else {
+                        stderr.WriteLine(text)
+                        stderr.Flush()
+                    }
                 } catch (Exception) {
                     // The exit code is already decided, even if stderr is broken or blocked.
                 } finally {
                     let _ = finished.TrySetResult()
                 }
             }))
-            if !expired { finished.Task.GetAwaiter().GetResult() }
+            if clock.GetElapsedTime(started) < budget { finished.Task.GetAwaiter().GetResult() }
         } catch (Exception) {
             // A reporting failure must not change the process exit code.
         }

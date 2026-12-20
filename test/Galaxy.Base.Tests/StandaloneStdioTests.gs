@@ -100,23 +100,23 @@ public class StandaloneStdioTests {
     }
 
     @Fact
-    public async func HungHostGetsOnlyTimeLeftAfterTheFlushedReply() Task {
-        using let dir = TestTempDirectory("stdio-hung-host")
+    public async func FailedHostReportsExactDiagnosticBeforeTheReplyDeadline() Task {
+        using let dir = TestTempDirectory("stdio-failed-host")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-fault=hung-host"}, observe: true)
+        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-fault=failed-host"}, observe: true)
         let _ = await child.RequestAsync(1, "connect")
         let reply = await child.RequestAsync(2, "runtime.shutdown")
         Assert.True(JsonElement.Parse(reply).TryGetProperty("result", out _))
         await child.ExpectStageAsync("connection-close")
         await child.AdvanceAsync(TimeSpan.FromSeconds(1))
         await child.ExpectStageAsync("host-shutdown")
-        await child.AdvanceAsync(TimeSpan.FromSeconds(3))
+        await child.AdvanceAsync(TimeSpan.FromSeconds(2))
         Assert.False(child.HasExited)
         await child.AdvanceAsync(TimeSpan.FromSeconds(1))
         await child.AssertDiagnosticAsync("S01-011", "runtime shutdown failed: server_shutdown_succeeded=true, host_shutdown_succeeded=false")
     }
 
-    @OsTheory(TestOs.Linux, "Uses Linux pipe capacity to fill stderr without reading it.")
+    @OsTheory(TestOs.Linux, "Uses Linux pipe readiness to fill stderr without reading it.")
     @InlineData("full-stderr")
     @InlineData("full-stderr-at-cutoff")
     public async func FullStderrDoesNotDelayExitAfterTheFlushedReply(fault string) Task {
@@ -127,9 +127,13 @@ public class StandaloneStdioTests {
         let _ = await child.RequestAsync(1, "connect")
         let reply = await child.RequestAsync(2, "runtime.shutdown")
         Assert.True(JsonElement.Parse(reply).TryGetProperty("result", out _))
+        if fault == "full-stderr-at-cutoff" {
+            await child.ExpectStageAsync("connection-close")
+            await child.AdvanceAsync(TimeSpan.FromSeconds(1))
+        }
         await child.ExpectStageAsync("stderr-full")
         if fault == "full-stderr" { await child.ExpectStageAsync("shutdown-diagnostic") }
-        await child.AdvanceAsync(TimeSpan.FromSeconds(4))
+        await child.AdvanceAsync(TimeSpan.FromSeconds(if fault == "full-stderr" { 4 } else { 3 }))
         Assert.False(child.HasExited)
         await child.AdvanceAsync(TimeSpan.FromSeconds(1))
         await child.AssertExitCodeAsync(1)

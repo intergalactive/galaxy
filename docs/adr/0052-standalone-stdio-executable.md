@@ -31,10 +31,11 @@ work. An embedded host must not inherit the executable's exit policy.
   worker owns its ordinary 30-second budget and five-second cancellation
   drain. A successfully flushed `runtime.shutdown` reply instead stamps one
   monotonic five-second deadline for all remaining steps and immediately
-  stops stdio input. Host finalization and any blocking diagnostic write
-  run off the supervising thread. At the deadline, make one nonblocking
-  or zero-wait attempt if reporting has not started, then exit with the
-  decided status. The in-process host has no process-exit deadline.
+  stops stdio input. Host finalization and the blocking diagnostic write
+  run off the supervising thread. Hand off the final diagnostic even at
+  the deadline, but wait only for the time left. Then use native process
+  exit with the decided status, without changing inherited stream modes
+  or waiting for pending I/O. The in-process host has no process-exit deadline.
 - On Linux, both .NET 11 CoreCLR and NativeAOT raise an inherited 1,024 soft
   limit to the hard limit (524,288 on the test host). Do not set it again.
   On macOS, read the current limits and raise only if below the target;
@@ -63,6 +64,7 @@ initialization and miss Darwin's per-process ceiling.
   failure. Keep the exact catalog text rather than adding a variant
   ([#150](https://github.com/intergalactive/galaxy/issues/150)).
 - Ungated stdio accepts `runtime.shutdown` before `connect`; admission before the handshake remains open in [#152](https://github.com/intergalactive/galaxy/issues/152).
+- The full-pipe regression is Linux-only: the fixture cannot reliably establish a pending synchronous inherited-pipe write on Windows without changing the handle.
 
 ## Consequences
 

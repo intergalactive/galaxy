@@ -269,7 +269,10 @@ public class SdkRpcCallbacksTests {
                 ",\"method\":\"" + method + "\"}")
             let rejected = await peer.ReadAsync()
             Assert.Equal(callbackId, rejected.GetProperty("id").GetRawText())
-            Assert.Equal(-32603, rejected.GetProperty("error").GetProperty("code").GetInt32())
+            let error = rejected.GetProperty("error")
+            Assert.Equal(-32603, error.GetProperty("code").GetInt32())
+            Assert.Equal(InterfaceStrings.Format("SX-009", []StringSlot{StringSlot("method", "callback")}),
+                error.GetProperty("message").GetString())
             Assert.False(outbound.IsCompleted)
             await peer.ReplyAsync(id, "\"result\":true")
             Assert.True((await outbound.WaitAsync(peer.Deadline)).GetBoolean())

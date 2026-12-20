@@ -71,7 +71,8 @@ application outside the lock. If removal wins before the start claim, the
 worker skips dispatch. Callback dispatch runs off the reader, and replies
 use the same FIFO writer as outbound requests. An expected serialization
 or size failure before writing a callback result produces `-32603` with
-fixed text and the original ID, without affecting other calls. A pipe
+the catalog's generic no-details text, a fixed `callback` label, and the
+original ID, without affecting other calls. A pipe
 failure remains terminal. Callback
 completion and peer cancellation compete for the same inbound entry: the
 winner removes it and queues one reply. Peer cancellation queues `-32800`;

@@ -377,7 +377,7 @@ internal class SdkRpcRequests {
         switch value.ValueKind {
             case JsonValueKind.False { return false }
             case JsonValueKind.Null { return false }
-            case JsonValueKind.String { return value.GetRawText().Length != 2 }
+            case JsonValueKind.String { return !value.ValueEquals("") }
             case JsonValueKind.Number {
                 // Only the significand matters for exact zero, regardless of exponent.
                 for digit in value.GetRawText() {

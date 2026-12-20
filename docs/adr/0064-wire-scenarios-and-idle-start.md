@@ -16,6 +16,9 @@ configuration through an unregistered knob, or scan the workspace.
 Run the checked-in wire suite through the .NET driver and contained runner
 from the existing conformance test project. The build-and-test matrix runs
 that project on each OS. Keep the existing runner self-tests separate.
+Set a five-second operation deadline for the wire matrix using
+`--step-timeout-ms`; report the scenario ID and step on timeout without
+waiting for the suite's 60-second watchdog.
 
 The wire driver runs the real framed dispatcher over NDJSON pipes. A small
 native fixture provides a known session, an effect counter and barriers to
@@ -33,12 +36,12 @@ Use local string IDs and descriptive coverage keys for this suite.
 | Notification before an unrelated reply | `events-001` | Dispatcher ordering on the response that actually scheduled the notification |
 | Recover after an NDJSON parse error and tolerate lone surrogates | `framing-002` | Framing vectors and codec tests |
 | Experimental method/field and local authority rejected before effects | `handshake-002` | Field traversal, conditional feature admission and admission order |
-| Features do not shrink | `handshake-001` | Handshake state and configuration tests |
+| Features do not shrink, even after a later explicit opt-out | `handshake-001` | Handshake state and configuration tests |
 | Constructor options error, with all problems | `options-002` | SDK option and launch configuration tests |
-| Refused launch, early exit, readiness deadline, connect deadline | `launch-001` through `launch-004` | Tail truncation, clock boundary and child-exit arbitration |
+| Refused launch, early exit, readiness deadline with exact stdout/stderr tails, connect deadline | `launch-001` through `launch-004` | Clock boundary and child-exit arbitration |
 | Protocol mismatch, unsupported and omitted versions | `handshake-003` and `handshake-004` | SDK lifecycle tests |
 | Cancel signalling, typed error, and normal committed result | `messaging-002` | Both framings, correlation and cancellation races |
-| Pending teardown write suppressed; disposal rejects outstanding calls | `lifecycle-001` | Callback cancellation and actual pipe failure behavior |
+| SDK force-stop suppresses an in-flight write before rejecting outstanding calls | `lifecycle-001` | Callback cancellation and actual pipe failure behavior |
 
 Use the stdio reader-ready checkpoint for the idle test; it emits a marker
 on existing stderr rather than starting the test observer's socket. Disable
@@ -54,8 +57,10 @@ observed child was usable, not just stuck before startup.
 
 On all three OSes, the compiled-code guard disallows directory enumeration
 in the standalone wrapper, runtime core and base configuration namespace.
-The existing environment guard continues to enforce the registered knob
-boundary. Explicit settings reads and startup housekeeping are not scans.
+The environment guard prohibits raw startup environment reads. The
+standalone resolver uses exact-name lookups through the knob registry,
+including for injected environment sources. Explicit settings reads and
+startup housekeeping are not scans.
 
 ## Alternatives Considered
 

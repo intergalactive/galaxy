@@ -81,7 +81,8 @@ public class StandaloneStdioTests {
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
                 File.GetUnixFileMode(temp.Path))
         }
-        let unnamed = StandaloneStartupEnvironment.Resolve(Array.Empty[string](), temp.Path, _ -> nil)
+        let unnamed = StandaloneStartupEnvironment.Resolve(Array.Empty[string](), temp.Path,
+            EnvironmentKnobRegistry(StartupEnvironmentSource(Dictionary[string, string]()), TimeProvider.System))
         Assert.Equal("TMPDIR", Assert.Single(unnamed.Values!!).Key)
     }
 
@@ -205,9 +206,34 @@ public class StandaloneStdioTests {
         Assert.IsType[EndOfStream](await child.ReadNextAsync())
     }
 
+    @Fact
+    public func StartupResolverRejectsUnknownNamesBeforeReadingEnvironment() {
+        let name = "GALAXY_UNREGISTERED_STARTUP_KNOB"
+        let values = Dictionary[string, string]()
+        values.Add(name, "unexpected")
+        let source = StartupEnvironmentSource(values)
+        let registry = EnvironmentKnobRegistry(source, TimeProvider.System)
+        let error = Assert.Throws[InvalidOperationException](() -> {
+            let _ = StandaloneStartupEnvironment.ReadKnob(name, registry)
+        })
+        Assert.Contains("is not registered", error.Message, StringComparison.Ordinal)
+        Assert.Equal(0, source.ReadCount)
+    }
+
     private func ResolveStartup(dir TestTempDirectory, snapshot Dictionary[string, string], temp string) StartupEnvironmentChanges ->
         StandaloneStartupEnvironment.Resolve([]string{dir.Path}, temp,
-            name -> if snapshot.TryGetValue(name, out let value) { value } else { nil })
+            EnvironmentKnobRegistry(StartupEnvironmentSource(snapshot), TimeProvider.System))
+
+    private class StartupEnvironmentSource : IEnvironmentKnobSource {
+        private let values Dictionary[string, string]
+        internal prop ReadCount int32 { get; private set; }
+        internal init(values Dictionary[string, string]) { this.values = values }
+        public func Read(name string) string? {
+            ReadCount++
+            return if values.TryGetValue(name, out let value) { value } else { nil }
+        }
+        public func TakeConnectionToken() string? -> throw NotSupportedException()
+    }
 
     private func UpdateSnapshot(snapshot Dictionary[string, string], name string, value string?) {
         if value == nil { let _ = snapshot.Remove(name) }

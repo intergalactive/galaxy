@@ -267,6 +267,19 @@ public class RunnerTests {
     }
 
     @Theory
+    @InlineData("out:ooEND", true)
+    @InlineData("out:oEND", false)
+    @InlineData("out:ooEND-extra", false)
+    public async func RepeatedMessagePartsMatchWholeText(actual string, matches bool) Task {
+        let driver = ScriptDriver("{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"startupFailed\",\"message\":\"$actual\"}")
+        let scenario = Scenario("{\"op\":\"client.start\",\"id\":\"s\",\"expect\":{\"error\":{\"kind\":\"startupFailed\"," +
+                                "\"message\":[\"out:\",{\"repeat\":\"o\",\"count\":2},\"END\"]}}}")
+        let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, ".")
+        if matches { Assert.Null(result.Failure) }
+        else { Assert.Contains("error message differs", result.Failure!!, StringComparison.Ordinal) }
+    }
+
+    @Theory
     @InlineData("code", "-32601")
     @InlineData("problems", "[\"bad option\"]")
     public async func NullErrorFieldDoesNotSatisfyExplicitExpectation(field string, expected string) Task {
@@ -627,7 +640,7 @@ public class RunnerTests {
     }
 
     @Theory
-    @InlineData(false, "tree (client.ping): driver operation timed out")
+    @InlineData(false, "framing-001: tree (client.ping): driver operation timed out")
     @InlineData(true, "tree (client.ping): run cancelled")
     public async func DeadlineAndCancellationCleanUpLiveDriverTree(cancel bool, diagnostic string) Task {
         using let directory = TestTempDirectory("conformance-tree-stop")
@@ -635,7 +648,7 @@ public class RunnerTests {
         using let stop = CancellationTokenSource.CreateLinkedTokenSource(watchdog.Token)
         let ready = directory.ChildPath("ready")
         let clock = ManualTimeProvider()
-        let run = ScenarioRunner("dotnet", clock).RunDriverAsync(DriverPath(), Supervisor(), TreeScenario(ready, false),
+        let run = ScenarioRunner("dotnet", clock, stepTimeout: TimeSpan.FromSeconds(5)).RunDriverAsync(DriverPath(), Supervisor(), TreeScenario(ready, false),
                                                                 directory.Path, stop.Token)
         try {
             using let timer = PeriodicTimer(TimeSpan.FromMilliseconds(20))
@@ -647,7 +660,7 @@ public class RunnerTests {
             if cancel {
                 stop.Cancel()
             } else {
-                clock.Advance(TimeSpan.FromMinutes(5))
+                clock.Advance(TimeSpan.FromSeconds(5))
             }
             let result = await run
             if cancel {

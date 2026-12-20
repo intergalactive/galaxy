@@ -104,8 +104,7 @@ internal shared class ExplicitConfigurationGuard {
 
     private func IsStartupEnvironmentAccess(target CallTarget, caller string) bool ->
         target.DeclaringType == Knobs &&
-        ((caller == "Resolve" && target.MethodName == "ReadStartupVariable" && target.Signature == "(String):String") ||
-         (caller == "Start" && target.MethodName == "WriteStartupVariable" && target.Signature == "(String, String):Void"))
+        caller == "Start" && target.MethodName == "WriteStartupVariable" && target.Signature == "(String, String):Void"
 
     private func IsForbidden(target CallTarget, baseType string, caller string, callerSignature string,
                              opCode ILOpCode) bool {
@@ -116,7 +115,7 @@ internal shared class ExplicitConfigurationGuard {
                 case "GetEnvironmentVariable":
                     !(directKnobCall && target.Signature == "(String):String" &&
                       (origin == "Read(String):String" || origin == "TakeConnectionToken():String" ||
-                       origin == "TriggerRedactionRefresh():Void" || origin == "ReadStartupVariable(String):String"))
+                       origin == "TriggerRedactionRefresh():Void"))
                 case "SetEnvironmentVariable":
                     !(directKnobCall && target.Signature == "(String, String):Void" &&
                       (origin == "TakeConnectionToken():String" || origin == "WriteStartupVariable(String, String):Void"))
@@ -136,7 +135,7 @@ internal shared class ExplicitConfigurationGuard {
                      (baseType == Windows && caller == "Create"))
         }
         if target.DeclaringType == Knobs {
-            if target.MethodName is "ReadStartupVariable" or "WriteStartupVariable" { return true }
+            if target.MethodName == "WriteStartupVariable" { return true }
             if target.MethodName == "Read" || target.MethodName == "TakeConnectionToken" {
                 return !(baseType == ProcessSource && origin == "${target.MethodName}${target.Signature}" &&
                          opCode == ILOpCode.Call)

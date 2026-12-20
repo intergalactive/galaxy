@@ -1,15 +1,19 @@
 {
   "id": "launch-003",
-  "title": "The readiness deadline reports captured stdout and stderr",
+  "title": "The readiness deadline reports exactly the final 8 KiB of stdout and stderr",
   "tier": "wire",
   "covers": ["SDK startup outcomes", "S16-025"],
-  "client": { "fixture": "readiness", "stderr": "not ready" },
+  "client": { "fixture": "readiness", "stdout": "OUT!", "stderr": "ERR!", "diagnosticPadding": 8192 },
   "steps": [
     { "op": "client.new" },
     { "id": "starting", "op": "client.start", "async": true },
     { "op": "peer.advance" },
     { "op": "await", "args": { "step": "starting" }, "expect": { "error": {
-      "kind": "startupFailed", "message": "Timeout waiting for the runtime to start\nstdout:\nwaiting\nstderr:\nnot ready"
+      "kind": "startupFailed", "message": [
+        "Timeout waiting for the runtime to start\nstdout:\n",
+        { "repeat": "o", "count": 8188 }, "OUT!\nstderr:\n",
+        { "repeat": "e", "count": 8188 }, "ERR!"
+      ]
     } } }
   ]
 }

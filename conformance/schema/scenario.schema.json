@@ -154,7 +154,21 @@
               ]
             },
             "code": { "type": "integer" },
-            "message": { "type": "string" },
+            "message": {
+              "description": "Exact text, optionally assembled from literal parts and repeated characters.",
+              "oneOf": [
+                { "type": "string" },
+                { "type": "array", "minItems": 1, "items": { "oneOf": [
+                  { "type": "string" },
+                  { "type": "object", "required": ["repeat", "count"], "additionalProperties": false,
+                    "properties": {
+                      "repeat": { "type": "string", "pattern": "^[\\u0020-\\u007e]$" },
+                      "count": { "type": "integer", "minimum": 1, "maximum": 32768 }
+                    }
+                  }
+                ] } }
+              ]
+            },
             "problems": { "type": "array", "items": { "type": "string" } }
           }
         }

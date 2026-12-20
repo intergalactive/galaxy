@@ -127,7 +127,8 @@ public shared class JUnit {
 }
 
 async func RunSuite(suite ConformanceSuite, driver string, supervisor ContainmentLaunch,
-                    sdk string, report string, peer PeerLaunchOptions?, tier string?, token CancellationToken) Task[int32] {
+                    sdk string, report string, peer PeerLaunchOptions?, tier string?, token CancellationToken,
+                    stepTimeout TimeSpan?) Task[int32] {
     let skips = suite.Skips[sdk]
     let selected = List[KeyValuePair[string, JsonElement]]()
     for id, scenario in suite.Scenarios {
@@ -139,7 +140,7 @@ async func RunSuite(suite ConformanceSuite, driver string, supervisor Containmen
         }
         selected.Add(KeyValuePair[string, JsonElement](id, scenario))
     }
-    return await RunSelectedAsync(selected, skips, driver, supervisor, sdk, report, peer, token)
+    return await RunSelectedAsync(selected, skips, driver, supervisor, sdk, report, peer, token, stepTimeout)
 }
 
 async func RunSelfTest(scenarioPath string, root string, driver string, supervisor ContainmentLaunch, report string,
@@ -151,10 +152,10 @@ async func RunSelfTest(scenarioPath string, root string, driver string, supervis
 
 async func RunSelectedAsync(scenarios List[KeyValuePair[string, JsonElement]], skips Dictionary[string, string],
                             driver string, supervisor ContainmentLaunch, sdk string, report string,
-                            peer PeerLaunchOptions?, token CancellationToken) Task[int32] {
+                            peer PeerLaunchOptions?, token CancellationToken, stepTimeout TimeSpan? = nil) Task[int32] {
     let cases = List[ScenarioResult]()
     let clock = TimeProvider.System
-    let runner = ScenarioRunner(sdk, clock, peer)
+    let runner = ScenarioRunner(sdk, clock, peer, stepTimeout)
     let retained = RetainedDrivers()
     await RunCasesAsync(CollectCasesAsync(scenarios, skips, runner, driver, supervisor, cases, retained, token), retained)
     let unsuccessful = JUnit.Write(report, sdk, cases)
@@ -188,6 +189,7 @@ async func CollectCasesAsync(scenarios List[KeyValuePair[string, JsonElement]], 
         let result = await ReportDriverAsync(RunDriver(runner, driver, supervisor, scenario, directory, retained, token), scenario,
                                              TimeProvider.System.GetTimestamp())
         cases.Add(result)
+        if let failure = result.Failure { Console.Error.WriteLine(failure) }
     }
 }
 

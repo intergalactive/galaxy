@@ -10,6 +10,8 @@
     { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"connect\",\"params\":{\"experimental\":true}}" } },
     { "op": "wire.read", "expect": { "result": { "id": 2, "result": { "features": ["host", "secrets"] } } } },
     { "op": "wire.release" },
-    { "op": "wire.read", "expect": { "result": { "id": 1, "result": { "features": ["host", "secrets"] } } } }
+    { "op": "wire.read", "expect": { "result": { "id": 1, "result": { "features": ["host", "secrets"] } } } },
+    { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"connect\",\"params\":{\"experimental\":false}}" } },
+    { "op": "wire.read", "expect": { "result": { "id": 3, "result": { "features": ["host", "secrets"] } } } }
   ]
 }

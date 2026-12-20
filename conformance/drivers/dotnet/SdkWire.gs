@@ -9,7 +9,6 @@ import System.Collections.Generic
 import System.IO
 import System.IO.Pipelines
 import System.Linq
-import System.Runtime.ExceptionServices
 import System.Text
 import System.Text.Json
 import System.Threading
@@ -72,9 +71,13 @@ internal class SdkWire : IAsyncDisposable {
             client = GalaxyClient(options)
         } else if fixture == "readiness" || fixture == "connect" || fixture == "exit" || fixture == "stdio" {
             let tcp = fixture != "stdio"
-            let readiness = fixture == "readiness" ? "waiting\n" :
+            let readiness = fixture == "readiness" ? SuiteJson.Text(args, "stdout") :
                 (fixture == "connect" ? "Runtime listening on port 1234\n" : nil)
-            let child = WireChild(readiness, args.TryGetProperty("stderr", out let stderr) ? stderr.GetString()!! : "")
+            let diagnostic = args.TryGetProperty("stderr", out let stderr) ? stderr.GetString()!! : ""
+            let padding = args.TryGetProperty("diagnosticPadding", out let pad) ? pad.GetInt32() : 0
+            let child = WireChild(readiness == nil ? nil : PadDiagnostic(readiness, padding, 'o'),
+                PadDiagnostic(diagnostic, padding, 'e'),
+                args.TryGetProperty("blockTeardownWrite", out let block) && block.GetBoolean())
             peer = child
             let connect = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
             let clock = WireDeadline(fixture == "connect" ? 10000 : 30000)
@@ -100,6 +103,13 @@ internal class SdkWire : IAsyncDisposable {
         return Task.FromResult(JsonElement())
     }
 
+    private func PadDiagnostic(text string, length int32, fill char) string {
+        if length == 0 { return text }
+        ArgumentOutOfRangeException.ThrowIfNegative(length)
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(length, 32768)
+        return StringBuilder().Append("discarded\n").Append(fill, length).Append(text).ToString()
+    }
+
     private func Errors(errors IReadOnlyList[Exception]) JsonElement {
         using let buffer = MemoryStream()
         using let writer = Utf8JsonWriter(buffer)
@@ -123,22 +133,8 @@ internal class SdkWire : IAsyncDisposable {
     }
 
     private func TeardownAsync(args JsonElement, token CancellationToken) Task[JsonElement] {
-        let probe = TeardownProbe(token)
-        return FinishProbeAsync(probe.ObserveAsync(token), probe)
-    }
-
-    private async func FinishProbeAsync(observation Task[JsonElement], probe TeardownProbe) Task[JsonElement] {
-        var outcome JsonElement
-        var failure ExceptionDispatchInfo? = nil
-        try {
-            outcome = await observation.ConfigureAwait(false)
-        } catch (e Exception) {
-            outcome = JsonElement()
-            failure = ExceptionDispatchInfo.Capture(e)
-        }
-        await probe.DisposeAsync().ConfigureAwait(false)
-        failure?.Throw()
-        return outcome
+        let probe = TeardownProbe(Client(), Peer())
+        return probe.ObserveAsync(token)
     }
 
     public async func DisposeAsync() ValueTask {
@@ -147,41 +143,36 @@ internal class SdkWire : IAsyncDisposable {
     }
 }
 
-internal class TeardownProbe : IAsyncDisposable {
-    private let inbound Pipe = Pipe()
-    private let outbound Pipe = Pipe(PipeOptions(pauseWriterThreshold: 1, resumeWriterThreshold: 1, useSynchronizationContext: false))
-    private let stop CancellationTokenSource
-    private let requests SdkRpcRequests
-    private let running Task
+internal class TeardownProbe {
+    private let client GalaxyClient
+    private let peer WireChild
+    private let termination Task
     private let writing Task?
     private var first Task[JsonElement]?
     private var second Task[JsonElement]?
 
-    internal init(token CancellationToken) {
-        stop = CancellationTokenSource.CreateLinkedTokenSource(token)
-        requests = SdkRpcRequests(SdkJsonTransport(inbound.Reader, outbound.Writer, FramingKind.Ndjson))
-        running = requests.RunAsync(stop.Token)
-        writing = requests.WriterCompletion
+    internal init(client GalaxyClient, peer WireChild) {
+        this.client = client
+        this.peer = peer
+        let rpc = client.ActiveRpc(nil)
+        termination = rpc.Termination
+        writing = rpc.WriterCompletion
     }
 
     internal async func ObserveAsync(token CancellationToken) Task[JsonElement] {
-        first = requests.CallAsync("ping", nil, token)
-        let frame = await FramingSelector.Create(FramingKind.Ndjson, outbound.Reader).ReadNextAsync(token).ConfigureAwait(false)
-        if !(frame is Frame) { throw IOException("expected a pending request on the wire") }
-        second = requests.CallAsync("another", nil, token)
-        // Keep the second flush backpressured as teardown suppresses writes.
-        let blocked = await outbound.Reader.ReadAsync(token).ConfigureAwait(false)
-        let empty = blocked.Buffer.IsEmpty
-        outbound.Reader.AdvanceTo(blocked.Buffer.Start)
-        if empty { throw IOException("expected a write in progress") }
-        requests.SuppressWrites()
-        await writing!!.ConfigureAwait(false)
-        let pendingUntilDisposal = !first!!.IsCompleted && !second!!.IsCompleted && !requests.Termination.IsCompleted
-        await stop.CancelAsync().ConfigureAwait(false)
+        let write = peer.TeardownWrite ?? throw InvalidOperationException("no teardown write gate")
+        first = StartRequest("ping", token)
+        let _ = await peer.ReadAsync(token).ConfigureAwait(false)
+        write.Arm(() -> !termination.IsCompleted)
+        second = StartRequest("another", token)
+        await write.Entered.Task.WaitAsync(token).ConfigureAwait(false)
+        await client.ForceStopAsync(token).ConfigureAwait(false)
+        await writing!!.WaitAsync(token).ConfigureAwait(false)
+        let cancelledBeforeClose = await write.CancelledBeforeClose.Task.WaitAsync(token).ConfigureAwait(false)
         let firstError = await PendingFailureAsync(first!!).ConfigureAwait(false)
         let secondError = await PendingFailureAsync(second!!).ConfigureAwait(false)
         return SdkWire.ObjectValue(writer -> {
-            writer.WriteBoolean("pendingUntilDisposal", pendingUntilDisposal)
+            writer.WriteBoolean("writeCancelledBeforeClose", cancelledBeforeClose)
             writer.WriteStartArray("pendingFailures")
             writer.WriteStringValue(firstError)
             writer.WriteStringValue(secondError)
@@ -189,22 +180,16 @@ internal class TeardownProbe : IAsyncDisposable {
         })
     }
 
+    private func StartRequest(method string, token CancellationToken) Task[JsonElement] {
+        let request = client.CallAsync(method, nil, token)
+        SdkClientConnection.Observe(request)
+        return request
+    }
+
     private async func PendingFailureAsync(call Task[JsonElement]) Task[string?] {
         try { let _ = await call.ConfigureAwait(false) }
         catch (e GalaxyProtocolException) { return e.Message }
         return nil
-    }
-
-    public async func DisposeAsync() ValueTask {
-        await stop.CancelAsync().ConfigureAwait(false)
-        await running.ConfigureAwait(false)
-        let _ = first?.Exception
-        let _ = second?.Exception
-        await inbound.Writer.CompleteAsync().ConfigureAwait(false)
-        await outbound.Reader.CompleteAsync().ConfigureAwait(false)
-        await inbound.Reader.CompleteAsync().ConfigureAwait(false)
-        await outbound.Writer.CompleteAsync().ConfigureAwait(false)
-        stop.Dispose()
     }
 }
 
@@ -245,9 +230,12 @@ internal class WireChild : ISdkStdioChild {
 
     public prop Input Stream { get; }
     public prop Output Stream { get; }
+    internal let TeardownWrite WireTeardownWrite?
 
-    internal init(stdout string?, diagnostic string) {
-        Input = outbound.Writer.AsStream()
+    internal init(stdout string?, diagnostic string, blockTeardownWrite bool) {
+        let output = outbound.Writer.AsStream()
+        TeardownWrite = blockTeardownWrite ? WireTeardownWrite(output) : nil
+        Input = TeardownWrite ?? output
         stdoutTail = stdout == nil ? nil : WireDiagnostic(stdout)
         Output = stdoutTail ?? inbound.Reader.AsStream()
         stderrTail = WireDiagnostic(diagnostic)
@@ -301,6 +289,45 @@ internal class WireChild : ISdkStdioChild {
         stderr?.Dispose()
         inbound.Writer.Complete()
         outbound.Reader.Complete()
+    }
+}
+
+internal class WireTeardownWrite : Stream {
+    private let output Stream
+    private var isOpen Func[bool]?
+    internal let Entered TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    internal let CancelledBeforeClose TaskCompletionSource[bool] =
+        TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+
+    internal init(output Stream) { this.output = output }
+    internal func Arm(checkOpen Func[bool]) { Volatile.Write(ref isOpen, checkOpen) }
+    public override prop CanRead bool -> false
+    public override prop CanWrite bool -> true
+    public override prop CanSeek bool -> false
+    public override prop Length int64 -> throw NotSupportedException()
+    public override prop Position int64 { get { throw NotSupportedException() } set { throw NotSupportedException() } }
+    public override func Flush() { output.Flush() }
+    public override func FlushAsync(token CancellationToken) Task -> output.FlushAsync(token)
+    public override func Seek(offset int64, origin SeekOrigin) int64 -> throw NotSupportedException()
+    public override func SetLength(value int64) { throw NotSupportedException() }
+    public override func Read(buffer []uint8, offset int32, count int32) int32 -> throw NotSupportedException()
+    public override func Write(buffer []uint8, offset int32, count int32) { throw NotSupportedException() }
+    public override func WriteAsync(buffer ReadOnlyMemory[uint8], token CancellationToken) ValueTask {
+        let checkOpen = Volatile.Read(in isOpen)
+        return checkOpen == nil ? output.WriteAsync(buffer, token) : ValueTask(FailOnCancellationAsync(checkOpen, token))
+    }
+
+    private async func FailOnCancellationAsync(checkOpen Func[bool], token CancellationToken) Task {
+        // Sample RPC termination synchronously, before awaiting the scripted write failure.
+        using let cancel = token.Register(() -> { let _ = CancelledBeforeClose.TrySetResult(checkOpen.Invoke()) })
+        let _ = Entered.TrySetResult()
+        let _ = await CancelledBeforeClose.Task.ConfigureAwait(false)
+        throw IOException("scripted write failed during SDK teardown")
+    }
+
+    protected override func Dispose(disposing bool) {
+        if disposing { output.Dispose() }
+        base.Dispose(disposing)
     }
 }
 

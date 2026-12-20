@@ -3,9 +3,15 @@
   "title": "Teardown suppresses writes and disposal rejects requests still pending",
   "tier": "wire",
   "covers": ["SDK teardown"],
+  "client": { "fixture": "stdio", "blockTeardownWrite": true },
   "steps": [
+    { "op": "client.new" },
+    { "id": "starting", "op": "client.start", "async": true },
+    { "op": "peer.read", "expect": { "result": { "id": 1, "method": "connect" } } },
+    { "op": "peer.write", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true,\"protocolVersion\":1}}" } },
+    { "op": "await", "args": { "step": "starting" } },
     { "op": "peer.teardown", "expect": { "result": {
-      "pendingUntilDisposal": true, "pendingFailures": ["The SDK connection was stopped.", "The SDK connection was stopped."]
+      "writeCancelledBeforeClose": true, "pendingFailures": ["The SDK connection was stopped.", "The SDK connection was stopped."]
     } } }
   ]
 }

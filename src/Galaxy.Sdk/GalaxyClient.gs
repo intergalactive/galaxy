@@ -396,7 +396,7 @@ public class GalaxyClient : IAsyncDisposable {
         return await call.ConfigureAwait(false)
     }
 
-    private func ActiveRpc(feature string?) SdkRpcRequests {
+    internal func ActiveRpc(feature string?) SdkRpcRequests {
         lock gate {
             if stopping != nil || losing || activeEpoch == 0 || state != GalaxyClientState.Connected {
                 throw InvalidOperationException("The SDK client is not connected.")

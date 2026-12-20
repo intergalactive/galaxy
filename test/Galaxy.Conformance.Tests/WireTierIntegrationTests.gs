@@ -49,7 +49,7 @@ public class WireTierIntegrationTests {
         options.Timeout = TimeSpan.FromSeconds(60)
         options.Arguments.AddRange([]string{
             Path.Combine(AppContext.BaseDirectory, "Galaxy.Conformance.Runner.dll"), "run",
-            "--root", root, "--sdk", "dotnet", "--tier", "wire", "--junit", report,
+            "--root", root, "--sdk", "dotnet", "--tier", "wire", "--step-timeout-ms", "5000", "--junit", report,
             "--driver", Path.Combine(AppContext.BaseDirectory, driver), "--peer", Path.Combine(AppContext.BaseDirectory, peer)
         })
         let result = await ChildProcessRunner.RunAsync(options)

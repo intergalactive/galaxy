@@ -15,6 +15,7 @@ internal shared class WrapperProbe {
                                  deliver Action[ReadOnlyMemory[uint8]], replyFlushed Action[int64]) uint32 ->
         runtime.ConnectionOpenTracked(serverId, framing, deliver, replyFlushed)
     internal func BeforeRead() { }
+    internal func BeforeFirstRead() { }
     internal func BeforeWrite() { }
     internal func WriteInputAsync(runtime StandaloneRuntime, connectionId uint32, bytes ReadOnlyMemory[uint8]) Task[bool] ->
         runtime.ConnectionWriteAsync(connectionId, bytes)

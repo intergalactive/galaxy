@@ -45,10 +45,10 @@ internal class ConnectionScope : IDisposable {
     private var authenticated bool
     internal let TokenRequired bool
     private prop PassesTokenGateLocked bool -> !TokenRequired || authenticated
-    internal prop PassesShutdownTokenGate bool {
+    internal prop PassesShutdownGate bool {
         get {
-            if !TokenRequired { return true }
-            lock Engine.SessionGate { return handshakeCompleted && authenticated }
+            if !TokenRequired && Transport != ConnectionTransport.Stdio { return true }
+            lock Engine.SessionGate { return handshakeCompleted && PassesTokenGateLocked }
         }
     }
     internal let IsExtension bool

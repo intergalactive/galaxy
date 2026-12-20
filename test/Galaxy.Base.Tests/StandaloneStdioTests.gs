@@ -84,6 +84,23 @@ public class StandaloneStdioTests {
     }
 
     @Fact
+    public async func ShutdownBeforeConnectIsRejectedAndDoesNotStopStdio() Task {
+        using let dir = TestTempDirectory("stdio-preconnect-shutdown")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let child = StdioChild.Start([]string{"--data-dir", data})
+        let rejected = JsonElement.Parse(await child.RequestAsync(1, "runtime.shutdown"))
+        Assert.False(rejected.TryGetProperty("result", out _))
+        let error = rejected.GetProperty("error")
+        Assert.Equal(-32001, error.GetProperty("code").GetInt32())
+        Assert.Equal("AUTHENTICATION_REQUIRED", error.GetProperty("message").GetString())
+        Assert.False(child.HasExited)
+        let connected = JsonElement.Parse(await child.RequestAsync(2, "connect"))
+        Assert.True(connected.GetProperty("result").GetProperty("ok").GetBoolean())
+        child.CloseInput()
+        await child.AssertExitAsync(0, "")
+    }
+
+    @Fact
     public async func HungSessionGetsThirtySecondsThenFiveToDrainAfterSigterm() Task {
         if OperatingSystem.IsWindows() { return }
         using let dir = TestTempDirectory("stdio-hung-session")
@@ -107,9 +124,30 @@ public class StandaloneStdioTests {
         let _ = await child.RequestAsync(1, "connect")
         let reply = await child.RequestAsync(2, "runtime.shutdown")
         Assert.True(JsonElement.Parse(reply).TryGetProperty("result", out _))
+        await child.ExpectStageAsync("connection-close")
+        await child.AdvanceAsync(TimeSpan.FromSeconds(1))
         await child.ExpectStageAsync("host-shutdown")
-        await child.AdvanceAsync(TimeSpan.FromSeconds(5))
-        await child.AssertDiagnosticAsync("S01-011", "runtime shutdown failed: server_shutdown_succeeded=true, host_shutdown_succeeded=false")
+        await child.AdvanceAsync(TimeSpan.FromSeconds(3))
+        Assert.False(child.HasExited)
+        await child.AdvanceAsync(TimeSpan.FromSeconds(1))
+        await child.AssertExitAsync(1, "")
+    }
+
+    @OsFact(TestOs.Linux, "Uses Linux pipe capacity to fill stderr without reading it.")
+    public async func FullStderrDoesNotDelayExitAfterTheFlushedReply() Task {
+        using let dir = TestTempDirectory("stdio-full-stderr")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-fault=full-stderr"},
+            observe: true, drainStderr: false)
+        let _ = await child.RequestAsync(1, "connect")
+        let reply = await child.RequestAsync(2, "runtime.shutdown")
+        Assert.True(JsonElement.Parse(reply).TryGetProperty("result", out _))
+        await child.ExpectStageAsync("stderr-full")
+        await child.ExpectStageAsync("shutdown-diagnostic")
+        await child.AdvanceAsync(TimeSpan.FromSeconds(4))
+        Assert.False(child.HasExited)
+        await child.AdvanceAsync(TimeSpan.FromSeconds(1))
+        await child.AssertExitCodeAsync(1)
     }
 
     @Fact
@@ -139,8 +177,11 @@ public class StandaloneStdioTests {
             if fault == "connection-write" { await child.SendAsync(1, "connect") }
             if fault == "connection-close" {
                 child.CloseInput()
-                await child.ExpectStageAsync("connection-close")
-                await child.AdvanceAsync(TimeSpan.FromSeconds(30))
+                for var attempt = 0; attempt < 30; attempt++ {
+                    await child.ExpectStageAsync("connection-close")
+                    Assert.False(child.HasExited)
+                    await child.AdvanceAsync(TimeSpan.FromSeconds(1))
+                }
             }
             if fault == "output" {
                 await child.SendAsync(1, "connect")
@@ -148,6 +189,7 @@ public class StandaloneStdioTests {
                 await child.AdvanceAsync(TimeSpan.FromMilliseconds(250))
             }
             await child.AssertDiagnosticAsync(id, text)
+            if fault == "connection-close" { await child.ExpectStageAsync(nil) }
             let bytes = await child.ReadUnframedAsync()
             Assert.Empty(bytes)
         }
@@ -156,7 +198,7 @@ public class StandaloneStdioTests {
 
 internal sealed class StdioChild : IDisposable {
     private let process Process
-    private let stderr Task[string]
+    private let stderr Task[string]?
     private let clock ManualTimeProvider = ManualTimeProvider()
     private let watchdog CancellationTokenSource = CancellationTokenSource(TestLiveness.Watchdog)
     private let clockServer ClockHookServer?
@@ -166,11 +208,12 @@ internal sealed class StdioChild : IDisposable {
     private var framingPipe PipeReader?
     private var codec IFrameCodec?
     private let framing FramingKind
+    private var readerReady bool
 
     internal prop Pid int32 -> process.Id
     internal prop HasExited bool -> process.HasExited
 
-    private init(args []string, observe bool, lowFileLimit bool, cwd string?) {
+    private init(args []string, observe bool, lowFileLimit bool, cwd string?, drainStderr bool) {
         let dotnet = RepoPaths.ResolveDotnetPath()
         let lower = lowFileLimit && OperatingSystem.IsLinux()
         let info = ProcessStartInfo{
@@ -198,12 +241,13 @@ internal sealed class StdioChild : IDisposable {
             info.Environment[RuntimeClock.HookEnvironmentVariable] = hook.EndpointSpec
         }
         process = Process.Start(info)!!
-        stderr = process.StandardError.ReadToEndAsync(watchdog.Token)
+        if drainStderr { stderr = process.StandardError.ReadToEndAsync(watchdog.Token) }
     }
 
     shared {
-        internal func Start(args []string, observe bool = false, lowFileLimit bool = false, cwd string? = nil) StdioChild ->
-            StdioChild(args, observe, lowFileLimit, cwd)
+        internal func Start(args []string, observe bool = false, lowFileLimit bool = false, cwd string? = nil,
+                            drainStderr bool = true) StdioChild ->
+            StdioChild(args, observe, lowFileLimit, cwd, drainStderr)
 
         @DllImport("libc", EntryPoint: "kill")
         private func LinuxKill(pid int32, signal int32) int32;
@@ -255,8 +299,12 @@ internal sealed class StdioChild : IDisposable {
     }
 
     internal async func AssertExitAsync(code int32, diagnostic string) Task {
+        await AssertExitCodeAsync(code)
+        Assert.Equal(diagnostic, await stderr!!)
+    }
+
+    internal async func AssertExitCodeAsync(code int32) Task {
         await process.WaitForExitAsync(watchdog.Token)
-        Assert.Equal(diagnostic, await stderr)
         Assert.Equal(code, process.ExitCode)
     }
 
@@ -272,9 +320,10 @@ internal sealed class StdioChild : IDisposable {
             events = StreamReader(client.GetStream())
         }
         while let stage = await events!!.ReadLineAsync(watchdog.Token) {
+            if stage == "reader-ready" { readerReady = true }
             if stage == wanted { return }
             // These routine checkpoints are not relevant to all scenarios.
-            if stage != "supervising" && stage != "token-removed" {
+            if stage != "supervising" && stage != "token-removed" && stage != "reader-ready" {
                 Assert.Fail("Expected checkpoint '$wanted', got '$stage'.")
             }
         }
@@ -283,6 +332,7 @@ internal sealed class StdioChild : IDisposable {
 
     internal async func SignalAsync() Task {
         await ExpectStageAsync("supervising")
+        if !readerReady { await ExpectStageAsync("reader-ready") }
         if OperatingSystem.IsWindows() { observer!!.GetStream().WriteByte(1) }
         else {
             Assert.Equal(0, if OperatingSystem.IsMacOS() { MacKill(Pid, 15) } else { LinuxKill(Pid, 15) })

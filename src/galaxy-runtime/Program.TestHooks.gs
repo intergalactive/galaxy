@@ -70,6 +70,10 @@ internal shared class WrapperProbe {
         if Fails("worker") { throw InvalidOperationException() }
     }
 
+    internal func BeforeFirstRead() {
+        if watchSignal { Stage("reader-ready") }
+    }
+
     internal func BeforeWrite() {
         if Fails("output") { throw IOException("injected write failure") }
     }
@@ -78,14 +82,25 @@ internal shared class WrapperProbe {
         if Fails("connection-write") { Task.FromResult(false) } else { runtime.ConnectionWriteAsync(connectionId, bytes) }
 
     internal async func CloseConnectionAsync(runtime StandaloneRuntime, connectionId uint32, interval uint32, clock TimeProvider) Task[bool] {
-        if !Fails("connection-close") { return await runtime.ConnectionCloseAndWaitAsync(connectionId, interval).ConfigureAwait(false) }
-        let delay = Task.Delay(TimeSpan.FromMilliseconds(interval), clock)
-        Stage("connection-close")
-        await delay.ConfigureAwait(false)
-        return false
+        if Fails("connection-close") || Fails("hung-host") {
+            let delay = Task.Delay(TimeSpan.FromMilliseconds(interval), clock)
+            Stage("connection-close")
+            await delay.ConfigureAwait(false)
+            if Fails("connection-close") { return false }
+        }
+        return await runtime.ConnectionCloseAndWaitAsync(connectionId, interval).ConfigureAwait(false)
     }
 
     internal func FinalizeHostAsync(runtime StandaloneRuntime, serverId uint32) Task[bool] {
+        if Fails("full-stderr") {
+            // Fill the Linux pipe exactly; the parent deliberately does not read it.
+            let capacity = LinuxPipeCapacity(2, 1032) // F_GETPIPE_SZ
+            if capacity <= 0 { throw IOException("Expected stderr to be a Linux pipe.") }
+            using let output = Console.OpenStandardError()
+            output.Write([capacity]uint8)
+            Stage("stderr-full")
+            return Task.FromResult(false)
+        }
         if !Fails("hung-host") { return runtime.HostShutdownAsync(serverId) }
         Stage("host-shutdown")
         return TaskCompletionSource[bool]().Task
@@ -147,6 +162,8 @@ internal shared class WrapperProbe {
     private func GenerateConsoleCtrlEvent(kind uint32, group uint32) int32;
     @DllImport("libc", EntryPoint: "getenv")
     private func LinuxGetEnv(name string) nint;
+    @DllImport("libc", EntryPoint: "fcntl")
+    private func LinuxPipeCapacity(fd int32, command int32) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "getenv")
     private func MacGetEnv(name string) nint;
 }

@@ -31,9 +31,11 @@ work. An embedded host must not inherit the executable's exit policy.
   worker owns its ordinary 30-second budget and five-second cancellation
   drain. A successfully flushed `runtime.shutdown` reply instead stamps one
   monotonic five-second deadline for all remaining steps and immediately
-  stops stdio input. Host finalization runs off the supervising thread, so
-  even a blocking disposer cannot change the exit deadline. The library's
-  in-process order has no process-exit deadline.
+  stops stdio input. Only connections that have completed `connect` may
+  request shutdown over stdio. Host finalization and the final diagnostic
+  run off the supervising thread. If stderr stalls or the budget runs out
+  before reporting starts, exit with the decided status without waiting
+  for the diagnostic. The in-process host has no process-exit deadline.
 - On Linux, both .NET 11 CoreCLR and NativeAOT raise an inherited 1,024 soft
   limit to the hard limit (524,288 on the test host). Do not set it again.
   On macOS, read the current limits and raise only if below the target;
@@ -53,14 +55,14 @@ initialization and miss Darwin's per-process ceiling.
 
 ## Spec gaps and conservative choices
 
-- Hosting §9.1 step 6 and §9.3 list Windows console Close as a flag-only exit
-  trigger. [Windows terminates the process when the console Close callback
+- Windows console Close uses a flag-only handler.
+  [Windows terminates the process when the console Close callback
   returns](https://learn.microsoft.com/windows/console/handlerroutine#remarks).
-  Honor the flag-only rule; cleanup on console Close is best-effort. Ctrl-C
-  and Ctrl-Break do not have this constraint.
-- Hosting §9.3 and §12.1 list the S01-022 worker-failure diagnostic for
-  transport failures, but string S01-022 names TCP. Keep the exact catalog
-  text for an unexpected stdio reader failure rather than adding a variant.
+  Cleanup on console Close is best-effort. Ctrl-C and Ctrl-Break do not
+  have this constraint ([#149](https://github.com/intergalactive/galaxy/issues/149)).
+- The S01-022 worker-failure diagnostic names TCP even for a stdio reader
+  failure. Keep the exact catalog text rather than adding a variant
+  ([#150](https://github.com/intergalactive/galaxy/issues/150)).
 
 ## Consequences
 

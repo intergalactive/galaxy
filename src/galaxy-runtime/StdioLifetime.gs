@@ -51,6 +51,12 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
         return if serverStopped && hostStopped { nil } else { WrapperDiagnostic.ShutdownFailure(serverStopped, hostStopped) }
     }
 
+    internal func ReportFailure(failure WrapperDiagnostic, stderr TextWriter?) int32 {
+        if !reply.HasArrived { return failure.ReportTo(stderr) }
+        failure.ReportUntil(stderr, clock, reply.Timestamp, ShutdownReply.ExitBudget)
+        return 1
+    }
+
     private func Supervise() WrapperDiagnostic? {
         var first = true
         while !reply.HasArrived && Volatile.Read(in readerDone) == 0 && !ProcessSignals.Requested {
@@ -82,7 +88,12 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
         try {
             WrapperProbe.BeforeRead()
             let buffer = [64 * 1024]uint8
+            var first = true
             while MayRead() {
+                if first {
+                    first = false
+                    WrapperProbe.BeforeFirstRead()
+                }
                 let count = input.Read(buffer, 0, buffer.Length)
                 if count == 0 || !MayRead() { break }
                 if !WrapperProbe.WriteInputAsync(runtime, connectionId, ReadOnlyMemory[uint8](buffer, 0, count)).Result {
@@ -119,6 +130,9 @@ internal sealed class StdioLifetime(runtime StandaloneRuntime, clock TimeProvide
 }
 
 internal sealed class ShutdownReply {
+    shared {
+        internal let ExitBudget TimeSpan = TimeSpan.FromSeconds(5)
+    }
     private let arrived TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var timestamp int64
     private var published int32
@@ -135,7 +149,6 @@ internal sealed class ShutdownReply {
 
 internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimeProvider, reply ShutdownReply) {
     private let closeBudget TimeSpan = TimeSpan.FromSeconds(30)
-    private let replyBudget TimeSpan = TimeSpan.FromSeconds(5)
 
     internal async func RunAsync(serverId uint32, connectionId uint32) Task[(bool, bool, bool)] {
         let drained = connectionId == 0U || await DrainAsync(connectionId).ConfigureAwait(false)
@@ -194,7 +207,7 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
 
     private async func WaitBeforeReplyDeadlineAsync(work Task[bool]) Task[bool] {
         let expired = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        using let cutoff = BudgetDeadline(clock, reply.Timestamp, replyBudget, () -> { let _ = expired.TrySetResult() })
+        using let cutoff = BudgetDeadline(clock, reply.Timestamp, ShutdownReply.ExitBudget, () -> { let _ = expired.TrySetResult() })
         cutoff.Arm()
         let finished = await WorkWonAsync(work, expired.Task).ConfigureAwait(false)
         if !finished { return false }
@@ -207,5 +220,5 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
         return Object.ReferenceEquals(winner, work)
     }
 
-    private func ReplyTimeLeft() TimeSpan -> replyBudget - clock.GetElapsedTime(reply.Timestamp)
+    private func ReplyTimeLeft() TimeSpan -> ShutdownReply.ExitBudget - clock.GetElapsedTime(reply.Timestamp)
 }

@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Host
 
 import Galaxy.Base
+import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
 import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
@@ -10,6 +11,8 @@ import Galaxy.Runtime.Core
 import System
 import System.IO
 import System.Text
+import System.Threading
+import System.Threading.Tasks
 
 internal class WrapperDiagnostic {
     internal let Id string
@@ -36,6 +39,32 @@ internal class WrapperDiagnostic {
     internal func ReportUtf8(stream Stream) int32 {
         using let stderr = StreamWriter(stream, UTF8Encoding(false, true), 1024, true)
         return Report(stderr)
+    }
+
+    internal func ReportTo(stderr TextWriter?) int32 ->
+        if stderr == nil { ReportToProcess() } else { Report(stderr) }
+
+    internal func ReportUntil(stderr TextWriter?, clock TimeProvider, started int64, budget TimeSpan) {
+        if clock.GetElapsedTime(started) >= budget { return }
+        let finished = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let cutoff = BudgetDeadline(clock, started, budget, () -> { let _ = finished.TrySetResult() })
+        try {
+            cutoff.Arm()
+            let _ = DedicatedThreadFactory.Start("runtime-shutdown-diagnostic", ThreadStart(() -> {
+                try {
+                    WrapperProbe.Stage("shutdown-diagnostic")
+                    let _ = ReportTo(stderr)
+                    stderr?.Flush()
+                } catch (Exception) {
+                    // The exit code is already decided, even if stderr is broken or blocked.
+                } finally {
+                    let _ = finished.TrySetResult()
+                }
+            }))
+            finished.Task.GetAwaiter().GetResult()
+        } catch (Exception) {
+            // A reporting failure must not change the process exit code.
+        }
     }
 
     shared {
@@ -106,10 +135,10 @@ internal shared class WrapperCommand {
         let serverId = WrapperProbe.StartHost(runtime, Encoding.UTF8.GetBytes(plan.ArgvJson), knobs.ReadRuntimeProcessFileLogging())
         if serverId == 0U { return Report(WrapperDiagnostic("S01-008"), stderr) }
         WrapperProbe.HostStarted(RuntimeHost.Process, serverId)
-        let failure = StdioLifetime(runtime, clock.Clock).Run(serverId, plan.Framing)
-        return if failure == nil { 0 } else { Report(failure, stderr) }
+        let lifetime = StdioLifetime(runtime, clock.Clock)
+        let failure = lifetime.Run(serverId, plan.Framing)
+        return if failure == nil { 0 } else { lifetime.ReportFailure(failure, stderr) }
     }
 
-    private func Report(diagnostic WrapperDiagnostic, stderr TextWriter?) int32 ->
-        if stderr == nil { diagnostic.ReportToProcess() } else { diagnostic.Report(stderr) }
+    private func Report(diagnostic WrapperDiagnostic, stderr TextWriter?) int32 -> diagnostic.ReportTo(stderr)
 }

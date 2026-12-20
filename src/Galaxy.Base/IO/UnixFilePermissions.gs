@@ -20,6 +20,46 @@ internal shared class UnixFilePermissions {
 
     internal func OpenDarwinSearchDirectory(path string) SafeFileHandle -> OpenDirectory(path, true)
 
+    internal func TryOpenDirectoryAt(directory SafeFileHandle, name string) SafeFileHandle? {
+        let input = Marshal.StringToCoTaskMemUTF8(name)
+        try {
+            let fd = OpenAt(directory, input, OpenCloseOnExec | OpenNoFollow | OpenDirectoryOnly, 0)
+            if fd == IntPtr(-1) {
+                if Marshal.GetLastPInvokeError() == 13 { return nil } // EACCES
+                throw IOException("Cannot pin the new directory.")
+            }
+            return SafeFileHandle(fd, true)
+        } finally {
+            Marshal.FreeCoTaskMem(input)
+        }
+    }
+
+    internal func OpenLinuxPathDirectory(path string) SafeFileHandle ->
+        RequireLinuxPathDirectory(LinuxOpen(path, LinuxPathDirectoryFlags()))
+
+    internal func OpenLinuxPathDirectoryAt(directory SafeFileHandle, name string) SafeFileHandle ->
+        RequireLinuxPathDirectory(LinuxOpenAt(directory, name, LinuxPathDirectoryFlags()))
+
+    private func LinuxPathDirectoryFlags() int32 {
+        // arm64 and x64 encode O_DIRECTORY and O_NOFOLLOW differently.
+        let directoryNoFollow = if RuntimeInformation.ProcessArchitecture == Architecture.Arm64 { 0xC000 } else { 0x30000 }
+        return 0x280000 | directoryNoFollow // O_PATH | O_CLOEXEC
+    }
+
+    private func RequireLinuxPathDirectory(fd int32) SafeFileHandle {
+        if fd < 0 { throw IOException("Cannot pin the directory without read access.") }
+        return SafeFileHandle(IntPtr(fd), true)
+    }
+
+    @DllImport("System.Native", EntryPoint: "SystemNative_OpenAt", SetLastError: true)
+    private func OpenAt(directory SafeFileHandle, name nint, flags int32, mode int32) nint;
+
+    @DllImport("libc", EntryPoint: "openat", CharSet: CharSet.Ansi, ExactSpelling: true)
+    private func LinuxOpenAt(directory SafeFileHandle, name string, flags int32) int32;
+
+    @DllImport("libc", EntryPoint: "open", CharSet: CharSet.Ansi, ExactSpelling: true)
+    private func LinuxOpen(path string, flags int32) int32;
+
     private func OpenDirectory(path string, searchOnly bool) SafeFileHandle {
         let input = Marshal.StringToCoTaskMemUTF8(path)
         try {

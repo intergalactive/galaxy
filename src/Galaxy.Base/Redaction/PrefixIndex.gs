@@ -190,8 +190,8 @@ internal data class MatcherSnapshot(Client ClientMatcher, Rotating PrefixIndex) 
         if Client.Count == 0 && Rotating.Longest == 0 {
             return false
         }
-        let scan ClientScan? = if Client.Count == 0 { nil } else { ClientScan() }
-        scan?.Prepare(Client, 0, nil, text.Length)
+        let scan RegisteredScan? = if Client.Count == 0 { nil } else { RegisteredScan() }
+        scan?.PrepareClient(Client)
         var state = 0
         var syntax = -1
         var quoted = false
@@ -210,10 +210,9 @@ internal data class MatcherSnapshot(Client ClientMatcher, Rotating PrefixIndex) 
                 syntax = i
             }
             state = Rotating.Step(state, c)
-            // A primary decoded match can be rewritten in its leaf. Raw
-            // and alternate-alignment hits can instead overlap JSON syntax.
-            let _ = scan?.Step(Client, c, int64(i) + 1)
-            let length = Math.Max(Rotating.Hit(state), scan?.SourceLength ?? 0)
+            // Decoded matches are handled in their leaves. Raw spellings can
+            // instead overlap syntax and require masking the owning string.
+            let length = Math.Max(Rotating.Hit(state), scan?.StepRaw(Client, c, int64(i) + 1) ?? 0)
             if length > 0 && i + 1 - length <= syntax {
                 return true
             }
@@ -238,21 +237,20 @@ internal data class MatcherSnapshot(Client ClientMatcher, Rotating PrefixIndex) 
         if Client.Count == 0 && Rotating.Longest == 0 {
             return false
         }
-        let scan ClientScan? = if Client.Count == 0 { nil } else { ClientScan() }
-        scan?.Prepare(Client, 0, nil, text.Length)
-        var rotatingState = 0
+        let scan = RegisteredScan()
+        scan.Prepare(this, maxLength: text.Length)
         var matched = false
         for i in 0 ... text.Length {
-            var length = scan?.Step(Client, text[i], int64(i) + 1) ?? 0
-            if Rotating.Longest != 0 {
-                rotatingState = Rotating.Step(rotatingState, text[i])
-            }
-            length = Math.Max(length, Rotating.Hit(rotatingState))
-            if length > 0 {
+            for hit in scan.Step(Client, text[i], int64(i) + 1) {
                 if pass == nil { return true }
-                pass.Mask(i + 1 - length, i + 1)
+                pass.Mask(int32(hit.Start), int32(hit.End))
                 matched = true
             }
+        }
+        for hit in scan.Finish(Client) {
+            if pass == nil { return true }
+            pass.Mask(int32(hit.Start), int32(hit.End))
+            matched = true
         }
         return matched
     }

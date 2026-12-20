@@ -141,14 +141,15 @@ public class RegistrationTests {
         let relaxed = JsonEncodedText.Encode(values[1023], JavaScriptEncoder.UnsafeRelaxedJsonEscaping).ToString()
         Assert.NotEqual(encoded, relaxed)
         Assert.Equal("******", filter.Redact(relaxed))
+        let twice = JsonEncodedText.Encode(encoded).ToString()
         using let output = StringWriter()
         using let stream = filter.CreateStream(output)
-        stream.Write("!" + encoded.Substring(0, 30000))
-        stream.Write(encoded.Substring(30000) + "!")
+        stream.Write("!" + twice.Substring(0, 30000))
+        stream.Write(twice.Substring(30000) + "!")
         Assert.InRange(stream.ClientWindowCapacity, 10924, 16384)
         stream.Complete()
         Assert.Equal("!******!", output.ToString())
-        Assert.InRange(stream.ClientSteps, 1L, 32L * (encoded.Length + 2))
+        Assert.InRange(stream.ClientSteps, 1L, 32L * (twice.Length + 2))
     }
 
     @Fact

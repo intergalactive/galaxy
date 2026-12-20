@@ -111,15 +111,6 @@ internal class ClientShardIndex {
     internal func Suffix(id int32) int32 -> Output(Failure(Term(id).State))
     internal func Waypoint(form int32, depth int32) int32 -> checkpoints[form - firstForm][depth / Checkpoint]
 
-    internal func LivePrefix(state int32, ref steps int64) int32 {
-        var current = state
-        while current != 0 && (links[current] & ChildFlag) == 0 {
-            steps++
-            current = Failure(current)
-        }
-        return current
-    }
-
     internal func Anchor(state int32) int32 {
         // The first terminal at or after a preorder state is its descendant.
         var lo = 1
@@ -264,11 +255,8 @@ internal class ClientPath {
     internal var Depth int32 = 0
     internal var Anchor int32 = 0
     internal var Gate ClientOutputGate? = nil
-
-    internal func Reset() {
-        State = 0
-        Depth = 0
-    }
+    internal var GateOwners int32 = 0
+    internal var PreviousRaw int32 = 0
 }
 
 internal class ClientCursor {
@@ -282,20 +270,88 @@ internal class ClientCursor {
     }
 }
 
-// Map decoded code units to original offsets, including partial escaped
-// prefixes across writes. Invalid escapes break the decoded view, not raw.
-internal class ClientEscapeView {
+internal data struct EscapeUnit(Character char, Start int64, End int64)
+
+// Each round receives units already mapped to the original input. Buffer only
+// an unfinished escape so malformed escapes can be emitted unchanged.
+internal class EscapeDecoder {
+    private let pending []EscapeUnit = [6]EscapeUnit
+    internal let Output []EscapeUnit = [6]EscapeUnit
+    internal var Count int32 = 0
+    private var held int32 = 0
+    private var value int32 = 0
+    internal prop PendingStart int64 -> if held == 0 { int64.MaxValue } else { pending[0].Start }
+
+    internal func Finish() {
+        Count = held
+        for i in 0 ... held {
+            Output[i] = pending[i]
+        }
+        held = 0
+    }
+
+    private func Emit(c char, end int64) {
+        Output[0] = EscapeUnit(c, pending[0].Start, end)
+        Count = 1
+        held = 0
+    }
+
+    internal func Feed(unit EscapeUnit) {
+        Count = 0
+        let c = unit.Character
+        if held == 1 {
+            if c == 'u' {
+                pending[held] = unit
+                held++
+                value = 0
+                return
+            }
+            let decoded = switch c {
+                case '\\' or '"' or '/': c
+                case 'b': char(8)
+                case 'f': char(12)
+                case 'n': '\n'
+                case 'r': '\r'
+                case 't': '\t'
+                default: char(0)
+            }
+            if decoded != char(0) {
+                Emit(decoded, unit.End)
+                return
+            }
+        } else if held > 1 {
+            let digit = if c >= '0' && c <= '9' { int32(c) - int32('0') }
+                else if c >= 'a' && c <= 'f' { int32(c) - int32('a') + 10 }
+                else if c >= 'A' && c <= 'F' { int32(c) - int32('A') + 10 } else { -1 }
+            if digit >= 0 {
+                value = (value << 4) + digit
+                if held == 5 {
+                    Emit(char(value), unit.End)
+                } else {
+                    pending[held] = unit
+                    held++
+                }
+                return
+            }
+        }
+        Finish()
+        if c == '\\' {
+            pending[0] = unit
+            held = 1
+        } else {
+            Output[Count] = unit
+            Count++
+        }
+    }
+}
+
+internal class DecodedView {
     private var chars []char = []char{}
     private var starts []int64 = []int64{}
-    private var escape int32 = 0
-    private var value int32 = 0
-    private var start int64 = 0
+    internal let Decoder EscapeDecoder = EscapeDecoder()
     internal var Position int64 = 0
-    internal var PendingStart int64 = -1
-    internal var Reset bool = false
-    internal var PairedSlash bool = false
-    internal var Character char = char(0)
     internal let Activation List[int64] = List[int64]()
+    internal var ResolvedOwners int32 = 0
     internal prop Capacity int32 -> chars.Length
 
     private func Slot(offset int64) int32 -> int32(offset & int64(chars.Length - 1))
@@ -325,87 +381,49 @@ internal class ClientEscapeView {
         starts = nextStarts
     }
 
-    private func Emit(c char, offset int64) bool {
-        let slot = Slot(Position)
-        starts[slot] = offset
-        chars[slot] = c
+    internal func Emit(unit EscapeUnit, sourceActivation List[int64]) {
+        // A pending escape may collapse to one unit or emit several literal
+        // units. Set the activation at the first unit actually owned.
+        while ResolvedOwners < sourceActivation.Count && sourceActivation[ResolvedOwners] <= unit.Start {
+            Activation[ResolvedOwners] = Position
+            ResolvedOwners++
+        }
+        if Capacity != 0 {
+            let slot = Slot(Position)
+            starts[slot] = unit.Start
+            chars[slot] = unit.Character
+        }
         Position++
-        Character = c
-        return true
-    }
-
-    internal func Open(offset int64) {
-        escape = 1
-        start = offset
-        PendingStart = offset
-    }
-
-    internal func Feed(c char, offset int64) bool {
-        Reset = false
-        PairedSlash = false
-        if escape == 1 {
-            escape = 0
-            PendingStart = -1
-            switch c {
-                case '\\' {
-                    PairedSlash = true
-                    return Emit(c, start)
-                }
-                case '"' or '/' { return Emit(c, start) }
-                case 'b' { return Emit(char(8), start) }
-                case 'f' { return Emit(char(12), start) }
-                case 'n' { return Emit('\n', start) }
-                case 'r' { return Emit('\r', start) }
-                case 't' { return Emit('\t', start) }
-                case 'u' {
-                    escape = 5
-                    value = 0
-                    PendingStart = start
-                    return false
-                }
-            }
-            Reset = true
-        } else if escape > 1 {
-            let digit = if c >= '0' && c <= '9' { int32(c) - int32('0') }
-                else if c >= 'a' && c <= 'f' { int32(c) - int32('a') + 10 }
-                else if c >= 'A' && c <= 'F' { int32(c) - int32('A') + 10 } else { -1 }
-            if digit >= 0 {
-                value = (value << 4) + digit
-                escape--
-                if escape == 1 {
-                    escape = 0
-                    PendingStart = -1
-                    return Emit(char(value), start)
-                }
-                return false
-            }
-            escape = 0
-            PendingStart = -1
-            Reset = true
-        }
-        if Reset {
-            // Count a barrier for activation offsets captured mid-escape.
-            Position++
-        }
-        if c == '\\' {
-            Open(offset)
-            return false
-        }
-        return Emit(c, offset)
     }
 }
 
-internal class ClientScan {
+internal class LiteralCursor {
+    internal let Index PrefixIndex
+    internal let ActivatedAt int64
+    internal let States []int32 = [3]int32
+    internal let Starts []int64 = []int64{int64.MaxValue, int64.MaxValue, int64.MaxValue}
+    internal var RetiredAt int64 = int64.MaxValue
+
+    internal init(index PrefixIndex, activatedAt int64) {
+        Index = index
+        ActivatedAt = activatedAt
+    }
+}
+
+internal data struct RegisteredMatch(Start int64, End int64)
+
+internal class RegisteredScan {
     private const Raw int32 = 0
     private const Decoded int32 = 1
-    private const Alternate int32 = 2
+    private const Second int32 = 2
     private var cursors List[ClientCursor] = List[ClientCursor]()
     private let rawActivation List[int64] = List[int64]()
-    private var decoded ClientEscapeView = ClientEscapeView()
-    private var alternate ClientEscapeView = ClientEscapeView()
-    private var alternateActive bool = false
-    private var alignedAt int64 = -1
-    private var reserve int32 = 0
+    private var decoded DecodedView = DecodedView()
+    private var second DecodedView = DecodedView()
+    private let rotating List[LiteralCursor] = List[LiteralCursor]()
+    private var active LiteralCursor? = nil
+    private var literalSteps int64 = 0
+    private let hits List[RegisteredMatch] = List[RegisteredMatch]()
     private var count int32 = 0
     private var steps int64 = 0
     private var visits int64 = 0
@@ -413,42 +431,55 @@ internal class ClientScan {
     internal prop OutputVisits int64 -> visits
     internal prop Capacity int32 -> decoded.Capacity
     internal prop CursorCount int32 -> cursors.Count
-    internal var SourceLength int32 = 0
+    internal prop LiteralSteps int64 -> literalSteps
+    internal prop HasPending bool -> decoded.Decoder.PendingStart != int64.MaxValue ||
+        second.Decoder.PendingStart != int64.MaxValue
 
     internal func Clear() {
         cursors.Clear()
         rawActivation.Clear()
-        decoded = ClientEscapeView()
-        alternate = ClientEscapeView()
-        alternateActive = false
-        alignedAt = -1
-        reserve = 0
+        decoded = DecodedView()
+        second = DecodedView()
+        rotating.Clear()
+        active = nil
+        hits.Clear()
         count = 0
     }
 
-    private func RecordActivation(view ClientEscapeView, active bool, ownerCount int32) {
-        let start = view.Position + (if active && view.PendingStart >= 0 { 1L } else { 0L })
-        while view.Activation.Count < ownerCount {
-            view.Activation.Add(start)
+    internal func Prepare(snapshot MatcherSnapshot, accepted int64 = 0, pending StringBuilder? = nil,
+            maxLength int32 = int32.MaxValue) {
+        if active?.Index != snapshot.Rotating {
+            if let cursor = active {
+                cursor.RetiredAt = accepted
+            }
+            active = nil
+            if snapshot.Rotating.Longest != 0 {
+                let cursor = LiteralCursor(snapshot.Rotating, accepted)
+                rotating.Add(cursor)
+                active = cursor
+            }
         }
+        PrepareClient(snapshot.Client, accepted, pending)
+        var longest = snapshot.Client.Longest
+        for cursor in rotating {
+            longest = Math.Max(longest, cursor.Index.Longest)
+        }
+        let reserve = Math.Min(maxLength, longest)
+        decoded.Reserve(reserve)
+        second.Reserve(reserve)
+        Retire()
     }
 
-    internal func Prepare(matcher ClientMatcher, accepted int64 = 0, pending StringBuilder? = nil,
-            maxLength int32 = int32.MaxValue) {
+    internal func PrepareClient(matcher ClientMatcher, accepted int64 = 0, pending StringBuilder? = nil) {
         if matcher.Count == count {
             return
         }
         while rawActivation.Count < matcher.Count {
             rawActivation.Add(accepted)
+            decoded.Activation.Add(int64.MaxValue / 2)
+            second.Activation.Add(int64.MaxValue / 2)
         }
-        RecordActivation(decoded, true, matcher.Count)
-        RecordActivation(alternate, alternateActive, matcher.Count)
         count = matcher.Count
-        reserve = Math.Min(maxLength, matcher.Longest)
-        decoded.Reserve(reserve)
-        if alternateActive {
-            alternate.Reserve(reserve)
-        }
         let next = List[ClientCursor]()
         for shard in matcher.Shards {
             var sharedCursor ClientCursor? = nil
@@ -483,14 +514,14 @@ internal class ClientScan {
                 }
                 raw.Depth = shard.Index.Depth(raw.State)
                 Migrate(shard.Index, cursor.Paths[Decoded], decoded)
-                Migrate(shard.Index, cursor.Paths[Alternate], alternate)
+                Migrate(shard.Index, cursor.Paths[Second], second)
                 next.Add(cursor)
             }
         }
         cursors = next
     }
 
-    private func Migrate(index ClientShardIndex, path ClientPath, view ClientEscapeView) {
+    private func Migrate(index ClientShardIndex, path ClientPath, view DecodedView) {
         if path.Depth != 0 {
             path.State = index.Waypoint(path.Anchor, path.Depth)
             var position = view.Position - path.Depth % ClientShardIndex.Checkpoint
@@ -514,7 +545,8 @@ internal class ClientScan {
         }
     }
 
-    private func Hit(index ClientShardIndex, path ClientPath, end int64, activation List[int64]) int32 {
+    private func Hit(index ClientShardIndex, path ClientPath, end int64, activation List[int64],
+            owners int32) int32 {
         let hit = index.Output(path.State)
         if hit == 0 {
             return 0
@@ -526,99 +558,149 @@ internal class ClientScan {
             return length
         }
         var gate = path.Gate
-        if gate == nil {
+        if gate == nil || path.GateOwners != owners {
             gate = ClientOutputGate(index, activation)
             path.Gate = gate
+            path.GateOwners = owners
         }
         let eligible = gate.Find(hit, end, ref visits)
         return index.Depth(index.Term(eligible).State)
     }
 
-    private func Advance(index ClientShardIndex, path ClientPath, view ClientEscapeView, emit bool,
-            c char, oldRaw int32, raw int32, end int64) int64 {
-        if view.Reset {
-            path.Reset()
-        }
-        if !emit {
-            return end
-        }
-        path.State = if path.State == oldRaw && view.Character == c { raw }
-            else { index.Step(path.State, view.Character, ref steps) }
-        path.Depth = index.Depth(path.State)
-        let length = Hit(index, path, view.Position, view.Activation)
-        return if length == 0 { end } else { view.StartAt(view.Position - length) }
-    }
-
-    internal func Step(matcher ClientMatcher, c char, end int64) int32 {
-        SourceLength = 0
-        if count == 0 {
-            return 0
-        }
-        let emit = decoded.Feed(c, end - 1)
-        let hasAlternate = alternateActive
-        let emitAlternate = hasAlternate && alternate.Feed(c, end - 1)
-        let fork = decoded.PairedSlash && (!hasAlternate || alternate.PairedSlash)
-        var distinct = end
-        var start = end
+    internal func StepRaw(matcher ClientMatcher, c char, end int64) int32 {
+        var longest = 0
         for i in 0 ... cursors.Count {
             let cursor = cursors[i]
             let index = matcher.Shards[i].Index
             let raw = cursor.Paths[Raw]
-            let old = raw.State
-            raw.State = index.Step(old, c, ref steps)
+            raw.PreviousRaw = raw.State
+            raw.State = index.Step(raw.State, c, ref steps)
             raw.Depth = index.Depth(raw.State)
-            let rawLength = Hit(index, raw, end, rawActivation)
-            SourceLength = Math.Max(SourceLength, rawLength)
-            start = Math.Min(start, end - rawLength)
-            start = Math.Min(start, Advance(index, cursor.Paths[Decoded], decoded, emit, c, old, raw.State, end))
-            if hasAlternate {
-                let path = cursor.Paths[Alternate]
-                let alternateStart = Advance(index, path, alternate, emitAlternate, c, old, raw.State, end)
-                if alignedAt < 0 || alternateStart < alignedAt {
-                    SourceLength = Math.Max(SourceLength, int32(end - alternateStart))
-                }
-                start = Math.Min(start, alternateStart)
-                if emitAlternate {
-                    path.State = index.LivePrefix(path.State, ref steps)
-                    path.Depth = index.Depth(path.State)
-                }
-                if path.Depth != 0 {
-                    let origin = alternate.StartAt(alternate.Position - path.Depth)
-                    if alignedAt < 0 || origin < alignedAt {
-                        distinct = Math.Min(distinct, origin)
-                    }
-                }
-            }
+            longest = Math.Max(longest, Hit(index, raw, end, rawActivation, count))
         }
-        if fork {
-            // Replace the previous alternate rather than keeping a third
-            // history or masking a match that has not been established.
-            ResetAlternate()
-            alternate.Reserve(reserve)
-            alternate.Open(end - 1)
-            alternateActive = true
-        } else if hasAlternate && decoded.PendingStart < 0 && alternate.PendingStart < 0 {
-            // From this boundary the same source units feed both automata.
-            if alignedAt < 0 {
-                alignedAt = end
-            }
-            if distinct == end {
-                ResetAlternate()
-            }
-        }
-        return int32(end - start)
+        return longest
     }
 
-    private func ResetAlternate() {
-        alternateActive = false
-        alignedAt = -1
-        for cursor in cursors {
-            cursor.Paths[Alternate].Reset()
+    private func Advance(matcher ClientMatcher, view DecodedView, lane int32, unit EscapeUnit, reuseRaw bool) {
+        view.Emit(unit, rawActivation)
+        var start = unit.End
+        for i in 0 ... cursors.Count {
+            let cursor = cursors[i]
+            let index = matcher.Shards[i].Index
+            let path = cursor.Paths[lane]
+            let raw = cursor.Paths[Raw]
+            let sameStep = reuseRaw && path.State == raw.PreviousRaw
+            path.State = if sameStep { raw.State }
+                else { index.Step(path.State, unit.Character, ref steps) }
+            path.Depth = index.Depth(path.State)
+            // If the whole prefix is unchanged, every suffix has the same
+            // source start and activation as in the raw scan.
+            if sameStep && (path.Depth == 0 || view.StartAt(view.Position - path.Depth) == unit.End - path.Depth) {
+                continue
+            }
+            let length = Hit(index, path, view.Position, view.Activation, view.ResolvedOwners)
+            if length != 0 {
+                start = Math.Min(start, view.StartAt(view.Position - length))
+            }
+        }
+        start = Math.Min(start, AdvanceRotating(unit, view, lane))
+        Mask(start, unit.End)
+    }
+
+    private func AdvanceRotating(unit EscapeUnit, view DecodedView?, lane int32) int64 {
+        var start = unit.End
+        for cursor in rotating {
+            if unit.Start < cursor.ActivatedAt {
+                continue
+            }
+            if lane == Raw {
+                literalSteps++
+            }
+            let index = cursor.Index
+            let state = index.Step(cursor.States[lane], unit.Character)
+            cursor.States[lane] = state
+            let depth = index.Depth(state)
+            let position = view?.Position ?? unit.End
+            let origin = if depth == 0 { int64.MaxValue }
+                else if let history = view { history.StartAt(position - depth) } else { position - depth }
+            cursor.Starts[lane] = origin
+            let length = index.Hit(state)
+            if length != 0 {
+                let hit = if let history = view { history.StartAt(position - length) } else { position - length }
+                if hit < cursor.RetiredAt {
+                    start = Math.Min(start, hit)
+                }
+            }
+        }
+        return start
+    }
+
+    private func Mask(start int64, end int64) {
+        if start >= end { return }
+        // A malformed escape can release a small batch with older ends.
+        for i in 0 ... hits.Count {
+            if hits[i].End == end {
+                hits[i] = RegisteredMatch(Math.Min(start, hits[i].Start), end)
+                return
+            }
+        }
+        hits.Add(RegisteredMatch(start, end))
+    }
+
+    private func FeedSecond(matcher ClientMatcher, reuseRaw bool) {
+        for i in 0 ... second.Decoder.Count {
+            Advance(matcher, second, Second, second.Decoder.Output[i], reuseRaw)
         }
     }
 
-    private func ViewTail(view ClientEscapeView, lane int32, end int64) int32 {
-        var depth = if view.PendingStart < 0 { 0 } else { int32(end - view.PendingStart) }
+    private func FeedDecoded(matcher ClientMatcher, raw EscapeUnit) {
+        for i in 0 ... decoded.Decoder.Count {
+            let unit = decoded.Decoder.Output[i]
+            Advance(matcher, decoded, Decoded, unit, unit == raw)
+            second.Decoder.Feed(unit)
+            let unchanged = second.Decoder.Count == 1 && second.Decoder.Output[0] == raw
+            FeedSecond(matcher, unchanged)
+        }
+    }
+
+    internal func Step(matcher ClientMatcher, c char, end int64) List[RegisteredMatch] {
+        hits.Clear()
+        let raw = EscapeUnit(c, end - 1, end)
+        var start = end - StepRaw(matcher, c, end)
+        start = Math.Min(start, AdvanceRotating(raw, nil, Raw))
+        Mask(start, end)
+        decoded.Decoder.Feed(raw)
+        FeedDecoded(matcher, raw)
+        Retire()
+        return hits
+    }
+
+    internal func Finish(matcher ClientMatcher) List[RegisteredMatch] {
+        hits.Clear()
+        decoded.Decoder.Finish()
+        FeedDecoded(matcher, EscapeUnit(char(0), -1, -1))
+        second.Decoder.Finish()
+        FeedSecond(matcher, false)
+        return hits
+    }
+
+    private func Retire() {
+        let pending = Math.Min(decoded.Decoder.PendingStart, second.Decoder.PendingStart)
+        var i = rotating.Count - 1
+        while i >= 0 {
+            let cursor = rotating[i]
+            if cursor.RetiredAt != int64.MaxValue && pending >= cursor.RetiredAt &&
+                    cursor.Starts[Raw] >= cursor.RetiredAt && cursor.Starts[Decoded] >= cursor.RetiredAt &&
+                    cursor.Starts[Second] >= cursor.RetiredAt {
+                rotating.RemoveAt(i)
+            }
+            i--
+        }
+    }
+
+    private func ViewTail(view DecodedView, lane int32, end int64) int32 {
+        var depth = if view.Decoder.PendingStart == int64.MaxValue { 0 }
+            else { int32(end - view.Decoder.PendingStart) }
         for cursor in cursors {
             let live = cursor.Paths[lane].Depth
             if live != 0 {
@@ -629,12 +711,16 @@ internal class ClientScan {
     }
 
     internal func Tail(end int64) int32 {
-        var depth = ViewTail(decoded, Decoded, end)
-        if alternateActive {
-            depth = Math.Max(depth, ViewTail(alternate, Alternate, end))
-        }
+        var depth = Math.Max(ViewTail(decoded, Decoded, end), ViewTail(second, Second, end))
         for cursor in cursors {
             depth = Math.Max(depth, cursor.Paths[Raw].Depth)
+        }
+        for cursor in rotating {
+            for start in cursor.Starts {
+                if start != int64.MaxValue && start < cursor.RetiredAt {
+                    depth = Math.Max(depth, int32(end - start))
+                }
+            }
         }
         return depth
     }

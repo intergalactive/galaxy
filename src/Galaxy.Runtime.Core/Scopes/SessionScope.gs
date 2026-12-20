@@ -171,10 +171,10 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     }
 
     private func BeginClose(trackClose Action[Task]? = nil) {
+        trackClose?.Invoke(drained.Task)
         if Interlocked.Exchange(ref closing, 1) != 0 {
             return
         }
-        trackClose?.Invoke(drained.Task)
         let _ = registration.Unregister()
         let completion = Tasks.RequestDisposal()
         HostEvents.Dispose()

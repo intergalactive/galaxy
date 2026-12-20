@@ -473,6 +473,32 @@ public class ServerShutdownTests {
     }
 
     @Fact
+    public async func ShutdownTracksAnAlreadyClosingSessionUntilItsCallbacksStop() Task {
+        let process = ProcessScope(HostScopeFixture.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration())
+        using let session = engine.OpenSession(CancellationToken.None)
+        using let cancel = CancellationTokenSource()
+        let callbackEntered = Signal()
+        let releaseCallback = Signal()
+        let tracked = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
+        using let registration = NonblockingCancellationRegistration(session.Tasks.Token.UnsafeRegister(_ -> {
+            callbackEntered.SetResult()
+            let _ = releaseCallback.Task.Wait(watchdog)
+        }, nil))
+        try {
+            session.Dispose()
+            await callbackEntered.Task.WaitAsync(watchdog)
+            let shutdown = session.ShutdownAsync(SessionShutdownKind.ServerShutdown, cancel.Token, trackClose: tracked.SetResult)
+            let drain = await tracked.Task.WaitAsync(watchdog)
+            cancel.Cancel()
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> shutdown.WaitAsync(watchdog))
+            Assert.False(drain.IsCompleted)
+            releaseCallback.SetResult()
+            await drain.WaitAsync(watchdog)
+        } finally { let _ = releaseCallback.TrySetResult() }
+    }
+
+    @Fact
     public async func SessionOwnedWorkerCannotAwaitShutdownButItsScheduledWorkCan() Task {
         let process = ProcessScope(HostScopeFixture.CreateRegistry())
         using let engine = process.OpenEngine(LaunchConfiguration(), clock: ManualTimeProvider())

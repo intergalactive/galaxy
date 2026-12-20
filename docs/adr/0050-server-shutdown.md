@@ -108,7 +108,7 @@ Settlements admitted during disposal are sealed and drained before shutdown
 advances. Cancelling the drain does not discard those leases: a retry must
 drain them before proceeding.
 
-The stop barrier also includes session-close drains initiated by the attempt.
+The stop barrier also includes session-close drains the attempt starts or joins.
 A caller can leave at its own cutoff without letting a retry overlap those
 callbacks. Routing-gate contention uses one shared waiter per engine;
 individual callers can leave that wait or a pending authorization without

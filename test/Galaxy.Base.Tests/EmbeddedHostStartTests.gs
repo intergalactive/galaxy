@@ -2,6 +2,7 @@ package Galaxy.Base.Tests
 
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
+import Galaxy.Base.IO
 import Galaxy.Base.Strings
 import Galaxy.Base.Tests.Protocol
 import Galaxy.Runtime
@@ -12,6 +13,7 @@ import System.Collections.Concurrent
 import System.Collections.Generic
 import System.IO
 import System.Linq
+import System.Runtime.InteropServices
 import System.Security.Cryptography
 import System.Text
 import System.Text.Json
@@ -466,6 +468,60 @@ public class EmbeddedHostStartTests {
             Environment.NewLine, await retryErrors.Warning.WaitAsync(limit))
     }
 
+    @OsTheory(TestOs.Unix, "Uses unprivileged Unix symlinks and a named pipe.")
+    @InlineData("directory-link")
+    @InlineData("lock-link")
+    @InlineData("lock-fifo")
+    public async func UnsafeLogPathsDisableFileLoggingWithoutFollowingLinks(kind string) Task {
+        using let temp = TestTempDirectory("embedded-unsafe-log-path")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let path = temp.ChildPath("logs")
+        let lockPath = Path.Combine(path, ".galaxy-log.lock")
+        let sentinelDirectory = Directory.CreateDirectory(temp.ChildPath("untouched")).FullName
+        let sentinel = Path.Combine(sentinelDirectory, "sentinel")
+        File.WriteAllText(sentinel, "unchanged")
+        let written = File.GetLastWriteTimeUtc(sentinel)
+        if kind == "directory-link" {
+            let _ = Directory.CreateSymbolicLink(path, sentinelDirectory)
+            // Startup also checks the pathname; exercise the directory open directly.
+            let _ = Assert.Throws[IOException](() -> {
+                using let _ = ProcessLogDirectory(path)
+            })
+        } else {
+            let _ = Directory.CreateDirectory(path)
+            if kind == "lock-link" {
+                let _ = File.CreateSymbolicLink(lockPath, sentinel)
+            } else {
+                let result = if OperatingSystem.IsMacOS() { MacMkFifo(lockPath, uint16(0x180)) }
+                             else { LinuxMkFifo(lockPath, 0x180u) }
+                Assert.True(result == 0, "mkfifo failed: ${Marshal.GetLastPInvokeError()}")
+            }
+        }
+
+        let process = NewProcess()
+        using let errors = StringWriter()
+        let id = await Start(process, []string{"--data-dir=$data", "--log-dir=$path"}, errors,
+            options: EmbeddedHostStart.FileLoggingOption)
+        Assert.NotEqual(0U, id)
+        try {
+            Assert.StartsWith("Native runtime process file logging disabled: ", errors.ToString())
+            let logging = (await Connect(process, id)).GetProperty("logging")
+            Assert.False(logging.GetProperty("fileLogging").GetBoolean())
+            Assert.Equal(sentinel, Assert.Single(Directory.GetFileSystemEntries(sentinelDirectory)))
+            Assert.Equal("unchanged", File.ReadAllText(sentinel))
+            Assert.Equal(written, File.GetLastWriteTimeUtc(sentinel))
+            if kind == "directory-link" {
+                Assert.Equal(sentinelDirectory, DirectoryInfo(path).LinkTarget)
+            } else {
+                Assert.Equal(lockPath, Assert.Single(Directory.GetFileSystemEntries(path)))
+                if kind == "lock-link" { Assert.Equal(sentinel, FileInfo(lockPath).LinkTarget) }
+                else { Assert.Equal(0x1000, UnixFilePermissions.Read(lockPath).Mode & 0xF000) }
+            }
+        } finally {
+            await process.FindServer(id)!!.DisposeAsync().AsTask().WaitAsync(limit)
+        }
+    }
+
     @Fact
     public async func HostShutdownDrainsAndReleasesEmbeddedLoggingAfterFinalization() Task {
         using let temp = TestTempDirectory("embedded-shutdown-logging")
@@ -609,6 +665,14 @@ public class EmbeddedHostStartTests {
     private func NewProcess() ProcessScope -> ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
     private func Encode(args []string) ReadOnlyMemory[uint8] -> Utf8(JsonSerializer.Serialize(args))
     private func Utf8(value string) ReadOnlyMemory[uint8] -> ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(value))
+
+    shared {
+        @DllImport("libc", EntryPoint: "mkfifo", CharSet: CharSet.Ansi, SetLastError: true)
+        private func LinuxMkFifo(path string, mode uint32) int32;
+
+        @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "mkfifo", CharSet: CharSet.Ansi, SetLastError: true)
+        private func MacMkFifo(path string, mode uint16) int32;
+    }
 
     private func TreeDigest(root string) string {
         let entries = Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories)

@@ -482,6 +482,23 @@ public class ProcessLoggingTests {
         Assert.Single(Directory.GetFileSystemEntries(target))
     }
 
+    @OsFact(TestOs.Unix, "Uses an unprivileged Unix file symlink.")
+    public func AppendRefusesAnActiveLogReplacedByASymlink() {
+        using let dir = TestTempDirectory("logging-replaced-active-log")
+        let files = ProcessLogFiles(dir.Path, nil, nil, ManualTimeProvider())
+        let target = dir.ChildPath("untouched")
+        File.WriteAllText(target, "unchanged")
+        let written = File.GetLastWriteTimeUtc(target)
+        File.Delete(files.ActivePath)
+        let _ = File.CreateSymbolicLink(files.ActivePath, target)
+
+        let _ = Assert.Throws[IOException](() -> files.Append(Encoding.UTF8.GetBytes("must not append\n")))
+
+        Assert.Equal(target, FileInfo(files.ActivePath).LinkTarget)
+        Assert.Equal("unchanged", File.ReadAllText(target))
+        Assert.Equal(written, File.GetLastWriteTimeUtc(target))
+    }
+
     @Theory
     @InlineData(true)
     @InlineData(false)

@@ -5,12 +5,11 @@
 
 ## Context
 
-Evaluation requires killing the whole process tree on timeout (23 §13;
-00 §7) and cleaning up whatever remains in the process group or job after
-the session (23 §5.5). Unix attached shutdown sends SIGTERM to the group,
-waits five seconds, then sends SIGKILL (08 §10.9). But SDKs launch their
-runtimes in their **own** Unix process groups (16 §4.4 and §13), and a
-driver can exit before a runtime does. Neither root exit nor EOF on any
+Evaluation requires killing the whole process tree on timeout and cleaning
+up whatever remains in the process group or job after the session. Unix
+attached shutdown sends SIGTERM to the group, waits five seconds, then sends
+SIGKILL. But SDKs launch their runtimes in their **own** Unix process groups,
+and a driver can exit before a runtime does. Neither root exit nor EOF on any
 particular pipe confirms cleanup. This is the ownership gap in
 [issue #25](https://github.com/intergalactive/galaxy/issues/25).
 

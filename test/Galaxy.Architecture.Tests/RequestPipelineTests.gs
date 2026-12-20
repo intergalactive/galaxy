@@ -396,14 +396,19 @@ public class RequestPipelineTests {
     public async func SessionRequestsValidateAndStripTheirBindingBeforeInvocation() Task {
         let clock = ManualTimeProvider()
         var calls = 0
-        await using let engine = Open([]NativeContractRoute{Route("session.send", "session")}, registry -> {
-            registry.RegisterSession("session.send", (state, args, _) -> {
-                calls++
-                Assert.Equal("native-state", state.GetString())
-                Assert.False(args.TryGetProperty("sessionId", out _))
-                Assert.Equal(JsonValueKind.Null, args.GetProperty("mode").ValueKind)
-                return Task.FromResult(JsonElement.Parse("true"))
-            })
+        let routes = []NativeContractRoute{
+            Route("session.send", "session"), Route("session.sendAndWait", "session"), Route("session.sendMessages", "session")
+        }
+        await using let engine = Open(routes, registry -> {
+            for route in routes {
+                registry.RegisterSession(route.WireName, (state, args, _) -> {
+                    calls++
+                    Assert.Equal("native-state", state.GetString())
+                    Assert.False(args.TryGetProperty("sessionId", out _))
+                    Assert.Equal(JsonValueKind.Null, args.GetProperty("mode").ValueKind)
+                    return Task.FromResult(JsonElement.Parse("true"))
+                })
+            }
         }, clock: clock)
         using let connection = engine.OpenConnection()
         using let session = engine.OpenSession(CancellationToken.None, publicId: "public", nativeId: "native",
@@ -412,24 +417,31 @@ public class RequestPipelineTests {
         let initialActivity = session.LastActivity
 
         let replies = await PlayAsync(connection, []string{
-            RequestBody("1", "session.send", "{}"),
-            RequestBody("2", "session.send", "{\"sessionId\":\"absent\",\"mode\":\"x\"}"),
+            RequestBody("1", "session.send", "{\"mode\":\"Enqueue\"}"),
+            RequestBody("2", "session.sendMessages", "{\"sessionId\":\"absent\",\"mode\":{ \"label\": \"two words\" }}"),
             RequestBody("3", "session.send", "{\"sessionId\":\"absent\"}"),
-            RequestBody("4", "session.send", "{\"sessionId\":\"public\",\"mode\":\"x\"}")
+            RequestBody("4", "session.send", "{\"sessionId\":\"public\",\"mode\":\"Enqueue\"}"),
+            RequestBody("5", "session.sendAndWait", "{\"sessionId\":\"public\",\"mode\":5}")
         })
         let missing = InterfaceStrings.Format("SX-006", []StringSlot{StringSlot("method", "session.send")})
         Assert.Equal("Missing sessionId in session.send request", missing)
         Error(replies[0], "1", -32603, "Request session.send failed with message: $missing")
-        Error(replies[1], "2", -32602, "Invalid params")
+        let invalid = InterfaceStrings.Format("SX-005", []StringSlot{
+            StringSlot("label", "send mode"), StringSlot("value", "{\"label\":\"two words\"}"),
+            StringSlot("values", "enqueue, immediate, interrupt")
+        })
+        Assert.Equal("Invalid send mode '{\"label\":\"two words\"}'. Supported values are: enqueue, immediate, interrupt.", invalid)
+        Error(replies[1], "2", -32602, invalid)
         let unknown = InterfaceStrings.Format("S02-004", []StringSlot{StringSlot("id", "absent")})
         Assert.Equal("Session not found for sessionId: absent", unknown)
         Error(replies[2], "3", -32603, "Request session.send failed with message: $unknown")
-        Error(replies[3], "4", -32602, "Invalid params")
+        Error(replies[3], "4", -32602, "Invalid send mode 'Enqueue'. Supported values are: enqueue, immediate, interrupt.")
+        Error(replies[4], "5", -32602, "Invalid send mode '5'. Supported values are: enqueue, immediate, interrupt.")
         Assert.Equal(0, calls)
         Assert.Equal(initialActivity, session.LastActivity)
 
         let success = await PlayAsync(connection, []string{
-            RequestBody("5", "session.send", "{\"sessionId\":\"ignored\",\"session\\u0049d\":\"public\",\"mode\":null}")
+            RequestBody("6", "session.send", "{\"sessionId\":\"ignored\",\"session\\u0049d\":\"public\",\"mode\":null}")
         })
         Assert.True(Assert.Single[JsonElement](success).GetProperty("result").GetBoolean())
         Assert.Equal(1, calls)
@@ -437,7 +449,8 @@ public class RequestPipelineTests {
     }
 
     @Theory
-    @InlineData(true, "{\"sessionId\":\"public\",\"mode\":\"x\"}", -32602, "Invalid params")
+    @InlineData(true, "{\"sessionId\":\"public\",\"mode\":\"x\"}", -32602,
+        "Invalid send mode 'x'. Supported values are: enqueue, immediate, interrupt.")
     @InlineData(false, "{\"sessionId\":\"public\",\"mode\":\"x\"}", -32601, "Unhandled method session.send")
     @InlineData(true, "{\"mode\":\"x\"}", -32601, "Unhandled method session.send")
     @InlineData(false, "{\"sessionId\":\"public\"}", -32601, "Unhandled method session.send")

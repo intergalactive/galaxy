@@ -12,6 +12,7 @@ internal shared class ExplicitConfigurationGuard {
     private const Host string = "Galaxy.Base.Processes.SupervisorHost"
     private const Windows string = "Galaxy.Base.Processes.WindowsContainment"
     private const Snapshot string = "Galaxy.Runtime.Core.EnvironmentSnapshot"
+    private const Startup string = "Galaxy.Runtime.Host.WrapperStartupEnvironment"
 
     internal func AppliesTo(name string) bool {
         let tier = LayeringRules.Classify(name)
@@ -44,6 +45,10 @@ internal shared class ExplicitConfigurationGuard {
                         continue
                     }
                     if let target = names.ResolveCallTarget(instruction.Token) {
+                        if assembly.Name == "galaxy-runtime" && typeName == Startup &&
+                           IsStartupEnvironmentAccess(target, caller) {
+                            continue
+                        }
                         if assembly.Name == "Galaxy.Runtime.Core" && typeName == Snapshot && caller == "ReadProcess" &&
                            instruction.OpCode == ILOpCode.Call && target.DeclaringType == "System.Environment" &&
                            target.MethodName == "GetEnvironmentVariables" && target.Signature == "():System.Collections.IDictionary" {
@@ -66,18 +71,27 @@ internal shared class ExplicitConfigurationGuard {
             return
         }
         let entry = metadata.GetString(nativeImport.Name)
-        if entry != "getenv" && entry != "unsetenv" {
+        if !(entry is "getenv" or "unsetenv" or "setenv") {
             return
         }
         let module = metadata.GetString(metadata.GetModuleReference(nativeImport.Module).Name)
         let methodName = metadata.GetString(method.Name)
-        let suffix = if entry == "getenv" { "GetEnv" } else { "UnsetEnv" }
+        let suffix = switch entry {
+            case "getenv": "GetEnv"
+            case "setenv": "SetEnv"
+            default: "UnsetEnv"
+        }
         let approved = (module == "libc" && methodName == "Linux$suffix") ||
                        (module == "/usr/lib/libSystem.B.dylib" && methodName == "Mac$suffix")
         if baseType != Knobs || !approved {
             violations.Add("$assemblyName: $typeName::$methodName imports $module::$entry")
         }
     }
+
+    private func IsStartupEnvironmentAccess(target CallTarget, caller string) bool ->
+        target.DeclaringType == Knobs &&
+        ((caller == "Resolve" && target.MethodName == "ReadStartupVariable" && target.Signature == "(String):String") ||
+         (caller == "Start" && target.MethodName == "WriteStartupVariable" && target.Signature == "(String, String):Void"))
 
     private func IsForbidden(target CallTarget, baseType string, caller string, callerSignature string,
                              opCode ILOpCode) bool {
@@ -88,9 +102,10 @@ internal shared class ExplicitConfigurationGuard {
                 case "GetEnvironmentVariable":
                     !(directKnobCall && target.Signature == "(String):String" &&
                       (origin == "Read(String):String" || origin == "TakeConnectionToken():String" ||
-                       origin == "TriggerRedactionRefresh():Void"))
+                       origin == "TriggerRedactionRefresh():Void" || origin == "ReadStartupVariable(String):String"))
                 case "SetEnvironmentVariable":
-                    !(directKnobCall && origin == "TakeConnectionToken():String" && target.Signature == "(String, String):Void")
+                    !(directKnobCall && target.Signature == "(String, String):Void" &&
+                      (origin == "TakeConnectionToken():String" || origin == "WriteStartupVariable(String, String):Void"))
                 case "GetEnvironmentVariables", "ExpandEnvironmentVariables", "GetFolderPath": true
                 default: false
             }
@@ -107,16 +122,20 @@ internal shared class ExplicitConfigurationGuard {
                      (baseType == Windows && caller == "Create"))
         }
         if target.DeclaringType == Knobs {
+            if target.MethodName is "ReadStartupVariable" or "WriteStartupVariable" { return true }
             if target.MethodName == "Read" || target.MethodName == "TakeConnectionToken" {
                 return !(baseType == ProcessSource && origin == "${target.MethodName}${target.Signature}" &&
                          opCode == ILOpCode.Call)
             }
-            if target.MethodName == "LinuxGetEnv" || target.MethodName == "LinuxUnsetEnv" ||
-               target.MethodName == "MacGetEnv" || target.MethodName == "MacUnsetEnv" {
-                return !(baseType == Knobs && origin == "TakeConnectionToken():String" && opCode == ILOpCode.Call)
+            let tokenAccess = baseType == Knobs && opCode == ILOpCode.Call && origin == "TakeConnectionToken():String"
+            let startupWrite = baseType == Knobs && opCode == ILOpCode.Call && origin == "WriteStartupVariable(String, String):Void"
+            return switch target.MethodName {
+                case "LinuxGetEnv" or "MacGetEnv": !tokenAccess
+                case "LinuxUnsetEnv" or "MacUnsetEnv": !(tokenAccess || startupWrite)
+                case "LinuxSetEnv" or "MacSetEnv": !startupWrite
+                case "TryRegisterRedactionSink": true
+                default: false
             }
-            // When the redaction filter is wired, allow only its registration site.
-            return target.MethodName == "TryRegisterRedactionSink"
         }
         return false
     }

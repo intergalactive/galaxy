@@ -3,17 +3,16 @@ package Galaxy.Runtime.Core
 import System
 
 internal enum HostRequestKind {
-    ExternalTool, Permission, UserInputEvent, UserInputCallback, ExitPlanModeEvent, ExitPlanModeCallback,
+    ExternalTool, Permission, UserInput, ExitPlanMode,
     Elicitation, Sampling, McpOAuth, McpHeaderRefresh, ClientCommand
 }
 
-internal enum HostRequestDelivery { BroadcastEvent, DirectCallback }
+internal enum HostRequestAudience { Owner, ToolOwnerOrSubscribers, EligibleSubscribers, Subscribers }
 
-internal enum HostRequestAudience { Owner, ToolOwnerOrSubscribers, EligibleSubscribers, Subscribers, OptedIn }
-
-internal data class HostRequestRoute(Delivery HostRequestDelivery, Message string, Settlement string?,
+// An opted-in callback delivers the same pending prompt as the event.
+internal data class HostRequestRoute(EventName string, Settlement string,
                                     Audience HostRequestAudience, FirstAnswerWins bool,
-                                    AlternateSettlement string? = nil)
+                                    AlternateSettlement string? = nil, OptedInCallback string? = nil)
 
 internal shared class HostRequestRouting {
     internal func Get(kind HostRequestKind) HostRequestRoute -> switch kind {
@@ -21,10 +20,10 @@ internal shared class HostRequestRouting {
             HostRequestAudience.ToolOwnerOrSubscribers)
         case HostRequestKind.Permission: Event("permission.requested", "session.permissions.handlePendingPermissionRequest",
             HostRequestAudience.EligibleSubscribers)
-        case HostRequestKind.UserInputEvent: Event("user_input.requested", "session.ui.handlePendingUserInput")
-        case HostRequestKind.UserInputCallback: Direct("userInput.request")
-        case HostRequestKind.ExitPlanModeEvent: Event("exit_plan_mode.requested", "session.ui.handlePendingExitPlanMode")
-        case HostRequestKind.ExitPlanModeCallback: Direct("exitPlanMode.request")
+        case HostRequestKind.UserInput: Event("user_input.requested", "session.ui.handlePendingUserInput",
+            callback: "userInput.request")
+        case HostRequestKind.ExitPlanMode: Event("exit_plan_mode.requested", "session.ui.handlePendingExitPlanMode",
+            callback: "exitPlanMode.request")
         case HostRequestKind.Elicitation: Event("elicitation.requested", "session.ui.handlePendingElicitation")
         case HostRequestKind.Sampling: Event("sampling.requested", "session.ui.handlePendingSampling")
         case HostRequestKind.McpOAuth: Event("mcp.oauth_required", "session.mcp.oauth.handlePendingRequest",
@@ -36,10 +35,6 @@ internal shared class HostRequestRouting {
     }
 
     private func Event(message string, settlement string, audience HostRequestAudience = HostRequestAudience.Subscribers,
-                       alternate string? = nil) HostRequestRoute ->
-        HostRequestRoute(HostRequestDelivery.BroadcastEvent, message, settlement, audience,
-            audience != HostRequestAudience.Owner, alternate)
-
-    private func Direct(message string) HostRequestRoute ->
-        HostRequestRoute(HostRequestDelivery.DirectCallback, message, nil, HostRequestAudience.OptedIn, true)
+                       alternate string? = nil, callback string? = nil) HostRequestRoute ->
+        HostRequestRoute(message, settlement, audience, audience != HostRequestAudience.Owner, alternate, callback)
 }

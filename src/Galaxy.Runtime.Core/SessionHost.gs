@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Base.Strings
 import System
 import System.Collections.Generic
 import System.Text.Json
@@ -57,9 +58,6 @@ public open class SessionHost {
     internal func BroadcastRequestAsync(session SessionScope, kind HostRequestKind, args JsonElement,
                                         token CancellationToken) Task[CallbackReply] {
         let route = HostRequestRouting.Get(kind)
-        if route.Delivery != HostRequestDelivery.BroadcastEvent {
-            throw ArgumentException("Expected a broadcast request kind.", nameof(kind))
-        }
         if token.IsCancellationRequested { return Task.FromCanceled[CallbackReply](token) }
         return BroadcastAsync(session, route, args, token)
     }
@@ -72,11 +70,11 @@ public open class SessionHost {
 
     internal func SendPromptAsync(target SessionAttachment, kind HostRequestKind, args JsonElement,
                                   token CancellationToken) Task[CallbackReply] {
-        let route = HostRequestRouting.Get(kind)
-        if route.Delivery != HostRequestDelivery.DirectCallback {
-            throw ArgumentException("Expected a direct callback kind.", nameof(kind))
+        let callback = HostRequestRouting.Get(kind).OptedInCallback
+        if callback == nil {
+            throw ArgumentException("Expected a request kind with a direct callback.", nameof(kind))
         }
-        return SendRequestAsync(target, route.Message, args, token)
+        return SendRequestAsync(target, callback, args, token)
     }
 
     internal func TryPublishHostEvent(process ProcessScope, event HostEvent) bool {
@@ -89,6 +87,6 @@ public open class SessionHost {
     shared {
         internal func FallThrough() StructuredRequestException ->
             StructuredRequestException(RequestErrorEnvelope(RequestErrorCode.MethodNotFound,
-                "Session host effect not implemented.", nil))
+                InterfaceStrings.Format("S02-022"), nil))
     }
 }

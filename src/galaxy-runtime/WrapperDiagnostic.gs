@@ -77,6 +77,25 @@ internal class WrapperDiagnostic {
     }
 
     shared {
+        internal func QueueAppliedProxy(proxy string, stderr TextWriter?) Thread? {
+            try {
+                let line = InterfaceStrings.Format("S01-025", 0, []StringSlot{SafeSlot("proxyUrl", proxy)})
+                return DedicatedThreadFactory.Start("runtime-startup-diagnostic", ThreadStart(() -> {
+                    try {
+                        if stderr != nil {
+                            stderr.WriteLine(line)
+                            stderr.Flush()
+                        } else {
+                            using let output = StreamWriter(Console.OpenStandardError(), UTF8Encoding(false, true), 1024, true)
+                            output.WriteLine(line)
+                        }
+                    } catch (Exception) { }
+                }))
+            } catch (Exception) {
+                return nil
+            }
+        }
+
         private func SafeSlot(name string, raw string) StringSlot {
             let value = RuntimeCore.RedactDiagnostic(RuntimeHost.Process, raw)
             let escaped = LaunchDiagnostic.Escape(value)
@@ -110,7 +129,7 @@ internal shared class WrapperCommand {
         let schemaInvocation = (args.Length is 1 or 2) &&
             (args[0] == "--print-schema" || args[0].StartsWith("--print-schema=", StringComparison.Ordinal))
         if !schemaInvocation { StandalonePlatform.RaiseFileLimitIfNeeded() }
-        let (launch, diagnostic) = WrapperArguments.Parse(args)
+        let (launch, diagnostic) = WrapperArguments.Parse(args, out let configuration)
         if diagnostic != nil {
             return Report(diagnostic, stderr)
         }
@@ -139,6 +158,11 @@ internal shared class WrapperCommand {
         try { signals = WrapperProbe.InstallSignals() }
         catch (Exception) { return Report(WrapperDiagnostic("S01-021"), stderr) }
         using let installed = signals
+        let (temp, settingsFailure) = WrapperStartupEnvironment.Start(configuration!!, stderr)
+        if settingsFailure != nil {
+            return Report(WrapperStartupEnvironment.Diagnostic(settingsFailure.Value), stderr)
+        }
+        using let startupTemp = temp!!
         using let clock = WrapperProbe.CreateClock()
         let runtime = StandaloneRuntime(RuntimeHost.Process, clock.Clock, stderr ?? Console.Error, connectionToken)
         connectionToken = nil

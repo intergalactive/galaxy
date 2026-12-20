@@ -97,7 +97,27 @@ and .NET Standard 2.0. The three .NET target assets support trimming and
 NativeAOT. The .NET 8 asset provides compatibility for existing consumers;
 it does not extend .NET 8 runtime support. The internal RPC engine supports
 JSON over Content-Length and NDJSON and does not log request or response
-payloads. The SDK does not yet expose runtime start or RPC methods.
+payloads.
+
+## Client lifecycle
+
+`StartAsync()` launches and connects to an owned stdio runtime. Once connected,
+use `PingAsync()` or `CallAsync()` to send requests. Other connection kinds can
+be configured but are not yet supported by `StartAsync()`.
+
+`StopAsync()` returns a read-only list of errors; an empty list means a clean
+stop. It asks only an owned runtime to shut down, with a ten-second reply
+deadline, and then closes stdin. If the child is still running ten seconds
+later, it requests termination and waits up to another ten seconds. An
+unconfirmed exit is reported in the list. The client resets to `Disconnected`
+but keeps the child and blocks a replacement start until exit is confirmed.
+`DisposeAsync()` performs the same stop without returning the error list.
+`ForceStopAsync()` skips the shutdown RPC and requests a hard kill.
+Overlapping stops join the teardown already in progress.
+
+An unexpected write failure on child stdin closes the connection and moves
+the client to `Error`. Pending calls receive a transport error containing the
+stderr tail captured at the time of failure.
 
 ## Wire handshake
 

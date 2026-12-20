@@ -19,6 +19,28 @@ import System.Threading.Tasks
 import Xunit
 
 public class SdkLifecycleTests {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func BuiltRuntimeExitsCleanlyAfterGracefulStop(dispose bool) Task {
+        using let data = SdkPrivateDirectory()
+        let options = RuntimeOptions(data.Path)
+        var child SdkStdioChild? = nil
+        let client = GalaxyClient(options, TimeProvider.System, spawn: () -> {
+            let spawned = SdkStdioLaunch.Spawn(ClientConfiguration.Validate(options), nil)
+            child = spawned
+            return spawned
+        })
+        try {
+            await client.StartAsync()
+            let exit = child!!.WatchExit()
+            if dispose { await client.DisposeAsync() }
+            else { Assert.Empty(await client.StopAsync()) }
+            Assert.Equal(0, await exit)
+            Assert.Equal(GalaxyClientState.Disconnected, client.State)
+        } finally { await client.ForceStopAsync() }
+    }
+
     @Fact
     public async func BuiltRuntimeConnectsAndSurvivesUnknownRawCall() Task {
         using let data = SdkPrivateDirectory()
@@ -384,6 +406,174 @@ public class SdkLifecycleTests {
     }
 
     @Fact
+    public async func GracefulStopWaitsForStdinEofAndRejectsRacingStart() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = Client(data, peer)
+        await ConnectAsync(client, peer)
+        let (_, stop) = client.CaptureInitialization()
+        let stopping = client.StopAsync()
+        let request = (await peer.ReadAsync())!!
+        Assert.Equal("runtime.shutdown", request.GetProperty("method").GetString())
+        Assert.True(stop.IsCancellationRequested)
+        let error = await Assert.ThrowsAsync[GalaxyStartupException](() -> client.StartAsync())
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_009), error.Message)
+        let force = client.ForceStopAsync()
+        await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}")
+        Assert.Null(await peer.ReadAsync())
+        Assert.False(stopping.IsCompleted)
+        peer.Exit(0)
+        Assert.Empty(await stopping)
+        await force
+        Assert.Equal(0, peer.Kills)
+        Assert.Equal(GalaxyClientState.Disconnected, client.State)
+    }
+
+    @Fact
+    public async func UnansweredShutdownUsesSeparateReplyEofAndKillBudgets() Task {
+        using let data = SdkPrivateDirectory()
+        let stderr = PumpStream(blockRead: true)
+        let peer = LifecyclePeer(survivesKill: true, stderr: stderr)
+        let clock = LifecycleClock(SdkTimeouts.RuntimeShutdownMilliseconds, watchStderr: true)
+        let client = Client(data, peer, clock)
+        await ConnectAsync(client, peer)
+        let stop = client.StopAsync()
+        let request = (await peer.ReadAsync())!!
+        Assert.Equal("runtime.shutdown", request.GetProperty("method").GetString())
+        await clock.Armed.Task
+        clock.Advance(9999)
+        Assert.False(stop.IsCompleted)
+        clock.Advance(1)
+        Assert.Null(await peer.ReadAsync())
+        await clock.BothArmed.Task
+        clock.Advance(9999)
+        Assert.Equal(0, peer.Kills)
+        clock.Advance(1)
+        await clock.ThirdArmed.Task
+        Assert.Equal(1, peer.Kills)
+        Assert.False(peer.Forced)
+        clock.Advance(9999)
+        Assert.False(stop.IsCompleted)
+        clock.Advance(1)
+        await clock.StderrArmed.Task
+        await stderr.ReadEntered.Task
+        clock.Advance(4999)
+        Assert.False(stop.IsCompleted)
+        Assert.False(stderr.ReadEnded.Task.IsCompleted)
+        clock.Advance(1)
+        let errors = await stop
+        Assert.Equal(2, errors.Count)
+        Assert.IsType[TimeoutException](errors[0])
+        Assert.Contains("runtime.shutdown", errors[0].Message)
+        Assert.IsType[TimeoutException](errors[1])
+        Assert.True(stderr.ReadEnded.Task.IsCompleted)
+        Assert.Equal(1, stderr.Disposals)
+        Assert.Equal(GalaxyClientState.Disconnected, client.State)
+        let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> client.StartAsync())
+        await client.ForceStopAsync()
+        Assert.Equal(2, peer.Kills)
+        Assert.Equal(GalaxyClientState.Disconnected, client.State)
+    }
+
+    @Fact
+    public async func GracefulStopSettlesInFlightStartBeforeDisconnecting() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = Client(data, peer)
+        let start = client.StartAsync()
+        let _ = await peer.ReadAsync()
+        Assert.Empty(await client.StopAsync())
+        let error = await Assert.ThrowsAsync[GalaxyStartupException](() -> start)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_009), error.Message)
+        Assert.Equal(GalaxyClientState.Disconnected, client.State)
+        Assert.Null(await peer.ReadAsync())
+    }
+
+    @Fact
+    public async func ConnectionClosingDuringLaterDetachDiscardsEarlierFailure() Task {
+        var closed = false
+        var attempts = 0
+        let sessions = []ISdkStopSession{
+            StopSession(() -> {
+                attempts += 1
+                throw InvalidOperationException("Scripted detach failed.")
+            }),
+            StopSession(() -> {
+                closed = true
+                return Task.CompletedTask
+            })
+        }
+        Assert.Empty(await SdkSessionShutdown.DetachAsync(sessions, ImmediateDetachBackoffClock(), () -> closed))
+        Assert.Equal(3, attempts)
+        Assert.True(closed)
+    }
+
+    @Fact
+    public async func ReadinessSeesWriteLossBeforeTheLifecycleRecorderReturns() Task {
+        let peer = LifecyclePeer()
+        let entered = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let connection = SdkClientConnection(peer, RuntimeFraming.ContentLength, ManualTimeProvider(), nil, nil, nil, nil,
+            _ -> {
+                let _ = entered.TrySetResult(true)
+                let _ = release.Task.GetAwaiter().GetResult()
+            })
+        try {
+            let startup = connection.StartupCallAsync("connect", nil, CancellationToken.None)
+            let _ = await peer.ReadAsync()
+            await peer.ReplyAsync("{\"ok\":true,\"protocolVersion\":1}")
+            let _ = await startup
+            peer.Stdin.BreakPipe()
+            SdkClientConnection.Observe(connection.Rpc.CallAsync("ping", nil, CancellationToken.None))
+            await entered.Task
+            Assert.False(connection.Rpc.Termination.IsCompleted)
+            Assert.True(connection.StartupInterrupted)
+        } finally {
+            let _ = release.TrySetResult(true)
+            Assert.Empty(await connection.ClaimStop().Completion)
+        }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func BrokenStdinRecordsStderrTailAndFencesLaterWrites(graceful bool) Task {
+        using let data = SdkPrivateDirectory()
+        let captured = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let peer = LifecyclePeer(diagnostics: "old diagnostic\n" + String('x', 8192) + "\nlast diagnostic\n")
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, ManualTimeProvider(), spawn: () -> peer,
+            stderrEcho: (bytes, _) -> {
+                if Encoding.UTF8.GetString(bytes.Span).Contains("last diagnostic") { let _ = captured.TrySetResult(true) }
+                return ValueTask.CompletedTask
+            })
+        await ConnectAsync(client, peer)
+        await captured.Task
+        let writesBeforeLoss = peer.Stdin.Writes
+        peer.Stdin.BreakPipe()
+        var error Exception
+        if graceful {
+            let stopping = client.StopAsync()
+            Assert.Null(await peer.ReadAsync())
+            error = client.TransportError!!
+            Assert.Equal(GalaxyClientState.Error, client.State)
+            Assert.Equal(0, peer.Kills)
+            peer.Exit(0)
+            Assert.Same(error, Assert.Single(await stopping))
+        } else {
+            error = await Assert.ThrowsAnyAsync[GalaxyError](() -> client.CallAsync("ping"))
+            await peer.Disposed.Task
+            Assert.Equal(GalaxyClientState.Error, client.State)
+            Assert.Same(error, client.TransportError)
+        }
+        Assert.IsType[IOException](error.InnerException)
+        Assert.EndsWith("last diagnostic", error.Message)
+        Assert.DoesNotContain("old diagnostic", error.Message)
+        let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> client.CallAsync("ping"))
+        Assert.Equal(writesBeforeLoss + 1, peer.Stdin.Writes)
+        Assert.Empty(await client.StopAsync())
+    }
+
+    @Fact
     public async func ForceStopTimesOutAtTenSecondsAndRejectsRacingStart() Task {
         using let data = SdkPrivateDirectory()
         let peer = LifecyclePeer(survivesKill: true)
@@ -457,22 +647,28 @@ internal class LifecyclePeer : ISdkStdioChild {
     private let fromSdk Pipe = Pipe()
     private let wire SdkJsonTransport
     private let survivesKill bool
+    private var error Stream?
     private var outputClosed int32
     private var nativeExit int32 = int32.MinValue
     internal prop ReplyGate LifecycleReadGate? { get; }
     internal let Exited TaskCompletionSource[int32] = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
+    internal let Disposed TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     internal prop Kills int32 { get; private set; }
+    internal prop Forced bool { get; private set; }
+    internal prop Stdin LifecycleWriteStream { get; }
     public prop Input Stream { get; }
     public prop Output Stream { get; }
-    public prop Error Stream { get; }
+    public func TakeError() Stream -> Interlocked.Exchange(ref error, nil) ??
+        throw InvalidOperationException("The scripted stderr stream was already taken.")
 
     internal init(survivesKill bool = false, diagnostics string = "", holdReply bool = false, stderr Stream? = nil) {
         this.survivesKill = survivesKill
-        Input = fromSdk.Writer.AsStream()
+        Stdin = LifecycleWriteStream(fromSdk.Writer.AsStream())
+        Input = Stdin
         let stream = toSdk.Reader.AsStream()
         ReplyGate = holdReply ? LifecycleReadGate(stream) : nil
         Output = ReplyGate ?? stream
-        Error = stderr ?? MemoryStream(Encoding.UTF8.GetBytes(diagnostics))
+        error = stderr ?? MemoryStream(Encoding.UTF8.GetBytes(diagnostics))
         wire = SdkJsonTransport(fromSdk.Reader, toSdk.Writer, FramingKind.ContentLength)
     }
 
@@ -485,9 +681,10 @@ internal class LifecyclePeer : ISdkStdioChild {
         return code
     }
 
-    public func Kill() {
+    public func Kill(force bool) {
         Kills += 1
-        if !survivesKill || Kills > 1 { Exit(137) }
+        Forced = force
+        if !survivesKill || Kills > 1 { Exit(force ? 137 : 143) }
     }
 
     internal func Exit(code int32, signal bool = true, close bool = true) {
@@ -524,6 +721,37 @@ internal class LifecyclePeer : ISdkStdioChild {
             return count
         }
 
+        internal class LifecycleWriteStream : Stream {
+            private let output Stream
+            private var broken int32
+            private var writes int32
+            internal prop Writes int32 -> Volatile.Read(in writes)
+
+            internal init(output Stream) { this.output = output }
+            internal func BreakPipe() { Volatile.Write(ref broken, 1) }
+            public override prop CanRead bool -> false
+            public override prop CanWrite bool -> true
+            public override prop CanSeek bool -> false
+            public override prop Length int64 -> throw NotSupportedException()
+            public override prop Position int64 { get { throw NotSupportedException() } set { throw NotSupportedException() } }
+            public override func Flush() { output.Flush() }
+            public override func FlushAsync(token CancellationToken) Task -> output.FlushAsync(token)
+            public override func Seek(offset int64, origin SeekOrigin) int64 -> throw NotSupportedException()
+            public override func SetLength(value int64) { throw NotSupportedException() }
+            public override func Read(buffer []uint8, offset int32, count int32) int32 -> throw NotSupportedException()
+            public override func Write(buffer []uint8, offset int32, count int32) { throw NotSupportedException() }
+            public override func WriteAsync(buffer ReadOnlyMemory[uint8], token CancellationToken) ValueTask {
+                let _ = Interlocked.Increment(ref writes)
+                if Volatile.Read(in broken) != 0 { throw IOException("The scripted stdin pipe is broken.") }
+                return output.WriteAsync(buffer, token)
+            }
+
+            protected override func Dispose(disposing bool) {
+                if disposing { output.Dispose() }
+                base.Dispose(disposing)
+            }
+        }
+
         protected override func Dispose(disposing bool) {
             if disposing { input.Dispose() }
             base.Dispose(disposing)
@@ -538,7 +766,8 @@ internal class LifecyclePeer : ISdkStdioChild {
         CloseOutput()
         Input.Dispose()
         Output.Dispose()
-        Error.Dispose()
+        Interlocked.Exchange(ref error, nil)?.Dispose()
+        let _ = Disposed.TrySetResult(true)
     }
 
     internal func ReadAsync() ValueTask[JsonElement?] -> wire.ReadAsync(CancellationToken.None)
@@ -556,11 +785,17 @@ internal class LifecyclePeer : ISdkStdioChild {
 internal class LifecycleClock : TimeProvider {
     private let clock ManualTimeProvider = ManualTimeProvider()
     private let watched TimeSpan
+    private let watchStderr bool
     private var armedCount int32
     internal let Armed TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     internal let BothArmed TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+    internal let ThirdArmed TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+    internal let StderrArmed TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
 
-    internal init(milliseconds int32) { watched = TimeSpan.FromMilliseconds(milliseconds) }
+    internal init(milliseconds int32, watchStderr bool = false) {
+        watched = TimeSpan.FromMilliseconds(milliseconds)
+        this.watchStderr = watchStderr
+    }
     public override func GetUtcNow() DateTimeOffset -> clock.GetUtcNow()
     public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
         let timer = clock.CreateTimer(callback, state, dueTime, period)
@@ -568,10 +803,32 @@ internal class LifecycleClock : TimeProvider {
             let count = Interlocked.Increment(ref armedCount)
             if count == 1 { let _ = Armed.TrySetResult(true) }
             if count == 2 { let _ = BothArmed.TrySetResult(true) }
+            if count == 3 { let _ = ThirdArmed.TrySetResult(true) }
+        }
+        if watchStderr && dueTime == TimeSpan.FromMilliseconds(SdkTimeouts.StderrDrainMilliseconds) {
+            let _ = StderrArmed.TrySetResult(true)
         }
         return timer
     }
     internal func Advance(milliseconds int32) { clock.Advance(TimeSpan.FromMilliseconds(milliseconds)) }
+}
+
+internal class StopSession : ISdkStopSession {
+    private let disconnect Func[Task]
+    internal init(disconnect Func[Task]) { this.disconnect = disconnect }
+    public func DisconnectAsync(token CancellationToken) Task -> disconnect.Invoke()
+    public func MarkDisconnected() {}
+}
+
+internal class ImmediateDetachBackoffClock : TimeProvider {
+    private let clock ManualTimeProvider = ManualTimeProvider()
+
+    public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+        let timer = clock.CreateTimer(callback, state, dueTime, period)
+        if dueTime == TimeSpan.FromMilliseconds(SdkTimeouts.FirstDetachRetryMilliseconds) ||
+            dueTime == TimeSpan.FromMilliseconds(SdkTimeouts.SecondDetachRetryMilliseconds) { clock.Advance(dueTime) }
+        return timer
+    }
 }
 
 internal class LifecycleLog : ILogger {

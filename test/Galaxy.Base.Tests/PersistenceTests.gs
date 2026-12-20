@@ -11,6 +11,7 @@ import System.Diagnostics
 import System.IO
 import System.Text.Json
 import System.Threading
+import System.Threading.Channels
 import System.Threading.Tasks
 import Xunit
 
@@ -22,7 +23,7 @@ public class PersistenceTests {
         using let dir = TestTempDirectory()
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(45))
         let path = dir.ChildPath(fileName)
-        let clock = ManualTimeProvider()
+        let clock = LeaseRetryClock()
         let token = watchdog.Token
         using let child = StartChild("persistence-write", path, global.ToString())
         try {
@@ -34,7 +35,9 @@ public class PersistenceTests {
             for i in 0 ... 1000 { edits.Add("parent-$i", value) }
             let blocked = store.WriteKeysAsync(edits, token)
             Assert.False(blocked.IsCompleted)
-            clock.Advance(TimeSpan.FromSeconds(5))
+            await AdvanceToJustBeforeLeaseDeadline(clock, token)
+            Assert.False(blocked.IsCompleted)
+            clock.Advance(TimeSpan.FromMilliseconds(1))
             let failure = await Assert.ThrowsAsync[CrossProcessLockException](() -> blocked.WaitAsync(token))
             Assert.Equal(CrossProcessLockCause.Contended, failure.Cause)
             Assert.EndsWith(fileName + ".lock", failure.LockPath)
@@ -43,6 +46,7 @@ public class PersistenceTests {
 
             let pending = store.WriteKeysAsync(edits, token)
             Assert.False(pending.IsCompleted)
+            await clock.WaitForRetryAsync(token)
             child.StandardInput.WriteLine("publish")
             child.StandardInput.Close()
             await child.WaitForExitAsync(token)
@@ -63,17 +67,35 @@ public class PersistenceTests {
         }
     }
 
-    @OsFact(TestOs.Unix, "Uses a Unix FIFO to replace the observed target while staging.")
-    public async func FifoSwapDuringPublicationFailsAndReleasesLease() Task {
+    @OsTheory(TestOs.Unix, "Uses a Unix FIFO to replace the target while the lease is held.")
+    @InlineData(false)
+    @InlineData(true)
+    public async func FifoSwapFailsAndReleasesLease(duringPublication bool) Task {
         using let dir = TestTempDirectory()
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
         let path = dir.ChildPath("settings.json")
         File.WriteAllText(path, "{}")
-        using let child = StartChild("persistence-swap-fifo", path)
+        using let child = StartChild("persistence-swap-fifo", path, duringPublication.ToString())
         try {
             await child.WaitForExitAsync(watchdog.Token)
             Assert.Equal(0, child.ExitCode)
             Assert.Equal(0x1000, UnixFilePermissions.Read(path + ".fifo").Mode & 0xF000)
+        } finally {
+            if !child.HasExited { child.Kill() }
+        }
+    }
+
+    @Fact
+    public async func ConfigurationReadsWithJsonReflectionDisabled() Task {
+        using let dir = TestTempDirectory()
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        let path = dir.ChildPath("config.json")
+        File.WriteAllText(path, "{\"authTokens\":{\"account\":{\"TOKEN\":\"sample\",\"extra\":true}}," +
+            "\"defaultMarketplace\":{\"registered_at\":\"sample-date\"}}")
+        using let child = StartChild("persistence-reflection-free", path)
+        try {
+            await child.WaitForExitAsync(watchdog.Token)
+            Assert.Equal(0, child.ExitCode)
         } finally {
             if !child.HasExited { child.Kill() }
         }
@@ -142,29 +164,60 @@ public class PersistenceTests {
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(30))
         let token = watchdog.Token
         let path = dir.ChildPath("settings.json")
-        let clock = ManualTimeProvider()
+        let clock = LeaseRetryClock()
         using let child = StartChild("persistence-hold", path)
         try {
             Assert.Equal("ready", await child.StandardOutput.ReadLineAsync(token))
             let acquiring = AdvisoryFileLock.AcquireAsync(path, clock, token)
             Assert.False(acquiring.IsCompleted)
-            clock.Advance(TimeSpan.FromMilliseconds(4999))
+            await AdvanceToJustBeforeLeaseDeadline(clock, token)
             Assert.False(acquiring.IsCompleted)
             clock.Advance(TimeSpan.FromMilliseconds(1))
             let failure = await Assert.ThrowsAsync[CrossProcessLockException](() -> acquiring.WaitAsync(token))
             Assert.Equal(CrossProcessLockCause.Contended, failure.Cause)
             Assert.EndsWith("settings.json.lock", failure.LockPath)
-            child.Kill()
+            child.StandardInput.Close()
             await child.WaitForExitAsync(token)
+            Assert.Equal(0, child.ExitCode)
             using let recovered = await AdvisoryFileLock.AcquireAsync(path, clock, token)
-            let badPath = dir.ChildPath("other.json")
-            let _ = Directory.CreateDirectory(badPath + ".lock")
+            let notADirectory = dir.ChildPath("regular-file")
+            File.WriteAllText(notADirectory, "")
+            let badPath = Path.Combine(notADirectory, "other.json")
             let unsupported = AdvisoryFileLock.AcquireAsync(badPath, clock, token)
             Assert.True(unsupported.IsCompleted)
             let error = await Assert.ThrowsAsync[CrossProcessLockException](() -> unsupported)
             Assert.Equal(CrossProcessLockCause.Unsupported, error.Cause)
         } finally {
             if !child.HasExited { child.Kill() }
+        }
+    }
+
+    private async func AdvanceToJustBeforeLeaseDeadline(clock LeaseRetryClock, token CancellationToken) Task {
+        // Step one registered retry at a time; the next delay may be queued on another thread.
+        for i in 0 ... 99 {
+            await clock.WaitForRetryAsync(token)
+            clock.Advance(TimeSpan.FromMilliseconds(50))
+        }
+        await clock.WaitForRetryAsync(token)
+        clock.Advance(TimeSpan.FromMilliseconds(49))
+    }
+
+    private sealed class LeaseRetryClock : TimeProvider {
+        private let inner ManualTimeProvider = ManualTimeProvider()
+        private let scheduled Channel[TimeSpan] = Channel.CreateUnbounded[TimeSpan]()
+
+        public override func GetTimestamp() int64 -> inner.GetTimestamp()
+        public override prop TimestampFrequency int64 -> inner.TimestampFrequency
+        internal func Advance(amount TimeSpan) { inner.Advance(amount) }
+
+        internal async func WaitForRetryAsync(token CancellationToken) Task {
+            Assert.Equal(TimeSpan.FromMilliseconds(50), await scheduled.Reader.ReadAsync(token))
+        }
+
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+            let timer = inner.CreateTimer(callback, state, dueTime, period)
+            let _ = scheduled.Writer.TryWrite(dueTime)
+            return timer
         }
     }
 

@@ -53,19 +53,19 @@ internal shared class GlobalStateSchema {
 
     private func ValidateMap(value JsonElement, marketplace bool) JsonElement? {
         if value.ValueKind != JsonValueKind.Object { return nil }
-        let entries = Dictionary[string, JsonElement](StringComparer.Ordinal)
+        let entries = OrderedDictionary[string, JsonElement](StringComparer.Ordinal)
         var changed = false
         for entry in value.EnumerateObject() {
             let record = ValidateRecord(entry.Value, if marketplace { "marketplaces" } else { "authTokens" })
             if record == nil || !entries.TryAdd(entry.Name, record.Value) { return nil }
             changed = changed || !record.Value.Equals(entry.Value)
         }
-        return if changed { JsonSerializer.SerializeToElement[Dictionary[string, JsonElement]](entries) } else { value }
+        return if changed { PersistenceJson.EncodeElement(entries) } else { value }
     }
 
     private func ValidateRecord(value JsonElement, type string) JsonElement? {
         if value.ValueKind != JsonValueKind.Object { return nil }
-        let fields = Dictionary[string, JsonElement](StringComparer.Ordinal)
+        let fields = OrderedDictionary[string, JsonElement](StringComparer.Ordinal)
         var changed = false
         for field in value.EnumerateObject() {
             let folded = Fold(field.Name)
@@ -90,7 +90,7 @@ internal shared class GlobalStateSchema {
         }
         if (type == "authTokens" && !fields.ContainsKey("token")) ||
             (type == "marketplaces" && !fields.ContainsKey("source")) { return nil }
-        return if changed { JsonSerializer.SerializeToElement[Dictionary[string, JsonElement]](fields) } else { value }
+        return if changed { PersistenceJson.EncodeElement(fields) } else { value }
     }
 
     private func IsBoolean(value JsonElement) bool ->

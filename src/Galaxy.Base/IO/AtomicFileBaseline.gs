@@ -1,6 +1,5 @@
 package Galaxy.Base.IO
 
-import Microsoft.Win32.SafeHandles
 import System
 import System.IO
 import System.Threading
@@ -48,10 +47,11 @@ internal shared class AtomicFileRead {
     }
 
     internal func Capture(path string) AtomicFileBaseline? {
+        if !OperatingSystem.IsWindows() { return UnixAtomicFile.CaptureBaseline(path) }
         let stream = Open(path)
         if stream == nil { return nil }
         using let input = stream
-        let identity = Identify(input.SafeFileHandle, path)
+        let identity = WindowsAtomicFile.Identity(input.SafeFileHandle, path)
         return AtomicFileBaseline(ReadBytes(input), identity)
     }
 
@@ -67,14 +67,5 @@ internal shared class AtomicFileRead {
         } catch (FileNotFoundException) {
             return nil
         }
-    }
-
-    private func Identify(handle SafeFileHandle, path string) (int64, int64, int64) {
-        if OperatingSystem.IsWindows() { return WindowsAtomicFile.Identity(handle, path) }
-        let status = UnixFilePermissions.Read(handle)
-        if (status.Mode & 0xF000) != 0x8000 || status.Inode == 0 {
-            throw IOException("Cannot identify a regular file at '$path'.")
-        }
-        return (status.Device, status.Inode, 0)
     }
 }

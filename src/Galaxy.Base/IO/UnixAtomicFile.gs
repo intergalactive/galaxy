@@ -138,23 +138,36 @@ internal shared class UnixAtomicFile {
         UnixFilePermissions.RejectTargetAcl(handle, path)
     }
 
+    internal func CaptureBaseline(target string) AtomicFileBaseline? {
+        using let directory = UnixFilePermissions.OpenDirectory(Path.GetDirectoryName(target)!!)
+        using let handle = OpenBaseline(directory, Path.GetFileName(target), target)
+        if handle == nil { return nil }
+        let identity = ReadBaselineIdentity(handle, target)
+        using let stream = FileStream(handle, FileAccess.Read)
+        return AtomicFileBaseline(AtomicFileRead.ReadBytes(stream), identity)
+    }
+
     private func CheckBaseline(directory SafeFileHandle, name string, target string, expected AtomicFileBaseline?) {
         using let handle = OpenBaseline(directory, name, target)
         if handle == nil {
             if expected == nil { return }
             throw AtomicFileWriter.DestinationChanged(target)
         }
-        if expected == nil { throw AtomicFileWriter.DestinationChanged(target) }
-        var status UnixFileStatus
-        try { status = UnixFilePermissions.Read(handle) }
-        catch (IOException) { throw AtomicFileWriter.DestinationChanged(target) }
-        if (status.Mode & 0xF000) != 0x8000 || status.Inode == 0 || (status.Device, status.Inode, 0L) != expected.Identity {
+        if expected == nil || ReadBaselineIdentity(handle, target) != expected.Identity {
             throw AtomicFileWriter.DestinationChanged(target)
         }
         using let stream = FileStream(handle, FileAccess.Read)
         if !expected.Bytes.Span.SequenceEqual(AtomicFileRead.ReadBytes(stream).Span) {
             throw AtomicFileWriter.DestinationChanged(target)
         }
+    }
+
+    private func ReadBaselineIdentity(handle SafeFileHandle, target string) (int64, int64, int64) {
+        var status UnixFileStatus
+        try { status = UnixFilePermissions.Read(handle) }
+        catch (IOException) { throw AtomicFileWriter.DestinationChanged(target) }
+        if (status.Mode & 0xF000) != 0x8000 || status.Inode == 0 { throw AtomicFileWriter.DestinationChanged(target) }
+        return (status.Device, status.Inode, 0L)
     }
 
     private func OpenBaseline(directory SafeFileHandle, name string, target string) SafeFileHandle? {

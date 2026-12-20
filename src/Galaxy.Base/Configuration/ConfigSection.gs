@@ -1,6 +1,7 @@
 package Galaxy.Base.Configuration
 
 import System
+import System.Buffers
 import System.Collections.Generic
 import System.Collections.ObjectModel
 import System.Text.Json
@@ -35,7 +36,12 @@ public interface IConfigSecretStore {
 public sealed class EnvironmentConfigSection(read Func[string, string?]) : IConfigSection {
     public func Get(key string) JsonElement? {
         let value = read(key)
-        return if value == nil { nil } else { JsonSerializer.SerializeToElement[string](value) }
+        if value == nil { return nil }
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStringValue(value)
+        writer.Flush()
+        return JsonElement.Parse(buffer.WrittenSpan)
     }
 }
 

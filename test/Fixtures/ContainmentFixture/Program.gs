@@ -48,17 +48,26 @@ async func Main(args []string) Task[int32] {
     }
     if args[0] == "persistence-swap-fifo" {
         let path = args[1]
+        let duringPublication = bool.Parse(args[2])
         let clock = ManualTimeProvider()
         let token = CancellationToken.None
         let target = AdvisoryFileLock.Resolve(path)
+        let swap = () -> {
+            File.Delete(target)
+            FixtureNative.MakeFifo(target)
+        }
         try {
             using let lease = await AdvisoryFileLock.AcquireAsync(path, clock, token)
-            let baseline = AtomicFileRead.Capture(lease.TargetPath)
-            AtomicFileWriter.WriteCore(path, false, stream -> stream.WriteByte(42), (stream, durable) -> {
-                stream.Flush(durable)
-                File.Delete(target)
-                FixtureNative.MakeFifo(target)
-            }, _ -> {}, expectation: AtomicFileExpectation(lease.TargetPath, baseline))
+            if duringPublication {
+                let baseline = AtomicFileRead.Capture(lease.TargetPath)
+                AtomicFileWriter.WriteCore(path, false, stream -> stream.WriteByte(42), (stream, durable) -> {
+                    stream.Flush(durable)
+                    swap()
+                }, _ -> {}, expectation: AtomicFileExpectation(lease.TargetPath, baseline))
+            } else {
+                swap()
+                let _ = await AtomicFileRead.CaptureAsync(lease.TargetPath, clock, token)
+            }
             return 3
         } catch (e IOException) when (e.Message == AtomicFileWriter.DestinationChanged(target).Message) {
             File.Move(target, target + ".fifo")
@@ -67,6 +76,19 @@ async func Main(args []string) Task[int32] {
             using let recovered = await reacquiring
             return 0
         }
+    }
+    if args[0] == "persistence-reflection-free" {
+        if JsonSerializer.IsReflectionEnabledByDefault { return 5 }
+        let expected = "quoted \"value\"\n"
+        let environment = EnvironmentConfigSection(key -> if key == "example" { expected } else { nil })
+        if environment.Get("example")?.GetString() != expected || environment.Get("missing") != nil { return 6 }
+        let store = JsonFileStore(args[1], ManualTimeProvider(), true)
+        let state = await store.ReadAsync(CancellationToken.None)
+        if !state.CanWrite || state.Problems.Count != 0 { return 7 }
+        let account = state.Values["authTokens"].GetProperty("account")
+        if account.GetProperty("token").GetString() != "sample" || !account.GetProperty("extra").GetBoolean() { return 8 }
+        if state.Values["defaultMarketplace"].GetProperty("registeredAt").GetString() != "sample-date" { return 9 }
+        return 0
     }
     if args[0] == "orphan" {
         let start = Self()

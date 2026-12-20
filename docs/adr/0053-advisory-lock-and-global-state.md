@@ -38,9 +38,10 @@ launch roots or loading settings layers. Publication uses the existing
   and the state read from that target: absence, or an identity and bytes
   captured from the same open file. It refuses to follow a retargeted path and
   rechecks the baseline and destination before publication, including on each
-  Windows rename retry. On Unix, the recheck opens relative to the pinned
-  directory without following symlinks or blocking on a FIFO, and checks
-  the open file's type and identity before reading. Reads share read, write,
+  Windows rename retry. On Unix, the fresh read and the recheck open
+  relative to a pinned directory without following the last symlink or
+  blocking on a FIFO. Both check the open file's type before reading, and
+  the recheck also verifies its identity. Windows reads share read, write,
   and delete access. The transaction's fresh read retries Windows sharing
   and lock violations up to three times after 50, 100, and 150 ms on the
   injected clock.

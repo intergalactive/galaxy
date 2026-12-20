@@ -68,16 +68,19 @@ public class RunnerTests {
     }
 
     @Theory
-    @InlineData("", 5000)
-    @InlineData(",\"withinMs\":37", 37)
-    @InlineData(",\"withinMs\":5.0", 5)
-    @InlineData(",\"withinMs\":5e0", 5)
-    public async func ObservationDeadlineUsesOnlyInjectedTime(option string, limit int32) Task {
+    @InlineData("", 5000, 0)
+    @InlineData(",\"withinMs\":37", 37, 0)
+    @InlineData(",\"withinMs\":5.0", 5, 0)
+    @InlineData(",\"withinMs\":5e0", 5, 0)
+    @InlineData(",\"withinMs\":360000", 360000, 0)
+    @InlineData(",\"withinMs\":360000", 300000, 300000)
+    public async func ObservationDeadlineUsesOnlyInjectedTime(option string, limit int32, explicitTimeoutMs int32) Task {
         let clock = ManualTimeProvider()
         let driver = ScriptDriver("{\"kind\":\"callback.cancelled\",\"name\":\"first\"}")
         driver.Wait = true
         let scenario = Scenario("{\"op\":\"observe\",\"args\":{\"expect\":[{\"name\":\"first\"},{\"name\":\"last\"}]$option}}")
-        let run = ScenarioRunner("dotnet", clock).RunAsync(scenario, driver, ".")
+        let stepTimeout TimeSpan? = explicitTimeoutMs == 0 ? nil : TimeSpan.FromMilliseconds(explicitTimeoutMs)
+        let run = ScenarioRunner("dotnet", clock, stepTimeout: stepTimeout).RunAsync(scenario, driver, ".")
         clock.Advance(TimeSpan.FromMilliseconds(limit - 1))
         Assert.False(run.IsCompleted)
         clock.Advance(TimeSpan.FromMilliseconds(1))

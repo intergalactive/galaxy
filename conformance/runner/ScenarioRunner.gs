@@ -14,7 +14,7 @@ public class ScenarioRunner {
     private let sdk string
     private let clock TimeProvider
     private let peer PeerLaunchOptions?
-    private let stepTimeout TimeSpan = Execution.Budget()
+    private let stepTimeout TimeSpan?
 
     public init(sdk string) {
         this.sdk = sdk
@@ -27,8 +27,8 @@ public class ScenarioRunner {
         this.peer = peer
         if let timeout = stepTimeout {
             ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero)
-            this.stepTimeout = timeout
         }
+        this.stepTimeout = stepTimeout
     }
 
     public func RunAsync(scenario JsonElement, driver IDriver, dataDirectory string,
@@ -195,7 +195,7 @@ internal class Execution {
     private let driver IDriver
     private let dataDirectory string
     private let peerSession PeerRunSession?
-    private let stepTimeout TimeSpan
+    private let stepTimeout TimeSpan?
     private let matcher PatternMatcher = PatternMatcher()
     private let pending Dictionary[string, (JsonElement, int64)] = Dictionary[string, (JsonElement, int64)](StringComparer.Ordinal)
     private let outcomes Dictionary[string, JsonElement] = Dictionary[string, JsonElement](StringComparer.Ordinal)
@@ -203,7 +203,7 @@ internal class Execution {
     internal var Current string = "driver"
 
     internal init(sdk string, clock TimeProvider, driver IDriver, dataDirectory string,
-                  stepTimeout TimeSpan, peerSession PeerRunSession? = nil) {
+                  stepTimeout TimeSpan?, peerSession PeerRunSession? = nil) {
         this.sdk = sdk
         this.clock = clock
         this.driver = driver
@@ -211,6 +211,8 @@ internal class Execution {
         this.peerSession = peerSession
         this.stepTimeout = stepTimeout
     }
+
+    private func OperationBudget() TimeSpan -> stepTimeout ?? Budget()
 
     internal async func RunAsync(scenario JsonElement, cancellation CancellationToken) Task {
         cancellation.ThrowIfCancellationRequested()
@@ -262,7 +264,7 @@ internal class Execution {
         }
         let command = Command(scenario, step, op, id)
         let started = clock.GetTimestamp()
-        return WithDeadlineAsync(stepTimeout, cancellation,
+        return WithDeadlineAsync(OperationBudget(), cancellation,
                                  token -> SendStepAsync(command, step, id, started, token, cancellation))
     }
 
@@ -278,7 +280,7 @@ internal class Execution {
 
     private func FinishWithBudgetAsync(id string, step JsonElement, cancellation CancellationToken) Task {
         let started = clock.GetTimestamp()
-        return WithDeadlineAsync(stepTimeout, cancellation, token -> FinishAsync(id, step, started, token, cancellation))
+        return WithDeadlineAsync(OperationBudget(), cancellation, token -> FinishAsync(id, step, started, token, cancellation))
     }
 
     private func WithDeadlineAsync(duration TimeSpan, cancellation CancellationToken,
@@ -428,7 +430,9 @@ internal class Execution {
     private func ObserveAsync(args JsonElement, cancellation CancellationToken) Task {
         cancellation.ThrowIfCancellationRequested()
         let requested = if args.TryGetProperty("withinMs", out let limit) { ScenarioJson.ObservationMilliseconds(limit) } else { 5000 }
-        let ms = int32(Math.Min(float64(requested), Math.Ceiling(stepTimeout.TotalMilliseconds)))
+        let ms = if let timeout = stepTimeout {
+            int32(Math.Min(float64(requested), Math.Ceiling(timeout.TotalMilliseconds)))
+        } else { requested }
         let duration = TimeSpan.FromMilliseconds(ms)
         let started = clock.GetTimestamp()
         let expected = args.GetProperty("expect")
@@ -484,7 +488,7 @@ internal class Execution {
         let (original, _) = issued
         let checkArrival Action[int64] = timestamp -> {
             cancellation.ThrowIfCancellationRequested()
-            if clock.GetElapsedTime(started, timestamp) >= stepTimeout {
+            if clock.GetElapsedTime(started, timestamp) >= OperationBudget() {
                 throw TimeoutException("driver operation timed out")
             }
         }

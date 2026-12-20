@@ -19,6 +19,7 @@ that project on each OS. Keep the existing runner self-tests separate.
 Set a five-second operation deadline for the wire matrix using
 `--step-timeout-ms`; report the scenario ID and step on timeout without
 waiting for the suite's 60-second watchdog.
+Only an explicit step timeout caps an `observe` step's `withinMs`.
 
 The wire driver runs the real framed dispatcher over NDJSON pipes. A small
 native fixture provides a known session, an effect counter and barriers to

@@ -108,18 +108,15 @@ public class ScenarioRunner {
     private async func StartDriverAsync(path string, supervisor ContainmentLaunch, scenario JsonElement,
                                         dataDirectory string, start int64, retained RetainedDrivers, token CancellationToken,
                                         session PeerRunSession?) Task[ScenarioResult] {
-        let beforeTerminate Func[ProcessContainment, Task]? = if let peerRun = session {
-            child -> AwaitPeerCompletionAsync(peerRun, start, token, child.HasLiveOrUnresolvedMembersAsync)
+        let beforeTerminate Func[ProcessContainment, Task]? = if session != nil {
+            child -> AwaitPeerCompletionAsync(start, token, child.HasLiveOrUnresolvedMembersAsync)
         } else { nil }
         let child = await DriverProcess.StartWithGraceAsync(path, supervisor, clock, token, beforeTerminate)
         return await RunDriverAsync(child, scenario, dataDirectory, start, retained, token, session)
     }
 
-    internal func AwaitPeerCompletionAsync(session PeerRunSession, start int64, token CancellationToken,
+    internal func AwaitPeerCompletionAsync(start int64, token CancellationToken,
                                           hasLiveProcesses Func[CancellationToken, Task[bool]]) Task {
-        // The driver can start teardown on its own (for example on a broken pipe),
-        // before execution returns to the runner to signal EOF.
-        session.SignalEndOfScenario()
         let cutoff = start + clock.TimestampFrequency * Execution.BudgetSeconds
         let remaining = clock.GetElapsedTime(clock.GetTimestamp(), cutoff)
         if remaining <= TimeSpan.Zero {

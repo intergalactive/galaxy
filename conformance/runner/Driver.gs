@@ -76,6 +76,7 @@ public class DriverProcess : IDriver, IAsyncDisposable {
     private let waitForExit Func[CancellationToken, Task[int32]]
     private let waitForOutput Func[Task, Task, Task[bool]]
     private let beforeTerminate Func[Task]?
+    private let beforeRead Func[CancellationToken, Task]?
     private let stop CancellationTokenSource = CancellationTokenSource()
     private let pumps CancellationTokenSource = CancellationTokenSource()
     private let stdout Task
@@ -89,16 +90,18 @@ public class DriverProcess : IDriver, IAsyncDisposable {
 
     internal init(child ProcessContainment, clock TimeProvider, terminate Func[TimeSpan, Task]? = nil,
                   waitForExit Func[CancellationToken, Task[int32]]? = nil,
-                  waitForOutput Func[Task, Task, Task[bool]]? = nil, beforeTerminate Func[Task]? = nil) {
+                  waitForOutput Func[Task, Task, Task[bool]]? = nil, beforeTerminate Func[Task]? = nil,
+                  beforeRead Func[CancellationToken, Task]? = nil) {
         this.child = child
         this.clock = clock
         this.terminate = terminate ?? (grace -> child.TerminateAsync(grace))
         this.waitForExit = waitForExit ?? (token -> child.WaitForExitAsync(token))
         this.waitForOutput = waitForOutput ?? ((output, error) -> child.DrainOutputAsync(output, error, TimeSpan.FromSeconds(5), clock))
         this.beforeTerminate = beforeTerminate
+        this.beforeRead = beforeRead
+        rootExit = CollectRootExitAsync()
         stdout = PumpOutputAsync(pumps.Token)
         stderr = DiscardAsync(child.StandardError, pumps.Token, "stderr")
-        rootExit = CollectRootExitAsync()
         lifetime = ManageAsync()
     }
 
@@ -168,6 +171,18 @@ public class DriverProcess : IDriver, IAsyncDisposable {
     }
 
     public func ReadAsync(token CancellationToken) Task[(JsonElement, int64, int64)] {
+        if let gate = beforeRead {
+            return ReadAfterGateAsync(gate(token), token)
+        }
+        return ReadObservationAsync(token)
+    }
+
+    private async func ReadAfterGateAsync(gate Task, token CancellationToken) Task[(JsonElement, int64, int64)] {
+        await gate.ConfigureAwait(false)
+        return await ReadObservationAsync(token).ConfigureAwait(false)
+    }
+
+    private func ReadObservationAsync(token CancellationToken) Task[(JsonElement, int64, int64)] {
         if observations.Reader.TryRead(out let item) {
             return Task.FromResult(item)
         }
@@ -211,6 +226,15 @@ public class DriverProcess : IDriver, IAsyncDisposable {
     private async func FinishPumpAsync(pump Task, reader StreamReader, token CancellationToken) Task {
         if await DecodePumpAsync(pump, reader).ConfigureAwait(false) {
             await DiscardAsync(child.StandardOutput, token, "stdout").ConfigureAwait(false)
+        }
+        if beforeTerminate != nil && !stop.IsCancellationRequested {
+            let code = await rootExit.ConfigureAwait(false)
+            if code.HasValue && !stop.IsCancellationRequested {
+                // After a spontaneous exit, release the reader once stdout is drained,
+                // even if a peer is still waiting for the runner's end-of-outcomes signal.
+                let error Exception? = if let detail = ExitFailure(code) { IOException(detail) } else { nil }
+                let _ = observations.Writer.TryComplete(error)
+            }
         }
     }
 
@@ -267,7 +291,7 @@ public class DriverProcess : IDriver, IAsyncDisposable {
                 code = await FinalExitSnapshotAsync(child.TryGetExitCodeAsync()).ConfigureAwait(false)
             }
         }
-        let failure = if code.HasValue && code.Value != 0 { "driver exited with code ${code.Value}" } else { nil }
+        let failure = ExitFailure(code)
         let termination = await TerminateTreeAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false)
         let drain = await DrainPumpsAsync().ConfigureAwait(false)
         await pumps.CancelAsync().ConfigureAwait(false)
@@ -279,6 +303,9 @@ public class DriverProcess : IDriver, IAsyncDisposable {
         let _ = observations.Writer.TryComplete(completion)
         return cleanup
     }
+
+    private func ExitFailure(code int32?) string? ->
+        if code.HasValue && code.Value != 0 { "driver exited with code ${code.Value}" } else { nil }
 
     private async func AwaitPeerGraceAsync(grace Func[Task]) Task {
         try {

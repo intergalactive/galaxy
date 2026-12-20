@@ -505,7 +505,7 @@ public class RunnerTests {
             let _ = terminate.TrySetResult()
             return child.TerminateAsync(grace)
         }, beforeTerminate: () -> {
-            let wait = runner.AwaitPeerCompletionAsync(peer, start, watchdog.Token, _ -> Task.FromResult(true))
+            let wait = runner.AwaitPeerCompletionAsync(start, watchdog.Token, _ -> Task.FromResult(true))
             let _ = armed.TrySetResult()
             return wait
         })
@@ -548,7 +548,7 @@ public class RunnerTests {
         let exited = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         let start = clock.GetTimestamp()
         let driver = DriverProcess(child, clock, beforeTerminate: () -> {
-            let wait = runner.AwaitPeerCompletionAsync(peer, start, watchdog.Token, token -> exited.Task.WaitAsync(token))
+            let wait = runner.AwaitPeerCompletionAsync(start, watchdog.Token, token -> exited.Task.WaitAsync(token))
             let _ = armed.TrySetResult(!wait.IsCompleted)
             return wait
         })
@@ -583,6 +583,68 @@ public class RunnerTests {
         let driver = DriverProcess(child, clock, beforeTerminate: () -> child.WaitForExitAsync(watchdog.Token))
         let result = await RunFixtureAsync(driver, clock, RetainedDrivers(), scenario, dir.Path, watchdog.Token)
         Assert.Equal("driver shutdown: driver exited with code 42", result.Error?.Message)
+    }
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public async func RootExitDoesNotEndPeerOutcomesBeforeTheReaderDrains(boolReply bool) Task {
+        using let directory = TestTempDirectory("conformance-peer-buffered-exit")
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        let clock = ManualTimeProvider()
+        let runner = ScenarioRunner("dotnet", clock)
+        let child = await ContainedFixtureAsync(watchdog.Token)
+        let reply = if boolReply { "true" } else { "false" }
+        let scenario = SuiteJson.Parse("{\"id\":\"grace-buffered\",\"title\":\"peer waits for final outcome\",\"tier\":\"wire\"," +
+            "\"steps\":[{\"op\":\"client.ping\",\"id\":\"last\",\"args\":{\"echo\":7,\"exitWithReply\":$reply}," +
+            "\"expect\":{\"result\":7}}],\"peer\":[{\"wait\":{\"step\":\"last\"}}]}")
+        using let peer = PeerRunSession(PeerLaunchOptions(DriverPath(), nil), scenario, directory.Path)
+        let log = PeerResultLog(peer.VerdictsDirectory)
+        await log.WriteStartedAsync(0)
+        let graceEntered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseRead = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let start = clock.GetTimestamp()
+        let driver = DriverProcess(child, clock, beforeTerminate: () -> {
+            let grace = runner.AwaitPeerCompletionAsync(start, watchdog.Token, token -> WaitForFinalStepAsync(peer, log, token))
+            let _ = graceEntered.TrySetResult()
+            return grace
+        }, beforeRead: token -> releaseRead.Task.WaitAsync(token))
+        let retained = RetainedDrivers()
+        let run = runner.RunDriverAsync(driver, scenario, directory.Path, start, retained, watchdog.Token, peer)
+        try {
+            await graceEntered.Task.WaitAsync(watchdog.Token)
+            Assert.Empty(File.ReadAllLines(peer.StateFilePath))
+            releaseRead.SetResult()
+            let result = await run.WaitAsync(watchdog.Token)
+            Assert.Null(result.Error)
+            let lines = File.ReadAllLines(peer.StateFilePath)
+            Assert.Equal("{\"eof\":true}", lines[lines.Length - 1])
+            if boolReply {
+                Assert.Null(result.Failure)
+                Assert.Equal(2, lines.Length)
+                Assert.Equal("last", SuiteJson.Text(SuiteJson.Parse(lines[0]), "step"))
+            } else {
+                Assert.Single(lines)
+                Assert.Contains("EOF waiting for 'last'", result.Failure!!, StringComparison.Ordinal)
+                Assert.Contains("peer incarnation 0: script failed", result.Failure!!, StringComparison.Ordinal)
+            }
+        } finally {
+            let _ = releaseRead.TrySetResult()
+            watchdog.Cancel()
+            let _ = await run
+            await retained.FinishAsync()
+        }
+    }
+
+    private async func WaitForFinalStepAsync(peer PeerRunSession, log PeerResultLog, token CancellationToken) Task[bool] {
+        try {
+            await StepStateTailer(peer.StateFilePath).WaitForStepAsync("last", token)
+        } catch (InvalidDataException) {
+            await log.WriteFailedAsync(0)
+            return false
+        }
+        await log.WriteCompletedAsync(0, 0)
+        return false
     }
 
     @Fact

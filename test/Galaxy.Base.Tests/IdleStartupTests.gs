@@ -46,7 +46,7 @@ public class IdleStartupTests {
             } else if OperatingSystem.IsWindows() {
                 await CheckWindowsAsync(process.Id, token)
             } else { Assert.Fail("No idle startup probe for this operating system.") }
-            scans?.AssertUnread()
+            scans?.AssertNoDirectoryAccess()
 
             await process.StandardInput.WriteLineAsync(
                 "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":{}}".AsMemory(), token)
@@ -63,6 +63,22 @@ public class IdleStartupTests {
                 await process.WaitForExitAsync(CancellationToken.None)
             }
         }
+    }
+
+    @Fact
+    public func DirectoryReadProbeIgnoresFileReadsButRejectsListings() {
+        if !OperatingSystem.IsLinux() { return }
+        using let work = TestTempDirectory("idle-directory-probe")
+        let settings = work.ChildPath("settings.json")
+        File.WriteAllText(settings, "{}")
+        using let scans = DirectoryReadProbe([]string{work.Path})
+        Assert.Equal("{}", File.ReadAllText(settings))
+        scans.AssertNoDirectoryAccess()
+
+        let _ = File.ReadAllText(settings)
+        Assert.Contains(settings, Directory.GetFileSystemEntries(work.Path))
+        let error = Assert.Throws[IOException](scans.AssertNoDirectoryAccess)
+        Assert.Contains("Unexpected directory access", error.Message, StringComparison.Ordinal)
     }
 
     private func CheckLinux(pid int32) {
@@ -126,6 +142,10 @@ internal class DirectoryReadProbe : IDisposable {
     private const CloseOnExec int32 = 0x80000
     private const Access uint32 = 1U
     private const OnlyDirectory uint32 = 0x01000000U
+    private const IsDirectory uint32 = 0x40000000U
+    private const QueueOverflow uint32 = 0x00004000U
+    private const EventHeaderSize int32 = 16
+    private const Interrupted int32 = 4
     private const WouldBlock int32 = 11
     private let fd int32
 
@@ -134,7 +154,6 @@ internal class DirectoryReadProbe : IDisposable {
         if fd < 0 { throw Win32Exception(Marshal.GetLastPInvokeError()) }
         try {
             for path in paths {
-                // Watch directory access itself, not reads of its explicitly configured files.
                 if Watch(fd, path, Access | OnlyDirectory) < 0 { throw Win32Exception(Marshal.GetLastPInvokeError()) }
             }
         } catch {
@@ -143,11 +162,33 @@ internal class DirectoryReadProbe : IDisposable {
         }
     }
 
-    internal func AssertUnread() {
+    internal func AssertNoDirectoryAccess() {
         let buffer = [4096]uint8
-        let count = Read(fd, buffer, nuint(buffer.Length))
-        let error = Marshal.GetLastPInvokeError()
-        Assert.True(count == nint(-1) && error == WouldBlock, "Unexpected directory access event or read failure (bytes: $count, errno: $error)")
+        for {
+            let count = Read(fd, buffer, nuint(buffer.Length))
+            if count < nint(0) {
+                let error = Marshal.GetLastPInvokeError()
+                if error == WouldBlock { return }
+                if error == Interrupted { continue }
+                throw Win32Exception(error)
+            }
+            if count == nint(0) { throw IOException("Unexpected EOF reading inotify events.") }
+            let end = int32(count)
+            var offset = 0
+            // Each native-endian inotify_event has a fixed header and an optional padded name.
+            while offset < end {
+                if end - offset < EventHeaderSize { throw IOException("Incomplete inotify event header.") }
+                let mask = BitConverter.ToUInt32(buffer, offset + 4)
+                let nameLength = BitConverter.ToUInt32(buffer, offset + 12)
+                offset += EventHeaderSize
+                if nameLength > uint32(end - offset) { throw IOException("Incomplete inotify event name.") }
+                if (mask & QueueOverflow) != 0U { throw IOException("Inotify queue overflow; directory observation is incomplete.") }
+                if (mask & (Access | IsDirectory)) == (Access | IsDirectory) {
+                    throw IOException("Unexpected directory access in the inotify watch.")
+                }
+                offset += int32(nameLength)
+            }
+        }
     }
 
     public func Dispose() { let _ = Close(fd) }

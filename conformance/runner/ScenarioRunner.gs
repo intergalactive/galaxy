@@ -551,8 +551,9 @@ internal class Execution {
                 let _ = expected.Append(part.GetString())
             } else {
                 let repeat = SuiteJson.Text(part, "repeat")
-                let count = part.GetProperty("count").GetInt32()
-                if repeat.Length != 1 || count < 1 || count > 32768 {
+                if repeat.Length != 1 ||
+                   !ExactJsonNumber.TryGetNonNegativeInt32(part.GetProperty("count"), out let count) ||
+                   count < 1 || count > 32768 {
                     throw InvalidDataException("invalid repeated error-message part")
                 }
                 let _ = expected.Append(repeat[0], count)

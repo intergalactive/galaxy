@@ -290,13 +290,15 @@ public class RunnerTests {
     }
 
     @Theory
-    @InlineData("out:ooEND", true)
-    @InlineData("out:oEND", false)
-    @InlineData("out:ooEND-extra", false)
-    public async func RepeatedMessagePartsMatchWholeText(actual string, matches bool) Task {
+    @InlineData("2", "out:ooEND", true)
+    @InlineData("2.0", "out:ooEND", true)
+    @InlineData("2e0", "out:ooEND", true)
+    @InlineData("2", "out:oEND", false)
+    @InlineData("2", "out:ooEND-extra", false)
+    public async func RepeatedMessagePartsMatchWholeText(count string, actual string, matches bool) Task {
         let driver = ScriptDriver("{\"kind\":\"error\",\"step\":\"s\",\"errorKind\":\"startupFailed\",\"message\":\"$actual\"}")
         let scenario = Scenario("{\"op\":\"client.start\",\"id\":\"s\",\"expect\":{\"error\":{\"kind\":\"startupFailed\"," +
-                                "\"message\":[\"out:\",{\"repeat\":\"o\",\"count\":2},\"END\"]}}}")
+                                "\"message\":[\"out:\",{\"repeat\":\"o\",\"count\":$count},\"END\"]}}}")
         let result = await ScenarioRunner("dotnet").RunAsync(scenario, driver, ".")
         if matches { Assert.Null(result.Failure) }
         else { Assert.Contains("error message differs", result.Failure!!, StringComparison.Ordinal) }

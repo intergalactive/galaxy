@@ -56,7 +56,7 @@ observed child was usable, not just stuck before startup.
 
 | OS | Idle observation |
 |---|---|
-| Linux | Inspect all `/proc` FD links and each task's child list. Use inotify on the working directory, data directory and an unrelated subdirectory to detect directory reads from launch. |
+| Linux | Inspect all `/proc` FD links and each task's child list. Watch the working directory, data directory and an unrelated subdirectory with inotify. Reject directory reads and queue overflow, but allow ordinary file reads. |
 | macOS | Inspect open socket descriptors with `lsof` and parent PIDs with `ps`. |
 | Windows | Inspect PID-owned TCP/UDP endpoints with `netstat` and query direct child processes through CIM. The endpoint table is not a raw handle census and does not expose unbound sockets. |
 

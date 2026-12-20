@@ -215,6 +215,7 @@ public class GalaxyClient : IAsyncDisposable {
         lock gate {
             if epoch != sourceEpoch || (connected == nil && starting == nil) || stopping?.Graceful == false { return }
             transportError = cause
+            if let stop = stopping { stop.WriteLoss = cause }
             if connected != nil { state = GalaxyClientState.Error }
         }
     }
@@ -246,11 +247,13 @@ public class GalaxyClient : IAsyncDisposable {
         let supervisor = recoverySupervisor
         lock gate {
             if stopping != nil || !Object.ReferenceEquals(connected, candidate) { return }
+            // Native exit can win the wait before a claimed stdin failure publishes termination.
+            transportError ??= candidate.Rpc.ClosedError as SdkStdioTransportException
             connected = nil
             if candidate.HasExited { owned = nil }
             activeEpoch = 0
             losing = false
-            state = owned != nil || cause is SdkStdioTransportException ? GalaxyClientState.Error :
+            state = owned != nil || transportError != nil ? GalaxyClientState.Error :
                 supervisor != nil ? GalaxyClientState.Recovering :
                 (cause == nil ? GalaxyClientState.Disconnected : GalaxyClientState.Error)
         }
@@ -294,14 +297,15 @@ public class GalaxyClient : IAsyncDisposable {
             connectionStop = connection?.ActiveStop()
             attempt = starting
         }
-        stop.Worker = StopCoreAsync(stop.Completion, connection, connectionStop, attempt, source, graceful)
+        stop.Worker = StopCoreAsync(stop, connection, connectionStop, attempt, source)
         return stop
     }
 
-    private async func StopCoreAsync(completion TaskCompletionSource[IReadOnlyList[Exception]], connection SdkClientConnection?,
+    private async func StopCoreAsync(stop SdkStopAttempt, connection SdkClientConnection?,
                                     connectionStop SdkConnectionStop?, attempt SdkStartAttempt?,
-                                    source CancellationTokenSource?, graceful bool) Task {
+                                    source CancellationTokenSource?) Task {
         let errors = List[Exception]()
+        let graceful = stop.Graceful
         CancelInitialization(source)
         let recoveryFailure = CancelRecovery()
         if recoveryFailure != nil && (graceful || connection == nil) { errors.Add(recoveryFailure) }
@@ -325,7 +329,7 @@ public class GalaxyClient : IAsyncDisposable {
             let _ = await SdkClientConnection.CaptureFailureAsync(attempt.Completion.Task).ConfigureAwait(false)
             errors.AddRange(attempt.CleanupErrors)
         }
-        CompleteStop(completion, errors.AsReadOnly(), graceful)
+        CompleteStop(stop, errors)
     }
 
     private func CancelRecovery() Exception? {
@@ -338,17 +342,20 @@ public class GalaxyClient : IAsyncDisposable {
         return nil
     }
 
-    private func CompleteStop(completion TaskCompletionSource[IReadOnlyList[Exception]], errors IReadOnlyList[Exception], graceful bool) {
+    private func CompleteStop(stop SdkStopAttempt, errors List[Exception]) {
         lock gate {
+            if let loss = stop.WriteLoss {
+                if !errors.Any(error -> Object.ReferenceEquals(error, loss)) { errors.Add(loss) }
+            }
             connected = nil
             if owned?.HasExited == true { owned = nil }
             metadata = nil
             lifetime = nil
             transportError = nil
             losing = false
-            state = graceful || owned == nil ? GalaxyClientState.Disconnected : GalaxyClientState.Error
+            state = stop.Graceful || owned == nil ? GalaxyClientState.Disconnected : GalaxyClientState.Error
             stopping = nil
-            let _ = completion.TrySetResult(errors)
+            let _ = stop.Completion.TrySetResult(errors.AsReadOnly())
         }
     }
 
@@ -441,6 +448,7 @@ internal class SdkStartAttempt {
 
     internal class SdkStopAttempt {
         internal let Graceful bool
+        internal prop WriteLoss Exception?
         internal let Completion TaskCompletionSource[IReadOnlyList[Exception]] =
             TaskCompletionSource[IReadOnlyList[Exception]](TaskCreationOptions.RunContinuationsAsynchronously)
         internal prop Worker Task?

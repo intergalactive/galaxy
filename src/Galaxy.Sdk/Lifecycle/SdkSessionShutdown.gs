@@ -39,6 +39,7 @@ internal shared class SdkSessionShutdown {
             let result = await DetachOneAsync(sessions[i], clock, isClosed, token).ConfigureAwait(false)
             if result != nil { errors.Add(result) }
         }
+        if isClosed.Invoke() { return Array.Empty[Exception]() }
         return errors
     }
 

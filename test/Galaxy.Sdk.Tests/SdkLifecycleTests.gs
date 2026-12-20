@@ -26,7 +26,7 @@ public class SdkLifecycleTests {
         using let data = SdkPrivateDirectory()
         let options = RuntimeOptions(data.Path)
         var child SdkStdioChild? = nil
-        let client = GalaxyClient(options, ManualTimeProvider(), spawn: () -> {
+        let client = GalaxyClient(options, TimeProvider.System, spawn: () -> {
             let spawned = SdkStdioLaunch.Spawn(ClientConfiguration.Validate(options), nil)
             child = spawned
             return spawned
@@ -489,6 +489,51 @@ public class SdkLifecycleTests {
         Assert.Null(await peer.ReadAsync())
     }
 
+    @Fact
+    public async func ConnectionClosingDuringLaterDetachDiscardsEarlierFailure() Task {
+        var closed = false
+        var attempts = 0
+        let sessions = []ISdkStopSession{
+            StopSession(() -> {
+                attempts += 1
+                throw InvalidOperationException("Scripted detach failed.")
+            }),
+            StopSession(() -> {
+                closed = true
+                return Task.CompletedTask
+            })
+        }
+        Assert.Empty(await SdkSessionShutdown.DetachAsync(sessions, ImmediateDetachBackoffClock(), () -> closed))
+        Assert.Equal(3, attempts)
+        Assert.True(closed)
+    }
+
+    @Fact
+    public async func ReadinessSeesWriteLossBeforeTheLifecycleRecorderReturns() Task {
+        let peer = LifecyclePeer()
+        let entered = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let connection = SdkClientConnection(peer, RuntimeFraming.ContentLength, ManualTimeProvider(), nil, nil, nil, nil,
+            _ -> {
+                let _ = entered.TrySetResult(true)
+                let _ = release.Task.GetAwaiter().GetResult()
+            })
+        try {
+            let startup = connection.StartupCallAsync("connect", nil, CancellationToken.None)
+            let _ = await peer.ReadAsync()
+            await peer.ReplyAsync("{\"ok\":true,\"protocolVersion\":1}")
+            let _ = await startup
+            peer.Stdin.BreakPipe()
+            SdkClientConnection.Observe(connection.Rpc.CallAsync("ping", nil, CancellationToken.None))
+            await entered.Task
+            Assert.False(connection.Rpc.Termination.IsCompleted)
+            Assert.True(connection.StartupInterrupted)
+        } finally {
+            let _ = release.TrySetResult(true)
+            Assert.Empty(await connection.ClaimStop().Completion)
+        }
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)
@@ -766,6 +811,24 @@ internal class LifecycleClock : TimeProvider {
         return timer
     }
     internal func Advance(milliseconds int32) { clock.Advance(TimeSpan.FromMilliseconds(milliseconds)) }
+}
+
+internal class StopSession : ISdkStopSession {
+    private let disconnect Func[Task]
+    internal init(disconnect Func[Task]) { this.disconnect = disconnect }
+    public func DisconnectAsync(token CancellationToken) Task -> disconnect.Invoke()
+    public func MarkDisconnected() {}
+}
+
+internal class ImmediateDetachBackoffClock : TimeProvider {
+    private let clock ManualTimeProvider = ManualTimeProvider()
+
+    public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
+        let timer = clock.CreateTimer(callback, state, dueTime, period)
+        if dueTime == TimeSpan.FromMilliseconds(SdkTimeouts.FirstDetachRetryMilliseconds) ||
+            dueTime == TimeSpan.FromMilliseconds(SdkTimeouts.SecondDetachRetryMilliseconds) { clock.Advance(dueTime) }
+        return timer
+    }
 }
 
 internal class LifecycleLog : ILogger {

@@ -66,6 +66,8 @@ internal class SdkRpcRequests {
     }
 
     internal let Termination Task[Exception?]
+    internal prop ClosedError Exception? { get { lock gate { return closed } } }
+    internal prop WriterCompletion Task? { get; private set; }
 
     internal func SuppressWrites() {
         try { suppressWrites.Cancel() }
@@ -97,8 +99,12 @@ internal class SdkRpcRequests {
         failure?.Throw()
     }
 
-    private func RunLoops(stop CancellationTokenSource, writeToken CancellationToken) Task ->
-        Task.WhenAll(ReadLoopAsync(stop), WriteLoopAsync(stop, writeToken))
+    private func RunLoops(stop CancellationTokenSource, writeToken CancellationToken) Task {
+        let reader = ReadLoopAsync(stop)
+        let writer = WriteLoopAsync(stop, writeToken)
+        WriterCompletion = writer
+        return Task.WhenAll(reader, writer)
+    }
 
     internal async func CallAsync(method string, parameters JsonElement?, token CancellationToken,
                                   timeoutMilliseconds int32 = SdkTimeouts.SendAndWaitMilliseconds) Task[JsonElement] {
@@ -194,16 +200,16 @@ internal class SdkRpcRequests {
                 if WasCancelledBeforeAdmission(call) { let _ = call.Completion.TrySetCanceled(call.Token) }
                 else { remaining.Add(call) }
             }
-            if writeLoss {
-                // Record the loss before waking callers, without nesting the RPC and lifecycle gates.
-                recordWriteLoss?.Invoke(error)
-                let _ = termination.TrySetResult(error)
-            }
             activeCallbacks = List[SdkInboundCall](callbacks.Values)
             for callback in activeCallbacks { callback.Abandon() }
             pending.Clear()
             callbacks.Clear()
             outgoing.Clear()
+        }
+        if writeLoss {
+            // Record the loss before waking callers, without nesting the RPC and lifecycle gates.
+            recordWriteLoss?.Invoke(error)
+            let _ = termination.TrySetResult(error)
         }
         for call in remaining {
             let _ = call.Completion.TrySetException(error)

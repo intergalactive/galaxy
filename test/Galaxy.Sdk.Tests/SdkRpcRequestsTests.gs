@@ -15,25 +15,18 @@ public class SdkRpcRequestsTests {
     @Fact
     public async func ExitAtWriteAdmissionStopsWritesWithoutClosingReader() Task {
         var exited = false
-        let observed = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
-        let peer = RequestPeer(FramingKind.ContentLength, serializer: request -> {
+        let flush = SdkFlushGate()
+        let _ = flush.Release.TrySetResult(nil)
+        let peer = RequestPeer(FramingKind.ContentLength, flushGate: flush, serializer: request -> {
             if request.Method == "after-exit" { exited = true }
             return JsonSerializer.SerializeToUtf8Bytes(request, SdkJsonContext.Outgoing.SdkOutboundRequest)
-        }, childExited: () -> {
-            if exited { let _ = observed.TrySetResult(true) }
-            return exited
-        })
+        }, childExited: () -> exited)
         try {
             let pending = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
             let sent = await peer.ReadAsync()
             let suppressed = peer.Requests.CallAsync("after-exit", nil, CancellationToken.None)
-            using let reading = CancellationTokenSource()
-            let unexpected = peer.ReadAsync(reading.Token)
-            try { Assert.Same(observed.Task, await Task.WhenAny(observed.Task, unexpected)) }
-            finally {
-                reading.Cancel()
-                let _ = await SdkClientConnection.CaptureFailureAsync(unexpected)
-            }
+            await peer.Requests.WriterCompletion!!.WaitAsync(peer.Deadline)
+            Assert.Equal(1, flush.Writes)
             await peer.ReplyAsync(sent.GetProperty("id").GetRawText(), "\"result\":true")
             Assert.True((await pending).GetBoolean())
             peer.CloseReplies()
@@ -314,10 +307,7 @@ internal class RequestPeer {
     }
 
     internal async func ReadAsync() Task[JsonElement] ->
-        await ReadAsync(Deadline)
-
-    internal async func ReadAsync(token CancellationToken) Task[JsonElement] ->
-        await wire.ReadAsync(token) ?? throw InvalidOperationException("Unexpected end of peer input.")
+        await wire.ReadAsync(Deadline) ?? throw InvalidOperationException("Unexpected end of peer input.")
 
     internal func ReplyAsync(id string, body string) Task ->
         SendAsync("{\"jsonrpc\":\"2.0\",\"id\":" + id + "," + body + "}")

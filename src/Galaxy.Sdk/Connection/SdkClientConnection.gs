@@ -24,7 +24,7 @@ internal class SdkClientConnection {
     private var rpcStopped bool
     internal prop Rpc SdkRpcRequests { get; }
     internal let Exit Task[int32]
-    internal prop StartupInterrupted bool -> child.TryGetExitCode() != nil || Exit.IsCompleted || Rpc.Termination.IsCompleted
+    internal prop StartupInterrupted bool -> child.TryGetExitCode() != nil || Exit.IsCompleted || Rpc.ClosedError != nil
     internal prop HasExited bool {
         get {
             try { return child.TryGetExitCode() != nil }
@@ -81,11 +81,11 @@ internal class SdkClientConnection {
         // The child's stdio EOF and native process exit are independent signals.
         // Briefly arbitrate a transport failure so a launch refusal can report stderr.
         var exited = child.TryGetExitCode()
-        if exited == nil && Rpc.Termination.IsCompleted && !Exit.IsCompleted {
+        if exited == nil && Rpc.ClosedError != nil && !Exit.IsCompleted {
             await ArbitrateExitAsync(token).ConfigureAwait(false)
             exited = child.TryGetExitCode()
         }
-        let closed = Rpc.Termination.IsCompleted
+        let closed = Rpc.ClosedError != nil
         if exited == nil && (closed || Exit.IsCompleted) { exited = child.TryGetExitCode() }
         if let code = exited {
             let _ = await CaptureFailureAsync(drain.Value).ConfigureAwait(false)
@@ -193,6 +193,8 @@ internal class SdkClientConnection {
         }
         await KillAndWaitAsync(!graceful, errors).ConfigureAwait(false)
         AddFailure(errors, await CaptureFailureAsync(cleanup.Value).ConfigureAwait(false))
+        // A claimed write loss publishes termination only after recording the error.
+        if Rpc.ClosedError is SdkStdioTransportException { let _ = await Rpc.Termination.ConfigureAwait(false) }
         return errors.AsReadOnly()
     }
 

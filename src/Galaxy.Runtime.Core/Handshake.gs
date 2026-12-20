@@ -44,7 +44,7 @@ internal shared class Handshake {
         let _ = ReadStrings(Member(args, "encodings"), optional: true)
 
         let engine = connection.Engine
-        let config = DescribeLaunch(engine.LaunchConfiguration)
+        let config = DescribeLaunch(engine)
         token.ThrowIfCancellationRequested()
         connection.RecordHandshakeClient(identity, kinds, purpose, RequestsOptIn(args))
         return ConnectResult{
@@ -59,7 +59,8 @@ internal shared class Handshake {
         }
     }
 
-    private func DescribeLaunch(launch LaunchConfiguration) RuntimeConfiguration {
+    private func DescribeLaunch(engine EngineScope) RuntimeConfiguration {
+        let launch = engine.LaunchConfiguration
         let data = launch.DataDirectory
         let log = launch.LogDirectory
         if data == nil || !Path.IsPathFullyQualified(data) || launch.ConfigSources.Any(p -> !Path.IsPathFullyQualified(p)) ||
@@ -84,6 +85,13 @@ internal shared class Handshake {
             case ProxyMode.Ambient: RuntimeConfigurationProxyMode.Ambient
             default: throw InvalidOperationException("Unknown launch proxy mode.")
         }
+        let managed = List[ManagedPolicySource](engine.ManagedPolicySources.Length)
+        for (kind, location) in engine.ManagedPolicySources {
+            managed.Add(ManagedPolicySource{
+                Kind: if kind == nil { nil } else { ManagedPolicySourceKind(kind) },
+                Location: location
+            })
+        }
         return RuntimeConfiguration{
             DataDirectory: data,
             ConfigSources: List[string](launch.ConfigSources),
@@ -94,7 +102,7 @@ internal shared class Handshake {
                 Directory: log ?? Path.Combine(data, "logs"),
                 FileLogging: launch.FileLoggingEnabled && launch.LogLevel != RuntimeLogLevel.None
             },
-            ManagedPolicySources: List[ManagedPolicySource](),
+            ManagedPolicySources: managed,
             RuntimeVersion: BuildIdentity.Version,
             Framing: ConnectFraming(framing),
             Offline: RuntimeOffline{

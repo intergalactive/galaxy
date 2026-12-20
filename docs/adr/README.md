@@ -73,6 +73,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0053](0053-advisory-lock-and-global-state.md) | Advisory file locks and GlobalState | Accepted | 2026-12-19 |
 | [0054](0054-ci-gate-phase-exit-and-scheduled-failures.md) | One CI gate, phase exits, and scheduled failure reporting | Accepted | 2026-12-19 |
 | [0055](0055-settings-loading-and-schema.md) | Settings Loading, Normalization, and Schema | Accepted | 2026-12-19 |
+| [0056](0056-settings-precedence-and-layers.md) | Settings precedence and layers | Accepted | 2026-12-19 |
 
 ## Template
 

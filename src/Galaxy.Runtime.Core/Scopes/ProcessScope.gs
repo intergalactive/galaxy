@@ -9,11 +9,15 @@ import Galaxy.Contracts
 import System
 import System.Collections.Concurrent
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.Threading
 import System.Threading.Tasks
 
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Base.Tests")
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("SeamHost")
+
+internal data class EngineSettings(Resolution SettingsResolution, Snapshot SettingsSnapshot,
+                                   Sources ImmutableArray[(string?, string)])
 
 // The composition root publishes one process per loaded runtime. Separate
 // instances let tests exercise the same registries without resetting globals.
@@ -48,14 +52,26 @@ public class ProcessScope {
         this.beforeClosingConnections = beforeClosingConnections
     }
 
+    internal func PrepareSettings(launch LaunchConfiguration) EngineSettings {
+        let provider = FeatureHooks.DiscoveryManagedSettingsProvider.Lookup()
+        let (machine, sources) = if provider.IsCompiledOut { (nil, Array.Empty[ManagedPolicySource]()) }
+                                 else { provider.Provider.ReadSettings() }
+        let resolution = SettingsResolution(SettingsResolution.ReadUsers(launch.ConfigSources), machine, launch)
+        let policySources = ImmutableArray.CreateBuilder[(string?, string)](sources.Count)
+        for source in sources { policySources.Add((source.Kind?.Value, source.Location)) }
+        return EngineSettings(resolution, resolution.Resolve(), policySources.MoveToImmutable())
+    }
+
     @ProcessGlobalMutator
     internal func OpenEngine(launch LaunchConfiguration, flagSettings IReadOnlyDictionary[string, bool]? = nil,
                              contract IReadOnlyList[NativeContractRoute]? = nil, clock TimeProvider? = nil,
                              requestHooks RequestPipelineHooks? = nil, captureHostLogs bool = false,
                              environment EnvironmentSnapshot? = nil, runtimeInstanceId Guid? = nil,
-                             hostLogging StagedHostLogging? = nil) EngineScope {
+                             hostLogging StagedHostLogging? = nil, prepared EngineSettings? = nil) EngineScope {
         ArgumentNullException.ThrowIfNull(launch)
-        let providerGates = FeatureFlagResolver.ResolveProviderGates(flagSettings)
+        let settings = prepared ?? PrepareSettings(launch)
+        let providerGates = FeatureFlagResolver.ResolveProviderGates(
+            FeatureFlagResolver.CombineSettings(settings.Snapshot, flagSettings))
         let registry = NativeHandlerRegistry()
         for registrar in FeatureHooks.NativeHandlerRegistrars.Lookup() {
             registrar.RegisterNativeHandlers(registry)
@@ -77,7 +93,8 @@ public class ProcessScope {
         var engine EngineScope
         lock gate {
             engine = EngineScope(this, launch, providerGates, router, servers, hosts, engineClock,
-                captureHostLogs, requestHooks, queries, environment, runtimeInstanceId ?? Guid.NewGuid(), hostLogging)
+                captureHostLogs, requestHooks, queries, environment, runtimeInstanceId ?? Guid.NewGuid(), hostLogging,
+                settings.Resolution, settings.Snapshot, settings.Sources)
             if hostLogging == nil { engine.IsPublished = true }
         }
         if hostLogging != nil {

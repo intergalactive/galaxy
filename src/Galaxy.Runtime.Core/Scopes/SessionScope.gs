@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Concurrency
+import Galaxy.Base.Configuration
 import System
 import System.Runtime.ExceptionServices
 import System.Text.Json
@@ -15,6 +16,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let HostEvents SessionHostEvents
     internal let Attachments WeakConnectionIndex = WeakConnectionIndex()
     internal let FeatureFlags SessionFeatureFlags
+    internal let Settings SettingsSnapshot
+    internal let Repository RepositorySettings
     internal let State ScopeSlots = ScopeSlots()
     internal let Tasks OwnedTaskScope
     internal let MirroredState JsonElement
@@ -36,10 +39,13 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
 
     internal init(engine EngineScope, featureFlags SessionFeatureFlags, caller CancellationToken,
                   mirroredState JsonElement, localContext LocalSessionContext?, publicId string, nativeId string,
-                  disposeResource Func[SessionShutdownKind, CancellationToken, Task]?) {
+                  disposeResource Func[SessionShutdownKind, CancellationToken, Task]?,
+                  settings SettingsSnapshot, repository RepositorySettings) {
         ValidatePublicId(publicId)
         Engine = engine
         FeatureFlags = featureFlags
+        Settings = settings
+        Repository = repository
         MirroredState = if mirroredState.ValueKind == JsonValueKind.Undefined { mirroredState } else { mirroredState.Clone() }
         LocalContext = localContext
         PublicId = publicId

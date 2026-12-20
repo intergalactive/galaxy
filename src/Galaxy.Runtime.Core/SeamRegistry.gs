@@ -36,6 +36,7 @@ public class SeamRegistry {
     public let AhpLauncher SingleOptional[IAhpLauncher]
     public let CatalogReader SingleOptional[ICatalogReader]
     public let DiscoveryManagedSettingsProvider SingleOptional[IDiscoveryManagedSettingsProvider]
+    public let RepositorySettingsReader SingleOptional[IRepositorySettingsReader]
 
     public init() {
         SessionConstruction = SingleRequired[ISessionConstruction](state, "SessionConstruction")
@@ -68,6 +69,7 @@ public class SeamRegistry {
         AhpLauncher = SingleOptional[IAhpLauncher](state, "AhpLauncher")
         CatalogReader = SingleOptional[ICatalogReader](state, "CatalogReader")
         DiscoveryManagedSettingsProvider = SingleOptional[IDiscoveryManagedSettingsProvider](state, "DiscoveryManagedSettingsProvider")
+        RepositorySettingsReader = SingleOptional[IRepositorySettingsReader](state, "RepositorySettingsReader")
     }
 
     public func Build() -> state.Build()

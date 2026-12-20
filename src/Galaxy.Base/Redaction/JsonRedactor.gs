@@ -151,18 +151,38 @@ internal class JsonRedactor {
     private func WriteString(writer Utf8JsonWriter, element JsonElement, depth int32, budget MatchBudget, proxyValue bool) {
         let decoded = element.GetString()!!
         let safe = StringValue(decoded, depth, budget, proxyValue)
-        if safe == decoded {
-            let raw = element.GetRawText()
-            if raw.Contains('\\') && index.HasMatch(raw.Substring(1, raw.Length - 2)) {
-                throw RedactionLimitException()
-            }
-        }
+        CheckOriginalBody(element.GetRawText(), decoded, safe)
         let encoded = JsonEncodedText.Encode(safe)
         let serialized = encoded.ToString()
         if serialized != safe && index.HasMatch(serialized) {
             throw RedactionLimitException()
         }
         writer.WriteStringValue(encoded)
+    }
+
+    private func CheckOriginalBody(raw string, decoded string, safe string) {
+        if !raw.Contains('\\') {
+            return
+        }
+        // Render original matches at their source offsets. A decoded rewrite
+        // is safe only if it accounts for those masks, not merely because it
+        // changed some other part of the string.
+        let sourceBudget = MatchBudget()
+        let mapped = index.Redact(raw.Substring(1, raw.Length - 2), sourceBudget)
+        if sourceBudget.Total == 0 {
+            return
+        }
+        if safe != decoded {
+            try {
+                using let document = JsonDocument.Parse("\"" + mapped + "\"")
+                if document.RootElement.GetString() == safe {
+                    return
+                }
+            } catch (e Exception) when (e is JsonException or ArgumentException) {
+                // A source match can cut through an escape or surrogate pair.
+            }
+        }
+        throw RedactionLimitException()
     }
 
     private func StringValue(text string, depth int32, budget MatchBudget, proxyValue bool = false) string {

@@ -82,6 +82,14 @@ public class JsonRedactionTests {
     }
 
     @Fact
+    public func DecodedRewriteCannotHideAnOriginalSerializationMatch() {
+        using let serialized = filter.Register("\\u0041visible")
+        using let other = filter.Register("drop")
+        let json = "{\"text\":\"prefix \\u0041visible drop suffix\"}"
+        Assert.Equal("******", Extract(filter.RedactJson(json)))
+    }
+
+    @Fact
     public func RawMatchesTouchingShortOrUnicodeEscapesMaskTheOwningString() {
         using let shortEscape = filter.Register("nsecret")
         using let unicodeEscape = filter.Register("fsecret")

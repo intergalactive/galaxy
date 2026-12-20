@@ -230,4 +230,5 @@ would require more than two rounds. Extra matches are allowed. JSON still
 checks individual string values, with the existing depth-eight and match
 limits. A match in either decoded round that touches an embedded document's
 structural syntax masks the owning string, while a leaf-local match can be
-rewritten in that leaf.
+rewritten in that leaf. A decoded rewrite must also account for matches in
+the original serialized string body before re-encoding normalizes its escapes.

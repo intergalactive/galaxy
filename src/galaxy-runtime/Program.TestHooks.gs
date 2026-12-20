@@ -65,17 +65,17 @@ internal shared class WrapperProbe {
         }
     }
 
-    private func WaitForClose(completed Task, clock TimeProvider, started int64, budget TimeSpan) bool {
+    private func WaitForClose(completed Task[int64], clock TimeProvider, started int64, budget TimeSpan) bool {
         let timedOut = TaskCompletionSource[TimeSpan](TaskCreationOptions.RunContinuationsAsynchronously)
         using let deadline = BudgetDeadline(clock, started, budget,
             () -> { let _ = timedOut.TrySetResult(clock.GetElapsedTime(started)) })
         deadline.Arm()
         let race = Task.WhenAny(timedOut.Task, completed)
         Stage("close-armed")
-        let winner = race.GetAwaiter().GetResult()
-        if Object.ReferenceEquals(winner, completed) { return true }
-        let elapsed = timedOut.Task.Result.TotalMilliseconds.ToString(CultureInfo.InvariantCulture)
-        Stage("close-expired:$elapsed")
+        let _ = race.GetAwaiter().GetResult()
+        if completed.IsCompletedSuccessfully && clock.GetElapsedTime(started, completed.Result) < budget { return true }
+        let elapsed = if timedOut.Task.IsCompletedSuccessfully { timedOut.Task.Result } else { clock.GetElapsedTime(started) }
+        Stage("close-expired:${elapsed.TotalMilliseconds.ToString(CultureInfo.InvariantCulture)}")
         return false
     }
 

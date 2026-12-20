@@ -30,8 +30,8 @@ internal unsafe sealed class ProcessSignals : IDisposable {
     private let interrupt PosixSignalRegistration?
     private let terminate PosixSignalRegistration?
     private let clock TimeProvider
-    private let closeWait Func[Task, int64, TimeSpan, bool]?
-    private let completed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private let closeWait Func[Task[int64], int64, TimeSpan, bool]?
+    private let completed TaskCompletionSource[int64] = TaskCompletionSource[int64](TaskCreationOptions.RunContinuationsAsynchronously)
     private let closeArrived TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var closeCutoff ShutdownCutoff?
     private var requested int32
@@ -39,7 +39,7 @@ internal unsafe sealed class ProcessSignals : IDisposable {
     internal prop CloseCutoff ShutdownCutoff? -> Volatile.Read(in closeCutoff)
     internal prop CloseArrival Task -> closeArrived.Task
 
-    internal init(clock TimeProvider, closeWait Func[Task, int64, TimeSpan, bool]? = nil) {
+    internal init(clock TimeProvider, closeWait Func[Task[int64], int64, TimeSpan, bool]? = nil) {
         this.clock = clock
         this.closeWait = closeWait
         if OperatingSystem.IsWindows() {
@@ -88,7 +88,7 @@ internal unsafe sealed class ProcessSignals : IDisposable {
         return completed.Task.Wait(milliseconds)
     }
 
-    internal func CompleteShutdown() { let _ = completed.TrySetResult() }
+    internal func CompleteShutdown() { let _ = completed.TrySetResult(clock.GetTimestamp()) }
 
     public func Dispose() {
         CompleteShutdown()

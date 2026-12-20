@@ -192,7 +192,7 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
         let started = clock.GetTimestamp()
         for var attempt = 0; attempt < 30; attempt++ {
             let available = closeBudget - clock.GetElapsedTime(started)
-            if available <= TimeSpan.Zero || TeardownTimeLeft() <= TimeSpan.Zero { break }
+            if available <= TimeSpan.Zero || TeardownTimeLeft(clock.GetTimestamp()) <= TimeSpan.Zero { break }
             let interval = uint32(Math.Clamp(Math.Ceiling(available.TotalMilliseconds), 1.0, 1000.0))
             let close = WrapperProbe.CloseConnectionAsync(runtime, connectionId, interval, clock)
             if await WaitAsync(close).ConfigureAwait(false) { return true }
@@ -214,12 +214,13 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
     private func FinalizeHost(serverId uint32, completion TaskCompletionSource[bool]) {
         try {
             let stopped = WrapperProbe.FinalizeHostAsync(runtime, serverId).Result
-            completion.SetResult(stopped && TeardownTimeLeft() >= TimeSpan.Zero)
+            completion.SetResult(stopped)
         } catch (Exception) { completion.SetResult(false) }
     }
 
     private async func WaitAsync(work Task[bool]) Task[bool] {
         try {
+            let finished = StampCompletionAsync(work)
             for {
                 let close = signals.CloseCutoff
                 let flushed = reply.Cutoff
@@ -232,14 +233,27 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
                 let pending = List[Task]{expired.Task}
                 if close == nil { pending.Add(signals.CloseArrival) }
                 if flushed == nil { pending.Add(reply.Arrival) }
-                pending.Add(work)
+                pending.Add(finished)
                 let winner = await Task.WhenAny(pending).ConfigureAwait(false)
+                // A timer wakeup and work completion can be delivered out of order.
+                if finished.IsCompleted {
+                    let (succeeded, timestamp) = await finished.ConfigureAwait(false)
+                    return succeeded && TeardownTimeLeft(timestamp) > TimeSpan.Zero
+                }
                 if Object.ReferenceEquals(winner, expired.Task) { return false }
-                if Object.ReferenceEquals(winner, work) { return await work.ConfigureAwait(false) }
                 // A newly published cutoff may be earlier than the one we armed.
             }
         } catch (Exception) {
             return false
+        }
+    }
+
+    private async func StampCompletionAsync(work Task[bool]) Task[(bool, int64)] {
+        try {
+            let succeeded = await work.ConfigureAwait(false)
+            return (succeeded, clock.GetTimestamp())
+        } catch (Exception) {
+            return (false, 0L)
         }
     }
 
@@ -250,6 +264,6 @@ internal sealed class StandaloneShutdown(runtime StandaloneRuntime, clock TimePr
         return if close.Remaining(clock, now) <= flushed.Remaining(clock, now) { close } else { flushed }
     }
 
-    private func TeardownTimeLeft() TimeSpan ->
-        EarlierCutoff(signals.CloseCutoff, reply.Cutoff)?.Remaining(clock, clock.GetTimestamp()) ?? TimeSpan.MaxValue
+    private func TeardownTimeLeft(timestamp int64) TimeSpan ->
+        EarlierCutoff(signals.CloseCutoff, reply.Cutoff)?.Remaining(clock, timestamp) ?? TimeSpan.MaxValue
 }

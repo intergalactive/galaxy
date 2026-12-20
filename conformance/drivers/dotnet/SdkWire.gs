@@ -219,14 +219,16 @@ internal class WireChild : ISdkStdioChild {
     private let inbound Pipe = Pipe()
     private let outbound Pipe = Pipe()
     private let wire SdkJsonTransport
-    private let exited TaskCompletionSource[int32] = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
+    private let exitGate object = Object()
+    private let exited TaskCompletionSource[SdkObservedExit] =
+        TaskCompletionSource[SdkObservedExit](TaskCreationOptions.RunContinuationsAsynchronously)
     private let watching TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var signal SdkChildExitSignal?
     private var stderr Stream?
     private let stdoutTail WireDiagnostic?
     private let stderrTail WireDiagnostic
     private var disposed int32
-    private var exitCode int32 = int32.MinValue
+    private var observedExit SdkObservedExit?
 
     public prop Input Stream { get; }
     public prop Output Stream { get; }
@@ -249,9 +251,11 @@ internal class WireChild : ISdkStdioChild {
     }
 
     public func TakeError() Stream -> Interlocked.Exchange(ref stderr, nil) ?? throw InvalidOperationException()
-    public func WatchExit(observer SdkChildExitSignal? = nil) Task[int32] {
-        Volatile.Write(ref signal, observer)
-        if TryGetExitCode() != nil { observer?.Record() }
+    public func WatchExit(observer SdkChildExitSignal? = nil) Task[SdkObservedExit] {
+        lock exitGate {
+            signal = observer
+            if observedExit != nil { observer?.Record() }
+        }
         let _ = watching.TrySetResult()
         return exited.Task
     }
@@ -261,15 +265,18 @@ internal class WireChild : ISdkStdioChild {
         Exit(code)
     }
 
-    public func TryGetExitCode() int32? {
-        let code = Volatile.Read(in exitCode)
-        return code == int32.MinValue ? nil : code
+    public func ProbeExit() SdkObservedExit? {
+        lock exitGate { return observedExit }
     }
     public func Kill(force bool) -> Exit(0)
     private func Exit(code int32) {
-        if Interlocked.CompareExchange(ref exitCode, code, int32.MinValue) != int32.MinValue { return }
-        Volatile.Read(in signal)?.Record()
-        let _ = exited.TrySetResult(code)
+        lock exitGate {
+            if observedExit != nil { return }
+            let observed = SdkObservedExit(code)
+            signal?.Record()
+            observedExit = observed
+            let _ = exited.TrySetResult(observed)
+        }
         inbound.Writer.Complete()
     }
 

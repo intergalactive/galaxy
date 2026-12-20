@@ -527,6 +527,24 @@
     "testType": "Galaxy.Sdk.Tests.SdkProcessLaunchTests",
     "testMethod": "LinuxDescriptorIsolationRefusesUnsafeLaunchWithCatalogForms"
   },
+  "S16-032": {
+    "sliceId": "P02.20",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkLifecycleTests",
+    "testMethod": "SpawnFailurePreservesTheOsError"
+  },
+  "S16-033": {
+    "sliceId": "P02.28",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkTcpTests",
+    "testMethod": "DialErrorIsImmediateOnlyBeforeTheCutoff"
+  },
+  "S16-034": {
+    "sliceId": "P02.21",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkLifecycleTests",
+    "testMethod": "ForceStopTimesOutAtTenSecondsAndRejectsRacingStart"
+  },
   "S18-013": {
     "sliceId": "P03.43",
     "testAssembly": "Galaxy.StringCatalog.Tests",

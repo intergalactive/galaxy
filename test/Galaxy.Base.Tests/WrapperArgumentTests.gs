@@ -143,6 +143,13 @@ public class WrapperArgumentTests {
         AssertError("S01-037", []string{"--data-dir", data}, "unsafe data directory '$data': it must be owned by the current user and not accessible to group or others")
     }
 
+    @OsFact(TestOs.Unix, "Uses the native Unix filename length limit.")
+    public func OverlongDataDirectoryReportsMissingRatherThanUnsafe() {
+        using let temp = TestTempDirectory("wrapper-directory")
+        let path = temp.ChildPath(String('x', 1024))
+        AssertError("S01-036", []string{"--data-dir", path}, "data directory '$path' does not exist or is not a directory")
+    }
+
     @OsTheory(TestOs.Unix, "Uses Unix no-follow directory inspection.")
     @InlineData(false)
     @InlineData(true)

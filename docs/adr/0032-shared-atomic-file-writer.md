@@ -68,9 +68,10 @@ If the private descriptor or destination ACL cannot be honored, the
 replacement fails before any payload is written. Verification preserves
 meaningful ACE order but does not depend on the serialized ACL header,
 padding, or ordering within a run of ordinary allows or denies.
-New files keep default inheritance, including on volumes without persistent
-ACLs; Windows queries this capability with `FileFsAttributeInformation`
-on local and SMB volumes, and fails closed if it cannot establish support.
+New files keep default inheritance; the revision below extends protected
+staging to those writes too. Windows queries persistent ACL support with
+`FileFsAttributeInformation` on local and SMB volumes, and fails closed if
+it cannot establish support.
 The writer does not copy the destination owner or system audit ACL. The staging handle
 denies sharing for data reads, writes and deletion through publication and
 retains delete access for cleanup regardless of the final ACL.
@@ -80,8 +81,8 @@ creation, cleanup, and commit. On filesystems with Unix permissions, the
 resolved directory must be owned by the effective user or root. A directory
 that permits group or other users to traverse and write requires the sticky
 bit; the writer does not infer privacy from ancestor permissions. `fstatat` with
-`AT_SYMLINK_NOFOLLOW` checks entries without opening them for data, including
-mode-`0000` targets and stages. Windows pins the directory and its canonical
+`AT_SYMLINK_NOFOLLOW` checks entry identity without opening entries for data.
+Windows pins the directory and its canonical
 ancestors with `FILE_LIST_DIRECTORY` access and without delete sharing.
 Staging uses handle-relative creation, or exclusive creation on the pinned,
 verified path if the Windows redirector does not support a relative open.
@@ -141,7 +142,12 @@ No other extended attributes are copied. The writer refuses a target
 owned by another user and fails closed if it cannot apply or verify its
 metadata, including on filesystems that cannot honor Unix permissions.
 It checks the stage metadata before writing and after flushing, and
-includes the target ACL in commit-time revalidation.
+includes the target ACL in commit-time revalidation. Each ACL snapshot is
+bound to the same no-follow file descriptor as its identity, mode and
+group, opened relative to the pinned directory. On Linux, an unreadable
+target can be pinned with `O_PATH` and inspected through its procfs
+descriptor link. On macOS, the writer fails closed if it cannot open
+the target to read its ACL without a pathname lookup.
 
 Unix stages are created with at most `0600` permissions, and any inherited
 ACL is removed before setting the final metadata. New files are `0600`
@@ -152,9 +158,12 @@ themselves prevent staging. The writer also refuses an unexpected inherited
 grant to another principal found on the open stage: removing it could not
 revoke rights already obtained through an open handle.
 
-Windows retains the existing replacement and new-file behavior: protected
-owner-only staging for replacements, and default inheritance with an
-exclusive staging handle for new files.
+Windows creates both replacement and new-file stages with a protected
+owner-only DACL. Replacements still receive the target DACL before any
+bytes are written. New files get the Windows default DACL, derived from
+the pinned parent and the current token, just before publication while
+the stage remains exclusively open. The writer verifies the applied DACL
+and restores the private DACL if the rename fails.
 
 ## Alternatives considered
 

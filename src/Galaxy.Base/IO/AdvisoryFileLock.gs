@@ -5,6 +5,7 @@ import System
 import System.Collections.Generic
 import System.IO
 import System.Runtime.InteropServices
+import System.Runtime.Versioning
 import System.Threading
 import System.Threading.Tasks
 
@@ -187,13 +188,20 @@ public shared class AdvisoryFileLock {
         UnixFilePermissions.RequirePrivateParent(directory, parent)
         let existing = UnixFilePermissions.ReadAt(directory, name)
         if existing != nil { CheckLeaseFile(path, existing.Value, user) }
+        let darwin = OperatingSystem.IsMacOS()
+        if existing == nil && OperatingSystem.IsMacOS() {
+            PublishDarwinLease(directory, name, path, user)
+            let winner = UnixFilePermissions.ReadAt(directory, name)
+            if winner == nil { throw IOException("The published lock entry is missing: '$path'.") }
+            CheckLeaseFile(path, winner.Value, user)
+        }
         let input = Marshal.StringToCoTaskMemUTF8(name)
         try {
             // PAL flags: O_RDWR | O_NOFOLLOW | O_CLOEXEC, plus O_CREAT | O_EXCL for creation.
             let flags = 2 | UnixFilePermissions.OpenNoFollow | UnixFilePermissions.OpenCloseOnExec
             var fd = IntPtr(-1)
             var created = false
-            if existing == nil {
+            if existing == nil && !darwin {
                 fd = OpenAt(directory, input, flags | 0x60, 0x180)
                 created = fd != IntPtr(-1)
                 if !created && Marshal.GetLastPInvokeError() != 17 {
@@ -205,12 +213,10 @@ public shared class AdvisoryFileLock {
             let handle = SafeFileHandle(fd, true)
             var acquired = false
             try {
-                if created && (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()) {
-                    if OperatingSystem.IsMacOS() { UnixFilePermissions.PrepareStageAcl(handle, path) }
+                if created && OperatingSystem.IsLinux() {
                     File.SetUnixFileMode(handle, UnixFileMode(0x180))
                 }
                 CheckLeaseFile(path, UnixFilePermissions.Read(handle), user)
-                let darwin = OperatingSystem.IsMacOS()
                 if darwin && UnixFilePermissions.ReadAcl(handle).Length != 0 {
                     throw IOException("Cannot lock '$path': an extended ACL is present.")
                 }
@@ -227,6 +233,21 @@ public shared class AdvisoryFileLock {
             }
         } finally {
             Marshal.FreeCoTaskMem(input)
+        }
+    }
+
+    @SupportedOSPlatform("macos")
+    private func PublishDarwinLease(directory SafeFileHandle, name string, path string, user uint32) {
+        let temporary = ".galaxy-lock-${Guid.NewGuid():N}"
+        using let handle = UnixAtomicFile.OpenRelative(directory, temporary, 2 | 0x60, 0x180)
+        var published = false
+        try {
+            UnixFilePermissions.PrepareStageAcl(handle, path)
+            File.SetUnixFileMode(handle, UnixFileMode(0x180))
+            CheckLeaseFile(path, UnixFilePermissions.Read(handle), user)
+            published = UnixAtomicFile.TryPublishDarwinNewEntry(directory, temporary, name)
+        } finally {
+            if !published { UnixAtomicFile.Remove(directory, temporary) }
         }
     }
 

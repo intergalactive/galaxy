@@ -269,8 +269,17 @@ public class AtomicFileWriterTests {
         using let dir = TestTempDirectory("atomic-inaccessible")
         let path = dir.ChildPath("entry")
         File.WriteAllText(path, "old")
+        if OperatingSystem.IsMacOS() { DarwinChmod(path, "-N") }
         File.SetUnixFileMode(path, UnixFileMode(0))
 
+        if OperatingSystem.IsMacOS() && UnixFilePermissions.EffectiveUser() != 0 {
+            Assert.Throws[IOException](() -> AtomicFileWriter.Write(path, ReadOnlyMemory[uint8]([]uint8{42})))
+            Assert.Equal(UnixFileMode(0), File.GetUnixFileMode(path))
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite)
+            Assert.Equal("old", File.ReadAllText(path))
+            Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
+            return
+        }
         AtomicFileWriter.Write(path, ReadOnlyMemory[uint8]([]uint8{42}))
 
         Assert.Equal(UnixFileMode(0), File.GetUnixFileMode(path))
@@ -510,7 +519,7 @@ public class AtomicFileWriterTests {
     public func DarwinCopiesTargetAclAndAcceptsDenyOnlyParent(inherit bool) {
         using let dir = TestTempDirectory("atomic-darwin-target-acl")
         let path = dir.ChildPath("entry")
-        DarwinChmod(dir.Path, "+a", if inherit { "everyone deny execute,file_inherit" } else { "everyone deny delete" })
+        DarwinChmod(dir.Path, "+a", if inherit { "everyone deny execute,file_inherit,only_inherit" } else { "everyone deny delete" })
         try {
             File.WriteAllText(path, "old")
             if !inherit { DarwinChmod(path, "+a", "everyone allow read") }
@@ -784,9 +793,22 @@ public class AtomicFileWriterTests {
         access.AddAccessRule(FileSystemAccessRule(user, FileSystemRights.FullControl, AccessControlType.Allow))
         FileSystemAclExtensions.SetAccessControl(info, access)
 
+        let ordinary = dir.ChildPath("ordinary")
+        File.WriteAllBytes(ordinary, Array.Empty[uint8]())
+        let defaultDacl = FileSystemAclExtensions.GetAccessControl(FileInfo(ordinary), AccessControlSections.Access)
+            .GetSecurityDescriptorSddlForm(AccessControlSections.Access)
+        File.Delete(ordinary)
         let created = dir.ChildPath("new")
-        AtomicFileWriter.Write(created, ReadOnlyMemory[uint8]([]uint8{17}))
-        let inherited = FileSystemAclExtensions.GetAccessControl(FileInfo(created), AccessControlSections.Access)
+        AtomicFileWriter.WriteCore(created, false, stream -> {
+            let stageAcl = FileSystemAclExtensions.GetAccessControl(stream)
+            Assert.True(stageAcl.AreAccessRulesProtected)
+            let rule = Assert.Single(stageAcl.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast[FileSystemAccessRule]())
+            Assert.Equal[IdentityReference](user, rule.IdentityReference)
+            stream.WriteByte(17)
+        }, (stream, durable) -> stream.Flush(durable), _ -> Assert.Fail("Unexpected retry."))
+        let newAccess = FileSystemAclExtensions.GetAccessControl(FileInfo(created), AccessControlSections.Access)
+        AssertDaclEntries(defaultDacl, newAccess)
+        let inherited = newAccess
             .GetAccessRules(true, true, typeof(SecurityIdentifier))
         Assert.Contains(inherited.Cast[FileSystemAccessRule](), rule ->
             rule.IsInherited && rule.IdentityReference.Equals(users) && (rule.FileSystemRights & mutation) == mutation)

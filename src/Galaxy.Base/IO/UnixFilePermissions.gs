@@ -54,7 +54,8 @@ internal shared class UnixFilePermissions {
         try {
             if LStat(input, out let status) == 0 { return status }
             let error = Marshal.GetLastPInvokeError()
-            if error == 2 || error == 20 { return nil } // ENOENT, ENOTDIR
+            let nameTooLong = if OperatingSystem.IsMacOS() { 63 } else { 36 }
+            if error == 2 || error == 20 || error == nameTooLong { return nil } // ENOENT, ENOTDIR, ENAMETOOLONG
             throw IOException("Cannot inspect the directory entry '$path' (lstat errno $error).")
         } finally {
             Marshal.FreeCoTaskMem(input)
@@ -137,21 +138,19 @@ internal shared class UnixFilePermissions {
         }
     }
 
-    internal func ReadAcl(handle SafeFileHandle) []uint8 {
+    internal func ReadAcl(handle SafeFileHandle, linuxPathOnly bool = false) []uint8 {
         if OperatingSystem.IsMacOS() {
             return SerializeDarwinAcl(DarwinGetFdAcl(handle, DarwinExtendedAcl))
         }
-        return ReadLinuxAcl(handle, IntPtr.Zero)
-    }
-
-    internal func ReadAclAt(directory SafeFileHandle, name string, path string) []uint8 {
-        let darwin = OperatingSystem.IsMacOS()
-        let entry = Marshal.StringToCoTaskMemUTF8(if darwin { path } else { "/proc/self/fd/${directory.DangerousGetHandle()}/$name" })
+        // fgetxattr rejects O_PATH descriptors. A procfs descriptor link still
+        // resolves to the same pinned inode, not to an entry in the target directory.
+        let entry = if linuxPathOnly {
+            Marshal.StringToCoTaskMemUTF8("/proc/self/fd/${handle.DangerousGetHandle()}")
+        } else { IntPtr.Zero }
         try {
-            if darwin { return SerializeDarwinAcl(DarwinGetLinkAcl(entry, DarwinExtendedAcl)) }
-            return ReadLinuxAcl(directory, entry)
+            return ReadLinuxAcl(handle, entry)
         } finally {
-            GC.KeepAlive(directory)
+            GC.KeepAlive(handle)
             Marshal.FreeCoTaskMem(entry)
         }
     }
@@ -161,7 +160,7 @@ internal shared class UnixFilePermissions {
         try {
             let read = (buffer nint, size nuint) ->
                 if entry == IntPtr.Zero { LinuxGetXattr(handle, attribute, buffer, size) }
-                else { LinuxGetLinkXattr(entry, attribute, buffer, size) }
+                else { LinuxGetPathXattr(entry, attribute, buffer, size) }
             let length = read(IntPtr.Zero, UIntPtr.Zero)
             if length == IntPtr(-1) {
                 let error = Marshal.GetLastPInvokeError()
@@ -399,17 +398,14 @@ internal shared class UnixFilePermissions {
     @DllImport("libc", EntryPoint: "fgetxattr", SetLastError: true)
     private func LinuxGetXattr(fd SafeFileHandle, name nint, value nint, size nuint) nint;
 
-    @DllImport("libc", EntryPoint: "lgetxattr", SetLastError: true)
-    private func LinuxGetLinkXattr(path nint, name nint, value nint, size nuint) nint;
+    @DllImport("libc", EntryPoint: "getxattr", SetLastError: true)
+    private func LinuxGetPathXattr(path nint, name nint, value nint, size nuint) nint;
 
     @DllImport("libc", EntryPoint: "fsetxattr", SetLastError: true)
     private func LinuxSetXattr(fd SafeFileHandle, name nint, value nint, size nuint, flags int32) int32;
 
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_get_fd_np", SetLastError: true)
     private func DarwinGetFdAcl(fd SafeFileHandle, kind int32) nint;
-
-    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_get_link_np", SetLastError: true)
-    private func DarwinGetLinkAcl(path nint, kind int32) nint;
 
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "acl_set_fd_np", SetLastError: true)
     private func DarwinSetFdAcl(fd SafeFileHandle, acl nint, kind int32) int32;

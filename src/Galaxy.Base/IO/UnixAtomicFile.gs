@@ -134,10 +134,18 @@ internal shared class UnixAtomicFile {
             !metadata.Value.SamePermissions(status) {
             throw AtomicFileWriter.DestinationChanged(path)
         }
-        let acl = UnixFilePermissions.ReadAclAt(directory, name, current)
+        let (opened, pathOnly) = OpenTargetMetadata(directory, name, current)
+        using let handle = opened
+        if handle == nil { throw AtomicFileWriter.DestinationChanged(path) }
+        let pinned = UnixFilePermissions.Read(handle)
+        if (pinned.Mode & 0xF000) != 0x8000 || !status.SameIdentity(pinned) || !status.SamePermissions(pinned) {
+            throw AtomicFileWriter.DestinationChanged(path)
+        }
+        let acl = UnixFilePermissions.ReadAcl(handle, pathOnly)
+        let checked = UnixFilePermissions.Read(handle)
         let after = UnixFilePermissions.ReadAt(directory, name)
-        if after == nil || !status.SameIdentity(after.Value) || !status.SamePermissions(after.Value) ||
-            !status.SameIdentity(UnixFilePermissions.Read(current)) {
+        if !pinned.SamePermissions(checked) || after == nil || !pinned.SameIdentity(after.Value) ||
+            !pinned.SamePermissions(after.Value) || !pinned.SameIdentity(UnixFilePermissions.Read(current)) {
             throw AtomicFileWriter.DestinationChanged(path)
         }
         return acl
@@ -190,23 +198,36 @@ internal shared class UnixAtomicFile {
     }
 
     private func OpenBaseline(directory SafeFileHandle?, name string, target string) SafeFileHandle? {
+        let (handle, _) = OpenExisting(directory, name, target, false)
+        return handle
+    }
+
+    private func OpenTargetMetadata(directory SafeFileHandle, name string, target string) (SafeFileHandle?, bool) ->
+        OpenExisting(directory, name, target, true)
+
+    private func OpenExisting(directory SafeFileHandle?, name string, target string, metadataOnly bool) (SafeFileHandle?, bool) {
         let input = Marshal.StringToCoTaskMemUTF8(name)
         try {
             // System.Native's OpenAt does not accept a nonblocking-open flag.
+            var pathOnly = false
             while true {
                 let fd = if OperatingSystem.IsMacOS() {
                     if directory == nil { DarwinOpen(input, DarwinBaselineFlags) }
                     else { DarwinOpenAt(directory, input, DarwinBaselineFlags) }
                 } else {
                     let noFollow = if RuntimeInformation.ProcessArchitecture == Architecture.Arm64 { 0x8000 } else { 0x20000 }
-                    let flags = LinuxBaselineFlags | noFollow
+                    let flags = noFollow | (if pathOnly { 0x280000 } else { LinuxBaselineFlags }) // O_PATH | O_CLOEXEC
                     if directory == nil { LinuxOpen(input, flags) }
                     else { LinuxOpenAt(directory, input, flags) }
                 }
-                if fd >= 0 { return SafeFileHandle(IntPtr(fd), true) }
+                if fd >= 0 { return (SafeFileHandle(IntPtr(fd), true), pathOnly) }
                 let errno = Marshal.GetLastPInvokeError()
                 if errno == 4 { continue } // EINTR
-                if errno == 2 { return nil } // ENOENT
+                if errno == 2 { return (nil, false) } // ENOENT
+                if metadataOnly && !pathOnly && OperatingSystem.IsLinux() && errno == 13 {
+                    pathOnly = true
+                    continue
+                }
                 throw AtomicFileWriter.DestinationChanged(target)
             }
         } finally {
@@ -214,7 +235,7 @@ internal shared class UnixAtomicFile {
         }
     }
 
-    private func OpenRelative(directory SafeFileHandle, name string, flags int32, mode int32) SafeFileHandle {
+    internal func OpenRelative(directory SafeFileHandle, name string, flags int32, mode int32) SafeFileHandle {
         let input = Marshal.StringToCoTaskMemUTF8(name)
         try {
             let fd = OpenAt(directory, input, flags | UnixFilePermissions.OpenNoFollow | UnixFilePermissions.OpenCloseOnExec, mode)
@@ -222,6 +243,22 @@ internal shared class UnixAtomicFile {
             return SafeFileHandle(fd, true)
         } finally {
             Marshal.FreeCoTaskMem(input)
+        }
+    }
+
+    @SupportedOSPlatform("macos")
+    internal func TryPublishDarwinNewEntry(directory SafeFileHandle, source string, target string) bool {
+        let from = Marshal.StringToCoTaskMemUTF8(source)
+        let to = Marshal.StringToCoTaskMemUTF8(target)
+        try {
+            if DarwinRenameExclusive(directory, from, directory, to, 4) == 0 { return true } // RENAME_EXCL
+            if Marshal.GetLastPInvokeError() == 17 { return false } // EEXIST
+            throw NativeFailure("Cannot publish the lock entry", target)
+        } catch (e EntryPointNotFoundException) {
+            throw IOException("The platform does not provide the required atomic rename operation.", e)
+        } finally {
+            Marshal.FreeCoTaskMem(to)
+            Marshal.FreeCoTaskMem(from)
         }
     }
 
@@ -273,7 +310,7 @@ internal shared class UnixAtomicFile {
         }
     }
 
-    private func Remove(directory SafeFileHandle, name string) {
+    internal func Remove(directory SafeFileHandle, name string) {
         let input = Marshal.StringToCoTaskMemUTF8(name)
         try {
             if UnlinkAt(directory, input, 0) != 0 && Marshal.GetLastPInvokeError() != 2 {

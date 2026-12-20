@@ -66,8 +66,10 @@ launch roots or loading settings layers. Publication uses the existing
 
 On macOS, the lease follows the parent inheritance check described in the
 [#81 revision to ADR-0032](0032-shared-atomic-file-writer.md#revision--2026-12-19).
-It removes safe inherited entries before using a newly created sidecar.
-Existing sidecars with extended ACLs are still refused.
+It removes safe inherited entries from a temporary sibling before publishing
+the sidecar with an atomic no-replace rename. A competing writer opens the
+winner instead of replacing its inode. Existing sidecars with extended ACLs
+are still refused.
 
 ## Open items
 

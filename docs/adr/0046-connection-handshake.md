@@ -60,9 +60,11 @@ would lose redaction when a client disconnected.
 
 ## Consequences and open points
 
-- The specification does not define “look like versions”. Accept dotted
-  numeric versions, optionally with prerelease/build suffixes. Ignore other
-  version strings, but reject wrongly typed identity fields.
+- Accept ASCII dotted numeric versions with at least two components, optionally
+  followed by prerelease and build suffixes. Treat other version strings,
+  `clientInfo: null`, and null identity fields as absent. Reject other
+  non-object identity values or non-string field values. SDKs continue to
+  omit absent identity fields in the canonical request shape.
 - The standalone wrapper does not yet compose a validated launch snapshot
   with a live framed engine. An embedding that has not supplied absolute
   launch paths cannot get a successful handshake; the runtime does not

@@ -127,25 +127,25 @@ internal shared class Handshake {
     }
 
     private func ReadIdentity(value JsonElement) JsonElement? {
-        if value.ValueKind == JsonValueKind.Undefined { return nil }
+        if value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null { return nil }
         if value.ValueKind != JsonValueKind.Object { throw InvalidParams() }
         let identity = ConnectClientInfo{
-            EditorName: ReadString(value, "editorName"),
+            EditorName: ReadString(value, "editorName", allowNull: true),
             EditorVersion: ReadVersion(value, "editorVersion"),
-            ExtensionName: ReadString(value, "extensionName"),
+            ExtensionName: ReadString(value, "extensionName", allowNull: true),
             ExtensionVersion: ReadVersion(value, "extensionVersion")
         }
         return JsonSerializer.SerializeToElement(identity, RpcJsonContext.Default.ConnectClientInfo)
     }
 
     private func ReadVersion(args JsonElement, field string) string? {
-        let version = ReadString(args, field)
+        let version = ReadString(args, field, allowNull: true)
         return if version != nil && versionLike.IsMatch(version) { version } else { nil }
     }
 
-    private func ReadString(args JsonElement, field string) string? {
+    private func ReadString(args JsonElement, field string, allowNull bool = false) string? {
         let value = Member(args, field)
-        if value.ValueKind == JsonValueKind.Undefined { return nil }
+        if value.ValueKind == JsonValueKind.Undefined || (allowNull && value.ValueKind == JsonValueKind.Null) { return nil }
         if value.ValueKind != JsonValueKind.String { throw InvalidParams() }
         return value.GetString()
     }

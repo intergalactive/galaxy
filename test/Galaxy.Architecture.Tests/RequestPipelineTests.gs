@@ -170,6 +170,47 @@ public class RequestPipelineTests {
         Assert.Equal("[\"host\",\"secrets\"]", (await host.ReadAsync()).GetProperty("result").GetProperty("features").GetRawText())
     }
 
+    @Theory
+    @InlineData("null", nil)
+    @InlineData("{\"editorName\":null,\"editorVersion\":null,\"extensionName\":null,\"extensionVersion\":null}", "{}")
+    @InlineData("false", nil)
+    public async func ConnectNullableIdentityTreatsNullAsAbsent(info string, expected string?) Task {
+        await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory))
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection)
+        await host.SendAsync(RequestBody("1", "connect", "{\"clientInfo\":$info}"))
+        let reply = await host.ReadAsync()
+        if info == "false" {
+            Error(reply, "1", -32602, "Invalid params")
+            return
+        }
+        Assert.True(reply.GetProperty("result").GetProperty("ok").GetBoolean())
+        Assert.Equal(expected, connection.Client!!.ClientInfo?.GetRawText())
+    }
+
+    @Theory
+    @InlineData("1.2", true)
+    @InlineData("2024.06.01", true)
+    @InlineData("2.4.0-rc.1+b.7", true)
+    @InlineData("1", false)
+    @InlineData("v1.2", false)
+    @InlineData("1.2.", false)
+    @InlineData("unreleased", false)
+    @InlineData("", false)
+    public async func ConnectKeepsOnlyDottedNumericVersions(version string, kept bool) Task {
+        await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory))
+        using let connection = engine.OpenConnection()
+        await using let host = WireHost(connection)
+        let json = JsonSerializer.Serialize(version)
+        await host.SendAsync(RequestBody("1", "connect", "{\"clientInfo\":{\"editorVersion\":$json,\"extensionVersion\":$json}}"))
+        Assert.True((await host.ReadAsync()).GetProperty("result").GetProperty("ok").GetBoolean())
+        let identity = connection.Client!!.ClientInfo!!
+        for field in []string{"editorVersion", "extensionVersion"} {
+            Assert.Equal(kept, identity.TryGetProperty(field, out let actual))
+            if kept { Assert.Equal(version, actual.GetString()) }
+        }
+    }
+
     @Fact
     public async func OverlappingHandshakeRepliesNeverShrinkFeaturesInWireOrder() Task {
         let staged = Signal()
@@ -941,7 +982,7 @@ public class RequestPipelineTests {
     }
 
     @Fact
-    public async func WireRejectsDuplicateAndRunsOtherRequestsBeforeFirstCompletes() Task {
+    public async func WirePrefersDuplicateRefusalAndLeavesBudgetRefusedIdReusable() Task {
         let started = Signal()
         let release = Signal()
         let method = "fixture.wait"
@@ -961,10 +1002,15 @@ public class RequestPipelineTests {
         await host.SendAsync(RequestBody("1e1", method, "{\"hold\":false}"))
         Error(await host.ReadAsync(), "1e1", -32600, "Duplicate in-flight request id")
         let padding = String('x', 1000)
-        await host.SendAsync(RequestBody("10.0", method, "{\"padding\":\"$padding\"}"))
+        let oversized = "{\"hold\":false,\"padding\":\"$padding\"}"
+        await host.SendAsync(RequestBody("\"10\"", method, oversized))
+        Error(await host.ReadAsync(), "\"10\"", -32603, "over its retained-request byte budget")
+        await host.SendAsync(RequestBody("10.0", method, oversized))
         Error(await host.ReadAsync(), "10.0", -32600, "Duplicate in-flight request id")
         await host.SendAsync(RequestBody("\"10\"", method, "{\"hold\":false}"))
-        Assert.Equal("10", (await host.ReadAsync()).GetProperty("id").GetString())
+        let reused = await host.ReadAsync()
+        Assert.Equal("10", reused.GetProperty("id").GetString())
+        Assert.False(reused.GetProperty("result").GetProperty("hold").GetBoolean())
         release.SetResult()
         Assert.Equal(10, (await host.ReadAsync()).GetProperty("id").GetInt32())
         await host.SendAsync(RequestBody("10", method, "{\"hold\":false}"))

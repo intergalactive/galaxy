@@ -231,8 +231,10 @@ public class SdkRpcRepairTests {
         }
     }
 
-    @Fact
-    public async func AConsumedNdjsonDecodeFailureDoesNotLoseTheFollowingReply() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func AConsumedNdjsonDecodeFailureDoesNotLoseTheFollowingReply(injectDecoderFailure bool) Task {
         var first bool = true
         let decoder Func[ReadOnlyMemory[uint8], JsonElement] = bytes -> {
             if first {
@@ -241,18 +243,24 @@ public class SdkRpcRepairTests {
             }
             return JsonSerializer.Deserialize(bytes.Span, SdkJsonContext.Incoming.JsonElement)
         }
-        let peer = RequestPeer(FramingKind.Ndjson, decoder: decoder)
+        let peer = RequestPeer(FramingKind.Ndjson, decoder: injectDecoderFailure ? decoder : nil)
         try {
             let call = peer.Requests.CallAsync("ping", nil, CancellationToken.None)
             let request = await peer.ReadAsync()
             let id = request.GetProperty("id").GetRawText()
-            await peer.ReplyAsync(id, "\"result\":true")
+            if injectDecoderFailure { await peer.ReplyAsync(id, "\"result\":true") }
+            else { await peer.SendRawAsync(FramingKind.Ndjson, "not json") }
             let parseError = await peer.ReadAsync()
             Assert.Equal(JsonValueKind.Null, parseError.GetProperty("id").ValueKind)
             Assert.Equal(-32700, parseError.GetProperty("error").GetProperty("code").GetInt32())
             Assert.False(call.IsCompleted)
             await peer.ReplyAsync(id, "\"result\":true")
             Assert.True((await call.WaitAsync(peer.Deadline)).GetBoolean())
+            let next = peer.Requests.CallAsync("status.get", nil, CancellationToken.None)
+            let requestAfterFault = await peer.ReadAsync()
+            Assert.Equal("status.get", requestAfterFault.GetProperty("method").GetString())
+            await peer.ReplyAsync(requestAfterFault.GetProperty("id").GetRawText(), "\"result\":null")
+            Assert.Equal(JsonValueKind.Null, (await next.WaitAsync(peer.Deadline)).ValueKind)
         } finally { await peer.FinishAsync() }
     }
 

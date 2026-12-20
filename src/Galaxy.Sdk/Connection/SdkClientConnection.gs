@@ -3,10 +3,8 @@ package Galaxy.Sdk
 import Galaxy.Base.Protocol
 import Microsoft.Extensions.Logging
 import System
-import System.IO
 import System.IO.Pipelines
 import System.Runtime.ExceptionServices
-import System.Text
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
@@ -16,29 +14,38 @@ internal class SdkClientConnection {
     private let clock TimeProvider
     private let stop CancellationTokenSource = CancellationTokenSource()
     private let stderr SdkStderrPump
-    private let stderrTail []uint8 = [8192]uint8
-    private var stderrLength int32
+    private let diagnostics SdkStderrDiagnostics
     private let drain Lazy[Task]
     private let cleanup Lazy[Task]
     private let engine Task
+    private let stopSerial SemaphoreSlim = SemaphoreSlim(1)
+    private var rpcStopped bool
     internal prop Rpc SdkRpcRequests { get; }
     internal let Exit Task[int32]
     internal prop StartupInterrupted bool -> Exit.IsCompleted || Rpc.Termination.IsCompleted
+    internal prop HasExited bool {
+        get {
+            try { return child.TryGetExitCode() != nil }
+            catch (Exception) { return false }
+        }
+    }
 
     internal init(child ISdkStdioChild, framing RuntimeFraming, clock TimeProvider, logger ILogger?,
                   dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?],
-                  notify Action[string, JsonElement?]) {
+                  notify Action[string, JsonElement?],
+                  echo Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]?) {
         this.child = child
         this.clock = clock
         let input = PipeReader.Create(child.Output, StreamPipeReaderOptions(leaveOpen: true))
         let output = PipeWriter.Create(child.Input, StreamPipeWriterOptions(leaveOpen: true))
         Rpc = SdkRpcRequests(SdkJsonTransport(input, output,
             framing == RuntimeFraming.Ndjson ? FramingKind.Ndjson : FramingKind.ContentLength),
-            dispatch, logger: logger, notify: notify)
-        Exit = child.WatchExit()
-        stderr = SdkStderrPump(child.Error, CaptureStderr, clock, logger)
+            dispatch, logger: logger, notify: notify, childExited: () -> HasExited)
+        diagnostics = SdkStderrDiagnostics(echo)
+        stderr = SdkStderrPump(child.Error, diagnostics.CaptureAndEchoAsync, clock, logger)
         drain = Lazy[Task](stderr.FinishAtExitAsync)
-        cleanup = Lazy[Task](StopCoreAsync)
+        cleanup = Lazy[Task](DisposeConnectionAsync)
+        Exit = child.WatchExit()
         engine = RunEngineAsync(input, output)
     }
 
@@ -69,44 +76,65 @@ internal class SdkClientConnection {
         if Rpc.Termination.IsCompleted && !Exit.IsCompleted {
             await ArbitrateExitAsync(token).ConfigureAwait(false)
         }
-        if Exit.IsCompleted {
-            let code = await Exit.ConfigureAwait(false)
+        let closed = Rpc.Termination.IsCompleted
+        let exited = closed || Exit.IsCompleted ? child.TryGetExitCode() : nil
+        if let code = exited {
             let _ = await CaptureFailureAsync(drain.Value).ConfigureAwait(false)
             let message = SdkErrorMessages.RuntimeExited(code)
-            var diagnostics string
-            lock stderrTail { diagnostics = Encoding.UTF8.GetString(stderrTail, 0, stderrLength).TrimEnd('\r', '\n') }
-            throw GalaxyStartupException(diagnostics.Length == 0 ? message : message + "\n" + diagnostics)
+            let captured = diagnostics.Read()
+            throw GalaxyStartupException(captured.Length == 0 ? message : message + "\n" + captured)
         }
-        if Rpc.Termination.IsCompleted { throw SdkErrorMessages.StartupClosed() }
+        if closed { throw SdkErrorMessages.StartupClosed() }
+        if Exit.IsFaulted { let _ = await Exit.ConfigureAwait(false) }
     }
 
-    internal func StopAsync() Task -> cleanup.Value
+    internal async func StopAsync() Task {
+        await stopSerial.WaitAsync().ConfigureAwait(false)
+        let failure = await CaptureFailureAsync(StopAttemptAsync()).ConfigureAwait(false)
+        let _ = stopSerial.Release()
+        failure?.Throw()
+    }
+
+    internal async func DrainOutputAtExitAsync() Task {
+        Rpc.SuppressWrites()
+        let termination Task = Rpc.Termination
+        let _ = await CaptureFailureAsync(termination.WaitAsync(
+            TimeSpan.FromMilliseconds(SdkTimeouts.StdoutExitDrainMilliseconds), clock)).ConfigureAwait(false)
+    }
 
     private async func ArbitrateExitAsync(token CancellationToken) Task {
-        let failure = await CaptureFailureAsync(Exit.WaitAsync(TimeSpan.FromMilliseconds(SdkTimeouts.StartupExitObservationMilliseconds),
+        let _ = await CaptureFailureAsync(Exit.WaitAsync(TimeSpan.FromMilliseconds(SdkTimeouts.StartupExitObservationMilliseconds),
             clock, token)).ConfigureAwait(false)
-        if failure != nil && !(failure.SourceException is TimeoutException) { failure.Throw() }
+        token.ThrowIfCancellationRequested()
     }
 
     private async func KillAndWaitAsync() Task {
-        stop.Cancel()
-        if !Exit.IsCompleted { child.Kill() }
-        let _ = await Exit.WaitAsync(TimeSpan.FromMilliseconds(SdkTimeouts.KilledProcessExitMilliseconds),
-            clock).ConfigureAwait(false)
+        if !rpcStopped {
+            rpcStopped = true
+            stop.Cancel()
+        }
+        if HasExited { return }
+        child.Kill()
+        let failure = await CaptureFailureAsync(Exit.WaitAsync(TimeSpan.FromMilliseconds(SdkTimeouts.KilledProcessExitMilliseconds),
+            clock)).ConfigureAwait(false)
+        if failure != nil && !HasExited { failure.Throw() }
     }
 
-    private async func StopCoreAsync() Task {
-        var failure = await CaptureFailureAsync(KillAndWaitAsync()).ConfigureAwait(false)
-        let drainFailure = await CaptureFailureAsync(drain.Value).ConfigureAwait(false)
-        failure ??= drainFailure
+    private async func StopAttemptAsync() Task {
+        let failure = await CaptureFailureAsync(KillAndWaitAsync()).ConfigureAwait(false)
+        let disposal = await CaptureFailureAsync(cleanup.Value).ConfigureAwait(false)
+        (failure ?? disposal)?.Throw()
+    }
+
+    private async func DisposeConnectionAsync() Task {
+        var failure = await CaptureFailureAsync(drain.Value).ConfigureAwait(false)
         try { child.Dispose() }
         catch (error Exception) { failure ??= ExceptionDispatchInfo.Capture(error) }
         finally {
             stop.Dispose()
             Observe(Exit)
         }
-        if failure == nil { await engine.ConfigureAwait(false) }
-        else { Observe(engine) }
+        Observe(engine)
         failure?.Throw()
     }
 
@@ -116,17 +144,6 @@ internal class SdkClientConnection {
         let readFailure = await CaptureFailureAsync(input.CompleteAsync().AsTask()).ConfigureAwait(false)
         let writeFailure = await CaptureFailureAsync(output.CompleteAsync().AsTask()).ConfigureAwait(false)
         (readFailure ?? writeFailure)?.Throw()
-    }
-
-    private func CaptureStderr(chunk ReadOnlyMemory[uint8], _ CancellationToken) ValueTask {
-        lock stderrTail {
-            let count = Math.Min(chunk.Length, stderrTail.Length)
-            let keep = Math.Min(stderrLength, stderrTail.Length - count)
-            Array.Copy(stderrTail, stderrLength - keep, stderrTail, 0, keep)
-            chunk.Slice(chunk.Length - count).CopyTo(Memory[uint8](stderrTail, keep, count))
-            stderrLength = keep + count
-        }
-        return default(ValueTask)
     }
 
     shared {

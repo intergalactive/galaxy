@@ -32,6 +32,19 @@ needs a single owner for startup, negotiated metadata, and forced teardown.
   for the owned child, then finishes the separate stderr drain. Unix observes
   exit without reaping first so the PID cannot be reused between the kill
   decision and the signal. Windows observes exit through the process handle.
+  At a kill timeout, keep ownership and reject a replacement start until a
+  later stop retries the kill or confirms exit. The client stays in `error`
+  after failed startup until stopped.
+- On observed child exit, suppress further writes and give stdout a separate
+  five-second drain so already-flushed replies can settle pending calls. If
+  stdout stays open, fail unresolved calls when that drain ends.
+- Buffer startup stderr without a size cap and echo it with a
+  `[galaxy-runtime]` prefix on each line. The 8 KiB tail limit is for
+  readiness-timeout diagnostics, not the startup exit error. Preserve Unix
+  signal exits as `128 + signal`.
+- Treat missing features as no optional capabilities and leave absent
+  configuration or digest unknown. Reject unsupported negotiated encoding
+  and treat a non-integer protocol version as not reported.
 
 ## Alternatives considered
 
@@ -39,18 +52,14 @@ Sending `connect` before starting dispatch could drop an early callback.
 Inferring process exit from stdio EOF would turn launch diagnostics into a
 generic connection error and could misreport a live child.
 
-## Spec gaps and conservative choices
+## Spec gaps
 
-- EOF can precede the process-exit signal. Give exit a 100 ms arbitration
-  window on the SDK clock before reporting a closed startup connection. Keep
-  the last 8 KiB of stderr, preserving line breaks within the diagnostic.
-  Represent Unix signal exits as `128 + signal`.
-- Missing features are treated as no optional capabilities; absent
-  configuration or digest remains unknown. Reject unsupported negotiated
-  encoding and treat a non-integer protocol version as not reported.
-- Start from `error` or `recovering` does not spawn another child. An explicit
-  force-stop resets either state. Force-stop also interrupts a connecting
-  client and resets it after cleanup, even when the kill wait times out.
+- EOF can precede process exit. Wait up to 100 ms on the SDK clock for the
+  exit notification, then probe native process state under the same lock as
+  kill and reap. Report a closed startup connection only if exit is still
+  unconfirmed.
+- Cancellation of a shared `StartAsync()` wait is caller-local. It does not
+  cancel startup for another caller.
 
 ## Consequences
 

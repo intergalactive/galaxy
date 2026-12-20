@@ -129,6 +129,17 @@ internal shared class SdkWindowsStdio {
 
     internal func WaitForExit(process SafeFileHandle) int32 {
         if Wait(process, uint32.MaxValue) != WaitSignaled { Check(0) }
+        return ReadExitCode(process)
+    }
+
+    internal func TryGetExitCode(process SafeFileHandle) int32? {
+        let state = Wait(process, 0)
+        if state == WaitTimedOut { return nil }
+        if state != WaitSignaled { Check(0) }
+        return ReadExitCode(process)
+    }
+
+    private func ReadExitCode(process SafeFileHandle) int32 {
         Check(GetExitCode(process, out let code))
         return unchecked(int32(code))
     }

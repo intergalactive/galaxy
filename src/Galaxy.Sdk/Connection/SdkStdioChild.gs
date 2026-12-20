@@ -21,6 +21,7 @@ internal class SdkStdioChild : ISdkStdioChild {
     public prop Error Stream { get; }
     internal prop StopFailure Exception? -> stopFailure
     public func WatchExit() Task[int32] -> (lifetime ??= SdkChildExit(Id, process)).Completion
+    public func TryGetExitCode() int32? -> lifetime!!.TryGetExitCode()
     public func Kill() { lifetime!!.Kill() }
 
     private init(id int32, input Stream, output Stream, error Stream, process SafeFileHandle?) {

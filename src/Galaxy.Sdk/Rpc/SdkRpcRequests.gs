@@ -25,6 +25,8 @@ internal class SdkRpcRequests {
     private let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?]?
     private let notify Action[string, JsonElement?]?
     private let termination TaskCompletionSource[Exception?] = TaskCompletionSource[Exception?](TaskCreationOptions.RunContinuationsAsynchronously)
+    private let suppressWrites CancellationTokenSource = CancellationTokenSource()
+    private let childExited Func[bool]?
     private let outgoing LinkedList[SdkWireWrite] = LinkedList[SdkWireWrite]()
     private var nextId int64
     private var started bool
@@ -41,7 +43,8 @@ internal class SdkRpcRequests {
                   scheduleCallback Action[Func[Task]]? = nil,
                   logger ILogger? = nil,
                   beforeEnvelopeLookup Action[JsonElement, string]? = nil,
-                  beforeMemberCompare Action[JsonProperty]? = nil, notify Action[string, JsonElement?]? = nil) {
+                  beforeMemberCompare Action[JsonProperty]? = nil, notify Action[string, JsonElement?]? = nil,
+                  childExited Func[bool]? = nil) {
         this.transport = transport
         this.serializeRequest = serializeRequest
         this.serializeCallbackResult = serializeCallbackResult
@@ -51,29 +54,44 @@ internal class SdkRpcRequests {
         timing = logger == nil ? nil : SdkDispatchTiming(logger)
         this.dispatch = dispatch
         this.notify = notify
+        this.childExited = childExited
         Termination = termination.Task
     }
 
     internal let Termination Task[Exception?]
 
+    internal func SuppressWrites() {
+        try { suppressWrites.Cancel() }
+        catch (ObjectDisposedException) { }
+    }
+
     // The connection owner awaits this task and completes its pipes afterwards.
-    internal async func RunAsync(cancellationToken CancellationToken = default(CancellationToken)) Task {
+    internal func RunAsync(cancellationToken CancellationToken = default(CancellationToken)) Task {
         lock gate {
             if started { throw InvalidOperationException("The SDK request engine has already started.") }
             started = true
         }
-        using let stop = CancellationTokenSource()
-        using let stopping = cancellationToken.Register(() -> {
+        let stop = CancellationTokenSource()
+        let writes = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, suppressWrites.Token)
+        let stopping = cancellationToken.Register(() -> {
             let _ = Close(stop, GalaxyProtocolException("The SDK connection was stopped."))
         })
-        try {
-            await RunLoops(stop).ConfigureAwait(false)
-        } finally {
-            ready.Dispose()
-        }
+        return RunAndCloseAsync(stop, writes, stopping)
     }
 
-    private func RunLoops(stop CancellationTokenSource) Task -> Task.WhenAll(ReadLoopAsync(stop), WriteLoopAsync(stop))
+    private async func RunAndCloseAsync(stop CancellationTokenSource, writes CancellationTokenSource,
+                                        stopping CancellationTokenRegistration) Task {
+        let failure = await SdkClientConnection.CaptureFailureAsync(RunLoops(stop, writes.Token)).ConfigureAwait(false)
+        stopping.Dispose()
+        writes.Dispose()
+        stop.Dispose()
+        ready.Dispose()
+        suppressWrites.Dispose()
+        failure?.Throw()
+    }
+
+    private func RunLoops(stop CancellationTokenSource, writeToken CancellationToken) Task ->
+        Task.WhenAll(ReadLoopAsync(stop), WriteLoopAsync(stop, writeToken))
 
     internal async func CallAsync(method string, parameters JsonElement?, token CancellationToken) Task[JsonElement] {
         token.ThrowIfCancellationRequested()
@@ -82,6 +100,7 @@ internal class SdkRpcRequests {
         var call PendingSdkRequest
         lock gate {
             if let error = closed { throw error }
+            if suppressWrites.IsCancellationRequested { throw GalaxyProtocolException("The SDK connection no longer accepts writes.") }
             if !started { throw InvalidOperationException("The SDK request engine is not running.") }
             if nextId == int64.MaxValue { throw InvalidOperationException("SDK request IDs exhausted.") }
             nextId += 1L
@@ -173,20 +192,28 @@ internal class SdkRpcRequests {
         return true
     }
 
-    private async func WriteLoopAsync(stop CancellationTokenSource) Task {
-        try {
-            await WriteFramesAsync(stop).ConfigureAwait(false)
-        } catch (ex Exception) {
-            if !Close(stop, ex) && (ex is IOException || ex is ObjectDisposedException || ex is OperationCanceledException) {
-                return
-            }
-            rethrow
-        }
+    private async func WriteLoopAsync(stop CancellationTokenSource, token CancellationToken) Task {
+        let failure = await SdkClientConnection.CaptureFailureAsync(WriteFramesAsync(stop, token)).ConfigureAwait(false)
+        if failure == nil { return }
+        let ex = failure.SourceException
+        let outputLost = ex is IOException || ex is ObjectDisposedException || ex is OperationCanceledException
+        if outputLost && KeepReadingAfterWriteLoss() { return }
+        if !Close(stop, ex) && outputLost { return }
+        failure.Throw()
     }
 
-    private async func WriteFramesAsync(stop CancellationTokenSource) Task {
+    private func KeepReadingAfterWriteLoss() bool {
+        if suppressWrites.IsCancellationRequested { return true }
+        if childExited?.Invoke() == true {
+            SuppressWrites()
+            return true
+        }
+        return false
+    }
+
+    private async func WriteFramesAsync(stop CancellationTokenSource, token CancellationToken) Task {
         for {
-            await ready.WaitAsync(stop.Token).ConfigureAwait(false)
+            await ready.WaitAsync(token).ConfigureAwait(false)
             var work SdkWireWrite
             lock gate {
                 if closed != nil { return }
@@ -225,9 +252,10 @@ internal class SdkRpcRequests {
                     if write.Request != nil { call.Admitted = true }
                 }
             }
-            stop.Token.ThrowIfCancellationRequested()
-            let flush = await transport.WriteFrameAsync(frame, stop.Token).ConfigureAwait(false)
+            token.ThrowIfCancellationRequested()
+            let flush = await transport.WriteFrameAsync(frame, token).ConfigureAwait(false)
             if flush.IsCompleted || flush.IsCanceled {
+                if KeepReadingAfterWriteLoss() { return }
                 let error = GalaxyProtocolException("The SDK request output closed.")
                 if Close(stop, error) { throw error }
                 return

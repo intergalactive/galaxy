@@ -19,6 +19,7 @@ public class GalaxyClient {
     private let spawn Func[ISdkStdioChild]
     private let dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?]?
     private let notify Action[string, JsonElement?]?
+    private let stderrEcho Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]?
     private let registrations IReadOnlyList[SdkConnectionRegistration]
     private let gate object = Object()
     private let recoveryGate object = Object()
@@ -30,6 +31,8 @@ public class GalaxyClient {
     private var starting SdkStartAttempt?
     private var stopping SdkStopAttempt?
     private var connected SdkClientConnection?
+    private var owned SdkClientConnection?
+    private var losing bool
     private var metadata SdkHandshakeResult?
     private var loggedDigestMismatch int32
 
@@ -60,7 +63,8 @@ public class GalaxyClient {
                   logger ILogger? = nil, spawn Func[ISdkStdioChild]? = nil,
                   dispatch Func[string, JsonElement?, CancellationToken, Task[JsonElement]?]? = nil,
                   notify Action[string, JsonElement?]? = nil,
-                  registrations IReadOnlyList[SdkConnectionRegistration]? = nil) {
+                  registrations IReadOnlyList[SdkConnectionRegistration]? = nil,
+                  stderrEcho Func[ReadOnlyMemory[uint8], CancellationToken, ValueTask]? = nil) {
         configuration = ClientConfiguration.Validate(options)
         identity = ClientIdentity.FromOptions(configuration.Options)
         this.clock = clock ?? throw ArgumentNullException("clock")
@@ -69,6 +73,7 @@ public class GalaxyClient {
         this.spawn = spawn ?? (() -> SpawnStdio(logger))
         this.dispatch = dispatch
         this.notify = notify
+        this.stderrEcho = stderrEcho
         this.registrations = registrations ?? Array.Empty[SdkConnectionRegistration]()
     }
 
@@ -79,9 +84,9 @@ public class GalaxyClient {
             if let existing = starting { return WaitForCaller(existing.Completion.Task, cancellationToken) }
             if cancellationToken.IsCancellationRequested { return Task.FromCanceled(cancellationToken) }
             if state == GalaxyClientState.Connected {
-                return activeEpoch != 0 ? Task.CompletedTask : Task.FromException(SdkErrorMessages.InitializationInterrupted())
+                return !losing && activeEpoch != 0 ? Task.CompletedTask : Task.FromException(SdkErrorMessages.InitializationInterrupted())
             }
-            if state != GalaxyClientState.Disconnected {
+            if state != GalaxyClientState.Disconnected || owned != nil {
                 return Task.FromException(InvalidOperationException("The SDK client cannot start in state $state."))
             }
             generation += 1
@@ -125,7 +130,7 @@ public class GalaxyClient {
         try {
             return SdkClientConnection(child, Connection.Framing, clock, logger,
                 (method, parameters, token) -> Dispatch(attempt.Epoch, method, parameters, token),
-                (method, parameters) -> Notify(attempt.Epoch, method, parameters))
+                (method, parameters) -> Notify(attempt.Epoch, method, parameters), stderrEcho)
         } catch (Exception) {
             child.Dispose()
             rethrow
@@ -162,6 +167,7 @@ public class GalaxyClient {
             if stopping != nil { throw SdkErrorMessages.InitializationInterrupted() }
             if candidate.StartupInterrupted { return false }
             connected = candidate
+            owned = candidate
             metadata = negotiated
             state = GalaxyClientState.Connected
             starting = nil
@@ -178,6 +184,7 @@ public class GalaxyClient {
             attempt.CleanupError = failure?.SourceException
         }
         lock gate {
+            if candidate != nil && !candidate.HasExited { owned = candidate }
             starting = nil
             state = GalaxyClientState.Error
             let _ = attempt.Completion.TrySetException(stopping == nil ? error : SdkErrorMessages.InitializationInterrupted())
@@ -199,7 +206,7 @@ public class GalaxyClient {
     private func BeginLoss(attempt SdkStartAttempt) bool {
         lock gate {
             if stopping != nil || activeEpoch != attempt.Epoch { return false }
-            activeEpoch = 0
+            losing = true
             return true
         }
     }
@@ -207,7 +214,10 @@ public class GalaxyClient {
     private async func MonitorConnectionAsync(candidate SdkClientConnection, attempt SdkStartAttempt) Task {
         let cause = await ReadLossAsync(candidate).ConfigureAwait(false)
         if !BeginLoss(attempt) { return }
+        let exited = candidate.HasExited
+        if exited { candidate.Rpc.SuppressWrites() }
         CancelInitialization(attempt.Lifetime)
+        if exited { await candidate.DrainOutputAtExitAsync().ConfigureAwait(false) }
         let failure = await SdkClientConnection.CaptureFailureAsync(candidate.StopAsync()).ConfigureAwait(false)
         PublishLoss(candidate, attempt, cause ?? failure?.SourceException)
     }
@@ -217,7 +227,10 @@ public class GalaxyClient {
         lock gate {
             if stopping != nil || !Object.ReferenceEquals(connected, candidate) { return }
             connected = nil
-            state = supervisor != nil ? GalaxyClientState.Recovering :
+            if candidate.HasExited { owned = nil }
+            activeEpoch = 0
+            losing = false
+            state = owned != nil ? GalaxyClientState.Error : supervisor != nil ? GalaxyClientState.Recovering :
                 (cause == nil ? GalaxyClientState.Disconnected : GalaxyClientState.Error)
         }
         if supervisor != nil {
@@ -242,7 +255,7 @@ public class GalaxyClient {
             stopping = stop
             activeEpoch = 0
             source = lifetime
-            candidate = connected
+            candidate = owned
             attempt = starting
         }
         stop.Worker = ForceStopCoreAsync(stop.Completion, candidate, attempt, source)
@@ -277,9 +290,11 @@ public class GalaxyClient {
     private func CompleteStop(completion TaskCompletionSource[bool], failure Exception?) {
         lock gate {
             connected = nil
+            if owned?.HasExited == true { owned = nil }
             metadata = nil
             lifetime = nil
-            state = GalaxyClientState.Disconnected
+            losing = false
+            state = owned == nil ? GalaxyClientState.Disconnected : GalaxyClientState.Error
             stopping = nil
             if failure == nil { let _ = completion.TrySetResult(true) }
             else { let _ = completion.TrySetException(failure) }
@@ -311,7 +326,7 @@ public class GalaxyClient {
 
     private func ActiveRpc(feature string?) SdkRpcRequests {
         lock gate {
-            if stopping != nil || activeEpoch == 0 || state != GalaxyClientState.Connected {
+            if stopping != nil || losing || activeEpoch == 0 || state != GalaxyClientState.Connected {
                 throw InvalidOperationException("The SDK client is not connected.")
             }
             if feature != nil { RequireFeature(metadata!!.Features, feature) }

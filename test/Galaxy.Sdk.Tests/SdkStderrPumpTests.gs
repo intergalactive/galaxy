@@ -1,9 +1,11 @@
 package Galaxy.Sdk.Tests
 
+import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import Galaxy.Sdk
 import Microsoft.Extensions.Logging
 import System
+import System.Globalization
 import System.IO
 import System.IO.Pipelines
 import System.Linq
@@ -22,51 +24,124 @@ public class SdkStderrPumpTests {
         let eof = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         using let captured = SemaphoreSlim(0)
         using let echoed = MemoryStream()
-        let diagnostics = SdkStderrDiagnostics(nil)
-        let pump = SdkStderrPump(pipe.Reader.AsStream(), (chunk, _) -> {
+        let diagnostics = SdkStderrDiagnostics((chunk, _) -> {
             echoed.Write(chunk.Span)
             let _ = entered.TrySetResult(true)
             return ValueTask(release.Task)
-        }, ManualTimeProvider(), capture: chunk -> {
-            let retained = diagnostics.Capture(chunk)
-            let _ = captured.Release()
-            return retained
-        }, completeCapture: () -> {
-            let retained = diagnostics.CompleteCapture()
-            let _ = eof.TrySetResult(true)
-            return retained
         })
-        let accepted = []string{"in progress\n", "queued 1\n", "queued 2\n", "queued 3\n", "queued 4\n"}
-        let overflow = []string{"dropped 1\n", "dropped 2"}
-        let delivered = String.Concat(accepted)
+        let pump = SdkStderrPump(pipe.Reader.AsStream(), diagnostics.EchoAsync, ManualTimeProvider(), capture: chunk -> {
+            diagnostics.Capture(chunk)
+            let _ = captured.Release()
+        }, completeCapture: () -> {
+            diagnostics.CompleteCapture()
+            let _ = eof.TrySetResult(true)
+        }, echoDropped: diagnostics.EchoDroppedAsync, completeEcho: diagnostics.CompleteEchoAsync)
+        let first = "start\n"
+        let input = []string{first, "q"}.Concat(Enumerable.Repeat(String('b', 8192), 8))
+            .Concat(Enumerable.Repeat(String('z', 8192), 119)).Append(String('z', 8185)).ToArray()
         try {
             try {
-                for chunk in accepted.Concat(overflow) {
+                for chunk in input {
                     let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(chunk)).AsTask().WaitAsync(timeout)
                     // Keep writes in separate reads, and block echo before filling the queue.
                     Assert.True(await captured.WaitAsync(timeout))
-                    if chunk == accepted[0] { await entered.Task.WaitAsync(timeout) }
+                    if chunk == first { await entered.Task.WaitAsync(timeout) }
                 }
             } finally { pipe.Writer.Complete() }
             // Writer completion alone would let the pump race echo while processing its last reads.
             await eof.Task.WaitAsync(timeout)
-            Assert.Equal(delivered + String.Concat(overflow), diagnostics.Read())
-            Assert.Equal[int64?](int64(Encoding.UTF8.GetByteCount(delivered + String.Concat(overflow))), pump.BytesAtEof)
+            let raw = String.Concat(input)
+            Assert.Equal(raw, diagnostics.Read())
+            Assert.Equal(String('z', 8192), diagnostics.Read(tailOnly: true))
+            Assert.Equal[int64?](int64(Encoding.UTF8.GetByteCount(raw)), pump.BytesAtEof)
         } finally {
             let _ = release.TrySetResult(true)
             await pump.FinishAtExitAsync().WaitAsync(timeout)
         }
-        Assert.Equal(delivered, Encoding.UTF8.GetString(echoed.ToArray()))
+        let dropped = 1024 * 1024 - first.Length - 64 * 1024
+        let marker = InterfaceStrings.Format(StringKeys.S16_031,
+            []StringSlot{StringSlot("n", dropped.ToString(CultureInfo.InvariantCulture))})
+        Assert.Equal("[galaxy-runtime] " + first + "[galaxy-runtime] q" + String('b', 65535) + "\n" + marker + "\n",
+            Encoding.UTF8.GetString(echoed.ToArray()))
+    }
+
+    @Theory
+    @InlineData("secret", "sec", "ret\n", "[redacted]\n[galaxy-runtime] 1 bytes of runtime stderr were dropped\n")
+    @InlineData("runtime", "runt", "ime\n", "[redacted]\n[galaxy-[redacted]] 1 bytes of [redacted] stderr were dropped\n")
+    @InlineData("top\nsecret", "top\n", "secret\ntop\n",
+        "[redacted]\n[galaxy-runtime] top\n[galaxy-runtime] 1 bytes of runtime stderr were dropped\n")
+    public async func EchoRedactsTokenFragmentsAndTheMarkerAfterADrop(
+        token string, beforeDrop string, afterDrop string, expectedSuffix string) Task {
+        let timeout = TimeSpan.FromSeconds(15)
+        let firstEntered = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let firstRelease = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let queuedEntered = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let queuedRelease = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let atSuffix = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let eof = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        using let echoed = MemoryStream()
+        let diagnostics = SdkStderrDiagnostics((chunk, _) -> {
+            let first = echoed.Length == 0
+            echoed.Write(chunk.Span)
+            if first {
+                let _ = firstEntered.TrySetResult(true)
+                return ValueTask(firstRelease.Task)
+            }
+            if queuedEntered.TrySetResult(true) { return ValueTask(queuedRelease.Task) }
+            return ValueTask.CompletedTask
+        }, connectionToken: token)
+        let chunks = []string{"start\n"}.Concat(Enumerable.Repeat(String('q', 8192), 7))
+            .Concat([]string{String('q', 8192 - beforeDrop.Length) + beforeDrop, "!", afterDrop}).ToArray()
+        let input = ScriptedStderrInput(chunks, i -> {
+            if i == 1 { return firstEntered.Task.WaitAsync(timeout) }
+            if i == chunks.Length - 1 {
+                let _ = atSuffix.TrySetResult(true)
+                return queuedEntered.Task.WaitAsync(timeout)
+            }
+            return Task.CompletedTask
+        })
+        let pump = SdkStderrPump(input, diagnostics.EchoAsync, ManualTimeProvider(), capture: diagnostics.Capture,
+            completeCapture: () -> {
+                diagnostics.CompleteCapture()
+                let _ = eof.TrySetResult(true)
+            }, echoDropped: diagnostics.EchoDroppedAsync, completeEcho: diagnostics.CompleteEchoAsync)
+        try {
+            await atSuffix.Task.WaitAsync(timeout)
+            let _ = firstRelease.TrySetResult(true)
+            await eof.Task.WaitAsync(timeout)
+        } finally {
+            let _ = firstRelease.TrySetResult(true)
+            let _ = queuedRelease.TrySetResult(true)
+            await pump.FinishAtExitAsync().WaitAsync(timeout)
+        }
+        Assert.EndsWith(String('q', 65536 - beforeDrop.Length) + expectedSuffix,
+            Encoding.UTF8.GetString(echoed.ToArray()), StringComparison.Ordinal)
+        Assert.EndsWith((beforeDrop + "!" + afterDrop).TrimEnd('\n'), diagnostics.Read(), StringComparison.Ordinal)
+    }
+
+    @Theory
+    @InlineData("runtime", "message\nrunt", "[galaxy-[redacted]] message\n[galaxy-[redacted]] runt")
+    @InlineData("top\nsecret", "message\ntop\nse", "[galaxy-runtime] message\n[galaxy-runtime] top\n[galaxy-runtime] se")
+    public async func EchoFlushesAnIncompleteTokenAtEof(token string, message string, expected string) Task {
+        using let echoed = MemoryStream()
+        let diagnostics = SdkStderrDiagnostics((chunk, cancellation) -> echoed.WriteAsync(chunk, cancellation),
+            connectionToken: token)
+        let input = MemoryStream(Encoding.UTF8.GetBytes(message))
+        let pump = SdkStderrPump(input, diagnostics.EchoAsync, ManualTimeProvider(), capture: diagnostics.Capture,
+            completeCapture: diagnostics.CompleteCapture, completeEcho: diagnostics.CompleteEchoAsync)
+        await pump.FinishAtExitAsync().WaitAsync(TimeSpan.FromSeconds(15))
+        Assert.Equal(expected, Encoding.UTF8.GetString(echoed.ToArray()))
+        Assert.Equal(message, diagnostics.Read())
     }
 
     @Fact
     public func ReadinessReleasesStartupHistoryAndKeepsTheLastEightKiB() {
         let diagnostics = SdkStderrDiagnostics(nil)
         let startup = "discarded" + String('a', 8192)
-        let _ = diagnostics.Capture(Encoding.UTF8.GetBytes(startup).AsMemory())
+        diagnostics.Capture(Encoding.UTF8.GetBytes(startup).AsMemory())
         Assert.Equal(startup, diagnostics.Read())
         diagnostics.KeepTailOnly()
-        let _ = diagnostics.Capture(Encoding.UTF8.GetBytes("latest").AsMemory())
+        diagnostics.Capture(Encoding.UTF8.GetBytes("latest").AsMemory())
         Assert.Equal(String('a', 8192 - 6) + "latest", diagnostics.Read())
     }
 
@@ -269,6 +344,25 @@ public class SdkStderrPumpTests {
             await waiting
         }
         finally { let _ = ended.TrySetResult(true) }
+    }
+}
+
+internal class ScriptedStderrInput : MemoryStream {
+    private let chunks []string
+    private let beforeRead Func[int32, Task]
+    private var next int32
+
+    internal init(chunks []string, beforeRead Func[int32, Task]) {
+        this.chunks = chunks
+        this.beforeRead = beforeRead
+    }
+
+    public override async func ReadAsync(buffer []uint8, offset int32, count int32, token CancellationToken) Task[int32] {
+        if next == chunks.Length { return 0 }
+        await beforeRead.Invoke(next).WaitAsync(token)
+        let written = Encoding.UTF8.GetBytes(chunks[next], 0, chunks[next].Length, buffer, offset)
+        next += 1
+        return written
     }
 }
 

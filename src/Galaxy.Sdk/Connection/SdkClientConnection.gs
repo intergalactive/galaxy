@@ -52,7 +52,7 @@ internal class SdkClientConnection {
         diagnostics = SdkStderrDiagnostics(echo, tailOnly: child == nil, connectionToken: connectionToken)
         if child != nil {
             let pump = SdkStderrPump(child.TakeError(), diagnostics.EchoAsync, clock, logger, diagnostics.Capture,
-                diagnostics.CompleteCapture)
+                diagnostics.CompleteCapture, diagnostics.EchoDroppedAsync, diagnostics.CompleteEchoAsync)
             stderr = pump
             drain = Lazy[Task](pump.FinishAtExitAsync)
             exitSignal = SdkChildExitSignal(clock)

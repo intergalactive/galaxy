@@ -13,6 +13,8 @@ import System.Text.RegularExpressions
 import System.Threading
 import System.Threading.Tasks
 
+internal data class PreparedHandshake(Result ConnectResult, Client ConnectedClient)
+
 internal shared class Handshake {
     internal const Method string = "connect"
     private let versionLike Regex = Regex("\\A[0-9]+(?:\\.[0-9]+)+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?\\z",
@@ -25,7 +27,7 @@ internal shared class Handshake {
 
     internal func RequestsOptIn(args JsonElement) bool -> Member(args, "experimental").ValueKind == JsonValueKind.True
 
-    internal func Connect(connection ConnectionScope, args JsonElement, token CancellationToken) ConnectResult {
+    internal func Connect(connection ConnectionScope, args JsonElement, token CancellationToken) PreparedHandshake {
         token.ThrowIfCancellationRequested()
         if !(args.ValueKind is JsonValueKind.Object or JsonValueKind.Undefined or JsonValueKind.Null) {
             throw InvalidParams()
@@ -46,8 +48,9 @@ internal shared class Handshake {
         let engine = connection.Engine
         let config = DescribeLaunch(engine)
         token.ThrowIfCancellationRequested()
-        connection.RecordHandshakeClient(identity, kinds, purpose, RequestsOptIn(args))
-        return ConnectResult{
+        let client = ConnectedClient(identity, Array.IndexOf(kinds, "client") >= 0, purpose,
+            RequestsOptIn(args), Array.AsReadOnly(kinds))
+        return PreparedHandshake(ConnectResult{
             Ok: true,
             ProtocolVersion: ContractInfo.ProtocolVersion,
             Version: BuildIdentity.Version,
@@ -56,7 +59,7 @@ internal shared class Handshake {
             Framing: ConnectFraming(connection.WireFraming),
             ContractDigest: engine.Queries!!.BundleDigest,
             RuntimeConfiguration: config
-        }
+        }, client)
     }
 
     private func DescribeLaunch(engine EngineScope) RuntimeConfiguration {

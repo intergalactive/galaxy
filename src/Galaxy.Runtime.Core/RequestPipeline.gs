@@ -34,7 +34,7 @@ internal class RequestDispatch {
     private let postWork List[Func[CancellationToken, Task]] = List[Func[CancellationToken, Task]]()
     private let preserveResultBytes bool
     private var sealedDispatch bool
-    internal prop HandshakeReply ConnectResult?
+    internal prop HandshakeReply PreparedHandshake?
     internal prop SessionLease AdmissionLease?
 
     internal init(preserveResultBytes bool = false) {
@@ -67,7 +67,7 @@ internal class RequestDispatch {
     }
 
     internal func CompleteAsync(connection ConnectionScope, request JsonRpcMessage, result JsonElement, error RequestErrorEnvelope?,
-                                publish Func[ReadOnlyMemory[uint8], IReadOnlyList[ReadOnlyMemory[uint8]]?, bool, bool],
+                                publish Func[ReadOnlyMemory[uint8], IReadOnlyList[ReadOnlyMemory[uint8]]?, ConnectedClient?, bool],
                                 token CancellationToken) Task {
         lock gate { sealedDispatch = true }
         var enqueued bool
@@ -75,12 +75,14 @@ internal class RequestDispatch {
         if error == nil && handshake != nil {
             lock connection.HandshakeReplyGate {
                 let router = connection.Engine.Router
-                handshake.Features = List[string](if connection.HasExperimentalOptIn { router.Features } else { router.StableFeatures })
-                let response = JsonSerializer.SerializeToElement(handshake, RpcJsonContext.Default.ConnectResult)
-                enqueued = publish(WriteResponse(request, response, nil), notifications, true)
+                handshake.Result.Features = List[string](if connection.HasExperimentalOptIn || handshake.Client.Experimental {
+                    router.Features
+                } else { router.StableFeatures })
+                let response = JsonSerializer.SerializeToElement(handshake.Result, RpcJsonContext.Default.ConnectResult)
+                enqueued = publish(WriteResponse(request, response, nil), notifications, handshake.Client)
             }
         } else {
-            enqueued = publish(WriteResponse(request, result, error), error == nil ? notifications : nil, false)
+            enqueued = publish(WriteResponse(request, result, error), error == nil ? notifications : nil, nil)
         }
         if !enqueued || error != nil { return Task.CompletedTask }
         return RunPostWorkAsync(token)
@@ -212,6 +214,9 @@ internal class RequestPipeline {
 
     internal func QueueCallback(connection ConnectionScope, method string, args JsonElement, sessionId string?,
                                 token CancellationToken, target SessionAttachment? = nil) (bool, Task[CallbackReply]) {
+        if !connection.PassesTokenGate {
+            throw StructuredRequestException(RequestAdmission.AuthenticationRequired())
+        }
         let route = engine.Router.FindOutboundRequest(method)
         if route == nil {
             throw StructuredRequestException(RequestAdmission.Unhandled(method))
@@ -308,6 +313,7 @@ internal class RequestPipeline {
            !connection.IsOpen() || connection.Tasks.IsShuttingDown {
             throw RequestRejectedException(RequestStage.Admission, RequestAdmission.Inactive(connection.ConnectionId))
         }
+        Reject(RequestStage.Admission, RequestAdmission.CheckToken(connection, request))
         Reject(RequestStage.Admission, hooks.TokenGate?.Invoke(connection, request))
         if method == ServerShutdown.Method {
             Reject(RequestStage.Admission, RequestAdmission.CheckShutdownCaller(connection))

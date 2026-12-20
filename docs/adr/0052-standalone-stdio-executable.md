@@ -80,7 +80,9 @@ initialization and miss Darwin's per-process ceiling.
   protocol error frame, not a second stderr diagnostic. Exit 0 if teardown
   succeeds. A write failure or a connection that does not drain still fails
   the transport.
-- Ungated stdio accepts `runtime.shutdown` before `connect`; admission before the handshake remains open in [#152](https://github.com/intergalactive/galaxy/issues/152).
+- Ungated stdio accepts `runtime.shutdown` before `connect`, as decided in
+  [#152](https://github.com/intergalactive/galaxy/issues/152) and documented
+  in [ADR-0058](0058-connection-token-admission.md).
 - The full-pipe regression is Linux-only: the fixture cannot reliably establish a pending synchronous inherited-pipe write on Windows without changing the handle.
 
 ## Consequences

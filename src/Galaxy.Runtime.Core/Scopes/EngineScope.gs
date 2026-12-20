@@ -36,6 +36,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let Requests RequestPipeline
     internal let Shutdown ServerShutdown
     internal let Queries ServerQueries?
+    internal let Token ConnectionToken?
     private var requestShutdown int32 = 0
     internal prop ShutdownPhase RequestShutdownPhase -> RequestShutdownPhase(Volatile.Read(in requestShutdown))
     internal prop Features IReadOnlyList[string] -> Router.Features
@@ -75,7 +76,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                   captureHostLogs bool, requestHooks RequestPipelineHooks?, queries ServerQueries?,
                   environment EnvironmentSnapshot?, runtimeInstanceId Guid, hostLogging StagedHostLogging?,
                   settingsResolution SettingsResolution, runtimeSettings SettingsSnapshot,
-                  policySources ImmutableArray[(string?, string)]) {
+                  policySources ImmutableArray[(string?, string)], connectionToken string?) {
         Process = process
         SetLaunchConfiguration(launch)
         RuntimeInstanceId = runtimeInstanceId
@@ -97,6 +98,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         Clock = clock
         Router = router
         Queries = queries
+        Token = if connectionToken != nil && connectionToken.Length > 0 { ConnectionToken(connectionToken) } else { nil }
         Requests = RequestPipeline(this, requestHooks ?? RequestPipelineHooks())
         Shutdown = ServerShutdown(this)
         HostId = hosts.Allocate(this)
@@ -139,8 +141,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     internal func OpenConnection(authenticated bool = false, extension bool = false,
-        transport ConnectionTransport = ConnectionTransport.Tcp, supervisedHost bool = false,
-        tokenRequired bool = false) ConnectionScope {
+        transport ConnectionTransport = ConnectionTransport.Tcp, supervisedHost bool = false) ConnectionScope {
         if supervisedHost && (transport != ConnectionTransport.InProcess || extension) {
             throw ArgumentException("Only a non-extension in-process connection can belong to a supervised host.", "transport")
         }
@@ -148,7 +149,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             if closed {
                 throw ObjectDisposedException("EngineScope")
             }
-            let connection = Process.OpenConnection(this, authenticated, extension, transport, supervisedHost, tokenRequired)
+            let connection = Process.OpenConnection(this, authenticated, extension, transport, supervisedHost)
             Connections.Add(connection)
             return connection
         }

@@ -12,17 +12,23 @@ public sealed class StandaloneRuntime {
     private let process ProcessScope
     private let clock TimeProvider
     private let stderr TextWriter
+    private let connectionToken string?
 
-    public init(process ProcessScope, clock TimeProvider, stderr TextWriter) {
+    public convenience init(process ProcessScope, clock TimeProvider, stderr TextWriter) {
+        init(process, clock, stderr, nil)
+    }
+
+    public init(process ProcessScope, clock TimeProvider, stderr TextWriter, connectionToken string?) {
         this.process = process
         this.clock = clock
         this.stderr = stderr
+        this.connectionToken = connectionToken
     }
 
     public func HostStartWithOptions(argv ReadOnlyMemory[uint8], fileLogging bool) uint32 ->
         EmbeddedHostStart.Start(process, argv, nil,
             ProcessOptions | (if fileLogging { EmbeddedHostStart.FileLoggingOption } else { 0U }),
-            stderr, EnvironmentKnobRegistry.Process, clock, standalone: true)
+            stderr, EnvironmentKnobRegistry.Process, clock, standalone: true, connectionToken: connectionToken)
 
     public func ConnectionOpenTracked(serverId uint32, framing FramingKind, deliver Action[ReadOnlyMemory[uint8]],
                                       replyFlushed Action[int64], inputEnded Action, completed Action) uint32 {

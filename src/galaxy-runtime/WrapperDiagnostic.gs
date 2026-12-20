@@ -128,8 +128,8 @@ internal shared class WrapperCommand {
         }
 
         let knobs = EnvironmentKnobRegistry.Process
-        // Stdio never authenticates with the TCP token; do not retain it in the runtime environment.
-        try { let _ = knobs.TakeConnectionToken() }
+        var connectionToken string?
+        try { connectionToken = knobs.TakeConnectionToken() }
         catch (Exception) { return Report(WrapperDiagnostic("S01-008"), stderr) }
         if let directory = plan.WorkingDirectory {
             try { Directory.SetCurrentDirectory(directory) }
@@ -140,7 +140,7 @@ internal shared class WrapperCommand {
         catch (Exception) { return Report(WrapperDiagnostic("S01-021"), stderr) }
         using let installed = signals
         using let clock = WrapperProbe.CreateClock()
-        let runtime = StandaloneRuntime(RuntimeHost.Process, clock.Clock, stderr ?? Console.Error)
+        let runtime = StandaloneRuntime(RuntimeHost.Process, clock.Clock, stderr ?? Console.Error, connectionToken)
         let serverId = WrapperProbe.StartHost(runtime, Encoding.UTF8.GetBytes(plan.ArgvJson), knobs.ReadRuntimeProcessFileLogging())
         if serverId == 0U { return Report(WrapperDiagnostic("S01-008"), stderr) }
         WrapperProbe.HostStarted(RuntimeHost.Process, serverId)

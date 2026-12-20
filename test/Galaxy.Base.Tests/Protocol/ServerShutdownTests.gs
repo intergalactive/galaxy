@@ -6,8 +6,10 @@ import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import Galaxy.Contracts
 import Galaxy.Runtime.Core
+import Galaxy.Testing.Common
 import System
 import System.Collections.Concurrent
+import System.Collections.Generic
 import System.IO
 import System.IO.Pipelines
 import System.Text
@@ -863,9 +865,19 @@ public class ServerShutdownTests {
         let host = RecordingHost()
         host.ReleasePreparation.SetResult()
         let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
-        using let stderr = StringWriter()
-        Assert.True(process.Logging.TryRegisterStderr(stderr))
-        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        let warning = Signal()
+        using let stderr = ActionWriter((line string) -> {
+            if line.Contains("[WARNING] Shutdown work ended.", StringComparison.Ordinal) { let _ = warning.TrySetResult() }
+        })
+        using let temp = TestTempDirectory("shutdown-fence")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let argv = ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(JsonSerializer.Serialize([]string{"--data-dir=$data", "--log-level=warn"})))
+        let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), clock)
+        let id = EmbeddedHostStart.Start(process, argv, nil, 0U, stderr, knobs, clock)
+        Assert.NotEqual(0U, id)
+        using let engine = process.FindServer(id)!!
+        Assert.NotNull(engine.OwnedStderr)
+        Assert.False(engine.LaunchConfiguration.FileLoggingEnabled)
         let disposing = Signal()
         let cancelled = Signal()
         let release = Signal()
@@ -891,6 +903,7 @@ public class ServerShutdownTests {
                 Assert.False(cancelled.Task.IsCompleted)
                 clock.Advance(TimeSpan.FromSeconds(1))
                 await cancelled.Task.WaitAsync(watchdog)
+                await clock.WaitForDrainTimersAsync(watchdog)
                 Assert.False(shutdown.IsCompleted)
                 clock.Advance(TimeSpan.FromSeconds(5))
             }
@@ -898,8 +911,13 @@ public class ServerShutdownTests {
             Assert.False(await shutdown.WaitAsync(watchdog))
             Assert.False(attempt.Stopped.IsCompleted)
 
+            let retryWaiting = Signal()
+            engine.Shutdown.OnSelectionWait = pending -> {
+                if Object.ReferenceEquals(pending, attempt.Stopped) { let _ = retryWaiting.TrySetResult() }
+            }
             let retry = process.ServerShutdownAsync(engine.ServerId)
             await clock.WaitForDeadlineAsync(watchdog)
+            await retryWaiting.Task.WaitAsync(watchdog)
             clock.Advance(TimeSpan.FromSeconds(29))
             Assert.False(retry.IsCompleted)
             clock.Advance(TimeSpan.FromSeconds(1))
@@ -912,10 +930,13 @@ public class ServerShutdownTests {
             Assert.True(await process.HostShutdownAsync(engine.ServerId).WaitAsync(watchdog))
             Assert.False(attempt.Completion.IsCompleted)
             Assert.Equal([]string{"prepare", "finalize"}, host.Calls.ToArray())
+            Assert.False(warning.Task.IsCompleted)
+            Assert.True(process.Logging.TryRegisterStderr(TextWriter.Null))
 
             release.SetResult()
             let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> attempt.Completion.WaitAsync(watchdog))
             await attempt.Stopped.WaitAsync(watchdog)
+            await warning.Task.WaitAsync(watchdog)
             Assert.False(laterDisposal.Task.IsCompleted)
             Assert.Equal([]string{"prepare", "finalize"}, host.Calls.ToArray())
             Assert.False(await shutdown)
@@ -924,7 +945,6 @@ public class ServerShutdownTests {
             let _ = release.TrySetResult()
             await process.Logging.StopStderrAsync().WaitAsync(watchdog)
         }
-        Assert.Contains("[WARNING] Shutdown work ended.", stderr.ToString())
     }
 
     @Fact
@@ -1428,12 +1448,16 @@ public class ServerShutdownTests {
         private var timestamp int64
         internal let TimerCreated TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         private let armed Channel[bool] = Channel.CreateUnbounded[bool]()
+        private let drainArmed Channel[bool] = Channel.CreateUnbounded[bool]()
 
-        private class ObservedTimer(timer ITimer, armed ChannelWriter[bool]) : ITimer {
+        private class ObservedTimer(timer ITimer, armed ChannelWriter[bool], drainArmed ChannelWriter[bool]) : ITimer {
             public func Change(dueTime TimeSpan, period TimeSpan) bool {
                 let changed = timer.Change(dueTime, period)
                 if changed && dueTime == TimeSpan.FromSeconds(30) {
                     let _ = armed.TryWrite(true)
+                }
+                if changed && dueTime == TimeSpan.FromSeconds(5) {
+                    let _ = drainArmed.TryWrite(true)
                 }
                 return changed
             }
@@ -1443,6 +1467,12 @@ public class ServerShutdownTests {
         }
 
         internal func WaitForDeadlineAsync(timeout TimeSpan) Task -> armed.Reader.ReadAsync().AsTask().WaitAsync(timeout)
+
+        internal async func WaitForDrainTimersAsync(timeout TimeSpan) Task {
+            // The attempt's cleanup cutoff and the caller's separate drain wait both start at t=30.
+            let _ = await drainArmed.Reader.ReadAsync().AsTask().WaitAsync(timeout)
+            let _ = await drainArmed.Reader.ReadAsync().AsTask().WaitAsync(timeout)
+        }
 
         internal func Advance(amount TimeSpan) {
             // Make the entire jump visible before waking any timer continuations.
@@ -1457,7 +1487,7 @@ public class ServerShutdownTests {
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
             let timer = inner.CreateTimer(callback, state, dueTime, period)
             let _ = TimerCreated.TrySetResult()
-            return ObservedTimer(timer, armed.Writer)
+            return ObservedTimer(timer, armed.Writer, drainArmed.Writer)
         }
     }
 }

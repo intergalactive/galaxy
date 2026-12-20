@@ -15,6 +15,8 @@ internal class StderrLogSink(dispatcher StderrDispatcher, dropped Action) {
     internal let Drained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
     internal func TryOffer(line string) bool -> dispatcher.TryOffer(line, dropped, this)
+    // Late diagnostics share the writer but are independent of this host's normal log drain.
+    internal func TryOfferDiagnostic(line string) bool -> dispatcher.TryOffer(line, dropped)
     internal func StopAsync() Task -> dispatcher.Stop(this)
 }
 

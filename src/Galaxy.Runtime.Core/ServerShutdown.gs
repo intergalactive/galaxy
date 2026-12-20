@@ -203,7 +203,7 @@ internal sealed class ServerShutdown {
             }
             if fenced {
                 engine.Process.Logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.ServerShutdown",
-                    "Shutdown work ended.", clock: engine.Clock)
+                    "Shutdown work ended.", clock: engine.Clock, diagnosticStderr: engine.OwnedStderr)
             }
         }
 
@@ -269,6 +269,7 @@ internal sealed class ServerShutdown {
     private let replyFlushed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var standaloneReplyObserver Action[int64]?
     internal prop ReplyFlushed Task -> replyFlushed.Task
+    internal prop OnSelectionWait Action[Task]? { get; set; }
 
     internal init(engine EngineScope) { this.engine = engine }
 
@@ -351,7 +352,9 @@ internal sealed class ServerShutdown {
         if call == nil {
             await pending.WaitAsync(caller).ConfigureAwait(false)
         } else {
-            let _ = await Task.WhenAny(pending, call.Expired.Task).ConfigureAwait(false)
+            let ready = Task.WhenAny(pending, call.Expired.Task)
+            OnSelectionWait?.Invoke(pending)
+            let _ = await ready.ConfigureAwait(false)
         }
     }
 

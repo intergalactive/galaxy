@@ -92,7 +92,8 @@ success before the deadline counts. The drain never converts a timeout to
 success. Work that outlasts the drain remains engine-owned but cannot start
 another shutdown stage or change a caller's result. Host finalization can
 proceed without waiting; the attempt logs a process warning when the fenced
-work ends (#138).
+work ends, using the host's diagnostic stderr queue even after normal host
+logging stops (#138).
 
 Same-engine shutdown awaited from an active request handler, callback,
 after-response hook, or host-event callback fails before latching or joining.

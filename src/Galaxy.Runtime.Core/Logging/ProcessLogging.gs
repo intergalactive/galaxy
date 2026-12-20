@@ -180,7 +180,7 @@ internal class ProcessLogging {
     }
 
     internal func Write(level RuntimeLogLevel, target string, message string = "", fields JsonElement = default(JsonElement),
-                        engine EngineScope? = nil, clock TimeProvider? = nil) {
+                        engine EngineScope? = nil, clock TimeProvider? = nil, diagnosticStderr StderrLogSink? = nil) {
         try {
             let rank = RuntimeLogLevels.Rank(level)
             let current = Volatile.Read(in live)
@@ -196,7 +196,7 @@ internal class ProcessLogging {
 
             let eventFields = if fields.ValueKind == JsonValueKind.Object { fields } else { emptyFields }
             let sessionId = TextField(eventFields, "session_id")
-            let processSink = if rank <= global { Volatile.Read(in stderr) } else { nil }
+            let processSink = if rank <= global { diagnosticStderr ?? Volatile.Read(in stderr) } else { nil }
             let host = if rank <= global && sessionId != nil && Volatile.Read(in captureHost) != 0 &&
                 engine != nil && Object.ReferenceEquals(engine.Process.Logging, this) { engine.HostEvents } else { nil }
             if host == nil && processSink == nil && !fileEnabled {
@@ -213,7 +213,10 @@ internal class ProcessLogging {
                 let suffix = if safeFields.GetPropertyCount() == 0 { "" } else { " " + safeFields.GetRawText() }
                 let masked = redaction.RedactRegistered("${time.ToString("O", CultureInfo.InvariantCulture)} [${categories[rank]}] $text$suffix\n")
                 let line = if masked.EndsWith('\n') { masked } else { masked + "\n" }
-                if processSink != nil && !processSink.TryOffer(line) { Drop() }
+                if processSink != nil {
+                    let offered = if diagnosticStderr == nil { processSink.TryOffer(line) } else { processSink.TryOfferDiagnostic(line) }
+                    if !offered { Drop() }
+                }
                 if fileEnabled && !fileSink!!.TryOffer(line) { Drop() }
             }
             if host != nil {

@@ -95,7 +95,6 @@ internal class ConnectionScope : IDisposable {
     private var callbackId int64
     private var writer OutboundFrameWriter?
     private var transportTasks OwnedTaskScope?
-    private var preserveWriterDrain Func[bool]?
     private var transportStarted bool
     private var framedKind FramingKind
     private var framedWriterBound bool
@@ -181,7 +180,7 @@ internal class ConnectionScope : IDisposable {
     internal func RunFramedAsync(input PipeReader, framing FramingKind, sink IOutboundFrameSink, clock TimeProvider,
         closeTransport Action, token CancellationToken, budget RetainedBytesBudget? = nil,
         report Action[TeardownDiagnostic]? = nil, onInputEnd Action? = nil, onWriter Action[OutboundFrameWriter]? = nil,
-        preserveWriterDrain Func[bool]? = nil) Task {
+        tracked bool = false, onQuiesced Action? = nil, quiescence Task? = nil) Task {
         ArgumentNullException.ThrowIfNull(sink)
         var transport FramedJsonRpcConnection
         lock Engine.SessionGate {
@@ -201,13 +200,13 @@ internal class ConnectionScope : IDisposable {
             framedKind = framing
             transportClock = clock
             teardownReport = report
-            this.preserveWriterDrain = preserveWriterDrain
         }
-        return RunTransportAsync(transport, token, report, onInputEnd, onWriter)
+        return RunTransportAsync(transport, token, report, onInputEnd, onWriter, tracked, onQuiesced, quiescence)
     }
 
     private async func RunTransportAsync(transport FramedJsonRpcConnection, token CancellationToken,
-        report Action[TeardownDiagnostic]?, onInputEnd Action?, onWriter Action[OutboundFrameWriter]?) Task {
+        report Action[TeardownDiagnostic]?, onInputEnd Action?, onWriter Action[OutboundFrameWriter]?,
+        tracked bool, onQuiesced Action?, quiescence Task?) Task {
         using let reader = CancellationTokenSource.CreateLinkedTokenSource(token, readStop.Token)
         try {
             await transport.RunDispatchedAsync((message, requestToken) -> {
@@ -235,13 +234,14 @@ internal class ConnectionScope : IDisposable {
                     WriterFailed: ClaimWriterFailure,
                     Cleanup: CleanupAsync, CreateCleanupOwner: Engine.CreateOwnedTaskScope,
                     OwnCleanup: completion -> { cleanupCompletion = completion },
-                    RejectCallbacks: CloseCallbackInput, PreserveWriterDrain: preserveWriterDrain,
+                    RejectCallbacks: CloseCallbackInput, Tracked: tracked,
                     StdioHalfClose: Transport == ConnectionTransport.Stdio,
-                    Complete: FinishTransportClose, Report: report, EnterWriterContext: Engine.HostEvents.EnterOrigin,
+                    Complete: () -> FinishTransportClose(tracked, quiescence), Quiesced: onQuiesced,
+                    Report: report, EnterWriterContext: Engine.HostEvents.EnterOrigin,
                     ReportBestEffortFailure: Engine.HostEvents.ReportOutboundFailure
                 }, reader.Token).ConfigureAwait(false)
         } finally {
-            FinishTransportClose()
+            FinishTransportClose(tracked, quiescence)
         }
     }
 
@@ -689,7 +689,7 @@ internal class ConnectionScope : IDisposable {
         }
     }
 
-    private func FinishTransportClose() {
+    private func FinishTransportClose(tracked bool = false, quiescence Task? = nil) {
         var output OutboundFrameWriter?
         lock Engine.SessionGate {
             if phase == ConnectionPhase.Closed { return }
@@ -709,9 +709,9 @@ internal class ConnectionScope : IDisposable {
             try { Engine.Process.SessionHost.ConnectionClosed(this) }
             catch (error Exception) { Engine.HostEvents.ReportDeliveryFailure(error) }
         }
-        if preserveWriterDrain?.Invoke() == true && output != nil && !output.IsCompleted {
-            output.Completion.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(FinishClose)
-        } else { FinishClose() }
+        if tracked && output != nil {
+            output.OnCompleted(() -> FinishClose(quiescence))
+        } else { FinishClose(quiescence) }
     }
 
     private func ClaimCloseLocked(reason ConnectionCloseReason) bool {
@@ -761,8 +761,13 @@ internal class ConnectionScope : IDisposable {
         for session in orphaned { NotifyOrphaned(session) }
     }
 
-    private func IsOrphanedLocked(session SessionScope) bool ->
-        Engine.IsSessionLiveLocked(session) && !Engine.Process.HasSessionCleanupOwner(session)
+    private func IsOrphanedLocked(session SessionScope) bool {
+        if !Engine.IsSessionLiveLocked(session) { return false }
+        for connection in session.Attachments.Snapshot() {
+            if connection.KeepsSessionAliveLocked(session) { return false }
+        }
+        return true
+    }
 
     private func ReapOrphanOnCloseLocked(session SessionScope) {
         if !SupervisedHost && Engine.ShutdownPhase == RequestShutdownPhase.Running &&
@@ -819,10 +824,10 @@ internal class ConnectionScope : IDisposable {
         }, nil)
     }
 
-    private func FinishClose() {
+    private func FinishClose(quiescence Task?) {
         try {
             let completion = Task.WhenAll(Tasks.RequestDisposal(), transportTasks?.RequestDisposal() ?? Task.CompletedTask,
-                cleanupCompletion, lifetimeCompletion)
+                cleanupCompletion, lifetimeCompletion, quiescence ?? Task.CompletedTask)
             drained.SetResult(completion)
             if completion.IsCompleted {
                 ForgetDrain()

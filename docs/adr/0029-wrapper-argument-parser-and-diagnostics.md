@@ -89,6 +89,7 @@ by the current user and privacy. Inspect the final directory entry without
 following a symlink or reparse point; do not inspect existing descendants.
 Unix still requires mode bits `077` clear. macOS also rejects any allow
 entry and any inheritable entry, but accepts non-inheritable denies.
+Overlong paths are unusable (S01-036), not unsafe (S01-037).
 
 On Windows, a null DACL fails and an empty DACL passes. Every allow ACE
 must name the current user, OWNER RIGHTS, SYSTEM, or BUILTIN\Administrators.

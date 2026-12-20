@@ -43,6 +43,8 @@ public shared class LaunchDirectory {
                 }
             }
             return LaunchDirectoryStatus.Valid
+        } catch (PathTooLongException) {
+            return LaunchDirectoryStatus.Missing
         } catch (IOException) {
             return LaunchDirectoryStatus.Unsafe
         } catch (UnauthorizedAccessException) {

@@ -139,7 +139,7 @@ internal shared class UnixAtomicFile {
         } else {
             ReadLinuxTargetMetadata(directory, name, path, status)
         }
-        if (snapshot.Mode & 0xF000) != 0x8000 || !status.SameIdentity(snapshot) || !status.SamePermissions(snapshot) {
+        if !status.SameIdentity(snapshot) || !status.SamePermissions(snapshot) {
             throw AtomicFileWriter.DestinationChanged(path)
         }
         let after = UnixFilePermissions.ReadAt(directory, name)

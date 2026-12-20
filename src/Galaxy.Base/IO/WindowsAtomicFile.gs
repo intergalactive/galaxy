@@ -21,7 +21,7 @@ internal shared class WindowsAtomicFile {
                 OpenReparsePoint | DirectoryFlags, IntPtr.Zero)
             if handle.IsInvalid {
                 let error = Marshal.GetLastPInvokeError()
-                if error == 2 || error == 3 || error == 267 { return (false, nil) }
+                if error == 2 || error == 3 || error == 206 || error == 267 { return (false, nil) }
                 if error == 5 {
                     // The owner retains READ_CONTROL with an empty DACL, but not READ_ATTRIBUTES.
                     return (true, ReadSecurityOnlyDirectory(path))
@@ -53,7 +53,7 @@ internal shared class WindowsAtomicFile {
         let unicode = Marshal.AllocHGlobal(Marshal.SizeOf[WindowsUnicodeName]())
         try {
             let length = uint16(nativePath.Length * 2)
-            Marshal.StructureToPtr(WindowsUnicodeName{Length: length, Capacity: uint16(length + 2), Buffer: name}, unicode, false)
+            Marshal.StructureToPtr[WindowsUnicodeName](WindowsUnicodeName{Length: length, Capacity: uint16(length + 2), Buffer: name}, unicode, false)
             let attributes = WindowsObjectAttributes{Length: uint32(Marshal.SizeOf[WindowsObjectAttributes]()), Name: unicode, Flags: 0x40}
             let result = NtCreateFile(out let file, 0x20000, in attributes, out _, IntPtr.Zero, 0, 7, 1,
                 OpenReparsePoint | 1, IntPtr.Zero, 0) // FILE_DIRECTORY_FILE
@@ -244,7 +244,7 @@ internal shared class WindowsAtomicFile {
             privateAcl.GetBinaryForm(bytes, 0)
             Marshal.Copy(bytes, 0, descriptor, bytes.Length)
             let length = uint16(name.Length * 2)
-            Marshal.StructureToPtr(WindowsUnicodeName{Length: length, Capacity: uint16(length + 2), Buffer: characters}, text, false)
+            Marshal.StructureToPtr[WindowsUnicodeName](WindowsUnicodeName{Length: length, Capacity: uint16(length + 2), Buffer: characters}, text, false)
             let attributes = WindowsObjectAttributes{Length: uint32(Marshal.SizeOf[WindowsObjectAttributes]()),
                 Root: parent.DangerousGetHandle(), Name: text, Flags: 0x40, Security: descriptor}
             let options = OpenReparsePoint | 0x60 | (if durable { 2u } else { 0u }) // FILE_WRITE_THROUGH

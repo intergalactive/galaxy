@@ -173,7 +173,7 @@ public shared class AdvisoryFileLock {
         }
     }
 
-    private func TryOpenUnixLease(path string) SafeFileHandle? {
+    internal func TryOpenUnixLease(path string, beforeDarwinPublish Action? = nil) SafeFileHandle? {
         let parent = Path.GetDirectoryName(path)!!
         let name = Path.GetFileName(path)
         using let directory = UnixFilePermissions.OpenDirectory(parent)
@@ -190,7 +190,7 @@ public shared class AdvisoryFileLock {
         if existing != nil { CheckLeaseFile(path, existing.Value, user) }
         let darwin = OperatingSystem.IsMacOS()
         if existing == nil && OperatingSystem.IsMacOS() {
-            PublishDarwinLease(directory, name, path, user)
+            PublishDarwinLease(directory, name, path, user, beforeDarwinPublish)
             let winner = UnixFilePermissions.ReadAt(directory, name)
             if winner == nil { throw IOException("The published lock entry is missing: '$path'.") }
             CheckLeaseFile(path, winner.Value, user)
@@ -237,7 +237,8 @@ public shared class AdvisoryFileLock {
     }
 
     @SupportedOSPlatform("macos")
-    private func PublishDarwinLease(directory SafeFileHandle, name string, path string, user uint32) {
+    private func PublishDarwinLease(directory SafeFileHandle, name string, path string, user uint32,
+                                    beforePublish Action?) {
         let temporary = ".galaxy-lock-${Guid.NewGuid():N}"
         using let handle = UnixAtomicFile.OpenRelative(directory, temporary, 2 | 0x60, 0x180)
         var published = false
@@ -245,6 +246,7 @@ public shared class AdvisoryFileLock {
             UnixFilePermissions.PrepareStageAcl(handle, path)
             File.SetUnixFileMode(handle, UnixFileMode(0x180))
             CheckLeaseFile(path, UnixFilePermissions.Read(handle), user)
+            beforePublish?.Invoke()
             published = UnixAtomicFile.TryPublishDarwinNewEntry(directory, temporary, name)
         } finally {
             if !published { UnixAtomicFile.Remove(directory, temporary) }

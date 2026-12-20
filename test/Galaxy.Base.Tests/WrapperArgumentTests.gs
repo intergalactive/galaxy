@@ -143,11 +143,19 @@ public class WrapperArgumentTests {
         AssertError("S01-037", []string{"--data-dir", data}, "unsafe data directory '$data': it must be owned by the current user and not accessible to group or others")
     }
 
-    @OsFact(TestOs.Unix, "Uses the native Unix filename length limit.")
-    public func OverlongDataDirectoryReportsMissingRatherThanUnsafe() {
+    @SkippableTheory
+    @InlineData(false, 1024)
+    @InlineData(true, 32768)
+    public func OverlongDataDirectoryReportsMissingRatherThanUnsafe(windows bool, length int32) {
+        Skip.If(windows != OperatingSystem.IsWindows(), "Uses the native filename length limit for the selected platform.")
         using let temp = TestTempDirectory("wrapper-directory")
-        let path = temp.ChildPath(String('x', 1024))
-        AssertError("S01-036", []string{"--data-dir", path}, "data directory '$path' does not exist or is not a directory")
+        let path = temp.ChildPath(String('x', length))
+        // An extended Windows path reaches CreateFileW without managed normalization.
+        let nativePath = if !windows { path }
+                         else if path.StartsWith("\\\\", StringComparison.Ordinal) { "\\\\?\\UNC\\" + path.Substring(2) }
+                         else { "\\\\?\\" + path }
+        let escaped = nativePath.Replace("\\", "\\\\")
+        AssertError("S01-036", []string{"--data-dir", nativePath}, "data directory '$escaped' does not exist or is not a directory")
     }
 
     @OsTheory(TestOs.Unix, "Uses Unix no-follow directory inspection.")

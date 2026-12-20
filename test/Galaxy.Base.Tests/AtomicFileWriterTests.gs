@@ -12,6 +12,8 @@ import System.Runtime.InteropServices
 import System.Security.AccessControl
 import System.Security.Principal
 import System.Text
+import System.Threading
+import System.Threading.Tasks
 import Xunit
 
 public class AtomicFileWriterTests {
@@ -550,6 +552,40 @@ public class AtomicFileWriterTests {
         using let published = File.OpenHandle(path)
         Assert.Empty(UnixFilePermissions.ReadAcl(published))
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, UnixFilePermissions.Read(published).PermissionBits)
+
+        using let lease = AdvisoryFileLock.TryOpenUnixLease(path + ".lock")
+        Assert.Empty(UnixFilePermissions.ReadAcl(lease!!))
+    }
+
+    @OsFact(TestOs.MacOS, "Races two first-time Darwin lease publications.")
+    public async func DarwinRacingLeasePublishersLockOneInodeAndRemoveTheLosingStage() Task {
+        using let dir = TestTempDirectory("atomic-darwin-lease")
+        let path = dir.ChildPath("entry.lock")
+        using let barrier = Barrier(2)
+        using let winnerLocked = ManualResetEventSlim()
+        let rendezvous = () -> Assert.True(barrier.SignalAndWait(TestLiveness.Watchdog))
+        let first = TestLiveness.RunDedicated(() -> {
+            using let lease = AdvisoryFileLock.TryOpenUnixLease(path, rendezvous)
+            let identity = UnixFilePermissions.Read(lease!!)
+            winnerLocked.Set()
+            // Hold the winner's lock until the other publisher has tried to acquire it.
+            rendezvous()
+            return identity
+        })
+        let second = TestLiveness.RunDedicated(() -> {
+            using let lease = AdvisoryFileLock.TryOpenUnixLease(path, () -> {
+                rendezvous()
+                Assert.True(winnerLocked.Wait(TestLiveness.Watchdog))
+            })
+            rendezvous()
+            Assert.Null(lease)
+        })
+
+        await Task.WhenAll(first, second)
+        let winner = await first
+        using let reopened = AdvisoryFileLock.TryOpenUnixLease(path)
+        Assert.True(winner.SameIdentity(UnixFilePermissions.Read(reopened!!)))
+        Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
     }
 
     private func DarwinChmod(path string, option string, entry string? = nil) {

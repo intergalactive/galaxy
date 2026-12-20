@@ -11,9 +11,15 @@ internal data class StartupTrial(ConnectMs float64, FirstResponseMs float64)
 
 internal shared class StartupSuite {
     internal func Measure(runtimePath string, options RunOptions) []StartupTrial {
+        // The synchronous caller may own a context that cannot pump while blocked.
+        let measure Func[Task[[]StartupTrial]] = () -> MeasureBatchAsync(runtimePath, options)
+        return Task.Run(measure).GetAwaiter().GetResult()
+    }
+
+    private async func MeasureBatchAsync(runtimePath string, options RunOptions) Task[[]StartupTrial] {
         let trials = [options.N]StartupTrial
         for i in -options.Warmup ... options.N {
-            let trial = MeasureAsync(runtimePath).GetAwaiter().GetResult()
+            let trial = await MeasureAsync(runtimePath)
             if i >= 0 {
                 trials[i] = trial
             }

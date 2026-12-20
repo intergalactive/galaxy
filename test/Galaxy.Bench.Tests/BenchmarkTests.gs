@@ -116,6 +116,37 @@ public class BenchmarkTests {
     }
 
     @Fact
+    public func RunWithStartup_DoesNotPostToTheCallingThreadsContext() {
+        let exe = OperatingSystem.IsWindows() ? "BenchStartupRuntime.exe" : "BenchStartupRuntime"
+        let runtime = Path.Combine(AppContext.BaseDirectory, exe)
+        let previous = SynchronizationContext.Current
+        let context = RecordingSynchronizationContext()
+        var report BenchmarkReport
+        SynchronizationContext.SetSynchronizationContext(context)
+        try {
+            report = BenchmarkRunner.Run(Fixture(), options with { Warmup = 0, N = 1 }, nil, runtime)
+        } finally {
+            SynchronizationContext.SetSynchronizationContext(previous)
+        }
+        Assert.False(context.WasPostedTo, "The benchmark posted to its blocked caller's synchronization context.")
+        using let doc = JsonDocument.Parse(report.ToJson())
+        let first = doc.RootElement.GetProperty("metrics").GetProperty("startup.time_to_first_response")
+        Assert.Equal("ok", first.GetProperty("status").GetString())
+        Assert.Single(first.GetProperty("samples").EnumerateArray())
+    }
+
+    private class RecordingSynchronizationContext : SynchronizationContext {
+        private var posted int32 = 0
+        internal prop WasPostedTo bool -> Volatile.Read(in posted) != 0
+
+        public override func Post(d SendOrPostCallback, state object?) {
+            Volatile.Write(ref posted, 1)
+            // Let the test fail without deadlocking if a continuation would need the blocked thread.
+            base.Post(d, state)
+        }
+    }
+
+    @Fact
     public async func DelayedStartupFixture_ReportsRegressionInBothCliModesButFailsOnlyInEnforceMode() Task {
         using let temp = TestTempDirectory("bench-delay")
         let exe = OperatingSystem.IsWindows() ? "BenchStartupRuntime.exe" : "BenchStartupRuntime"

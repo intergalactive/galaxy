@@ -2,9 +2,12 @@ package Galaxy.Base.Tests
 
 import Galaxy.Base.Configuration
 import Galaxy.Base.Protocol
+import Galaxy.Base.Strings
 import Galaxy.Base.Time
+import Galaxy.Runtime.Host
 import Galaxy.Testing.Common
 import System
+import System.Collections.Generic
 import System.Diagnostics
 import System.IO
 import System.IO.Pipelines
@@ -19,6 +22,110 @@ import System.Threading.Tasks
 import Xunit
 
 public class StandaloneStdioTests {
+    @Theory
+    @InlineData("HTTPS_PROXY", false)
+    @InlineData("https_proxy", false)
+    @InlineData("http_proxy", false)
+    @InlineData("ALL_PROXY", true)
+    public func NamedProxySettingRespectsEnvironmentAndLogsOnlyRedactedOrigin(explicitName string, applied bool) {
+        using let dir = TestTempDirectory("startup-proxy")
+        let proxy = "http://u:pw@proxy:8080"
+        File.WriteAllText(dir.ChildPath("settings.json"), "{\"proxyUrl\":\"" + proxy + "\"}")
+        let snapshot = Dictionary[string, string](StringComparer.Ordinal)
+        snapshot[explicitName] = "http://explicit:8080"
+        for name in []string{"https_proxy", "HTTP_PROXY"} {
+            if name != explicitName { snapshot[name] = " \t" }
+        }
+        using let stderr = StringWriter()
+        let changes = ResolveStartup(dir, snapshot, dir.ChildPath("private-tmp"))
+        Assert.Null(WrapperStartupEnvironment.Apply(changes, (name, value) -> UpdateSnapshot(snapshot, name, value), stderr))
+        Assert.Equal("http://explicit:8080", snapshot[explicitName])
+        if explicitName != "https_proxy" { Assert.False(snapshot.ContainsKey("https_proxy")) }
+        if applied {
+            Assert.Equal(proxy, snapshot["HTTP_PROXY"])
+            Assert.Equal(proxy, snapshot["HTTPS_PROXY"])
+            let expected = "Applied proxy URL from user setting to HTTP_PROXY/HTTPS_PROXY: http://******@proxy:8080"
+            Assert.Equal(expected, InterfaceStrings.Format("S01-025", []StringSlot{StringSlot("proxyUrl", "http://******@proxy:8080")}))
+            Assert.Equal(expected + Environment.NewLine, stderr.ToString())
+        } else {
+            Assert.False(snapshot.ContainsKey("HTTP_PROXY"))
+            if explicitName != "HTTPS_PROXY" { Assert.False(snapshot.ContainsKey("HTTPS_PROXY")) }
+            Assert.Empty(stderr.ToString())
+        }
+    }
+
+    @Fact
+    public func StartupSnapshotUsesPrivateTempAndCopiesOnlyItsAllowlistedSettings() {
+        using let dir = TestTempDirectory("startup-spn")
+        let parent = WrapperArgumentTests.PrivateDataDirectory(dir)
+        File.WriteAllText(dir.ChildPath("settings.json"),
+            "{\"proxyKerberosServicePrincipal\":\"HTTP@saved\",\"dynamicRetrieval\":{\"enabled\":true}}")
+        using let temp = StartupTempDirectory(parent)
+        let snapshot = Dictionary[string, string]()
+        let spn = "GALAXY_PROXY_KERBEROS_SPN"
+        let saved = ResolveStartup(dir, snapshot, temp.Path)
+        Assert.Equal("HTTP@saved", saved.Values!![spn])
+        snapshot[spn] = "HTTP@explicit"
+        let explicit = ResolveStartup(dir, snapshot, temp.Path)
+        Assert.Null(WrapperStartupEnvironment.Apply(explicit, (name, value) -> UpdateSnapshot(snapshot, name, value), nil))
+        Assert.Equal("HTTP@explicit", snapshot[spn])
+        Assert.Equal(temp.Path, snapshot["TMPDIR"])
+        Assert.Equal(2, snapshot.Count)
+        let (_, directoryFailure, _) = LaunchArguments.Parse([]string{"--data-dir", snapshot["TMPDIR"]})
+        Assert.Null(directoryFailure)
+        if !OperatingSystem.IsWindows() {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+                File.GetUnixFileMode(temp.Path))
+        }
+        let unnamed = StandaloneStartupEnvironment.Resolve(Array.Empty[string](), temp.Path, _ -> nil)
+        Assert.Equal("TMPDIR", Assert.Single(unnamed.Values!!).Key)
+    }
+
+    @Fact
+    public func MalformedStartupResultsNeverPartiallyMutateTheEnvironment() {
+        let values = Dictionary[string, string]()
+        let remove = []string{"HTTP_PROXY"}
+        AssertInvalid(StartupEnvironmentChanges(values, nil), StartupEnvironmentFailure.MissingRemovalList)
+        AssertInvalid(StartupEnvironmentChanges(nil, remove), StartupEnvironmentFailure.MissingValues)
+        for name in []string{"", "A=B", "A\0B"} {
+            AssertInvalid(StartupEnvironmentChanges(values, []string{name}), StartupEnvironmentFailure.InvalidName)
+            values[name] = "value"
+            AssertInvalid(StartupEnvironmentChanges(values, remove), StartupEnvironmentFailure.InvalidName)
+            values.Clear()
+        }
+        values["HTTP_PROXY"] = "value\0suffix"
+        AssertInvalid(StartupEnvironmentChanges(values, remove), StartupEnvironmentFailure.InvalidValue)
+    }
+
+    @Fact
+    public async func StartupEnvironmentFailureExitsOneWithExactDiagnostic() Task {
+        using let dir = TestTempDirectory("startup-failure")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        File.WriteAllText(dir.ChildPath("settings.json"), "{\"proxyUrl\":\"http://proxy:8080\"}")
+        using let child = StdioChild.Start([]string{"--data-dir", data, "--config-source", dir.Path,
+            "--test-wrapper-fault=startup-environment"})
+        let reason = InterfaceStrings.Format("S01-028")
+        Assert.Equal("runtime rejected startup settings resolution", reason)
+        await child.AssertDiagnosticAsync("S01-009", "failed to apply standalone startup settings: " + reason)
+        Assert.IsType[EndOfStream](await child.ReadNextAsync())
+    }
+
+    private func ResolveStartup(dir TestTempDirectory, snapshot Dictionary[string, string], temp string) StartupEnvironmentChanges ->
+        StandaloneStartupEnvironment.Resolve([]string{dir.Path}, temp,
+            name -> if snapshot.TryGetValue(name, out let value) { value } else { nil })
+
+    private func UpdateSnapshot(snapshot Dictionary[string, string], name string, value string?) {
+        if value == nil { let _ = snapshot.Remove(name) }
+        else { snapshot[name] = value }
+    }
+
+    private func AssertInvalid(changes StartupEnvironmentChanges, expected StartupEnvironmentFailure) {
+        using let stderr = StringWriter()
+        Assert.Equal[StartupEnvironmentFailure?](expected, WrapperStartupEnvironment.Apply(changes,
+            (_, _) -> { throw InvalidOperationException("Environment mutation preceded validation.") }, stderr))
+        Assert.Empty(stderr.ToString())
+    }
+
     @Fact
     public async func ConnectIsFirstFrameAndEofIsCleanWithSanitizedEnvironment() Task {
         using let dir = TestTempDirectory("stdio-connect")

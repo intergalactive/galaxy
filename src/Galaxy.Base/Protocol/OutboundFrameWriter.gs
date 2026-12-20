@@ -207,7 +207,6 @@ public class OutboundFrameWriter {
     }
 
     private async func RunAsync(cancellationToken CancellationToken) Task {
-        var failure Exception? = nil
         try {
             var context IDisposable?
             try {
@@ -225,13 +224,16 @@ public class OutboundFrameWriter {
             }
             StopAndDiscard(nil)
         } catch (error Exception) {
-            failure = error
+            PublishEnd(error)
             rethrow
-        } finally {
-            // Publish the outcome before waking any deadline waiter; the owning scope joins separately.
-            Volatile.Write(ref terminal, OutboundWriterEnd(completionClock.GetTimestamp(), failure))
-            ended.SetResult()
         }
+        PublishEnd(nil)
+    }
+
+    private func PublishEnd(failure Exception?) {
+        // Publish the outcome before waking any deadline waiter; the owning scope joins separately.
+        Volatile.Write(ref terminal, OutboundWriterEnd(completionClock.GetTimestamp(), failure))
+        ended.SetResult()
     }
 
     private func HandleFailure(error Exception, cancellationToken CancellationToken) {

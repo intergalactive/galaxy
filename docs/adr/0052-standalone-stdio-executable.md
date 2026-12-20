@@ -65,10 +65,10 @@ initialization and miss Darwin's per-process ceiling.
   [Windows terminates the process when the console Close callback
   returns](https://learn.microsoft.com/windows/console/handlerroutine#remarks).
   Cleanup on console Close is best-effort. Ctrl-C and Ctrl-Break do not
-  have this constraint ([#149](https://github.com/intergalactive/galaxy/issues/149)).
+  have this constraint ([#150](https://github.com/intergalactive/galaxy/issues/150)).
 - The S01-022 worker-failure diagnostic names TCP even for a stdio reader
   failure. Keep the exact catalog text rather than adding a variant
-  ([#150](https://github.com/intergalactive/galaxy/issues/150)).
+  ([#149](https://github.com/intergalactive/galaxy/issues/149)).
 - A fatal framing fault that successfully drains is reported by the final
   protocol error frame, not a second stderr diagnostic. Exit 0 if teardown
   succeeds. A write failure or a connection that does not drain still fails

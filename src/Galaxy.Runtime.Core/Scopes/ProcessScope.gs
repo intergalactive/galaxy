@@ -148,13 +148,18 @@ public class ProcessScope {
     }
 
     @ProcessGlobalMutator
-    internal func HostShutdownAsync(serverId uint32) Task[bool] {
+    internal func HostShutdownAsync(serverId uint32, completed Action[bool]? = nil) Task[bool] {
         var engine EngineScope
+        var available bool
         lock gate {
-            if !servers.TryGet(serverId, out engine) || !engine.IsPublished || !hosts.TryGet(engine.HostId, out let host) ||
-                !Object.ReferenceEquals(engine, host) { return Task.FromResult(false) }
+            available = servers.TryGet(serverId, out engine) && engine.IsPublished &&
+                hosts.TryGet(engine.HostId, out let host) && Object.ReferenceEquals(engine, host)
         }
-        return ReportShutdownAsync(engine.CloseHostAsync())
+        if !available {
+            completed?.Invoke(false)
+            return Task.FromResult(false)
+        }
+        return ReportShutdownAsync(engine.CloseHostAsync(completed))
     }
 
     private async func ReportShutdownAsync(closing Task[bool]) Task[bool] {

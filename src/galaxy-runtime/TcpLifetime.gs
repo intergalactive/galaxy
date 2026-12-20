@@ -45,7 +45,8 @@ internal sealed class TcpLifetime {
             else { worker.Disconnect() }
         }
         stopping.Dispose()
-        let (_, serverStopped, hostStopped) = shutdown.RunAsync(serverId, 0U).Result
+        let (_, serverStopped, hostStopped, hostTimedOut) = shutdown.RunAsync(serverId, 0U).Result
+        if hostTimedOut { WrapperDiagnostic.ShutdownFailure(serverStopped, false).ReportHostTimeoutAndExit(stderr) }
         if failure != nil && !reply.HasArrived { return failure }
         return if serverStopped && hostStopped { nil } else { WrapperDiagnostic.ShutdownFailure(serverStopped, hostStopped) }
     }

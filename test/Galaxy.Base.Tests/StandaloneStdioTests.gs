@@ -385,6 +385,36 @@ public class StandaloneStdioTests {
         Assert.Equal(timely, accepted)
     }
 
+    @Theory
+    @InlineData(4999, true)
+    @InlineData(5000, false)
+    @InlineData(5001, false)
+    public func CloseCannotReplaceAnExpiredHostCutoff(closeAt int32, closeWins bool) {
+        let clock = ManualTimeProvider()
+        let start = clock.GetTimestamp()
+        let host = ShutdownCutoff(start, TimeSpan.FromSeconds(5))
+        clock.Advance(TimeSpan.FromMilliseconds(closeAt))
+        let close = ShutdownCutoff(clock.GetTimestamp(), TimeSpan.FromMilliseconds(4500))
+        let (armed, _) = ShutdownCutoff.Evaluate(clock, close, nil, clock.GetTimestamp(), host)
+        Assert.Same(if closeWins { close } else { host }, armed)
+        clock.Advance(TimeSpan.FromMilliseconds(5002 - closeAt))
+        let (cutoff, accepted) = ShutdownCutoff.Evaluate(clock, close, nil, clock.GetTimestamp(), host)
+        Assert.Same(armed, cutoff)
+        Assert.Equal(closeWins, accepted)
+    }
+
+    @Fact
+    public func CloseCanShortenTheOverallDeadlineAfterATimelyReplySupersedesTheHostCutoff() {
+        let clock = ManualTimeProvider()
+        let start = clock.GetTimestamp()
+        let host = ShutdownCutoff(start, TimeSpan.FromSeconds(5))
+        let reply = ShutdownCutoff(start + TimeSpan.FromMilliseconds(4999).Ticks, ShutdownReply.TeardownBudget)
+        let close = ShutdownCutoff(start + TimeSpan.FromMilliseconds(5001).Ticks, TimeSpan.FromMilliseconds(4500))
+        let (cutoff, accepted) = ShutdownCutoff.Evaluate(clock, close, reply, close.Started, host)
+        Assert.Same(close, cutoff)
+        Assert.True(accepted)
+    }
+
     @Fact
     public async func CloseDuringHostShutdownRearmsEarlierThanFlushedReplyCutoff() Task {
         using let dir = TestTempDirectory("stdio-close-during-shutdown")
@@ -444,11 +474,55 @@ public class StandaloneStdioTests {
         await child.AssertDiagnosticAsync("S01-011", "runtime shutdown failed: server_shutdown_succeeded=false, host_shutdown_succeeded=true")
     }
 
+    @Theory
+    @InlineData(4999, true)
+    @InlineData(5000, false)
+    public async func HostFinalizationPublishedNearTheEofCutoffUsesPublicationTime(publishedAt int32, timely bool) Task {
+        using let dir = TestTempDirectory("stdio-host-release")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-fault=release-host"}, observe: true)
+        child.CloseInput()
+        await child.ExpectStageAsync("host-shutdown")
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(publishedAt))
+        child.ReleaseObserverCheckpoint()
+        await child.ExpectStageAsync("host-shutdown-published")
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(5001 - publishedAt))
+        child.ReleaseObserverCheckpoint()
+        if timely {
+            await child.AssertExitAsync(0, "")
+        } else {
+            await child.AssertDiagnosticAsync("S01-011",
+                "runtime shutdown failed: server_shutdown_succeeded=true, host_shutdown_succeeded=false")
+        }
+    }
+
+    @Theory
+    @InlineData("eof")
+    @InlineData("signal")
+    @InlineData("io")
+    public async func HungHostFinalizationTimesOutWithoutAnOverallDeadline(trigger string) Task {
+        using let dir = TestTempDirectory("stdio-host-timeout")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        let args = List[string]{ "--data-dir", data,
+            if trigger == "io" { "--test-wrapper-fault=hung-host-after-io" } else { "--test-wrapper-fault=hung-host" } }
+        if trigger == "signal" { args.Add("--test-wrapper-watch-signal") }
+        using let child = StdioChild.Start(args.ToArray(), observe: true)
+        if trigger == "eof" { child.CloseInput() }
+        if trigger == "signal" { await child.SignalAsync() }
+        await child.ExpectStageAsync("host-shutdown")
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(4999))
+        Assert.False(child.HasExited)
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(1))
+        await child.AssertDiagnosticAsync("S01-011",
+            "runtime shutdown failed: server_shutdown_succeeded=true, host_shutdown_succeeded=false")
+        let _ = Assert.Single(Directory.GetDirectories(data, "tmp-*"))
+    }
+
     @Fact
     public async func HungHostReportsExactDiagnosticDuringTheReservedSlice() Task {
         using let dir = TestTempDirectory("stdio-hung-host")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-fault=hung-host"},
+        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-fault=hung-host-after-reply"},
             observe: true, drainStderr: false)
         let _ = await child.RequestAsync(1, "connect")
         let reply = await child.RequestAsync(2, "runtime.shutdown")
@@ -466,6 +540,18 @@ public class StandaloneStdioTests {
         let _ = Assert.Single(Directory.GetDirectories(data, "tmp-*"))
         await child.AdvanceAsync(TimeSpan.FromMilliseconds(100))
         await child.AssertExitAsync(1, "")
+    }
+
+    @OsFact(TestOs.Linux, "Uses Linux pipe readiness to fill stderr without reading it.")
+    public async func FullStderrDoesNotDelayExitAfterTheHostTimeout() Task {
+        using let dir = TestTempDirectory("stdio-host-timeout-full-stderr")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-fault=full-stderr-after-eof"},
+            observe: true, drainStderr: false)
+        child.CloseInput()
+        await child.ExpectStageAsync("stderr-full")
+        await child.AdvanceAsync(TimeSpan.FromSeconds(5))
+        await child.AssertExitCodeAsync(1)
     }
 
     @OsTheory(TestOs.Linux, "Uses Linux pipe readiness to fill stderr without reading it.")
@@ -682,7 +768,7 @@ internal sealed class StdioChild : IDisposable {
             if stage == "reader-ready" { readerReady = true }
             if stage == wanted { return }
             // These routine checkpoints are not relevant to all scenarios.
-            if stage is not ("supervising" or "token-removed" or "reader-ready" or "tcp-opened") {
+            if stage is not ("supervising" or "token-removed" or "reader-ready" or "tcp-opened" or "signal") {
                 Assert.Fail("Expected checkpoint '$wanted', got '$stage'.")
             }
         }

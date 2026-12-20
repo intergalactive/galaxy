@@ -59,9 +59,10 @@ sends with a fresh timeout would let a slow reader extend the deadline.
   fatal accept failures. The kernel may complete a handshake already in
   flight when the shutdown response is delivered; such a socket is not
   served once the flush observer stops admission.
-- The normal `host_shutdown` policy after a signal or a fatal accept
-  error has no new deadline. Keep the existing behavior pending
-  [#168](https://github.com/intergalactive/galaxy/issues/168).
+- After a signal or fatal accept error, the listener uses the same five-second
+  `host_shutdown` step deadline as stdio, per
+  [#168](https://github.com/intergalactive/galaxy/issues/168) and the
+  [amendment to ADR-0052](0052-standalone-stdio-executable.md#amendment--2026-12-20-host-finalization-without-an-overall-deadline).
 
 ## Consequences
 

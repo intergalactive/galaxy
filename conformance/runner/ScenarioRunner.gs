@@ -115,28 +115,51 @@ public class ScenarioRunner {
         return await RunDriverAsync(child, scenario, dataDirectory, start, retained, token, session)
     }
 
-    internal async func AwaitPeerCompletionAsync(session PeerRunSession, start int64, token CancellationToken,
-                                                hasLiveProcesses Func[CancellationToken, Task[bool]]) Task {
+    internal func AwaitPeerCompletionAsync(session PeerRunSession, start int64, token CancellationToken,
+                                          hasLiveProcesses Func[CancellationToken, Task[bool]]) Task {
         // The driver can start teardown on its own (for example on a broken pipe),
         // before execution returns to the runner to signal EOF.
         session.SignalEndOfScenario()
         let cutoff = start + clock.TimestampFrequency * Execution.BudgetSeconds
         let remaining = clock.GetElapsedTime(clock.GetTimestamp(), cutoff)
         if remaining <= TimeSpan.Zero {
-            return
+            return Task.CompletedTask
         }
         // The timer is owned by its CTS; no callback can cancel a disposed linked source.
-        using let deadline = CancellationTokenSource(TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds)), clock)
-        using let linked = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, token)
-        using let snapshots = PeriodicTimer(TimeSpan.FromMilliseconds(25), clock)
-        while !linked.IsCancellationRequested && clock.GetTimestamp() < cutoff {
+        let deadline = CancellationTokenSource(TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds)), clock)
+        var linked CancellationTokenSource? = nil
+        var snapshots PeriodicTimer
+        try {
+            linked = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, token)
+            snapshots = PeriodicTimer(TimeSpan.FromMilliseconds(25), clock)
+        } catch (Exception) {
+            linked?.Dispose()
+            deadline.Dispose()
+            rethrow
+        }
+        return FinishPeerGraceAsync(PollPeerTreeAsync(hasLiveProcesses, cutoff, linked.Token, snapshots), deadline, linked, snapshots)
+    }
+
+    private async func FinishPeerGraceAsync(poll Task, deadline CancellationTokenSource, linked CancellationTokenSource,
+                                            snapshots PeriodicTimer) Task {
+        using let disposeDeadline = deadline
+        using let disposeLinked = linked
+        using let disposeSnapshots = snapshots
+        await poll.ConfigureAwait(false)
+    }
+
+    private async func PollPeerTreeAsync(hasLiveProcesses Func[CancellationToken, Task[bool]], cutoff int64,
+                                         token CancellationToken, snapshots PeriodicTimer) Task {
+        while !token.IsCancellationRequested && clock.GetTimestamp() < cutoff {
             // Each peer publishes its verdict before exiting. Ignore unlaunched
             // incarnations here: the remaining steps may never have started them.
-            let live = await hasLiveProcesses(linked.Token).ConfigureAwait(false)
+            let live = await hasLiveProcesses(token).ConfigureAwait(false)
             if clock.GetTimestamp() >= cutoff || !live {
                 return
             }
-            let _ = await snapshots.WaitForNextTickAsync(linked.Token).ConfigureAwait(false)
+            if !await snapshots.WaitForNextTickAsync(token).ConfigureAwait(false) {
+                return
+            }
         }
     }
 

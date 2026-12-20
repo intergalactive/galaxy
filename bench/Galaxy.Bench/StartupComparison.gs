@@ -53,13 +53,19 @@ internal shared class StartupComparison {
         }
         let reference = ReadStats(previous, Cold)
         let _ = ReadStats(previous, First)
-        for field in []string{"form", "n", "warmup"} {
+        for field in []string{"form", "warmup"} {
             if previous.GetProperty(field).GetRawText() != candidate.GetProperty(field).GetRawText() {
                 let message = "The startup baseline and candidate differ in '$field'."
                 if enforce { throw InvalidDataException(message) }
                 output.WriteLine("$message Report only; no comparison.")
                 return 0
             }
+        }
+        let candidateCount = candidate.GetProperty("n").GetInt32()
+        let baselineCount = previous.GetProperty("n").GetInt32()
+        if candidateCount != baselineCount {
+            if enforce { throw InvalidDataException("The startup baseline and candidate differ in 'n'.") }
+            output.WriteLine("Sample counts differ (candidate $candidateCount, baseline $baselineCount); comparison is advisory.")
         }
         if previous.GetProperty("runnerLabel").GetString() != candidate.GetProperty("runnerLabel").GetString() {
             if enforce {
@@ -77,7 +83,8 @@ internal shared class StartupComparison {
         output.WriteLine("Baseline commit: `$commit`")
         output.WriteLine()
         let p50 = Check("p50", reference.P50, cold.P50, ReadValue(limits, "p50Percent"), output)
-        let p95 = Check("p95", reference.P95, cold.P95, ReadValue(limits, "p95Percent"), output)
+        let tail = candidateCount < baselineCount ? "p95 (low confidence: fewer candidate samples make the tail estimate noisy)" : "p95"
+        let p95 = Check(tail, reference.P95, cold.P95, ReadValue(limits, "p95Percent"), output)
         output.WriteLine()
         if p50 || p95 {
             output.WriteLine(enforce ? "REGRESSION (enforced)." : "REGRESSION (report only).")

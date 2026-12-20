@@ -4,7 +4,9 @@
 the JIT echo fixture. Pull requests that already run the
 [product matrix](../.github/workflows/ci.yml) publish advisory
 `startup-probe-<rid>` reports from its existing Release outputs. There is no
-separate PR benchmark matrix. Manual runs publish full advisory `bench-<rid>`
+separate PR benchmark matrix. Probes run after required uploads, have a
+90-second process deadline, and skip when the product job is near its deadline.
+Manual runs publish full advisory `bench-<rid>`
 reports for all eight native [targets](../ci/runners.md).
 The [nightly workflow](../.github/workflows/bench.yml) runs the full suite on
 pinned x64 hosts and enforces only the cold-start tolerance when a matching
@@ -98,8 +100,9 @@ git status --short -- bench/baselines
 ```
 
 The command takes the RID from the report and writes `<rid>.json`. Review
-and commit that file. Keep baseline and candidate build form, warmup count
-and sample count identical. Use the `bench-pinned-<rid>` artifacts for the
+and commit that file. Keep baseline and candidate build form and warmup count
+identical, and use the same sample count for enforcement. Use the
+`bench-pinned-<rid>` artifacts for the
 enforced x64 baselines; the other targets can use their hosted artifacts for
 advisory comparison. Do not mix hosts for enforcement. Re-record after a
 deliberate change of hardware, runner image or methodology.
@@ -111,8 +114,10 @@ nonnegative samples and summaries that agree with the recomputed percentiles.
 Exceeding either is a regression. The default `--mode report` prints findings
 and exits successfully; `--mode enforce` exits `1` for regressions and `2` for
 invalid comparison inputs. A missing baseline is report-only for a valid
-candidate. Advisory probes publish measurements without comparing them
-when the baseline's build form or sampling settings differ.
+candidate. Advisory probes compare both percentiles even when sample counts
+differ, but mark p95 as low confidence when the candidate has fewer samples:
+with three trials, nearest-rank p95 is just the slowest trial. Different
+build forms or warmup counts still prevent comparison.
 The pinned runners are pending [#214](https://github.com/intergalactive/galaxy/issues/214);
 nightly jobs cannot run until they are registered. Each runner needs Bash
 (Git Bash on Windows) and access to the pinned .NET SDK and build dependencies. See

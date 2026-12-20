@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  cutoff="${STARTUP_PROBE_CUTOFF:-0}"
+  if [[ ! "$cutoff" =~ ^[0-9]+$ ]] || (( $(date +%s) >= cutoff )); then
+    echo "Skipping the advisory startup probe to preserve the product job deadline."
+    exit 0
+  fi
+fi
+
 runtime=src/galaxy-runtime/bin/Release/net11.0/galaxy-runtime
 if [[ "${RUNNER_OS:-}" == Windows ]]; then runtime+=.exe; fi
 

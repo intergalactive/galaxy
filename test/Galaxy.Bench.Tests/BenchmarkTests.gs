@@ -121,14 +121,17 @@ public class BenchmarkTests {
         let exe = OperatingSystem.IsWindows() ? "BenchStartupRuntime.exe" : "BenchStartupRuntime"
         let runtime = Path.Combine(AppContext.BaseDirectory, exe)
         let original = temp.ChildPath("original.json")
+        let shortBaseline = temp.ChildPath("short-baseline.json")
         let delayed = temp.ChildPath("delayed.json")
         let baselines = temp.ChildPath("baselines")
         let tolerances = Path.Combine(RepoPaths.FindRepoRoot(), "bench", "tolerances.json")
-        let undelayed = await RunBench([]string{"startup", runtime, original, "--rid", "linux-x64", "--warmup", "1", "--n", "3"})
+        let undelayed = await RunBench([]string{"startup", runtime, original, "--rid", "linux-x64",
+            "--runner-label", "galaxy-bench-pinned", "--warmup", "1", "--n", "30"})
         Assert.True(undelayed.ExitCode == 0, undelayed.StderrUtf8)
         let recorded = await RunBench([]string{"record-startup-baseline", original, baselines})
         Assert.True(recorded.ExitCode == 0, recorded.StderrUtf8)
-        let measured = await RunBench([]string{"startup", runtime, delayed, "--rid", "linux-x64", "--warmup", "1", "--n", "3"}, true)
+        let measured = await RunBench([]string{"startup", runtime, delayed, "--rid", "linux-x64",
+            "--runner-label", "hosted-test", "--warmup", "1", "--n", "3"}, true)
         Assert.True(measured.ExitCode == 0, measured.StderrUtf8)
         let json = File.ReadAllText(delayed)
         Assert.True(ValidateSchema(json), json)
@@ -138,12 +141,23 @@ public class BenchmarkTests {
         let connect = metrics.GetProperty("startup.cold_to_connect").GetProperty("median").GetDouble()
         Assert.True(connect >= 500, "The delay was outside the connect interval.")
         Assert.True(metrics.GetProperty("startup.time_to_first_response").GetProperty("median").GetDouble() >= connect)
+        let advisory = await RunBench([]string{"compare-startup", delayed, baselines, tolerances, "--mode", "report"})
+        Assert.Equal(0, advisory.ExitCode)
+        Assert.Contains("candidate 3, baseline 30", advisory.StdoutUtf8)
+        Assert.Contains("Runner labels differ", advisory.StdoutUtf8)
+        Assert.Contains("p95 (low confidence", advisory.StdoutUtf8)
+        Assert.Contains("REGRESSION (report only)", advisory.StdoutUtf8)
+        let mismatched = await RunBench([]string{"compare-startup", delayed, baselines, tolerances, "--mode", "enforce"})
+        Assert.Equal(2, mismatched.ExitCode)
+        Assert.Contains("differ in 'n'", mismatched.StderrUtf8)
+        let matched = await RunBench([]string{"startup", runtime, shortBaseline, "--rid", "linux-x64",
+            "--runner-label", "hosted-test", "--warmup", "1", "--n", "3"})
+        Assert.True(matched.ExitCode == 0, matched.StderrUtf8)
+        let rerecorded = await RunBench([]string{"record-startup-baseline", shortBaseline, baselines})
+        Assert.True(rerecorded.ExitCode == 0, rerecorded.StderrUtf8)
         let enforced = await RunBench([]string{"compare-startup", delayed, baselines, tolerances, "--mode", "enforce"})
         Assert.True(enforced.ExitCode == 1, enforced.StdoutUtf8 + enforced.StderrUtf8)
         Assert.Contains("REGRESSION (enforced)", enforced.StdoutUtf8)
-        let advisory = await RunBench([]string{"compare-startup", delayed, baselines, tolerances, "--mode", "report"})
-        Assert.Equal(0, advisory.ExitCode)
-        Assert.Contains("REGRESSION (report only)", advisory.StdoutUtf8)
     }
 
     private func RunBench(args []string, delay bool = false) Task[ChildProcessResult] {
@@ -200,9 +214,11 @@ public class BenchmarkTests {
             []StartupTrial{StartupTrial(100, 120)})
         File.WriteAllText(report, probe.ToJson())
         using let summary = StringWriter()
-        Assert.Equal(0, StartupComparison.Compare(report, baselines, "", false, summary))
-        Assert.Contains("startup.cold_to_connect", summary.ToString())
-        Assert.Contains("differ in 'n'. Report only; no comparison.", summary.ToString())
+        let tolerances = Path.Combine(RepoPaths.FindRepoRoot(), "bench", "tolerances.json")
+        Assert.Equal(0, StartupComparison.Compare(report, baselines, tolerances, false, summary))
+        Assert.Contains("p50:", summary.ToString())
+        Assert.Contains("p95 (low confidence", summary.ToString())
+        Assert.Contains("PASS", summary.ToString())
     }
 
     @Theory

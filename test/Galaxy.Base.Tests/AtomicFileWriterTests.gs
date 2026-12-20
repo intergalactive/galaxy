@@ -828,8 +828,9 @@ public class AtomicFileWriterTests {
 
         let ordinary = dir.ChildPath("ordinary")
         File.WriteAllBytes(ordinary, Array.Empty[uint8]())
-        let defaultDacl = FileSystemAclExtensions.GetAccessControl(FileInfo(ordinary), AccessControlSections.Access)
-            .GetSecurityDescriptorSddlForm(AccessControlSections.Access)
+        let sections = AccessControlSections.Access | AccessControlSections.Owner
+        let defaultSecurity = FileSystemAclExtensions.GetAccessControl(FileInfo(ordinary), sections)
+        let defaultDacl = defaultSecurity.GetSecurityDescriptorSddlForm(AccessControlSections.Access)
         File.Delete(ordinary)
         let created = dir.ChildPath("new")
         AtomicFileWriter.WriteCore(created, false, stream -> {
@@ -839,7 +840,8 @@ public class AtomicFileWriterTests {
             Assert.Equal[IdentityReference](user, rule.IdentityReference)
             stream.WriteByte(17)
         }, (stream, durable) -> stream.Flush(durable), _ -> Assert.Fail("Unexpected retry."))
-        let newAccess = FileSystemAclExtensions.GetAccessControl(FileInfo(created), AccessControlSections.Access)
+        let newAccess = FileSystemAclExtensions.GetAccessControl(FileInfo(created), sections)
+        Assert.Equal(defaultSecurity.GetOwner(typeof(SecurityIdentifier)), newAccess.GetOwner(typeof(SecurityIdentifier)))
         AssertDaclEntries(defaultDacl, newAccess)
         let inherited = newAccess
             .GetAccessRules(true, true, typeof(SecurityIdentifier))
@@ -939,6 +941,114 @@ public class AtomicFileWriterTests {
         Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
     }
 
+    @OsTheory(TestOs.Windows, "Needs Windows owner, DACL, and sharing checks on the renamed handle.")
+    @InlineData(false)
+    @InlineData(true)
+    public func WindowsNewFileFinalizesAfterPrivateRenameOrRollsBack(failFinalization bool) {
+        using let dir = TestTempDirectory("atomic-new-finalize")
+        using let identity = WindowsIdentity.GetCurrent()
+        let path = dir.ChildPath("entry")
+        let injected = IOException("injected finalization failure", -2147024891)
+        var inspected = false
+        let write = () -> AtomicFileWriter.WriteCore(path, false, stream -> {
+            Assert.False(File.Exists(path))
+            stream.WriteByte(42)
+        }, (stream, durable) -> stream.Flush(durable), _ -> Assert.Fail("Unexpected retry."),
+            applyWindowsDacl: handle -> {
+                Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
+                let _ = Assert.Throws[IOException](() -> { using let input = File.OpenRead(path) })
+                using let borrowed = SafeFileHandle(handle.DangerousGetHandle(), false)
+                using let stream = FileStream(borrowed, FileAccess.Write)
+                let security = FileSystemAclExtensions.GetAccessControl(stream)
+                Assert.True(security.AreAccessRulesProtected)
+                Assert.Equal[IdentityReference](identity.User!!, security.GetOwner(typeof(SecurityIdentifier)))
+                let rule = Assert.Single(security.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast[FileSystemAccessRule]())
+                Assert.Equal[IdentityReference](identity.User!!, rule.IdentityReference)
+                Assert.False(rule.IsInherited)
+                inspected = true
+                if failFinalization { throw injected }
+            })
+        if failFinalization {
+            Assert.Same(injected, Assert.Throws[IOException](write))
+            Assert.Empty(Directory.GetFileSystemEntries(dir.Path))
+        } else {
+            write()
+            Assert.Equal[uint8]([]uint8{42}, File.ReadAllBytes(path))
+        }
+        Assert.True(inspected)
+    }
+
+    @OsFact(TestOs.Windows, "Needs Windows POSIX disposition with a concurrent security-only handle.")
+    public func WindowsRollbackFreesTheNameWhileAMetadataHandleIsOpen() {
+        using let dir = TestTempDirectory("atomic-unlink")
+        let path = dir.ChildPath("entry")
+        let injected = IOException("injected finalization failure")
+        var metadata SafeFileHandle? = nil
+        try {
+            let failure = Assert.Throws[IOException](() -> AtomicFileWriter.WriteCore(path, false,
+                stream -> stream.WriteByte(42), (stream, durable) -> stream.Flush(durable),
+                _ -> Assert.Fail("Unexpected retry."), applyWindowsDacl: _ -> {
+                    let (handle, error) = WindowsAtomicTestPaths.OpenMetadata(path, FileSystemRights.ReadPermissions)
+                    metadata = handle
+                    Assert.False(handle.IsInvalid, "Opening security-only handle failed: $error.")
+                    throw injected
+                }))
+            Assert.Same(injected, failure)
+            Assert.Empty(Directory.GetFileSystemEntries(dir.Path))
+            using let replacement = FileStream(path, FileMode.CreateNew, FileAccess.Write)
+            replacement.WriteByte(17)
+        } finally {
+            metadata?.Dispose()
+        }
+    }
+
+    @OsFact(TestOs.Windows, "Uses Windows security descriptors but does not require an elevated token.")
+    public func WindowsDefaultOwnerAndOwnerRightsShareTheSameSecurityUpdate() {
+        let defaults = RawSecurityDescriptor("O:BAD:AI(D;ID;WD;;;OW)")
+        let (information, requested) = WindowsAtomicFile.DefaultFileSecurityUpdate(defaults, "entry")
+        Assert.Equal(5u, information) // OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+        Assert.Equal(SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, nil), requested.Owner)
+        Assert.Equal(defaults.DiscretionaryAcl!![0], requested.DiscretionaryAcl!![0])
+    }
+
+    @SkippableFact
+    public func WindowsNewFileUsesTokenDefaultOwnerWhenItDiffersFromUser() {
+        Skip.IfNot(TestOsFilter.IsCurrentOsIncluded(TestOs.Windows), TestOsFilter.ValidateAndFormatSkipReason(
+            TestOs.Windows, "Needs a Windows token default owner."))
+        using let identity = WindowsIdentity.GetCurrent()
+        if !identity.User!!.Equals(identity.Owner) {
+            VerifyNewFileTokenOwner()
+        } else {
+            let admin = SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, nil)
+            Skip.IfNot(WindowsPrincipal(identity).IsInRole(admin), "Requires a token with an owner-capable Administrators group.")
+            using let token = WindowsAtomicTestToken.WithOwner(identity.AccessToken, admin)
+            WindowsIdentity.RunImpersonated(token, VerifyNewFileTokenOwner)
+        }
+    }
+
+    private func VerifyNewFileTokenOwner() {
+        using let identity = WindowsIdentity.GetCurrent()
+        let owner = identity.Owner!!
+        Assert.NotEqual(identity.User!!, owner)
+        using let dir = TestTempDirectory("atomic-token-owner")
+        let parent = DirectoryInfo(dir.Path)
+        let acl = FileSystemAclExtensions.GetAccessControl(parent, AccessControlSections.Access)
+        let creator = SecurityIdentifier(WellKnownSidType.CreatorOwnerSid, nil)
+        acl.AddAccessRule(FileSystemAccessRule(creator, FileSystemRights.FullControl, InheritanceFlags.ObjectInherit,
+            PropagationFlags.InheritOnly, AccessControlType.Allow))
+        FileSystemAclExtensions.SetAccessControl(parent, acl)
+        let ordinary = dir.ChildPath("ordinary")
+        let atomic = dir.ChildPath("atomic")
+        File.WriteAllText(ordinary, "ordinary")
+        AtomicFileWriter.Write(atomic, ReadOnlyMemory[uint8]([]uint8{42}))
+        let sections = AccessControlSections.Owner | AccessControlSections.Access
+        let expected = FileSystemAclExtensions.GetAccessControl(FileInfo(ordinary), sections)
+        let actual = FileSystemAclExtensions.GetAccessControl(FileInfo(atomic), sections)
+        Assert.Equal[IdentityReference](owner, expected.GetOwner(typeof(SecurityIdentifier)))
+        Assert.Equal[IdentityReference](owner, actual.GetOwner(typeof(SecurityIdentifier)))
+        AssertDaclEntries(expected.GetSecurityDescriptorSddlForm(AccessControlSections.Access), actual)
+    }
+
     private func AssertDaclEntries(expectedSddl string, actual FileSecurity) {
         let expected = RawSecurityDescriptor(expectedSddl)
         let descriptor = RawSecurityDescriptor(actual.GetSecurityDescriptorSddlForm(AccessControlSections.Access))
@@ -1025,7 +1135,54 @@ public class WindowsAtomicFactAttribute : SkippableFactAttribute {
     }
 }
 
+internal shared class WindowsAtomicTestToken {
+    internal func WithOwner(original SafeAccessTokenHandle, owner SecurityIdentifier) SafeAccessTokenHandle {
+        let access = TokenAccessLevels.Query | TokenAccessLevels.Duplicate |
+            TokenAccessLevels.Impersonate | TokenAccessLevels.AdjustDefault
+        let duplicated = DuplicateTokenEx(original, uint32(access), IntPtr.Zero, 2, 2, out let handle)
+        Assert.True(duplicated != 0, "DuplicateTokenEx failed: ${Marshal.GetLastPInvokeError()}.")
+        let token = SafeAccessTokenHandle(handle)
+        try {
+            let bytes = [owner.BinaryLength]uint8
+            owner.GetBinaryForm(bytes, 0)
+            let sid = Marshal.AllocHGlobal(bytes.Length)
+            try {
+                Marshal.Copy(bytes, 0, sid, bytes.Length)
+                let changed = SetTokenInformation(token, 4, in sid, uint32(IntPtr.Size)) // TokenOwner
+                Assert.True(changed != 0, "Setting TokenOwner failed: ${Marshal.GetLastPInvokeError()}.")
+            } finally {
+                Marshal.FreeHGlobal(sid)
+            }
+            return token
+        } catch (Exception) {
+            token.Dispose()
+            rethrow
+        }
+    }
+
+    @DllImport("advapi32.dll", SetLastError: true)
+    private func DuplicateTokenEx(original SafeAccessTokenHandle, access uint32, attributes nint,
+                                  level int32, kind int32, out token nint) int32;
+
+    @DllImport("advapi32.dll", SetLastError: true)
+    private func SetTokenInformation(token SafeAccessTokenHandle, kind int32, in owner nint, size uint32) int32;
+}
+
 internal shared class WindowsAtomicTestPaths {
+    internal func OpenMetadata(path string, rights FileSystemRights) (SafeFileHandle, int32) {
+        let name = Marshal.StringToHGlobalUni(path)
+        try {
+            let handle = OpenExisting(name, uint32(rights), 7, IntPtr.Zero, 3, 0, IntPtr.Zero)
+            return (handle, Marshal.GetLastPInvokeError())
+        } finally {
+            Marshal.FreeHGlobal(name)
+        }
+    }
+
+    @DllImport("kernel32.dll", EntryPoint: "CreateFileW", SetLastError: true)
+    private func OpenExisting(name nint, access uint32, sharing uint32, security nint, disposition uint32,
+                              flags uint32, template nint) SafeFileHandle;
+
     internal func CreateSymlinkOrSkip(link string, target string) {
         try {
             let _ = File.CreateSymbolicLink(link, target)

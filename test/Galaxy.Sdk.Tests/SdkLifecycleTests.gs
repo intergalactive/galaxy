@@ -8,6 +8,7 @@ import Galaxy.Testing.Common
 import Microsoft.Extensions.Logging
 import System
 import System.Collections.Generic
+import System.ComponentModel
 import System.IO
 import System.IO.Pipelines
 import System.Security.AccessControl
@@ -210,6 +211,25 @@ public class SdkLifecycleTests {
         Assert.Equal(SdkErrorMessages.RuntimeExited(17) + "\nexited after replying", error.Message)
         Assert.Equal(GalaxyClientState.Error, client.State)
         Assert.Equal(0, peer.Kills)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func NativeProbeFailureReportsUnknownExitAndPreservesCause(atFence bool) Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let cause = Win32Exception(10, "Child was already reaped.")
+        let failProbe Action = () -> peer.FailNextExitProbe(cause)
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, ManualTimeProvider(),
+            spawn: () -> peer, beforeReadiness: atFence ? failProbe : nil)
+        let start = client.StartAsync()
+        let _ = await peer.ReadAsync()
+        if !atFence { failProbe.Invoke() }
+        await peer.ReplyAsync("{\"ok\":true,\"protocolVersion\":1}")
+        let error = await Assert.ThrowsAsync[GalaxyStartupException](() -> start)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_024, []StringSlot{StringSlot("n", "-1")}), error.Message)
+        Assert.Same(cause, error.InnerException)
     }
 
     @Fact
@@ -677,6 +697,7 @@ internal class LifecyclePeer : ISdkStdioChild {
     private var error Stream?
     private var outputClosed int32
     private var nativeExit int32 = int32.MinValue
+    private var exitProbeFailure Exception?
     private var exitSignal SdkChildExitSignal?
     internal prop ReplyGate LifecycleReadGate? { get; }
     internal let Exited TaskCompletionSource[int32] = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -710,11 +731,14 @@ internal class LifecyclePeer : ISdkStdioChild {
     }
 
     public func TryGetExitCode() int32? {
+        if let failure = Interlocked.Exchange(ref exitProbeFailure, nil) { throw failure }
         let code = Volatile.Read(in nativeExit)
         if code == int32.MinValue { return nil }
         PublishExit(code)
         return code
     }
+
+    internal func FailNextExitProbe(error Exception) { let _ = Interlocked.Exchange(ref exitProbeFailure, error) }
 
     public func Kill(force bool) {
         Kills += 1

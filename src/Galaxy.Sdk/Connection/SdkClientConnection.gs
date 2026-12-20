@@ -27,9 +27,10 @@ internal class SdkClientConnection {
     private let stopGate object = Object()
     private var stopAttempt SdkConnectionStop?
     private var rpcStopped bool
+    private var startupProbeFailure Exception?
     internal prop Rpc SdkRpcRequests -> rpc!!
     internal let Exit Task[int32]
-    internal prop StartupInterrupted bool -> child?.TryGetExitCode() != nil || Exit.IsCompleted || Rpc.ClosedError != nil
+    internal prop StartupInterrupted bool -> ProbeStartupExitCode() != nil || Exit.IsCompleted || Rpc.ClosedError != nil
     internal prop HasLiveChild bool -> child != nil && !HasExited
     internal prop HasExited bool {
         get {
@@ -161,22 +162,33 @@ internal class SdkClientConnection {
         if Rpc.ClosedError != nil { throw SdkErrorMessages.StartupClosed() }
     }
 
+    private func ProbeStartupExitCode() int32? {
+        if startupProbeFailure != nil { return -1 }
+        try { return child?.TryGetExitCode() }
+        catch (error Exception) {
+            // The readiness fence only reports interruption; keep the cause for the async startup check.
+            startupProbeFailure = error
+            return -1
+        }
+    }
+
     private async func CheckChildStartupAsync(closed bool, token CancellationToken) Task {
-        guard let process = child else { return }
+        if child == nil { return }
         // The child's stdio EOF and native process exit are independent signals.
         // Briefly arbitrate a transport failure so a launch refusal can report stderr.
-        var exited = process.TryGetExitCode()
+        var exited = ProbeStartupExitCode()
         if exited == nil && closed && !Exit.IsCompleted {
             await ArbitrateExitAsync(token).ConfigureAwait(false)
-            exited = process.TryGetExitCode()
+            exited = ProbeStartupExitCode()
         }
-        if exited == nil && (closed || Exit.IsCompleted) { exited = process.TryGetExitCode() }
-        var cause Exception? = nil
+        if exited == nil && (closed || Exit.IsCompleted) { exited = ProbeStartupExitCode() }
+        var cause = startupProbeFailure
         if exited == nil && Exit.IsFaulted {
             let failure = await CaptureFailureAsync(Exit).ConfigureAwait(false)
             cause = failure?.SourceException
             exited = -1
         }
+        token.ThrowIfCancellationRequested()
         if let code = exited {
             await ThrowRuntimeExitAsync(code, cause).ConfigureAwait(false)
         }

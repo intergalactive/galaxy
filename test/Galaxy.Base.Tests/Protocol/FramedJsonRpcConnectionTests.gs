@@ -21,6 +21,36 @@ public class FramingAllocationCollection {}
 @Collection("Framing allocation")
 public class FramedJsonRpcConnectionTests {
     @Fact
+    public async func WriterDeadlinesUseTerminalTimeBeforeOwnerPublishesCompletion() Task {
+        let watchdog = TimeSpan.FromSeconds(10)
+        let clock = EofClock()
+        let beforePublication = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let publish = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        await using let tasks = OwnedTaskScope(TaskScheduler.Default, nil, () -> {
+            beforePublication.SetResult()
+            publish.Task.GetAwaiter().GetResult()
+        })
+        let pipe = Pipe()
+        let sink = RecordingSink(true)
+        let connection = FramedJsonRpcConnection(pipe.Reader, FramingKind.Ndjson, sink, tasks, clock, () -> {})
+        let running = connection.RunAsync(message -> message.Dispose(), CancellationToken.None)
+        try {
+            Assert.True(connection.TrySend(Bytes("{}")))
+            await sink.FlushStarted.Task.WaitAsync(watchdog)
+            pipe.Writer.Complete()
+            await clock.DrainArmed.Task.WaitAsync(watchdog)
+            clock.Advance(Limits.ConnectionFlushTimeout - TimeSpan.FromSeconds(1))
+            sink.ReleaseFlush()
+            await beforePublication.Task.WaitAsync(watchdog)
+            clock.Advance(TimeSpan.FromSeconds(2))
+            await running.WaitAsync(watchdog)
+            Assert.Equal(1, tasks.ActiveTaskCount)
+        } finally {
+            publish.SetResult()
+        }
+    }
+
+    @Fact
     public async func SharedRpcEchoVectorsKeepWireIds() Task {
         using let vectors = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "framing-vectors.json")))
         for vector in vectors.RootElement.GetProperty("rpcEcho").EnumerateArray() {

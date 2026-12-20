@@ -1,0 +1,15 @@
+{
+  "id": "options-002",
+  "title": "Report all invalid client options at construction",
+  "tier": "wire",
+  "covers": ["SDK options validation"],
+  "client": { "sessionIdleTimeoutSeconds": -1, "runtimeMemoryLimitBytes": 0 },
+  "steps": [
+    { "op": "client.new", "expect": { "error": {
+      "kind": "optionsError",
+      "message": "Invalid client options.\nSessionIdleTimeoutSeconds must be nonnegative (zero disables the timeout).\nRuntimeMemoryLimitBytes must be positive.",
+      "problems": ["SessionIdleTimeoutSeconds must be nonnegative (zero disables the timeout).", "RuntimeMemoryLimitBytes must be positive."]
+    } } }
+  ],
+  "peer": []
+}

@@ -13,13 +13,13 @@ internal shared class StandaloneStartupEnvironment {
     private let proxies []string = []string{"https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"}
 
     internal func Resolve(sources IReadOnlyList[string], tempDirectory string,
-                          read Func[string, string?]) StartupEnvironmentChanges {
+                          registry EnvironmentKnobRegistry? = nil) StartupEnvironmentChanges {
         let user = SettingsResolution.ReadUsers(sources, value -> value)
         let values = Dictionary[string, string](StringComparer.Ordinal)
         let remove = List[string]()
         var explicitProxy = false
         for name in proxies {
-            if let value = read(name) {
+            if let value = ReadKnob(name, registry) {
                 if string.IsNullOrWhiteSpace(value) { remove.Add(name) }
                 else { explicitProxy = true }
             }
@@ -33,7 +33,7 @@ internal shared class StandaloneStartupEnvironment {
                 appliedProxy = ProxyForLog(proxy)
             }
         }
-        if read(Spn) == nil {
+        if ReadKnob(Spn, registry) == nil {
             if let principal = NonBlankSetting(user, "proxyKerberosServicePrincipal") {
                 values.Add(Spn, principal)
             }
@@ -41,6 +41,9 @@ internal shared class StandaloneStartupEnvironment {
         values.Add("TMPDIR", tempDirectory)
         return StartupEnvironmentChanges(values, remove, appliedProxy)
     }
+
+    internal func ReadKnob(name string, registry EnvironmentKnobRegistry? = nil) string? ->
+        (registry ?? EnvironmentKnobRegistry.Process).ReadExact(name)
 
     private func NonBlankSetting(user SettingsSnapshot, key string) string? {
         if !user.Values.TryGetValue(key, out let value) || value.ValueKind != JsonValueKind.String { return nil }

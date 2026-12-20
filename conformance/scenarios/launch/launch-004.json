@@ -1,0 +1,15 @@
+{
+  "id": "launch-004",
+  "title": "A runtime that announces readiness but never connects hits the connect deadline",
+  "tier": "wire",
+  "covers": ["SDK startup outcomes", "S16-026"],
+  "client": { "fixture": "connect" },
+  "steps": [
+    { "op": "client.new" },
+    { "id": "starting", "op": "client.start", "async": true },
+    { "op": "peer.advance" },
+    { "op": "await", "args": { "step": "starting" }, "expect": { "error": {
+      "kind": "startupFailed", "message": "Timeout connecting to the runtime"
+    } } }
+  ]
+}

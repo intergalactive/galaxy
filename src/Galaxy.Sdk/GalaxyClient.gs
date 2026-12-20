@@ -104,9 +104,11 @@ public class GalaxyClient : IAsyncDisposable {
             if state == GalaxyClientState.Connected {
                 return !losing && activeEpoch != 0 ? Task.CompletedTask : Task.FromException(SdkErrorMessages.InitializationInterrupted())
             }
-            if state != GalaxyClientState.Disconnected || retained != nil {
+            if retained?.HasLiveChild == true { return Task.FromException(SdkErrorMessages.PreviousRuntimeStillOwned()) }
+            if state != GalaxyClientState.Disconnected {
                 return Task.FromException(InvalidOperationException("The SDK client cannot start in state $state."))
             }
+            retained = nil
             generation += 1
             epoch += 1
             activeEpoch = epoch
@@ -169,7 +171,8 @@ public class GalaxyClient : IAsyncDisposable {
             (method, parameters) -> Notify(attempt.Epoch, method, parameters),
             error -> RecordWriteLoss(attempt.Epoch, error))
         let reply = await candidate.StartupCallAsync("connect",
-            SdkHandshake.ConnectParameters(effectiveToken, identity, configuration.Options.Experimental), token).ConfigureAwait(false)
+            SdkHandshake.ConnectParameters(effectiveToken, identity, configuration.Options.Experimental), token,
+            handshake: true).ConfigureAwait(false)
         afterConnectResponse?.Invoke()
         let negotiated = SdkHandshake.Read(reply)
         await RegisterAsync(candidate, negotiated.Features, token).ConfigureAwait(false)
@@ -235,6 +238,7 @@ public class GalaxyClient : IAsyncDisposable {
     private func RecordWriteLoss(sourceEpoch int64, cause Exception) {
         lock gate {
             if epoch != sourceEpoch || (connected == nil && starting == nil) || stopping?.Graceful == false { return }
+            if stopping?.Graceful == true && Connection.Kind != RuntimeConnectionKind.Stdio && SdkTcpSocket.IsPeerReset(cause) { return }
             transportError = cause
             if let stop = stopping { stop.WriteLoss = cause }
             if connected != nil { state = GalaxyClientState.Error }
@@ -374,7 +378,7 @@ public class GalaxyClient : IAsyncDisposable {
             lifetime = nil
             transportError = nil
             losing = false
-            state = stop.Graceful || retained == nil ? GalaxyClientState.Disconnected : GalaxyClientState.Error
+            state = GalaxyClientState.Disconnected
             stopping = nil
             let _ = stop.Completion.TrySetResult(errors.AsReadOnly())
         }
@@ -403,7 +407,7 @@ public class GalaxyClient : IAsyncDisposable {
         return await call.ConfigureAwait(false)
     }
 
-    private func ActiveRpc(feature string?) SdkRpcRequests {
+    internal func ActiveRpc(feature string?) SdkRpcRequests {
         lock gate {
             if stopping != nil || losing || activeEpoch == 0 || state != GalaxyClientState.Connected {
                 throw InvalidOperationException("The SDK client is not connected.")

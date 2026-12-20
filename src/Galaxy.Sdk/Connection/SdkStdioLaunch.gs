@@ -104,16 +104,13 @@ internal shared class SdkStdioLaunch {
             return SdkStdioChild.Start(launch,
                 ignoreInput: configuration.Connection.Kind == RuntimeConnectionKind.Tcp)
         } catch (error Win32Exception) {
-            throw SpawnFailed(error, tcpToken)
+            throw SdkErrorMessages.CannotStart(error)
         } catch (error IOException) {
-            throw SpawnFailed(error, tcpToken)
+            throw SdkErrorMessages.CannotStart(error)
         } catch (error UnauthorizedAccessException) {
-            throw SpawnFailed(error, tcpToken)
+            throw SdkErrorMessages.CannotStart(error)
         } catch (error ArgumentException) {
-            throw SpawnFailed(error, tcpToken)
+            throw SdkErrorMessages.CannotStart(error)
         }
     }
-
-    private func SpawnFailed(error Exception, tcpToken string?) GalaxyStartupException ->
-        GalaxyStartupException(tcpToken == nil ? "Could not start the runtime executable." : SdkErrorMessages.RuntimeExited(-1), error)
 }

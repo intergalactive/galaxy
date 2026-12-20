@@ -1,0 +1,17 @@
+{
+  "id": "framing-001",
+  "title": "Reject a duplicate pending ID without settling the original request",
+  "tier": "wire",
+  "covers": ["Wire request identity"],
+  "steps": [
+    { "op": "wire.open", "args": { "mode": "fixture" } },
+    { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"fixture.hold\",\"params\":{}}" } },
+    { "op": "wire.blocked" },
+    { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":1e1,\"method\":\"fixture.effectCount\",\"params\":{}}" } },
+    { "op": "wire.read", "expect": { "result": { "id": 10, "error": { "code": -32600, "message": "Duplicate in-flight request id" } } } },
+    { "op": "wire.release" },
+    { "op": "wire.read", "expect": { "result": { "id": 10, "result": { "released": true } } } },
+    { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"fixture.effectCount\",\"params\":{}}" } },
+    { "op": "wire.read", "expect": { "result": { "id": 10, "result": 0 } } }
+  ]
+}

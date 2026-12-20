@@ -1,0 +1,13 @@
+{
+  "id": "framing-002",
+  "title": "A malformed NDJSON line does not poison the next line, including lone surrogate escapes",
+  "tier": "wire",
+  "covers": ["Wire input recovery"],
+  "steps": [
+    { "op": "wire.open", "args": { "mode": "fixture" } },
+    { "op": "wire.send", "args": { "body": "{\"jsonrpc\":" } },
+    { "op": "wire.read", "expect": { "result": { "id": null, "error": { "code": -32700, "message": "Parse error" } } } },
+    { "op": "wire.send", "args": { "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session.send\",\"params\":{\"sessionId\":\"fixture\",\"text\":\"a\\uD800b\\uDC00c\"}}" } },
+    { "op": "wire.read", "expect": { "result": { "id": 2, "result": { "text": "a�b�c" } } } }
+  ]
+}

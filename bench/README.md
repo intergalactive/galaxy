@@ -6,8 +6,9 @@ the JIT echo fixture. Pull requests that already run the
 `startup-probe-<rid>` reports from its existing Release outputs. There is no
 separate PR benchmark matrix. Probes run after required uploads, have a
 90-second process deadline, and skip when the product job is near its deadline.
-Manual runs publish full advisory `bench-<rid>`
-reports for all eight native [targets](../ci/runners.md).
+Manual runs (including the P02 phase exit) publish full advisory `bench-<rid>`
+reports and validated `startup-baseline/<rid>.json` snapshots for all eight
+native [targets](../ci/runners.md).
 The [nightly workflow](../.github/workflows/bench.yml) runs the full suite on
 pinned x64 hosts and enforces only the cold-start tolerance when a matching
 baseline exists.

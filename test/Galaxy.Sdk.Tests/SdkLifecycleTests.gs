@@ -45,18 +45,33 @@ public class SdkLifecycleTests {
     @Fact
     public async func BuiltRuntimeConnectsAndSurvivesUnknownRawCall() Task {
         using let data = SdkPrivateDirectory()
-        let client = GalaxyClient(RuntimeOptions(data.Path), ManualTimeProvider())
+        let options = GalaxyClientOptions{DataDirectory: data.Path}
+        var child SdkStdioChild? = nil
+        using let stderr = MemoryStream()
+        let client = GalaxyClient(options, TimeProvider.System, spawn: () -> {
+            child = SdkStdioLaunch.Spawn(ClientConfiguration.Validate(options), nil, bundledRuntime: BuiltRuntimePath())
+            return child
+        }, stderrEcho: (bytes, token) -> stderr.WriteAsync(bytes, token))
         try {
             await client.StartAsync()
-            Assert.Equal(GalaxyClientState.Connected, client.State)
-            Assert.Equal(data.Path, client.RuntimeConfiguration!!.DataDirectory)
             Assert.Equal(SdkContractInfo.ContractDigest, client.ContractDigest)
+            await AssertBuiltRuntimeRoundTripAsync(client, data.Path)
+            Assert.Empty(await client.StopAsync())
+            Assert.Equal(0, (await child!!.WatchExit()).Code)
+            Assert.Equal(0L, stderr.Length)
+        } finally { await client.ForceStopAsync() }
+    }
+
+    shared {
+        internal async func AssertBuiltRuntimeRoundTripAsync(client GalaxyClient, data string) Task {
+            Assert.Equal(GalaxyClientState.Connected, client.State)
+            Assert.Equal(data, client.RuntimeConfiguration!!.DataDirectory)
             Assert.Equal(1L, (await client.PingAsync()).ProtocolVersion)
             let error = await Assert.ThrowsAsync[GalaxyRpcException](() -> client.CallAsync("models.list"))
             Assert.Equal(-32601, error.Code)
             Assert.Equal(InterfaceStrings.Format("S02-003", []StringSlot{StringSlot("method", "models.list")}), error.Message)
             Assert.Equal("pong: after", (await client.PingAsync("after")).Message)
-        } finally { await client.ForceStopAsync() }
+        }
     }
 
     @OsFact(TestOs.Unix, "Uses Unix data-directory mode bits.")
@@ -766,11 +781,14 @@ public class SdkLifecycleTests {
         await start
     }
 
-    private func RuntimeOptions(data string) GalaxyClientOptions {
+    private func RuntimeOptions(data string) GalaxyClientOptions ->
+        GalaxyClientOptions{DataDirectory: data, Connection: RuntimeConnection.ForStdio(path: BuiltRuntimePath())}
+
+    private func BuiltRuntimePath() string {
         let executable = OperatingSystem.IsWindows() ? "galaxy-runtime.exe" : "galaxy-runtime"
         let path = Path.Combine(AppContext.BaseDirectory, executable)
         Assert.True(File.Exists(path), "The built runtime apphost was not copied to the SDK tests: $path")
-        return GalaxyClientOptions{DataDirectory: data, Connection: RuntimeConnection.ForStdio(path: path)}
+        return path
     }
 }
 

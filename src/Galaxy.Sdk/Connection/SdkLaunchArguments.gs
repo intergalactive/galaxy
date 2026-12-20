@@ -14,15 +14,18 @@ internal shared class SdkLaunchArguments {
         return nil
     }
 
-    internal func BuildStdio(configuration ClientConfiguration) []string {
+    internal func Build(configuration ClientConfiguration) []string {
         let connection = configuration.Connection
-        if connection.Kind != RuntimeConnectionKind.Stdio {
-            throw InvalidOperationException("Stdio arguments require a stdio connection.")
+        if !connection.OwnsRuntime {
+            throw InvalidOperationException("Launch arguments require an owned connection.")
         }
         let options = configuration.Options
         let tokens = List[string]()
         if let extra = connection.Args { tokens.AddRange(extra) }
-        tokens.Add("--stdio")
+        if connection.Kind == RuntimeConnectionKind.Tcp {
+            tokens.Add("--port")
+            tokens.Add((connection.Port ?? 0).ToString(CultureInfo.InvariantCulture))
+        } else { tokens.Add("--stdio") }
         tokens.Add("--framing")
         tokens.Add(connection.Framing == RuntimeFraming.Ndjson ? "ndjson" : "content-length")
         tokens.Add("--data-dir")

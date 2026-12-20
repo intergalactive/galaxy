@@ -309,6 +309,79 @@ public class StandaloneStdioTests {
         Assert.IsType[EndOfStream](await child.ReadNextAsync())
     }
 
+    @OsFact(TestOs.Windows, "Runs the Windows console Close dispatch path.")
+    public async func IdleConsoleCloseWaitsForShutdownAndExitsCleanly() Task {
+        using let dir = TestTempDirectory("stdio-close")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-watch-signal"}, observe: true)
+        await child.SignalAsync(close: true)
+        await child.ExpectStageAsync("shutdown-complete")
+        await child.ExpectStageAsync("close-returned")
+        await child.AssertExitAsync(0, "")
+    }
+
+    @OsFact(TestOs.Windows, "Runs the Windows console Close dispatch path.")
+    public async func ConsoleCloseReturnsAtDeadlineWithHungServerShutdown() Task {
+        using let dir = TestTempDirectory("stdio-close-hung")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let child = StdioChild.Start([]string{"--data-dir", data, "--test-wrapper-watch-signal",
+            "--test-wrapper-fault=hung-session"}, observe: true)
+        await child.SignalAsync(close: true)
+        await child.ExpectStageAsync("dispose")
+        // SignalAsync advances 500 ms after both the Close deadline and the poll timers are armed.
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(3999))
+        Assert.False(child.HasExited)
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(1))
+        await child.ExpectStageAsync("close-expired:4500")
+        await child.ExpectStageAsync("close-returned")
+        await child.AssertExitCodeAsync(1)
+    }
+
+    @Theory
+    @InlineData(200, 4700, 4699, true, true)
+    @InlineData(200, 4700, 4700, true, false)
+    @InlineData(200, 4701, 4701, true, false)
+    @InlineData(800, 4900, 4899, false, true)
+    @InlineData(800, 4900, 4900, false, false)
+    @InlineData(800, 4901, 4901, false, false)
+    public func CompletionTimestampDecidesAgainstEarlierCutoff(closeAt int32, observedAt int32, finishedAt int32,
+                                                                closeWins bool, timely bool) {
+        let clock = ManualTimeProvider()
+        let start = clock.GetTimestamp()
+        let reply = ShutdownCutoff(start, ShutdownReply.TeardownBudget)
+        let close = ShutdownCutoff(start + TimeSpan.FromMilliseconds(closeAt).Ticks, TimeSpan.FromMilliseconds(4500))
+        // The observer can wake at or after expiry even when the work finished in time.
+        let (armed, stillOpen) = ShutdownCutoff.Evaluate(clock, close, reply, start + TimeSpan.FromMilliseconds(observedAt).Ticks)
+        Assert.False(stillOpen)
+        let (cutoff, accepted) = ShutdownCutoff.Evaluate(clock, close, reply, start + TimeSpan.FromMilliseconds(finishedAt).Ticks)
+        Assert.Same(if closeWins { close } else { reply }, armed)
+        Assert.Same(armed, cutoff)
+        Assert.Equal(timely, accepted)
+    }
+
+    @Fact
+    public async func CloseDuringHostShutdownRearmsEarlierThanFlushedReplyCutoff() Task {
+        using let dir = TestTempDirectory("stdio-close-during-shutdown")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let child = StdioChild.Start([]string{"--data-dir", data,
+            "--test-wrapper-fault=close-during-host-shutdown"}, observe: true)
+        let reply = await child.RequestAsync(1, "runtime.shutdown")
+        Assert.True(JsonElement.Parse(reply).TryGetProperty("result", out _))
+        await child.ExpectStageAsync("host-shutdown")
+        let _ = Assert.Single(Directory.GetDirectories(data, "tmp-*"))
+        child.SendClose()
+        await child.ExpectStageAsync("close-armed")
+        await child.ExpectStageAsync("close-and-reply-armed")
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(4500))
+        await child.ExpectStageAsync("close-expired:4500")
+        await child.ExpectStageAsync("close-returned")
+        await child.ExpectStageAsync("shutdown-diagnostic")
+        // The reply deadline still holds the process open, so exit cannot mask late cleanup.
+        Assert.Empty(Directory.GetDirectories(data, "tmp-*"))
+        await child.AdvanceAsync(TimeSpan.FromMilliseconds(500))
+        await child.AssertExitCodeAsync(1)
+    }
+
     @Fact
     public async func UngatedStdioServesBeforeConnectAndFlushedShutdownDisposesOnce() Task {
         using let dir = TestTempDirectory("stdio-shutdown")
@@ -363,6 +436,8 @@ public class StandaloneStdioTests {
         await child.AssertDiagnosticLineAsync("S01-011",
             "runtime shutdown failed: server_shutdown_succeeded=true, host_shutdown_succeeded=false")
         Assert.False(child.HasExited)
+        // Without Close, cleanup must not run ahead of the reply-deadline diagnostic.
+        let _ = Assert.Single(Directory.GetDirectories(data, "tmp-*"))
         await child.AdvanceAsync(TimeSpan.FromMilliseconds(100))
         await child.AssertExitAsync(1, "")
     }
@@ -605,14 +680,21 @@ internal sealed class StdioChild : IDisposable {
         }
     }
 
-    internal async func SignalAsync() Task {
+    internal async func SignalAsync(close bool = false) Task {
         await ExpectStageAsync("supervising")
         if !readerReady { await ExpectStageAsync("reader-ready") }
-        await SendSignalAsync()
+        if close {
+            SendClose()
+            await ExpectStageAsync("close-armed")
+        } else {
+            await SendSignalAsync()
+        }
         await AdvanceAsync(TimeSpan.FromMilliseconds(250))
         await ExpectStageAsync("reader-grace")
         await AdvanceAsync(TimeSpan.FromMilliseconds(250))
     }
+
+    internal func SendClose() { observer!!.GetStream().WriteByte(2) }
 
     internal async func SendSignalAsync() Task {
         RequestSignal()

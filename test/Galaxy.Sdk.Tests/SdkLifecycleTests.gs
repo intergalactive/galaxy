@@ -8,6 +8,7 @@ import Galaxy.Testing.Common
 import Microsoft.Extensions.Logging
 import System
 import System.Collections.Generic
+import System.ComponentModel
 import System.IO
 import System.IO.Pipelines
 import System.Security.AccessControl
@@ -210,6 +211,33 @@ public class SdkLifecycleTests {
         Assert.Equal(SdkErrorMessages.RuntimeExited(17) + "\nexited after replying", error.Message)
         Assert.Equal(GalaxyClientState.Error, client.State)
         Assert.Equal(0, peer.Kills)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func NativeProbeFailureReportsUnknownExitAndPreservesCause(atFence bool) Task {
+        using let data = SdkPrivateDirectory()
+        let stderr = Pipe()
+        let peer = LifecyclePeer(stderr: stderr.Reader.AsStream())
+        let clock = LifecycleClock(SdkTimeouts.StderrDrainMilliseconds)
+        let cause = Win32Exception(10, "Child was already reaped.")
+        let failProbe Action = () -> peer.FailNextExitProbe(cause)
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, clock,
+            spawn: () -> peer, beforeReadiness: atFence ? failProbe : nil,
+            stderrEcho: (_, _) -> ValueTask.CompletedTask)
+        let start = client.StartAsync()
+        let _ = await peer.ReadAsync()
+        if !atFence { failProbe.Invoke() }
+        await peer.ReplyAsync("{\"ok\":true,\"protocolVersion\":1}")
+        // Make stderr readable only after the drain starts, so an early error snapshot misses it.
+        await clock.Armed.Task
+        let _ = await stderr.Writer.WriteAsync(Encoding.UTF8.GetBytes("buffered stderr\n"))
+        await stderr.Writer.CompleteAsync()
+        let error = await Assert.ThrowsAsync[GalaxyStartupException](() -> start)
+        let message = InterfaceStrings.Format(StringKeys.S16_024, []StringSlot{StringSlot("n", "-1")})
+        Assert.Equal(message + "\nbuffered stderr", error.Message)
+        Assert.Same(cause, error.InnerException)
     }
 
     @Fact
@@ -539,7 +567,8 @@ public class SdkLifecycleTests {
         let peer = LifecyclePeer()
         let entered = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         let release = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
-        let connection = SdkClientConnection(peer, RuntimeFraming.ContentLength, ManualTimeProvider(), nil, nil, nil, nil,
+        let connection = SdkClientConnection(peer, RuntimeConnectionKind.Stdio, ManualTimeProvider(), nil, nil)
+        connection.AttachRpc(RuntimeFraming.ContentLength, nil, nil, nil,
             _ -> {
                 let _ = entered.TrySetResult(true)
                 let _ = release.Task.GetAwaiter().GetResult()
@@ -676,6 +705,8 @@ internal class LifecyclePeer : ISdkStdioChild {
     private var error Stream?
     private var outputClosed int32
     private var nativeExit int32 = int32.MinValue
+    private var exitProbeFailure Exception?
+    private var exitSignal SdkChildExitSignal?
     internal prop ReplyGate LifecycleReadGate? { get; }
     internal let Exited TaskCompletionSource[int32] = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
     internal let Disposed TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -687,25 +718,35 @@ internal class LifecyclePeer : ISdkStdioChild {
     public func TakeError() Stream -> Interlocked.Exchange(ref error, nil) ??
         throw InvalidOperationException("The scripted stderr stream was already taken.")
 
-    internal init(survivesKill bool = false, diagnostics string = "", holdReply bool = false, stderr Stream? = nil) {
+    internal init(survivesKill bool = false, diagnostics string = "", holdReply bool = false, stderr Stream? = nil,
+                  stdout Stream? = nil, holdRead int32 = 2) {
         this.survivesKill = survivesKill
         Stdin = LifecycleWriteStream(fromSdk.Writer.AsStream())
         Input = Stdin
         let stream = toSdk.Reader.AsStream()
-        ReplyGate = holdReply ? LifecycleReadGate(stream) : nil
-        Output = ReplyGate ?? stream
+        ReplyGate = holdReply ? LifecycleReadGate(stream, holdRead) : nil
+        Output = stdout ?? ReplyGate ?? stream
         error = stderr ?? MemoryStream(Encoding.UTF8.GetBytes(diagnostics))
         wire = SdkJsonTransport(fromSdk.Reader, toSdk.Writer, FramingKind.ContentLength)
     }
 
-    public func WatchExit() Task[int32] -> Exited.Task
+    public func WatchExit(signal SdkChildExitSignal? = nil) Task[int32] {
+        if signal != nil {
+            exitSignal = signal
+            if Exited.Task.IsCompleted { signal.Record() }
+        }
+        return Exited.Task
+    }
 
     public func TryGetExitCode() int32? {
+        if let failure = Interlocked.Exchange(ref exitProbeFailure, nil) { throw failure }
         let code = Volatile.Read(in nativeExit)
         if code == int32.MinValue { return nil }
-        let _ = Exited.TrySetResult(code)
+        PublishExit(code)
         return code
     }
+
+    internal func FailNextExitProbe(error Exception) { let _ = Interlocked.Exchange(ref exitProbeFailure, error) }
 
     public func Kill(force bool) {
         Kills += 1
@@ -713,19 +754,29 @@ internal class LifecyclePeer : ISdkStdioChild {
         if !survivesKill || Kills > 1 { Exit(force ? 137 : 143) }
     }
 
-    internal func Exit(code int32, signal bool = true, close bool = true) {
+    internal func Exit(code int32, signal bool = true, close bool = true, beforeExitTask Action? = nil) {
         Volatile.Write(ref nativeExit, code)
-        if signal { let _ = Exited.TrySetResult(code) }
+        if signal { PublishExit(code, beforeExitTask) }
         if close { CloseOutput() }
+    }
+
+    private func PublishExit(code int32, beforeExitTask Action? = nil) {
+        exitSignal?.Record()
+        beforeExitTask?.Invoke()
+        let _ = Exited.TrySetResult(code)
     }
 
     internal class LifecycleReadGate : Stream {
         private let input Stream
+        private let holdRead int32
         private var reads int32
         internal let Held TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
         internal let Release TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
 
-        internal init(input Stream) { this.input = input }
+        internal init(input Stream, holdRead int32) {
+            this.input = input
+            this.holdRead = holdRead
+        }
         public override prop CanRead bool -> true
         public override prop CanWrite bool -> false
         public override prop CanSeek bool -> false
@@ -737,10 +788,13 @@ internal class LifecyclePeer : ISdkStdioChild {
         public override func Read(buffer []uint8, offset int32, count int32) int32 -> throw NotSupportedException()
         public override func Write(buffer []uint8, offset int32, count int32) { throw NotSupportedException() }
 
+        public override func ReadAsync(buffer []uint8, offset int32, count int32, cancellationToken CancellationToken) Task[int32] ->
+            ReadAsync(Memory[uint8](buffer, offset, count), cancellationToken).AsTask()
+
         public override async func ReadAsync(buffer Memory[uint8], cancellationToken CancellationToken) ValueTask[int32] {
             let count = await input.ReadAsync(buffer, cancellationToken)
             reads += 1
-            if reads == 2 {
+            if reads == holdRead {
                 let _ = Held.TrySetResult(true)
                 let _ = await Release.Task.WaitAsync(cancellationToken)
             }
@@ -807,6 +861,10 @@ internal class LifecyclePeer : ISdkStdioChild {
         let _ = await wire.WriteJsonAsync(Encoding.UTF8.GetBytes(message), CancellationToken.None)
     }
 
+    internal async func WriteStdoutAsync(text string) Task {
+        let _ = await toSdk.Writer.WriteAsync(Encoding.UTF8.GetBytes(text))
+    }
+
     internal async func SendWireAsync(bytes string, token CancellationToken) Task {
         let _ = await toSdk.Writer.WriteAsync(Encoding.ASCII.GetBytes(bytes), token)
     }
@@ -816,19 +874,24 @@ internal class LifecycleClock : TimeProvider {
     private let clock ManualTimeProvider = ManualTimeProvider()
     private let watched TimeSpan
     private let watchStderr bool
+    private let earlyBy int32
     private var armedCount int32
     internal let Armed TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     internal let BothArmed TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     internal let ThirdArmed TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     internal let StderrArmed TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
 
-    internal init(milliseconds int32, watchStderr bool = false) {
+    internal init(milliseconds int32, watchStderr bool = false, earlyBy int32 = 0) {
         watched = TimeSpan.FromMilliseconds(milliseconds)
         this.watchStderr = watchStderr
+        this.earlyBy = earlyBy
     }
     public override func GetUtcNow() DateTimeOffset -> clock.GetUtcNow()
+    public override prop TimestampFrequency int64 -> clock.TimestampFrequency
+    public override func GetTimestamp() int64 -> clock.GetTimestamp()
     public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
-        let timer = clock.CreateTimer(callback, state, dueTime, period)
+        let scheduled = dueTime == watched ? dueTime - TimeSpan.FromMilliseconds(earlyBy) : dueTime
+        let timer = clock.CreateTimer(callback, state, scheduled, period)
         if dueTime == watched {
             let count = Interlocked.Increment(ref armedCount)
             if count == 1 { let _ = Armed.TrySetResult(true) }

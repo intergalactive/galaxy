@@ -6,23 +6,19 @@ import System.ComponentModel
 import System.IO
 import System.Runtime.InteropServices
 import System.Threading
+import System.Threading.Tasks
 
 internal unsafe sealed class ProcessSignals : IDisposable {
     shared {
-        private var requested int32
-        internal prop Requested bool -> Volatile.Read(in requested) != 0
-
-        private func Request(context PosixSignalContext) {
-            context.Cancel = true
-            Volatile.Write(ref requested, 1)
-        }
+        private const ConsoleClose uint32 = 2U
+        private let CloseBudget TimeSpan = TimeSpan.FromMilliseconds(4500)
+        private var active ProcessSignals?
 
         @UnmanagedCallersOnly
-        private func HandleConsoleSignal(kind uint32) int32 {
-            if kind > 2U { return 0 }
-            Volatile.Write(ref requested, 1)
-            return 1
-        }
+        private func HandleConsoleSignal(kind uint32) int32 -> DispatchConsoleSignal(kind)
+
+        internal func DispatchConsoleSignal(kind uint32) int32 ->
+            Volatile.Read(in active)?.RequestConsoleSignal(kind) ?? 0
 
         @DllImport("kernel32.dll", SetLastError: true)
         private func SetConsoleCtrlHandler(handler nint, add int32) int32;
@@ -33,10 +29,28 @@ internal unsafe sealed class ProcessSignals : IDisposable {
 
     private let interrupt PosixSignalRegistration?
     private let terminate PosixSignalRegistration?
+    private let clock TimeProvider
+    private let boundedClose bool
+    private let closeWait Func[Task[int64], int64, TimeSpan, bool]?
+    private let completed TaskCompletionSource[int64] = TaskCompletionSource[int64](TaskCreationOptions.RunContinuationsAsynchronously)
+    private let closeArrived TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private var closeCutoff ShutdownCutoff?
+    private var requested int32
+    internal prop Requested bool -> Volatile.Read(in requested) != 0
+    internal prop CloseCutoff ShutdownCutoff? -> Volatile.Read(in closeCutoff)
+    internal prop CloseArrival Task -> closeArrived.Task
 
-    internal init() {
+    internal init(clock TimeProvider, boundedClose bool, closeWait Func[Task[int64], int64, TimeSpan, bool]? = nil) {
+        this.clock = clock
+        this.boundedClose = boundedClose
+        this.closeWait = closeWait
         if OperatingSystem.IsWindows() {
-            if !WindowsHandler(true) { throw Win32Exception(Marshal.GetLastPInvokeError()) }
+            Volatile.Write(ref active, this)
+            if !WindowsHandler(true) {
+                let error = Marshal.GetLastPInvokeError()
+                Volatile.Write(ref active, nil)
+                throw Win32Exception(error)
+            }
         } else {
             let registration = PosixSignalRegistration.Create(PosixSignal.SIGINT, Request)
             try {
@@ -49,8 +63,41 @@ internal unsafe sealed class ProcessSignals : IDisposable {
         }
     }
 
+    private func Request(context PosixSignalContext) {
+        context.Cancel = true
+        Volatile.Write(ref requested, 1)
+    }
+
+    internal func RequestConsoleSignal(kind uint32) int32 {
+        if kind > ConsoleClose { return 0 }
+        if kind != ConsoleClose || !boundedClose {
+            Volatile.Write(ref requested, 1)
+            return 1
+        }
+        let candidate = ShutdownCutoff(clock.GetTimestamp(), CloseBudget)
+        let cutoff = Interlocked.CompareExchange(ref closeCutoff, candidate, nil) ?? candidate
+        Volatile.Write(ref requested, 1)
+        let _ = closeArrived.TrySetResult()
+        let _ = WaitForShutdown(cutoff.Started)
+        return 1
+    }
+
+    private func WaitForShutdown(started int64) bool {
+        if let wait = closeWait { return wait(completed.Task, started, CloseBudget) }
+        // A native handler's time limit must not depend on a thread-pool timer.
+        let remaining = CloseBudget - clock.GetElapsedTime(started)
+        let milliseconds = int32(Math.Max(0.0, Math.Ceiling(remaining.TotalMilliseconds)))
+        return completed.Task.Wait(milliseconds)
+    }
+
+    internal func CompleteShutdown() { let _ = completed.TrySetResult(clock.GetTimestamp()) }
+
     public func Dispose() {
-        if OperatingSystem.IsWindows() { let _ = WindowsHandler(false) }
+        CompleteShutdown()
+        if OperatingSystem.IsWindows() {
+            let _ = WindowsHandler(false)
+            Volatile.Write(ref active, nil)
+        }
         interrupt?.Dispose()
         terminate?.Dispose()
     }

@@ -24,14 +24,16 @@ internal sealed class TcpLifetime {
     private let runtime StandaloneRuntime
     private let clock TimeProvider
     private let stderr TextWriter?
+    private let signals ProcessSignals
     private let shutdown StandaloneShutdown
     private var nextId int64
 
-    internal init(runtime StandaloneRuntime, clock TimeProvider, stderr TextWriter?) {
+    internal init(runtime StandaloneRuntime, clock TimeProvider, stderr TextWriter?, signals ProcessSignals) {
         this.runtime = runtime
         this.clock = clock
         this.stderr = stderr
-        shutdown = StandaloneShutdown(runtime, clock, reply)
+        this.signals = signals
+        shutdown = StandaloneShutdown(runtime, clock, reply, signals)
     }
 
     internal func Run(serverId uint32, plan WrapperLaunch, port int32) WrapperDiagnostic? {
@@ -158,7 +160,7 @@ internal sealed class TcpLifetime {
         }
     }
 
-    private func StopRequested() bool -> ProcessSignals.Requested || reply.HasArrived
+    private func StopRequested() bool -> signals.Requested || reply.HasArrived
 
     private func IsTransient(code SocketError) bool ->
         code is SocketError.Interrupted or SocketError.ConnectionAborted or SocketError.ConnectionReset or SocketError.TimedOut

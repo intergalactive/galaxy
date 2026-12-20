@@ -7,14 +7,9 @@ import System.IO
 import System.Text.Json
 
 internal shared class SdkHandshake {
-    internal func ConnectParameters(connection RuntimeConnection, identity ClientIdentity?, experimental bool) JsonElement ->
+    internal func ConnectParameters(token string?, identity ClientIdentity?, experimental bool) JsonElement ->
         WriteObject(writer -> {
-            let url = connection.Url
-            let tokenAllowed = connection.Kind == RuntimeConnectionKind.Tcp ||
-                (connection.Kind == RuntimeConnectionKind.Uri && url != nil &&
-                    (RuntimeAddress.Parse(url) != nil || url.StartsWith("ws://", StringComparison.OrdinalIgnoreCase) ||
-                    url.StartsWith("wss://", StringComparison.OrdinalIgnoreCase)))
-            if tokenAllowed { WriteString(writer, "token", connection.ConnectionToken) }
+            WriteString(writer, "token", token)
             writer.WriteStartArray("supportedTaskKinds")
             writer.WriteStringValue("agent")
             writer.WriteStringValue("client")

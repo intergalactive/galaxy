@@ -12,7 +12,7 @@ internal interface ISdkStdioChild : IDisposable {
     prop Input Stream { get; }
     prop Output Stream { get; }
     func TakeError() Stream;
-    func WatchExit() Task[int32];
+    func WatchExit(signal SdkChildExitSignal? = nil) Task[int32];
     func TryGetExitCode() int32?;
     func Kill(force bool);
 }
@@ -21,6 +21,7 @@ internal class SdkChildExit {
     private let gate object = Object()
     private let pid int32
     private let process SafeFileHandle?
+    private let signal SdkChildExitSignal?
     private let result TaskCompletionSource[int32] = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
     private let watcher Task
     private var exitCode int32?
@@ -28,9 +29,10 @@ internal class SdkChildExit {
 
     internal prop Completion Task[int32] -> result.Task
 
-    internal init(pid int32, process SafeFileHandle?) {
+    internal init(pid int32, process SafeFileHandle?, signal SdkChildExitSignal?) {
         this.pid = pid
         this.process = process
+        this.signal = signal
         watcher = Task.Factory.StartNew(ObserveExit, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)
     }
 
@@ -63,6 +65,7 @@ internal class SdkChildExit {
 
     private func PublishExitLocked(code int32) {
         if exitCode != nil { return }
+        signal?.Record()
         exitCode = code
         let _ = result.TrySetResult(code)
         if watchFinished { process?.Dispose() }
@@ -77,7 +80,10 @@ internal class SdkChildExit {
                 ObserveUnixExit()
             }
         } catch (error Exception) {
-            lock gate { let _ = result.TrySetException(error) }
+            lock gate {
+                signal?.Record()
+                let _ = result.TrySetException(error)
+            }
         } finally {
             lock gate {
                 watchFinished = true

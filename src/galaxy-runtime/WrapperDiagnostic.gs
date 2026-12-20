@@ -136,7 +136,7 @@ internal shared class WrapperCommand {
         let schemaInvocation = (args.Length is 1 or 2) &&
             (args[0] == "--print-schema" || args[0].StartsWith("--print-schema=", StringComparison.Ordinal))
         if !schemaInvocation { StandalonePlatform.RaiseFileLimitIfNeeded() }
-        let (launch, diagnostic) = WrapperArguments.Parse(args, out let configuration)
+        let (launch, diagnostic, configuration) = WrapperArguments.ParseWithConfiguration(args)
         if diagnostic != nil {
             return Report(diagnostic, stderr)
         }

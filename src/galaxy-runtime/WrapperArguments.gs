@@ -20,10 +20,12 @@ internal data class WrapperLaunch(Framing FramingKind, WorkingDirectory string?,
                                   Port int32?, Host string)
 
 internal shared class WrapperArguments {
-    internal func Parse(args []string) (WrapperLaunch?, WrapperDiagnostic?) -> Parse(args, out _)
+    internal func Parse(args []string) (WrapperLaunch?, WrapperDiagnostic?) {
+        let (plan, diagnostic, _) = ParseWithConfiguration(args)
+        return (plan, diagnostic)
+    }
 
-    internal func Parse(args []string, out configuration LaunchConfiguration?) (WrapperLaunch?, WrapperDiagnostic?) {
-        configuration = nil
+    internal func ParseWithConfiguration(args []string) (WrapperLaunch?, WrapperDiagnostic?, LaunchConfiguration?) {
         let launch = List[string]()
         var transports = WrapperTransport.None
         var framingText string? = nil
@@ -49,18 +51,18 @@ internal shared class WrapperArguments {
                 }
             }
             if !TakesValue(flag) {
-                return (nil, WrapperDiagnostic("S01-002", "argument", token))
+                return (nil, WrapperDiagnostic("S01-002", "argument", token), nil)
             }
 
             guard let value = LaunchArguments.ReadValue(args, ref i, equalsAt, flag) else {
-                return (nil, WrapperDiagnostic("S01-003", "flag", flag))
+                return (nil, WrapperDiagnostic("S01-003", "flag", flag), nil)
             }
 
             switch flag {
                 case "--port": {
                     if int32.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out let parsed) && parsed <= 65535 {
                         port = parsed
-                    } else { return (nil, WrapperDiagnostic("S01-004", "value", value)) }
+                    } else { return (nil, WrapperDiagnostic("S01-004", "value", value), nil) }
                     transports = transports | WrapperTransport.Port
                     continue
                 }
@@ -86,25 +88,24 @@ internal shared class WrapperArguments {
             }
         }
 
-        if let conflict = FindTransportConflict(transports) { return (nil, WrapperDiagnostic(conflict)) }
+        if let conflict = FindTransportConflict(transports) { return (nil, WrapperDiagnostic(conflict), nil) }
         if schema != nil {
             if flagCount != 1 || (schema != "api" && schema != "session-events" && schema != "lifecycle-diagnostics" && schema != "bundle") {
-                return (nil, WrapperDiagnostic("S01-061"))
+                return (nil, WrapperDiagnostic("S01-061"), nil)
             }
-            return (WrapperLaunch(FramingKind.ContentLength, nil, schema, "[]", nil, host), nil)
+            return (WrapperLaunch(FramingKind.ContentLength, nil, schema, "[]", nil, host), nil, nil)
         }
 
         var framing = FramingKind.ContentLength
         if let value = framingText {
-            if !FramingSelector.TryParse(value, out framing) { return (nil, InvalidFraming(value)) }
+            if !FramingSelector.TryParse(value, out framing) { return (nil, InvalidFraming(value), nil) }
         }
 
         let (parsed, failure, _) = LaunchArguments.Parse(launch)
         if failure != nil {
-            return (nil, WrapperDiagnostic(failure.Id, failure.SlotName, failure.SlotValue))
+            return (nil, WrapperDiagnostic(failure.Id, failure.SlotName, failure.SlotValue), nil)
         }
-        configuration = parsed
-        return (WrapperLaunch(framing, workingDirectory, nil, ToArgvJson(launch), port, host), nil)
+        return (WrapperLaunch(framing, workingDirectory, nil, ToArgvJson(launch), port, host), nil, parsed)
     }
 
     internal func InvalidFraming(value string) WrapperDiagnostic -> WrapperDiagnostic("S01-056", "value", value)

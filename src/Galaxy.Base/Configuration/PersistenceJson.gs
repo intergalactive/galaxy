@@ -1,7 +1,6 @@
 package Galaxy.Base.Configuration
 
 import System
-import System.Buffers
 import System.Collections.Generic
 import System.Globalization
 import System.Text
@@ -15,18 +14,8 @@ internal shared class PersistenceJson {
         return Encoding.UTF8.GetBytes(output.ToString())
     }
 
-    internal func EncodeElement(values OrderedDictionary[string, JsonElement]) JsonElement {
-        let buffer = ArrayBufferWriter[uint8]()
-        using let writer = Utf8JsonWriter(buffer)
-        writer.WriteStartObject()
-        for member in values {
-            writer.WritePropertyName(member.Key)
-            member.Value.WriteTo(writer)
-        }
-        writer.WriteEndObject()
-        writer.Flush()
-        return JsonElement.Parse(buffer.WrittenSpan)
-    }
+    internal func EncodeElement(values OrderedDictionary[string, JsonElement]) JsonElement ->
+        JsonElement.Parse(Encode(values))
 
     internal func IsTriviaOnly(input ReadOnlySpan[uint8]) bool {
         var index = 0
@@ -111,7 +100,7 @@ internal shared class PersistenceJson {
                 let _ = output.Append(']')
             }
             case JsonValueKind.String: Quote(output, DecodeString(value))
-            case JsonValueKind.Number: WriteExactNumber(output, value)
+            case JsonValueKind.Number: WriteNumber(output, value.GetDouble())
             case JsonValueKind.Null: { let _ = output.Append("null") }
             case JsonValueKind.True: { let _ = output.Append("true") }
             case JsonValueKind.False: { let _ = output.Append("false") }
@@ -188,24 +177,11 @@ internal shared class PersistenceJson {
         let _ = output.Append('"')
     }
 
-    private func WriteExactNumber(output StringBuilder, value JsonElement) {
-        let raw = value.GetRawText()
-        let number = value.GetDouble()
+    private func WriteNumber(output StringBuilder, number float64) {
         if !Double.IsFinite(number) {
-            let _ = output.Append(raw)
+            let _ = output.Append("null")
             return
         }
-        let start = output.Length
-        WriteNumber(output, number)
-        let formatted = output.ToString(start, output.Length - start)
-        // Keep the canonical spelling only when it represents the same exact number.
-        if formatted != raw && !JsonElement.DeepEquals(value, JsonElement.Parse(formatted)) {
-            output.Length = start
-            let _ = output.Append(raw)
-        }
-    }
-
-    private func WriteNumber(output StringBuilder, number float64) {
         if number == 0.0 {
             let _ = output.Append('0')
             return

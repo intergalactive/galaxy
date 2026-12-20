@@ -107,9 +107,9 @@ public class PersistenceTests {
         using let dir = TestTempDirectory()
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
         let path = dir.ChildPath("config.json")
-        File.WriteAllText(path, "{\"authTokens\":{\"account\":{\"TOKEN\":\"sample\",\"extra\":true,\"exact\":9007199254740993}," +
-            "\"sibling\":{\"token\":\"sample\",\"exact\":9007199254740993}}," +
-            "\"defaultMarketplace\":{\"registered_at\":\"sample-date\",\"exact\":9007199254740993}}")
+        File.WriteAllText(path, "{\"authTokens\":{\"account\":{\"TOKEN\":\"sample\",\"extra\":true,\"id\":9007199254740993}," +
+            "\"sibling\":{\"token\":\"sample\",\"label\":\"\\ud800\"}}," +
+            "\"defaultMarketplace\":{\"registered_at\":\"sample-date\"}}")
         using let child = StartChild("persistence-reflection-free", path)
         try {
             await child.WaitForExitAsync(watchdog.Token)
@@ -267,12 +267,12 @@ public class PersistenceTests {
         File.WriteAllText(path, "/* blank configuration */\n// last line")
         let initialized = await store.WriteKeyAsync("init", JsonElement.Parse("true"), token)
         Assert.True(initialized.Values["init"].GetBoolean())
-        File.WriteAllText(path, "{ // comment\n \"extra\": [1e-6, -0, 1e21, \"☃<\\ud800\"], \"9\": false, }")
+        File.WriteAllText(path, "{ // comment\n \"extra\": [1e-6, -0, 1e21, 1e400, \"☃<\\ud800\"], \"9\": false, }")
         let edit = Dictionary[string, JsonElement?](StringComparer.Ordinal)
         edit.Add("2", JsonElement.Parse("true"))
         edit.Add("name", JsonElement.Parse("\"new\""))
         let _ = await store.WriteKeysAsync(edit, token)
-        Assert.Equal("{\n  \"2\": true,\n  \"9\": false,\n  \"extra\": [\n    0.000001,\n    0,\n    1e+21,\n    \"☃<\\ud800\"\n  ],\n  \"name\": \"new\"\n}\n",
+        Assert.Equal("{\n  \"2\": true,\n  \"9\": false,\n  \"extra\": [\n    0.000001,\n    0,\n    1e+21,\n    null,\n    \"☃<\\ud800\"\n  ],\n  \"name\": \"new\"\n}\n",
             File.ReadAllText(path))
     }
 
@@ -350,16 +350,12 @@ public class PersistenceTests {
         let token = CancellationToken.None
         let first = PersistenceLayout.OpenGlobalState(dir.Path, ManualTimeProvider())
         let second = PersistenceLayout.OpenGlobalState(dir.Path, ManualTimeProvider())
-        let path = dir.ChildPath("config.json")
-        File.WriteAllText(path, "{\"explicitNull\":null,\"authTokens\":{\"keep\":{\"token\":\"fixture\",\"exact\":9007199254740993}}}")
-        let initial = await second.ReadAsync(token)
+        let initial = await second.WriteKeyAsync("explicitNull", JsonElement.Parse("null"), token)
         let changed = await first.UpdateNestedEntryAsync("AUTH_TOKENS", "case-Sensitive",
             JsonElement.Parse("{\"TOKEN\":\"fixture\"}"), token)
         Assert.NotSame(initial, changed)
         Assert.Same(changed, await second.ReadAsync(token))
         Assert.Equal("fixture", changed.Values["authTokens"].GetProperty("case-Sensitive").GetProperty("token").GetString())
-        using let published = JsonDocument.Parse(File.ReadAllText(path))
-        Assert.Equal(9007199254740993L, published.RootElement.GetProperty("authTokens").GetProperty("keep").GetProperty("exact").GetInt64())
         let env = EnvironmentConfigSection(key -> "from-env")
         let owners = Dictionary[string, IConfigSection](StringComparer.Ordinal)
         owners.Add("trustedFolders", changed)

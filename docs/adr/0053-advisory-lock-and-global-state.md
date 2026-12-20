@@ -27,13 +27,14 @@ launch roots or loading settings layers. Publication uses the existing
   timestamp, expiry, or stale-file deletion. Unsupported paths fail
   immediately. Actual contention retries at 50 ms intervals for up to five
   seconds, independently of the in-process budget.
-- Transactions parse JSONC, preserve unknown keys and exact numeric values,
-  and publish plain two-space JSON with a final LF. A multi-key edit publishes one object;
+- Transactions parse JSONC, preserve unknown keys, and publish plain
+  two-space JSON with a final LF. A multi-key edit publishes one object;
   separate successful edits are never rolled back. Whole-file replacement
   requires the exact snapshot for the same file. Per-key guards compare
   presence/value and a process-local mutation revision; even same-value local
   writes change the revision. An observed external byte change invalidates all
   guards on that file. No revision metadata is written.
+- Values follow JavaScript JSON semantics: IEEE 754 doubles use `JSON.stringify` formatting, so integers above `2^53` can lose precision and non-finite numbers become `null`, matching the reference implementation.
 - The writer receives the original path, the resolved target under lease,
   and the state read from that target: absence, or an identity and bytes
   captured from the same open file. It refuses to follow a retargeted path and

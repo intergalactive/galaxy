@@ -82,17 +82,24 @@ async func Main(args []string) Task[int32] {
         let expected = "quoted \"value\"\n"
         let environment = EnvironmentConfigSection(key -> if key == "example" { expected } else { nil })
         if environment.Get("example")?.GetString() != expected || environment.Get("missing") != nil { return 6 }
-        let store = JsonFileStore(args[1], ManualTimeProvider(), true)
-        let state = await store.ReadAsync(CancellationToken.None)
+        let path = args[1]
+        let token = CancellationToken.None
+        let store = JsonFileStore(path, ManualTimeProvider(), true)
+        let state = await store.ReadAsync(token)
         if !state.CanWrite || state.Problems.Count != 0 { return 7 }
         let tokens = state.Values["authTokens"]
         let account = tokens.GetProperty("account")
         if account.GetProperty("token").GetString() != "sample" || !account.GetProperty("extra").GetBoolean() { return 8 }
         let marketplace = state.Values["defaultMarketplace"]
         if marketplace.GetProperty("registeredAt").GetString() != "sample-date" { return 9 }
-        if account.GetProperty("exact").GetInt64() != 9007199254740993L ||
-            tokens.GetProperty("sibling").GetProperty("exact").GetInt64() != 9007199254740993L ||
-            marketplace.GetProperty("exact").GetInt64() != 9007199254740993L { return 10 }
+        let surrogate = "\"\\ud800\""
+        if account.GetProperty("id").GetInt64() != 9007199254740992L ||
+            tokens.GetProperty("sibling").GetProperty("label").GetRawText() != surrogate { return 10 }
+        let _ = await store.WriteKeyAsync("sandboxOnboardingShown", JsonElement.Parse("true"), token)
+        using let published = JsonDocument.Parse(File.ReadAllText(path))
+        let persisted = published.RootElement.GetProperty("authTokens")
+        if persisted.GetProperty("account").GetProperty("id").GetInt64() != 9007199254740992L ||
+            persisted.GetProperty("sibling").GetProperty("label").GetRawText() != surrogate { return 11 }
         return 0
     }
     if args[0] == "orphan" {

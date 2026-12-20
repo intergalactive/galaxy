@@ -50,6 +50,11 @@ func CheckSerialization() {
     let omitted = JsonSerializer.Deserialize(withoutStatus, rpc.FixtureRecord)
     Check(omitted.Sequence == int64.MaxValue && JsonSerializer.Serialize(omitted, rpc.FixtureRecord) == withoutStatus,
           "the maximum signed integer stays exact and an absent status stays absent")
+    let diagnosticWire = "{\"sequence\":1,\"data\":{},\"diagnosticSignedCount\":-1e0,\"diagnosticUnsignedCount\":1e0}"
+    let diagnosticCounts = JsonSerializer.Deserialize(diagnosticWire, rpc.FixtureRecord)
+    Check(diagnosticCounts.DiagnosticSignedCount?.Value == -1 && diagnosticCounts.DiagnosticUnsignedCount?.Value == 1 &&
+          JsonSerializer.Serialize(diagnosticCounts, rpc.FixtureRecord) == diagnosticWire.Replace("1e0", "1"),
+          "RPC-only diagnostics scalar wrappers round-trip integral exponents")
 
     let costs = "{\"costUsd\":\"pending\",\"maxSessionCostUsd\":9007199254740993.25}"
     let decodedCosts = JsonSerializer.Deserialize(costs, rpc.FixtureCosts)

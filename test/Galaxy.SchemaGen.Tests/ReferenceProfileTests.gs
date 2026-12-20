@@ -110,6 +110,10 @@ public class ReferenceProfileTests {
         leaf["result"] = JsonNode.Parse("{\"$$ref\":\"$reference\"}")
         let maybeLeaf = fixture.Leaf("server", "maybePreview", "maybePreview", "experimental", "server")
         maybeLeaf["result"] = JsonNode.Parse("{\"$$ref\":\"$nullable\"}")
+        fixture.Api["definitions"]!!["MaybeEvent"] = JsonNode.Parse(
+            "{\"anyOf\":[{\"$$ref\":\"$reference\"},{\"type\":\"null\"}]}")
+        let aliasLeaf = fixture.Leaf("server", "aliasPreview", "aliasPreview", "experimental", "server")
+        aliasLeaf["result"] = JsonNode.Parse("{\"$$ref\":\"#/definitions/MaybeEvent\"}")
         fixture.Save()
 
         Assert.Empty(SchemaLint.Check(fixture.Dir))
@@ -127,9 +131,11 @@ public class ReferenceProfileTests {
         Assert.Contains("@JsonSerializable(typeof(SessionEvent))", rpc, StringComparison.Ordinal)
         let proxies = Encoding.UTF8.GetString(generated["RpcProxies.g.gs"])
         Assert.Contains("Task[SessionEvent]", proxies, StringComparison.Ordinal)
+        Assert.Contains("Task[SessionEvent?]", proxies, StringComparison.Ordinal)
         Assert.Contains("Task[MaybePayload?]", proxies, StringComparison.Ordinal)
         Assert.DoesNotContain("class SessionEvent ", rpc, StringComparison.Ordinal)
         Assert.DoesNotContain("class MaybePreviewResult ", rpc, StringComparison.Ordinal)
+        Assert.DoesNotContain("class AliasPreviewResult ", rpc, StringComparison.Ordinal)
         Assert.Contains("class SessionEvent ", events, StringComparison.Ordinal)
         Assert.Contains("class MaybePayload ", events, StringComparison.Ordinal)
 

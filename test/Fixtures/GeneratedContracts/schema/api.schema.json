@@ -22,7 +22,9 @@
         "data": { "x-raw-json": true },
         "optionalCount": { "type": ["integer", "null"] },
         "event": { "$ref": "session-events.schema.json#/definitions/SessionEvent" },
-        "sharedLists": { "$ref": "session-events.schema.json#/definitions/FixtureSharedLists" }
+        "sharedLists": { "$ref": "session-events.schema.json#/definitions/FixtureSharedLists" },
+        "diagnosticSignedCount": { "$ref": "lifecycle-diagnostics.schema.json#/definitions/FixtureDiagnosticSignedCount" },
+        "diagnosticUnsignedCount": { "$ref": "lifecycle-diagnostics.schema.json#/definitions/FixtureDiagnosticUnsignedCount" }
       }
     }
   },

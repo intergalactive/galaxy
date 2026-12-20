@@ -76,6 +76,7 @@ internal partial class WireEmitter {
     private let bindSerialized HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let rawSessionIds HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private var trackForeignAssignments bool = false
+    private var emittingSharedDefinition bool = false
     private let source Source = Source()
     internal let AssignmentObjects Dictionary[string, EmittedObjectInfo] = Dictionary[string, EmittedObjectInfo](StringComparer.Ordinal)
     internal let EmittedScalars Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
@@ -213,18 +214,21 @@ internal partial class WireEmitter {
             let definitions = Field(root, key)
             if definitions.ValueKind == JsonValueKind.Object {
                 for item in definitions.EnumerateObject() {
+                    let shared = references.IsSharedDefinition(item.Value)
                     if context == "SessionEventsJsonContext" &&
                        ((item.Name is "SessionEvent" or "SessionEventEnvelope") ||
-                        (!references.IsSharedDefinition(item.Value) &&
+                        (!shared &&
                          (item.Name == "SessionEventWriterEnvelope" || EventMarkers(references, item.Value).Internal ||
                           eventVariants?.Contains(item.Value) == true))) {
                         continue
                     }
                     trackForeignAssignments = context == "RpcJsonContext" && references.IsEventDependency(item.Value)
+                    emittingSharedDefinition = shared
                     try {
                         Emit(root, Identifier(item.Name), item.Value)
                     } finally {
                         trackForeignAssignments = false
+                        emittingSharedDefinition = false
                     }
                 }
             }
@@ -632,14 +636,20 @@ internal partial class WireEmitter {
     }
 
     internal func CrossDocumentType(node JsonElement, anchor JsonElement? = nil) string? {
-        if IsRawJson(node) { return nil }
-        // Inspect the authored use, not the branch obtained by unwrapping its target.
-        let branch = if IsCrossDocumentRef(node) { node } else { NullableReferenceArm(Field(node, "anyOf")) ?? node }
-        if IsCrossDocumentRef(branch) {
-            let name = ReferenceName(branch, anchor)
-            if name != "" {
+        var site = node
+        var active = anchor
+        let seen = HashSet[(JsonElement, JsonElement?)]()
+        while !IsRawJson(site) && seen.Add((site, active)) {
+            active = references.UpdateDynamicAnchor(site, active)
+            // Stop at the first authored foreign reference, even if its target is another alias.
+            let branch = if IsCrossDocumentRef(site) { site } else { NullableReferenceArm(Field(site, "anyOf")) ?? site }
+            let name = ReferenceName(branch, active)
+            if name == "" { return nil }
+            if IsCrossDocumentRef(branch) {
                 return UseGeneratedType(name)
             }
+            active = references.UpdateDynamicAnchor(branch, active)
+            site = Target(references, branch, ReferenceKeyword(branch), active)
         }
         return nil
     }
@@ -679,13 +689,13 @@ internal partial class WireEmitter {
             source.Line("    public override prop HandleNull bool -> true")
         }
         source.Line("    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) $name {")
-        let eventNumbers = context == "SessionEventsJsonContext" || trackForeignAssignments
+        let exactIntegers = context == "SessionEventsJsonContext" || trackForeignAssignments || emittingSharedDefinition
         let read = switch kind {
             case "string": "reader.GetString() ?? throw JsonException()"
             case "bool": "reader.GetBoolean()"
             case "decimal": "reader.GetDecimal()"
-            case "int64": if eventNumbers { "ContractValidation.ReadInt64(ref reader)" } else { "reader.GetInt64()" }
-            case "uint64": if eventNumbers { "ContractValidation.ReadUInt64(ref reader)" } else { "reader.GetUInt64()" }
+            case "int64": if exactIntegers { "ContractValidation.ReadInt64(ref reader)" } else { "reader.GetInt64()" }
+            case "uint64": if exactIntegers { "ContractValidation.ReadUInt64(ref reader)" } else { "reader.GetUInt64()" }
             case "float64": "reader.GetDouble()"
             case "JsonElement": "JsonElement.ParseValue(ref reader)"
             default: "JsonSerializer.Deserialize(ref reader, ContractWire.Info[$kind](options)) ?? throw JsonException()"

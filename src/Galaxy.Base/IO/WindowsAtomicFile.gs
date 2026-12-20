@@ -1,5 +1,6 @@
 package Galaxy.Base.IO
 
+import Galaxy.Base.Configuration
 import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Generic
@@ -233,8 +234,66 @@ internal shared class WindowsAtomicFile {
             user, nil, nil, acl)
     }
 
+    internal func CreatePrivateDirectory(parentPath string, path string) SafeFileHandle {
+        using let parent = PinDirectory(parentPath, true, readDacl: true, addSubdirectory: true)
+        using let identity = WindowsIdentity.GetCurrent()
+        let owner = identity.User!!
+        if (Attributes(parent, parentPath) & 0x410) != 0x10 ||
+            !LaunchDirectory.WindowsOwnedAndPrivate(GetDacl(parent, parentPath, true), owner) ||
+            !SupportsAcls(parent, parentPath) {
+            throw IOException("The pinned data directory is not private.")
+        }
+
+        let acl = RawAcl(2, 3)
+        let principals = []SecurityIdentifier{owner, SecurityIdentifier(WellKnownSidType.LocalSystemSid, nil),
+            SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, nil)}
+        for i in 0 ... principals.Length {
+            acl.InsertAce(i, CommonAce(AceFlags.ContainerInherit | AceFlags.ObjectInherit, AceQualifier.AccessAllowed,
+                int32(FileSystemRights.FullControl), principals[i], false, nil))
+        }
+        let descriptor = RawSecurityDescriptor(ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclProtected,
+            owner, nil, nil, acl)
+        // Metadata only: SYNCHRONIZE | READ_CONTROL | FILE_READ_ATTRIBUTES.
+        let child = CreateStage(parent, path, 0x120080u, false, descriptor, directory: true)
+        try {
+            let actual = GetDacl(child, path, true)
+            if (Attributes(child, path) & 0x410) != 0x10 ||
+                (actual.ControlFlags & ControlFlags.DiscretionaryAclProtected) == ControlFlags.None ||
+                !LaunchDirectory.WindowsOwnedAndPrivate(actual, owner) {
+                throw IOException("The new temporary directory is not private.")
+            }
+            return child
+        } catch (Exception) {
+            ClosePrivateDirectory(child, path)
+            rethrow
+        }
+    }
+
+    internal func ClosePrivateDirectory(directory SafeFileHandle, path string) {
+        try {
+            // Use the held directory's current name, not the exported path, and verify any reopen by identity.
+            let current = FinalPath(directory, path, true)
+            let name = Marshal.StringToHGlobalUni(current)
+            try {
+                using let removal = CreateFile(name, 0x10080u, 7, IntPtr.Zero, 3,
+                    OpenReparsePoint | DirectoryFlags, IntPtr.Zero)
+                if removal.IsInvalid || (Attributes(removal, current) & 0x410) != 0x10 ||
+                    Identity(removal, current) != Identity(directory, path) { return }
+                var remove = uint8(1)
+                // The kernel refuses to mark a nonempty directory for deletion.
+                let _ = SetDisposition(removal, DeleteInfo, ref remove, 1)
+            } finally {
+                Marshal.FreeHGlobal(name)
+            }
+        } catch (IOException) {
+            // If identity cannot be verified, leave the directory alone.
+        } finally {
+            directory.Dispose()
+        }
+    }
+
     private func CreateStage(parent SafeFileHandle, path string, access uint32, durable bool,
-                             privateAcl RawSecurityDescriptor) SafeFileHandle {
+                             privateAcl RawSecurityDescriptor, directory bool = false) SafeFileHandle {
         let name = Path.GetFileName(path)
         let characters = Marshal.StringToHGlobalUni(name)
         let text = Marshal.AllocHGlobal(Marshal.SizeOf[WindowsUnicodeName]())
@@ -247,14 +306,15 @@ internal shared class WindowsAtomicFile {
             Marshal.StructureToPtr[WindowsUnicodeName](WindowsUnicodeName{Length: length, Capacity: uint16(length + 2), Buffer: characters}, text, false)
             let attributes = WindowsObjectAttributes{Length: uint32(Marshal.SizeOf[WindowsObjectAttributes]()),
                 Root: parent.DangerousGetHandle(), Name: text, Flags: 0x40, Security: descriptor}
-            let options = OpenReparsePoint | 0x60 | (if durable { 2u } else { 0u }) // FILE_WRITE_THROUGH
-            // Deny read, write, and delete sharing from creation until the handle-bound rename completes.
+            let options = OpenReparsePoint | (if directory { 0x21u } else { 0x60u }) |
+                (if durable { 2u } else { 0u }) // FILE_WRITE_THROUGH
+            // Files stay exclusively held until rename; temporary directories are shared with children.
             let status = NtCreateFile(out let handle, access, in attributes, out _, IntPtr.Zero,
-                                      0x80, 0, 2, options, IntPtr.Zero, 0)
+                                      0x80, (if directory { 7u } else { 0u }), 2, options, IntPtr.Zero, 0)
             if status < 0 {
                 let error = NtError(status)
                 // Some redirectors cannot open relative to a directory handle.
-                if error == 1 || error == 50 || error == 87 {
+                if !directory && (error == 1 || error == 50 || error == 87) {
                     let absolute = Marshal.StringToHGlobalUni(ExtendedPath(path))
                     try {
                         let flags = OpenReparsePoint | 0x80 | (if durable { 0x80000000u } else { 0u })
@@ -485,12 +545,12 @@ internal shared class WindowsAtomicFile {
         }
     }
 
-    private func PinDirectory(path string, noFollow bool, readDacl bool = false) SafeFileHandle {
+    private func PinDirectory(path string, noFollow bool, readDacl bool = false, addSubdirectory bool = false) SafeFileHandle {
         let name = Marshal.StringToHGlobalUni(ExtendedPath(path))
         try {
             let flags = DirectoryFlags | (if noFollow { OpenReparsePoint } else { 0u })
             // FILE_LIST_DIRECTORY is data access and enforces the share mode; READ_ATTRIBUTES alone does not.
-            let access = 0x81u | (if readDacl { 0x20000u } else { 0u })
+            let access = 0x81u | (if readDacl { 0x20000u } else { 0u }) | (if addSubdirectory { 0x24u } else { 0u })
             let handle = CreateFile(name, access, 3, IntPtr.Zero, 3, flags, IntPtr.Zero)
             if handle.IsInvalid {
                 let error = Marshal.GetLastPInvokeError()

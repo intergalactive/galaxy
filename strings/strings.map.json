@@ -35,6 +35,12 @@
     "testType": "Galaxy.Base.Tests.StandaloneStdioTests",
     "testMethod": "ExactDiagnosticsAndExitStatusForLaunchAndTransportFailures"
   },
+  "S01-009": {
+    "sliceId": "P02.25",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.StandaloneStdioTests",
+    "testMethod": "StartupEnvironmentFailureExitsOneWithExactDiagnostic"
+  },
   "S01-011": {
     "sliceId": "P02.16",
     "testAssembly": "Galaxy.Base.Tests",
@@ -83,6 +89,12 @@
     "testType": "Galaxy.Base.Tests.StandaloneStdioTests",
     "testMethod": "ExactDiagnosticsAndExitStatusForLaunchAndTransportFailures"
   },
+  "S01-025": {
+    "sliceId": "P02.25",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.StandaloneStdioTests",
+    "testMethod": "NamedProxySettingRespectsEnvironmentAndLogsOnlyRedactedOrigin"
+  },
   "S01-026": {
     "sliceId": "P02.14",
     "testAssembly": "Galaxy.Base.Tests",
@@ -94,6 +106,12 @@
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.EmbeddedHostStartTests",
     "testMethod": "LoggingFailureIsReportedAndEngineStillPublishesIdsAndPaths"
+  },
+  "S01-028": {
+    "sliceId": "P02.25",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.StandaloneStdioTests",
+    "testMethod": "StartupEnvironmentFailureExitsOneWithExactDiagnostic"
   },
   "S01-033": {
     "sliceId": "P02.12",
@@ -256,6 +274,12 @@
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.Protocol.FramedJsonRpcConnectionTests",
     "testMethod": "ProtocolLimitWinsOverBudgetAndClosesAfterOneFinalFrame"
+  },
+  "S02-022": {
+    "sliceId": "P02.10",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.SessionHostTests",
+    "testMethod": "StandaloneVocabularyIsTotalAndFallsThrough"
   },
   "S03-001": {
     "sliceId": "P03.11",
@@ -496,6 +520,12 @@
     "testAssembly": "Galaxy.Architecture.Tests",
     "testType": "Galaxy.Architecture.Tests.RequestPipelineTests",
     "testMethod": "WireCancellationRespectsAdmissionAndCommit"
+  },
+  "SX-005": {
+    "sliceId": "P02.04",
+    "testAssembly": "Galaxy.Architecture.Tests",
+    "testType": "Galaxy.Architecture.Tests.RequestPipelineTests",
+    "testMethod": "SessionRequestsValidateAndStripTheirBindingBeforeInvocation"
   },
   "SX-006": {
     "sliceId": "P02.04",

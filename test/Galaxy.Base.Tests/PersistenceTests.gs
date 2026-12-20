@@ -280,25 +280,42 @@ public class PersistenceTests {
     public async func RevisionsRejectStaleReplaceAndSameValueRewriteButAllowUnrelatedEdits() Task {
         using let watchdog = CancellationTokenSource(TestLiveness.Watchdog)
         let token = watchdog.Token
-        // Bound the driver even if native filesystem work blocks before returning a task.
-        await TestLiveness.RunDedicated[Task](() -> CheckRevisionsAsync(token)).Unwrap().WaitAsync(token)
+        var phase = "create fixture"
+        let worker = TestLiveness.RunDedicated[Task](() ->
+            CheckRevisionsAsync(token, next -> Volatile.Write(ref phase, next))).Unwrap()
+        try {
+            // Bound the driver even if native filesystem work blocks before returning a task.
+            await worker.WaitAsync(token)
+        } catch (e OperationCanceledException) when (token.IsCancellationRequested) {
+            throw TimeoutException("Persistence revisions watchdog expired during '${Volatile.Read(in phase)}'; " +
+                "worker status: ${worker.Status}.", e)
+        }
     }
 
-    private async func CheckRevisionsAsync(token CancellationToken) Task {
+    private async func CheckRevisionsAsync(token CancellationToken, enter Action[string]) Task {
         using let dir = TestTempDirectory()
         let path = dir.ChildPath("settings.json")
         File.WriteAllText(path, "{\"key\":null,\"other\":false}")
         // This fixture does not test deadlines; any incidental lease backoff must be able to finish.
         let store = JsonFileStore(path, TimeProvider.System)
+        enter("read initial revision")
         let initial = await store.ReadAsync(token)
+        enter("write unrelated key")
         let _ = await store.WriteKeyAsync("other", JsonElement.Parse("true"), token)
+        enter("reject stale replacement")
         let _ = await Assert.ThrowsAsync[StaleConfigurationException](() -> store.ReplaceAsync(initial, JsonElement.Parse("{}"), token))
+        enter("delete unchanged key")
         let deleted = await store.DeleteKeyIfUnchangedAsync("key", initial, token)
         Assert.False(deleted.Values.ContainsKey("key"))
+        enter("write deleted key")
         let written = await store.WriteKeyAsync("key", JsonElement.Parse("null"), token)
+        enter("rewrite key with same value")
         let _ = await store.WriteKeyAsync("key", JsonElement.Parse("null"), token)
+        enter("reject stale deletion")
         let _ = await Assert.ThrowsAsync[StaleConfigurationException](() -> store.DeleteKeyIfUnchangedAsync("key", written, token))
+        enter("verify surviving key")
         Assert.Equal(JsonValueKind.Null, (await store.ReadAsync(token)).Values["key"].ValueKind)
+        enter("clean up fixture")
     }
 
     @Fact

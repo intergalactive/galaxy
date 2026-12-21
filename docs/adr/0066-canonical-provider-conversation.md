@@ -1,4 +1,4 @@
-# ADR-0065: Canonical provider conversation and replay boundaries
+# ADR-0066: Canonical provider conversation and replay boundaries
 
 - **Status:** Accepted
 - **Date:** 2026-12-20

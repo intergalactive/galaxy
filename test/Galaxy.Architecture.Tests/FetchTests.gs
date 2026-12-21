@@ -174,8 +174,10 @@ public class FetchTests {
         Array.Fill(replies, "HTTP/1.1 307 Temporary Redirect\r\nLocation: /again\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         let server = ServeAsync(listener, replies, watchdog.Token)
         using let fetch = EngineFetch(LaunchConfiguration(offline: true), TimeProvider.System, _ -> nil, _ -> {})
+        // This listener is IPv4-only. Do not incur an IPv6 refusal for every hop on Windows.
+        let url = Uri("http://${listener.LocalEndpoint}/")
         let failure = await Assert.ThrowsAsync[HttpRequestException](() ->
-            fetch.OpenAsync(FetchRequest(LocalUrl(listener)), watchdog.Token))
+            fetch.OpenAsync(FetchRequest(url), watchdog.Token))
         Assert.Contains("redirect limit", failure.Message)
         await server
     }
@@ -249,7 +251,9 @@ public class FetchTests {
         san.AddDnsName("localhost")
         server.CertificateExtensions.Add(san.Build())
         using let issued = server.Create(root, now.AddHours(-1), now.AddDays(1), []uint8{1})
-        using let certificate = issued.CopyWithPrivateKey(leafKey)
+        using let withKey = issued.CopyWithPrivateKey(leafKey)
+        // Schannel needs a key it can open outside the test process.
+        using let certificate = X509CertificateLoader.LoadPkcs12(withKey.Export(X509ContentType.Pfx), nil)
         let path = Path.Combine(AppContext.BaseDirectory, "fixture-${Guid.NewGuid():N}.pem")
         File.WriteAllText(path, root.ExportCertificatePem())
         try {
@@ -260,13 +264,14 @@ public class FetchTests {
                 let serve = ServeAsync(listener, []string{Ok}, watchdog.Token, certificate: certificate)
                 using let fetch = EngineFetch(launch, TimeProvider.System, keyName ->
                     if keyName == variable { path } else if keyName == "HTTPS_PROXY" { "http://proxy.invalid:9" } else { nil },
-                    keyName -> { throw InvalidOperationException(keyName) })
+                    keyName -> { throw InvalidOperationException(keyName) }, dial: DialLoopbackAsync)
                 let url = LocalUrl(listener, "https")
                 let request = FetchRequest(url)
                 request.Headers = []FetchHeader{FetchHeader("Host", url.Authority)}
-                let result = await fetch.SendAsync(request, watchdog.Token)
+                let sending = fetch.SendAsync(request, watchdog.Token)
+                await Task.WhenAll(serve, sending)
+                let result = await sending
                 Assert.Equal(200, result.Status)
-                await serve
                 let mismatch = FetchRequest(Uri("https://127.0.0.1:${url.Port}/"))
                 mismatch.Headers = request.Headers
                 let failure = await Assert.ThrowsAsync[ArgumentException](() -> fetch.OpenAsync(mismatch, watchdog.Token))
@@ -298,7 +303,8 @@ public class FetchTests {
 
     private async func AssertDowngradesNeverDialAsync(certificate X509Certificate2, path string, token CancellationToken) Task {
         using let fetch = EngineFetch(LaunchConfiguration(offline: true), TimeProvider.System,
-            key -> if key == "SSL_CERT_FILE" { path } else { nil }, key -> { throw InvalidOperationException(key) })
+            key -> if key == "SSL_CERT_FILE" { path } else { nil }, key -> { throw InvalidOperationException(key) },
+            dial: DialLoopbackAsync)
         for (status, withBody) in [](int32, bool){(307, true), (308, true), (303, false)} {
             using let source = Listen()
             using let plaintext = Listen()
@@ -328,7 +334,11 @@ public class FetchTests {
         let platformPolicy = options.CertificateChainPolicy!!
         platformPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust
         let _ = platformPolicy.CustomTrustStore.Add(platformRoot)
-        using let client = HttpClient(SocketsHttpHandler{UseProxy: false, SslOptions: options})
+        using let client = HttpClient(SocketsHttpHandler{
+            UseProxy: false, SslOptions: options,
+            ConnectCallback: (context, cancellation) -> DialLoopbackAsync(
+                []IPAddress{IPAddress.Loopback}, context.DnsEndPoint.Port, cancellation)
+        })
         let url = LocalUrl(listener, "https")
         if accepted {
             using let response = await client.GetAsync(url, token)

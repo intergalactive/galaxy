@@ -96,10 +96,18 @@ internal shared class WrapperProbe {
 
     internal func CompleteShutdown(signals ProcessSignals) {
         let synthetic = Volatile.Read(in simulatingClose) != 0
-        if synthetic && !Fails("hung-session") && !CloseDuringHostShutdown() { Stage("shutdown-complete") }
+        let completesCleanly = synthetic && !Fails("hung-session") && !CloseDuringHostShutdown()
+        if completesCleanly { Stage("shutdown-complete") }
         signals.CompleteShutdown()
         // The synthetic callback must be observable before the child exits.
         if synthetic { closeReturned.Wait() }
+        if completesCleanly {
+            // Keep the process alive until the harness drains the final stages and closes its side.
+            using let client = observer!!
+            let input = client.GetStream()
+            client.Client.Shutdown(SocketShutdown.Send)
+            if input.ReadByte() != -1 { throw IOException("Expected EOF from the test observer.") }
+        }
     }
 
     internal func ResolveStartupEnvironment(configuration LaunchConfiguration, tempDirectory string) StartupEnvironmentChanges? ->

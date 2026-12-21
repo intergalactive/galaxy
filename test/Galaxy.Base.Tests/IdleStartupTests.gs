@@ -113,8 +113,14 @@ public class IdleStartupTests {
             if fields[0] is "TCP" or "UDP" { Assert.NotEqual(owner, fields[fields.Length - 1]) }
         }
         let children = await InspectAsync("powershell.exe", []string{"-NoProfile", "-NonInteractive", "-Command",
-            "$" + "ErrorActionPreference = 'Stop'; @(Get-CimInstance Win32_Process -Filter 'ParentProcessId = " + owner + "').Count"}, token)
-        Assert.Equal("0", children.Trim())
+            "$" + "ErrorActionPreference = 'Stop'; ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process " +
+            "-Filter 'ParentProcessId = " + owner + "' | Select-Object Name, CommandLine)"}, token)
+        // Windows can create a console host on behalf of the runtime.
+        for child in JsonElement.Parse(children).EnumerateArray() {
+            let name = child.GetProperty("Name").GetString()
+            Assert.True(string.Equals(name, "conhost.exe", StringComparison.OrdinalIgnoreCase),
+                "Unexpected child processes: $children")
+        }
     }
 
     private func Lines(output string) []string -> output.Split('\n', StringSplitOptions.RemoveEmptyEntries |

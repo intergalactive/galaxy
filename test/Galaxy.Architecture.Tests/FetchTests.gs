@@ -95,6 +95,74 @@ public class FetchTests {
         await server
     }
 
+    @Fact
+    public async func ProviderDoesNotReplayBodylessPostAfterPeerCloses() Task {
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        using let stop = CancellationTokenSource.CreateLinkedTokenSource(watchdog.Token)
+        using let listener = Listen()
+        var requests = 0
+        let server = ServeAsync(listener, []string{"", Ok}, stop.Token, observe: lines -> {
+            Assert.StartsWith("POST ", lines[0])
+            let _ = Interlocked.Increment(ref requests)
+        })
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
+        try {
+            let failure = await Assert.ThrowsAsync[HttpRequestException](() -> fetch.CreateProviderClient().OpenAsync(
+                Uri("http://${listener.LocalEndpoint}/"), HttpMethod.Post, []FetchHeader{}, nil, watchdog.Token))
+            Assert.Equal(HttpRequestError.ResponseEnded, failure.HttpRequestError)
+        } finally {
+            await stop.CancelAsync()
+            try { await server }
+            catch (OperationCanceledException) when stop.IsCancellationRequested {}
+        }
+        Assert.Equal(1, requests)
+    }
+
+    @Fact
+    public async func ProviderCapsDecodedGzipBytes() Task {
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        using let listener = Listen()
+        let compressed = Convert.FromBase64String("H4sIAAAAAAAC/6uoGFgAADeK4KyAAAAA")
+        let server = ServeProviderBytesAsync(listener, "Content-Encoding: gzip\r\n", compressed, watchdog.Token)
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System,
+            key -> if key == "GALAXY_LLM_RESPONSE_MAX_BYTES" { "40" } else { nil }, _ -> {})
+        using let response = await fetch.CreateProviderClient().OpenAsync(Uri("http://${listener.LocalEndpoint}/"),
+            HttpMethod.Get, []FetchHeader{FetchHeader("Accept-Encoding", "gzip")}, nil, watchdog.Token)
+        let _ = await Assert.ThrowsAsync[ProviderHttpConfigurationException](() -> response.ReadErrorBodyAsync(watchdog.Token))
+        await server
+    }
+
+    @Theory
+    @InlineData("utf-16", true, true)
+    @InlineData("UTF-16", false, true)
+    @InlineData("utf-16", false, false)
+    @InlineData("utf-16le", true, false)
+    @InlineData("utf-16be", false, false)
+    public async func ProviderDecodesUtf16Errors(charset string, littleEndian bool, bom bool) Task {
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        using let listener = Listen()
+        let encoding = if littleEndian { Encoding.Unicode } else { Encoding.BigEndianUnicode }
+        let text = encoding.GetBytes("café!")
+        let bytes = List[uint8]()
+        if bom { bytes.AddRange(encoding.GetPreamble()) }
+        bytes.AddRange(text)
+        let server = ServeProviderBytesAsync(listener, "Content-Type: text/plain; charset=$charset\r\n",
+            bytes.ToArray(), watchdog.Token)
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
+        using let response = await fetch.CreateProviderClient().OpenAsync(Uri("http://${listener.LocalEndpoint}/"),
+            HttpMethod.Get, []FetchHeader{}, nil, watchdog.Token)
+        Assert.Equal("café!", await response.ReadErrorBodyAsync(watchdog.Token))
+        await server
+    }
+
+    private async func ServeProviderBytesAsync(listener TcpListener, headers string, body []uint8, token CancellationToken) Task {
+        using let client = await listener.AcceptTcpClientAsync(token)
+        using let network = client.GetStream()
+        await ReplyAsync(network, "HTTP/1.1 400 Bad Request\r\n${headers}Content-Length: ${body.Length}\r\nConnection: close\r\n\r\n",
+            token, nil, nil)
+        await network.WriteAsync(body.AsMemory(), token)
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)

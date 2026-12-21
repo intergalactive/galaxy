@@ -27,6 +27,7 @@ internal sealed class FetchRequest(url Uri) {
     internal prop NetworkingId string?
     internal var ReadTimeoutMs int32 = 700000
     internal prop BodyLimitBytes int64?
+    internal prop Decompress bool
     internal prop DisableConnectionReuse bool
     internal prop ProxyEnv FetchProxyEnvironment?
     internal prop ProxyPolicy ProxyMode?
@@ -222,7 +223,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
             }
             if route != nil && pins.Length != 0 { throw HttpRequestException("Pinned HTTP targets require a direct connection.") }
             let key = FetchClientKey(route?.AbsoluteUri, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(4),
-                TimeSpan.FromMinutes(2), request.NetworkingId)
+                TimeSpan.FromMinutes(2), request.NetworkingId, request.Decompress)
             let pending = SendHopAsync(key, target, method, body, headers, pins, crossedOrigin,
                 request.DisableConnectionReuse, cancellation)
             let response = await pending.ConfigureAwait(false)

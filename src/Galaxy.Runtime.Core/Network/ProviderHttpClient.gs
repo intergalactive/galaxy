@@ -46,11 +46,15 @@ internal sealed class ProviderHttpClient {
         let request = FetchRequest(url)
         request.Method = method
         request.Headers = normalized.Values.ToArray()
-        request.Body = body
+        // A non-null content object prevents the handler from replaying a sent, bodyless write.
+        request.Body = if body == nil && (method == HttpMethod.Post || method == HttpMethod.Patch) {
+            ReadOnlyMemory[uint8].Empty
+        } else { body }
         request.Redirect = FetchRedirect.SameOrigin
         request.TimeoutMs = headersMs
         request.HeadersTimeoutOnly = true
         request.BodyLimitBytes = bodyLimit
+        request.Decompress = true
         request.NetworkingId = NetworkingId
         request.ProxyEnv = proxy
         try {
@@ -125,21 +129,32 @@ internal sealed class ProviderHttpResponse : IDisposable {
             if count == 0 { break }
             body.Write(bytes, 0, count)
         }
-        return ErrorEncoding().GetString(body.GetBuffer(), 0, int32(body.Length))
+        return DecodeErrorBody(body.GetBuffer(), int32(body.Length))
     }
 
-    private func ErrorEncoding() Encoding {
+    private func DecodeErrorBody(bytes []uint8, length int32) string {
         if Headers.TryGetValue("content-type", out let field) && MediaTypeHeaderValue.TryParse(field[0], out let media) {
             if let declared = media.CharSet {
                 let charset = declared.Trim('"')
-                try { return Encoding.GetEncoding(charset) }
-                catch (error Exception) when (error is ArgumentException || error is NotSupportedException) {
-                    let codePages = CodePagesEncodingProvider.Instance
-                    return codePages.GetEncoding(charset) ?? Encoding.UTF8
+                if string.Equals(charset, "utf-16", StringComparison.OrdinalIgnoreCase) {
+                    if length >= 2 {
+                        if bytes[0] == 0xff && bytes[1] == 0xfe { return Encoding.Unicode.GetString(bytes, 2, length - 2) }
+                        if bytes[0] == 0xfe && bytes[1] == 0xff { return Encoding.BigEndianUnicode.GetString(bytes, 2, length - 2) }
+                    }
+                    return Encoding.BigEndianUnicode.GetString(bytes, 0, length)
                 }
+                return ErrorEncoding(charset).GetString(bytes, 0, length)
             }
         }
-        return Encoding.UTF8
+        return Encoding.UTF8.GetString(bytes, 0, length)
+    }
+
+    private func ErrorEncoding(charset string) Encoding {
+        try { return Encoding.GetEncoding(charset) }
+        catch (error Exception) when (error is ArgumentException || error is NotSupportedException) {
+            let codePages = CodePagesEncodingProvider.Instance
+            return codePages.GetEncoding(charset) ?? Encoding.UTF8
+        }
     }
 
     public func Dispose() -> stream.Dispose()

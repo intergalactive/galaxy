@@ -20,19 +20,24 @@ egress path or a separate pool lifecycle.
   connection timeouts.
 - Follow at most 20 same-origin redirects. Return cross-origin redirects to
   the caller without contacting the destination or forwarding credentials.
+  Bodyless POST and PATCH send explicit empty content to prevent the HTTP
+  handler from replaying a request after it was sent but before headers arrived.
   Loopback always routes direct, subject to engine admission. Until proxy
   routing is implemented, a configured proxy on a non-loopback request
   fails with the variable name, not its value.
 - Apply `GALAXY_NATIVE_HTTP_TIMEOUT_MS` (default 600,000) only until final
   response headers. Reads use a separate 700,000 ms idle deadline. Apply
   `GALAXY_LLM_RESPONSE_MAX_BYTES` (default 134,217,728) to all body reads
-  and treat overflow as a configuration failure.
+  and treat overflow as a configuration failure. Provider clients enable
+  gzip, deflate, and Brotli decompression in the shared adapter so the cap
+  counts decoded bytes.
 - Collapse request headers case-insensitively with the last value winning.
   Lowercase response names and join repeated values, except `set-cookie`,
   whose values stay separate. Decode buffered error bodies using their
-  declared charset when supported. Wire headers and bodies are data for
-  the caller, not diagnostics; credential acquisition owns redaction
-  registration before dispatch.
+  declared charset when supported. Generic UTF-16 uses and strips the BOM,
+  or defaults to big-endian without a BOM; explicit byte orders are unchanged.
+  Wire headers and bodies are data for the caller, not diagnostics;
+  credential acquisition owns redaction registration before dispatch.
 
 ## Alternatives Considered
 

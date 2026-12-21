@@ -20,7 +20,10 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
         let handler = SocketsHttpHandler{
             AllowAutoRedirect: false, UseCookies: false, ConnectTimeout: key.ConnectTimeout,
             PooledConnectionIdleTimeout: key.IdleTimeout, PooledConnectionLifetime: key.ConnectionLifetime, MaxResponseDrainSize: 0,
-            UseProxy: key.Proxy != nil, ConnectCallback: ConnectAsync
+            UseProxy: key.Proxy != nil, ConnectCallback: ConnectAsync,
+            AutomaticDecompression: if key.Decompress {
+                DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli
+            } else { DecompressionMethods.None }
         }
         try {
             if let route = key.Proxy {

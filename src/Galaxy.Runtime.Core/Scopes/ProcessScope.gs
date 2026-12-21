@@ -94,12 +94,19 @@ public class ProcessScope {
             }
         }
         let router = NativeRouter(routes, registry)
+        let fetchStartup = FetchStartupEnvironment(environment)
+        let fetch = EngineFetch(launch, engineClock, fetchStartup.Read, fetchStartup.Warn)
         var engine EngineScope
-        lock gate {
-            engine = EngineScope(this, launch, providerGates, router, servers, hosts, engineClock,
-                captureHostLogs, requestHooks, queries, environment, runtimeInstanceId ?? Guid.NewGuid(), completeLaunch != nil,
-                settings.Resolution, settings.Snapshot, settings.Sources, connectionToken)
-            if completeLaunch == nil { engine.IsPublished = true }
+        try {
+            lock gate {
+                engine = EngineScope(this, launch, providerGates, router, servers, hosts, engineClock,
+                    captureHostLogs, requestHooks, queries, environment, runtimeInstanceId ?? Guid.NewGuid(), completeLaunch != nil,
+                    settings.Resolution, settings.Snapshot, settings.Sources, connectionToken, fetch)
+                if completeLaunch == nil { engine.IsPublished = true }
+            }
+        } catch (Exception) {
+            fetch.Dispose()
+            rethrow
         }
         if completeLaunch != nil {
             // Reserve IDs during construction, but commit launch settings without the registry gate.
@@ -111,6 +118,10 @@ public class ProcessScope {
                 rethrow
             }
             lock gate { engine.IsPublished = true }
+        }
+        for key in fetchStartup.Warnings {
+            Logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.EngineFetch",
+                "Could not load a TLS trust bundle configured by $key.", clock: engineClock)
         }
         return engine
     }

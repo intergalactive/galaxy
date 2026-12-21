@@ -12,6 +12,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Galaxy.Architecture.Metadata\Galaxy.Architecture.Metadata.gsproj" />
     <ProjectReference Include="..\Galaxy.Testing.Common\Galaxy.Testing.Common.gsproj" />
+    <ProjectReference Include="..\Fixtures\Architecture\NetworkDialFixture\NetworkDialFixture.csproj" />
     <ProjectReference Include="..\..\tools\Galaxy.StringCatalog\Galaxy.StringCatalog.gsproj" />
     <ProjectReference Include="..\..\conformance\**\*.gsproj" />
     <RegistrationGuardProductProject Include="..\..\src\**\*.gsproj;..\..\src\**\*.csproj"

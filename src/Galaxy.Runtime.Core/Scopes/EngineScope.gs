@@ -31,6 +31,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let ManagedPolicySources ImmutableArray[(string?, string)]
     private let settingsResolution SettingsResolution
     internal let Clock TimeProvider
+    internal let Fetch EngineFetch
     internal let HostEvents EngineHostEvents
     internal let Router NativeRouter
     internal let Requests RequestPipeline
@@ -122,8 +123,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                   captureHostLogs bool, requestHooks RequestPipelineHooks?, queries ServerQueries?,
                   environment EnvironmentSnapshot?, runtimeInstanceId Guid, completeHostLaunch bool,
                   settingsResolution SettingsResolution, runtimeSettings SettingsSnapshot,
-                  policySources ImmutableArray[(string?, string)], connectionToken ConnectionToken?) {
+                  policySources ImmutableArray[(string?, string)], connectionToken ConnectionToken?, fetch EngineFetch) {
         Process = process
+        Fetch = fetch
         this.completeHostLaunch = completeHostLaunch
         if !completeHostLaunch { SetLaunchConfiguration(launch) }
         RuntimeInstanceId = runtimeInstanceId
@@ -483,9 +485,10 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     private async func CaptureFinalizationFailureAsync(finalizing Task, flushHostEvents bool) Task[ExceptionDispatchInfo?] {
         let failure = await CaptureCloseFailureAsync(finalizing).ConfigureAwait(false)
-        if !flushHostEvents { return failure }
+        let fetchFailure = await CaptureCloseFailureAsync(Fetch.DisposeAsync().AsTask()).ConfigureAwait(false)
+        if !flushHostEvents { return failure ?? fetchFailure }
         let flushFailure = await CaptureCloseFailureAsync(ReleaseHostEventsAsync(StartHostEventsFlush())).ConfigureAwait(false)
-        return failure ?? flushFailure
+        return failure ?? fetchFailure ?? flushFailure
     }
 
     private func StartHostEventsFlush() Task {

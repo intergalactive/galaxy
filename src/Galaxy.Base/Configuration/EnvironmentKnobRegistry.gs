@@ -111,6 +111,21 @@ public class EnvironmentKnobRegistry {
             "http_proxy", "unset", "HTTP proxy URL; lowercase wins and missing schemes default to http://.",
             EnvironmentKnobQualifier.StandardNetwork, "HTTP_PROXY", isProxyUrl: true
         )
+        private let noProxy EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "no_proxy", "unset", "Proxy bypass rules; lowercase wins.", EnvironmentKnobQualifier.StandardNetwork, "NO_PROXY"
+        )
+        private let nodeExtraCerts EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "NODE_EXTRA_CA_CERTS", "unset", "Additional PEM trust bundle.", EnvironmentKnobQualifier.StandardNetwork
+        )
+        private let sslCertFile EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "SSL_CERT_FILE", "unset", "PEM trust bundle replacing platform roots.", EnvironmentKnobQualifier.StandardNetwork
+        )
+        private let sslCertDir EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "SSL_CERT_DIR", "unset", "PEM trust directories replacing platform roots.", EnvironmentKnobQualifier.StandardNetwork
+        )
+        private let curlCertBundle EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "CURL_CA_BUNDLE", "unset", "Additional PEM trust bundle.", EnvironmentKnobQualifier.StandardNetwork
+        )
         private let tmpDir EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             "TMPDIR", "unset", "Sandbox-granted private temporary directory."
         )
@@ -124,7 +139,8 @@ public class EnvironmentKnobRegistry {
 
         public let Entries ImmutableArray[EnvironmentKnobDefinition] = ImmutableArray.CreateRange(
             []EnvironmentKnobDefinition{connectionToken, fileLogging, processLogFile, debug, agentDebug,
-                httpsProxy, httpProxy, tmpDir, proxySpn, testClock}
+                httpsProxy, httpProxy, noProxy, nodeExtraCerts, sslCertFile, sslCertDir, curlCertBundle,
+                tmpDir, proxySpn, testClock}
         )
         private let lookup Dictionary[string, EnvironmentKnobDefinition] = BuildLookup()
 
@@ -198,6 +214,13 @@ public class EnvironmentKnobRegistry {
     public func ReadHttpsProxy() string? -> ReadProxy(httpsProxy, "ReadHttpsProxy")
 
     public func ReadHttpProxy() string? -> ReadProxy(httpProxy, "ReadHttpProxy")
+
+    internal func ReadFetchEnvironment(name string) string? {
+        if GetDefinition(name).Qualifier != EnvironmentKnobQualifier.StandardNetwork {
+            throw ArgumentException("Expected a network environment knob.", nameof(name))
+        }
+        return ReadExact(name, "ReadFetchEnvironment")
+    }
 
     public func ReadTmpDir() string? -> ReadExact(tmpDir.Name, "ReadTmpDir")
 

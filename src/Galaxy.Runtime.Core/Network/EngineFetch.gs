@@ -1,0 +1,349 @@
+package Galaxy.Runtime.Core
+
+import Galaxy.Base.Configuration
+import System
+import System.Collections.Generic
+import System.IO
+import System.Linq
+import System.Net
+import System.Net.Http
+import System.Threading
+import System.Threading.Tasks
+
+internal enum FetchRedirect { Follow, SameOrigin, Manual, Error, RejectCrossOrigin }
+internal enum FetchOwnerKind { None, Connection, Session, Runtime }
+internal data class FetchOwner(Kind FetchOwnerKind, Connection ConnectionScope? = nil, Session SessionScope? = nil)
+internal data class FetchHeader(Name string, Value string)
+
+internal sealed class FetchRequest(url Uri) {
+    internal let Url Uri = url
+    internal var Method HttpMethod = HttpMethod.Get
+    internal var Headers []FetchHeader = Array.Empty[FetchHeader]()
+    internal prop Body ReadOnlyMemory[uint8]?
+    internal var Redirect FetchRedirect = FetchRedirect.Follow
+    internal prop AllowCrossOriginBodyReplay bool
+    internal prop TimeoutMs int32?
+    internal var ReadTimeoutMs int32 = 700000
+    internal prop BodyLimitBytes int64?
+    internal prop DisableConnectionReuse bool
+    internal prop ProxyEnv FetchProxyEnvironment?
+    internal prop ProxyPolicy ProxyMode?
+    internal var PinnedAddresses []IPAddress = Array.Empty[IPAddress]()
+    internal prop AllowLocalhost bool
+    internal prop RequestId int64?
+    internal var Owner FetchOwner = FetchOwner(FetchOwnerKind.None)
+}
+
+internal data class FetchResponse(Url Uri, Status int32, StatusText string, Headers []FetchHeader, Body []uint8)
+
+internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
+    internal let Admission NetworkAdmission
+    private let clock TimeProvider
+    private let proxyMode ProxyMode
+    private let proxyEnvironment FetchProxyEnvironment
+    private let proxyResolver Func[FetchProxyContext, CancellationToken, ValueTask[FetchProxyRoute?]]?
+    private let dialer FetchDialer
+    private let pool FetchClientPool
+    private let pending FetchCancellation = FetchCancellation()
+    private let gate object = Object()
+    private let stopping CancellationTokenSource = CancellationTokenSource()
+    private let shutdown CancellationToken
+    private let activeResponses HashSet[FetchStream] = HashSet[FetchStream]()
+    private let closing TaskCompletionSource[Task] = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
+    private var signaling Task = Task.CompletedTask
+
+    internal init(launch LaunchConfiguration, clock TimeProvider, read Func[string, string?], warn Action[string],
+                  resolve Func[string, CancellationToken, Task[[]IPAddress]]? = nil,
+                  dial Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]]? = nil,
+                  proxyResolver Func[FetchProxyContext, CancellationToken, ValueTask[FetchProxyRoute?]]? = nil) {
+        Admission = NetworkAdmission(launch)
+        this.clock = clock
+        proxyMode = launch.ProxyMode
+        proxyEnvironment = FetchProxyEnvironment.Capture(read)
+        this.proxyResolver = proxyResolver
+        shutdown = stopping.Token
+        dialer = FetchDialer(Admission, FetchTrustRoots(read, warn), resolve, dial, shutdown)
+        pool = FetchClientPool(dialer.Build)
+    }
+
+    public func Dispose() {
+        let finishing = BeginClose()
+        finishing.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> { let _ = finishing.Exception })
+    }
+
+    public func DisposeAsync() ValueTask -> ValueTask(BeginClose())
+
+    private func BeginClose() Task {
+        var responses []FetchStream
+        lock gate {
+            if shutdown.IsCancellationRequested { return closing.Task.Unwrap() }
+            signaling = stopping.CancelAsync()
+            responses = activeResponses.ToArray()
+            activeResponses.Clear()
+        }
+        let finishing = FinishCloseAsync(responses, signaling)
+        closing.SetResult(finishing)
+        return finishing
+    }
+
+    private async func FinishCloseAsync(responses []FetchStream, signaling Task) Task {
+        try {
+            await Task.WhenAll(responses.Select(response -> response.CloseForShutdownAsync(signaling))
+                .Append(signaling).Append(ClosePool())).ConfigureAwait(false)
+        } finally { stopping.Dispose() }
+    }
+
+    private func ClosePool() Task {
+        try { pool.Dispose() }
+        catch (error Exception) { return Task.FromException(error) }
+        return Task.CompletedTask
+    }
+
+    private func Untrack(response FetchStream) {
+        lock gate { let _ = activeResponses.Remove(response) }
+    }
+
+    internal func CancelAsync(requestId int64) Task -> pending.CancelAsync(requestId)
+
+    internal async func SendAsync(request FetchRequest, cancellation CancellationToken) Task[FetchResponse] {
+        using let response = await OpenAsync(request, cancellation).ConfigureAwait(false)
+        using let buffer = MemoryStream()
+        let chunk = [8192]uint8
+        for {
+            let pending = response.ReadAsync(chunk.AsMemory(), cancellation)
+            let count = await pending.ConfigureAwait(false)
+            if count == 0 { break }
+            buffer.Write(chunk, 0, count)
+        }
+        return FetchResponse(response.Url, response.Status, response.StatusText, response.Headers, buffer.ToArray())
+    }
+
+    internal async func OpenAsync(request FetchRequest, cancellation CancellationToken) Task[FetchStream] {
+        if request.TimeoutMs <= 0 || request.ReadTimeoutMs <= 0 || request.BodyLimitBytes < 0 {
+            throw ArgumentOutOfRangeException(nameof(request))
+        }
+        ValidateTarget(request.Url)
+        let headers = request.Headers.ToArray()
+        ValidateHeaders(request.Url, headers)
+        let registration = pending.Register(request.RequestId)
+        var deadline CancellationTokenSource? = nil
+        var lifetime CancellationTokenSource? = nil
+        var transferred = false
+        try {
+            let timer = if let total = request.TimeoutMs {
+                CancellationTokenSource(TimeSpan.FromMilliseconds(total), clock)
+            } else { CancellationTokenSource() }
+            deadline = timer
+            var linked CancellationTokenSource
+            lock gate {
+                shutdown.ThrowIfCancellationRequested()
+                linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, timer.Token,
+                    registration?.Token ?? CancellationToken.None, shutdown)
+            }
+            lifetime = linked
+            let pending = SendHopsAsync(request, headers, linked.Token)
+            let response = await pending.ConfigureAwait(false)
+            response.SetLifetime(clock, timer, linked, cancellation, shutdown, registration, request.ReadTimeoutMs,
+                request.BodyLimitBytes, Untrack)
+            transferred = true
+            lock gate {
+                if !shutdown.IsCancellationRequested {
+                    let _ = activeResponses.Add(response)
+                    return response
+                }
+            }
+            response.Dispose()
+            throw OperationCanceledException(shutdown)
+        } catch (error Exception) {
+            if error is OperationCanceledException && !cancellation.IsCancellationRequested &&
+                !shutdown.IsCancellationRequested &&
+                registration?.Token.IsCancellationRequested != true &&
+                (deadline?.IsCancellationRequested == true || error.InnerException is TimeoutException) {
+                throw TimeoutException("HTTP request deadline expired.", error)
+            }
+            rethrow
+        } finally {
+            if !transferred {
+                lifetime?.Dispose()
+                deadline?.Dispose()
+                registration?.Dispose()
+            }
+        }
+    }
+
+    private async func SendHopsAsync(request FetchRequest, headers []FetchHeader, cancellation CancellationToken) Task[FetchStream] {
+        var target = request.Url
+        var method = request.Method
+        var body = request.Body
+        var crossedOrigin = false
+        let allowReplay = request.AllowCrossOriginBodyReplay
+        let pins = request.PinnedAddresses.ToArray()
+        Admission.Demand(target)
+        for hop in 0 ... 21 {
+            cancellation.ThrowIfCancellationRequested()
+            let host = NetworkAdmission.Normalize(target.IdnHost)
+            if pins.Length != 0 && (host != NetworkAdmission.Normalize(request.Url.IdnHost) ||
+                              (!request.AllowLocalhost && NetworkAdmission.IsLoopback(host))) {
+                throw HttpRequestException("Pinned addresses do not permit the HTTP target.")
+            }
+            if pins.Length != 0 {
+                for address in pins {
+                    let loopback = NetworkAdmission.IsLoopbackAddress(address)
+                    if (loopback && !request.AllowLocalhost) ||
+                        (Admission.Offline && NetworkAdmission.IsLoopback(host) && !loopback) {
+                        throw HttpRequestException("Pinned address is not permitted for the HTTP target.")
+                    }
+                }
+            }
+            let route = if Admission.Offline { nil } else {
+                await FetchProxy.SelectAsync(FetchProxyContext(target, request.ProxyEnv ?? proxyEnvironment,
+                    request.ProxyPolicy ?? proxyMode, request.Owner), proxyResolver, cancellation).ConfigureAwait(false)
+            }
+            if route != nil && pins.Length != 0 { throw HttpRequestException("Pinned HTTP targets require a direct connection.") }
+            let key = FetchClientKey(route?.AbsoluteUri, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(4), TimeSpan.FromMinutes(2))
+            let pending = SendHopAsync(key, target, method, body, headers, pins, crossedOrigin,
+                request.DisableConnectionReuse, cancellation)
+            let response = await pending.ConfigureAwait(false)
+            var transferred = false
+            try {
+                let status = response.Status
+                let location = response.Location
+                let next = if IsRedirect(status) && location != nil { Uri(target, location) } else { nil }
+                let same = next != nil && next.IsAbsoluteUri && SameOrigin(target, next)
+                if request.Redirect == FetchRedirect.Manual || next == nil ||
+                    (request.Redirect == FetchRedirect.SameOrigin && !same) {
+                    transferred = true
+                    return response
+                }
+                if request.Redirect == FetchRedirect.Error || hop == 20 {
+                    throw HttpRequestException("HTTP redirect refused or redirect limit exceeded.")
+                }
+                ValidateTarget(next)
+                if !same && request.Redirect == FetchRedirect.RejectCrossOrigin {
+                    throw HttpRequestException("Cross-origin HTTP redirect refused.")
+                }
+                Admission.Demand(next)
+                if target.Scheme == "https" && next.Scheme == "http" {
+                    throw HttpRequestException("HTTPS-to-HTTP redirect refused.")
+                }
+                if ((status == 301 || status == 302) && method == HttpMethod.Post) ||
+                    (status == 303 && method != HttpMethod.Head && method != HttpMethod.Get) {
+                    method = HttpMethod.Get
+                    body = nil
+                }
+                if !same {
+                    if body != nil && !allowReplay { throw HttpRequestException("Cross-origin HTTP redirect cannot replay a body.") }
+                    crossedOrigin = true
+                }
+                target = next
+            } finally {
+                if !transferred { response.Dispose() }
+            }
+        }
+        throw InvalidOperationException()
+    }
+
+    private async func SendHopAsync(key FetchClientKey, target Uri, method HttpMethod, body ReadOnlyMemory[uint8]?,
+                                    headers []FetchHeader, pins []IPAddress, crossedOrigin bool, exclusive bool,
+                                    cancellation CancellationToken) Task[FetchStream] {
+        let lease = Rent(key, pins.Length != 0 || exclusive, cancellation)
+        var response HttpResponseMessage? = nil
+        var transferred = false
+        try {
+            using let message = MakeMessage(target, method, body, headers, crossedOrigin)
+            if pins.Length != 0 { dialer.AttachPins(message, pins) }
+            let sending = lease.Client.SendAsync(message, cancellation)
+            let headersReady = await sending.ConfigureAwait(false)
+            response = headersReady
+            let reading = headersReady.Content.ReadAsStreamAsync(cancellation)
+            let stream = await reading.ConfigureAwait(false)
+            let result = FetchStream(target, headersReady, stream, lease)
+            transferred = true
+            return result
+        } finally {
+            if !transferred {
+                response?.Dispose()
+                lease.Dispose()
+            }
+        }
+    }
+
+    private func Rent(key FetchClientKey, exclusive bool, cancellation CancellationToken) FetchClientPool.Lease {
+        lock gate {
+            shutdown.ThrowIfCancellationRequested()
+            cancellation.ThrowIfCancellationRequested()
+            return pool.Rent(key, exclusive)
+        }
+    }
+
+    private func MakeMessage(target Uri, method HttpMethod, body ReadOnlyMemory[uint8]?, headers []FetchHeader,
+                             crossedOrigin bool) HttpRequestMessage {
+        let message = HttpRequestMessage(method, target)
+        try {
+            if let bytes = body { message.Content = ReadOnlyMemoryContent(bytes) }
+            for header in headers {
+                let name = header.Name.ToLowerInvariant()
+                if crossedOrigin && name != "accept" && name != "accept-encoding" && name != "accept-language" { continue }
+                if name == "host" {
+                    if target.Scheme == "http" { message.Headers.Host = header.Value }
+                    continue
+                }
+                if !message.Headers.TryAddWithoutValidation(header.Name, header.Value) {
+                    let _ = message.Content?.Headers.TryAddWithoutValidation(header.Name, header.Value)
+                }
+            }
+            return message
+        } catch (Exception) {
+            message.Dispose()
+            rethrow
+        }
+    }
+
+    private func ValidateHeaders(target Uri, headers []FetchHeader) {
+        var hostSeen = false
+        for header in headers {
+            let name = header.Name.ToLowerInvariant()
+            if header.Name.Length == 0 { throw ArgumentException("Invalid HTTP header name.") }
+            for ch in header.Name {
+                if !(ch >= 'a' && ch <= 'z') && !(ch >= 'A' && ch <= 'Z') &&
+                    !(ch >= '0' && ch <= '9') && "!#$%&'*+-.^_`|~".IndexOf(ch) < 0 {
+                    throw ArgumentException("Invalid HTTP header name.")
+                }
+            }
+            for ch in header.Value {
+                if (ch < ' ' && ch != '\t') || ch == '\u007f' { throw ArgumentException("Invalid HTTP header value.") }
+            }
+            if name is "content-length" or "transfer-encoding" or "connection" or "proxy-connection" or
+                "keep-alive" or "upgrade" or "trailer" or "te" or "expect" or "proxy-authorization" {
+                throw ArgumentException("HTTP header is reserved for the transport.")
+            }
+            if name == "host" {
+                if hostSeen { throw ArgumentException("Duplicate HTTP Host header.") }
+                hostSeen = true
+                if target.Scheme == "https" && !MatchesAuthority(target, header.Value) {
+                    throw ArgumentException("HTTPS Host header must match the request authority.")
+                }
+            }
+        }
+    }
+
+    private func MatchesAuthority(target Uri, value string) bool {
+        let host = if target.HostNameType == UriHostNameType.IPv6 { "[${target.IdnHost}]" } else { target.IdnHost }
+        return (target.IsDefaultPort && string.Equals(host, value, StringComparison.OrdinalIgnoreCase)) ||
+            string.Equals("$host:${target.Port}", value, StringComparison.OrdinalIgnoreCase)
+    }
+
+    private func ValidateTarget(target Uri) {
+        if !target.IsAbsoluteUri || (target.Scheme != "http" && target.Scheme != "https") ||
+            target.Host.Length == 0 || target.UserInfo.Length != 0 {
+            throw ArgumentException("Expected an absolute HTTP or HTTPS URL without user information.")
+        }
+    }
+
+    private func IsRedirect(status int32) bool ->
+        status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+
+    private func SameOrigin(first Uri, second Uri) bool ->
+        first.Scheme == second.Scheme && first.Port == second.Port &&
+        string.Equals(first.IdnHost, second.IdnHost, StringComparison.OrdinalIgnoreCase)
+}

@@ -29,10 +29,12 @@ reported zero from a count that the provider omitted.
   to a compatible provider family.
 - Coalesce adjacent assistant chunks by both call and provider id on
   non-Responses routes. Accumulate each compatible run in mutable buffers and
-  build the merged message once. Append content and tool calls in order.
-  A missing runtime field can take a value from a later chunk; two different
-  present values stop the run. Keep signed reasoning on its original chunk,
-  and never combine two signed payloads or two hosted envelopes.
+  build the merged message once. Append content, refusal fragments, and tool
+  calls in order. A missing runtime field can take a value from a later
+  chunk; two different present values stop the run. Participant names must
+  match, including when both are absent. An ordered replay sequence prevents
+  merging on either side. Keep signed reasoning on its original chunk, and
+  never combine two signed payloads or two hosted envelopes.
 - A reducer supplies which wire events count as tokens. The stream builder
   derives visible output classification and UTF-8 byte counts, holding
   split scalars separately per text channel and tool call. Stream completion

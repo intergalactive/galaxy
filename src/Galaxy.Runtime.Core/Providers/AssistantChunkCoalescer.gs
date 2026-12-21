@@ -19,12 +19,13 @@ internal class AssistantChunkCoalescer {
                 var hosted = first.ServerTools
                 var phase = PhaseOrAbsent(first)
                 var status = first.ResponsesMessageStatus
-                if key != nil && !(first.Content is SegmentedSystemContent) {
+                // Ordered blocks describe the entire chunk's replay sequence.
+                if key != nil && first.ReasoningBlocks?.OrderedBlocks == nil && !(first.Content is SegmentedSystemContent) {
                     while end < messages.Count {
                         let next = messages[end]
                         let nextPhase = PhaseOrAbsent(next)
                         if next.Role != MessageRole.Assistant || key.ApiCallId != next.ApiCallId ||
-                           key.ProviderId != next.ProviderId || next.Content is SegmentedSystemContent ||
+                           key.ProviderId != next.ProviderId || first.Name != next.Name || next.Content is SegmentedSystemContent ||
                            IsSigned(next) || (hosted != nil && next.ServerTools != nil) ||
                            Conflicts(reasoningText, next.ReasoningText) || Conflicts(phase, nextPhase) ||
                            Conflicts(status, next.ResponsesMessageStatus) || EnvelopesConflict(reasoning, next.ReasoningBlocks) {
@@ -53,7 +54,7 @@ internal class AssistantChunkCoalescer {
             var contentParts List[ContentPart]? = nil
             var nullContent MessageContent? = nil
             var calls List[JsonElement]? = nil
-            var refusal string? = nil
+            var refusal StringBuilder? = nil
             for i in start ... end {
                 let message = messages[i]
                 if message.Content is TextContent text {
@@ -73,7 +74,7 @@ internal class AssistantChunkCoalescer {
                     nullContent = message.Content
                 }
                 calls = AppendItems[JsonElement](calls, message.ToolCalls)
-                refusal = refusal ?? message.Refusal
+                refusal = AppendText(refusal, message.Refusal)
             }
             return messages[start] with {
                 Content = if contentParts != nil {
@@ -87,7 +88,7 @@ internal class AssistantChunkCoalescer {
                 ServerTools = hosted,
                 Phase = phase,
                 ResponsesMessageStatus = status,
-                Refusal = refusal
+                Refusal = refusal?.ToString()
             }
         }
 

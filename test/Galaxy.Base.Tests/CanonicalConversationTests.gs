@@ -106,8 +106,8 @@ public class CanonicalConversationTests {
 
     @Fact
     public func CoalescesOnlyAdjacentChunksOfTheSameBoundCallOutsideResponses() {
-        let first = Assistant("one")
-        let next = Assistant("two")
+        let first = Assistant("one") with { Refusal = "I cannot" }
+        let next = Assistant("two") with { Refusal = " help with that." }
         let otherProvider = Assistant("three") with { ProviderId = "other" }
         let otherCall = Assistant("four") with { ApiCallId = "another" }
         let noCall = Assistant("partial") with { ApiCallId = nil }
@@ -116,6 +116,7 @@ public class CanonicalConversationTests {
         let merged = AssistantChunkCoalescer.Coalesce(history, ClientKind.Chat)
         Assert.Equal(7, merged.Count)
         Assert.Equal("onetwo", Assert.IsType[TextContent](merged[0].Content).Value)
+        Assert.Equal("I cannot help with that.", merged[0].Refusal)
         Assert.Same(otherProvider, merged[1])
         Assert.Same(otherCall, merged[2])
         Assert.Same(noCall, merged[3])
@@ -161,12 +162,14 @@ public class CanonicalConversationTests {
     @Theory
     @InlineData(nil, "agent")
     @InlineData("agent", nil)
-    public func CoalescingKeepsFirstChunkAttributionWithoutTreatingNameAsRuntimeMetadata(firstName string?, secondName string?) {
+    @InlineData("alice", "bob")
+    public func CoalescingStopsAtParticipantAttributionChanges(firstName string?, secondName string?) {
         let first = Assistant("one") with { Name = firstName }
         let second = Assistant("two") with { Name = secondName }
-        let merged = Assert.Single(AssistantChunkCoalescer.Coalesce([]CanonicalMessage{first, second}, ClientKind.Chat))
-        Assert.Equal(firstName, merged.Name)
-        Assert.Equal("onetwo", Assert.IsType[TextContent](merged.Content).Value)
+        let history = AssistantChunkCoalescer.Coalesce([]CanonicalMessage{first, second}, ClientKind.Chat)
+        Assert.Equal(2, history.Count)
+        Assert.Same(first, history[0])
+        Assert.Same(second, history[1])
     }
 
     @Fact
@@ -216,19 +219,33 @@ public class CanonicalConversationTests {
     }
 
     @Theory
-    @InlineData("anthropic-messages")
-    @InlineData("gemini-interactions")
-    @InlineData("openrouter-chat")
-    @InlineData(nil)
-    public func CoalescingDoesNotRelocateSignedReasoning(family string?) {
+    @InlineData("anthropic-messages", false)
+    @InlineData("anthropic-messages", true)
+    @InlineData("gemini-interactions", false)
+    @InlineData("openrouter-chat", false)
+    @InlineData(nil, false)
+    public func CoalescingPreservesSignedAndOrderedReplay(family string?, ordered bool) {
+        let blocks = []JsonElement{JsonElement.Parse("{\"type\":\"thinking\",\"signature\":\"opaque\"}")}
+        let orderedBlocks = if ordered {
+            []JsonElement{blocks[0], JsonElement.Parse("{\"type\":\"server_tool_use\",\"id\":\"hosted\"}"),
+                JsonElement.Parse("{\"type\":\"text\",\"text\":\"signed\"}")}
+        } else { nil }
         let signed = if family == nil {
             Assistant("signed") with { ReasoningOpaque = "signature" }
         } else { Assistant("signed") with {
-            ReasoningBlocks = ReasoningEnvelope(family, []JsonElement{JsonElement.Parse("{\"signature\":\"opaque\"}")})
+            ReasoningBlocks = ReasoningEnvelope(family, blocks, orderedBlocks)
         } }
         let before = Assistant("before")
-        let after = Assistant("after")
+        let after = Assistant("after") with { ToolCalls = []JsonElement{JsonElement.Parse("{\"id\":\"call\"}")} }
         let history = AssistantChunkCoalescer.Coalesce([]CanonicalMessage{before, signed, after, signed}, ClientKind.Anthropic)
+        if ordered {
+            Assert.Equal(4, history.Count)
+            Assert.Same(before, history[0])
+            Assert.Same(signed, history[1])
+            Assert.Same(after, history[2])
+            Assert.Same(signed, history[3])
+            return
+        }
         Assert.Equal(3, history.Count)
         Assert.Same(before, history[0])
         Assert.Equal("signedafter", Assert.IsType[TextContent](history[1].Content).Value)

@@ -29,6 +29,21 @@ public class CanonicalConversationTests {
     }
 
     @Theory
+    @InlineData("anthropic-messages", "anthropic-messages", nil, nil, true)
+    @InlineData("anthropic-messages", "openrouter-chat", nil, nil, false)
+    @InlineData("gemini-interactions", "gemini-interactions", "google", "google", true)
+    @InlineData("gemini-interactions", "gemini-interactions", "google-vertex", "google-vertex", true)
+    @InlineData("gemini-interactions", "gemini-interactions", "google", "google-vertex", false)
+    @InlineData("gemini-interactions", "gemini-interactions", nil, "google", false)
+    @InlineData("gemini-interactions", "gemini-interactions", "google", nil, false)
+    @InlineData("gemini-interactions", "gemini-interactions", nil, nil, false)
+    public func ReplaysReasoningOnlyToCompatibleTargets(sourceFamily string, destinationFamily string,
+                                                       sourceType string?, destinationType string?, expected bool) {
+        let envelope = ReasoningEnvelope(sourceFamily, System.Array.Empty[JsonElement]())
+        Assert.Equal(expected, envelope.CanReplayTo(destinationFamily, sourceType, destinationType))
+    }
+
+    @Theory
     @InlineData("{\"role\":\"system\",\"content\":{\"blocks\":[{\"content\":\"one\",\"cache_control\":{\"type\":\"ephemeral\"}},{\"content\":\"two\"}]}}")
     @InlineData("{\"role\":\"developer\",\"content\":\"instruction\"}")
     @InlineData("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"See\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.test/image\",\"detail\":\"high\"}},{\"type\":\"file\",\"file\":{\"filename\":\"a.pdf\",\"file_data\":\"data:application/pdf;base64,QQ==\"}}]}")

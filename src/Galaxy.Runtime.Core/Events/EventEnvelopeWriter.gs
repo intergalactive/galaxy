@@ -44,6 +44,9 @@ public class EventEnvelopeWriter {
     public func Create(tag string, data JsonElement, id string?, ephemeral bool?) SessionEventEnvelope ->
         Emit(tag, data, id, ephemeral, nil)
 
+    internal func CreateLive(tag string, data JsonElement, ephemeral bool?, agentId string?) SessionEventEnvelope ->
+        Emit(tag, data, nil, ephemeral, if String.IsNullOrEmpty(agentId) { nil } else { agentId })
+
     public func CreateEvent(builder SessionEventBuilder) SessionEvent -> CreateEvent(builder, nil, nil)
 
     public func CreateEvent(builder SessionEventBuilder, id string?, ephemeral bool?) SessionEvent {

@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
 import Galaxy.Base.Protocol
+import Galaxy.Runtime.Core.Events
 import System
 import System.Runtime.ExceptionServices
 import System.Text.Json
@@ -77,9 +78,10 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     }
 
     internal func InvokeHostEffectAsync(effect string, args JsonElement, token CancellationToken,
-                                        callerExtensionId string? = nil) Task[CallbackReply] ->
+                                        callerExtensionId string? = nil,
+                                        recordedEvent RecordedSessionEvent? = nil) Task[CallbackReply] ->
         Engine.InvokeWorkAsync[CallbackReply](() -> Engine.Process.SessionHost.InvokeAsync(this,
-            SessionHostEffectRequest(PublicId, effect, args, callerExtensionId), token))
+            SessionHostEffectRequest(PublicId, effect, args, callerExtensionId, recordedEvent), token))
 
     internal func TouchActivityLocked() {
         Volatile.Write(ref lastActivity, Engine.Clock.GetTimestamp())

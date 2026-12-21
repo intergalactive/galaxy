@@ -84,6 +84,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0063](0063-pinned-startup-benchmarks.md) | Pinned startup benchmarks | Accepted | 2026-12-20 |
 | [0064](0064-wire-scenarios-and-idle-start.md) | Wire scenarios and idle startup checks | Accepted | 2026-12-20 |
 | [0065](0065-session-routing-and-lock-ownership.md) | Session Routing and Lock Ownership | Accepted | 2026-12-20 |
+| [0068](0068-session-event-recording-and-publication.md) | Session Event Recording and Publication | Accepted | 2026-12-20 |
 
 ## Template
 

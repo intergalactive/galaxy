@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Strings
+import Galaxy.Runtime.Core.Events
 import System
 import System.Collections.Generic
 import System.Text.Json
@@ -8,7 +9,7 @@ import System.Threading
 import System.Threading.Tasks
 
 internal data class SessionHostEffectRequest(SessionId string, Effect string, Params JsonElement,
-                                            CallerExtensionId string? = nil)
+                                            CallerExtensionId string? = nil, RecordedEvent RecordedSessionEvent? = nil)
 
 internal interface ISessionEventDelivery {
     // Runtime-owned writer hand-off only; runs under the session routing gate.

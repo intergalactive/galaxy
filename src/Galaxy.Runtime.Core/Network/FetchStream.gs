@@ -15,7 +15,7 @@ internal sealed class FetchStream(url Uri, response HttpResponseMessage, body St
     internal let StatusText string = response.ReasonPhrase ?? ""
     internal let Headers []FetchHeader = ReadHeaders(response)
     internal prop Location Uri? -> response.Headers.Location
-    internal prop HasContentEncoding bool -> response.Content.Headers.ContentEncoding.Count != 0
+    internal prop HasContentEncoding bool -> response.Content.Headers.NonValidated.Contains("Content-Encoding")
     private var clock TimeProvider = TimeProvider.System
     private var deadline CancellationTokenSource? = nil
     private var lifetime CancellationTokenSource? = nil

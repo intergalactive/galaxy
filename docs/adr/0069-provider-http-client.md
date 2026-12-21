@@ -30,8 +30,8 @@ egress path or a separate pool lifecycle.
   `GALAXY_LLM_RESPONSE_MAX_BYTES` (default 134,217,728) to all body reads
   and treat overflow as a configuration failure. Provider clients enable
   gzip, deflate, and Brotli decompression in the shared adapter so the cap
-  counts decoded bytes. Responses with any remaining content encoding are
-  rejected before their streams reach callers.
+  counts decoded bytes. Responses with a remaining `Content-Encoding` header
+  are rejected before their streams reach callers, even if its value is malformed.
 - Collapse request headers case-insensitively with the last value winning.
   Lowercase response names and join repeated values, except `set-cookie`,
   whose values stay separate. Decode buffered error bodies using their

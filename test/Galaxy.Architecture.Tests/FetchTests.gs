@@ -119,21 +119,21 @@ public class FetchTests {
     }
 
     @Theory
-    @InlineData(false)
-    @InlineData(true)
-    public async func ProviderCapsDecodedBytesAndRejectsRemainingEncodings(stacked bool) Task {
+    @InlineData("gzip", false)
+    @InlineData("gzip, br", true)
+    @InlineData("gzip; level=6", true)
+    public async func ProviderCapsDecodedBytesAndRejectsRemainingEncodings(encoding string, rejectAtHeaders bool) Task {
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
         using let listener = Listen()
-        let compressed = Convert.FromBase64String(if stacked { "iwuAH4sIAAAAAAAC/6uoGFgAADeK4KyAAAAAAw==" }
+        let compressed = Convert.FromBase64String(if encoding == "gzip, br" { "iwuAH4sIAAAAAAAC/6uoGFgAADeK4KyAAAAAAw==" }
             else { "H4sIAAAAAAAC/6uoGFgAADeK4KyAAAAA" })
-        let encoding = if stacked { "gzip, br" } else { "gzip" }
         let server = ServeProviderBytesAsync(listener, "Content-Encoding: $encoding\r\n", compressed, watchdog.Token)
         using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System,
             key -> if key == "GALAXY_LLM_RESPONSE_MAX_BYTES" { "40" } else { nil }, _ -> {})
         let provider = fetch.CreateProviderClient()
         let url = Uri("http://${listener.LocalEndpoint}/")
-        let headers = []FetchHeader{FetchHeader("Accept-Encoding", encoding)}
-        if stacked {
+        let headers = []FetchHeader{FetchHeader("Accept-Encoding", "gzip, br")}
+        if rejectAtHeaders {
             let _ = await Assert.ThrowsAsync[ProviderHttpConfigurationException](() ->
                 provider.OpenAsync(url, HttpMethod.Get, headers, nil, watchdog.Token))
         } else {

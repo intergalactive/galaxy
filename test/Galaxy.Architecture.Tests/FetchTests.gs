@@ -118,17 +118,28 @@ public class FetchTests {
         Assert.Equal(1, requests)
     }
 
-    @Fact
-    public async func ProviderCapsDecodedGzipBytes() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func ProviderCapsDecodedBytesAndRejectsRemainingEncodings(stacked bool) Task {
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
         using let listener = Listen()
-        let compressed = Convert.FromBase64String("H4sIAAAAAAAC/6uoGFgAADeK4KyAAAAA")
-        let server = ServeProviderBytesAsync(listener, "Content-Encoding: gzip\r\n", compressed, watchdog.Token)
+        let compressed = Convert.FromBase64String(if stacked { "iwuAH4sIAAAAAAAC/6uoGFgAADeK4KyAAAAAAw==" }
+            else { "H4sIAAAAAAAC/6uoGFgAADeK4KyAAAAA" })
+        let encoding = if stacked { "gzip, br" } else { "gzip" }
+        let server = ServeProviderBytesAsync(listener, "Content-Encoding: $encoding\r\n", compressed, watchdog.Token)
         using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System,
             key -> if key == "GALAXY_LLM_RESPONSE_MAX_BYTES" { "40" } else { nil }, _ -> {})
-        using let response = await fetch.CreateProviderClient().OpenAsync(Uri("http://${listener.LocalEndpoint}/"),
-            HttpMethod.Get, []FetchHeader{FetchHeader("Accept-Encoding", "gzip")}, nil, watchdog.Token)
-        let _ = await Assert.ThrowsAsync[ProviderHttpConfigurationException](() -> response.ReadErrorBodyAsync(watchdog.Token))
+        let provider = fetch.CreateProviderClient()
+        let url = Uri("http://${listener.LocalEndpoint}/")
+        let headers = []FetchHeader{FetchHeader("Accept-Encoding", encoding)}
+        if stacked {
+            let _ = await Assert.ThrowsAsync[ProviderHttpConfigurationException](() ->
+                provider.OpenAsync(url, HttpMethod.Get, headers, nil, watchdog.Token))
+        } else {
+            using let response = await provider.OpenAsync(url, HttpMethod.Get, headers, nil, watchdog.Token)
+            let _ = await Assert.ThrowsAsync[ProviderHttpConfigurationException](() -> response.ReadErrorBodyAsync(watchdog.Token))
+        }
         await server
     }
 
@@ -158,9 +169,11 @@ public class FetchTests {
     private async func ServeProviderBytesAsync(listener TcpListener, headers string, body []uint8, token CancellationToken) Task {
         using let client = await listener.AcceptTcpClientAsync(token)
         using let network = client.GetStream()
-        await ReplyAsync(network, "HTTP/1.1 400 Bad Request\r\n${headers}Content-Length: ${body.Length}\r\nConnection: close\r\n\r\n",
-            token, nil, nil)
-        await network.WriteAsync(body.AsMemory(), token)
+        await ReplyAsync(network, "", token, nil, nil)
+        let reply = List[uint8](Encoding.ASCII.GetBytes(
+            "HTTP/1.1 400 Bad Request\r\n${headers}Content-Length: ${body.Length}\r\nConnection: close\r\n\r\n"))
+        reply.AddRange(body)
+        await network.WriteAsync(reply.ToArray().AsMemory(), token)
     }
 
     @Theory

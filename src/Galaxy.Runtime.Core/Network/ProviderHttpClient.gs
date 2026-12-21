@@ -89,6 +89,9 @@ internal sealed class ProviderHttpResponse : IDisposable {
     internal let Headers IReadOnlyDictionary[string, []string]
 
     internal init(stream FetchStream) {
+        if stream.HasContentEncoding {
+            throw ProviderHttpConfigurationException("Provider response has an unsupported or stacked content encoding.")
+        }
         this.stream = stream
         Status = stream.Status
         let grouped = Dictionary[string, List[string]](StringComparer.Ordinal)

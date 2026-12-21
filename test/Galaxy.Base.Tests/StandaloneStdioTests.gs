@@ -343,6 +343,7 @@ public class StandaloneStdioTests {
         await child.SignalAsync(close: true)
         await child.ExpectStageAsync("shutdown-complete")
         await child.ExpectStageAsync("close-returned")
+        await child.DrainAndCloseObserverAsync()
         await child.AssertExitAsync(0, "")
     }
 
@@ -781,6 +782,11 @@ internal sealed class StdioChild : IDisposable {
     }
 
     internal func ReleaseObserverCheckpoint() { observer!!.GetStream().WriteByte(1) }
+
+    internal async func DrainAndCloseObserverAsync() Task {
+        Assert.Null(await events!!.ReadLineAsync(watchdog.Token))
+        observer!!.Dispose()
+    }
 
     private async func ReadStageAsync(expectEnd bool) Task[string?] {
         try {

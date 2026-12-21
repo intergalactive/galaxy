@@ -35,7 +35,7 @@ internal class RequestDispatch {
     private let preserveResultBytes bool
     private var sealedDispatch bool
     internal prop HandshakeReply PreparedHandshake?
-    internal prop SessionLease AdmissionLease?
+    internal prop SessionLease IDisposable?
 
     internal init(preserveResultBytes bool = false) {
         this.preserveResultBytes = preserveResultBytes
@@ -370,48 +370,36 @@ internal class RequestPipeline {
         return InvokeSessionAsync(connection, request, metadata, dispatch, lifetime, admission, token)
     }
 
-    private async func InvokeSessionAsync(connection ConnectionScope, request Request, metadata NativeContractRoute,
+    private func InvokeSessionAsync(connection ConnectionScope, request Request, metadata NativeContractRoute,
         dispatch RequestDispatch, lifetime InboundRequestLifetime, admission CancellationToken, token CancellationToken) Task[JsonElement] {
         let method = request.Method
         Reject(RequestStage.Admission, RequestAdmission.CheckAccess(connection, metadata))
         Reject(RequestStage.Shutdown, RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, request))
+        let (publicId, bindingError) = SessionPreparation.ValidateBinding(method,
+            request.Message.Parameters ?? default(JsonElement))
+        Reject(RequestStage.Session, bindingError)
         var ownedSession SessionScope? = nil
         if metadata.Access.OwnerOnly {
-            let publicId = SessionPreparation.ReadPublicId(request.Message.Parameters ?? default(JsonElement))
-            if publicId != nil { ownedSession = connection.FindOwningSession(publicId) }
+            ownedSession = connection.FindOwningSession(publicId!!)
             if ownedSession == nil {
                 throw RequestRejectedException(RequestStage.Routing, RequestAdmission.Unhandled(method))
             }
         }
-        let preparation = SessionPreparation.Prepare(request, engine.FindSession, ownedSession, hooks.OnSessionPreparation)
+        let preparation = SessionPreparation.Prepare(request, publicId!!, engine.FindSession, ownedSession, hooks.OnSessionPreparation)
         if let error = preparation.Error {
             throw RequestRejectedException(RequestStage.Session, error)
         }
         let session = preparation.Session!!
-        var lease IDisposable? = nil
-        if let enter = SessionGuard(method, session.Parameters) {
-            lease = await enter.Invoke(session.Scope, admission).ConfigureAwait(false)
-        }
-        let (bound, admitted) = ResolveGuardedSession(connection, request, metadata, session.Scope, admission, lease)
-        dispatch.SessionLease = admitted
-        using let held = lease
-        lifetime.EnterHandler(token)
-        let result = await InvokeResultAsync(bound.Invoke(connection, session.Scope, session.Parameters, token), method).ConfigureAwait(false)
-        return result
-    }
-
-    private func ResolveGuardedSession(connection ConnectionScope, request Request, metadata NativeContractRoute,
-                                      session SessionScope, token CancellationToken, guardLease IDisposable?) (BoundRoute, AdmissionLease?) {
-        try {
-            return ResolveActiveSession(connection, request, metadata, session, token)
-        } catch (Exception) {
-            guardLease?.Dispose()
-            rethrow
-        }
+        return SessionDispatch.InvokeAsync[JsonElement](session.Scope, method, session.Parameters, admission, () -> {
+            let (bound, admitted) = ResolveActiveSession(connection, request, metadata, session.Scope, admission)
+            dispatch.SessionLease = admitted
+            lifetime.EnterHandler(token)
+            return InvokeResultAsync(bound.Invoke(connection, session.Scope, session.Parameters, token), method)
+        }, hooks)
     }
 
     private func ResolveActiveSession(connection ConnectionScope, request Request, metadata NativeContractRoute,
-                                      session SessionScope, token CancellationToken) (BoundRoute, AdmissionLease?) {
+                                      session SessionScope, token CancellationToken) (BoundRoute, IDisposable) {
         let method = request.Method
         lock engine.SessionGate {
             token.ThrowIfCancellationRequested()
@@ -435,25 +423,6 @@ internal class RequestPipeline {
                 throw RequestRejectedException(RequestStage.Shutdown, RequestAdmission.ShuttingDown())
             return (bound, admitted)
         }
-    }
-
-    private func SessionGuard(method string, args JsonElement) Func[SessionScope, CancellationToken, ValueTask[IDisposable?]]? {
-        if method is "session.extensions.enable" or "session.extensions.disable" or "session.extensions.reload" or
-                     "session.extensions.reconcile" or "session.plugins.reload" or "session.customizations.reload" {
-            return hooks.EnterLifecycleLock
-        }
-        if method is "session.permissions.pendingRequests" or "session.permissions.handlePendingPermissionRequest" or
-                     "session.tools.handlePendingToolCall" or "session.mcp.oauth.cancelFlow" or "session.featureFlags.read" {
-            return nil
-        }
-        if method == "session.eventLog.read" &&
-           (!args.TryGetProperty("direction", out let direction) ||
-            (direction.ValueKind == JsonValueKind.String && direction.GetString() == "forward")) &&
-           args.TryGetProperty("waitMs", out let delay) && delay.ValueKind == JsonValueKind.Number &&
-           delay.TryGetDouble(out let wait) && wait > 0.0 {
-            return nil
-        }
-        return hooks.EnterSessionBarrier
     }
 
     private func InvokeBodyAsync(connection ConnectionScope, method string, args JsonElement, token CancellationToken) Task[JsonElement] ->

@@ -13117,6 +13117,18 @@
           "text": "Arms '<arm>' and '<other arm>' resolve to different <option> (<value> and <other value>), which the comparison does not vary. Set the same <option> in both arms, or set it in each arm's own session or model rows to compare it."
         }
       ]
+    },
+    {
+      "id": "SX-076",
+      "slots": {
+        "id": "id",
+        "method": "method"
+      },
+      "parts": [
+        {
+          "text": "Invalid sessionId in <method> request: <id>"
+        }
+      ]
     }
   ],
   "withdrawnIds": [

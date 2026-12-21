@@ -69,6 +69,12 @@ public class AdmissionGate {
         }
     }
 
+    public func TryRetireIfIdle(out nextRelease Task?) bool {
+        let signal = TryRetireOrSubscribe(CancellationToken.None)
+        nextRelease = signal?.Task
+        return signal == nil
+    }
+
     public async func RetireWhenIdleAsync(cancellationToken CancellationToken) Task {
         while true {
             let nextRelease = TryRetireOrSubscribe(cancellationToken)

@@ -34,8 +34,12 @@ public class LaunchAndFeatureFlagTests {
             }
             let (ambientLaunch, ambientFlags) = BuildExplicitLaunch()
             let audit = EnvironmentKnobRegistry.Process.SnapshotReads()
-            Assert.Equal(before.Reads.Length, audit.Reads.Length)
             Assert.Equal(before.DroppedCount, audit.DroppedCount)
+            for i in before.Reads.Length ... audit.Reads.Length {
+                let entry = audit.Reads[i]
+                Assert.Equal("ReadFetchEnvironment", entry.CallerTag)
+                Assert.Equal(EnvironmentKnobQualifier.StandardNetwork, EnvironmentKnobRegistry.GetDefinition(entry.Name).Qualifier)
+            }
             Assert.NotSame(defaultLaunch, ambientLaunch)
             Assert.Equivalent(defaultLaunch, ambientLaunch, true)
             Assert.Equal("explicit-data", ambientLaunch.DataDirectory)

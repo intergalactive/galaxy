@@ -32,7 +32,7 @@ public class EnvironmentKnobRegistryTests {
     }
 
     @Fact
-    public func CatalogPinsEveryP02KnobAndKeepsTheExistingTestHookSeparate() {
+    public func CatalogPinsOperationalKnobsAndKeepsTheExistingTestHookSeparate() {
         let expected = [](string, EnvironmentKnobQualifier, string, string?){
             ("GALAXY_CONNECTION_TOKEN", EnvironmentKnobQualifier.LaunchSecret, "unset/empty = no gate", nil),
             ("GALAXY_RUNTIME_PROCESS_FILE_LOGGING", EnvironmentKnobQualifier.None, "unset", nil),
@@ -41,6 +41,11 @@ public class EnvironmentKnobRegistryTests {
             ("GALAXY_AGENT_DEBUG", EnvironmentKnobQualifier.None, "off", nil),
             ("https_proxy", EnvironmentKnobQualifier.StandardNetwork, "unset", "HTTPS_PROXY"),
             ("http_proxy", EnvironmentKnobQualifier.StandardNetwork, "unset", "HTTP_PROXY"),
+            ("no_proxy", EnvironmentKnobQualifier.StandardNetwork, "unset", "NO_PROXY"),
+            ("NODE_EXTRA_CA_CERTS", EnvironmentKnobQualifier.StandardNetwork, "unset", nil),
+            ("SSL_CERT_FILE", EnvironmentKnobQualifier.StandardNetwork, "unset", nil),
+            ("SSL_CERT_DIR", EnvironmentKnobQualifier.StandardNetwork, "unset", nil),
+            ("CURL_CA_BUNDLE", EnvironmentKnobQualifier.StandardNetwork, "unset", nil),
             ("TMPDIR", EnvironmentKnobQualifier.None, "unset", nil),
             ("GALAXY_PROXY_KERBEROS_SPN", EnvironmentKnobQualifier.None, "unset", nil),
             ("GALAXY_TEST_CLOCK", EnvironmentKnobQualifier.TestHook, "unset = system clock", nil)
@@ -67,7 +72,7 @@ public class EnvironmentKnobRegistryTests {
             "ALL_PROXY", "all_proxy", "GALAXY_HOME", "GALAXY_RUNTIME_PATH", "GALAXY_FEATURE_FLAGS",
             "GALAXY_ENABLED_FEATURE_FLAGS", "GALAXY_NO_UPDATE_CHECK", "ANTHROPIC_API_KEY", "OPENAI_API_KEY",
             "COPILOT_GITHUB_TOKEN", "NO_COLOR", "USE_TGREP_MANAGED", "GALAXY_AGENT", "GALAXY_AGENT_SESSION_ID",
-            "GALAXY_ASKPASS_ENDPOINT", "NO_PROXY", "HTTPS_proxy", "UNREGISTERED_PROBE"
+            "GALAXY_ASKPASS_ENDPOINT", "HTTPS_proxy", "UNREGISTERED_PROBE"
         } {
             source.Values[name] = "present"
             Assert.False(EnvironmentKnobRegistry.IsRegistered(name))

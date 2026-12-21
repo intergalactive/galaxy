@@ -453,7 +453,7 @@ public class RequestPipelineTests {
         }, clock: clock)
         using let connection = engine.OpenConnection()
         using let session = engine.OpenSession(CancellationToken.None, publicId: "public", nativeId: "native",
-            mirroredState: JsonElement.Parse("\"native-state\""))
+            mirroredState: JsonElement.Parse("\"native-state\""), allowNativeAlias: true)
         clock.Advance(TimeSpan.FromSeconds(1))
         let initialActivity = session.LastActivity
 
@@ -489,14 +489,46 @@ public class RequestPipelineTests {
         Assert.True(session.LastActivity > initialActivity)
     }
 
+    @Fact
+    public async func SessionBindingErrorsPrecedeLookupAndQuoteMalformedIds() Task {
+        let method = "session.send"
+        let registered = []NativeContractRoute{Route(method, "session")}
+        await using let engine = Open(registered, registry -> {
+            registry.RegisterSession(method, (_, _, _) -> throw InvalidOperationException("Unexpected dispatch."))
+        })
+        using let connection = engine.OpenConnection()
+        let prefix = "a/" + String('x', 60)
+        let fullPrefix = prefix + "x"
+        let missing = "Request session.send failed with message: Missing sessionId in session.send request"
+        let malformed = InterfaceStrings.Format("SX-076",
+            []StringSlot{StringSlot("method", method), StringSlot("id", "\"a/b\"")})
+        Assert.Equal("Invalid sessionId in session.send request: \"a/b\"", malformed)
+        let cases = [](string, int32, string){
+            ("{\"mode\":\"bad\"}", -32603, missing),
+            ("{\"sessionId\":4}", -32603, missing),
+            ("{\"sessionId\":\"absent\"}", -32603, "Request session.send failed with message: Session not found for sessionId: absent"),
+            ("{\"sessionId\":\"a\\u002fb\",\"mode\":\"bad\"}", -32602, malformed),
+            ("{\"sessionId\":\"\"}", -32602, "Invalid sessionId in session.send request: \"\""),
+            ("{\"sessionId\":\"a/\\\"\\\\\\n\"}", -32602, "Invalid sessionId in session.send request: \"a/\\\"\\\\\\n\""),
+            ("{\"sessionId\":\"$prefix\"}", -32602, "Invalid sessionId in session.send request: \"$prefix\""),
+            ("{\"sessionId\":\"${fullPrefix}tail\"}", -32602, "Invalid sessionId in session.send request: \"$fullPrefix…\""),
+            ("{\"sessionId\":\"$prefix\\ntail\"}", -32602, "Invalid sessionId in session.send request: \"$prefix…\"")
+        }
+        let requests = [cases.Length]string
+        for i in 0 ... cases.Length { requests[i] = RequestBody(i.ToString(), method, cases[i].Item1) }
+        let replies = await PlayAsync(connection, requests)
+        for i in 0 ... cases.Length { Error(replies[i], i.ToString(), cases[i].Item2, cases[i].Item3) }
+    }
+
     @Theory
     @InlineData(true, "{\"sessionId\":\"public\",\"mode\":\"x\"}", -32602,
         "Invalid send mode 'x'. Supported values are: enqueue, immediate, interrupt.")
     @InlineData(false, "{\"sessionId\":\"public\",\"mode\":\"x\"}", -32601, "Unhandled method session.send")
-    @InlineData(true, "{\"mode\":\"x\"}", -32601, "Unhandled method session.send")
+    @InlineData(true, "{\"mode\":\"x\"}", -32603, "Request session.send failed with message: Missing sessionId in session.send request")
+    @InlineData(false, "{\"sessionId\":\"a/b\"}", -32602, "Invalid sessionId in session.send request: \"a/b\"")
     @InlineData(false, "{\"sessionId\":\"public\"}", -32601, "Unhandled method session.send")
     @InlineData(false, "{\"sessionId\":\"absent\"}", -32601, "Unhandled method session.send")
-    public async func OwnerOnlyPreparationErrorsAreVisibleOnlyToTheSessionOwner(isOwner bool, args string, code int32, message string) Task {
+    public async func OwnerOnlyBindingValidationPrecedesOwnershipButModeValidationDoesNot(isOwner bool, args string, code int32, message string) Task {
         var calls = 0
         var preparations = 0
         let hooks = RequestPipelineHooks{OnSessionPreparation: () -> { preparations++ }}
@@ -517,7 +549,7 @@ public class RequestPipelineTests {
         let caller = if isOwner { owner } else { other }
         let replies = await PlayAsync(caller, []string{RequestBody("1", "session.send", args)})
         Error(Assert.Single[JsonElement](replies), "1", code, message)
-        Assert.Equal(if code == -32602 { 1 } else { 0 }, preparations)
+        Assert.Equal(if isOwner && code == -32602 { 1 } else { 0 }, preparations)
         Assert.Equal(0, calls)
         Assert.Equal(initialActivity, session.LastActivity)
     }
@@ -731,6 +763,133 @@ public class RequestPipelineTests {
         using let connection = engine.OpenConnection()
         let replies = await PlayAsync(connection, []string{RequestBody("1", method)})
         Error(Assert.Single[JsonElement](replies), "1", -32042, "fixture detail", data)
+    }
+
+    @Fact
+    public async func SettlementBypassesAnExclusiveResumeButOrdinaryDispatchWaits() Task {
+        let answer = "session.tools.handlePendingToolCall"
+        let ordinary = "fixture.guarded"
+        let routes = []NativeContractRoute{Route(answer, "session"), Route(ordinary, "session")}
+        let resumed = Signal()
+        let release = Signal()
+        await using let engine = Open(routes, registry -> {
+            for route in routes {
+                registry.RegisterSession(route.WireName, (_, _, _) -> Task.FromResult(JsonElement.Parse("true")))
+            }
+        })
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "public")
+        using let connection = engine.OpenConnection()
+        using let direct = engine.OpenDirectConnection()
+        await using let host = WireHost(connection)
+        let resume = engine.Routes.Lifecycle.RunSessionAsync[bool]("public", true, false, async (_) -> {
+            resumed.SetResult()
+            await release.Task
+            return true
+        }, CancellationToken.None)
+        await resumed.Task.WaitAsync(HangLimit)
+        let pending = Assert.IsType[NativeResult](direct.Dispatch(
+            ordinary, default(JsonElement), session, CancellationToken.None)).Response
+        try {
+            Assert.False(pending.IsCompleted)
+            await host.SendAsync(RequestBody("2", answer, "{\"sessionId\":\"public\"}"))
+            let reply = await host.ReadAsync()
+            Assert.Equal(2, reply.GetProperty("id").GetInt32())
+            Assert.True(reply.GetProperty("result").GetBoolean())
+        } finally {
+            release.SetResult()
+            let _ = await resume.WaitAsync(HangLimit)
+        }
+        Assert.True((await pending.WaitAsync(HangLimit)).GetBoolean())
+    }
+
+    @Fact
+    public async func ResolvedOwnerOnlyDispatchRechecksAttachmentAfterBarrier() Task {
+        let method = "fixture.owner"
+        var invoked = false
+        let entered = Signal()
+        let release = Signal()
+        await using let engine = Open([]NativeContractRoute{Route(method, "session", ownerOnly: true)}, registry -> {
+            registry.RegisterSession(method, (_, _, _) -> {
+                invoked = true
+                return Task.FromResult(default(JsonElement))
+            })
+        })
+        using let owner = engine.OpenConnection(authenticated: true)
+        using let otherOwner = engine.OpenConnection(authenticated: true)
+        using let session = engine.OpenSession(CancellationToken.None, owner: otherOwner)
+        using let attachment = owner.AttachSession(session)
+        let resume = engine.Routes.Lifecycle.RunSessionAsync[bool](session.PublicId, true, false, async (_) -> {
+            entered.SetResult()
+            await release.Task
+            return true
+        }, CancellationToken.None)
+        try {
+            await entered.Task.WaitAsync(HangLimit)
+            let pending = Assert.IsType[NativeResult](owner.Dispatch(
+                method, default(JsonElement), session, CancellationToken.None)).Response
+            Assert.False(pending.IsCompleted)
+            attachment.Dispose()
+            Assert.Same(session, engine.FindSession(session.PublicId))
+            let _ = release.TrySetResult()
+            let error = await Assert.ThrowsAsync[StructuredRequestException](() -> pending.WaitAsync(HangLimit))
+            Assert.Equal(-32601, error.Error.Code)
+            Assert.False(invoked)
+        } finally {
+            let _ = release.TrySetResult()
+            let _ = await resume.WaitAsync(HangLimit)
+        }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func SessionDispatchHoldsRouteUntilRequestCompletion(wire bool) Task {
+        let method = "fixture.admitted"
+        let entered = Signal()
+        let releaseHandler = Signal()
+        let postStarted = Signal()
+        let releasePost = Signal()
+        await using let engine = Open([]NativeContractRoute{Route(method, "session")}, registry -> {
+            registry.RegisterSession(method, async (_, _, _) -> {
+                if wire {
+                    RuntimeContext.Dispatch.Current!!.RunAfterResponse(_ -> {
+                        postStarted.SetResult()
+                        return releasePost.Task
+                    })
+                }
+                entered.SetResult()
+                await releaseHandler.Task
+                return JsonElement.Parse("true")
+            })
+        })
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "public", nativeId: "native", allowNativeAlias: true)
+        using let connection = if wire { engine.OpenConnection() } else { engine.OpenDirectConnection() }
+        await using let host = if wire { DuplexTestHost(connection) } else { nil }
+        let pending Task = if wire {
+            (await host!!.StartRawAsync(RequestBody("1", method, "{\"sessionId\":\"public\"}"), CancellationToken.None)).Completion
+        } else {
+            Assert.IsType[NativeResult](connection.Dispatch(
+                method, default(JsonElement), session, CancellationToken.None)).Response
+        }
+        let key = session.Route!!.Key
+        try {
+            await entered.Task.WaitAsync(HangLimit)
+            Assert.Equal(SessionRetirement.AdmissionBusy, engine.Routes.TryBeginRetirement(key, out _))
+            if wire {
+                releaseHandler.SetResult()
+                await postStarted.Task.WaitAsync(HangLimit)
+                Assert.Equal(SessionRetirement.AdmissionBusy, engine.Routes.TryBeginRetirement(key, out _))
+            }
+            session.Dispose()
+            let _ = Assert.Throws[InvalidOperationException](() -> engine.Routes.RequireAvailable("public", "other"))
+            let _ = Assert.Throws[InvalidOperationException](() -> engine.Routes.RequireAvailable("other", "native"))
+        } finally {
+            let _ = releaseHandler.TrySetResult()
+            releasePost.SetResult()
+        }
+        await pending.WaitAsync(HangLimit)
+        await session.DisposeAsync().AsTask().WaitAsync(HangLimit)
+        engine.Routes.RequireAvailable("public", "native")
     }
 
     @Theory

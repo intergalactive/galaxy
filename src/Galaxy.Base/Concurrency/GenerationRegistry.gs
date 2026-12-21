@@ -4,7 +4,11 @@ import System
 import System.Collections.Generic
 import System.Threading
 
-public data class RegistryKey(Id string, Generation uint64)
+public data class RegistryKey(Id string, Generation uint64) {
+    shared {
+        public func Issue(id string) RegistryKey -> RegistryKey(id, RegistryGenerations.Next())
+    }
+}
 
 // Not a static field on GenerationRegistry[T]: every payload type shares one sequence.
 internal shared class RegistryGenerations {
@@ -31,7 +35,7 @@ public class GenerationRegistry[T] {
         ArgumentNullException.ThrowIfNull(id, "id")
         RejectReentrantWrite()
         lock gate {
-            let key = RegistryKey(id, RegistryGenerations.Next())
+            let key = RegistryKey.Issue(id)
             entries[id] = (key, value)
             return key
         }

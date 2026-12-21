@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core
 
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
+import Galaxy.Base.Protocol
 import System
 import System.Runtime.ExceptionServices
 import System.Text.Json
@@ -11,6 +12,8 @@ import System.Threading.Tasks
 internal enum SessionShutdownKind { ServerShutdown }
 
 internal class SessionScope : IDisposable, IAsyncDisposable {
+    private data class OrphanRetirementWait(Released Task)
+
     internal let Engine EngineScope
     internal let CallerCancellation CancellationToken
     internal let HostEvents SessionHostEvents
@@ -22,6 +25,9 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let Tasks OwnedTaskScope
     internal let MirroredState JsonElement
     internal let LocalContext LocalSessionContext?
+    internal var Route SessionRoute? = nil
+    internal let StateLock RecursiveReadWriteLock
+    internal let ManagedSettingsMutex OrderedMutex
     internal let PublicId string
     internal let NativeId string
     internal prop LastActivity int64 -> Volatile.Read(in lastActivity)
@@ -31,7 +37,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private let requests AdmissionGate = AdmissionGate()
     private var settlements AdmissionGate = AdmissionGate()
     private var resourceReleased bool
-    private let drained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+    private let drained TaskCompletionSource[Task] = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
+    private let disposal Task
     private var closing int32 = 0
     internal var OrphanNotifiedLocked bool
     internal prop IsClosing bool -> Volatile.Read(in closing) != 0
@@ -40,7 +47,6 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
                   mirroredState JsonElement, localContext LocalSessionContext?, publicId string, nativeId string,
                   disposeResource Func[SessionShutdownKind, CancellationToken, Task]?,
                   settings SettingsSnapshot, repository RepositorySettings) {
-        ValidatePublicId(publicId)
         Engine = engine
         FeatureFlags = featureFlags
         Settings = settings
@@ -49,6 +55,9 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         LocalContext = localContext
         PublicId = publicId
         NativeId = nativeId
+        StateLock = RecursiveReadWriteLock.CreateSessionLock(engine.Clock)
+        ManagedSettingsMutex = OrderedMutex.CreateManagedSettingsCommitGate(engine.Clock)
+        disposal = drained.Task.Unwrap()
         this.disposeResource = disposeResource
         lastActivity = engine.Clock.GetTimestamp()
         Tasks = engine.CreateOwnedTaskScope()
@@ -58,21 +67,6 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         // RequestShutdown dispatches callbacks asynchronously on our own source.
         let _ = Tasks.Token.Register(HostEvents.Dispose)
         registration = caller.Register(() -> Tasks.RequestShutdown())
-    }
-
-    private func ValidatePublicId(publicId string) {
-        ArgumentException.ThrowIfNullOrEmpty(publicId)
-        var index = 0
-        while index < publicId.Length {
-            if Char.IsSurrogate(publicId[index]) {
-                if !Char.IsSurrogatePair(publicId, index) {
-                    throw ArgumentException("Session IDs must contain well-formed UTF-16.", "publicId")
-                }
-                index += 2
-            } else {
-                index += 1
-            }
-        }
     }
 
     internal func TryPublishHostEvent(kind string, payload JsonElement) bool {
@@ -91,8 +85,24 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         Volatile.Write(ref lastActivity, Engine.Clock.GetTimestamp())
     }
 
-    internal func TryLeaseRequest(settlement bool) AdmissionLease? ->
-        if settlement { settlements.TryAdmit() } else { requests.TryAdmit() }
+    // Called under SessionGate after rechecking the running session and its binding.
+    internal func TryLeaseRequest(settlement bool) IDisposable? {
+        let request = if settlement { settlements.TryAdmit() } else { requests.TryAdmit() }
+        if request == nil { return nil }
+        let route = Engine.Routes.TryAdmit(Route!!.Key)
+        if route == nil {
+            request.Dispose()
+            return nil
+        }
+        return RequestLease(request, route)
+    }
+
+    private class RequestLease(request AdmissionLease, route AdmissionLease) : IDisposable {
+        public func Dispose() {
+            request.Dispose()
+            route.Dispose()
+        }
+    }
 
     public func Dispose() {
         BeginClose()
@@ -102,8 +112,59 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
 
     internal func DisposeAsync(clock TimeProvider) ValueTask -> DisposeAsync(TimeSpan.FromSeconds(30), clock)
 
-    internal async func ShutdownAsync(kind SessionShutdownKind, token CancellationToken, checkActive Action? = nil,
-                                     trackClose Action[Task]? = nil) Task {
+    internal func ShutdownAsync(kind SessionShutdownKind, token CancellationToken, checkActive Action? = nil,
+                                trackClose Action[Task]? = nil) Task ->
+        Engine.Routes.Lifecycle.RunSessionAsync[bool](PublicId, false, true,
+            _ -> ShutdownUnderLifecycleAsync(kind, token, checkActive, trackClose), token)
+
+    internal async func RetireOrphanAsync() Task {
+        using let deadline = CancellationTokenSource(Limits.ConnectionCloseCleanupTimeout, Engine.Clock)
+        using let stopping = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, Tasks.Token)
+        let token = stopping.Token
+        let key = Route!!.Key
+        try {
+            for {
+                let attempt = Engine.Routes.Lifecycle.RunSessionAsync[OrphanRetirementWait?](PublicId, false, true,
+                    _ -> Task.FromResult(TryRetireOrphan(key, token)), token)
+                let pending = await attempt.ConfigureAwait(false)
+                if pending == nil { return }
+                // Do not hold the lifecycle locks while an admitted operation drains.
+                await pending.Released.WaitAsync(token).ConfigureAwait(false)
+            }
+        } catch (OperationCanceledException) {
+            if !token.IsCancellationRequested { rethrow }
+        }
+    }
+
+    private func TryRetireOrphan(key RegistryKey, token CancellationToken) OrphanRetirementWait? {
+        lock Engine.SessionGate {
+            token.ThrowIfCancellationRequested()
+            if Engine.ShutdownPhase != RequestShutdownPhase.Running ||
+                !Engine.IsSessionLiveLocked(this) || Engine.Routes.HasReferences(key) { return nil }
+            let admitted = Task.WhenAll(requests.WaitForDrainAsync(token), settlements.WaitForDrainAsync(token))
+            if !admitted.IsCompletedSuccessfully { return OrphanRetirementWait(admitted) }
+            let retirement = Engine.Routes.TryBeginRetirement(key, out let released)
+            if retirement == SessionRetirement.AdmissionBusy { return OrphanRetirementWait(released!!) }
+            if retirement != SessionRetirement.Started { return nil }
+        }
+        // The session owns the remaining drain and keeps the route reserved.
+        BeginClose()
+        return nil
+    }
+
+    internal func AbortUnpublished() {
+        BeginClose()
+        // No callback, attachment, or admission has seen this registration.
+        Engine.Routes.CompleteDisposal(Route!!.Key)
+    }
+
+    private async func ShutdownUnderLifecycleAsync(kind SessionShutdownKind, token CancellationToken, checkActive Action?,
+                                                   trackClose Action[Task]?) Task[bool] {
+        if IsClosing {
+            trackClose?.Invoke(disposal)
+            await disposal.WaitAsync(token).ConfigureAwait(false)
+            return true
+        }
         await requests.RetireWhenIdleAsync(token).ConfigureAwait(false)
         var failure ExceptionDispatchInfo? = nil
         if !resourceReleased {
@@ -122,7 +183,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         checkActive?.Invoke()
         token.ThrowIfCancellationRequested()
         BeginClose(trackClose)
-        await drained.Task.WaitAsync(token).ConfigureAwait(false)
+        await disposal.WaitAsync(token).ConfigureAwait(false)
+        return true
     }
 
     private async func BeginDisposalAdmissionAsync(token CancellationToken) Task {
@@ -160,7 +222,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         Tasks.ThrowIfReentrantShutdown()
         BeginClose()
         let report = await BoundedTeardown.DrainAsync(
-            "session tasks", budget, clock, drained.Task
+            "session tasks", budget, clock, disposal
         ).ConfigureAwait(false)
         if report.FaultedSteps.Count != 0 {
             ExceptionDispatchInfo.Capture(report.FaultedSteps[0].Fault!!).Throw()
@@ -171,25 +233,26 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     }
 
     private func BeginClose(trackClose Action[Task]? = nil) {
-        trackClose?.Invoke(drained.Task)
+        trackClose?.Invoke(disposal)
         if Interlocked.Exchange(ref closing, 1) != 0 {
             return
         }
         let _ = registration.Unregister()
         let completion = Tasks.RequestDisposal()
-        HostEvents.Dispose()
-        lock Engine.SessionGate {
-            for connection in Attachments.Snapshot() { connection.DetachSession(this) }
-        }
-        if completion.IsCompleted {
-            FinishClose()
-        } else {
-            completion.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(FinishClose)
+        try {
+            HostEvents.Dispose()
+            lock Engine.SessionGate {
+                for connection in Attachments.Snapshot() { connection.DetachSession(this) }
+            }
+        } finally {
+            using let independent = LockOwnerScope.ResetForIndependentWork()
+            drained.SetResult(FinishCloseAsync(Route!!, completion))
         }
     }
 
-    private func FinishClose() {
-        Engine.RemoveSession(this)
-        drained.SetResult()
+    private async func FinishCloseAsync(route SessionRoute, completion Task) Task {
+        await completion.ConfigureAwait(false)
+        await route.Lifetime.RetireWhenIdleAsync(CancellationToken.None).ConfigureAwait(false)
+        Engine.Routes.CompleteDisposal(route.Key)
     }
 }

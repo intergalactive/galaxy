@@ -49,8 +49,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let State ScopeSlots = ScopeSlots()
     internal let SessionGate object = Object()
     private let ownedWork OwnedTaskDomain = OwnedTaskDomain()
-    private let sessions HashSet[SessionScope] = HashSet[SessionScope]()
-    private let publicSessions Dictionary[string, SessionScope] = Dictionary[string, SessionScope](StringComparer.Ordinal)
+    internal let Routes SessionRoutingRegistry
     internal let Connections WeakConnectionIndex = WeakConnectionIndex()
     // Keep active writers discoverable through the weak routing index during shutdown.
     private let activeWriters HashSet[ConnectionScope] = HashSet[ConnectionScope]()
@@ -145,6 +144,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         RuntimeSettings = runtimeSettings
         ManagedPolicySources = policySources
         Clock = clock
+        Routes = SessionRoutingRegistry(SessionGate, clock)
         Router = router
         Queries = queries
         Token = connectionToken
@@ -240,7 +240,15 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                               disposeResource Func[SessionShutdownKind, CancellationToken, Task]? = nil,
                               cwd string? = nil, enableConfigDiscovery bool = false, trusted bool = false,
                               includeClaudeSettings bool = true, clientManagedSettings JsonElement? = nil,
-                              enforceManagedModelDefaults bool = false, settingsOptions JsonElement? = nil) SessionScope {
+                              enforceManagedModelDefaults bool = false, settingsOptions JsonElement? = nil,
+                              allowNativeAlias bool = false, routeMetadata SessionRouteMetadata? = nil) SessionScope {
+        caller.ThrowIfCancellationRequested()
+        let id = publicId ?? nativeId ?? SessionId.Mint()
+        let native = nativeId ?? id
+        if !SessionId.IsValid(id) { throw ArgumentException("Invalid session id.", "publicId") }
+        if !SessionId.IsValid(native) || (!allowNativeAlias && id != native) {
+            throw ArgumentException("Invalid native id or native id differs from the public id.", "nativeId")
+        }
         let reader = Process.FeatureHooks.RepositorySettingsReader.Lookup()
         var read Func[string, int32, ReadOnlyMemory[uint8]?]? = nil
         if !reader.IsCompiledOut { read = reader.Provider.ReadSettings }
@@ -252,7 +260,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         }
         let flags = FeatureFlagResolver.ResolveSession(ProviderGates, isExperimentalMode, hostBase,
             FeatureFlagResolver.CombineSettings(resolved, settings), overrides)
-        let id = publicId ?? nativeId ?? Guid.NewGuid().ToString("D")
+        let startedAt = Clock.GetUtcNow()
         lock SessionGate {
             if closed {
                 throw ObjectDisposedException("EngineScope")
@@ -265,23 +273,24 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             }
             owner?.RequireRegistrationOpenLocked()
             let connection = if owner?.IsDirect == true { nil } else { owner }
-            if FindSessionLocked(id) != nil {
-                throw InvalidOperationException("The session id is already active.")
+            Routes.RequireAvailable(id, native)
+            let session = SessionScope(this, flags, caller, mirroredState, localContext, id, native, disposeResource, resolved, repo)
+            session.Route = Routes.Insert(session, startedAt, routeMetadata ?? SessionRouteMetadata())
+            if !IsSessionLiveLocked(session) || caller.IsCancellationRequested {
+                session.AbortUnpublished()
+                caller.ThrowIfCancellationRequested()
+                throw ObjectDisposedException("SessionScope")
             }
-            let session = SessionScope(this, flags, caller, mirroredState, localContext, id, nativeId ?? id, disposeResource, resolved, repo)
-            let _ = sessions.Add(session)
-            if IsSessionLiveLocked(session) {
-                publicSessions.Add(id, session)
-                if connection != nil {
-                    let _ = connection.AddAttachmentLocked(session, false)
-                }
-                try {
-                    using let work = EnterWork()
-                    Process.SessionHost.SessionRouteRegistered(session)
-                } catch (Exception) {
-                    session.Dispose()
-                    rethrow
-                }
+            using let admission = Routes.TryAdmit(session.Route!!.Key)!!
+            if connection != nil {
+                let _ = connection.AddAttachmentLocked(session, false)
+            }
+            try {
+                using let work = EnterWork()
+                Process.SessionHost.SessionRouteRegistered(session)
+            } catch (Exception) {
+                session.Dispose()
+                rethrow
             }
             return session
         }
@@ -294,8 +303,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal func TryOfferSessionLog(publicId string, mailbox HostLogMailbox, safeId string, payload []uint8) bool {
         if !Monitor.TryEnter(SessionGate) { return false }
         try {
-            return !closed && publicSessions.TryGetValue(publicId, out let session) &&
-                sessions.Contains(session) && !session.IsClosing && !session.CallerCancellation.IsCancellationRequested &&
+            let session = FindSessionLocked(publicId)
+            return session != nil && !session.CallerCancellation.IsCancellationRequested &&
                 mailbox.TryOffer(safeId, payload)
         } finally {
             Monitor.Exit(SessionGate)
@@ -303,11 +312,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     private func FindSessionLocked(publicId string) SessionScope? {
-        if publicSessions.TryGetValue(publicId, out let session) {
-            if IsSessionLiveLocked(session) { return session }
-            let _ = publicSessions.Remove(publicId)
-        }
-        return nil
+        if closed { return nil }
+        let session = Routes.Find(publicId)?.Scope
+        return if session != nil && !session.IsClosing && !session.Tasks.IsShuttingDown { session } else { nil }
     }
 
     // Admission and attachment publication share one short critical section.
@@ -321,20 +328,11 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     internal func IsSessionLiveLocked(session SessionScope) bool ->
-        !closed && sessions.Contains(session) && !session.IsClosing && !session.Tasks.IsShuttingDown
-
-    internal func RemoveSession(session SessionScope) {
-        lock SessionGate {
-            let _ = sessions.Remove(session)
-            if publicSessions.TryGetValue(session.PublicId, out let current) && Object.ReferenceEquals(current, session) {
-                let _ = publicSessions.Remove(session.PublicId)
-            }
-        }
-    }
+        !closed && !session.IsClosing && !session.Tasks.IsShuttingDown &&
+        Routes.IsCurrent(session.Route!!.Key)
 
     internal func SnapshotSessionsForShutdown() []SessionScope {
-        var snapshot []SessionScope
-        lock SessionGate { snapshot = sessions.ToArray() }
+        let snapshot = Routes.SnapshotScopes().ToArray()
         Array.Sort(snapshot, (left, right) -> StringComparer.Ordinal.Compare(left.PublicId, right.PublicId))
         return snapshot
     }
@@ -365,7 +363,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             closed = true
             directConnection = direct
             direct = nil
-            closing = List[SessionScope](sessions)
+            closing = Routes.SnapshotScopes()
             connections = Connections.Snapshot()
         }
         rejectionClose.SetResult(Requests.Stop())

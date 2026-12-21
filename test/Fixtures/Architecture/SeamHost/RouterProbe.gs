@@ -76,7 +76,6 @@ internal shared class RouterProbe {
         using let session = engine.OpenSession(caller.Token, owner: owner, mirroredState: JsonElement.Parse("41"))
         Check(session.FeatureFlags.Snapshot().IsEnabled("GITHUB_COPILOT_PROVIDER"),
             "a routed session inherits the engine provider gates")
-        using let cancelledSession = engine.OpenSession(CancellationToken(true), owner: owner)
         using let anonymousSession = engine.OpenSession(CancellationToken.None, owner: anonymous)
         using let extensionSession = engine.OpenSession(CancellationToken.None, owner: extension)
         using let directSession = engine.OpenSession(CancellationToken.None, owner: direct)
@@ -97,7 +96,6 @@ internal shared class RouterProbe {
         Missing(extension, OwnerMethod, extensionSession)
         Missing(direct, OwnerMethod, session)
         Missing(direct, OwnerMethod, directSession)
-        Missing(owner, OwnerMethod, cancelledSession)
         let ownerReply = await Reply(owner.Dispatch(OwnerMethod, args, session, CancellationToken.None)).ConfigureAwait(false)
         Check(ownerReply.GetInt32() == 7, "the authenticated owner reaches the internal owner-only handler")
         owner.DetachSession(session)

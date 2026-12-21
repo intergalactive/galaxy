@@ -28,7 +28,9 @@ and [owned background work](0008-executors-owned-tasks-and-async-discipline.md).
   the ready prefix, skips dropped reservations, and does not inherit request
   cancellation. Close rejects new admissions, then drains committed tickets
   while the generation is still registered before closing the feed and
-  removing the route. A host handoff joins the original record's ticket.
+  removing the route. Explicit host shutdown joins those session closes
+  under the shutdown deadline and reports failure if the join faults or
+  times out. A host handoff joins the original record's ticket.
 - The registry owns the publisher; each sequencer deduplicates by ID and
   hands off to that publisher. It offers durable records to the optional
   writer first, then notifies telemetry and recorded subscribers. If opening

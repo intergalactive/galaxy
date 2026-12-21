@@ -2,6 +2,7 @@ package Galaxy.Architecture.Tests
 
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
+import Galaxy.Base.Protocol
 import Galaxy.Base.Time
 import Galaxy.Contracts
 import Galaxy.Runtime
@@ -197,6 +198,48 @@ public class EventPublicationTests {
         }
         await core.DrainAsync().WaitAsync(timeout)
         Assert.Equal[int64]([]int64{1L, 2L}, ReadSequences(subscriber))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func HostShutdownJoinsCommittedPublicationWithinTheDeadline(expire bool) Task {
+        let clock = ManualTimeProvider()
+        let process = RuntimeHost.Process
+        using let engine = process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory), clock: clock)
+        await using let session = engine.OpenSession(CancellationToken.None, publicId: "host-close-publication")
+        let route = session.Route!!
+        using let subscriber = route.Events.SubscribeRecorded()
+        using let release = ManualResetEventSlim(false)
+        let recorded = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let listener = route.Events.Listen(_ -> {
+            recorded.SetResult()
+            release.Wait()
+        })
+        let data = JsonElement.Parse("{\"infoType\":\"test\",\"message\":\"host-close\"}")
+        let emission = Task.Run[RecordedSessionEvent](() ->
+            route.Events.EmitAsync(route.Key.Id, "session.info", data, false, nil, CancellationToken.None))
+        let completed = TaskCompletionSource[(bool, bool)](TaskCreationOptions.RunContinuationsAsynchronously)
+        try {
+            await recorded.Task.WaitAsync(timeout)
+            let closing = process.HostShutdownAsync(engine.ServerId,
+                success -> completed.SetResult((success, subscriber.Reader.TryPeek(out _))))
+            Assert.False(closing.IsCompleted)
+            if expire {
+                let tick = TimeSpan.FromTicks(1L)
+                clock.Advance(Limits.ServerShutdownTimeout - tick)
+                Assert.False(closing.IsCompleted)
+                clock.Advance(tick)
+            } else {
+                release.Set()
+            }
+            Assert.Equal(!expire, await closing.WaitAsync(timeout))
+            Assert.Equal((!expire, !expire), await completed.Task.WaitAsync(timeout))
+        } finally {
+            release.Set()
+        }
+        let record = await emission.WaitAsync(timeout)
+        Assert.Same(record, await subscriber.Reader.ReadAsync().AsTask().WaitAsync(timeout))
     }
 
     @Theory

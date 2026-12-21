@@ -112,6 +112,9 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
 
     public func DisposeAsync() ValueTask -> DisposeAsync(TimeProvider.System)
 
+    // Completes only after admitted work and publication have drained and the route is removed.
+    internal prop CloseCompletion Task -> disposal
+
     internal func DisposeAsync(clock TimeProvider) ValueTask -> DisposeAsync(TimeSpan.FromSeconds(30), clock)
 
     internal func ShutdownAsync(kind SessionShutdownKind, token CancellationToken, checkActive Action? = nil,

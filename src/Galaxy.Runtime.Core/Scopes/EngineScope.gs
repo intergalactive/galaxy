@@ -434,8 +434,16 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     private func StartFinalization(sessions List[SessionScope], flushHostEvents bool, completed Action[bool]?) Task {
-        let finalizing = CaptureFinalizationFailureAsync(FinalizeHostAsync(sessions), flushHostEvents)
+        let draining = if flushHostEvents { StartSessionPublicationDrain(sessions) } else { Task.CompletedTask }
+        let finalizing = CaptureFinalizationFailureAsync(FinalizeHostAsync(sessions), flushHostEvents, draining)
         return FinishHostCloseAsync(finalizing, completed)
+    }
+
+    private func StartSessionPublicationDrain(sessions List[SessionScope]) Task {
+        let closing = Task.WhenAll(sessions.Select(session -> session.CloseCompletion))
+        // A timed-out join must not abandon observation of the underlying session closes.
+        ObserveClose(closing)
+        return closing.WaitAsync(Limits.ServerShutdownTimeout, Clock)
     }
 
     private func CaptureClose(sessions List[SessionScope], finalization Task) CloseSnapshot {
@@ -481,11 +489,14 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         }
     }
 
-    private async func CaptureFinalizationFailureAsync(finalizing Task, flushHostEvents bool) Task[ExceptionDispatchInfo?] {
+    private async func CaptureFinalizationFailureAsync(finalizing Task, flushHostEvents bool,
+                                                       draining Task) Task[ExceptionDispatchInfo?] {
+        let drainFailure = CaptureCloseFailureAsync(draining)
         let failure = await CaptureCloseFailureAsync(finalizing).ConfigureAwait(false)
         if !flushHostEvents { return failure }
         let flushFailure = await CaptureCloseFailureAsync(ReleaseHostEventsAsync(StartHostEventsFlush())).ConfigureAwait(false)
-        return failure ?? flushFailure
+        let publicationFailure = await drainFailure.ConfigureAwait(false)
+        return failure ?? flushFailure ?? publicationFailure
     }
 
     private func StartHostEventsFlush() Task {

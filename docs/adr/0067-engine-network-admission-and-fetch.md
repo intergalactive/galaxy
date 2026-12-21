@@ -64,8 +64,8 @@ redirects, reconnects, and alternate transports outside that policy.
 - Enforce adapter boundaries with a compiled-IL architecture test, not a
   source analyzer that does not run for the product compiler. Scan actual call
   sites, including generated state machines, and exercise the rule against
-  unapproved constructors, DNS calls, UDP sends, and generic or `Type`-based
-  activation. Only the
+  unapproved constructors, DNS calls, UDP sends, legacy `WebRequest` and
+  `WebClient` entry points, and generic or `Type`-based activation. Only the
   dial adapter can call its raw DNS and socket helpers. The narrowly listed
   pre-existing SDK runtime-transport, inbound listener, and test-hook
   adapters are not engine egress. Where the separate async-discipline test

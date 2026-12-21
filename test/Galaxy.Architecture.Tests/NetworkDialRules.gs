@@ -31,6 +31,15 @@ public class NetworkDialRules {
     @InlineData("UdpSend", "System.Net.Sockets.UdpClient::Send(")
     @InlineData("UdpSendAsync", "System.Net.Sockets.UdpClient::SendAsync")
     @InlineData("SocketSend", "System.Net.Sockets.Socket::Send(")
+    @InlineData("LegacyCreate", "System.Net.WebRequest::Create(")
+    @InlineData("LegacyCreateHttp", "System.Net.WebRequest::CreateHttp")
+    @InlineData("LegacyFactory", "System.Net.IWebRequestCreate::Create(")
+    @InlineData("LegacyResponse", "System.Net.WebRequest::GetResponse(")
+    @InlineData("LegacyRequestStream", "System.Net.WebRequest::BeginGetRequestStream(")
+    @InlineData("LegacyClient", "System.Net.WebClient::.ctor")
+    @InlineData("LegacyDownload", "System.Net.WebClient::DownloadString(")
+    @InlineData("LegacyUpload", "System.Net.WebClient::UploadDataTaskAsync(")
+    @InlineData("LegacyActivator", "System.Activator::CreateInstance")
     public func RejectsDialingOutsideAnAdapter(method string, target string) {
         using let image = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "NetworkDialFixture.dll"))
         let violations = Check(image)
@@ -85,6 +94,8 @@ public class NetworkDialRules {
             return name == "CreateInstance" && (result.StartsWith('!') || IsActivatedDialer(result) ||
                 (info.PopCount > 0 && info.ParameterFromTop(info.PopCount - 1)?.Name == "System.Type"))
         }
+        if IsLegacyRequest(call.DeclaringType) ||
+            (call.DeclaringType == "System.Net.IWebRequestCreate" && name == "Create") { return true }
         return switch call.DeclaringType {
             case "System.Net.Http.HttpClient" or "System.Net.Http.HttpMessageInvoker" or
                 "System.Net.Http.SocketsHttpHandler" or "System.Net.Http.HttpClientHandler":
@@ -100,9 +111,13 @@ public class NetworkDialRules {
         }
     }
 
+    private func IsLegacyRequest(name string) bool ->
+        name is "System.Net.WebRequest" or "System.Net.HttpWebRequest" or "System.Net.FtpWebRequest" or
+            "System.Net.FileWebRequest" or "System.Net.WebClient"
+
     private func IsActivatedDialer(name string) bool ->
         name == "System.Net.Http.HttpClient" || name == "System.Net.Http.HttpMessageInvoker" ||
         name == "System.Net.Http.SocketsHttpHandler" || name == "System.Net.Http.HttpClientHandler" ||
         name == "System.Net.Sockets.Socket" || name == "System.Net.Sockets.TcpClient" ||
-        name == "System.Net.Sockets.UdpClient" || name == "System.Net.WebSockets.ClientWebSocket"
+        name == "System.Net.Sockets.UdpClient" || name == "System.Net.WebSockets.ClientWebSocket" || IsLegacyRequest(name)
 }

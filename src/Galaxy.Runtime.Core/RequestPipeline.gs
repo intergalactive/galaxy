@@ -35,7 +35,7 @@ internal class RequestDispatch {
     private let preserveResultBytes bool
     private var sealedDispatch bool
     internal prop HandshakeReply PreparedHandshake?
-    internal prop SessionLease AdmissionLease?
+    internal prop SessionLease IDisposable?
 
     internal init(preserveResultBytes bool = false) {
         this.preserveResultBytes = preserveResultBytes
@@ -399,7 +399,7 @@ internal class RequestPipeline {
     }
 
     private func ResolveActiveSession(connection ConnectionScope, request Request, metadata NativeContractRoute,
-                                      session SessionScope, token CancellationToken) (BoundRoute, AdmissionLease?) {
+                                      session SessionScope, token CancellationToken) (BoundRoute, IDisposable) {
         let method = request.Method
         lock engine.SessionGate {
             token.ThrowIfCancellationRequested()

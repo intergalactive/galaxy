@@ -513,12 +513,13 @@ internal class ConnectionScope : IDisposable {
             bound = route
         }
         return NativeResult(SessionDispatch.InvokeAsync[JsonElement](session, method, args, token,
-            () -> InvokeLeasedAsync(bound, method, session, args, token)))
+            () -> InvokeLeasedAsync(bound.Metadata?.Access.OwnerOnly == true, method, session, args, token)))
     }
 
-    private async func InvokeLeasedAsync(route BoundRoute, method string, session SessionScope, args JsonElement,
+    private async func InvokeLeasedAsync(ownerOnly bool, method string, session SessionScope, args JsonElement,
                                         token CancellationToken) Task[JsonElement] {
-        var lease AdmissionLease
+        var bound BoundRoute
+        var lease IDisposable
         lock Engine.SessionGate {
             token.ThrowIfCancellationRequested()
             if closed { throw StructuredRequestException(RequestAdmission.Inactive(ConnectionId)) }
@@ -526,13 +527,16 @@ internal class ConnectionScope : IDisposable {
                 throw StructuredRequestException(error)
             }
             if !Engine.IsSessionLiveLocked(session) {
+                if ownerOnly { throw StructuredRequestException(RequestAdmission.Unhandled(method)) }
                 throw StructuredRequestException(SessionPreparation.UnknownSession(method, session.PublicId))
             }
+            bound = Engine.Router.Resolve(this, method, session) ??
+                throw StructuredRequestException(RequestAdmission.Unhandled(method))
             session.TouchActivityLocked()
             lease = session.TryLeaseRequest(false) ?? throw StructuredRequestException(RequestAdmission.ShuttingDown())
         }
         using let held = lease
-        let result = (route.Invoke(this, session, args, token) as NativeResult)!!
+        let result = (bound.Invoke(this, session, args, token) as NativeResult)!!
         return await result.Response.ConfigureAwait(false)
     }
 

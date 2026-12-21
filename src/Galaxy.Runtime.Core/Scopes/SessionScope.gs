@@ -85,8 +85,24 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         Volatile.Write(ref lastActivity, Engine.Clock.GetTimestamp())
     }
 
-    internal func TryLeaseRequest(settlement bool) AdmissionLease? ->
-        if settlement { settlements.TryAdmit() } else { requests.TryAdmit() }
+    // Called under SessionGate after rechecking the running session and its binding.
+    internal func TryLeaseRequest(settlement bool) IDisposable? {
+        let request = if settlement { settlements.TryAdmit() } else { requests.TryAdmit() }
+        if request == nil { return nil }
+        let route = Engine.Routes.TryAdmit(Route!!.Key)
+        if route == nil {
+            request.Dispose()
+            return nil
+        }
+        return RequestLease(request, route)
+    }
+
+    private class RequestLease(request AdmissionLease, route AdmissionLease) : IDisposable {
+        public func Dispose() {
+            request.Dispose()
+            route.Dispose()
+        }
+    }
 
     public func Dispose() {
         BeginClose()

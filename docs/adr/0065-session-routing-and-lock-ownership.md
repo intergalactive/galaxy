@@ -36,7 +36,10 @@ answers needed to settle already-admitted work.
 - Resume holds the dispatch barrier exclusively. Ordinary requests hold it
   shared, after taking the lifecycle lock when required. Settlement methods
   and forward event-log long polls bypass the barrier. A request rechecks
-  liveness after acquiring its guards. The session state lock and managed
+  liveness and ownership after acquiring its guards. Both dispatch paths lease
+  the current route generation along with request admission; wire dispatch
+  holds both through response publication and any post-response work.
+  The session state lock and managed
   settings mutex are separate; an event publisher must drop the state write
   guard before publishing.
 - Active references and retention prevent ordinary retirement. A refused

@@ -799,6 +799,96 @@ public class RequestPipelineTests {
         Assert.True((await pending.WaitAsync(HangLimit)).GetBoolean())
     }
 
+    @Fact
+    public async func ResolvedOwnerOnlyDispatchRechecksAttachmentAfterBarrier() Task {
+        let method = "fixture.owner"
+        var invoked = false
+        let entered = Signal()
+        let release = Signal()
+        await using let engine = Open([]NativeContractRoute{Route(method, "session", ownerOnly: true)}, registry -> {
+            registry.RegisterSession(method, (_, _, _) -> {
+                invoked = true
+                return Task.FromResult(default(JsonElement))
+            })
+        })
+        using let owner = engine.OpenConnection(authenticated: true)
+        using let otherOwner = engine.OpenConnection(authenticated: true)
+        using let session = engine.OpenSession(CancellationToken.None, owner: otherOwner)
+        using let attachment = owner.AttachSession(session)
+        let resume = engine.Routes.Lifecycle.RunSessionAsync[bool](session.PublicId, true, false, async (_) -> {
+            entered.SetResult()
+            await release.Task
+            return true
+        }, CancellationToken.None)
+        try {
+            await entered.Task.WaitAsync(HangLimit)
+            let pending = Assert.IsType[NativeResult](owner.Dispatch(
+                method, default(JsonElement), session, CancellationToken.None)).Response
+            Assert.False(pending.IsCompleted)
+            attachment.Dispose()
+            Assert.Same(session, engine.FindSession(session.PublicId))
+            let _ = release.TrySetResult()
+            let error = await Assert.ThrowsAsync[StructuredRequestException](() -> pending.WaitAsync(HangLimit))
+            Assert.Equal(-32601, error.Error.Code)
+            Assert.False(invoked)
+        } finally {
+            let _ = release.TrySetResult()
+            let _ = await resume.WaitAsync(HangLimit)
+        }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func SessionDispatchHoldsRouteUntilRequestCompletion(wire bool) Task {
+        let method = "fixture.admitted"
+        let entered = Signal()
+        let releaseHandler = Signal()
+        let postStarted = Signal()
+        let releasePost = Signal()
+        await using let engine = Open([]NativeContractRoute{Route(method, "session")}, registry -> {
+            registry.RegisterSession(method, async (_, _, _) -> {
+                if wire {
+                    RuntimeContext.Dispatch.Current!!.RunAfterResponse(_ -> {
+                        postStarted.SetResult()
+                        return releasePost.Task
+                    })
+                }
+                entered.SetResult()
+                await releaseHandler.Task
+                return JsonElement.Parse("true")
+            })
+        })
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "public", nativeId: "native", allowNativeAlias: true)
+        using let connection = if wire { engine.OpenConnection() } else { engine.OpenDirectConnection() }
+        await using let host = if wire { DuplexTestHost(connection) } else { nil }
+        let pending Task = if wire {
+            (await host!!.StartRawAsync(RequestBody("1", method, "{\"sessionId\":\"public\"}"), CancellationToken.None)).Completion
+        } else {
+            Assert.IsType[NativeResult](connection.Dispatch(
+                method, default(JsonElement), session, CancellationToken.None)).Response
+        }
+        let key = session.Route!!.Key
+        try {
+            await entered.Task.WaitAsync(HangLimit)
+            Assert.Equal(SessionRetirement.AdmissionBusy, engine.Routes.TryBeginRetirement(key, out _))
+            if wire {
+                releaseHandler.SetResult()
+                await postStarted.Task.WaitAsync(HangLimit)
+                Assert.Equal(SessionRetirement.AdmissionBusy, engine.Routes.TryBeginRetirement(key, out _))
+            }
+            session.Dispose()
+            let _ = Assert.Throws[InvalidOperationException](() -> engine.Routes.RequireAvailable("public", "other"))
+            let _ = Assert.Throws[InvalidOperationException](() -> engine.Routes.RequireAvailable("other", "native"))
+        } finally {
+            let _ = releaseHandler.TrySetResult()
+            releasePost.SetResult()
+        }
+        await pending.WaitAsync(HangLimit)
+        await session.DisposeAsync().AsTask().WaitAsync(HangLimit)
+        engine.Routes.RequireAvailable("public", "native")
+    }
+
     @Theory
     @InlineData("session.extensions.reload", "lifecycle", "shutdown")
     @InlineData("session.extensions.reload", "lifecycle", "success")

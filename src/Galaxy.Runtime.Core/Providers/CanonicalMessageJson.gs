@@ -10,7 +10,7 @@ internal class CanonicalMessageJson {
             let role = ReadRequiredString(value, "role")
             if !MessageRole.IsKnown(role) { throw JsonException("Unknown canonical message role.") }
             if role == MessageRole.SdkToolUpdate {
-                return CanonicalMessage(role, OpaqueToolUpdate: value.Clone())
+                return CanonicalMessage(role, ToolSetUpdate: ReadToolSetUpdate(value))
             }
             let content = ReadContent(value, role)
             let toolCallId = ReadString(value, "tool_call_id")
@@ -27,7 +27,12 @@ internal class CanonicalMessageJson {
                     ReadArray(envelope, "orderedBlocks"))
             } else { nil }
             let serverTools = if let envelope = ReadObject(value, "serverTools") {
-                ServerToolsEnvelope(envelope.Clone())
+                let provider = ReadRequiredString(envelope, "provider")
+                if provider != ReasoningFamily.OpenAiResponses && provider != ReasoningFamily.AnthropicMessages {
+                    throw JsonException("Unknown hosted tool provider.")
+                }
+                ServerToolsEnvelope(provider, ReadRequiredString(envelope, "model"),
+                    ReadArray(envelope, "items"), ReadArray(envelope, "rawContentBlocks"))
             } else { nil }
             return CanonicalMessage(role, content, ReadString(value, "name"), ReadArray(value, "tool_calls"),
                 toolCallId, ReadString(value, "reasoning_text"), ReadString(value, "reasoning_opaque"),
@@ -36,14 +41,17 @@ internal class CanonicalMessageJson {
         }
 
         internal func Write(writer Utf8JsonWriter, message CanonicalMessage) {
-            if message.Role == MessageRole.SdkToolUpdate {
-                if let update = message.OpaqueToolUpdate {
-                    update.WriteTo(writer)
-                    return
-                }
-            }
             writer.WriteStartObject()
             writer.WriteString("role", message.Role)
+            if message.Role == MessageRole.SdkToolUpdate {
+                let update = message.ToolSetUpdate ?? throw JsonException("Canonical tool-set update requires additions and removals.")
+                WriteArray(writer, "additions", update.Additions)
+                writer.WriteStartArray("removals")
+                for name in update.Removals { writer.WriteStringValue(name) }
+                writer.WriteEndArray()
+                writer.WriteEndObject()
+                return
+            }
             if let content = message.Content {
                 writer.WritePropertyName("content")
                 WriteContent(writer, content)
@@ -61,8 +69,12 @@ internal class CanonicalMessageJson {
                 writer.WriteEndObject()
             }
             if let tools = message.ServerTools {
-                writer.WritePropertyName("serverTools")
-                tools.Data.WriteTo(writer)
+                writer.WriteStartObject("serverTools")
+                writer.WriteString("provider", tools.Provider)
+                writer.WriteString("model", tools.Model)
+                WriteArray(writer, "items", tools.Items)
+                WriteArray(writer, "rawContentBlocks", tools.RawContentBlocks)
+                writer.WriteEndObject()
             }
             WriteString(writer, "apiCallId", message.ApiCallId)
             WriteString(writer, "providerId", message.ProviderId)
@@ -70,6 +82,27 @@ internal class CanonicalMessageJson {
             WriteString(writer, "responses_message_status", message.ResponsesMessageStatus)
             WriteString(writer, "refusal", message.Refusal)
             writer.WriteEndObject()
+        }
+
+        private func ReadToolSetUpdate(value JsonElement) SdkToolSetUpdate {
+            let additions = ReadArray(value, "additions") ??
+                throw JsonException("Canonical tool-set update requires additions.")
+            for definition in additions {
+                if definition.ValueKind != JsonValueKind.Object {
+                    throw JsonException("A tool-set addition must be a tool definition object.")
+                }
+            }
+            if !value.TryGetProperty("removals", out let names) || names.ValueKind != JsonValueKind.Array {
+                throw JsonException("Canonical tool-set update requires a removals array.")
+            }
+            let removals = List[string](names.GetArrayLength())
+            for name in names.EnumerateArray() {
+                if name.ValueKind != JsonValueKind.String {
+                    throw JsonException("A tool-set removal must be a tool name.")
+                }
+                removals.Add(name.GetString()!!)
+            }
+            return SdkToolSetUpdate(additions, removals.AsReadOnly())
         }
 
         private func ReadContent(value JsonElement, role string) MessageContent? {
@@ -176,6 +209,7 @@ internal class CanonicalMessageJson {
 
         private func ReadArray(value JsonElement, key string) IReadOnlyList[JsonElement]? {
             if !value.TryGetProperty(key, out let field) || field.ValueKind == JsonValueKind.Null { return nil }
+            if field.ValueKind != JsonValueKind.Array { throw JsonException("Expected an array for '${key}'.") }
             let items = List[JsonElement]()
             for item in field.EnumerateArray() { items.Add(item.Clone()) }
             return items.AsReadOnly()

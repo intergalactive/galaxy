@@ -14,30 +14,46 @@ internal class AssistantChunkCoalescer {
                 let first = messages[start]
                 let key = first.CoalesceKey
                 var end = start + 1
-                if key != nil && !IsAnchored(first) {
-                    while end < messages.Count && CanMerge(first, key, messages[end]) { end++ }
+                var reasoningText = first.ReasoningText
+                var reasoning = first.ReasoningBlocks
+                var hosted = first.ServerTools
+                var phase = PhaseOrAbsent(first)
+                var status = first.ResponsesMessageStatus
+                if key != nil && !(first.Content is SegmentedSystemContent) {
+                    while end < messages.Count {
+                        let next = messages[end]
+                        let nextPhase = PhaseOrAbsent(next)
+                        if next.Role != MessageRole.Assistant || key.ApiCallId != next.ApiCallId ||
+                           key.ProviderId != next.ProviderId || next.Content is SegmentedSystemContent ||
+                           IsSigned(next) || (hosted != nil && next.ServerTools != nil) ||
+                           Conflicts(reasoningText, next.ReasoningText) || Conflicts(phase, nextPhase) ||
+                           Conflicts(status, next.ResponsesMessageStatus) || EnvelopesConflict(reasoning, next.ReasoningBlocks) {
+                            break
+                        }
+                        reasoningText = reasoningText ?? next.ReasoningText
+                        reasoning = reasoning ?? next.ReasoningBlocks
+                        hosted = hosted ?? next.ServerTools
+                        phase = phase ?? nextPhase
+                        status = status ?? next.ResponsesMessageStatus
+                        end++
+                    }
                 }
-                result.Add(if end == start + 1 { first } else { MergeRun(messages, start, end) })
+                result.Add(if end == start + 1 { first } else {
+                    MergeRun(messages, start, end, reasoningText, reasoning, hosted, phase, status)
+                })
                 start = end
             }
             return result.AsReadOnly()
         }
 
-        private func CanMerge(first CanonicalMessage, key AssistantCoalesceKey, next CanonicalMessage) bool ->
-            next.Role == MessageRole.Assistant && key.ApiCallId == next.ApiCallId && key.ProviderId == next.ProviderId &&
-            !IsAnchored(next) && first.Name == next.Name && first.ToolCallId == next.ToolCallId &&
-            first.Phase == next.Phase && first.ResponsesMessageStatus == next.ResponsesMessageStatus &&
-            first.ReasoningOpaque == next.ReasoningOpaque
-
-        private func MergeRun(messages IReadOnlyList[CanonicalMessage], start int32, end int32) CanonicalMessage {
+        private func MergeRun(messages IReadOnlyList[CanonicalMessage], start int32, end int32,
+                              reasoningText string?, reasoning ReasoningEnvelope?, hosted ServerToolsEnvelope?,
+                              phase string?, status string?) CanonicalMessage {
             var contentText StringBuilder? = nil
             var contentParts List[ContentPart]? = nil
             var nullContent MessageContent? = nil
             var calls List[JsonElement]? = nil
-            var reasoningText StringBuilder? = nil
-            var reasoningEnvelope ReasoningEnvelope? = nil
-            var reasoningBlocks List[JsonElement]? = nil
-            var refusal StringBuilder? = nil
+            var refusal string? = nil
             for i in start ... end {
                 let message = messages[i]
                 if message.Content is TextContent text {
@@ -57,15 +73,7 @@ internal class AssistantChunkCoalescer {
                     nullContent = message.Content
                 }
                 calls = AppendItems[JsonElement](calls, message.ToolCalls)
-                reasoningText = AppendText(reasoningText, message.ReasoningText)
-                if let envelope = message.ReasoningBlocks {
-                    reasoningEnvelope = reasoningEnvelope ?? envelope
-                    reasoningBlocks = AppendItems[JsonElement](reasoningBlocks, envelope.Blocks)
-                }
-                refusal = AppendText(refusal, message.Refusal)
-            }
-            if reasoningEnvelope != nil {
-                reasoningEnvelope = reasoningEnvelope with { Blocks = reasoningBlocks!!.AsReadOnly() }
+                refusal = refusal ?? message.Refusal
             }
             return messages[start] with {
                 Content = if contentParts != nil {
@@ -74,17 +82,40 @@ internal class AssistantChunkCoalescer {
                     TextContent(contentText.ToString())
                 } else { nullContent },
                 ToolCalls = calls?.AsReadOnly(),
-                ReasoningText = reasoningText?.ToString(),
-                ReasoningBlocks = reasoningEnvelope,
-                Refusal = refusal?.ToString()
+                ReasoningText = reasoningText,
+                ReasoningBlocks = reasoning,
+                ServerTools = hosted,
+                Phase = phase,
+                ResponsesMessageStatus = status,
+                Refusal = refusal
             }
         }
 
-        // Never change a signed envelope's owning message or the position of hosted blocks.
-        private func IsAnchored(message CanonicalMessage) bool ->
-            message.ServerTools != nil || message.Content is SegmentedSystemContent ||
+        // A signed payload can stay on the first chunk, but cannot move back from a later one.
+        private func IsSigned(message CanonicalMessage) bool ->
+            message.ReasoningOpaque != nil ||
             (message.ReasoningBlocks != nil && (message.ReasoningBlocks.Provider != ReasoningFamily.OpenAiResponses ||
                 message.ReasoningBlocks.OrderedBlocks != nil))
+
+        private func PhaseOrAbsent(message CanonicalMessage) string? ->
+            if message.Phase == "" { nil } else { message.Phase }
+
+        private func Conflicts(first string?, next string?) bool ->
+            first != nil && next != nil && first != next
+
+        private func EnvelopesConflict(first ReasoningEnvelope?, next ReasoningEnvelope?) bool ->
+            first != nil && next != nil && !System.Object.ReferenceEquals(first, next) &&
+            (first.Provider != next.Provider || !SameBlocks(first.Blocks, next.Blocks) ||
+                !SameBlocks(first.OrderedBlocks, next.OrderedBlocks))
+
+        private func SameBlocks(first IReadOnlyList[JsonElement]?, next IReadOnlyList[JsonElement]?) bool {
+            if System.Object.ReferenceEquals(first, next) { return true }
+            if first == nil || next == nil || first.Count != next.Count { return false }
+            for i in 0 ... first.Count {
+                if !JsonElement.DeepEquals(first[i], next[i]) { return false }
+            }
+            return true
+        }
 
         private func AppendText(buffer StringBuilder?, value string?) StringBuilder? {
             if value == nil { return buffer }

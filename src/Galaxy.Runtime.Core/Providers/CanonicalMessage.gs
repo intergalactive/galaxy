@@ -78,10 +78,27 @@ internal data class ReasoningEnvelope(Provider string, Blocks IReadOnlyList[Json
         }
 }
 
-internal data class ServerToolsEnvelope(Data JsonElement) {
-    internal prop RawContentBlocks JsonElement? ->
-        if Data.TryGetProperty("rawContentBlocks", out let blocks) { blocks } else { nil }
+internal data class ServerToolsEnvelope(Provider string, Model string, Items IReadOnlyList[JsonElement]? = nil,
+                                       RawContentBlocks IReadOnlyList[JsonElement]? = nil) {
+    internal func ForReplay(targetProvider string, targetModel string) ServerToolsEnvelope? {
+        if Provider != targetProvider { return nil }
+        let items = Items
+        if Model == targetModel || items == nil { return this }
+        let kept = List[JsonElement](items.Count)
+        for item in items {
+            if item.ValueKind == JsonValueKind.Object && item.TryGetProperty("type", out let typeValue) &&
+               typeValue.ValueKind == JsonValueKind.String &&
+               (typeValue.ValueEquals("program") || typeValue.ValueEquals("program_output")) {
+                continue
+            }
+            kept.Add(item)
+        }
+        return if kept.Count == items.Count { this } else { this with { Items = kept.AsReadOnly() } }
+    }
 }
+
+// Additions retain the canonical request's tool-definition JSON.
+internal data class SdkToolSetUpdate(Additions IReadOnlyList[JsonElement], Removals IReadOnlyList[string])
 
 internal data class AssistantCoalesceKey(ApiCallId string, ProviderId string)
 
@@ -100,7 +117,7 @@ internal data class CanonicalMessage(
     Phase string? = nil,
     ResponsesMessageStatus string? = nil,
     Refusal string? = nil,
-    OpaqueToolUpdate JsonElement? = nil
+    ToolSetUpdate SdkToolSetUpdate? = nil
 ) {
     internal prop CoalesceKey AssistantCoalesceKey? ->
         if Role == MessageRole.Assistant && ApiCallId != nil && ApiCallId != "" && ProviderId != nil && ProviderId != "" {

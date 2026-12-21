@@ -17,17 +17,22 @@ reported zero from a count that the provider omitted.
   selection, behavior, and wire model ids do not substitute for each other.
   The converter contract does not add a registration seam.
 - Use Chat Completions field names for canonical messages. The codec ignores
-  unknown message keys, but retains SDK tool updates, provider blocks, and
-  hosted items as opaque JSON, including fields Galaxy does not understand.
-  The canonical codec is not a wire serializer: a converter must strip
-  runtime metadata and may only replay reasoning to a compatible provider
-  family.
+  unknown message keys, but preserves opaque provider blocks and hosted
+  items. `sdk_tool_update` represents a mid-conversation tool-set change
+  with canonical tool definitions in `additions` and tool names in
+  `removals`, without `content`.
+- Record the wire provider and model alongside hosted tool `items` or
+  `rawContentBlocks`. Drop the envelope on cross-provider replay; for a
+  different model, omit Responses `program` and `program_output` items.
+  Pass other payloads through unchanged. The canonical codec is not a wire
+  serializer: converters strip runtime metadata and replay reasoning only
+  to a compatible provider family.
 - Coalesce adjacent assistant chunks by both call and provider id on
   non-Responses routes. Accumulate each compatible run in mutable buffers and
-  build the merged message once. Do not merge across a signed or ordered
-  envelope, a hosted payload, or differing per-message metadata, including a
-  field present on only one chunk. Merging would change attribution or replay
-  order.
+  build the merged message once. Append content and tool calls in order.
+  A missing runtime field can take a value from a later chunk; two different
+  present values stop the run. Keep signed reasoning on its original chunk,
+  and never combine two signed payloads or two hosted envelopes.
 - A reducer supplies which wire events count as tokens. The stream builder
   derives visible output classification and UTF-8 byte counts, holding
   split scalars separately per text channel and tool call. Stream completion
@@ -50,12 +55,12 @@ contract.
 
 Adding a wire requires converters and a reducer rather than a new conversation
 format. Existing provider payloads remain intact across canonical
-serialization. Hosted replay, SDK tool-update payload conversion, and
-provider-specific token event mappings belong to the converter work, not the
-canonical codec.
+serialization. Converters apply the hosted replay filter and encode tool-set
+updates where supported. Provider-specific token event mappings also stay
+outside the canonical codec.
 
-## Open items
+## Related decision
 
 [intergalactive/galaxy#251](https://github.com/intergalactive/galaxy/issues/251)
-tracks the opaque tool-update and hosted-item shapes and the coalescing rules
-for differing metadata.
+records the tool-update and hosted envelope shapes, replay filtering, and
+coalescing rules.

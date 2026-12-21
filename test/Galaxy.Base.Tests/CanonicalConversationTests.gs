@@ -20,10 +20,11 @@ public class CanonicalConversationTests {
             "\"phase\":\"commentary\",\"responses_message_status\":\"in_progress\",\"refusal\":\"refused\"," +
             "\"reasoningBlocks\":{\"provider\":\"" + provider + "\",\"blocks\":[{\"signature\":\"opaque\",\"extra\":[1,null]}]" +
             (if ordered { ",\"orderedBlocks\":[{\"type\":\"thinking\"},{\"type\":\"text\"}]" } else { "" }) +
-            "},\"serverTools\":{\"rawContentBlocks\":[{\"type\":\"server_tool_use\"}],\"providerMetadata\":{\"value\":true}}"
+            "},\"serverTools\":{\"provider\":\"anthropic-messages\",\"model\":\"wire-model\"," +
+            "\"rawContentBlocks\":[{\"type\":\"server_tool_use\",\"providerMetadata\":{\"value\":true}}]}"
         let input = "{" + fields + ",\"unrecognized\":true}"
         let message = Read(input)
-        Assert.Equal("server_tool_use", message.ServerTools!!.RawContentBlocks.Value[0].GetProperty("type").GetString())
+        Assert.Equal("server_tool_use", message.ServerTools!!.RawContentBlocks!![0].GetProperty("type").GetString())
         AssertJson("{" + fields + "}", Write(writer -> CanonicalMessageJson.Write(writer, message)))
     }
 
@@ -33,13 +34,53 @@ public class CanonicalConversationTests {
     @InlineData("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"See\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.test/image\",\"detail\":\"high\"}},{\"type\":\"file\",\"file\":{\"filename\":\"a.pdf\",\"file_data\":\"data:application/pdf;base64,QQ==\"}}]}")
     @InlineData("{\"role\":\"tool\",\"tool_call_id\":\"call\",\"content\":[{\"type\":\"tool_reference\",\"tool_name\":\"read\"}]}")
     @InlineData("{\"role\":\"function\",\"name\":\"legacy\",\"content\":\"result\"}")
-    @InlineData("{\"role\":\"sdk_tool_update\",\"content\":{\"nested\":[{\"enabled\":true},null]},\"extension\":{\"value\":7}}")
     public func RoundTripsRolesAndContentShapes(json string) {
         let message = Read(json)
         AssertJson(json, Write(writer -> CanonicalMessageJson.Write(writer, message)))
         if message.Content is SegmentedSystemContent segmented {
             Assert.Equal("one\n\ntwo", segmented.Flatten())
         }
+    }
+
+    @Fact
+    public func RoundTripsSdkToolSetUpdateWithoutContent() {
+        let json = "{\"role\":\"sdk_tool_update\",\"additions\":[" +
+            "{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"Read\",\"parameters\":{\"type\":\"object\"}}}," +
+            "{\"type\":\"custom\",\"custom\":{\"name\":\"edit\",\"description\":\"Edit\"}}],\"removals\":[\"old_tool\"]}"
+        let message = Read(json)
+        Assert.Null(message.Content)
+        let update = message.ToolSetUpdate!!
+        Assert.Equal(2, update.Additions.Count)
+        Assert.Equal("old_tool", Assert.Single(update.Removals))
+        AssertJson(json, Write(writer -> CanonicalMessageJson.Write(writer, message)))
+    }
+
+    @Theory
+    @InlineData("openai-responses", "openai-responses", "source-model", true, true)
+    @InlineData("openai-responses", "openai-responses", "target-model", true, false)
+    @InlineData("openai-responses", "anthropic-messages", "source-model", false, false)
+    @InlineData("anthropic-messages", "anthropic-messages", "target-model", true, false)
+    public func ReplaysHostedToolsOnlyToCompatibleTargets(source string, target string, model string,
+                                                        keepEnvelope bool, keepPrograms bool) {
+        let web = "{\"type\":\"web_search_call\",\"payload\":{\"unknown\":[1,null]}}"
+        let programItems = ",{\"type\":\"program\",\"id\":\"p\"},{\"type\":\"program_output\",\"program_id\":\"p\"}"
+        let isResponses = source == ReasoningFamily.OpenAiResponses
+        let header = "{\"provider\":\"" + source + "\",\"model\":\"source-model\","
+        let rawBlocks = "\"rawContentBlocks\":[{\"type\":\"server_tool_use\",\"input\":{\"query\":\"test\"}}]"
+        let json = "{\"role\":\"assistant\",\"serverTools\":" + header +
+            (if isResponses { "\"items\":[" + web + programItems + "]" } else { rawBlocks }) + "}}"
+        let message = Read(json)
+        AssertJson(json, Write(writer -> CanonicalMessageJson.Write(writer, message)))
+        let replay = message.ServerTools!!.ForReplay(target, model)
+        if !keepEnvelope {
+            Assert.Null(replay)
+            return
+        }
+        let expected = "{\"role\":\"assistant\",\"serverTools\":" + header + (if isResponses {
+            "\"items\":[" + web + (if keepPrograms { programItems } else { "" }) + "]"
+        } else { rawBlocks }) + "}}"
+        Assert.NotNull(replay)
+        AssertJson(expected, Write(writer -> CanonicalMessageJson.Write(writer, message with { ServerTools = replay })))
     }
 
     @Theory
@@ -92,9 +133,7 @@ public class CanonicalConversationTests {
             Name = "agent", ToolCalls = evenItems, ReasoningText = "r",
             ReasoningBlocks = ReasoningEnvelope(ReasoningFamily.OpenAiResponses, evenItems)
         }
-        let odd = even with {
-            ToolCalls = oddItems, ReasoningBlocks = ReasoningEnvelope(ReasoningFamily.OpenAiResponses, oddItems)
-        }
+        let odd = even with { ToolCalls = oddItems }
         let chunks = List[CanonicalMessage]()
         for i in 0 ... 1000 { chunks.Add(if i % 2 == 0 { even } else { odd }) }
         chunks.Add(Assistant("unused") with {
@@ -109,45 +148,93 @@ public class CanonicalConversationTests {
         Assert.Equal("lookup", Assert.IsType[ToolReferencePart](parts[1]).ToolName)
         Assert.Equal("tail", Assert.IsType[TextPart](parts[2]).Text)
         Assert.Equal("agent", merged.Name)
-        Assert.Equal(String('r', 1000), merged.ReasoningText)
+        Assert.Equal("r", merged.ReasoningText)
+        Assert.Same(even.ReasoningBlocks, merged.ReasoningBlocks)
         let calls = merged.ToolCalls!!
-        let blocks = merged.ReasoningBlocks!!.Blocks
         Assert.Equal(1000, calls.Count)
-        Assert.Equal(1000, blocks.Count)
         for i in 0 ... 1000 {
             let expected = if i % 2 == 0 { "even" } else { "odd" }
             Assert.Equal(expected, calls[i].GetProperty("id").GetString())
-            Assert.Equal(expected, blocks[i].GetProperty("id").GetString())
         }
     }
 
     @Theory
     @InlineData(nil, "agent")
     @InlineData("agent", nil)
-    public func CoalescingDoesNotExtendParticipantAttribution(firstName string?, secondName string?) {
+    public func CoalescingKeepsFirstChunkAttributionWithoutTreatingNameAsRuntimeMetadata(firstName string?, secondName string?) {
         let first = Assistant("one") with { Name = firstName }
         let second = Assistant("two") with { Name = secondName }
-        let history = AssistantChunkCoalescer.Coalesce([]CanonicalMessage{first, second}, ClientKind.Chat)
-        Assert.Equal(2, history.Count)
-        Assert.Same(first, history[0])
-        Assert.Same(second, history[1])
+        let merged = Assert.Single(AssistantChunkCoalescer.Coalesce([]CanonicalMessage{first, second}, ClientKind.Chat))
+        Assert.Equal(firstName, merged.Name)
+        Assert.Equal("onetwo", Assert.IsType[TextContent](merged.Content).Value)
+    }
+
+    @Fact
+    public func CoalescingFillsAbsentRuntimeFieldsButStopsAtAConflict() {
+        let first = Assistant("one")
+        let second = Assistant("two") with {
+            Phase = "commentary", ResponsesMessageStatus = "completed", ReasoningText = "summary"
+        }
+        let third = Assistant("three") with { Phase = "final_answer" }
+        let messages = AssistantChunkCoalescer.Coalesce([]CanonicalMessage{first, second, third}, ClientKind.Chat)
+        Assert.Equal(2, messages.Count)
+        Assert.Equal("onetwo", Assert.IsType[TextContent](messages[0].Content).Value)
+        Assert.Equal("commentary", messages[0].Phase)
+        Assert.Equal("completed", messages[0].ResponsesMessageStatus)
+        Assert.Equal("summary", messages[0].ReasoningText)
+        Assert.Same(third, messages[1])
+    }
+
+    @Theory
+    @InlineData("first", 1)
+    @InlineData("different", 2)
+    public func CoalescingComparesUnsignedReasoningByValue(id string, expectedCount int32) {
+        let prefix = "{\"type\":\"reasoning\",\"id\":\""
+        let first = Assistant("one") with {
+            ReasoningBlocks = ReasoningEnvelope(ReasoningFamily.OpenAiResponses,
+                []JsonElement{JsonElement.Parse(prefix + "first\"}")})
+        }
+        let second = Assistant("two") with {
+            ReasoningBlocks = ReasoningEnvelope(ReasoningFamily.OpenAiResponses,
+                []JsonElement{JsonElement.Parse(prefix + id + "\"}")})
+        }
+        let messages = AssistantChunkCoalescer.Coalesce([]CanonicalMessage{first, second}, ClientKind.Chat)
+        Assert.Equal(expectedCount, messages.Count)
+        Assert.Same(first.ReasoningBlocks, messages[0].ReasoningBlocks)
+    }
+
+    @Fact
+    public func CoalescingAdoptsOneHostedEnvelopeButNeverCombinesTwo() {
+        let envelope = ServerToolsEnvelope(ReasoningFamily.OpenAiResponses, "wire-model",
+            []JsonElement{JsonElement.Parse("{\"type\":\"web_search_call\"}")})
+        let hosted = Assistant("two") with { ServerTools = envelope }
+        let messages = AssistantChunkCoalescer.Coalesce([]CanonicalMessage{Assistant("one"), hosted, hosted}, ClientKind.Chat)
+        Assert.Equal(2, messages.Count)
+        Assert.Equal("onetwo", Assert.IsType[TextContent](messages[0].Content).Value)
+        Assert.Same(envelope, messages[0].ServerTools)
+        Assert.Same(hosted, messages[1])
     }
 
     @Theory
     @InlineData("anthropic-messages")
     @InlineData("gemini-interactions")
     @InlineData("openrouter-chat")
-    public func CoalescingDoesNotRelocateSignedReasoning(family string) {
-        let signed = Assistant("signed") with {
+    @InlineData(nil)
+    public func CoalescingDoesNotRelocateSignedReasoning(family string?) {
+        let signed = if family == nil {
+            Assistant("signed") with { ReasoningOpaque = "signature" }
+        } else { Assistant("signed") with {
             ReasoningBlocks = ReasoningEnvelope(family, []JsonElement{JsonElement.Parse("{\"signature\":\"opaque\"}")})
-        }
+        } }
         let before = Assistant("before")
         let after = Assistant("after")
-        let history = AssistantChunkCoalescer.Coalesce([]CanonicalMessage{before, signed, after}, ClientKind.Anthropic)
+        let history = AssistantChunkCoalescer.Coalesce([]CanonicalMessage{before, signed, after, signed}, ClientKind.Anthropic)
         Assert.Equal(3, history.Count)
         Assert.Same(before, history[0])
-        Assert.Same(signed, history[1])
-        Assert.Same(after, history[2])
+        Assert.Equal("signedafter", Assert.IsType[TextContent](history[1].Content).Value)
+        Assert.Equal(signed.ReasoningOpaque, history[1].ReasoningOpaque)
+        Assert.Same(signed.ReasoningBlocks, history[1].ReasoningBlocks)
+        Assert.Same(signed, history[2])
     }
 
     @Theory

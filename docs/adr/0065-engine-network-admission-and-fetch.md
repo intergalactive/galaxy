@@ -84,9 +84,14 @@ stores. An isolated platform chain policy trusts the peer in a live TLS
 handshake; an unrelated replacement bundle rejects the same peer. The real
 public emSign root and a live local chain exercise the distrust rule.
 On macOS, the managed TLS callback supplies certificates, not the peer's
-native trust object or its stapled response. The separate cache-only
+native trust object or its stapled OCSP response. The separate cache-only
 evaluation therefore uses evidence available to the OS trust service.
-The host cannot change the network policy of the TLS backend's private
-peer trust object before the backend reads the certificates.
+Before managed validation, the TLS backend calls
+`SecTrustGetCertificateCount` on its private peer trust object. This can
+trigger evaluation under the native SSL policy, which allows AIA issuer
+downloads by default. The runtime cannot change that object's network
+policy before this call, so macOS can fetch issuers before the separate
+cache-only check runs, even in offline mode. Tracked in
+[intergalactive/galaxy#259](https://github.com/intergalactive/galaxy/issues/259).
 
 [apple-chain]: https://github.com/dotnet/runtime/blob/v11.0.1/src/libraries/System.Security.Cryptography/src/System/Security/Cryptography/X509Certificates/ChainPal.Apple.cs#L628-L648

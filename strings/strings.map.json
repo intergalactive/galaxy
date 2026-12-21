@@ -640,5 +640,11 @@
     "testAssembly": "Galaxy.Runtime.Replay.Tests",
     "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
     "testMethod": "ReadAgentStatusCatalogTextsAndRecognizerPreserveResponseBodies"
+  },
+  "SX-076": {
+    "sliceId": "P03.01",
+    "testAssembly": "Galaxy.Architecture.Tests",
+    "testType": "Galaxy.Architecture.Tests.RequestPipelineTests",
+    "testMethod": "SessionBindingErrorsPrecedeLookupAndQuoteMalformedIds"
   }
 }

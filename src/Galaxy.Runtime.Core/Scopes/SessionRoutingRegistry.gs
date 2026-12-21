@@ -8,11 +8,11 @@ import System.Threading
 import System.Threading.Tasks
 
 internal data class SessionRouteMetadata(
-    Generation uint64? = nil, RouteGeneration uint64? = nil, Summary string? = nil,
+    Summary string? = nil,
     Descriptor JsonElement = default(JsonElement)) {
     internal func Snapshot() SessionRouteMetadata ->
         if Descriptor.ValueKind == JsonValueKind.Undefined { this }
-        else { SessionRouteMetadata(Generation, RouteGeneration, Summary, Descriptor.Clone()) }
+        else { SessionRouteMetadata(Summary, Descriptor.Clone()) }
 }
 
 internal enum SessionRetirement { Stale, Referenced, AdmissionBusy, Started }
@@ -143,14 +143,16 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider) {
             let entry = Match(expected)
             if entry == nil || entry.Retiring || entry.Scope.IsClosing { return nil }
             if retain { entry.Retentions++ } else { entry.ActiveReferences++ }
-            return SessionRouteReference(() -> ReleaseReference(entry, retain))
+            return SessionRouteReference(() -> ReleaseReference(expected, retain))
         }
     }
 
-    private func ReleaseReference(entry SessionRoute, retain bool) {
+    private func ReleaseReference(expected RegistryKey, retain bool) {
         lock transaction {
             using let owner = LockOwnerScope.Enter()
             using let write = mapLock.TryAcquireWrite("release session reference")!!
+            let entry = Match(expected)
+            if entry == nil { return }
             if retain { entry.Retentions-- } else { entry.ActiveReferences-- }
         }
     }

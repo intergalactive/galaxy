@@ -3,8 +3,10 @@ package Galaxy.Runtime.Core
 import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import System
+import System.Buffers
 import System.IO
 import System.Text
+import System.Text.Encodings.Web
 import System.Text.Json
 
 internal data class PreparedSession(Scope SessionScope, Parameters JsonElement)
@@ -13,16 +15,21 @@ internal data class SessionPreparationResult(Session PreparedSession?, Error Req
 internal shared class SessionPreparation {
     private let sendModes []string = []string{"enqueue", "immediate", "interrupt"}
 
+    internal func ValidateBinding(method string, parameters JsonElement) (string?, RequestErrorEnvelope?) {
+        if parameters.ValueKind != JsonValueKind.Object ||
+            !parameters.TryGetProperty("sessionId", out let binding) || binding.ValueKind != JsonValueKind.String {
+            let detail = InterfaceStrings.Format("SX-006", []StringSlot{StringSlot("method", method)})
+            return (nil, RequestErrorFinalization.FromPlain(method, detail).Error)
+        }
+        let id = SessionId.ReadString(binding)
+        return if SessionId.IsValid(id) { (id, nil) } else { (nil, InvalidId(method, DisplayLiteral(id))) }
+    }
+
     // Owner-only requests carry the exact session that passed the ownership gate.
-    internal func Prepare(request Request, resolveSession Func[string, SessionScope?],
+    internal func Prepare(request Request, publicId string, resolveSession Func[string, SessionScope?],
                           ownedSession SessionScope?, onPrepare Action?) SessionPreparationResult {
         onPrepare?.Invoke()
         let parameters = request.Message.Parameters ?? default(JsonElement)
-        let publicId = ReadPublicId(parameters)
-        if publicId == nil {
-            let detail = InterfaceStrings.Format("SX-006", []StringSlot{StringSlot("method", request.Method)})
-            return SessionPreparationResult(nil, RequestErrorFinalization.FromPlain(request.Method, detail).Error)
-        }
         if (request.Method is "session.send" or "session.sendAndWait" or "session.sendMessages") &&
            parameters.TryGetProperty("mode", out let mode) && mode.ValueKind != JsonValueKind.Null {
             if mode.ValueKind != JsonValueKind.String || Array.IndexOf(sendModes, mode.GetString()!!) < 0 {
@@ -30,19 +37,26 @@ internal shared class SessionPreparation {
             }
         }
 
-        let session = if SessionId.IsValid(publicId) { ownedSession ?? resolveSession(publicId) } else { nil }
+        let session = ownedSession ?? resolveSession(publicId)
         if session == nil {
             return SessionPreparationResult(nil, UnknownSession(request.Method, publicId))
         }
         return SessionPreparationResult(PreparedSession(session, WithoutMember(parameters, "sessionId")), nil)
     }
 
-    internal func ReadPublicId(parameters JsonElement) string? {
-        if parameters.ValueKind == JsonValueKind.Object &&
-           parameters.TryGetProperty("sessionId", out let binding) && binding.ValueKind == JsonValueKind.String {
-            return SessionId.ReadString(binding)
-        }
-        return nil
+    private const MaxLiteralPrefix int32 = 64
+
+    private func InvalidId(method string, literal string) RequestErrorEnvelope ->
+        RequestErrorEnvelope(RequestErrorCode.InvalidParams,
+            InterfaceStrings.Format("SX-076", []StringSlot{StringSlot("method", method), StringSlot("id", literal)}), nil)
+
+    private func DisplayLiteral(id string) string {
+        // The opening quote counts toward the prefix; the encoder never splits an escape.
+        let encoded = [MaxLiteralPrefix - 1]char
+        let status = JavaScriptEncoder.UnsafeRelaxedJsonEscaping.Encode(id.AsSpan(), encoded.AsSpan(),
+            out _, out let written)
+        let suffix = if status == OperationStatus.Done && written < encoded.Length { "\"" } else { "…\"" }
+        return "\"" + String(encoded, 0, written) + suffix
     }
 
     internal func WithoutMember(parameters JsonElement, member string) JsonElement {

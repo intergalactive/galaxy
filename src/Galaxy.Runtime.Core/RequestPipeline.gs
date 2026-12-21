@@ -375,15 +375,17 @@ internal class RequestPipeline {
         let method = request.Method
         Reject(RequestStage.Admission, RequestAdmission.CheckAccess(connection, metadata))
         Reject(RequestStage.Shutdown, RequestAdmission.CheckShutdown(engine.ShutdownPhase, connection, request))
+        let (publicId, bindingError) = SessionPreparation.ValidateBinding(method,
+            request.Message.Parameters ?? default(JsonElement))
+        Reject(RequestStage.Session, bindingError)
         var ownedSession SessionScope? = nil
         if metadata.Access.OwnerOnly {
-            let publicId = SessionPreparation.ReadPublicId(request.Message.Parameters ?? default(JsonElement))
-            if publicId != nil { ownedSession = connection.FindOwningSession(publicId) }
+            ownedSession = connection.FindOwningSession(publicId!!)
             if ownedSession == nil {
                 throw RequestRejectedException(RequestStage.Routing, RequestAdmission.Unhandled(method))
             }
         }
-        let preparation = SessionPreparation.Prepare(request, engine.FindSession, ownedSession, hooks.OnSessionPreparation)
+        let preparation = SessionPreparation.Prepare(request, publicId!!, engine.FindSession, ownedSession, hooks.OnSessionPreparation)
         if let error = preparation.Error {
             throw RequestRejectedException(RequestStage.Session, error)
         }

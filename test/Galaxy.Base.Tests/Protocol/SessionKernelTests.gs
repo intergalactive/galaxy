@@ -60,6 +60,11 @@ public class SessionKernelTests {
         Assert.True(routes.TryReplace(original, SessionRouteMetadata(Summary: "new summary")))
         Assert.Equal(original, routes.Find("Public")!!.Key)
         Assert.Equal("new summary", routes.Find("Public")!!.Metadata.Summary)
+        {
+            using let connection = engine.OpenConnection()
+            using let attachment = connection.AttachSession(first)
+            Assert.Equal(original, routes.Find("Public")!!.Key)
+        }
         let hold = routes.TryAdmit(original)!!
         let disposal = first.DisposeAsync().AsTask()
         try {
@@ -73,6 +78,7 @@ public class SessionKernelTests {
         using let replacement = engine.OpenSession(CancellationToken.None, publicId: "Public")
         Assert.True(replacement.Route!!.Key.Generation > distinct.Route!!.Key.Generation)
         routes.CompleteDisposal(original)
+        Assert.Equal(SessionRetirement.Stale, routes.TryBeginRetirement(original, out _))
         Assert.False(routes.TryReplace(original, SessionRouteMetadata(Summary: "stale")))
         Assert.Same(replacement, engine.FindSession("Public"))
     }

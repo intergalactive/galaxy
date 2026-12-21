@@ -489,14 +489,46 @@ public class RequestPipelineTests {
         Assert.True(session.LastActivity > initialActivity)
     }
 
+    @Fact
+    public async func SessionBindingErrorsPrecedeLookupAndQuoteMalformedIds() Task {
+        let method = "session.send"
+        let registered = []NativeContractRoute{Route(method, "session")}
+        await using let engine = Open(registered, registry -> {
+            registry.RegisterSession(method, (_, _, _) -> throw InvalidOperationException("Unexpected dispatch."))
+        })
+        using let connection = engine.OpenConnection()
+        let prefix = "a/" + String('x', 60)
+        let fullPrefix = prefix + "x"
+        let missing = "Request session.send failed with message: Missing sessionId in session.send request"
+        let malformed = InterfaceStrings.Format("SX-076",
+            []StringSlot{StringSlot("method", method), StringSlot("id", "\"a/b\"")})
+        Assert.Equal("Invalid sessionId in session.send request: \"a/b\"", malformed)
+        let cases = [](string, int32, string){
+            ("{\"mode\":\"bad\"}", -32603, missing),
+            ("{\"sessionId\":4}", -32603, missing),
+            ("{\"sessionId\":\"absent\"}", -32603, "Request session.send failed with message: Session not found for sessionId: absent"),
+            ("{\"sessionId\":\"a\\u002fb\",\"mode\":\"bad\"}", -32602, malformed),
+            ("{\"sessionId\":\"\"}", -32602, "Invalid sessionId in session.send request: \"\""),
+            ("{\"sessionId\":\"a/\\\"\\\\\\n\"}", -32602, "Invalid sessionId in session.send request: \"a/\\\"\\\\\\n\""),
+            ("{\"sessionId\":\"$prefix\"}", -32602, "Invalid sessionId in session.send request: \"$prefix\""),
+            ("{\"sessionId\":\"${fullPrefix}tail\"}", -32602, "Invalid sessionId in session.send request: \"$fullPrefix…\""),
+            ("{\"sessionId\":\"$prefix\\ntail\"}", -32602, "Invalid sessionId in session.send request: \"$prefix…\"")
+        }
+        let requests = [cases.Length]string
+        for i in 0 ... cases.Length { requests[i] = RequestBody(i.ToString(), method, cases[i].Item1) }
+        let replies = await PlayAsync(connection, requests)
+        for i in 0 ... cases.Length { Error(replies[i], i.ToString(), cases[i].Item2, cases[i].Item3) }
+    }
+
     @Theory
     @InlineData(true, "{\"sessionId\":\"public\",\"mode\":\"x\"}", -32602,
         "Invalid send mode 'x'. Supported values are: enqueue, immediate, interrupt.")
     @InlineData(false, "{\"sessionId\":\"public\",\"mode\":\"x\"}", -32601, "Unhandled method session.send")
-    @InlineData(true, "{\"mode\":\"x\"}", -32601, "Unhandled method session.send")
+    @InlineData(true, "{\"mode\":\"x\"}", -32603, "Request session.send failed with message: Missing sessionId in session.send request")
+    @InlineData(false, "{\"sessionId\":\"a/b\"}", -32602, "Invalid sessionId in session.send request: \"a/b\"")
     @InlineData(false, "{\"sessionId\":\"public\"}", -32601, "Unhandled method session.send")
     @InlineData(false, "{\"sessionId\":\"absent\"}", -32601, "Unhandled method session.send")
-    public async func OwnerOnlyPreparationErrorsAreVisibleOnlyToTheSessionOwner(isOwner bool, args string, code int32, message string) Task {
+    public async func OwnerOnlyBindingValidationPrecedesOwnershipButModeValidationDoesNot(isOwner bool, args string, code int32, message string) Task {
         var calls = 0
         var preparations = 0
         let hooks = RequestPipelineHooks{OnSessionPreparation: () -> { preparations++ }}
@@ -517,7 +549,7 @@ public class RequestPipelineTests {
         let caller = if isOwner { owner } else { other }
         let replies = await PlayAsync(caller, []string{RequestBody("1", "session.send", args)})
         Error(Assert.Single[JsonElement](replies), "1", code, message)
-        Assert.Equal(if code == -32602 { 1 } else { 0 }, preparations)
+        Assert.Equal(if isOwner && code == -32602 { 1 } else { 0 }, preparations)
         Assert.Equal(0, calls)
         Assert.Equal(initialActivity, session.LastActivity)
     }

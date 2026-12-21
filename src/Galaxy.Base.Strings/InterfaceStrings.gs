@@ -239,7 +239,9 @@ public shared class InterfaceStrings {
             "No result available",
             "Agent <label>. <status_text>"
         }, "", []SlotBinding{SlotBinding("label", "label"), SlotBinding("n", "n"),
-            SlotBinding("status_text", "status_text"), SlotBinding("timeout", "timeout")})
+            SlotBinding("status_text", "status_text"), SlotBinding("timeout", "timeout")}),
+        StringEntry("SX-076", "Invalid sessionId in <method> request: <id>", "",
+            []SlotBinding{SlotBinding("method", "method"), SlotBinding("id", "id")})
     }
     private let lineAliases Dictionary[string, StringEntry] = Dictionary[string, StringEntry](StringComparer.Ordinal)
     private let byId Dictionary[string, StringEntry] = Build()

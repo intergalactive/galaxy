@@ -14,13 +14,18 @@ answers needed to settle already-admitted work.
 - Public and native IDs are ordinal, case-sensitive ASCII path segments. Create
   allocates a lowercase UUIDv4 for an absent, null, or empty ID; lookup never
   normalizes or generates an ID. A new root must match its public and native
-  IDs. An explicitly aliased registration keeps both IDs.
+  IDs. An explicitly aliased registration keeps both IDs. General requests
+  validate the ID immediately after checking its presence and type, before any
+  lookup. Malformed strings use invalid params with a bounded JSON literal;
+  valid inactive IDs take the unknown-session path.
 - The engine owns both directions of the routing registry. Its existing
   transaction gate coordinates route mutation with attachment changes; the map
   uses the recursive-read lock from [ADR-0015](0015-concurrency-patterns-p6-to-p10.md).
   Map guards are synchronous and never span a host callback or an await.
-  Async work carries a registry key and checks it at the point of mutation.
-  Updating a retained route descriptor keeps that key. Disposal reserves both
+  Each insertion takes the next process-wide, non-wrapping registry generation.
+  This is the only generation. Reattaching to a live route or updating its
+  descriptor keeps its generation. Async work carries the public ID and
+  generation and does nothing if the key no longer matches. Disposal reserves both
   IDs until teardown and registration admissions finish. A canceled open that
   has not published releases both IDs immediately.
 - Lifecycle locks are pinned by route registrations and by active or waiting
@@ -56,10 +61,9 @@ could prevent the very callback or tool response that a resume is waiting for.
 
 The registry key is available to the event core and cleanup consumers, and the
 session state lock supplies the bounded write path. Lifecycle RPC handlers can
-use the ID helpers and lifecycle operation API as they are registered. Until
-those handlers supply lifecycle metadata, the optional generation and route
-generation fields have no default policy; neither substitutes for the
-registry key.
+use the ID helpers and lifecycle operation API as they are registered. A cold
+resume inserts a new route and takes a fresh generation; a warm resume keeps
+the current one.
 
 ## Open Items
 

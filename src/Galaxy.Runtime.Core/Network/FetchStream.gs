@@ -16,7 +16,11 @@ internal sealed class FetchStream(url Uri, response HttpResponseMessage, body St
     private var clock TimeProvider = TimeProvider.System
     private var deadline CancellationTokenSource? = nil
     private var lifetime CancellationTokenSource? = nil
+    private var lifetimeToken CancellationToken
+    private var deadlineToken CancellationToken
     private var original CancellationToken
+    private var shutdown CancellationToken
+    private var untrack Action[FetchStream]? = nil
     private var registration FetchCancellation.Registration? = nil
     private var readMs int32 = 700000
     private var limit int64? = nil
@@ -25,11 +29,16 @@ internal sealed class FetchStream(url Uri, response HttpResponseMessage, body St
     private var disposed int32 = 0
 
     internal func SetLifetime(clock TimeProvider, deadline CancellationTokenSource, lifetime CancellationTokenSource,
-                              original CancellationToken, registration FetchCancellation.Registration?, readMs int32, limit int64?) {
+                              original CancellationToken, shutdown CancellationToken, registration FetchCancellation.Registration?,
+                              readMs int32, limit int64?, untrack Action[FetchStream]) {
         this.clock = clock
         this.deadline = deadline
         this.lifetime = lifetime
+        lifetimeToken = lifetime.Token
+        deadlineToken = deadline.Token
         this.original = original
+        this.shutdown = shutdown
+        this.untrack = untrack
         this.registration = registration
         this.readMs = readMs
         this.limit = limit
@@ -41,7 +50,7 @@ internal sealed class FetchStream(url Uri, response HttpResponseMessage, body St
             throw InvalidOperationException("Only one HTTP body read may be pending.")
         }
         using let idle = CancellationTokenSource(TimeSpan.FromMilliseconds(readMs), clock)
-        using let linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime!!.Token, idle.Token, cancellation)
+        using let linked = CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken, idle.Token, cancellation)
         try {
             let pending = body.ReadAsync(buffer, linked.Token)
             let count = await pending.ConfigureAwait(false)
@@ -52,8 +61,9 @@ internal sealed class FetchStream(url Uri, response HttpResponseMessage, body St
         } catch (error Exception) {
             Dispose()
             if error is OperationCanceledException && !original.IsCancellationRequested &&
-                !cancellation.IsCancellationRequested && registration?.Token.IsCancellationRequested != true &&
-                (idle.IsCancellationRequested || deadline!!.IsCancellationRequested) {
+                !shutdown.IsCancellationRequested && !cancellation.IsCancellationRequested &&
+                registration?.Token.IsCancellationRequested != true &&
+                (idle.IsCancellationRequested || deadlineToken.IsCancellationRequested) {
                 throw TimeoutException("HTTP response body deadline expired.", error)
             }
             rethrow
@@ -70,6 +80,7 @@ internal sealed class FetchStream(url Uri, response HttpResponseMessage, body St
             lifetime?.Dispose()
             deadline?.Dispose()
             registration?.Dispose()
+            untrack?.Invoke(this)
         }
     }
 

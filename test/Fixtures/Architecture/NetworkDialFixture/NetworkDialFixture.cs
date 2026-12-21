@@ -1,6 +1,8 @@
 using System;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
+using System.Threading.Tasks;
 
 public static class NetworkDialFixture
 {
@@ -13,4 +15,16 @@ public static class NetworkDialFixture
     public static T GenericConstructor<T>() where T : new() => new T();
 
     public static object HarmlessActivator() => Activator.CreateInstance<object>();
+
+    public static object TypedActivator() => Activator.CreateInstance(typeof(TcpClient), new object[] { AddressFamily.InterNetwork })!;
+
+    public static UdpClient UdpConstructor() => new UdpClient();
+
+    public static void UdpConnect(UdpClient client, IPEndPoint endpoint) => client.Connect(endpoint);
+
+    public static int UdpSend(UdpClient client, byte[] bytes) => client.Send(bytes, bytes.Length);
+
+    public static Task<int> UdpSendAsync(UdpClient client, byte[] bytes) => client.SendAsync(bytes, bytes.Length);
+
+    public static int SocketSend(Socket socket, byte[] bytes) => socket.Send(bytes);
 }

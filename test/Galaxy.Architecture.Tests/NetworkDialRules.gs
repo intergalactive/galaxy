@@ -25,6 +25,12 @@ public class NetworkDialRules {
     @InlineData("DirectDns", "System.Net.Dns::GetHostAddresses")
     @InlineData("GenericActivator", "System.Activator::CreateInstance")
     @InlineData("GenericConstructor", "System.Activator::CreateInstance")
+    @InlineData("TypedActivator", "System.Activator::CreateInstance")
+    @InlineData("UdpConstructor", "System.Net.Sockets.UdpClient::.ctor")
+    @InlineData("UdpConnect", "System.Net.Sockets.UdpClient::Connect")
+    @InlineData("UdpSend", "System.Net.Sockets.UdpClient::Send(")
+    @InlineData("UdpSendAsync", "System.Net.Sockets.UdpClient::SendAsync")
+    @InlineData("SocketSend", "System.Net.Sockets.Socket::Send(")
     public func RejectsDialingOutsideAnAdapter(method string, target string) {
         using let image = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "NetworkDialFixture.dll"))
         let violations = Check(image)
@@ -76,17 +82,19 @@ public class NetworkDialRules {
         if call.DeclaringType == "System.Activator" {
             let result = info.ProducedType?.Name ?? ""
             // Open generic construction (including new T()) can construct a dialer at any call site.
-            return name == "CreateInstance" && (result.StartsWith('!') || IsActivatedDialer(result))
+            return name == "CreateInstance" && (result.StartsWith('!') || IsActivatedDialer(result) ||
+                (info.PopCount > 0 && info.ParameterFromTop(info.PopCount - 1)?.Name == "System.Type"))
         }
         return switch call.DeclaringType {
             case "System.Net.Http.HttpClient" or "System.Net.Http.HttpMessageInvoker" or
                 "System.Net.Http.SocketsHttpHandler" or "System.Net.Http.HttpClientHandler":
                 name == ".ctor" || name.StartsWith("Send", StringComparison.Ordinal) ||
                 name.StartsWith("Get", StringComparison.Ordinal) || name.EndsWith("Async", StringComparison.Ordinal)
-            case "System.Net.Sockets.Socket" or "System.Net.Sockets.TcpClient" or "System.Net.Sockets.SocketTaskExtensions" or
-                "System.Net.WebSockets.ClientWebSocket":
+            case "System.Net.Sockets.Socket" or "System.Net.Sockets.SocketTaskExtensions" or "System.Net.Sockets.UdpClient":
                 name == ".ctor" || name.StartsWith("Connect", StringComparison.Ordinal) ||
-                name.StartsWith("SendTo", StringComparison.Ordinal)
+                name.StartsWith("Send", StringComparison.Ordinal)
+            case "System.Net.Sockets.TcpClient" or "System.Net.WebSockets.ClientWebSocket":
+                name == ".ctor" || name.StartsWith("Connect", StringComparison.Ordinal)
             case "System.Net.Dns": true
             default: false
         }
@@ -96,5 +104,5 @@ public class NetworkDialRules {
         name == "System.Net.Http.HttpClient" || name == "System.Net.Http.HttpMessageInvoker" ||
         name == "System.Net.Http.SocketsHttpHandler" || name == "System.Net.Http.HttpClientHandler" ||
         name == "System.Net.Sockets.Socket" || name == "System.Net.Sockets.TcpClient" ||
-        name == "System.Net.WebSockets.ClientWebSocket"
+        name == "System.Net.Sockets.UdpClient" || name == "System.Net.WebSockets.ClientWebSocket"
 }

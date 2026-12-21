@@ -131,45 +131,68 @@ public class FetchTests {
     }
 
     @Theory
-    @InlineData(307, false)
-    @InlineData(308, true)
-    @InlineData(303, false)
-    public async func CrossOriginRedirectFiltersHeadersAndOnlyReplaysBodiesByOptIn(status int32, allowReplay bool) Task {
+    @InlineData(307, false, false)
+    @InlineData(308, true, false)
+    @InlineData(303, false, false)
+    @InlineData(307, false, true)
+    public async func RedirectFiltersHeadersAcrossOriginsAndOnlyReplaysBodiesByOptIn(status int32, allowReplay bool, sameOrigin bool) Task {
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
         let token = watchdog.Token
         using let first = Listen()
         using let second = Listen()
-        let redirect = "HTTP/1.1 $status Redirect\r\nLocation: ${LocalUrl(second).AbsoluteUri}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        let location = if sameOrigin { "/next" } else { "http://${second.LocalEndpoint}/next" }
+        let redirect = "HTTP/1.1 $status Redirect\r\nLocation: $location\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         let observed = List[string]()
-        let source = ServeAsync(first, []string{redirect}, token, observe: lines -> observed.AddRange(lines), expectedBody: "payload")
+        let forwarded = List[string]()
+        let source = if sameOrigin {
+            ServeAsync(first, []string{redirect, Ok}, token, observe: lines -> {
+                if observed.Count == 0 { observed.AddRange(lines) } else { forwarded.AddRange(lines) }
+            }, expectedBody: "payload")
+        } else {
+            ServeAsync(first, []string{redirect}, token, observe: lines -> observed.AddRange(lines), expectedBody: "payload")
+        }
         using let fetch = EngineFetch(LaunchConfiguration(offline: true), TimeProvider.System, _ -> nil, _ -> {})
-        let request = FetchRequest(LocalUrl(first))
+        let request = FetchRequest(Uri("http://${first.LocalEndpoint}/"))
         request.Method = HttpMethod.Post
         request.Body = Encoding.ASCII.GetBytes("payload").AsMemory()
         request.AllowCrossOriginBodyReplay = allowReplay
-        request.Headers = []FetchHeader{FetchHeader("Accept", "text/plain"),
-            FetchHeader("X-Api-Key", "fixture-key"), FetchHeader("Authorization", "Bearer fixture-token"),
-            FetchHeader("Cookie", "fixture=yes"), FetchHeader("X-Tabbed", "one\ttwo")}
-        if status == 307 {
+        let privateHeaders = []FetchHeader{FetchHeader("X-Api-Key", "fixture-key"),
+            FetchHeader("Authorization", "Bearer fixture-token"), FetchHeader("Cookie", "fixture=yes"),
+            FetchHeader("X-Tabbed", "one\ttwo"), FetchHeader("Host", "fixture.invalid")}
+        let headers = List[FetchHeader](privateHeaders)
+        headers.Add(FetchHeader("Accept", "text/plain"))
+        headers.Add(FetchHeader("Accept-Language", "en"))
+        headers.Add(FetchHeader("Accept-Encoding", "identity"))
+        request.Headers = headers.ToArray()
+        if status == 307 && !sameOrigin {
             let failure = await Assert.ThrowsAsync[HttpRequestException](() -> fetch.OpenAsync(request, token))
             Assert.Contains("cannot replay a body", failure.Message)
             Assert.False(second.Pending())
         } else {
-            let forwarded = List[string]()
-            let destination = ServeAsync(second, []string{Ok}, token, observe: lines -> forwarded.AddRange(lines),
-                expectedBody: if allowReplay { "payload" } else { nil })
+            let replayed = allowReplay || sameOrigin
+            let destination = if sameOrigin { source } else {
+                ServeAsync(second, []string{Ok}, token, observe: lines -> forwarded.AddRange(lines),
+                    expectedBody: if replayed { "payload" } else { nil })
+            }
             let response = await fetch.SendAsync(request, token)
             Assert.Equal(200, response.Status)
             await destination
-            Assert.StartsWith(if allowReplay { "POST " } else { "GET " }, forwarded[0])
+            Assert.StartsWith(if replayed { "POST " } else { "GET " }, forwarded[0])
             Assert.Contains("Accept: text/plain", forwarded)
-            Assert.DoesNotContain(forwarded, line -> line.Contains("fixture-") || line.Contains("fixture=yes") ||
-                line.StartsWith("X-Tabbed:", StringComparison.OrdinalIgnoreCase))
-            if !allowReplay { Assert.DoesNotContain(forwarded, line -> line.StartsWith("Content-Length:")) }
+            Assert.Contains("Accept-Language: en", forwarded)
+            Assert.Contains("Accept-Encoding: identity", forwarded)
+            for header in privateHeaders {
+                let expected = "${header.Name}: ${header.Value}"
+                if sameOrigin { Assert.Contains(expected, forwarded) }
+                else {
+                    if header.Name == "Host" { Assert.Contains("Host: ${second.LocalEndpoint}", forwarded) }
+                    else { Assert.DoesNotContain(forwarded, line -> line.StartsWith("${header.Name}:", StringComparison.OrdinalIgnoreCase)) }
+                }
+            }
+            if !replayed { Assert.DoesNotContain(forwarded, line -> line.StartsWith("Content-Length:")) }
         }
         await source
-        Assert.Contains("X-Api-Key: fixture-key", observed)
-        Assert.Contains("X-Tabbed: one\ttwo", observed)
+        for header in privateHeaders { Assert.Contains("${header.Name}: ${header.Value}", observed) }
     }
 
     @Theory
@@ -227,6 +250,123 @@ public class FetchTests {
             release.TrySetResult()
             await server
         }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func DisposingFetchCancelsHeaderWaitAndClosesOpenResponses(openBody bool) Task {
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        let token = watchdog.Token
+        using let listener = Listen()
+        let received = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let server = ObserveShutdownAsync(listener, received, openBody, token)
+        using let fetch = EngineFetch(LaunchConfiguration(offline: true), TimeProvider.System, _ -> nil, _ -> {})
+        let request = FetchRequest(Uri("http://${listener.LocalEndpoint}/"))
+        request.DisableConnectionReuse = openBody
+        let opening = fetch.OpenAsync(request, CancellationToken.None)
+        await received.Task.WaitAsync(token)
+        if openBody {
+            using let response = await opening.WaitAsync(token)
+            fetch.Dispose()
+            let _ = await Assert.ThrowsAsync[ObjectDisposedException](() ->
+                response.ReadAsync(([1]uint8).AsMemory(), token).AsTask())
+        } else {
+            Assert.False(opening.IsCompleted)
+            fetch.Dispose()
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> opening.WaitAsync(token))
+            Assert.True(opening.IsCanceled)
+        }
+        await server
+    }
+
+    @Theory
+    @InlineData(false, 0, 0)
+    @InlineData(true, 0, 0)
+    @InlineData(false, 2, 2)
+    @InlineData(true, 2, 2)
+    @InlineData(false, 8193, 8192)
+    @InlineData(true, 8193, 8192)
+    public async func BodyLimitAllowsExactSizeAndClosesOversizeResponses(buffered bool, size int32, limit int32) Task {
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        let token = watchdog.Token
+        using let listener = Listen()
+        let oversized = size > limit
+        let payload = String('x', size)
+        let length = if oversized { size + 1 } else { size }
+        let reply = "HTTP/1.1 200 OK\r\nContent-Length: $length\r\nConnection: close\r\n\r\n$payload"
+        let server = if oversized { ServeOversizeAsync(listener, reply, token) } else { ServeAsync(listener, []string{reply}, token) }
+        using let fetch = EngineFetch(LaunchConfiguration(offline: true), TimeProvider.System, _ -> nil, _ -> {})
+        let url = Uri("http://${listener.LocalEndpoint}/")
+        let request = FetchRequest(url)
+        request.BodyLimitBytes = int64(limit)
+        request.RequestId = 12L
+        if buffered {
+            if oversized {
+                let failure = await Assert.ThrowsAsync[HttpRequestException](() -> fetch.SendAsync(request, token))
+                Assert.Contains("body limit exceeded", failure.Message)
+            } else {
+                let response = await fetch.SendAsync(request, token)
+                Assert.Equal(payload, Encoding.ASCII.GetString(response.Body))
+            }
+        } else {
+            using let response = await fetch.OpenAsync(request, token)
+            let bytes = [8192]uint8
+            using let body = MemoryStream()
+            if oversized {
+                let failure = await Assert.ThrowsAsync[HttpRequestException](() -> ReadBodyAsync(response, body, bytes, token))
+                Assert.Contains("body limit exceeded", failure.Message)
+                Assert.True(body.Length > 0)
+                let _ = await Assert.ThrowsAsync[ObjectDisposedException](() -> response.ReadAsync(bytes.AsMemory(), token).AsTask())
+                // Reuse the id before the caller disposes the stream.
+                await AssertRequestIdReleasedAsync(fetch, url, token)
+            } else {
+                await ReadBodyAsync(response, body, bytes, token)
+                Assert.Equal(payload, Encoding.ASCII.GetString(body.ToArray()))
+            }
+        }
+        if buffered && oversized { await AssertRequestIdReleasedAsync(fetch, url, token) }
+        await server
+    }
+
+    private async func ReadBodyAsync(response FetchStream, body MemoryStream, bytes []uint8, token CancellationToken) Task {
+        for {
+            let count = await response.ReadAsync(bytes.AsMemory(), token)
+            if count == 0 { return }
+            body.Write(bytes, 0, count)
+        }
+    }
+
+    private async func AssertRequestIdReleasedAsync(fetch EngineFetch, url Uri, token CancellationToken) Task {
+        let retry = FetchRequest(url)
+        retry.RequestId = 12L
+        let response = await fetch.SendAsync(retry, token)
+        Assert.Equal("ok", Encoding.ASCII.GetString(response.Body))
+    }
+
+    private async func ObserveShutdownAsync(listener TcpListener, received TaskCompletionSource, openBody bool, token CancellationToken) Task {
+        using let client = await listener.AcceptTcpClientAsync(token)
+        using let network = client.GetStream()
+        await ReplyAsync(network, if openBody { "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n" } else { "" },
+            token, nil, nil)
+        received.SetResult()
+        await AssertPeerClosedAsync(network, token)
+    }
+
+    private async func ServeOversizeAsync(listener TcpListener, response string, token CancellationToken) Task {
+        using let client = await listener.AcceptTcpClientAsync(token)
+        using let network = client.GetStream()
+        await ReplyAsync(network, response, token, nil, nil)
+        await AssertPeerClosedAsync(network, token)
+        await ServeAsync(listener, []string{Ok}, token)
+    }
+
+    private async func AssertPeerClosedAsync(network Stream, token CancellationToken) Task {
+        try {
+            let count = await network.ReadAsync(([1]uint8).AsMemory(), token)
+            Assert.Equal(0, count)
+        } catch (error IOException) when error.InnerException is SocketException socket &&
+            (socket.SocketErrorCode == SocketError.ConnectionReset || socket.SocketErrorCode == SocketError.ConnectionAborted) {}
     }
 
     @Fact

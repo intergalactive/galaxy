@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core
 
 import Galaxy.Base.Configuration
 import System
+import System.Collections.Generic
 import System.IO
 import System.Linq
 import System.Net
@@ -44,6 +45,11 @@ internal sealed class EngineFetch : IDisposable {
     private let dialer FetchDialer
     private let pool FetchClientPool
     private let pending FetchCancellation = FetchCancellation()
+    private let gate object = Object()
+    private let stopping CancellationTokenSource = CancellationTokenSource()
+    private let shutdown CancellationToken
+    private let activeResponses HashSet[FetchStream] = HashSet[FetchStream]()
+    private var closed bool = false
 
     internal init(launch LaunchConfiguration, clock TimeProvider, read Func[string, string?], warn Action[string],
                   resolve Func[string, CancellationToken, Task[[]IPAddress]]? = nil,
@@ -54,11 +60,33 @@ internal sealed class EngineFetch : IDisposable {
         proxyMode = launch.ProxyMode
         proxyEnvironment = FetchProxyEnvironment.Capture(read)
         this.proxyResolver = proxyResolver
+        shutdown = stopping.Token
         dialer = FetchDialer(Admission, FetchTrustRoots(read, warn), resolve, dial)
         pool = FetchClientPool(dialer.Build)
     }
 
-    public func Dispose() -> pool.Dispose()
+    public func Dispose() {
+        var responses []FetchStream
+        lock gate {
+            if closed { return }
+            closed = true
+            responses = activeResponses.ToArray()
+            activeResponses.Clear()
+        }
+        try { stopping.Cancel() }
+        finally {
+            try {
+                for response in responses { response.Dispose() }
+            } finally {
+                pool.Dispose()
+                stopping.Dispose()
+            }
+        }
+    }
+
+    private func Untrack(response FetchStream) {
+        lock gate { let _ = activeResponses.Remove(response) }
+    }
 
     internal func CancelAsync(requestId int64) Task -> pending.CancelAsync(requestId)
 
@@ -91,16 +119,29 @@ internal sealed class EngineFetch : IDisposable {
                 CancellationTokenSource(TimeSpan.FromMilliseconds(total), clock)
             } else { CancellationTokenSource() }
             deadline = timer
-            let linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, timer.Token,
-                registration?.Token ?? CancellationToken.None)
+            var linked CancellationTokenSource
+            lock gate {
+                ObjectDisposedException.ThrowIf(closed, this)
+                linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, timer.Token,
+                    registration?.Token ?? CancellationToken.None, shutdown)
+            }
             lifetime = linked
             let pending = SendHopsAsync(request, headers, linked.Token)
             let response = await pending.ConfigureAwait(false)
-            response.SetLifetime(clock, timer, linked, cancellation, registration, request.ReadTimeoutMs, request.BodyLimitBytes)
+            response.SetLifetime(clock, timer, linked, cancellation, shutdown, registration, request.ReadTimeoutMs,
+                request.BodyLimitBytes, Untrack)
             transferred = true
-            return response
+            lock gate {
+                if !closed {
+                    let _ = activeResponses.Add(response)
+                    return response
+                }
+            }
+            response.Dispose()
+            throw OperationCanceledException(shutdown)
         } catch (error Exception) {
             if error is OperationCanceledException && !cancellation.IsCancellationRequested &&
+                !shutdown.IsCancellationRequested &&
                 registration?.Token.IsCancellationRequested != true &&
                 (deadline?.IsCancellationRequested == true || error.InnerException is TimeoutException) {
                 throw TimeoutException("HTTP request deadline expired.", error)

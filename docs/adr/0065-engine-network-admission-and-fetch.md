@@ -32,7 +32,9 @@ redirects, reconnects, and alternate transports outside that policy.
   different host.
 - Fetch leases clients from a 64-entry LRU. Handler construction performs no
   network work and runs once per key under the cache lock. Eviction retires
-  the client without interrupting an active response. Connections retire
+  the client without interrupting an active response. Engine shutdown
+  cancels requests and closes open responses, including on retired or
+  exclusive clients. Connections retire
   from reuse after two minutes, so even a busy pool resolves again. DNS
   queries preserve the terminal root label independently
   of allowlist normalization. Body reads use the engine clock for idle
@@ -59,7 +61,8 @@ redirects, reconnects, and alternate transports outside that policy.
 - Enforce adapter boundaries with a compiled-IL architecture test, not a
   source analyzer that does not run for the product compiler. Scan actual call
   sites, including generated state machines, and exercise the rule against
-  unapproved constructors, DNS calls, and generic activation. Only the
+  unapproved constructors, DNS calls, UDP sends, and generic or `Type`-based
+  activation. Only the
   dial adapter can call its raw DNS and socket helpers. The narrowly listed
   pre-existing SDK runtime-transport, inbound listener, and test-hook
   adapters are not engine egress. Where the separate async-discipline test

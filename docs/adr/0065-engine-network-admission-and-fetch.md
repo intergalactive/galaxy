@@ -43,11 +43,17 @@ redirects, reconnects, and alternate transports outside that policy.
   `SSL_CERT_FILE` or `SSL_CERT_DIR` replaces platform roots; extra roots
   otherwise supplement them. Reject the emSign G3 key by SPKI SHA-256 whether
   the platform or configured bundle trusts it. Do not select client
-  certificates. Chain building does not fetch AIA or revocation material
-  outside the engine gate. Offline startup refuses UNC/device paths and,
-  on Windows, mapped network drives and reparse points before opening a
-  bundle or enumerating its directory. Refusal warns and never restores
-  platform roots when a replacement is configured. The startup
+  certificates. Platform and custom-root trust checks use only cached
+  revocation evidence and any stapled response exposed by the TLS backend.
+  Known revocation fails the connection; missing or stale evidence does
+  not. Neither check requests CRL, OCSP, or issuer downloads, regardless
+  of engine mode. On macOS, [managed `Offline` enables network retrieval][apple-chain],
+  so the managed chain disables downloads and revocation and an Apple
+  Security policy checks the accepted path with network access disabled.
+  Offline admission governs connections the runtime opens, not file reads.
+  Startup reads configured bundle files and directories as supplied, even
+  on network filesystems. Load failures warn without restoring platform
+  roots when a replacement is configured. The startup
   directory-scan rule permits only the trust loader's nonrecursive
   enumeration of explicitly configured CA directories.
 - Enforce adapter boundaries with a compiled-IL architecture test, not a
@@ -77,24 +83,10 @@ TLS tests use a local CA and loopback server without mutating platform trust
 stores. An isolated platform chain policy trusts the peer in a live TLS
 handshake; an unrelated replacement bundle rejects the same peer. The real
 public emSign root and a live local chain exercise the distrust rule.
+On macOS, the managed TLS callback supplies certificates, not the peer's
+native trust object or its stapled response. The separate cache-only
+evaluation therefore uses evidence available to the OS trust service.
+The host cannot change the network policy of the TLS backend's private
+peer trust object before the backend reads the certificates.
 
-## Open items
-
-- **Offline trust paths:** The trust configuration does not define whether
-  remote bundle paths are allowed, how to treat filesystem aliases or
-  network mounts, or whether the host allowlist should apply to filesystem
-  access. Explicit UNC/device paths, mapped Windows drives, and Windows
-  reparse points are refused offline. On Windows, `Path.GetFullPath` can
-  touch the filesystem during short-name expansion before those checks.
-  Directory enumeration and bundle import then reopen a checked path by
-  name, so it can resolve differently between the check and the open.
-  Either can still reach SMB. Ordinary paths on network-mounted filesystems
-  are also not guaranteed local. Tracked in
-  [intergalactive/galaxy#255](https://github.com/intergalactive/galaxy/issues/255).
-- **Shared-fetch revocation:** The TLS contract calls for native-app
-  revocation behavior but does not define cache-only checks, treatment of
-  missing/stale evidence, or how CRL, OCSP, and AIA retrieval is admitted.
-  The sandbox proxy's revocation rules do not cover shared fetch. Until an
-  admitted retrieval path and evidence policy exist, both the platform and
-  custom-root chains use `NoCheck` online and offline; AIA downloads are
-  disabled. This is a known gap, not equivalent to native-app revocation.
+[apple-chain]: https://github.com/dotnet/runtime/blob/v11.0.1/src/libraries/System.Security.Cryptography/src/System/Security/Cryptography/X509Certificates/ChainPal.Apple.cs#L628-L648

@@ -54,7 +54,7 @@ internal sealed class EngineFetch : IDisposable {
         proxyMode = launch.ProxyMode
         proxyEnvironment = FetchProxyEnvironment.Capture(read)
         this.proxyResolver = proxyResolver
-        dialer = FetchDialer(Admission, FetchTrustRoots(read, warn, offline: launch.Offline), resolve, dial)
+        dialer = FetchDialer(Admission, FetchTrustRoots(read, warn), resolve, dial)
         pool = FetchClientPool(dialer.Build)
     }
 

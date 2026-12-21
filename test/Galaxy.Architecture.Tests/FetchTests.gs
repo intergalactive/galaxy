@@ -22,6 +22,24 @@ public class FetchTests {
     private const Ok string = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
 
     @Fact
+    public func RevocationPolicyDoesNotDownloadOrIgnoreKnownRevocation() {
+        let trust = FetchTrustRoots(_ -> nil, _ -> {})
+        let options = SslClientAuthenticationOptions()
+        trust.Configure(options)
+        let policy = options.CertificateChainPolicy!!
+        Assert.True(policy.DisableCertificateDownloads)
+        Assert.Equal(if OperatingSystem.IsMacOS() { X509RevocationMode.NoCheck } else { X509RevocationMode.Offline },
+            policy.RevocationMode)
+        Assert.Equal(X509VerificationFlags.IgnoreEndRevocationUnknown | X509VerificationFlags.IgnoreCertificateAuthorityRevocationUnknown |
+            X509VerificationFlags.IgnoreRootRevocationUnknown, policy.VerificationFlags)
+        let unknown = X509ChainStatusFlags.RevocationStatusUnknown | X509ChainStatusFlags.OfflineRevocation
+        Assert.False(trust.HasKnownRevocation([]X509ChainStatus{X509ChainStatus{Status: unknown}}))
+        Assert.True(trust.HasKnownRevocation([]X509ChainStatus{
+            X509ChainStatus{Status: unknown}, X509ChainStatus{Status: unknown | X509ChainStatusFlags.Revoked}
+        }))
+    }
+
+    @Fact
     public async func OfflineGatesRequestsRedirectsAndRedialsBeforeResolutionOrProxy() Task {
         let launch = LaunchConfiguration(offline: true, proxyMode: ProxyMode.Ambient)
         let url = Uri("https://remote.invalid/resource")
@@ -279,15 +297,6 @@ public class FetchTests {
                 Assert.False(listener.Pending())
             }
             await AssertDowngradesNeverDialAsync(certificate, path, watchdog.Token)
-            if !OperatingSystem.IsWindows() {
-                let warnings = List[string]()
-                let remoteLikePath = "/$path"
-                let remote = FetchTrustRoots(name -> if name == "SSL_CERT_FILE" { remoteLikePath }
-                    else if name == "SSL_CERT_DIR" { "/${Path.GetDirectoryName(path)}" } else { nil },
-                    warnings.Add, offline: true)
-                Assert.Equal([]string{"SSL_CERT_FILE", "SSL_CERT_DIR"}, warnings.ToArray())
-                await ProbeIsolatedTrustAsync(remote, root, certificate, false, watchdog.Token)
-            }
             let unrelated = CertificateRequest("CN=Unrelated Root", leafKey, HashAlgorithmName.SHA256)
             using let unrelatedRoot = unrelated.CreateSelfSigned(now.AddDays(-1), now.AddDays(2))
             File.WriteAllText(path, unrelatedRoot.ExportCertificatePem())

@@ -13,11 +13,9 @@ internal sealed class FetchTrustRoots {
     private let replaceSystem bool
     private let roots List[[]uint8] = List[[]uint8]()
     private let denied string
-    private let offline bool
 
-    internal init(read Func[string, string?], warn Action[string], denied string = EmSignG3, offline bool = false) {
+    internal init(read Func[string, string?], warn Action[string], denied string = EmSignG3) {
         this.denied = denied
-        this.offline = offline
         let directory = read("SSL_CERT_DIR")
         let file = read("SSL_CERT_FILE")
         replaceSystem = directory != nil || file != nil
@@ -34,7 +32,7 @@ internal sealed class FetchTrustRoots {
 
     private func LoadDirectory(path string, paths HashSet[string], certificates HashSet[string], warn Action[string]) {
         try {
-            let entries = Directory.GetFiles(CheckPath(path))
+            let entries = Directory.GetFiles(path)
             Array.Sort(entries, StringComparer.Ordinal)
             for entry in entries { Load(entry, "SSL_CERT_DIR", paths, certificates, warn) }
         } catch (error Exception) when (IsLoadFailure(error)) { warn("SSL_CERT_DIR") }
@@ -43,9 +41,8 @@ internal sealed class FetchTrustRoots {
     private func Load(path string, key string, paths HashSet[string], certificates HashSet[string], warn Action[string]) {
         let bundle = X509Certificate2Collection()
         try {
-            let fullPath = CheckPath(path)
-            if !paths.Add(fullPath) { return }
-            bundle.ImportFromPemFile(fullPath)
+            if !paths.Add(path) { return }
+            bundle.ImportFromPemFile(path)
             if bundle.Count == 0 { warn(key) }
             for certificate X509Certificate2 in bundle {
                 if !IsDenied(certificate) && certificates.Add(certificate.GetCertHashString(HashAlgorithmName.SHA256)) {
@@ -59,28 +56,6 @@ internal sealed class FetchTrustRoots {
         }
     }
 
-    private func CheckPath(path string) string {
-        if offline && HasRemotePrefix(path) { throw IOException() }
-        let fullPath = Path.GetFullPath(path)
-        if !offline || !OperatingSystem.IsWindows() { return fullPath }
-        if HasRemotePrefix(fullPath) { throw IOException() }
-        let root = Path.GetPathRoot(fullPath)!!
-        let kind = DriveInfo(root).DriveType
-        if kind != DriveType.Fixed && kind != DriveType.Removable && kind != DriveType.CDRom && kind != DriveType.Ram {
-            throw IOException()
-        }
-        // Inspect from the drive root down; do not traverse a junction or symlink.
-        var current = root
-        for component in fullPath.Substring(root.Length).Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries) {
-            current = Path.Combine(current, component)
-            if (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0 { throw IOException() }
-        }
-        return fullPath
-    }
-
-    private func HasRemotePrefix(path string) bool ->
-        path.Length >= 2 && (path[0] == '/' || path[0] == '\\') && (path[1] == '/' || path[1] == '\\')
-
     private func IsLoadFailure(error Exception) bool ->
         error is IOException || error is UnauthorizedAccessException || error is ArgumentException ||
         error is NotSupportedException || error is CryptographicException
@@ -89,27 +64,43 @@ internal sealed class FetchTrustRoots {
         Convert.ToHexString(SHA256.HashData(certificate.PublicKey.ExportSubjectPublicKeyInfo())) == denied
 
     internal func Configure(options SslClientAuthenticationOptions) {
-        // Do not let platform chain building initiate ungated AIA downloads.
-        options.CertificateChainPolicy = X509ChainPolicy{
-            DisableCertificateDownloads: true, RevocationMode: X509RevocationMode.NoCheck
-        }
+        options.CertificateChainPolicy = NewChainPolicy()
         options.RemoteCertificateValidationCallback = Validate
     }
+
+    private func NewChainPolicy() X509ChainPolicy ->
+        X509ChainPolicy{
+            DisableCertificateDownloads: true,
+            // .NET's Apple chain backend enables network access even in Offline mode.
+            RevocationMode: if OperatingSystem.IsMacOS() { X509RevocationMode.NoCheck } else { X509RevocationMode.Offline },
+            VerificationFlags: X509VerificationFlags.IgnoreEndRevocationUnknown |
+                X509VerificationFlags.IgnoreCertificateAuthorityRevocationUnknown | X509VerificationFlags.IgnoreRootRevocationUnknown
+        }
+
+    internal func HasKnownRevocation(statuses []X509ChainStatus) bool {
+        for status in statuses {
+            if (status.Status & X509ChainStatusFlags.Revoked) != X509ChainStatusFlags.NoError { return true }
+        }
+        return false
+    }
+
+    private func CheckAcceptedChain(chain X509Chain) bool ->
+        !HasKnownRevocation(chain.ChainStatus) && (!OperatingSystem.IsMacOS() || AppleCachedRevocation.Accepts(chain))
 
     internal func Validate(sender object, certificate X509Certificate?, platform X509Chain?, errors SslPolicyErrors) bool {
         if (errors & ~SslPolicyErrors.RemoteCertificateChainErrors) != SslPolicyErrors.None ||
             certificate == nil || platform == nil { return false }
-        let leaf = X509Certificate2(certificate)
-        using let ownedLeaf = leaf
-        if IsDenied(leaf) || HasDeniedRoot(platform) { return false }
-        if !replaceSystem && errors == SslPolicyErrors.None { return true }
+        let peer = certificate as X509Certificate2
+        using let ownedLeaf = if peer == nil { X509Certificate2(certificate) } else { nil }
+        let leaf = peer ?? ownedLeaf!!
+        if IsDenied(leaf) || HasDeniedRoot(platform) || HasKnownRevocation(platform.ChainStatus) { return false }
+        if !replaceSystem && errors == SslPolicyErrors.None { return CheckAcceptedChain(platform) }
         if roots.Count == 0 { return false }
 
         using let chain = X509Chain()
-        let policy = chain.ChainPolicy
+        let policy = NewChainPolicy()
+        chain.ChainPolicy = policy
         policy.TrustMode = X509ChainTrustMode.CustomRootTrust
-        policy.DisableCertificateDownloads = true
-        policy.RevocationMode = X509RevocationMode.NoCheck
         let _ = policy.ApplicationPolicy.Add(Oid("1.3.6.1.5.5.7.3.1"))
         for element X509ChainElement in platform.ChainElements {
             let _ = policy.ExtraStore.Add(element.Certificate)
@@ -117,7 +108,7 @@ internal sealed class FetchTrustRoots {
         policy.ExtraStore.AddRange(platform.ChainPolicy.ExtraStore)
         try {
             for bytes in roots { let _ = policy.CustomTrustStore.Add(X509CertificateLoader.LoadCertificate(bytes)) }
-            return chain.Build(leaf) && !HasDeniedRoot(chain)
+            return chain.Build(leaf) && !HasDeniedRoot(chain) && CheckAcceptedChain(chain)
         } finally {
             for root X509Certificate2 in policy.CustomTrustStore { root.Dispose() }
         }

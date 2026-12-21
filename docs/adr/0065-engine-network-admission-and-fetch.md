@@ -34,7 +34,10 @@ redirects, reconnects, and alternate transports outside that policy.
   network work and runs once per key under the cache lock. Eviction retires
   the client without interrupting an active response. Engine shutdown
   cancels requests and closes open responses, including on retired or
-  exclusive clients. Connections retire
+  exclusive clients. It refuses new leases and cancels independent connect
+  attempts, checking again after DNS before dialing. Transport cleanup does
+  not wait for cancellation callbacks; engine finalization observes their
+  completion. Connections retire
   from reuse after two minutes, so even a busy pool resolves again. DNS
   queries preserve the terminal root label independently
   of allowlist normalization. Body reads use the engine clock for idle

@@ -74,14 +74,32 @@ internal sealed class FetchStream(url Uri, response HttpResponseMessage, body St
 
     public func Dispose() {
         if Interlocked.Exchange(ref disposed, 1) != 0 { return }
+        try { CloseTransport() }
+        finally { ReleaseLifetime() }
+    }
+
+    internal async func CloseForShutdownAsync(signaling Task) Task {
+        if Interlocked.Exchange(ref disposed, 1) != 0 { return }
+        try { CloseTransport() }
+        finally {
+            // Unlinking the lifetime can wait for an executing cancellation callback.
+            await signaling.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing)
+            ReleaseLifetime()
+        }
+    }
+
+    private func CloseTransport() {
         try { response.Dispose() }
         finally {
             lease.Dispose()
-            lifetime?.Dispose()
-            deadline?.Dispose()
-            registration?.Dispose()
             untrack?.Invoke(this)
         }
+    }
+
+    private func ReleaseLifetime() {
+        lifetime?.Dispose()
+        deadline?.Dispose()
+        registration?.Dispose()
     }
 
     shared {

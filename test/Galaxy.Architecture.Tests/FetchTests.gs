@@ -110,6 +110,36 @@ public class FetchTests {
         }
     }
 
+    @Fact
+    public async func ConnectionAttemptCannotDialAfterShutdownDuringDns() Task {
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        using let stopping = CancellationTokenSource()
+        let started = TaskCompletionSource[CancellationToken](TaskCreationOptions.RunContinuationsAsynchronously)
+        let dns = TaskCompletionSource[[]IPAddress](TaskCreationOptions.RunContinuationsAsynchronously)
+        var dials = 0
+        let adapter = FetchDialer(NetworkAdmission(LaunchConfiguration()), FetchTrustRoots(_ -> nil, _ -> {}),
+            (_, token) -> {
+                started.SetResult(token)
+                return dns.Task
+            }, (_, _, _) -> {
+                let _ = Interlocked.Increment(ref dials)
+                throw InvalidOperationException("Unexpected dial after shutdown.")
+            }, stopping.Token)
+        using let client = adapter.Build(FetchClientKey(nil, Timeout.InfiniteTimeSpan, TimeSpan.FromSeconds(4), TimeSpan.FromMinutes(2)))
+        using let request = HttpRequestMessage(HttpMethod.Get, "http://paused.invalid/")
+        let sending = client.SendAsync(request, watchdog.Token)
+        try {
+            let dnsToken = await started.Task.WaitAsync(watchdog.Token)
+            await stopping.CancelAsync()
+            Assert.True(dnsToken.IsCancellationRequested)
+        } finally {
+            dns.SetResult([]IPAddress{IPAddress.Loopback})
+        }
+        let failure = await Record.ExceptionAsync(() -> sending)
+        Assert.True(failure is HttpRequestException || failure is OperationCanceledException)
+        Assert.Equal(0, dials)
+    }
+
     @Theory
     @InlineData("X-Example", "value\r\nX-Injected: yes")
     @InlineData("X-Example", "value\n")
@@ -278,6 +308,45 @@ public class FetchTests {
             Assert.True(opening.IsCanceled)
         }
         await server
+    }
+
+    @Fact
+    public async func ShutdownClosesTransportBeforeProxyCallbacksFinishAndCancelsLateLease() Task {
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        let token = watchdog.Token
+        using let listener = Listen()
+        using let releaseCallback = ManualResetEventSlim()
+        let callbackStarted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let proxyStarted = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseProxy = TaskCompletionSource[FetchProxyRoute?](TaskCreationOptions.RunContinuationsAsynchronously)
+        let received = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let peerClosed = ObserveShutdownAsync(listener, received, true, token)
+        await using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
+            resolve: (_, _) -> { throw InvalidOperationException("Unexpected DNS query.") },
+            proxyResolver: (_, cancellation) -> {
+                let _ = cancellation.Register(() -> {
+                    callbackStarted.SetResult()
+                    releaseCallback.Wait(token)
+                })
+                proxyStarted.SetResult()
+                return ValueTask[FetchProxyRoute?](releaseProxy.Task)
+            })
+        using let response = await fetch.OpenAsync(FetchRequest(Uri("http://${listener.LocalEndpoint}/")), token)
+        let request = fetch.OpenAsync(FetchRequest(Uri("http://paused.invalid/")), CancellationToken.None)
+        await proxyStarted.Task.WaitAsync(token)
+        let starting = Task.Run(() -> fetch.Dispose())
+        try {
+            await callbackStarted.Task.WaitAsync(token)
+            await starting.WaitAsync(token)
+            await peerClosed
+            Assert.False(fetch.DisposeAsync().IsCompleted)
+        } finally {
+            releaseProxy.TrySetResult(nil)
+            releaseCallback.Set()
+        }
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> request.WaitAsync(token))
+        Assert.True(request.IsCanceled)
+        await fetch.DisposeAsync()
     }
 
     @Theory

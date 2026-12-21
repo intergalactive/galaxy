@@ -10,7 +10,8 @@ import System.Threading.Tasks
 
 internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRoots,
                                   resolve Func[string, CancellationToken, Task[[]IPAddress]]? = nil,
-                                  dial Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]]? = nil) {
+                                  dial Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]]? = nil,
+                                  shutdown CancellationToken = default(CancellationToken)) {
     private let pinsKey HttpRequestOptionsKey[[]IPAddress] = HttpRequestOptionsKey[[]IPAddress]("Galaxy.Fetch.Pins")
 
     internal func AttachPins(message HttpRequestMessage, addresses []IPAddress) { message.Options.Set(pinsKey, addresses) }
@@ -46,6 +47,14 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
 
     internal async func ConnectAsync(target Uri, endpoint DnsEndPoint, pins []IPAddress,
                                     cancellation CancellationToken) ValueTask[Stream] {
+        using let linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, shutdown)
+        return await ConnectWithTokenAsync(target, endpoint, pins, linked.Token).ConfigureAwait(false)
+    }
+
+    private async func ConnectWithTokenAsync(target Uri, endpoint DnsEndPoint, pins []IPAddress,
+                                            token CancellationToken) ValueTask[Stream] {
+        shutdown.ThrowIfCancellationRequested()
+        token.ThrowIfCancellationRequested()
         admission.Demand(target)
         let host = NetworkAdmission.Normalize(endpoint.Host)
         if admission.Offline && (host != NetworkAdmission.Normalize(target.IdnHost) || endpoint.Port != target.Port ||
@@ -57,8 +66,10 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
         let addresses = if pins.Length != 0 { pins }
             else if host == "localhost" { []IPAddress{IPAddress.IPv6Loopback, IPAddress.Loopback} }
             else if IPAddress.TryParse(host, out let literal) { []IPAddress{literal} }
-            else { await resolver(endpoint.Host, cancellation).ConfigureAwait(false) }
-        return await connector(addresses, endpoint.Port, cancellation).ConfigureAwait(false)
+            else { await resolver(endpoint.Host, token).ConfigureAwait(false) }
+        shutdown.ThrowIfCancellationRequested()
+        token.ThrowIfCancellationRequested()
+        return await connector(addresses, endpoint.Port, token).ConfigureAwait(false)
     }
 
     shared {

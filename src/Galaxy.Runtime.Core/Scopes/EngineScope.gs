@@ -487,10 +487,10 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     private async func CaptureFinalizationFailureAsync(finalizing Task, flushHostEvents bool) Task[ExceptionDispatchInfo?] {
         let failure = await CaptureCloseFailureAsync(finalizing).ConfigureAwait(false)
-        Fetch.Dispose()
-        if !flushHostEvents { return failure }
+        let fetchFailure = await CaptureCloseFailureAsync(Fetch.DisposeAsync().AsTask()).ConfigureAwait(false)
+        if !flushHostEvents { return failure ?? fetchFailure }
         let flushFailure = await CaptureCloseFailureAsync(ReleaseHostEventsAsync(StartHostEventsFlush())).ConfigureAwait(false)
-        return failure ?? flushFailure
+        return failure ?? fetchFailure ?? flushFailure
     }
 
     private func StartHostEventsFlush() Task {

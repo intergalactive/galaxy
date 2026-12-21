@@ -36,7 +36,7 @@ internal sealed class FetchRequest(url Uri) {
 
 internal data class FetchResponse(Url Uri, Status int32, StatusText string, Headers []FetchHeader, Body []uint8)
 
-internal sealed class EngineFetch : IDisposable {
+internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     internal let Admission NetworkAdmission
     private let clock TimeProvider
     private let proxyMode ProxyMode
@@ -49,7 +49,8 @@ internal sealed class EngineFetch : IDisposable {
     private let stopping CancellationTokenSource = CancellationTokenSource()
     private let shutdown CancellationToken
     private let activeResponses HashSet[FetchStream] = HashSet[FetchStream]()
-    private var closed bool = false
+    private let closing TaskCompletionSource[Task] = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
+    private var signaling Task = Task.CompletedTask
 
     internal init(launch LaunchConfiguration, clock TimeProvider, read Func[string, string?], warn Action[string],
                   resolve Func[string, CancellationToken, Task[[]IPAddress]]? = nil,
@@ -61,27 +62,41 @@ internal sealed class EngineFetch : IDisposable {
         proxyEnvironment = FetchProxyEnvironment.Capture(read)
         this.proxyResolver = proxyResolver
         shutdown = stopping.Token
-        dialer = FetchDialer(Admission, FetchTrustRoots(read, warn), resolve, dial)
+        dialer = FetchDialer(Admission, FetchTrustRoots(read, warn), resolve, dial, shutdown)
         pool = FetchClientPool(dialer.Build)
     }
 
     public func Dispose() {
+        let finishing = BeginClose()
+        finishing.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> { let _ = finishing.Exception })
+    }
+
+    public func DisposeAsync() ValueTask -> ValueTask(BeginClose())
+
+    private func BeginClose() Task {
         var responses []FetchStream
         lock gate {
-            if closed { return }
-            closed = true
+            if shutdown.IsCancellationRequested { return closing.Task.Unwrap() }
+            signaling = stopping.CancelAsync()
             responses = activeResponses.ToArray()
             activeResponses.Clear()
         }
-        try { stopping.Cancel() }
-        finally {
-            try {
-                for response in responses { response.Dispose() }
-            } finally {
-                pool.Dispose()
-                stopping.Dispose()
-            }
-        }
+        let finishing = FinishCloseAsync(responses, signaling)
+        closing.SetResult(finishing)
+        return finishing
+    }
+
+    private async func FinishCloseAsync(responses []FetchStream, signaling Task) Task {
+        try {
+            await Task.WhenAll(responses.Select(response -> response.CloseForShutdownAsync(signaling))
+                .Append(signaling).Append(ClosePool())).ConfigureAwait(false)
+        } finally { stopping.Dispose() }
+    }
+
+    private func ClosePool() Task {
+        try { pool.Dispose() }
+        catch (error Exception) { return Task.FromException(error) }
+        return Task.CompletedTask
     }
 
     private func Untrack(response FetchStream) {
@@ -121,7 +136,7 @@ internal sealed class EngineFetch : IDisposable {
             deadline = timer
             var linked CancellationTokenSource
             lock gate {
-                ObjectDisposedException.ThrowIf(closed, this)
+                shutdown.ThrowIfCancellationRequested()
                 linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, timer.Token,
                     registration?.Token ?? CancellationToken.None, shutdown)
             }
@@ -132,7 +147,7 @@ internal sealed class EngineFetch : IDisposable {
                 request.BodyLimitBytes, Untrack)
             transferred = true
             lock gate {
-                if !closed {
+                if !shutdown.IsCancellationRequested {
                     let _ = activeResponses.Add(response)
                     return response
                 }
@@ -231,7 +246,7 @@ internal sealed class EngineFetch : IDisposable {
     private async func SendHopAsync(key FetchClientKey, target Uri, method HttpMethod, body ReadOnlyMemory[uint8]?,
                                     headers []FetchHeader, pins []IPAddress, crossedOrigin bool, exclusive bool,
                                     cancellation CancellationToken) Task[FetchStream] {
-        let lease = pool.Rent(key, pins.Length != 0 || exclusive)
+        let lease = Rent(key, pins.Length != 0 || exclusive, cancellation)
         var response HttpResponseMessage? = nil
         var transferred = false
         try {
@@ -250,6 +265,14 @@ internal sealed class EngineFetch : IDisposable {
                 response?.Dispose()
                 lease.Dispose()
             }
+        }
+    }
+
+    private func Rent(key FetchClientKey, exclusive bool, cancellation CancellationToken) FetchClientPool.Lease {
+        lock gate {
+            shutdown.ThrowIfCancellationRequested()
+            cancellation.ThrowIfCancellationRequested()
+            return pool.Rent(key, exclusive)
         }
     }
 

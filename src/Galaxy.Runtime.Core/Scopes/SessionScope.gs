@@ -236,8 +236,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
 
     private func BeginClose(trackClose Action[Task]? = nil) {
         trackClose?.Invoke(disposal)
-        if Interlocked.Exchange(ref closing, 1) != 0 {
-            return
+        lock Engine.SessionGate {
+            if Interlocked.Exchange(ref closing, 1) != 0 { return }
         }
         let _ = registration.Unregister()
         let completion = Tasks.RequestDisposal()
@@ -255,6 +255,10 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private async func FinishCloseAsync(route SessionRoute, completion Task) Task {
         await completion.ConfigureAwait(false)
         await route.Lifetime.RetireWhenIdleAsync(CancellationToken.None).ConfigureAwait(false)
-        Engine.Routes.CompleteDisposal(route.Key)
+        try {
+            await route.Events.DrainAsync().ConfigureAwait(false)
+        } finally {
+            Engine.Routes.CompleteDisposal(route.Key)
+        }
     }
 }

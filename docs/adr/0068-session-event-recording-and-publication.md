@@ -23,15 +23,20 @@ and [owned background work](0008-executors-owned-tasks-and-async-discipline.md).
   lock. They may inspect state but must not block, emit or reenter the
   publication lock. The in-process broadcast enqueues under that lock; the
   recorded feed is separate and enqueues after the session guard is released.
-- Releasing the guard before settling the ticket makes it safe for the first
-  ready caller to publish a contiguous prefix. The publisher cancels dropped
-  reservations and does not consult the request token after recording.
-  Generation checks fence stale work. A host handoff of an already recorded
-  occurrence joins its original ticket; it does not emit a second event.
+- After releasing the guard, an emitter settles its ticket and signals a
+  single owned publication worker for that generation. The worker publishes
+  the ready prefix, skips dropped reservations, and does not inherit request
+  cancellation. Close rejects new admissions, then drains committed tickets
+  while the generation is still registered before closing the feed and
+  removing the route. A host handoff joins the original record's ticket.
 - The registry owns the publisher; each sequencer deduplicates by ID and
   hands off to that publisher. It offers durable records to the optional
-  writer first, then notifies telemetry and recorded subscribers. Subscribers
-  enqueue without executing their readers inline. The queue warning uses
+  writer first, then notifies telemetry and recorded subscribers. If opening
+  or offering to the writer fails, the affected ticket and drains covering
+  that ticket fault; the event is not fanned out or claimed as published.
+  Later tickets remain independently publishable. The durable writer owns
+  disk retry after accepting handoff. Subscribers enqueue without executing
+  their readers inline. The queue warning uses
   elapsed monotonic time and the recorded subscribers' backlog; the pending
   ticket limit is separate. A drain waits for the tickets reserved when it
   was called, not for client delivery or disk flush.
@@ -55,3 +60,8 @@ This decision does not add the persistent log, public event externalization,
 connection delivery gates, replay, or lag-aware typed subscriptions.
 The [publication architecture tests](../../test/Galaxy.Architecture.Tests/EventPublicationTests.gs)
 exercise concurrent emitters, cancellation, queue pressure and detached delivery.
+
+## Open Items
+
+- [#264](https://github.com/intergalactive/galaxy/issues/264): Define occurrence
+  identity and the result/error contract for raw host emission requests.

@@ -1,8 +1,10 @@
 package Galaxy.Architecture.Tests
 
 import Galaxy.Base.Concurrency
+import Galaxy.Base.Configuration
 import Galaxy.Base.Time
 import Galaxy.Contracts
+import Galaxy.Runtime
 import Galaxy.Runtime.Core.Events
 import System
 import System.Collections.Generic
@@ -22,7 +24,7 @@ public class EventPublicationTests {
         let key = RegistryKey.Issue("parallel")
         let writer = CapturingWriter(writeLock)
         let observed = List[int64]()
-        let core = SessionEventCore(key, writeLock, clock, () -> true,
+        using let core = SessionEventCore(key, writeLock, clock, () -> true,
             RecordedEventPublisher(writer, record -> observed.Add(record.Ordinal)))
         using let first = core.SubscribeRecorded()
         using let second = core.SubscribeRecorded()
@@ -73,7 +75,7 @@ public class EventPublicationTests {
         let clock = ManualTimeProvider()
         let key = RegistryKey.Issue("cancel")
         let writeLock = RecursiveReadWriteLock.CreateSessionLock(clock)
-        let core = SessionEventCore(key, writeLock, clock, () -> true)
+        using let core = SessionEventCore(key, writeLock, clock, () -> true)
         using let cancellation = CancellationTokenSource()
         var listenerHeldWriteGuard = false
         using let listener = core.Listen(record -> {
@@ -92,10 +94,10 @@ public class EventPublicationTests {
     public async func ReservationsAreBoundedAndDrainSnapshotsTheOrderedWork() Task {
         let clock = ManualTimeProvider()
         let diagnostics = List[int32]()
-        let sequencer = PublicationSequencer(clock, () -> true, RecordedEventPublisher(), queueWarning: queued -> diagnostics.Add(queued))
+        using let sequencer = PublicationSequencer(clock, () -> true, RecordedEventPublisher(), queueWarning: queued -> diagnostics.Add(queued))
         using let subscriber = sequencer.Subscribe()
         let tickets = List[PublicationTicket]()
-        for _ in 0 ... PublicationSequencer.PendingLimit { tickets.Add(sequencer.Reserve()) }
+        for _ in 0 ... 4096 { tickets.Add(sequencer.Reserve()) }
         Assert.Throws[InvalidOperationException](() -> { let _ = sequencer.Reserve() })
         let drain = sequencer.DrainAsync()
         let key = RegistryKey.Issue("backlog")
@@ -107,14 +109,18 @@ public class EventPublicationTests {
         // A dropped head unblocks the settled suffix without consuming a live
         // sequence value. Keep the final ticket pending to check the drain fence.
         tickets[0].Dispose()
+        await tickets[1023].Completion.Task.WaitAsync(timeout)
         Assert.Equal(1023, subscriber.Reader.Count)
         Assert.Empty(diagnostics)
         Release(tickets[1024], key, 1024, data)
+        await tickets[1024].Completion.Task.WaitAsync(timeout)
         clock.Advance(TimeSpan.FromSeconds(29))
         Release(tickets[1025], key, 1025, data)
+        await tickets[1025].Completion.Task.WaitAsync(timeout)
         Assert.Equal(1024, Assert.Single(diagnostics))
         clock.Advance(TimeSpan.FromSeconds(1))
         Release(tickets[1026], key, 1026, data)
+        await tickets[1026].Completion.Task.WaitAsync(timeout)
         Assert.Equal[int32]([]int32{1024, 1026}, diagnostics)
         for i in 1027 ... (tickets.Count - 1) { Release(tickets[i], key, i, data) }
         Assert.False(drain.IsCompleted)
@@ -125,14 +131,101 @@ public class EventPublicationTests {
         Assert.Equal[int64](Enumerable.Range(1, tickets.Count - 1).Select(i -> int64(i)), ReadSequences(subscriber))
         Assert.False(sequencer.DrainAsync().IsCompleted)
         later.Release(RecordedSessionEvent(key, int64(tickets.Count), SessionEventEnvelope{Id: "1", Data: data}, later))
+        await later.Completion.Task.WaitAsync(timeout)
         Assert.False(subscriber.Reader.TryRead(out _))
+    }
+
+    @Fact
+    public async func ClosingRouteDrainsAnAdmittedRecordBeforeClosingItsFeed() Task {
+        await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory))
+        await using let session = engine.OpenSession(CancellationToken.None, publicId: "close-publication")
+        let route = session.Route!!
+        using let subscriber = route.Events.SubscribeRecorded()
+        using let release = ManualResetEventSlim(false)
+        let recorded = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let listener = route.Events.Listen(_ -> {
+            recorded.SetResult()
+            release.Wait()
+        })
+        let data = JsonElement.Parse("{\"infoType\":\"test\",\"message\":\"close\"}")
+        let emission = Task.Run[RecordedSessionEvent](() ->
+            route.Events.EmitAsync(route.Key.Id, "session.info", data, false, nil, CancellationToken.None))
+        try {
+            await recorded.Task.WaitAsync(timeout)
+            session.Dispose()
+            Assert.False(engine.Routes.IsCurrent(route.Key))
+            Assert.True(engine.Routes.IsRegistered(route.Key))
+            Assert.False(engine.Routes.DrainEventsAsync(route.Key).IsCompleted)
+            Assert.False(subscriber.Reader.TryRead(out _))
+            let _ = await Assert.ThrowsAsync[ObjectDisposedException](() ->
+                route.Events.EmitAsync(route.Key.Id, "session.info", data, false, nil, CancellationToken.None))
+        } finally {
+            release.Set()
+        }
+        let record = await emission.WaitAsync(timeout)
+        await session.DisposeAsync().AsTask().WaitAsync(timeout)
+        Assert.False(engine.Routes.IsRegistered(route.Key))
+        Assert.Same(record, Assert.Single(route.Events.Tail(1)))
+        Assert.Same(record, await subscriber.Reader.ReadAsync().AsTask().WaitAsync(timeout))
+        await subscriber.Reader.Completion.WaitAsync(timeout)
+    }
+
+    @Fact
+    public async func AStalledObserverDoesNotHoldEitherEmitter() Task {
+        let clock = ManualTimeProvider()
+        let key = RegistryKey.Issue("stalled-observer")
+        using let release = ManualResetEventSlim(false)
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let publisher = RecordedEventPublisher(observe: record -> {
+            if record.Ordinal == 1L {
+                entered.SetResult()
+                release.Wait()
+            }
+        })
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true, publisher)
+        using let subscriber = core.SubscribeRecorded()
+        let data = JsonElement.Parse("{\"infoType\":\"test\",\"message\":\"queued\"}")
+        let first = Task.Run[RecordedSessionEvent](() ->
+            core.EmitAsync(key.Id, "session.info", data, false, nil, CancellationToken.None))
+        try {
+            await entered.Task.WaitAsync(timeout)
+            let _ = await first.WaitAsync(timeout)
+            let _ = await core.EmitAsync(key.Id, "session.info", data, false, nil, CancellationToken.None).WaitAsync(timeout)
+            Assert.False(core.DrainAsync().IsCompleted)
+        } finally {
+            release.Set()
+        }
+        await core.DrainAsync().WaitAsync(timeout)
+        Assert.Equal[int64]([]int64{1L, 2L}, ReadSequences(subscriber))
+    }
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public async func WriterFailureFaultsTheReceiptAndEveryAffectedDrain(failOpen bool) Task {
+        let clock = ManualTimeProvider()
+        let writer = FailingWriter(failOpen)
+        using let sequencer = PublicationSequencer(clock, () -> true, RecordedEventPublisher(writer))
+        using let subscriber = sequencer.Subscribe()
+        using let first = sequencer.Reserve()
+        using let second = sequencer.Reserve()
+        let drain = sequencer.DrainAsync()
+        let key = RegistryKey.Issue("writer-failure")
+        let data = JsonElement.Parse("{}")
+        Release(second, key, 2, data)
+        Release(first, key, 1, data)
+        Assert.Same(writer.Failure, await Assert.ThrowsAsync[InvalidOperationException](() -> first.Completion.Task.WaitAsync(timeout)))
+        await second.Completion.Task.WaitAsync(timeout)
+        Assert.Same(writer.Failure, await Assert.ThrowsAsync[InvalidOperationException](() -> drain.WaitAsync(timeout)))
+        Assert.Same(writer.Failure, await Assert.ThrowsAsync[InvalidOperationException](() -> sequencer.DrainAsync().WaitAsync(timeout)))
+        Assert.Equal(2L, Assert.Single(ReadSequences(subscriber)))
     }
 
     @Fact
     public async func DetachedHostRoundTripsAreSerializedAndDoNotDelayPublication() Task {
         let clock = ManualTimeProvider()
         let key = RegistryKey.Issue("stream")
-        let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
         await using let tasks = OwnedTaskScope(clock)
         let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -152,7 +245,7 @@ public class EventPublicationTests {
             await core.DrainAsync().WaitAsync(timeout)
             Assert.Equal(1L, Assert.Single(seen))
         } finally {
-            core.Close()
+            core.Dispose()
             let _ = release.TrySetResult()
             await worker.Completion.WaitAsync(timeout)
         }
@@ -173,10 +266,25 @@ public class EventPublicationTests {
     private class CapturingWriter(writeLock RecursiveReadWriteLock) : IEventLogStore, IDurableEventWriter {
         internal let Sequences List[int64] = List[int64]()
         internal var HeldWriteGuard bool
-        public func OpenWriter(key RegistryKey) IDurableEventWriter? -> this
+        public func OpenWriter(key RegistryKey) IDurableEventWriter -> this
         public func Offer(record RecordedSessionEvent) {
             HeldWriteGuard = HeldWriteGuard || writeLock.IsWriteLockHeldByCurrentFlow
             Sequences.Add(record.Ordinal)
+        }
+    }
+
+    private class FailingWriter(failOpen bool) : IEventLogStore, IDurableEventWriter {
+        internal let Failure InvalidOperationException = InvalidOperationException("Writer handoff failed.")
+        private var attemptedOpen bool
+        public func OpenWriter(key RegistryKey) IDurableEventWriter {
+            if failOpen && !attemptedOpen {
+                attemptedOpen = true
+                throw Failure
+            }
+            return this
+        }
+        public func Offer(record RecordedSessionEvent) {
+            if !failOpen && record.Ordinal == 1L { throw Failure }
         }
     }
 }

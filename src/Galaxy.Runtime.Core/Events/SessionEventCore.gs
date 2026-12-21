@@ -7,7 +7,7 @@ import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
-internal class SessionEventCore {
+internal class SessionEventCore : IDisposable {
     private let key RegistryKey
     private let writeLock RecursiveReadWriteLock
     private let publicationLock object = Object()
@@ -30,7 +30,8 @@ internal class SessionEventCore {
                   publisher RecordedEventPublisher? = nil,
                   trackCompletion Action[RecordedSessionEvent]? = nil,
                   queueWarning Action[int32]? = nil, reportFault Action[Exception]? = nil,
-                  admit Func[AdmissionLease?]? = nil) {
+                  admit Func[AdmissionLease?]? = nil, isRegistered Func[bool]? = nil,
+                  workerScope OwnedTaskScope? = nil) {
         this.key = key
         this.writeLock = writeLock
         this.isCurrent = isCurrent
@@ -38,7 +39,8 @@ internal class SessionEventCore {
         this.trackCompletion = trackCompletion
         this.reportFault = reportFault
         envelopes = EventEnvelopeWriter(clock)
-        sequencer = PublicationSequencer(clock, isCurrent, publisher ?? RecordedEventPublisher(), queueWarning, reportFault)
+        sequencer = PublicationSequencer(clock, isRegistered ?? isCurrent, publisher ?? RecordedEventPublisher(),
+            queueWarning, reportFault, workerScope)
     }
 
     internal async func EmitAsync(sessionId string, type string, payload JsonElement, ephemeral bool?, agentId string?,
@@ -136,13 +138,13 @@ internal class SessionEventCore {
         }
     }
 
-    internal func Close() {
+    public func Dispose() {
         RejectListenerReentry()
         lock publicationLock {
             closed = true
             listeners.Clear()
             broadcast.Close()
-            sequencer.Close()
+            sequencer.Dispose()
         }
     }
 

@@ -51,11 +51,12 @@ internal class SessionRoute : IDisposable {
             queueWarning: queued -> logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.Events",
                 "Recorded event subscriber backlog: $queued.", clock: engine.Clock),
             reportFault: error -> logging.ReportDeliveryError("Galaxy.Runtime.Core.Events", error, engine.Clock),
-            admit: () -> engine.Routes.TryAdmit(key))
+            admit: () -> engine.Routes.TryAdmit(key), isRegistered: () -> engine.Routes.IsRegistered(key),
+            workerScope: engine.CreateOwnedTaskScope())
     }
 
     public func Dispose() {
-        Events.Close()
+        Events.Dispose()
         lifecycle.Dispose()
     }
 }
@@ -135,6 +136,14 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
 
     internal func IsCurrent(expected RegistryKey) bool -> Find(expected.Id)?.Key.Generation == expected.Generation
 
+    internal func IsRegistered(expected RegistryKey) bool {
+        lock transaction {
+            using let owner = LockOwnerScope.Enter()
+            using let read = mapLock.TryAcquireRead()!!
+            return Match(expected) != nil
+        }
+    }
+
     internal func DrainEventsAsync(key RegistryKey) Task {
         lock transaction {
             using let owner = LockOwnerScope.Enter()
@@ -147,7 +156,7 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
     // A host handoff of an already recorded occurrence joins its original
     // ticket; the host never creates a second publication or bypasses its order.
     internal func ForwardRecordedAsync(record RecordedSessionEvent) Task ->
-        if IsCurrent(record.Key) { record.Publication } else { Task.CompletedTask }
+        if IsRegistered(record.Key) { record.Publication } else { Task.CompletedTask }
 
     internal func TryAdmit(expected RegistryKey) AdmissionLease? {
         lock transaction {
@@ -231,9 +240,9 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
             if !entry.Lifetime.TryRetireIfIdle() {
                 throw InvalidOperationException("Registration admissions must drain before removing a route.")
             }
+            entry.Dispose()
             let _ = publicByNative.Remove(entry.NativeId)
             let _ = routes.Remove(expected.Id)
-            entry.Dispose()
         }
     }
 

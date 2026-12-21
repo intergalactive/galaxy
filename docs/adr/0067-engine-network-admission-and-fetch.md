@@ -1,4 +1,4 @@
-# ADR-0065: Engine network admission and shared fetch
+# ADR-0067: Engine network admission and shared fetch
 
 - **Status:** Accepted
 - **Date:** 2026-12-20

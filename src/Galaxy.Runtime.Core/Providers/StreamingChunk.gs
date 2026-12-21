@@ -49,7 +49,7 @@ internal data class StreamingChunk(
 // Reducer-owned, one per stream. Whether the wire event counts as a token is
 // supplied by the reducer: synthetic visible separators and hidden tokens differ.
 internal class StreamingChunkBuilder(streamingId string) {
-    private let startedTools HashSet[string] = HashSet[string](System.StringComparer.Ordinal)
+    private let countedToolNames HashSet[string] = HashSet[string](System.StringComparer.Ordinal)
     private let pendingTools Dictionary[string, PendingToolScalar] = Dictionary[string, PendingToolScalar](System.StringComparer.Ordinal)
     private var pendingContent char = '\0'
     private var pendingContentPhase string? = nil
@@ -74,7 +74,8 @@ internal class StreamingChunkBuilder(streamingId string) {
                 let pending = if pendingTools.Remove(delta.ToolCallId, out let previous) { previous } else { nil }
                 var high = pending?.High ?? '\0'
                 let input = CompleteScalars(delta.InputDelta, ref high)
-                let name = pending?.Name ?? delta.ToolName
+                let carriedName = pending?.Name
+                let name = if string.IsNullOrEmpty(carriedName) { delta.ToolName } else { carriedName }
                 let toolType = pending?.Type ?? delta.ToolType
                 if high != '\0' {
                     // A held-only delta has not yet exposed the tool's metadata.
@@ -87,7 +88,7 @@ internal class StreamingChunkBuilder(streamingId string) {
                     delta
                 } else { delta with { InputDelta = input, ToolName = name, ToolType = toolType } })
                 size += ByteCount(input)
-                if startedTools.Add(delta.ToolCallId) {
+                if !string.IsNullOrEmpty(name) && countedToolNames.Add(delta.ToolCallId) {
                     size += ByteCount(name)
                 }
             }

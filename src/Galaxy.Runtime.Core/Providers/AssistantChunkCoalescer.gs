@@ -1,7 +1,7 @@
 package Galaxy.Runtime.Core.Providers
 
 import System.Collections.Generic
-import System.Linq
+import System.Text
 import System.Text.Json
 
 internal class AssistantChunkCoalescer {
@@ -9,66 +9,93 @@ internal class AssistantChunkCoalescer {
         internal func Coalesce(messages IReadOnlyList[CanonicalMessage], clientKind string) IReadOnlyList[CanonicalMessage] {
             if clientKind == ClientKind.Responses || clientKind == ClientKind.WebSocketResponses { return messages }
             let result = List[CanonicalMessage](messages.Count)
-            for message in messages {
-                if result.Count > 0 && TryMerge(result[result.Count - 1], message) is CanonicalMessage merged {
-                    result[result.Count - 1] = merged
-                } else {
-                    result.Add(message)
+            var start = 0
+            while start < messages.Count {
+                let first = messages[start]
+                let key = first.CoalesceKey
+                var end = start + 1
+                if key != nil && !IsAnchored(first) {
+                    while end < messages.Count && CanMerge(first, key, messages[end]) { end++ }
                 }
+                result.Add(if end == start + 1 { first } else { MergeRun(messages, start, end) })
+                start = end
             }
             return result.AsReadOnly()
         }
 
-        private func TryMerge(first CanonicalMessage, next CanonicalMessage) CanonicalMessage? {
-            let key = first.CoalesceKey
-            let nextKey = next.CoalesceKey
-            // Never change a signed envelope's owning message or the position of hosted blocks.
-            if key == nil || nextKey == nil || key.ApiCallId != nextKey.ApiCallId || key.ProviderId != nextKey.ProviderId ||
-               IsAnchored(first) || IsAnchored(next) ||
-               first.Name != next.Name || first.ToolCallId != next.ToolCallId ||
-               first.Phase != next.Phase || first.ResponsesMessageStatus != next.ResponsesMessageStatus ||
-               first.ReasoningOpaque != next.ReasoningOpaque {
-                return nil
-            }
-            var reasoning = first.ReasoningBlocks ?? next.ReasoningBlocks
-            if let left = first.ReasoningBlocks {
-                if let right = next.ReasoningBlocks {
-                    reasoning = left with { Blocks = Join[JsonElement](left.Blocks, right.Blocks)!! }
+        private func CanMerge(first CanonicalMessage, key AssistantCoalesceKey, next CanonicalMessage) bool ->
+            next.Role == MessageRole.Assistant && key.ApiCallId == next.ApiCallId && key.ProviderId == next.ProviderId &&
+            !IsAnchored(next) && first.Name == next.Name && first.ToolCallId == next.ToolCallId &&
+            first.Phase == next.Phase && first.ResponsesMessageStatus == next.ResponsesMessageStatus &&
+            first.ReasoningOpaque == next.ReasoningOpaque
+
+        private func MergeRun(messages IReadOnlyList[CanonicalMessage], start int32, end int32) CanonicalMessage {
+            var contentText StringBuilder? = nil
+            var contentParts List[ContentPart]? = nil
+            var nullContent MessageContent? = nil
+            var calls List[JsonElement]? = nil
+            var reasoningText StringBuilder? = nil
+            var reasoningEnvelope ReasoningEnvelope? = nil
+            var reasoningBlocks List[JsonElement]? = nil
+            var refusal StringBuilder? = nil
+            for i in start ... end {
+                let message = messages[i]
+                if message.Content is TextContent text {
+                    if contentParts == nil {
+                        contentText = AppendText(contentText, text.Value)
+                    } else {
+                        contentParts.Add(TextPart(text.Value))
+                    }
+                } else if message.Content is PartsContent parts {
+                    if contentParts == nil && contentText != nil {
+                        // Only the leading plain-text run is joined before conversion to parts.
+                        contentParts = List[ContentPart](){TextPart(contentText.ToString())}
+                        contentText = nil
+                    }
+                    contentParts = AppendItems[ContentPart](contentParts, parts.Value)
+                } else if message.Content is NullContent {
+                    nullContent = message.Content
                 }
+                calls = AppendItems[JsonElement](calls, message.ToolCalls)
+                reasoningText = AppendText(reasoningText, message.ReasoningText)
+                if let envelope = message.ReasoningBlocks {
+                    reasoningEnvelope = reasoningEnvelope ?? envelope
+                    reasoningBlocks = AppendItems[JsonElement](reasoningBlocks, envelope.Blocks)
+                }
+                refusal = AppendText(refusal, message.Refusal)
             }
-            return first with {
-                Content = JoinContent(first.Content, next.Content),
-                ToolCalls = Join[JsonElement](first.ToolCalls, next.ToolCalls),
-                ReasoningText = JoinText(first.ReasoningText, next.ReasoningText),
-                ReasoningBlocks = reasoning,
-                Refusal = JoinText(first.Refusal, next.Refusal)
+            if reasoningEnvelope != nil {
+                reasoningEnvelope = reasoningEnvelope with { Blocks = reasoningBlocks!!.AsReadOnly() }
+            }
+            return messages[start] with {
+                Content = if contentParts != nil {
+                    PartsContent(contentParts.AsReadOnly())
+                } else if contentText != nil {
+                    TextContent(contentText.ToString())
+                } else { nullContent },
+                ToolCalls = calls?.AsReadOnly(),
+                ReasoningText = reasoningText?.ToString(),
+                ReasoningBlocks = reasoningEnvelope,
+                Refusal = refusal?.ToString()
             }
         }
 
+        // Never change a signed envelope's owning message or the position of hosted blocks.
         private func IsAnchored(message CanonicalMessage) bool ->
             message.ServerTools != nil || message.Content is SegmentedSystemContent ||
             (message.ReasoningBlocks != nil && (message.ReasoningBlocks.Provider != ReasoningFamily.OpenAiResponses ||
                 message.ReasoningBlocks.OrderedBlocks != nil))
 
-        private func JoinText(first string?, next string?) string? ->
-            if first == nil { next } else { first + (next ?? "") }
-
-        private func JoinContent(first MessageContent?, next MessageContent?) MessageContent? {
-            if first == nil || first is NullContent { return next ?? first }
-            if next == nil || next is NullContent { return first }
-            if first is TextContent left && next is TextContent right { return TextContent(left.Value + right.Value) }
-            return PartsContent(Join[ContentPart](AsParts(first), AsParts(next))!!)
+        private func AppendText(buffer StringBuilder?, value string?) StringBuilder? {
+            if value == nil { return buffer }
+            return (buffer ?? StringBuilder()).Append(value)
         }
 
-        private func AsParts(content MessageContent) IReadOnlyList[ContentPart] {
-            if content is PartsContent parts { return parts.Value }
-            return []ContentPart{TextPart((content as TextContent)!!.Value)}
-        }
-
-        private func Join[T](first IReadOnlyList[T]?, next IReadOnlyList[T]?) IReadOnlyList[T]? {
-            if first == nil { return next }
-            if next == nil { return first }
-            return first.Concat(next).ToList().AsReadOnly()
+        private func AppendItems[T](buffer List[T]?, values IReadOnlyList[T]?) List[T]? {
+            if values == nil { return buffer }
+            let result = buffer ?? List[T](values.Count)
+            result.AddRange(values)
+            return result
         }
     }
 }

@@ -23,16 +23,18 @@ reported zero from a count that the provider omitted.
   runtime metadata and may only replay reasoning to a compatible provider
   family.
 - Coalesce adjacent assistant chunks by both call and provider id on
-  non-Responses routes. Do not merge across a signed or ordered envelope, a
-  hosted payload, or differing per-message metadata, including a field
-  present on only one chunk. Merging would change attribution or replay order.
+  non-Responses routes. Accumulate each compatible run in mutable buffers and
+  build the merged message once. Do not merge across a signed or ordered
+  envelope, a hosted payload, or differing per-message metadata, including a
+  field present on only one chunk. Merging would change attribution or replay
+  order.
 - A reducer supplies which wire events count as tokens. The stream builder
   derives visible output classification and UTF-8 byte counts, holding
   split scalars separately per text channel and tool call. Stream completion
   repairs all pending surrogates without counting another token event. A
   message start repairs pending reply text before announcing the new message,
-  without flushing other channels or tool calls. Count the tool name only on
-  its first emitted delta. Normalize usage separately
+  without flushing other channels or tool calls. Count the first nonempty
+  tool name emitted for each call. Normalize usage separately
   from provider-reported counts; omit any unreported field from the side
   object.
 

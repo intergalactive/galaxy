@@ -84,6 +84,43 @@ public class CanonicalConversationTests {
         Assert.Same(history, AssistantChunkCoalescer.Coalesce(history, ClientKind.WebSocketResponses))
     }
 
+    @Fact
+    public func CoalescesLongRunsWithoutChangingContentOrItemOrder() {
+        let evenItems = []JsonElement{JsonElement.Parse("{\"id\":\"even\"}")}
+        let oddItems = []JsonElement{JsonElement.Parse("{\"id\":\"odd\"}")}
+        let even = Assistant("x") with {
+            Name = "agent", ToolCalls = evenItems, ReasoningText = "r",
+            ReasoningBlocks = ReasoningEnvelope(ReasoningFamily.OpenAiResponses, evenItems)
+        }
+        let odd = even with {
+            ToolCalls = oddItems, ReasoningBlocks = ReasoningEnvelope(ReasoningFamily.OpenAiResponses, oddItems)
+        }
+        let chunks = List[CanonicalMessage]()
+        for i in 0 ... 1000 { chunks.Add(if i % 2 == 0 { even } else { odd }) }
+        chunks.Add(Assistant("unused") with {
+            Name = "agent", Content = PartsContent([]ContentPart{ToolReferencePart("lookup")})
+        })
+        chunks.Add(Assistant("tail") with { Name = "agent" })
+
+        let merged = Assert.Single(AssistantChunkCoalescer.Coalesce(chunks, ClientKind.Chat))
+        let parts = Assert.IsType[PartsContent](merged.Content).Value
+        Assert.Equal(3, parts.Count)
+        Assert.Equal(String('x', 1000), Assert.IsType[TextPart](parts[0]).Text)
+        Assert.Equal("lookup", Assert.IsType[ToolReferencePart](parts[1]).ToolName)
+        Assert.Equal("tail", Assert.IsType[TextPart](parts[2]).Text)
+        Assert.Equal("agent", merged.Name)
+        Assert.Equal(String('r', 1000), merged.ReasoningText)
+        let calls = merged.ToolCalls!!
+        let blocks = merged.ReasoningBlocks!!.Blocks
+        Assert.Equal(1000, calls.Count)
+        Assert.Equal(1000, blocks.Count)
+        for i in 0 ... 1000 {
+            let expected = if i % 2 == 0 { "even" } else { "odd" }
+            Assert.Equal(expected, calls[i].GetProperty("id").GetString())
+            Assert.Equal(expected, blocks[i].GetProperty("id").GetString())
+        }
+    }
+
     @Theory
     @InlineData(nil, "agent")
     @InlineData("agent", nil)
@@ -113,22 +150,27 @@ public class CanonicalConversationTests {
         Assert.Same(after, history[2])
     }
 
-    @Fact
-    public func StreamsOnlyValidToolDeltasAndAccountsForUtf8Bytes() {
+    @Theory
+    @InlineData("réad", 11, 1)
+    @InlineData(nil, 6, 6)
+    @InlineData("", 6, 6)
+    public func StreamsOnlyValidToolDeltasAndAccountsForUtf8Bytes(firstName string?, firstSize int32, secondSize int32) {
         let stream = StreamingChunkBuilder("stream")
         let first = stream.Build(true, content: "é", reasoningContent: "思", toolCallDeltas: []ToolCallDelta{
             ToolCallDelta("", "ignored", "ignored"),
             ToolCallDelta("call", "", "ignored"),
-            ToolCallDelta("call", "{", "réad", StreamToolType.Function)
+            ToolCallDelta("call", "{", firstName, StreamToolType.Function)
         })
         Assert.Equal("call", Assert.Single(first.ToolCallDeltas).ToolCallId)
-        Assert.Equal(11L, first.Size)
+        Assert.Equal(int64(firstSize), first.Size)
         Assert.True(first.TokenEvent)
         Assert.True(first.CarriesOutput)
         Assert.Equal(StreamOutput.Answer, first.Output)
         let second = stream.Build(true, toolCallDeltas: []ToolCallDelta{ToolCallDelta("call", "}", "réad")})
-        Assert.Equal(1L, second.Size)
+        Assert.Equal(int64(secondSize), second.Size)
         Assert.Equal(StreamOutput.Answer, second.Output)
+        let third = stream.Build(true, toolCallDeltas: []ToolCallDelta{ToolCallDelta("call", " ", "réad")})
+        Assert.Equal(1L, third.Size)
         let hidden = stream.Build(true, hiddenReasoning: "思")
         Assert.Equal(3L, hidden.Size)
         Assert.True(hidden.TokenEvent)

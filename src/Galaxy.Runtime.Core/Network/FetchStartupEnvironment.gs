@@ -11,7 +11,10 @@ internal sealed class FetchStartupEnvironment(environment EnvironmentSnapshot?) 
         if let snapshot = environment {
             return if snapshot.TryGet(key, out let value) { value } else { nil }
         }
-        return EnvironmentKnobRegistry.Process.ReadFetchEnvironment(key)
+        let registry = EnvironmentKnobRegistry.Process
+        if key == EnvironmentKnobRegistry.NativeHttpTimeoutName { return registry.ReadNativeHttpTimeout() }
+        if key == EnvironmentKnobRegistry.LlmResponseMaxBytesName { return registry.ReadLlmResponseMaxBytes() }
+        return registry.ReadFetchEnvironment(key)
     }
 
     internal func Warn(key string) { let _ = Warnings.Add(key) }

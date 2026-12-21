@@ -9,6 +9,8 @@ import System.Threading.Tasks
 internal data class FetchProxyRoute(Proxy Uri?)
 internal data class FetchProxyContext(Target Uri, Environment FetchProxyEnvironment, Policy ProxyMode, Owner FetchOwner)
 
+internal sealed class FetchProxyConfigurationException(message string) : InvalidOperationException(message)
+
 internal data class FetchProxyEnvironment(HttpProxy string?, HttpsProxy string?, NoProxy string?) {
     shared {
         internal func Capture(read Func[string, string?]) FetchProxyEnvironment ->
@@ -33,8 +35,8 @@ internal shared class FetchProxy {
         let env = context.Environment
         let variable = if !string.IsNullOrWhiteSpace(env.HttpsProxy) { "HTTPS_PROXY" }
             else if !string.IsNullOrWhiteSpace(env.HttpProxy) { "HTTP_PROXY" } else { nil }
-        if variable != nil { throw InvalidOperationException("Proxy routing for $variable is not available.") }
-        if context.Policy == ProxyMode.Ambient { throw InvalidOperationException("Ambient proxy routing is not available.") }
+        if variable != nil { throw FetchProxyConfigurationException("Proxy routing for $variable is not available.") }
+        if context.Policy == ProxyMode.Ambient { throw FetchProxyConfigurationException("Ambient proxy routing is not available.") }
         return nil
     }
 }

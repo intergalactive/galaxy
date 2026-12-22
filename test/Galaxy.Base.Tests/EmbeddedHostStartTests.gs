@@ -21,6 +21,7 @@ import System.Threading
 import System.Threading.Tasks
 import Xunit
 
+@Collection("Process environment")
 public class EmbeddedHostStartTests {
     private let limit TimeSpan = TimeSpan.FromSeconds(5)
 
@@ -28,30 +29,24 @@ public class EmbeddedHostStartTests {
     public async func StandaloneProviderTakesOneProxySnapshotPerTurnWithoutChangingEmbeddedSnapshot() Task {
         using let temp = TestTempDirectory("provider-proxy-start")
         let data = WrapperArgumentTests.PrivateDataDirectory(temp)
-        let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
-        let snapshot = []KeyValuePair[string, string]{KeyValuePair[string, string]("HTTPS_PROXY", "http://first.invalid")}
-        let updated = []KeyValuePair[string, string]{KeyValuePair[string, string]("HTTP_PROXY", "http://second.invalid")}
-        var captures = 0
+        let values = Dictionary[string, string?](if OperatingSystem.IsWindows() { StringComparer.OrdinalIgnoreCase } else { StringComparer.Ordinal })
+        values["HTTPS_PROXY"] = "http://first.invalid"
+        let knobs = EnvironmentKnobRegistry(LogEnvironment(values), TimeProvider.System)
         let process = NewProcess()
         using let errors = StringWriter()
         let argv = Encode([]string{"--data-dir=$data"})
-        let standaloneId = EmbeddedHostStart.Start(process, argv, nil, 0U, errors, knobs, TimeProvider.System,
-            snapshot, standalone: true, captureProcessEnvironment: () -> {
-                captures++
-                return if captures == 1 { snapshot } else { updated }
-            })
+        let standaloneId = EmbeddedHostStart.Start(process, argv, nil, 0U, errors, knobs, TimeProvider.System, standalone: true)
         Assert.NotEqual(0U, standaloneId)
         await using let standalone = process.FindServer(standaloneId)!!
-        let embeddedId = await Start(process, []string{"--data-dir=$data"}, errors, knobs: knobs, processEnvironment: snapshot)
+        let embeddedId = await Start(process, []string{"--data-dir=$data"}, errors, knobs: knobs)
         Assert.NotEqual(0U, embeddedId)
         await using let embedded = process.FindServer(embeddedId)!!
 
         let initial = standalone.Fetch.CreateProviderClient().NetworkingId
-        Assert.Equal(1, captures)
         Assert.Equal(initial, embedded.Fetch.CreateProviderClient().NetworkingId)
+        values["HTTPS_PROXY"] = "http://second.invalid"
         Assert.NotEqual(initial, standalone.Fetch.CreateProviderClient().NetworkingId)
         Assert.Equal(initial, embedded.Fetch.CreateProviderClient().NetworkingId)
-        Assert.Equal(2, captures)
     }
 
     @Fact
@@ -158,8 +153,7 @@ public class EmbeddedHostStartTests {
             Assert.Contains(engine.RuntimeInstanceId.ToString("D")[19].ToString(), "89ab", StringComparison.Ordinal)
             Assert.Equal(Path.Combine(data, "session-state"), engine.SessionStateRoot)
             Assert.Equal(Path.Combine(data, "cache"), engine.CacheDirectory)
-            Assert.True(engine.Environment.Value.TryGet("GALAXY_HOME", out let home))
-            Assert.Equal(away, home)
+            Assert.False(engine.Environment.Value.TryGet("GALAXY_HOME", out _))
             let config = await Connect(process, id)
             Assert.False(config.GetProperty("logging").GetProperty("fileLogging").GetBoolean())
             Assert.Empty(Directory.GetFileSystemEntries(data))
@@ -402,20 +396,22 @@ public class EmbeddedHostStartTests {
     public async func SnapshotDropsInvalidEntriesAndKeepsOverridesWithoutAliasingOtherNames() Task {
         using let temp = TestTempDirectory("embedded-environment")
         let data = WrapperArgumentTests.PrivateDataDirectory(temp)
-        let key = "GALAXY_EMBEDDED_TEST_${Guid.NewGuid():N}".ToUpperInvariant()
+        let key = "TERM_PROGRAM"
         let alias = key + "_ALIAS"
-        let inherited = key + "_INHERITED"
-        let nul = key + "_NUL"
+        let inherited = "GALAXY_NATIVE_HTTP_TIMEOUT_MS"
+        let nul = "GALAXY_LLM_RESPONSE_MAX_BYTES"
         let process = NewProcess()
         using let errors = StringWriter()
         let overrideJson = Utf8("{\"$key\":\"override\",\"\":\"empty\",\"a=b\":\"equals\"," +
             "\"a\\u0000b\":\"key nul\",\"$nul\":\"value\\u0000nul\"}")
+        let saved = []string?{Environment.GetEnvironmentVariable(key), Environment.GetEnvironmentVariable(inherited),
+            Environment.GetEnvironmentVariable(nul)}
         Environment.SetEnvironmentVariable(key, "live")
         Environment.SetEnvironmentVariable(inherited, "before")
         Environment.SetEnvironmentVariable(nul, "shadowed")
         var engine EngineScope? = nil
         try {
-            let id = await Start(process, []string{"--data-dir=$data"}, errors, env: overrideJson)
+            let id = await Start(process, []string{"--data-dir=$data"}, errors, env: overrideJson, knobs: EnvironmentKnobRegistry.Process)
             Assert.NotEqual(0U, id)
             engine = process.FindServer(id)!!
             let snapshot = engine.Environment.Value
@@ -430,9 +426,9 @@ public class EmbeddedHostStartTests {
             Assert.True(snapshot.TryGet(key, out let captured))
             Assert.Equal("override", captured)
         } finally {
-            Environment.SetEnvironmentVariable(key, nil)
-            Environment.SetEnvironmentVariable(inherited, nil)
-            Environment.SetEnvironmentVariable(nul, nil)
+            Environment.SetEnvironmentVariable(key, saved[0])
+            Environment.SetEnvironmentVariable(inherited, saved[1])
+            Environment.SetEnvironmentVariable(nul, saved[2])
             if engine != nil { await engine.DisposeAsync().AsTask().WaitAsync(limit) }
         }
     }
@@ -443,20 +439,21 @@ public class EmbeddedHostStartTests {
     public async func UnixSnapshotDropsInheritedReplacementCharacterButKeepsJsonOverride(fromJson bool) Task {
         using let temp = TestTempDirectory("embedded-unix-environment")
         let data = WrapperArgumentTests.PrivateDataDirectory(temp)
-        let key = "GALAXY_EMBEDDED_TEST_${Guid.NewGuid():N}"
+        let key = "TERM_PROGRAM"
         let value = "a\uFFFDb"
         let process = NewProcess()
         using let errors = StringWriter()
+        let saved = Environment.GetEnvironmentVariable(key)
         Environment.SetEnvironmentVariable(key, value)
         try {
             let env ReadOnlyMemory[uint8]? = if fromJson { Utf8("{\"$key\":\"$value\"}") } else { nil }
-            let id = await Start(process, []string{"--data-dir=$data"}, errors, env: env)
+            let id = await Start(process, []string{"--data-dir=$data"}, errors, env: env, knobs: EnvironmentKnobRegistry.Process)
             Assert.NotEqual(0U, id)
             await using let engine = process.FindServer(id)!!
             Assert.Equal(fromJson, engine.Environment.Value.TryGet(key, out let captured))
             if fromJson { Assert.Equal(value, captured) }
         } finally {
-            Environment.SetEnvironmentVariable(key, nil)
+            Environment.SetEnvironmentVariable(key, saved)
         }
     }
 
@@ -614,10 +611,8 @@ public class EmbeddedHostStartTests {
         Assert.Contains("embedded finalizer log", stderr.ToString(), StringComparison.Ordinal)
     }
 
-    @OsTheory(TestOs.Windows, "Exercises Windows environment key canonicalization.")
-    @InlineData("info")
-    @InlineData("error")
-    public async func WindowsSnapshotRejectsOverrideCollisionsAndKeepsOrdinalFirstProcessSpelling(level string) Task {
+    @OsFact(TestOs.Windows, "Exercises Windows environment key canonicalization.")
+    public async func WindowsSnapshotRejectsOverrideCollisionsAndCanonicalizesKnobOverrides() Task {
         using let temp = TestTempDirectory("embedded-windows-env")
         let data = WrapperArgumentTests.PrivateDataDirectory(temp)
         using let errors = StringWriter()
@@ -626,72 +621,14 @@ public class EmbeddedHostStartTests {
         Assert.Equal(0U, await Start(NewProcess(), []string{"--data-dir=$data"}, errors,
             env: Utf8("{\"é\":\"1\"}")))
         Assert.Equal("", errors.ToString())
-        let processValues = []KeyValuePair[string, string]{
-            KeyValuePair[string, string]("Path", "collision-value-mixed"),
-            KeyValuePair[string, string]("path", "collision-value-lower"),
-            KeyValuePair[string, string]("PATH", "collision-value-upper"),
-            KeyValuePair[string, string]("COLLISION_SECRET", "collision-value-secret-upper"),
-            KeyValuePair[string, string]("Collision_Secret", "collision-value-secret-mixed"),
-            KeyValuePair[string, string]("Overridden", "process"),
-            KeyValuePair[string, string]("café", "lower-accent"),
-            KeyValuePair[string, string]("cafÉ", "upper-accent")
-        }
         let process = NewProcess()
-        using let secret = process.Redaction.Register("COLLISION_SECRET")
-        let id = await Start(process, []string{"--data-dir=$data", "--log-level=$level"}, errors, env: Utf8("{\"overridden\":\"override\"}"),
-            processEnvironment: processValues)
+        let id = await Start(process, []string{"--data-dir=$data"}, errors,
+            env: Utf8("{\"Https_Proxy\":\"http://proxy.invalid\",\"OpenAI_API_KEY\":\"discarded\"}"))
         Assert.NotEqual(0U, id)
-        let engine = process.FindServer(id)!!
-        try {
-            let snapshot = engine.Environment.Value
-            Assert.True(snapshot.TryGet("PATH", out let path))
-            Assert.Equal("collision-value-upper", path)
-            Assert.True(snapshot.TryGet("OVERRIDDEN", out let overridden))
-            Assert.Equal("override", overridden)
-            Assert.True(snapshot.TryGet("CAFé", out let lowerAccent))
-            Assert.Equal("lower-accent", lowerAccent)
-            Assert.True(snapshot.TryGet("CAFÉ", out let upperAccent))
-            Assert.Equal("upper-accent", upperAccent)
-        } finally {
-            await engine.DisposeAsync().AsTask().WaitAsync(limit)
-        }
-        let warningText = errors.ToString()
-        let warnings = warningText.Split('\n', StringSplitOptions.RemoveEmptyEntries)
-        Assert.Equal(2, warnings.Length)
-        let _ = Assert.Single(warnings.Where(line -> line.Contains("'PATH'", StringComparison.Ordinal)))
-        let _ = Assert.Single(warnings.Where(line -> line.Contains("'******'", StringComparison.Ordinal)))
-        Assert.DoesNotContain("COLLISION_SECRET", warningText, StringComparison.Ordinal)
-        Assert.DoesNotContain("collision-value-", warningText, StringComparison.Ordinal)
-    }
-
-    @OsFact(TestOs.Windows, "Exercises a Windows environment collision with a blocked stderr writer.")
-    public async func WindowsCollisionWarningDoesNotWaitForStderr() Task {
-        using let temp = TestTempDirectory("embedded-windows-env-blocked-stderr")
-        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
-        using let release = ManualResetEventSlim()
-        let writing = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        using let output = StringWriter()
-        using let errors = ActionWriter((line string) -> {
-            let _ = writing.TrySetResult()
-            if release.Wait(limit + limit) { output.Write(line) }
-        })
-        let process = NewProcess()
-        let values = []KeyValuePair[string, string]{
-            KeyValuePair[string, string]("Path", "mixed"),
-            KeyValuePair[string, string]("PATH", "upper")
-        }
-        let start = TestLiveness.RunDedicated(() -> EmbeddedHostStart.Start(process,
-            Encode([]string{"--data-dir=$data", "--log-level=error"}), nil, 0U, errors,
-            EnvironmentKnobRegistry.Process, TimeProvider.System, values))
-        try {
-            await writing.Task.WaitAsync(limit)
-            Assert.NotEqual(0U, await start.WaitAsync(limit))
-        } finally {
-            release.Set()
-            let id = await start.WaitAsync(limit)
-            if let engine = process.FindServer(id) { await engine.DisposeAsync().AsTask().WaitAsync(limit) }
-        }
-        Assert.Contains("'PATH'", output.ToString(), StringComparison.Ordinal)
+        await using let engine = process.FindServer(id)!!
+        Assert.True(engine.Environment.Value.TryGet("HTTPS_PROXY", out let proxy))
+        Assert.Equal("http://proxy.invalid", proxy)
+        Assert.False(engine.Environment.Value.TryGet("OPENAI_API_KEY", out _))
     }
 
     private async func Connect(process ProcessScope, server uint32) Task[JsonElement] {
@@ -711,16 +648,14 @@ public class EmbeddedHostStartTests {
     }
 
     private func Start(process ProcessScope, args []string, errors TextWriter, env ReadOnlyMemory[uint8]? = nil,
-                       options uint32 = 0U, knobs EnvironmentKnobRegistry? = nil,
-                       processEnvironment IEnumerable[KeyValuePair[string, string]]? = nil) Task[uint32] ->
-        StartBytes(process, Encode(args), env, options, errors, knobs, processEnvironment)
+                       options uint32 = 0U, knobs EnvironmentKnobRegistry? = nil) Task[uint32] ->
+        StartBytes(process, Encode(args), env, options, errors, knobs)
 
     private func StartBytes(process ProcessScope, argv ReadOnlyMemory[uint8]?, env ReadOnlyMemory[uint8]?, options uint32,
-                            errors TextWriter, knobs EnvironmentKnobRegistry? = nil,
-                            processEnvironment IEnumerable[KeyValuePair[string, string]]? = nil) Task[uint32] {
+                            errors TextWriter, knobs EnvironmentKnobRegistry? = nil) Task[uint32] {
         let registry = knobs ?? EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
         return TestLiveness.RunDedicated(() -> EmbeddedHostStart.Start(process, argv, env, options, errors,
-            registry, TimeProvider.System, processEnvironment)).WaitAsync(limit)
+            registry, TimeProvider.System)).WaitAsync(limit)
     }
 
     private func NewProcess() ProcessScope -> ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
@@ -746,6 +681,7 @@ public class EmbeddedHostStartTests {
         internal var ThreadName string? = nil
 
         public func Read(name string) string? {
+            if name != "DEBUG" { return nil }
             ThreadName = Thread.CurrentThread.Name
             throw IOException("injected logging failure")
         }

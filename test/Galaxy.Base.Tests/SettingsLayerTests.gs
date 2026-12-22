@@ -164,8 +164,8 @@ public class SettingsLayerTests {
         }
         let json = JsonSerializer.SerializeToUtf8Bytes(argv)
         using let errors = StringWriter()
-        let id = EmbeddedHostStart.Start(host, ReadOnlyMemory[uint8](json), nil, 0U, errors, EnvironmentKnobRegistry.Process,
-            TimeProvider.System, Array.Empty[KeyValuePair[string, string]]())
+        let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
+        let id = EmbeddedHostStart.Start(host, ReadOnlyMemory[uint8](json), nil, 0U, errors, knobs, TimeProvider.System)
         Assert.NotEqual(0U, id)
         using let engine = host.FindServer(id)!!
         Assert.Equal(level, engine.RuntimeSettings.Get("logLevel")!!.GetString())

@@ -141,6 +141,9 @@ public class EnvironmentKnobRegistry {
         private let llmResponseMaxBytes EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             LlmResponseMaxBytesName, "134217728", "Maximum provider response size in bytes."
         )
+        private let termProgram EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "TERM_PROGRAM", "unset", "Optional terminal identification for provider User-Agent metadata."
+        )
         private let localServerPath EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             "LLAMACPP_SERVER_PATH", "unset", "Path to the managed llama-server binary."
         )
@@ -175,7 +178,7 @@ public class EnvironmentKnobRegistry {
                 httpsProxy, httpProxy, noProxy, nodeExtraCerts, sslCertFile, sslCertDir, curlCertBundle,
                 tmpDir, proxySpn, nativeHttpTimeout, llmResponseMaxBytes, localServerPath, disableWebSocketResponses,
                 backgroundCompactionThreshold, bufferExhaustionThreshold, adaptivePromptCacheTtl, webSocketMaxConnectionAge,
-                disableWebSocketHttpFallback, disableResponsesReplaySanitation, testClock}
+                disableWebSocketHttpFallback, disableResponsesReplaySanitation, termProgram, testClock}
         )
         private let lookup Dictionary[string, EnvironmentKnobDefinition] = BuildLookup()
 
@@ -253,6 +256,8 @@ public class EnvironmentKnobRegistry {
     internal func ReadNativeHttpTimeout() string? -> ReadExact(nativeHttpTimeout.Name, "ReadNativeHttpTimeout")
 
     internal func ReadLlmResponseMaxBytes() string? -> ReadExact(llmResponseMaxBytes.Name, "ReadLlmResponseMaxBytes")
+
+    internal func ReadTermProgram() string? -> ReadExact(termProgram.Name, "ReadTermProgram")
 
     internal func ReadFetchEnvironment(name string) string? {
         if GetDefinition(name).Qualifier != EnvironmentKnobQualifier.StandardNetwork {

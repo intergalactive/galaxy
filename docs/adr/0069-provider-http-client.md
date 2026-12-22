@@ -12,7 +12,7 @@ egress path or a separate pool lifecycle.
 ## Decision
 
 - Use the engine fetch stack from [ADR-0067](0067-engine-network-admission-and-fetch.md).
-  Each standalone turn reads one process environment snapshot and uses its
+  Each standalone turn reads only the registered proxy knobs and uses their
   effective proxy settings for both routing and the networking identity.
   The SHA-256 identity covers the HTTP proxy, HTTPS proxy and bypass variables and the
   engine's loaded trust-bundle fingerprint, including whether the bundle

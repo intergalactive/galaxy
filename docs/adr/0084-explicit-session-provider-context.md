@@ -22,12 +22,14 @@ configuration.
   session-owned redaction leases and header rules from
   [ADR-0072](0072-provider-config-and-static-credentials.md) and
   [ADR-0080](0080-provider-dispatch-and-attempts.md).
-- Remove the dormant ambient redaction lookup and its architecture exemption.
-  CLI provider and model variables and GitHub tokens cannot source runtime
-  credentials. The existing generic environment capture for host startup and
-  proxy resolution does not supply provider configuration;
+- Remove the ambient redaction lookup and both architecture exemptions for raw
+  environment reads. Embedded startup snapshots only the registered knobs
+  consumed by fetch, with applicable explicit host overrides. Standalone provider
+  clients refresh only registered proxy knobs. Neither path enumerates the
+  environment. Child-process inheritance stays in subprocess containment, not
+  runtime configuration;
   [intergalactive/galaxy#307](https://github.com/intergalactive/galaxy/issues/307)
-  tracks the distinction between bulk capture and named lookup.
+  tracks the remaining tool-environment contract.
 - Register runtime provider knobs with their defaults, separately from CLI
   options. A registry entry does not activate a feature. Do not look up
   managed-identity variables at all until Azure managed identity is supported;
@@ -35,6 +37,9 @@ configuration.
 
 ## Consequences
 
-The create and resume wire handlers can pass session options through the same
-validation path without duplicating provider rules. Named providers, CLI
-environment mapping, and new credential mechanisms remain separate work.
+The create and warm-resume wire slices will add wire-level provider-admission
+tests when their handlers are registered
+([intergalactive/galaxy#309](https://github.com/intergalactive/galaxy/issues/309)).
+Both handlers can use the same validation path without duplicating provider
+rules. Named providers, CLI environment mapping, and new credential mechanisms
+remain separate work.

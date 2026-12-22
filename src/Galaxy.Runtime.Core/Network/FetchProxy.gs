@@ -2,8 +2,6 @@ package Galaxy.Runtime.Core
 
 import Galaxy.Base.Configuration
 import System
-import System.Collections.Generic
-import System.Linq
 import System.Threading
 import System.Threading.Tasks
 
@@ -18,15 +16,6 @@ internal data class FetchProxyEnvironment(HttpProxy string?, HttpsProxy string?,
         internal func Capture(read Func[string, string?]) FetchProxyEnvironment ->
             FetchProxyEnvironment(Pick(read, "http_proxy", "HTTP_PROXY"),
                 Pick(read, "https_proxy", "HTTPS_PROXY"), Pick(read, "no_proxy", "NO_PROXY"))
-
-        internal func CaptureSnapshot(entries IEnumerable[KeyValuePair[string, string]], windows bool) FetchProxyEnvironment {
-            let proxy = entries.Where(pair -> IsProxyKey(EnvironmentSnapshot.CanonicalKey(pair.Key, windows)))
-            let snapshot = EnvironmentSnapshot.Create(proxy, Dictionary[string, string](), windows, _ -> {})
-            return Capture(key -> if snapshot.TryGet(key, out let value) { value } else { nil })
-        }
-
-        private func IsProxyKey(name string) bool ->
-            name is "http_proxy" or "HTTP_PROXY" or "https_proxy" or "HTTPS_PROXY" or "no_proxy" or "NO_PROXY"
 
         private func Pick(read Func[string, string?], lower string, upper string) string? {
             let value = read(lower)

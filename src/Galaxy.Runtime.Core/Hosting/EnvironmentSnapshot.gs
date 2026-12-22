@@ -1,9 +1,7 @@
 package Galaxy.Runtime.Core
 
 import System
-import System.Collections
 import System.Collections.Generic
-import System.Linq
 import System.Text
 
 internal class EnvironmentSnapshot {
@@ -20,42 +18,28 @@ internal class EnvironmentSnapshot {
     shared {
         private let strictUnicode UTF8Encoding = UTF8Encoding(false, true)
 
-        internal func ReadProcess() List[KeyValuePair[string, string]] {
-            let result = List[KeyValuePair[string, string]]()
-            let windows = OperatingSystem.IsWindows()
-            for entry in Environment.GetEnvironmentVariables() {
-                let pair = DictionaryEntry(entry)
-                if let key = pair.Key as string {
-                    if let value = pair.Value as string {
-                        // On Unix .NET replaces malformed native UTF-8 before exposing it.
-                        if windows || (!key.Contains('\uFFFD') && !value.Contains('\uFFFD')) {
-                            result.Add(KeyValuePair[string, string](key, value))
-                        }
-                    }
-                }
-            }
-            return result
-        }
-
-        internal func Create(process IEnumerable[KeyValuePair[string, string]], overrides IReadOnlyDictionary[string, string],
-                             windows bool, warn Action[string]) EnvironmentSnapshot {
+        internal func Capture(names IEnumerable[string], read Func[string, string?],
+                              overrides IReadOnlyDictionary[string, string], windows bool) EnvironmentSnapshot {
             let entries = Dictionary[string, string](StringComparer.Ordinal)
-            let warned = HashSet[string](StringComparer.Ordinal)
-            let ordered = if windows { process.OrderBy(pair -> pair.Key, StringComparer.Ordinal) } else { process }
-            for entry in ordered {
-                if !Valid(entry.Key, entry.Value) { continue }
-                let key = CanonicalKey(entry.Key, windows)
-                if !entries.TryAdd(key, entry.Value) && windows && warned.Add(key) { warn(key) }
-            }
-            for entry in overrides {
-                let key = CanonicalKey(entry.Key, windows)
-                if Valid(entry.Key, entry.Value) {
-                    entries[key] = entry.Value
-                } else {
-                    let _ = entries.Remove(key)
+            let visited = HashSet[string](StringComparer.Ordinal)
+            for name in names {
+                let key = CanonicalKey(name, windows)
+                if !visited.Add(key) { continue }
+                if overrides.TryGetValue(key, out let value) {
+                    if Valid(value) { entries.Add(key, value) }
+                } else if let inherited = ReadInherited(name, read, windows) {
+                    entries.Add(key, inherited)
                 }
             }
             return EnvironmentSnapshot(entries, windows)
+        }
+
+        internal func ReadInherited(name string, read Func[string, string?], windows bool) string? {
+            if let value = read(name) {
+                // .NET can replace malformed native UTF-8 before exposing a Unix environment value.
+                if (windows || !value.Contains('\uFFFD')) && Valid(value) { return value }
+            }
+            return nil
         }
 
         internal func CanonicalKey(name string, windows bool) string {
@@ -73,10 +57,9 @@ internal class EnvironmentSnapshot {
             return name
         }
 
-        private func Valid(name string, value string) bool {
-            if name.Length == 0 || name.Contains('=') || name.Contains('\0') || value.Contains('\0') { return false }
+        private func Valid(value string) bool {
+            if value.Contains('\0') { return false }
             try {
-                let _ = strictUnicode.GetByteCount(name)
                 let _ = strictUnicode.GetByteCount(value)
                 return true
             } catch (EncoderFallbackException) {

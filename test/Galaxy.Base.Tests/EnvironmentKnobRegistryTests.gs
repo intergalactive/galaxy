@@ -58,6 +58,7 @@ public class EnvironmentKnobRegistryTests {
             ("GALAXY_WEBSOCKET_MAX_CONNECTION_AGE_SECS", EnvironmentKnobQualifier.None, "3300", nil),
             ("GALAXY_DISABLE_WEBSOCKET_HTTP_FALLBACK", EnvironmentKnobQualifier.None, "false", nil),
             ("GALAXY_DISABLE_RESPONSES_REPLAY_SANITATION", EnvironmentKnobQualifier.None, "false", nil),
+            ("TERM_PROGRAM", EnvironmentKnobQualifier.None, "unset", nil),
             ("GALAXY_TEST_CLOCK", EnvironmentKnobQualifier.TestHook, "unset = system clock", nil)
         }
         Assert.Equal(expected.Length, EnvironmentKnobRegistry.Entries.Length)

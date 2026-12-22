@@ -51,15 +51,13 @@ public class RuntimeScopeTests {
         a.State.Get(key).SetOrThrow("only a")
         Assert.False(b.State.Get(key).HasValue)
         Assert.False(a.State.Get(ScopeKey[string]()).HasValue)
-        let source = Dictionary[string, string]()
-        source["NAME"] = "first"
         let empty = Dictionary[string, string]()
-        a.Environment.SetOrThrow(EnvironmentSnapshot.Create(source, empty, OperatingSystem.IsWindows(), _ -> {}))
+        let names = []string{"TERM_PROGRAM"}
+        a.Environment.SetOrThrow(EnvironmentSnapshot.Capture(names, _ -> "first", empty, OperatingSystem.IsWindows()))
         Assert.False(b.Environment.HasValue)
-        source["NAME"] = "second"
-        b.Environment.SetOrThrow(EnvironmentSnapshot.Create(source, empty, OperatingSystem.IsWindows(), _ -> {}))
-        Assert.True(a.Environment.Value.TryGet("NAME", out let first))
-        Assert.True(b.Environment.Value.TryGet("NAME", out let second))
+        b.Environment.SetOrThrow(EnvironmentSnapshot.Capture(names, _ -> "second", empty, OperatingSystem.IsWindows()))
+        Assert.True(a.Environment.Value.TryGet("TERM_PROGRAM", out let first))
+        Assert.True(b.Environment.Value.TryGet("TERM_PROGRAM", out let second))
         Assert.Equal("first", first)
         Assert.Equal("second", second)
 

@@ -8,10 +8,12 @@ import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
 import System
 import System.IO
+import System.Text
 import System.Text.Json
 import System.Threading
 import Xunit
 
+@Collection("Process environment")
 public class ProviderContextTests {
     private let key ProviderKey = ProviderKey("openai", ProviderKind.OpenAi)
 
@@ -92,33 +94,55 @@ public class ProviderContextTests {
     @InlineData("IDENTITY_ENDPOINT")
     @InlineData("IDENTITY_HEADER")
     public func ProviderVariablesAreNotReadOrUsed(name string) {
-        let source = ProbeEnvironment(name)
-        let knobs = EnvironmentKnobRegistry(source, TimeProvider.System)
-        using let engine = Process().OpenEngine(LaunchConfiguration(), knobs: knobs)
-        using let unconfigured = engine.OpenSession(CancellationToken.None)
-        AssertNoProvider(unconfigured)
-        using let configured = engine.OpenSession(CancellationToken.None,
-            sessionOptions: JsonElement.Parse("{\"provider\":{},\"model\":\"explicit\"}"))
-        let provider = configured.Providers.Resolve(key).Configuration
-        Assert.Equal(ProviderConfiguration.OpenAiBaseUrl, provider.BaseUrl)
-        Assert.Empty(provider.BuildHeaders(Uri(provider.BaseUrl), Array.Empty[FetchHeader]()))
-        Assert.False(source.WasRead)
+        let previous = Environment.GetEnvironmentVariable(name)
         Assert.False(EnvironmentKnobRegistry.IsRegistered(name))
-    }
-
-    @Fact
-    public func ManagedIdentityOptInIsUnavailableWithoutReadingIdentityEnvironment() {
-        let endpoint = ProbeEnvironment("IDENTITY_ENDPOINT")
-        let header = ProbeEnvironment("IDENTITY_HEADER")
-        for source in []ProbeEnvironment{endpoint, header} {
-            let knobs = EnvironmentKnobRegistry(source, TimeProvider.System)
-            using let engine = Process().OpenEngine(LaunchConfiguration(), knobs: knobs)
-            let options = JsonElement.Parse("{\"provider\":{\"type\":\"azure\",\"azure\":{\"managedIdentity\":true}}," +
-                "\"model\":\"explicit\"}")
-            let failure = Assert.Throws[StructuredRequestException](() -> engine.OpenSession(CancellationToken.None, sessionOptions: options))
-            Assert.Equal(-32602, failure.Error.Code)
-            Assert.Contains("requires functionality that is not available", failure.Error.Message)
-            Assert.False(source.WasRead)
+        using let directory = TestTempDirectory("provider-env")
+        let data = WrapperArgumentTests.PrivateDataDirectory(directory)
+        let argv = ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(JsonSerializer.Serialize([]string{"--data-dir=$data"})))
+        using let errors = StringWriter()
+        try {
+            Environment.SetEnvironmentVariable(name, "ambient-provider-canary")
+            for standalone in []bool{false, true} {
+                let before = EnvironmentKnobRegistry.Process.SnapshotReads()
+                let process = Process()
+                let id = if standalone {
+                    StandaloneRuntime(process, TimeProvider.System, errors).HostStartWithOptions(argv, false)
+                } else { RuntimeCore.HostStartWithOptions(process, argv, nil, 0U) }
+                Assert.NotEqual(0U, id)
+                using let engine = process.FindServer(id)!!
+                Assert.False(engine.Environment.Value.TryGet(name, out _))
+                using let unconfigured = engine.OpenSession(CancellationToken.None)
+                AssertNoProvider(unconfigured)
+                using let configured = engine.OpenSession(CancellationToken.None,
+                    sessionOptions: JsonElement.Parse("{\"provider\":{},\"model\":\"explicit\"}"))
+                let provider = configured.Providers.Resolve(key).Configuration
+                Assert.Equal(ProviderConfiguration.OpenAiBaseUrl, provider.BaseUrl)
+                Assert.Empty(provider.BuildHeaders(Uri(provider.BaseUrl), Array.Empty[FetchHeader]()))
+                if name is "IDENTITY_ENDPOINT" or "IDENTITY_HEADER" {
+                    let options = JsonElement.Parse("{\"provider\":{\"type\":\"azure\",\"azure\":{\"managedIdentity\":true}}," +
+                        "\"model\":\"explicit\"}")
+                    let failure = Assert.Throws[StructuredRequestException](() ->
+                        engine.OpenSession(CancellationToken.None, sessionOptions: options))
+                    Assert.Equal(-32602, failure.Error.Code)
+                }
+                let beforeClient = EnvironmentKnobRegistry.Process.SnapshotReads()
+                let _ = engine.Fetch.CreateProviderClient()
+                let after = EnvironmentKnobRegistry.Process.SnapshotReads()
+                Assert.Equal(before.DroppedCount, after.DroppedCount)
+                Assert.True(after.Reads.Length > before.Reads.Length)
+                if standalone {
+                    Assert.True(after.Reads.Length > beforeClient.Reads.Length)
+                    for i in beforeClient.Reads.Length ... after.Reads.Length {
+                        Assert.True(after.Reads[i].Name is
+                            "https_proxy" or "HTTPS_PROXY" or "http_proxy" or "HTTP_PROXY" or "no_proxy" or "NO_PROXY")
+                    }
+                } else { Assert.Equal(beforeClient.Reads.Length, after.Reads.Length) }
+                for i in before.Reads.Length ... after.Reads.Length {
+                    Assert.False(string.Equals(name, after.Reads[i].Name, StringComparison.OrdinalIgnoreCase))
+                }
+            }
+        } finally {
+            Environment.SetEnvironmentVariable(name, previous)
         }
     }
 
@@ -137,16 +161,4 @@ public class ProviderContextTests {
     }
 
     private func Process() ProcessScope -> ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
-
-    private sealed class ProbeEnvironment(name string) : IEnvironmentKnobSource {
-        internal var WasRead bool
-
-        public func Read(key string) string? {
-            if !string.Equals(key, name, StringComparison.OrdinalIgnoreCase) { return nil }
-            WasRead = true
-            return "ambient-provider-canary"
-        }
-
-        public func TakeConnectionToken() string? -> nil
-    }
 }

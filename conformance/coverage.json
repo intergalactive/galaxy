@@ -172,7 +172,6 @@
   ],
   "13-U022": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsStayOutOfLogsEventsAndSettings",
-    "xunit:Galaxy.Base.Tests.ProviderContextTests.ManagedIdentityOptInIsUnavailableWithoutReadingIdentityEnvironment",
     "xunit:Galaxy.Base.Tests.ProviderContextTests.ProviderVariablesAreNotReadOrUsed"
   ],
   "16 §1": [],

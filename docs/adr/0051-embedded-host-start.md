@@ -11,6 +11,9 @@ transport switches or process lifecycle.
 
 ## Decision
 
+[ADR-0084](0084-explicit-session-provider-context.md) supersedes the
+bulk environment capture and inherited-name collision handling below.
+
 - `RuntimeHost.HostStartWithOptions` accepts UTF-8 JSON bytes and returns a
   server ID, or zero. Null argv and environment inputs mean empty inputs.
   Malformed input and unknown option bits fail before startup. The embedded

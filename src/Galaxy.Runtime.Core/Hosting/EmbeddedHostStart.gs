@@ -19,9 +19,7 @@ internal shared class EmbeddedHostStart {
 
     internal func Start(process ProcessScope, argvJson ReadOnlyMemory[uint8]?, envJson ReadOnlyMemory[uint8]?,
                         options uint32, stderr TextWriter, knobs EnvironmentKnobRegistry, clock TimeProvider,
-                        processEnvironment IEnumerable[KeyValuePair[string, string]]? = nil, standalone bool = false,
-                        connectionToken ConnectionToken? = nil,
-                        captureProcessEnvironment Func[IEnumerable[KeyValuePair[string, string]]]? = nil) uint32 {
+                        standalone bool = false, connectionToken ConnectionToken? = nil) uint32 {
         if (options & ~KnownOptions) != 0U || ManagedConnection.InCallback { return 0U }
         let windows = OperatingSystem.IsWindows()
         let argv = List[string]()
@@ -37,12 +35,8 @@ internal shared class EmbeddedHostStart {
             let worker = DedicatedThreadFactory.Start(DedicatedThreadNames.RuntimeHostStart,
                 ThreadStart(() -> {
                     try {
-                        let readProcess Func[IEnumerable[KeyValuePair[string, string]]] =
-                            captureProcessEnvironment ?? (() -> EnvironmentSnapshot.ReadProcess())
-                        let captureProxy Func[FetchProxyEnvironment]? =
-                            if standalone { () -> FetchProxyEnvironment.CaptureSnapshot(readProcess(), windows) } else { nil }
                         result = StartValidated(process, launch!!, overrides, options, stderr, knobs, clock, windows,
-                            processEnvironment ?? readProcess(), standalone, connectionToken, captureProxy)
+                            standalone, connectionToken)
                     } catch (error Exception) {
                         if !standalone { ReportFailure(stderr, SafeSlot(process, error.Message)) }
                     }
@@ -115,10 +109,10 @@ internal shared class EmbeddedHostStart {
 
     private func StartValidated(process ProcessScope, launch LaunchConfiguration, overrides IReadOnlyDictionary[string, string],
                                 options uint32, stderr TextWriter, knobs EnvironmentKnobRegistry, clock TimeProvider,
-                                windows bool, processEnvironment IEnumerable[KeyValuePair[string, string]], standalone bool,
-                                connectionToken ConnectionToken?, captureProviderProxy Func[FetchProxyEnvironment]?) uint32 {
-        let duplicateKeys = List[string]()
-        let environment = EnvironmentSnapshot.Create(processEnvironment, overrides, windows, duplicateKeys.Add)
+                                windows bool, standalone bool, connectionToken ConnectionToken?) uint32 {
+        let (environment, startupProxy) = FetchStartupEnvironment.Capture(knobs, overrides, windows)
+        let captureProviderProxy Func[FetchProxyEnvironment]? =
+            if standalone { () -> FetchStartupEnvironment.CaptureLiveProxy(knobs, windows) } else { nil }
         let data = launch.DataDirectory!!
         let logDirectory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(launch.LogDirectory ?? Path.Combine(data, "logs")))
         let settings = process.PrepareSettings(launch)
@@ -128,7 +122,8 @@ internal shared class EmbeddedHostStart {
             (options & FileLoggingOption) != 0U && level != RuntimeLogLevel.None)
         var fileFailure Exception? = nil
         let engine = process.OpenEngine(launch, clock: clock, environment: environment, runtimeInstanceId: Guid.NewGuid(),
-            prepared: settings, connectionToken: connectionToken, captureProviderProxy: captureProviderProxy, completeLaunch: started -> {
+            prepared: settings, connectionToken: connectionToken, captureProviderProxy: captureProviderProxy, startupProxy: startupProxy,
+            completeLaunch: started -> {
                 started.OwnedStderr = logging.RegisterStderr(stderr)
                 let (effective, failure, published) = logging.CommitHostLogging(requested, data, knobs, clock)
                 fileFailure = failure
@@ -151,11 +146,6 @@ internal shared class EmbeddedHostStart {
             })
         if fileFailure != nil {
             Report(stderr, "S01-027", SafeSlot(process, fileFailure.Message), variant: 2, standalone: standalone)
-        }
-        for key in duplicateKeys {
-            let safeKey = SafeSlot(process, key)
-            logging.EnqueueStartupWarning(
-                "Warning: Duplicate process environment key '$safeKey'; keeping the ordinal-first spelling.")
         }
         return engine.ServerId
     }

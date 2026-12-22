@@ -68,7 +68,7 @@ public class NegativeFixtureTests : IClassFixture[InvalidGraph] {
         Assert.Equal(2, foundationViolations.Length)
         Assert.Contains("::ReadAmbientFlag accesses Galaxy.Base.Processes.ContainmentLaunch::EnvironmentForSpawn",
                         foundationReport, StringComparison.Ordinal)
-        Assert.Contains("::Install accesses Galaxy.Base.Configuration.OperationalKnobEnvironment::TryRegisterRedactionSink",
+        Assert.Contains("::TriggerRedactionRefresh accesses System.Environment::GetEnvironmentVariable",
                         foundationReport, StringComparison.Ordinal)
     }
 

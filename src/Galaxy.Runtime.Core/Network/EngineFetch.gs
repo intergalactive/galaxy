@@ -71,13 +71,13 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                   dial Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]]? = nil,
                   proxyResolver Func[FetchProxyContext, CancellationToken, ValueTask[FetchProxyRoute?]]? = nil,
                   captureProviderProxy Func[FetchProxyEnvironment]? = nil,
-                  buildClient Func[FetchClientKey, HttpMessageInvoker]? = nil) {
+                  buildClient Func[FetchClientKey, HttpMessageInvoker]? = nil, startupProxy FetchProxyEnvironment? = nil) {
         Admission = NetworkAdmission(launch)
         this.clock = clock
         proxyMode = launch.ProxyMode
-        proxyEnvironment = FetchProxyEnvironment.Capture(read)
+        proxyEnvironment = startupProxy ?? FetchProxyEnvironment.Capture(read)
         readEnvironment = read
-        this.captureProviderProxy = captureProviderProxy ?? (() -> FetchProxyEnvironment.Capture(read))
+        this.captureProviderProxy = captureProviderProxy ?? (() -> startupProxy ?? FetchProxyEnvironment.Capture(read))
         this.proxyResolver = proxyResolver
         shutdown = stopping.Token
         trust = FetchTrustRoots(read, warn)

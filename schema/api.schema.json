@@ -205,6 +205,86 @@
     }
   },
   "definitions": {
+    "SessionProviderOptions": {
+      "description": "Optional explicit provider configuration for a session.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "provider": { "$ref": "#/definitions/ProviderConfig" }
+      }
+    },
+    "ProviderConfig": {
+      "description": "A single provider's endpoint, credentials, and model overrides.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "enum": ["openai", "azure", "anthropic", "google", "google-vertex", "openrouter", "anthropic-bedrock", "anthropic-vertex"], "default": "openai" },
+        "baseUrl": { "type": "string" },
+        "apiKey": { "type": "string" },
+        "apiKeyCommand": { "type": "string" },
+        "bearerToken": { "type": "string" },
+        "hasBearerTokenProvider": { "type": "boolean" },
+        "wireApi": { "type": "string", "enum": ["completions", "responses", "messages"], "default": "completions" },
+        "transport": { "type": "string", "enum": ["http", "websockets"], "default": "http" },
+        "azure": { "$ref": "#/definitions/ProviderAzureConfig" },
+        "vertex": { "$ref": "#/definitions/ProviderVertexConfig" },
+        "modelId": { "type": "string" },
+        "wireModel": { "type": "string" },
+        "maxPromptTokens": { "type": "integer", "minimum": 1 },
+        "maxContextWindowTokens": { "type": "integer", "minimum": 1 },
+        "maxOutputTokens": { "type": "integer", "minimum": 1 },
+        "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+        "modelCapabilities": { "type": "object", "x-raw-json": true },
+        "providerName": { "type": "string" },
+        "modelProvider": { "type": "string", "enum": ["openai", "anthropic", "azure_openai", "aws_bedrock", "google", "google_vertex", "openrouter", "github_copilot", "claude_agent", "ollama", "llama_cpp", "other"] },
+        "serverKind": { "type": "string", "enum": ["llama-server", "ollama", "vllm", "lmstudio", "other"] },
+        "slotAffinity": { "type": "boolean" },
+        "maxConcurrentRequests": { "type": "integer", "minimum": 1 },
+        "messageThreads": { "type": "boolean" },
+        "aws": { "$ref": "#/definitions/ProviderAwsConfig" }
+      }
+    },
+    "ProviderAzureConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "apiVersion": { "type": "string" },
+        "managedIdentity": {
+          "oneOf": [
+            { "const": true },
+            { "$ref": "#/definitions/ProviderManagedIdentityClient" }
+          ],
+          "x-raw-json": true
+        }
+      }
+    },
+    "ProviderManagedIdentityClient": {
+      "type": "object",
+      "required": ["clientId"],
+      "additionalProperties": false,
+      "properties": {
+        "clientId": { "type": "string" }
+      }
+    },
+    "ProviderVertexConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "project": { "type": "string" },
+        "location": { "type": "string", "default": "global" },
+        "credentialsFile": { "type": "string" }
+      }
+    },
+    "ProviderAwsConfig": {
+      "type": "object",
+      "required": ["region"],
+      "additionalProperties": false,
+      "properties": {
+        "region": { "type": "string" },
+        "credentialsFile": { "type": "string" },
+        "profile": { "type": "string" }
+      }
+    },
     "RuntimeLogRecord": {
       "type": "object",
       "required": ["level", "target", "message", "fields", "timestampMs"],

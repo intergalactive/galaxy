@@ -108,6 +108,7 @@ public class ConformanceSuite {
         }
         AddSections(tables.GetProperty("requiredSections"))
         AddSections(tables.GetProperty("otherSections"))
+        ReadUnitCoverage()
 
         let retired = HashSet[string](StringComparer.Ordinal)
         for entry in SuiteJson.Read(Path.Combine(root, "retired-ids.json")).EnumerateArray() {
@@ -282,6 +283,27 @@ public class ConformanceSuite {
     private func AddSections(items JsonElement) {
         for item in items.EnumerateArray() {
             let _ = sections.TryAdd(item.GetString()!!, SortedSet[string](StringComparer.Ordinal))
+        }
+    }
+
+    private func ReadUnitCoverage() {
+        // Unit-only evidence is maintained in the index; other entries are derived from scenarios.
+        let path = Path.Combine(root, "coverage.json")
+        if !File.Exists(path) { return }
+        for entry in SuiteJson.Read(path).EnumerateObject() {
+            if !Regex.IsMatch(entry.Name, "^[0-9]{2}(?:-[0-9]+)?-U[0-9]{3}\\z") || sections.ContainsKey(entry.Name) {
+                continue
+            }
+            let tests = SortedSet[string](StringComparer.Ordinal)
+            for value in entry.Value.EnumerateArray() {
+                let test = value.GetString()!!
+                if !Regex.IsMatch(test, "^xunit:(?:[A-Za-z_][A-Za-z0-9_]*\\.)+[A-Za-z_][A-Za-z0-9_]*\\z") ||
+                    !tests.Add(test) {
+                    throw InvalidDataException("Invalid or duplicate unit coverage reference for ${entry.Name}: $test")
+                }
+            }
+            if tests.Count == 0 { throw InvalidDataException("Missing unit coverage reference for ${entry.Name}") }
+            sections.Add(entry.Name, tests)
         }
     }
 

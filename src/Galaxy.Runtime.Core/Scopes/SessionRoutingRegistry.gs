@@ -56,8 +56,12 @@ internal class SessionRoute : IDisposable {
     }
 
     public func Dispose() {
-        Events.Dispose()
-        lifecycle.Dispose()
+        try {
+            Events.Dispose()
+            lifecycle.Dispose()
+        } finally {
+            Scope.Provider?.Dispose()
+        }
     }
 }
 

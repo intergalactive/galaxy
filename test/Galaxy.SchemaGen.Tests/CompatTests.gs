@@ -415,6 +415,35 @@ public class CompatTests {
         Assert.Equal(blocks, report.HasBlocking)
     }
 
+    @Fact
+    public func ComposedEnvelopeCannotConstrainAnUndeclaredKeyRequiredByItsUnion() {
+        using let pair = CompatFixturePair()
+        let before = "{\"definitions\":{\"SessionEvent\":{\"type\":\"object\",\"required\":[\"note\"]," +
+            "\"oneOf\":[{\"$$ref\":\"#/definitions/Example\"}]}," +
+            "\"Envelope\":{\"type\":\"object\",\"required\":[\"type\"],\"properties\":{\"id\":{\"type\":\"string\"}}}," +
+            "\"Example\":{\"type\":\"object\",\"allOf\":[{\"$$ref\":\"#/definitions/Envelope\"}]," +
+            "\"properties\":{\"type\":{\"const\":\"example\"}}}}}"
+        pair.Change("session-events.schema.json", before, before.Replace("\"id\":", "\"note\":{\"type\":\"string\"},\"id\":"))
+        let report = pair.Check()
+        Assert.Empty(report.Errors)
+        Assert.Equal("/definitions/Envelope/properties", Assert.Single(report.BlockingFindings).Path)
+    }
+
+    @Theory
+    @InlineData("\"const\":{\"event\":{\"note\":42}}")
+    @InlineData("\"enum\":[{\"event\":{\"note\":42}}]")
+    public func ComposedPayloadAdditionIsOpaqueBelowAnAncestorValueConstraint(assertion string) {
+        using let pair = CompatFixturePair()
+        let payload = "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}"
+        let after = payload.Replace("\"text\":", "\"note\":{\"type\":\"string\"},\"text\":")
+        let record = "{\"type\":\"object\",$assertion,\"properties\":{\"event\":{\"type\":\"object\"," +
+            "\"allOf\":[{\"$$ref\":\"#/definitions/Payload\"}]}}}"
+        pair.Change("api.schema.json", Api("", record, "{\"Payload\":$payload}"), Api("", record, "{\"Payload\":$after}"))
+        let report = pair.Check()
+        Assert.Empty(report.Errors)
+        Assert.Equal("/definitions/Payload/properties", Assert.Single(report.BlockingFindings).Path)
+    }
+
     @Theory
     @InlineData("stable", false)
     @InlineData("experimental", true)

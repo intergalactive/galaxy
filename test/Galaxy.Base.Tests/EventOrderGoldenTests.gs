@@ -16,13 +16,21 @@ public class EventOrderGoldenTests {
             Events("[{\"type\":\"assistant.message\",\"data\":{\"content\":\"goodbye\"}}]")))
 
         let calls = "[{\"type\":\"assistant.message\",\"data\":{\"apiCallId\":\"api-1\",\"toolRequests\":[{\"toolCallId\":\"tool-1\",\"arguments\":{\"toolCallId\":\"argument-tool\",\"apiCallId\":\"argument-api\"}}]}}," +
-            "{\"type\":\"session.usage_record\",\"data\":{\"usage\":{\"apiCallId\":\"api-1\",\"providerCallId\":\"provider-1\",\"inputTokens\":10}}}]"
-        let newCalls = calls.Replace("api-1", "api-2").Replace("tool-1", "tool-2").Replace("provider-1", "provider-2")
+            "{\"type\":\"assistant.usage\",\"data\":{\"parentToolCallId\":\"tool-1\",\"inputTokens\":10}}," +
+            "{\"type\":\"session.usage_record\",\"data\":{\"usage\":{\"apiCallId\":\"api-1\",\"providerCallId\":\"provider-1\",\"parentToolCallId\":\"tool-1\",\"inputTokens\":10}}}," +
+            "{\"type\":\"session.compaction_start\",\"data\":{\"compactionAttemptId\":\"attempt-1\",\"fromEventId\":\"anchor-1\"}}," +
+            "{\"type\":\"session.compaction_summarized\",\"data\":{\"compactionAttemptId\":\"attempt-1\"}}," +
+            "{\"type\":\"session.compaction_complete\",\"data\":{\"requestId\":\"request-1\",\"clientRequestId\":\"client-1\",\"compactionAttemptId\":\"attempt-1\",\"fromEventId\":\"anchor-1\",\"success\":true}}," +
+            "{\"type\":\"session.start\",\"data\":{\"detachedFromSpawningParentSessionId\":\"parent-1\",\"providerId\":\"provider\"}}," +
+            "{\"type\":\"session.shutdown\",\"data\":{\"toolUsageRequestIds\":[\"request-1\"]}}]"
+        let newCalls = calls.Replace("-1\"", "-2\"")
         EventOrderGolden.Matches("call ids", JsonElement.Parse(calls), Events(newCalls))
         Assert.Throws[InvalidDataException](() -> EventOrderGolden.Matches("changed tool arguments",
             JsonElement.Parse(calls), Events(newCalls.Replace("argument-tool", "different-argument"))))
         Assert.Throws[InvalidDataException](() -> EventOrderGolden.Matches("changed token count",
             JsonElement.Parse(calls), Events(newCalls.Replace("\"inputTokens\":10", "\"inputTokens\":11"))))
+        Assert.Throws[InvalidDataException](() -> EventOrderGolden.Matches("changed provider identity",
+            JsonElement.Parse(calls), Events(newCalls.Replace("\"providerId\":\"provider\"", "\"providerId\":\"other\""))))
     }
 
     @Fact

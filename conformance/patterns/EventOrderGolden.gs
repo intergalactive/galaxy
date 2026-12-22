@@ -193,7 +193,7 @@ public shared class EventOrderGolden {
                 name == "apiCallId" || name == "turnId" || name == "requestId"
             case "assistant.reasoning": name == "reasoningId" || name == "turnId" || name == "apiCallId"
             case "assistant.reasoning_delta": name == "reasoningId"
-            case "assistant.usage": name == "apiCallId" || name == "providerCallId"
+            case "assistant.usage": IsUsageCorrelationField(name)
             case "assistant.message_start", "session.remote_send": name == "messageId"
             case "assistant.message_delta": name == "messageId" || name == "parentToolCallId"
             case "user.message": name == "messageId" || name == "turnId"
@@ -201,9 +201,15 @@ public shared class EventOrderGolden {
             case "assistant.turn_end", "model.call_start": name == "turnId" || name == "parentToolCallId"
             case "session.warning", "session.run_started", "session.run_ended": name == "originatingMessageId"
             case "session.error": name == "originatingMessageId" || name == "providerCallId"
-            case "session.start": name == "sessionId" || name == "runtimeInstanceId"
+            case "session.start":
+                name == "sessionId" || name == "runtimeInstanceId" || name == "detachedFromSpawningParentSessionId"
             case "session.journal_link": name == "sessionId"
-            case "session.resume", "session.shutdown", "session.holder_registered": name == "runtimeInstanceId"
+            case "session.resume", "session.holder_registered": name == "runtimeInstanceId"
+            case "session.shutdown": name == "runtimeInstanceId" || name == "toolUsageRequestIds"
+            case "session.compaction_start": name == "compactionAttemptId" || name == "fromEventId"
+            case "session.compaction_summarized": name == "compactionAttemptId"
+            case "session.compaction_complete":
+                name == "requestId" || name == "clientRequestId" || name == "compactionAttemptId" || name == "fromEventId"
             case "tool.execution_start": name == "toolCallId" || name == "turnId" || name == "ownerNativeSessionId"
             case "tool.execution_complete":
                 name == "toolCallId" || name == "turnId" || name == "ownerNativeSessionId" || name == "parentToolCallId"
@@ -229,10 +235,13 @@ public shared class EventOrderGolden {
         }
     }
 
+    private func IsUsageCorrelationField(name string) bool ->
+        name == "apiCallId" || name == "providerCallId" || name == "parentToolCallId"
+
     private func WriteUsageRecord(writer Utf8JsonWriter, usage JsonElement) {
         writer.WriteStartObject()
         for field in usage.EnumerateObject() {
-            if !field.NameEquals("apiCallId") && !field.NameEquals("providerCallId") { field.WriteTo(writer) }
+            if !IsUsageCorrelationField(field.Name) { field.WriteTo(writer) }
         }
         writer.WriteEndObject()
     }

@@ -37,6 +37,7 @@ internal class ChatRequestOptions {
                     let name = ToolName(property.Value)
                     if tools.Count == 0 || (name != nil && allowedTools?.Contains(name) != true) { continue }
                 }
+                if chat && filter && tools.Count == 0 && property.NameEquals("parallel_tool_calls") { continue }
                 writer.WritePropertyName(property.Name)
                 ProviderRequestJson.Write(writer, property.Value)
             }

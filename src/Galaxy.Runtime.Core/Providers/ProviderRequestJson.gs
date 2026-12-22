@@ -44,6 +44,12 @@ internal class ProviderRequestJson {
             }
         }
 
+        internal func IsZeroNumber(value JsonElement) bool {
+            if value.ValueKind != JsonValueKind.Number { return false }
+            let normalized = WholeNumber(value.GetRawText())
+            return normalized == "0" || normalized == "-0"
+        }
+
         private func WholeNumber(raw string) string {
             let e = raw.IndexOf('e', StringComparison.OrdinalIgnoreCase)
             let point = raw.IndexOf('.')

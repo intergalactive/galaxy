@@ -158,10 +158,29 @@ public class ProviderDispatchTests {
         Assert.Equal("enabled", Assert.Single(body.GetProperty("tools").EnumerateArray()).GetProperty("function").GetProperty("name").GetString())
     }
 
+    @Fact
+    public async func ChatOmitsToolOptionsWhenAllowListRemovesEveryTool() Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        using let turn = Turn(fetch, registry, key, fixtureAgent)
+        let request = JsonElement.Parse("{\"tools\":[{\"function\":{\"name\":\"disabled\"}}]," +
+            "\"tool_choice\":\"auto\",\"parallel_tool_calls\":true}")
+        let attempt = turn.PrepareAttempt(request, allowedTools: HashSet[string](StringComparer.Ordinal))
+        using let response = await attempt.OpenAsync(CancellationToken.None)
+        let body = JsonElement.Parse(Assert.Single(handler.Requests).Body)
+        Assert.False(body.TryGetProperty("tools", out _))
+        Assert.False(body.TryGetProperty("tool_choice", out _))
+        Assert.False(body.TryGetProperty("parallel_tool_calls", out _))
+    }
+
     @Theory
     @InlineData("{}", true, "text/event-stream")
     @InlineData("{\"stream\":false}", true, "text/event-stream")
     @InlineData("{\"max_tokens\":0}", false, "application/json")
+    @InlineData("{\"max_tokens\":0.0}", false, "application/json")
+    @InlineData("{\"max_tokens\":0e0}", false, "application/json")
     public async func MessagesAttemptSetsBodyAndAcceptFromDispatchMode(input string, streaming bool, accept string) Task {
         let handler = CaptureHandler()
         using let fetch = FixtureFetch(handler)
@@ -173,7 +192,9 @@ public class ProviderDispatchTests {
         using let response = await attempt.OpenAsync(CancellationToken.None)
         let request = Assert.Single(handler.Requests)
         Assert.Equal(accept, request.Headers["accept"])
-        Assert.Equal(streaming, JsonElement.Parse(request.Body).GetProperty("stream").GetBoolean())
+        let body = JsonElement.Parse(request.Body)
+        Assert.Equal(streaming, body.GetProperty("stream").GetBoolean())
+        if !streaming { Assert.Equal("0", body.GetProperty("max_tokens").GetRawText()) }
     }
 
     @Fact

@@ -38,14 +38,16 @@ and distinct request identity even when a turn retries.
   the whole turn. Protect the generated request ID from header overrides and
   retain the exact endpoint and transport as local metadata. Only the request
   ID is sent. Filter tool definitions with the caller's enabled/allowed set
-  before conversion. On Chat, write empty assistant content in the final
+  before conversion. On Chat, omit tool-choice and parallel-call options if
+  filtering leaves no tools. Write empty assistant content in the final
   body when content is missing or null and there are no tool calls. For
   o-series behavior IDs, omit the default temperature and send the completion
   token limit under its wire name.
 - Set `stream: true` and default to `Accept: text/event-stream` on generation
   attempts regardless of converter output. Only explicit Messages cache
   keep-alives with a zero token limit use `stream: false` and default to
-  `Accept: application/json`.
+  `Accept: application/json`. Check the token limit using the same numeric
+  normalization as request serialization.
 
 ## Consequences
 

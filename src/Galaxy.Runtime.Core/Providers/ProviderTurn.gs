@@ -50,8 +50,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         let wire = ConvertRequest(canonicalRequest, allowedTools)
         let stream = mode == ProviderAttemptMode.Generation
         if !stream && (mode != ProviderAttemptMode.MessagesCacheKeepAlive || Route.ClientKind != ClientKind.Anthropic ||
-            !wire.TryGetProperty("max_tokens", out let maxTokens) || maxTokens.ValueKind != JsonValueKind.Number ||
-            !maxTokens.TryGetInt64(out let limit) || limit != 0L) {
+            !wire.TryGetProperty("max_tokens", out let maxTokens) || !ProviderRequestJson.IsZeroNumber(maxTokens)) {
             throw ProviderHttpConfigurationException("Buffered attempts require a Messages cache keep-alive with max_tokens set to zero.")
         }
         let defaults = []FetchHeader{FetchHeader("Content-Type", "application/json"),

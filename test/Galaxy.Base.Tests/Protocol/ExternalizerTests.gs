@@ -29,8 +29,8 @@ public class ExternalizerTests {
         for entry in schema.GetProperty("events").EnumerateObject() {
             types.Add(entry.Name, EventEmissionFields.Text(entry.Value, "visibility") == "internal")
         }
-        types.Add("session.binary_asset", true)
-        types.Add("session.remote_send", true)
+        types["session.binary_asset"] = true
+        types["session.remote_send"] = true
         for tag, isInternal in types {
             let event = Envelope(tag, "{}")
             Assert.Equal(!isInternal, externalizer.Live(event) != nil)

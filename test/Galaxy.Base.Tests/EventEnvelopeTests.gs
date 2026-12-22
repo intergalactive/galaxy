@@ -110,7 +110,8 @@ public class EventEnvelopeTests {
         let receipt = writer.Create("session.usage_record", data)
         Assert.Equal(root.Id, receipt.ParentId)
         Assert.NotNull(writer.PrepareForPersistence(receipt))
-        Assert.Equal(root.Id, writer.Create("session.run_started", data).ParentId)
+        let run = Json("{\"originatingMessageId\":\"message\",\"interactionId\":\"interaction\",\"kind\":\"message\"}")
+        Assert.Equal(root.Id, writer.Create("session.run_started", run).ParentId)
         Assert.Equal(root.Id, writer.Create("assistant.message", data).ParentId)
     }
 

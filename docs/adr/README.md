@@ -101,6 +101,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0081](0081-ci-publish-matrix-and-time-budget.md) | PR publish matrix and CI time budget | Accepted | 2026-12-22 |
 | [0082](0082-model-slots-and-provider-origin.md) | Model slots, client capabilities, and provider origin | Accepted | 2026-12-22 |
 | [0083](0083-externalize-session-events-at-public-boundaries.md) | Externalize session events at public boundaries | Accepted | 2026-12-22 |
+| [0086](0086-request-goldens-and-prompt-contracts.md) | Request goldens and prompt-contract checks | Accepted | 2026-12-22 |
 
 ## Template
 

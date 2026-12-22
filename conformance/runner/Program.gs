@@ -12,6 +12,9 @@ async func Main(args []string) Task[int32] {
     if args.Length == 2 && args[0] == ProcessContainment.SupervisorArgument {
         return await ProcessContainment.RunSupervisorAsync(args[1])
     }
+    if args.Length > 0 && args[0] == "golden" {
+        return UpdateRequestGolden(args)
+    }
     if args.Length == 0 || (args[0] != "validate" && args[0] != "run" && args[0] != "selftest") {
         return Usage()
     }
@@ -140,6 +143,7 @@ async func ReportExitAsync(run Task[int32]) Task[int32] {
 }
 
 func Usage() int32 {
+    Console.Error.WriteLine("golden --update <capture.json> <name.request.golden.json>")
     Console.Error.WriteLine("validate [--root conformance] [--write-coverage] [--strict-coverage]")
     Console.Error.WriteLine("run [--root conformance] [--strict-coverage] --driver <path> --sdk <dotnet|python|typescript> [--peer <path>] [--tier <wire|runtime>] [--step-timeout-ms <ms>] --junit <file>")
     Console.Error.WriteLine("selftest [--root conformance] --driver <path> --peer <path> [--scenario <path>] [--schema-bundle <path>] --junit <file>")

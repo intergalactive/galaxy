@@ -25,14 +25,16 @@ internal sealed class FetchStream(url Uri, response HttpResponseMessage, body St
     private var original CancellationToken
     private var owner CancellationToken
     private var shutdown CancellationToken
-    private var closeRegistration CancellationTokenRegistration
     private var untrack Action[FetchStream]? = nil
     private var registration FetchCancellation.Registration? = nil
     private var readMs int32 = 700000
     private var limit int64? = nil
     private var read int64 = 0
     private var busy int32 = 0
-    private var disposed int32 = 0
+    private const Open int32 = 0
+    private const Disposed int32 = 1
+    private const Cancelled int32 = 2
+    private var state int32
     private var closed int32
 
     internal func SetLifetime(clock TimeProvider, deadline CancellationTokenSource?, lifetime CancellationTokenSource,
@@ -54,11 +56,27 @@ internal sealed class FetchStream(url Uri, response HttpResponseMessage, body St
     }
 
     internal func CloseOnCancellation() {
-        closeRegistration = lifetimeToken.UnsafeRegister(_ -> CloseTransport(), nil)
+        let _ = lifetimeToken.UnsafeRegister(_ -> Cancel(), nil)
+    }
+
+    private func Cancel() {
+        // Shutdown owns retirement and joins its signal after closing the transport.
+        if shutdown.IsCancellationRequested {
+            CloseTransport()
+            return
+        }
+        if Interlocked.CompareExchange(ref state, Cancelled, Open) != Open { return }
+        try { CloseTransport() }
+        finally { ReleaseLifetime() }
     }
 
     internal async func ReadAsync(buffer Memory[uint8], cancellation CancellationToken) ValueTask[int32] {
-        ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
+        let current = Volatile.Read(in state)
+        ObjectDisposedException.ThrowIf(current == Disposed, this)
+        if current == Cancelled {
+            if IsDeadline(cancellation, false) { throw TimeoutException("HTTP response body deadline expired.") }
+            throw OperationCanceledException(lifetimeToken)
+        }
         if Interlocked.CompareExchange(ref busy, 1, 0) != 0 {
             throw InvalidOperationException("Only one HTTP body read may be pending.")
         }
@@ -74,10 +92,7 @@ internal sealed class FetchStream(url Uri, response HttpResponseMessage, body St
             return count
         } catch (error Exception) {
             Dispose()
-            if linked.IsCancellationRequested && !original.IsCancellationRequested && !owner.IsCancellationRequested &&
-                !shutdown.IsCancellationRequested && !cancellation.IsCancellationRequested &&
-                registration?.Token.IsCancellationRequested != true &&
-                (idle.IsCancellationRequested || deadlineToken.IsCancellationRequested) {
+            if linked.IsCancellationRequested && IsDeadline(cancellation, idle.IsCancellationRequested) {
                 throw TimeoutException("HTTP response body deadline expired.", error)
             }
             if linked.IsCancellationRequested && !(error is OperationCanceledException) {
@@ -89,14 +104,19 @@ internal sealed class FetchStream(url Uri, response HttpResponseMessage, body St
         }
     }
 
+    private func IsDeadline(cancellation CancellationToken, idleExpired bool) bool ->
+        !original.IsCancellationRequested && !owner.IsCancellationRequested &&
+        !shutdown.IsCancellationRequested && !cancellation.IsCancellationRequested &&
+        registration?.Token.IsCancellationRequested != true && (idleExpired || deadlineToken.IsCancellationRequested)
+
     public func Dispose() {
-        if Interlocked.Exchange(ref disposed, 1) != 0 { return }
+        if Interlocked.CompareExchange(ref state, Disposed, Open) != Open { return }
         try { CloseTransport() }
         finally { ReleaseLifetime() }
     }
 
     internal async func CloseForShutdownAsync(signaling Task) Task {
-        if Interlocked.Exchange(ref disposed, 1) != 0 { return }
+        if Interlocked.CompareExchange(ref state, Disposed, Open) != Open { return }
         try { CloseTransport() }
         finally {
             // Unlinking the lifetime can wait for an executing cancellation callback.
@@ -114,7 +134,6 @@ internal sealed class FetchStream(url Uri, response HttpResponseMessage, body St
     }
 
     private func ReleaseLifetime() {
-        let _ = closeRegistration.Unregister()
         lifetime?.Dispose()
         deadline?.Dispose()
         registration?.Dispose()

@@ -81,6 +81,43 @@ public class FetchTests {
         Assert.Equal("Request was aborted.", failure.Message)
     }
 
+    @Fact
+    public async func ClosingConnectionUntracksAnAbandonedResponse() Task {
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory))
+        using let connection = engine.OpenConnection()
+        using let written = MemoryStream()
+        using let fetch = EngineFetch(LaunchConfiguration(offline: true), ManualTimeProvider(), _ -> nil, _ -> {},
+            dial: (_, _, _) -> ValueTask[Stream](ScriptedHttpStream(written)))
+        let request = FetchRequest(Uri("http://127.0.0.1/"))
+        request.Owner = FetchOwner(FetchOwnerKind.Connection, connection)
+        let response = await fetch.OpenAsync(request, CancellationToken.None)
+        Assert.True(response.RequestId != 0L)
+        Assert.Equal(1, fetch.ActiveResponseCount)
+        connection.Dispose()
+        await connection.CloseCompletion
+        Assert.Equal(0, fetch.ActiveResponseCount)
+    }
+
+    @Fact
+    public async func ProviderDeliversCompletedFramesBeforeLimitFailure() Task {
+        using let written = MemoryStream()
+        let body = "data: ok\n\nxxxxxxxxx"
+        let reply = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: ${body.Length}\r\nConnection: close\r\n\r\n$body"
+        using let fetch = EngineFetch(LaunchConfiguration(offline: true), ManualTimeProvider(), _ -> nil, _ -> {},
+            dial: (_, _, _) -> ValueTask[Stream](ScriptedHttpStream(written, reply)))
+        using let response = await fetch.CreateProviderClient().OpenAsync(Uri("http://127.0.0.1/"),
+            HttpMethod.Get, []FetchHeader{}, nil, CancellationToken.None)
+        using let parser = SseParser(8)
+        let delivered = List[SseEvent]()
+        let failure = await Assert.ThrowsAsync[SseLimitException](() -> response.ReadWireAsync(parser, frame -> {
+            delivered.Add(frame)
+            return ValueTask.CompletedTask
+        }, CancellationToken.None))
+        Assert.Equal(SseLimit.Line, failure.Limit)
+        Assert.Equal("ok", Assert.Single(delivered).Data)
+    }
+
     @Theory
     @InlineData(200, "Application/Json; charset=utf-8", "{\"ok\":true}", "{\"ok\":true}", nil)
     @InlineData(429, "application/json", "{\"error\":{\"message\":\"busy\"}}", nil, "rate_limit")

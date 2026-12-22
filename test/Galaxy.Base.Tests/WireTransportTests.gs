@@ -62,6 +62,33 @@ public class WireTransportTests {
         Assert.Equal("é\né", Assert.Single(result).Data)
     }
 
+    @Fact
+    public func PendingSseFrameKeepsItsDispatchBoundary() {
+        using let parser = SseParser()
+        let events = parser.Push(Encoding.UTF8.GetBytes("data: {}\n{ignored\n\ndata: [DONE]\n\n"))
+        Assert.Equal(2, events.Count)
+        Assert.Equal(SseEventKind.Data, events[0].Kind)
+        Assert.Equal("{}", events[0].Data)
+        Assert.Equal(SseEventKind.Done, events[1].Kind)
+    }
+
+    @Theory
+    @InlineData(false, "xxxxxxxxx", SseLimit.Line)
+    @InlineData(true, "xxxxxxxxx", SseLimit.Line)
+    @InlineData(false, "data: toolong\n", SseLimit.Event)
+    @InlineData(true, "data: toolong\n", SseLimit.Event)
+    public func LimitFailurePreservesCompletedFrames(split bool, overflow string, limit SseLimit) {
+        using let parser = SseParser(if limit == SseLimit.Line { 8 } else { 16 }, 2)
+        let delivered = List[SseEvent]()
+        let valid = "data: ok\n\n"
+        if split { delivered.AddRange(parser.Push(Encoding.UTF8.GetBytes(valid))) }
+        let bytes = Encoding.UTF8.GetBytes(if split { overflow } else { valid + overflow })
+        let failure = Assert.Throws[SseLimitException](() -> { let _ = parser.Push(bytes) })
+        delivered.AddRange(failure.CompletedFrames)
+        Assert.Equal(limit, failure.Limit)
+        Assert.Equal("ok", Assert.Single(delivered).Data)
+    }
+
     @Theory
     @InlineData(false, false, false, SseCloseNotify.Unknown, SseEnd.NoChunks)
     @InlineData(true, false, false, SseCloseNotify.Unknown, SseEnd.MissingFinishReason)

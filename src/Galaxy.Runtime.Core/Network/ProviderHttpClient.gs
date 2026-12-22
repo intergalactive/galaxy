@@ -238,7 +238,8 @@ internal sealed class ProviderHttpResponse : IDisposable {
                 }
                 break
             }
-            for frame in parser.Push(bytes.AsSpan(0, count)) {
+            let (frames, overflow) = ParseChunk(parser, bytes.AsSpan(0, count))
+            for frame in frames {
                 cancellation.ThrowIfCancellationRequested()
                 if frame.Kind == SseEventKind.ApiError {
                     return ProviderWireRead(nil, WireError(Status, Headers, frame.Data, midStream: true), SseCloseNotify.Unknown)
@@ -246,8 +247,14 @@ internal sealed class ProviderHttpResponse : IDisposable {
                 let delivery = onEvent(frame)
                 await delivery.ConfigureAwait(false)
             }
+            if overflow != nil { throw overflow }
         }
         return ProviderWireRead(nil, nil, SseCloseNotify.Unknown)
+    }
+
+    private func ParseChunk(parser SseParser, bytes ReadOnlySpan[uint8]) (IReadOnlyList[SseEvent], SseLimitException?) {
+        try { return (parser.Push(bytes), nil) }
+        catch (error SseLimitException) { return (error.CompletedFrames, error) }
     }
 
     private func DecodeErrorBody(bytes []uint8, length int32) string {

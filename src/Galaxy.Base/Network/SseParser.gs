@@ -12,9 +12,10 @@ public enum SseCloseNotify { Unknown, Received, Missing }
 public data class SseEvent(Kind SseEventKind, Name string?, Data string)
 public data class SseCompletion(Reason SseEnd, DoneSeen bool, CloseNotify SseCloseNotify)
 public enum SseLimit { Line, Event }
-public sealed class SseLimitException(limit SseLimit)
+public sealed class SseLimitException(limit SseLimit, completedFrames IReadOnlyList[SseEvent])
     : IOException(if limit == SseLimit.Line { "SSE line byte limit exceeded." } else { "SSE event byte limit exceeded." }) {
     public let Limit SseLimit = limit
+    public let CompletedFrames IReadOnlyList[SseEvent] = completedFrames
 }
 
 public sealed class SseParser : IDisposable {
@@ -49,6 +50,15 @@ public sealed class SseParser : IDisposable {
 
     public func Push(bytes ReadOnlySpan[uint8]) IReadOnlyList[SseEvent] {
         let events = List[SseEvent]()
+        try { ReadChunk(bytes, events) }
+        catch (error SseLimitException) {
+            if events.Count == 0 { rethrow }
+            throw SseLimitException(error.Limit, events.AsReadOnly())
+        }
+        return events
+    }
+
+    private func ReadChunk(bytes ReadOnlySpan[uint8], events List[SseEvent]) {
         for i in 0 ... bytes.Length {
             if stopped { break }
             let value = bytes[i]
@@ -67,7 +77,6 @@ public sealed class SseParser : IDisposable {
                 line.WriteByte(value)
             }
         }
-        return events
     }
 
     public func EndInput() SseEvent? {
@@ -75,7 +84,7 @@ public sealed class SseParser : IDisposable {
         let text = Encoding.UTF8.GetString(line.GetBuffer(), 0, int32(line.Length))
         let tail = if first && text.StartsWith("\ufeff", StringComparison.Ordinal) { text.Substring(1) } else { text }
         let events = List[SseEvent]()
-        if raw.Length != 0 || StartsJson(tail) { ReadRawLine(tail, events) }
+        if !hasData && name == nil && (raw.Length != 0 || StartsJson(tail)) { ReadRawLine(tail, events) }
         stopped = true
         return if events.Count == 0 { nil } else { events[0] }
     }
@@ -93,7 +102,7 @@ public sealed class SseParser : IDisposable {
     }
 
     private func ReadLine(text string, events List[SseEvent]) {
-        if StartsJson(text) || (raw.Length != 0 && !IsSseField(text)) {
+        if !hasData && name == nil && (StartsJson(text) || (raw.Length != 0 && !IsSseField(text))) {
             ReadRawLine(text, events)
             return
         }
@@ -166,12 +175,13 @@ public sealed class SseParser : IDisposable {
 
     private func FailLimit(limit SseLimit) {
         stopped = true
-        throw SseLimitException(limit)
+        throw SseLimitException(limit, Array.Empty[SseEvent]())
     }
 
     private func StartsJson(text string) bool -> text.TrimStart().StartsWith("{", StringComparison.Ordinal)
 
     private func IsSseField(text string) bool ->
+        text == "data" || text == "event" ||
         text.StartsWith("data:", StringComparison.Ordinal) || text.StartsWith("event:", StringComparison.Ordinal) ||
         text.StartsWith(":", StringComparison.Ordinal)
 

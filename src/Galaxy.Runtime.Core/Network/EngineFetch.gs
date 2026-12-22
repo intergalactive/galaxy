@@ -122,6 +122,10 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         lock gate { let _ = activeResponses.Remove(response) }
     }
 
+    internal prop ActiveResponseCount int32 {
+        get { lock gate { return activeResponses.Count } }
+    }
+
     internal func CancelAsync(requestId int64) Task -> pending.CancelAsync(requestId)
 
     internal func CancelAsync(cancellationId string) Task -> pending.CancelAsync(cancellationId)

@@ -17,10 +17,14 @@ without duplicating HTTP behavior.
   successful JSON response to buffered completion and a non-success response
   to the existing bounded body reader. Reducers decide whether a stream has
   enough semantic evidence to finalize and pass that evidence to the parser.
+  Speculate about unframed JSON only outside a pending SSE event; a blank
+  line must still dispatch that event even after an unknown field.
 - Limit each UTF-8 SSE line to 1 MiB and each accumulated event payload to
   4 MiB including join newlines. The event limit also bounds multiline
   unframed diagnostics. These parser limits are separate from the HTTP
-  response-wide limit and report line versus event overflow. See
+  response-wide limit and report line versus event overflow. A terminal
+  limit failure carries completed frames from the same chunk for delivery
+  before the failure. See
   [#323](https://github.com/intergalactive/galaxy/issues/323).
 - Carry an explicit TLS close signal. `HttpClient` cannot vouch for TLS
   shutdown, so its signal remains unknown and Responses needs a terminal

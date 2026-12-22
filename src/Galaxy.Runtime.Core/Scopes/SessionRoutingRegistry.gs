@@ -1,6 +1,8 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Concurrency
+import Galaxy.Base.Configuration
+import Galaxy.Runtime.Core.Events
 import System
 import System.Collections.Generic
 import System.Text.Json
@@ -22,6 +24,7 @@ internal class SessionRoute : IDisposable {
     internal let Scope SessionScope
     internal let StartedAt DateTimeOffset
     internal let Lifetime AdmissionGate = AdmissionGate()
+    internal let Events SessionEventCore
     private let lifecycle SessionLifecyclePin
     internal prop NativeId string -> Scope.NativeId
     internal prop LocalContext LocalSessionContext? -> Scope.LocalContext
@@ -34,15 +37,28 @@ internal class SessionRoute : IDisposable {
     internal var Retiring bool
 
     internal init(key RegistryKey, session SessionScope, lifecycle SessionLifecyclePin,
-                  startedAt DateTimeOffset, metadata SessionRouteMetadata) {
+                  startedAt DateTimeOffset, metadata SessionRouteMetadata,
+                  publisher RecordedEventPublisher) {
         Key = key
         Scope = session
         this.lifecycle = lifecycle
         StartedAt = startedAt
         Metadata = metadata
+        let engine = session.Engine
+        let logging = engine.Process.Logging
+        Events = SessionEventCore(key, session.StateLock, engine.Clock, () -> engine.Routes.IsCurrent(key),
+            publisher,
+            queueWarning: queued -> logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.Events",
+                "Recorded event subscriber backlog: $queued.", clock: engine.Clock),
+            reportFault: error -> logging.ReportDeliveryError("Galaxy.Runtime.Core.Events", error, engine.Clock),
+            admit: () -> engine.Routes.TryAdmit(key), isRegistered: () -> engine.Routes.IsRegistered(key),
+            workerScope: engine.CreateOwnedTaskScope())
     }
 
-    public func Dispose() -> lifecycle.Dispose()
+    public func Dispose() {
+        Events.Dispose()
+        lifecycle.Dispose()
+    }
 }
 
 internal class SessionRouteReference(release Action) : IDisposable {
@@ -52,8 +68,10 @@ internal class SessionRouteReference(release Action) : IDisposable {
 
 // The engine's short transaction gate keeps routing, connection attachments and host publication atomic.
 // The map lock is never held while invoking a host, running a handler, or awaiting teardown.
-internal class SessionRoutingRegistry(transaction object, clock TimeProvider) {
+internal class SessionRoutingRegistry(transaction object, clock TimeProvider, store IEventLogStore? = nil,
+                                      observe Action[RecordedSessionEvent]? = nil) {
     internal let Lifecycle SessionLifecycleTable = SessionLifecycleTable(clock)
+    private let publisher RecordedEventPublisher = RecordedEventPublisher(store, observe)
     private let mapLock RecursiveReadWriteLock = RecursiveReadWriteLock.CreateRegistryMapLock(clock)
     private let routes Dictionary[string, SessionRoute] = Dictionary[string, SessionRoute](StringComparer.Ordinal)
     private let publicByNative Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
@@ -83,7 +101,7 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider) {
             using let write = mapLock.TryAcquireWrite("register session")!!
             CheckAvailable(session.PublicId, session.NativeId)
             let key = RegistryKey.Issue(session.PublicId)
-            let entry = SessionRoute(key, session, Lifecycle.PinSession(session.PublicId), startedAt, metadata.Snapshot())
+            let entry = SessionRoute(key, session, Lifecycle.PinSession(session.PublicId), startedAt, metadata.Snapshot(), publisher)
             routes.Add(key.Id, entry)
             publicByNative.Add(session.NativeId, key.Id)
             return entry
@@ -117,6 +135,28 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider) {
     }
 
     internal func IsCurrent(expected RegistryKey) bool -> Find(expected.Id)?.Key.Generation == expected.Generation
+
+    internal func IsRegistered(expected RegistryKey) bool {
+        lock transaction {
+            using let owner = LockOwnerScope.Enter()
+            using let read = mapLock.TryAcquireRead()!!
+            return Match(expected) != nil
+        }
+    }
+
+    internal func DrainEventsAsync(key RegistryKey) Task {
+        lock transaction {
+            using let owner = LockOwnerScope.Enter()
+            using let read = mapLock.TryAcquireRead()!!
+            if let route = Match(key) { return route.Events.DrainAsync() }
+            return Task.CompletedTask
+        }
+    }
+
+    // A host handoff of an already recorded occurrence joins its original
+    // ticket; the host never creates a second publication or bypasses its order.
+    internal func ForwardRecordedAsync(record RecordedSessionEvent) Task ->
+        if IsRegistered(record.Key) { record.Publication } else { Task.CompletedTask }
 
     internal func TryAdmit(expected RegistryKey) AdmissionLease? {
         lock transaction {
@@ -200,9 +240,9 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider) {
             if !entry.Lifetime.TryRetireIfIdle() {
                 throw InvalidOperationException("Registration admissions must drain before removing a route.")
             }
+            entry.Dispose()
             let _ = publicByNative.Remove(entry.NativeId)
             let _ = routes.Remove(expected.Id)
-            entry.Dispose()
         }
     }
 

@@ -1,0 +1,68 @@
+# ADR-0070: In-process Event Subscriptions and Order Goldens
+
+- **Status:** Accepted
+- **Date:** 2026-12-22
+
+## Context
+
+[ADR-0068](0068-session-event-recording-and-publication.md) separates ordered
+recording from detached publication. In-process consumers need a bounded
+broadcast stream, a way to join historical and live events without racing
+emission, and filters for host and autopilot handlers. Tests need to compare
+the published order without depending on generated metadata.
+
+## Decision
+
+- Broadcast at recording time. Each subscriber retains the newest 1,024
+  events without blocking emitters on reader progress. The next read reports
+  the number evicted since the previous lag report; subsequent reads resume
+  at the oldest retained event.
+- Take a typed subscription's durable snapshot and register its ordered live
+  queue under the recording gate. The live queue accepts only ordinals above
+  the snapshot boundary, including ephemeral events recorded after that
+  boundary. Older ephemeral events are not replayed, even if they are still
+  pending publication. Typed and handler queues do not shed published events;
+  they are unbounded, and the publication queue-depth warning still applies.
+- A handler is live-only and carries its event type, target, optional owner
+  token, and a session-local `event-handler-<n>` handle. Handles start at one
+  and are not reused within a session event core. `*` and concrete
+  `subagent.` types include child events by default; other exact types do
+  not. An explicit `includeSubAgents` overrides either default. Targets and
+  owner tokens remain routing metadata, not authorization decisions.
+- Keep the broadcast capacity, 4,096 pending publications, and record nesting
+  limit of 1,000 in one table. Record nesting shares the existing JSON limit.
+
+## Alternatives Considered
+
+Reading the log and opening a live subscription separately can miss an event
+or see it twice, particularly when completed recordings are still waiting in
+the publication queue. Buffering every broadcast indefinitely would conceal
+lag at the expense of unbounded memory.
+
+## Consequences
+
+The [shared golden harness](../../conformance/patterns/EventOrderGolden.gs)
+captures the snapshot and drains the live queue after a scenario's final
+publication. The comparison masks envelope IDs and timestamps and known payload
+correlation IDs at their event paths. It preserves field presence, nulls, and
+array lengths, and keeps tool arguments and other payload values exact.
+A `{"optional":[...]}` bracket matches its entire contents in place or
+nothing; it does not permit arbitrary events.
+
+Compare-only is the default. To refresh the recording fixture explicitly:
+
+```sh
+GALAXY_UPDATE_EVENT_GOLDENS=1 dotnet test test/Galaxy.Architecture.Tests/Galaxy.Architecture.Tests.gsproj \
+  -c Release --filter FullyQualifiedName~RecordedSessionMatchesEventOrderGolden
+```
+
+CI rejects update mode. The command does not overwrite existing optional
+brackets: a recording cannot infer optionality, so changes to those brackets
+require an intentional fixture edit.
+
+The contract does not define lag recovery at the in-process API, the fate of
+pre-registration ephemerals, typed and handler queue capacity, handler handle
+scope or explicit-filter precedence, or the golden syntax and which payload
+fields count as volatile.
+The decisions above define those details for this implementation. Tracked in
+[#268](https://github.com/intergalactive/galaxy/issues/268).

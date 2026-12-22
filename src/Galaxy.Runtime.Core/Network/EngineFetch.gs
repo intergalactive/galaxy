@@ -343,6 +343,10 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     }
 
     shared {
+        internal func SameOrigin(first Uri, second Uri) bool ->
+            first.Scheme == second.Scheme && first.Port == second.Port &&
+            string.Equals(first.IdnHost, second.IdnHost, StringComparison.OrdinalIgnoreCase)
+
         internal func HeaderValidationError(target Uri, field string, value string?, ref hostSeen bool) string? {
             if field.Length == 0 { return "Invalid HTTP header name." }
             for ch in field {
@@ -386,10 +390,4 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
 
     private func IsRedirect(status int32) bool ->
         status == 301 || status == 302 || status == 303 || status == 307 || status == 308
-
-    shared {
-        internal func SameOrigin(first Uri, second Uri) bool ->
-            first.Scheme == second.Scheme && first.Port == second.Port &&
-            string.Equals(first.IdnHost, second.IdnHost, StringComparison.OrdinalIgnoreCase)
-    }
 }

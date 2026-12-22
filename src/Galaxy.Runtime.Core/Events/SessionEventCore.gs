@@ -3,6 +3,8 @@ package Galaxy.Runtime.Core.Events
 import Galaxy.Base.Concurrency
 import System
 import System.Collections.Generic
+import System.Globalization
+import System.Linq
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
@@ -15,7 +17,7 @@ internal class SessionEventCore : IDisposable {
     private let envelopes EventEnvelopeWriter
     private let durable List[RecordedSessionEvent] = List[RecordedSessionEvent]()
     private let positions Dictionary[string, int32] = Dictionary[string, int32](StringComparer.Ordinal)
-    private let broadcast EventFanout = EventFanout()
+    private let broadcast BroadcastEventFanout = BroadcastEventFanout()
     private let listeners List[Action[RecordedSessionEvent]] = List[Action[RecordedSessionEvent]]()
     private let trackCompletion Action[RecordedSessionEvent]?
     private let reportFault Action[Exception]?
@@ -23,6 +25,7 @@ internal class SessionEventCore : IDisposable {
     private let admit Func[AdmissionLease?]?
     private let sequencer PublicationSequencer
     private var ordinal int64
+    private var handlerNumber int64
     private var closed bool
     private var hostDeliveryStarted int32
 
@@ -83,7 +86,7 @@ internal class SessionEventCore : IDisposable {
             }
             Notify(trackCompletion, record)
             for listener in listeners { Notify(listener, record) }
-            let _ = broadcast.Offer(record)
+            broadcast.Offer(record)
             return record
         }
     }
@@ -118,8 +121,39 @@ internal class SessionEventCore : IDisposable {
         }
     }
 
-    internal func SubscribeBroadcast() EventSubscription -> broadcast.Subscribe()
+    internal func SubscribeBroadcast() BroadcastEventSubscription -> broadcast.Subscribe()
     internal func SubscribeRecorded() EventSubscription -> sequencer.Subscribe()
+
+    internal func SubscribeTyped(eventType string = "*", includeSubAgents bool? = nil,
+                                 afterSnapshotForTest Action[object]? = nil) TypedEventSubscription {
+        RejectListenerReentry()
+        ArgumentException.ThrowIfNullOrWhiteSpace(eventType)
+        let filter = EventFilter(eventType, includeSubAgents)
+        lock publicationLock {
+            if closed { throw ObjectDisposedException(nameof(SessionEventCore)) }
+            // Recorded events up to this ordinal are already in the durable
+            // snapshot or were ephemeral, even if their tickets haven't published.
+            let snapshot = durable.Where(filter.Matches).ToArray()
+            afterSnapshotForTest?.Invoke(publicationLock)
+            return TypedEventSubscription(snapshot, sequencer.Subscribe(ordinal, filter))
+        }
+    }
+
+    internal func SubscribeHandler(eventType string, target EventHandlerTarget, includeSubAgents bool? = nil,
+                                   hostOwnerToken string? = nil) HandlerEventSubscription {
+        RejectListenerReentry()
+        ArgumentException.ThrowIfNullOrWhiteSpace(eventType)
+        let filter = EventFilter(eventType, includeSubAgents)
+        lock publicationLock {
+            if closed { throw ObjectDisposedException(nameof(SessionEventCore)) }
+            if handlerNumber == int64.MaxValue { throw OverflowException("Session event handler sequence exhausted.") }
+            handlerNumber++
+            let handle = "event-handler-" + handlerNumber.ToString(CultureInfo.InvariantCulture)
+            return HandlerEventSubscription(handle, eventType, filter.IncludeSubAgents, target, hostOwnerToken,
+                sequencer.Subscribe(ordinal, filter))
+        }
+    }
+
     internal func DrainAsync() Task -> sequencer.DrainAsync()
 
     // Transport supplies the actual round trip. No emitter waits for this

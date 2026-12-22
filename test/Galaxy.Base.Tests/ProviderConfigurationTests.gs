@@ -147,11 +147,12 @@ public class ProviderConfigurationTests {
         let token = "provider-token-redaction-canary"
         let headerSecrets = []string{"configured-bearer-canary", "configured-x-api-key-canary",
             "configured-api-key-canary", "configured-google-key-canary", "configured-aws-token-canary"}
-        let headers = Dictionary[string, string]{
-            ["aUtHoRiZaTiOn"] = "Bearer " + headerSecrets[0], ["X-Api-Key"] = headerSecrets[1],
-            ["API-Key"] = headerSecrets[2], ["X-Goog-Api-Key"] = headerSecrets[3],
-            ["X-Amz-Security-Token"] = headerSecrets[4]
-        }
+        let headers = Dictionary[string, string]()
+        headers.Add("aUtHoRiZaTiOn", "Bearer " + headerSecrets[0])
+        headers.Add("X-Api-Key", headerSecrets[1])
+        headers.Add("API-Key", headerSecrets[2])
+        headers.Add("X-Goog-Api-Key", headerSecrets[3])
+        headers.Add("X-Amz-Security-Token", headerSecrets[4])
         await using let session = engine.OpenSession(CancellationToken.None,
             provider: ProviderConfig{ApiKey: canary, BearerToken: token, ModelId: canary, Headers: headers})
         let provider = Assert.IsType[ProviderConfiguration](session.Provider)

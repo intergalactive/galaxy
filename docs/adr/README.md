@@ -92,6 +92,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0071](0071-cross-wire-tool-and-reasoning-policies.md) | Cross-wire tool and reasoning policies | Accepted | 2026-12-22 |
 | [0072](0072-provider-config-and-static-credentials.md) | Provider configuration and static credentials | Accepted | 2026-12-22 |
 | [0075](0075-built-in-model-catalog.md) | Built-in model catalog | Accepted | 2026-12-22 |
+| [0077](0077-model-catalog-lookup.md) | Model catalog lookup | Accepted | 2026-12-22 |
 
 ## Template
 

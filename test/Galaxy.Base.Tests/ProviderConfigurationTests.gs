@@ -125,6 +125,10 @@ public class ProviderConfigurationTests {
         Assert.Empty(warnings)
         using let alias = Read("{\"modelId\":\"gpt-4o-2024-08-06\"}", warnings.Add)
         Assert.Empty(warnings)
+        using let claudeAlias = Read("{\"modelId\":\"claude-sonnet-5-5\"}", warnings.Add)
+        Assert.Empty(warnings)
+        using let ollama = Read("{\"modelId\":\"gpt-oss:20b\",\"serverKind\":\"ollama\"}", warnings.Add)
+        Assert.Contains("without explicit token limits", Assert.Single(warnings))
     }
 
     @Fact

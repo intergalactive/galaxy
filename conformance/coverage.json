@@ -11,8 +11,19 @@
   "06-2-U024": [
     "xunit:Galaxy.Base.Tests.ModelCatalogTests.EffortAndEndpointShorthandsMatchGolden"
   ],
+  "06-2-U025": [
+    "xunit:Galaxy.Base.Tests.ModelCatalogTests.CatalogLookupKeepsMatchingModesDistinct",
+    "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.WarningsNameConfigurationFields"
+  ],
   "06-2-U026": [
     "xunit:Galaxy.Base.Tests.ModelCatalogTests.LegacyAliasesMatchGolden"
+  ],
+  "06-2-U027": [
+    "xunit:Galaxy.Base.Tests.ModelCatalogTests.CatalogLookupKeepsMatchingModesDistinct"
+  ],
+  "06-2-U028": [
+    "xunit:Galaxy.Base.Tests.ModelCatalogTests.CatalogLookupKeepsMatchingModesDistinct",
+    "xunit:Galaxy.Base.Tests.ModelCatalogTests.RefusalFallbackRequiresClaudeAliasRowsToAgree"
   ],
   "06-2-U031": [
     "xunit:Galaxy.Base.Tests.ModelCatalogTests.LoaderRejectsDanglingReferences",

@@ -83,6 +83,61 @@ public class ModelCatalogTests {
         Assert.Null(catalog.FindExactOrAlias("gemini-flash-latest"))
     }
 
+    @Theory
+    @InlineData("gpt-oss:20b", nil, "gpt-oss-20b", nil, false)
+    @InlineData("o3:mini", nil, "o3-mini", nil, false)
+    @InlineData("o3:2025-04-16", nil, "o3", nil, false)
+    @InlineData("qwen3-coder:30b", nil, nil, nil, false)
+    @InlineData("gpt-oss:latest", nil, nil, nil, false)
+    @InlineData("chat:latest", nil, nil, nil, false)
+    @InlineData("o3:mini:extra", nil, nil, nil, false)
+    @InlineData("claude-sonnet-5:5", nil, nil, nil, false)
+    @InlineData("gpt:6.3-sol", nil, nil, nil, false)
+    @InlineData("claude-sonnet-5-5", nil, "claude-sonnet-5.5", nil, true)
+    @InlineData("claude-sonnet-4-5-20250929", nil, "claude-sonnet-4-5", nil, true)
+    @InlineData("claude-sonnet-4-5-20240229", nil, "claude-sonnet-4.5", nil, true)
+    @InlineData("claude-sonnet-4-5-20230229", nil, nil, nil, false)
+    @InlineData("claude-fable-5.3", nil, "claude-fable-5.2", "claude-fable-5.2", false)
+    @InlineData("gpt-6.3-sol", nil, "gpt-6.2-sol", "gpt-6.2-sol", false)
+    @InlineData("gpt-5.5-nano", nil, "gpt-5-nano", "gpt-5-nano", false)
+    @InlineData("gpt-4.1", nil, "gpt-4.1", nil, true)
+    @InlineData("gpt-4.2", nil, nil, nil, false)
+    @InlineData("gpt-6-terra", nil, nil, nil, false)
+    @InlineData("claude-opus-5-5", nil, "claude-opus-5.5", nil, true)
+    @InlineData("claude-opus-5.5-20240229", nil, "claude-opus-5.5", nil, true)
+    @InlineData("claude-opus-5-20240229", nil, "claude-opus-5", nil, true)
+    @InlineData("gpt-7-sol", nil, nil, nil, false)
+    @InlineData("gpt-6.05-sol", nil, nil, nil, false)
+    @InlineData("claude-opus-4.8-fast", nil, "claude-opus-4.8-fast", "claude-opus-4.8-fast", true)
+    @InlineData("claude-opus-4-8-fast", nil, "claude-opus-4.8-fast", nil, true)
+    @InlineData("claude-opus-5-5-fast", nil, nil, nil, false)
+    @InlineData("claude-opus-5-5-fast-20260101", nil, nil, nil, false)
+    @InlineData("claude-opus-5-5-20260101-fast", nil, nil, nil, false)
+    @InlineData("claude-opus-5-5-20261340", nil, nil, nil, false)
+    @InlineData("20261340", nil, nil, nil, false)
+    @InlineData("~openai/gpt-6.3-sol:nitro", "openrouter", "gpt-6.2-sol", nil, false)
+    @InlineData("anthropic/claude-sonnet-5-5:free", "openrouter", "claude-sonnet-5.5", nil, true)
+    @InlineData("openai/gpt-oss:20b", "openrouter", nil, nil, false)
+    public func CatalogLookupKeepsMatchingModesDistinct(
+        id string, providerType string?, expected string?, nearest string?, hasLimits bool) {
+        Assert.Equal(expected, catalog.Find(id, providerType)?.Id)
+        Assert.Equal(nearest, catalog.FindNearest(id)?.Id)
+        Assert.Equal(hasLimits, catalog.HasCataloguedLimits(id, providerType))
+        let exact = if expected == id { expected } else { nil }
+        Assert.Equal(exact, catalog.FindExact(id)?.Id)
+    }
+
+    @Fact
+    public func RefusalFallbackRequiresClaudeAliasRowsToAgree() {
+        let alias = "claude-sonnet-4-5-20240229"
+        Assert.Equal("agreed", catalog.FindRefusalFallback(alias, _ -> "agreed"))
+        Assert.Null(catalog.FindRefusalFallback(alias, row -> row.Id))
+        Assert.Null(catalog.FindRefusalFallback(alias, row -> if row.Id == "claude-sonnet-4.5" { "fallback" } else { nil }))
+        Assert.Null(catalog.FindRefusalFallback("claude-sonnet-4-5-20250929", row -> row.Id))
+        Assert.Equal("claude-sonnet-4-5", catalog.FindRefusalFallback("claude-sonnet-4-5", row -> row.Id))
+        Assert.Null(catalog.FindRefusalFallback("claude-fable-5.3", _ -> "fallback"))
+    }
+
     @Fact
     public func RankAndVisibilityOrderMatchesGolden() {
         let lists = Cases("list")
@@ -113,11 +168,13 @@ public class ModelCatalogTests {
         Assert.Equal("LMH", catalog.ResolveEfforts("openai/gpt-oss-20b", "openrouter").Code)
         Assert.Equal("LMHX", catalog.ResolveEfforts("x-ai/grok-code-fast-1:free", "openrouter").Code)
         Assert.Equal("(none)", catalog.ResolveEfforts("claude-opus-4.5", "anthropic").Code)
+        Assert.Equal("LMHXM", catalog.ResolveEfforts("claude-sonnet-5-5", "anthropic").Code)
     }
 
     @Theory
     @InlineData("gpt-5-chat-latest", false)
     @InlineData("gpt-5-nano", false)
+    @InlineData("gpt-5.5-nano", false)
     @InlineData("gpt-5-nano-2025-08-07", false)
     @InlineData("o3", true)
     @InlineData("o3-2025-04-16", true)

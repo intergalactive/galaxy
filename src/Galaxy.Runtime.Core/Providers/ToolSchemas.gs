@@ -38,18 +38,18 @@ internal class ToolSchemas {
                                  references List[SchemaFragment], anchors HashSet[SchemaFragment]) {
             switch value.ValueKind {
                 case JsonValueKind.Object: {
-                    let scope = if value.TryGetProperty("$$id", out let id) && id.ValueKind == JsonValueKind.String &&
-                                   !id.ValueEquals("") { path } else { resource }
+                    let currentResource = if value.TryGetProperty("$$id", out let id) && id.ValueKind == JsonValueKind.String &&
+                                             !id.ValueEquals("") { path } else { resource }
                     if value.TryGetProperty("$$ref", out let reference) && reference.ValueKind == JsonValueKind.String {
                         let text = reference.GetString()!!
-                        if text.StartsWith("#", StringComparison.Ordinal) { references.Add(SchemaFragment(scope, text)) }
+                        if text.StartsWith("#", StringComparison.Ordinal) { references.Add(SchemaFragment(currentResource, text)) }
                     }
                     if value.TryGetProperty("$$anchor", out let anchor) && anchor.ValueKind == JsonValueKind.String {
-                        let _ = anchors.Add(SchemaFragment(scope, anchor.GetString()!!))
+                        let _ = anchors.Add(SchemaFragment(currentResource, anchor.GetString()!!))
                     }
                     if value.TryGetProperty("$$dynamicAnchor", out let dynamicAnchor) &&
                        dynamicAnchor.ValueKind == JsonValueKind.String {
-                        let _ = anchors.Add(SchemaFragment(scope, dynamicAnchor.GetString()!!))
+                        let _ = anchors.Add(SchemaFragment(currentResource, dynamicAnchor.GetString()!!))
                     }
                     writer.WriteStartObject()
                     for property in value.EnumerateObject() {
@@ -70,7 +70,7 @@ internal class ToolSchemas {
                                     if item.Value.ValueKind == JsonValueKind.Array { item.Value.WriteTo(writer) }
                                     else {
                                         WriteSchema(writer, item.Value, anthropic, path + "/" + name + "/" + EscapeToken(item.Name),
-                                            scope, references, anchors)
+                                            currentResource, references, anchors)
                                     }
                                 }
                                 writer.WriteEndObject()
@@ -78,7 +78,7 @@ internal class ToolSchemas {
                             case "items" or "prefixItems" or "additionalItems" or "additionalProperties" or
                                  "unevaluatedItems" or "unevaluatedProperties" or "contains" or "propertyNames" or
                                  "allOf" or "anyOf" or "oneOf" or "not" or "if" or "then" or "else":
-                                WriteSchema(writer, child, anthropic, path + "/" + name, scope, references, anchors)
+                                WriteSchema(writer, child, anthropic, path + "/" + name, currentResource, references, anchors)
                             default: child.WriteTo(writer)
                         }
                     }

@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Configuration
+import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
 import System.Globalization
@@ -41,13 +42,28 @@ internal sealed class ProviderHttpClient {
     // Keep the configuration alive through response consumption and diagnostics.
     internal func OpenAsync(config ProviderConfiguration, url Uri, method HttpMethod, headers IEnumerable[FetchHeader],
                             body ReadOnlyMemory[uint8]?, cancellation CancellationToken) Task[ProviderHttpResponse] ->
-        OpenAsync(url, method, config.BuildHeaders(url, headers), body, cancellation)
+        OpenRegisteredAsync(config, url, method, config.BuildHeaders(url, headers), body, cancellation)
+
+    internal async func OpenRegisteredAsync(config ProviderConfiguration, url Uri, method HttpMethod, headers []FetchHeader,
+                                           body ReadOnlyMemory[uint8]?, token CancellationToken) Task[ProviderHttpResponse] {
+        config.RequireRequestOrigin(url)
+        let registration = config.RegisterRequestCredentials(headers)
+        try {
+            let pending = OpenAsync(url, method, headers, body, token)
+            let response = await pending.ConfigureAwait(false)
+            response.RetainCredentials(registration)
+            return response
+        } catch (Exception) {
+            registration.Dispose()
+            rethrow
+        }
+    }
 
     // The caller owns credential acquisition and its redaction leases.
     internal async func OpenAsync(url Uri, method HttpMethod, headers IEnumerable[FetchHeader],
                                   body ReadOnlyMemory[uint8]?, cancellation CancellationToken) Task[ProviderHttpResponse] {
         let normalized = Dictionary[string, FetchHeader](StringComparer.OrdinalIgnoreCase)
-        for header in headers { normalized[header.Name] = header }
+        ProviderHeaders.Apply(normalized, headers)
         let request = FetchRequest(url)
         request.Method = method
         request.Headers = normalized.Values.ToArray()
@@ -63,7 +79,8 @@ internal sealed class ProviderHttpClient {
         request.NetworkingId = NetworkingId
         request.ProxyEnv = proxy
         try {
-            let response = await fetch.OpenAsync(request, cancellation).ConfigureAwait(false)
+            let pending = fetch.OpenAsync(request, cancellation)
+            let response = await pending.ConfigureAwait(false)
             try { return ProviderHttpResponse(response) }
             catch (Exception) {
                 response.Dispose()
@@ -92,6 +109,7 @@ internal sealed class ProviderHttpClient {
 
 internal sealed class ProviderHttpResponse : IDisposable {
     private let stream FetchStream
+    private var credentials IDisposable? = nil
     internal let Status int32
     internal let Headers IReadOnlyDictionary[string, []string]
 
@@ -171,5 +189,10 @@ internal sealed class ProviderHttpResponse : IDisposable {
         }
     }
 
-    public func Dispose() -> stream.Dispose()
+    internal func RetainCredentials(registration IDisposable) { credentials = registration }
+
+    public func Dispose() {
+        try { stream.Dispose() }
+        finally { Interlocked.Exchange(ref credentials, nil)?.Dispose() }
+    }
 }

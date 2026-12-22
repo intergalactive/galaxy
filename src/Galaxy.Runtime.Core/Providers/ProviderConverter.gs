@@ -1,6 +1,5 @@
 package Galaxy.Runtime.Core.Providers
 
-import Galaxy.Runtime.Core
 import System.Collections.Generic
 import System.Text.Json
 
@@ -9,17 +8,6 @@ import System.Text.Json
 internal interface IProviderConverter {
     func ToWireRequest(canonicalRequest JsonElement, maxOutputTokens float64?) JsonElement;
     func FromWireResponse(wireResponse JsonElement) CanonicalCompletion;
-}
-
-internal data class ProviderTurn(Route ProviderRoute, Model ModelIdentity, MaxOutputTokens float64?,
-                                 Converter IProviderConverter, Client ProviderHttpClient) {
-    internal func SerializeRequest(canonicalRequest JsonElement) []uint8 {
-        let request = if Route.ClientKind == ClientKind.Chat {
-            ChatRequestOptions.ApplyOutputLimit(canonicalRequest, MaxOutputTokens)
-        } else { canonicalRequest }
-        let wire = Converter.ToWireRequest(request, MaxOutputTokens)
-        return ProviderRequestJson.Serialize(wire)
-    }
 }
 
 internal data class CompletionChoice(Index int32, Message CanonicalMessage, FinishReason string?)

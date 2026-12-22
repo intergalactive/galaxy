@@ -1,7 +1,9 @@
 package Galaxy.Base.Tests
 
 import Galaxy.Base.Concurrency
+import Galaxy.Base.Configuration
 import Galaxy.Base.Time
+import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
@@ -44,7 +46,7 @@ public class TurnLoopDriverTests {
             return Task.FromResult(result)
         } }
         let completion = rig.Driver.RunAsync(work, run)
-        let requestToken = await delay.Armed
+        let requestToken = await delay.NextArmingAsync()
         await rig.Cancellation.InterruptAttemptAsync()
         Assert.IsType[AttemptOutcome.SteeringInterrupted](await observed.Task)
         Assert.IsType[RunResult.Completed](await completion)
@@ -71,7 +73,7 @@ public class TurnLoopDriverTests {
             return result
         } }
         let completion = rig.Driver.RunAsync(work, run)
-        let requestToken = await delay.Armed
+        let requestToken = await delay.NextArmingAsync()
         await rig.Cancellation.AbortAsync()
         await entered.Task
         try {
@@ -93,6 +95,100 @@ public class TurnLoopDriverTests {
         Assert.Equal("model.call_failure", failure.Type)
         Assert.Equal(result.Message, failure.Snapshot().Data.GetProperty("errorMessage").GetString())
         Assert.Equal("assistant.turn_end", end.Type)
+    }
+
+    @Fact
+    public async func InterruptWinsWhileMainHttpCallbackIsHeld() Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let blocked = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let mainCallback = run.MainToken.Register(() -> {
+            blocked.SetResult()
+            release.Task.GetAwaiter().GetResult()
+        })
+        let delay = ModelStep.Delay(TimeSpan.FromMinutes(1))
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            ModelScript(AttemptOutcome.ResponseEmitted(nil), []ModelStep{delay})
+        })
+        let seen = TaskCompletionSource[AttemptOutcome](TaskCreationOptions.RunContinuationsAsynchronously)
+        let work = Work(model) with { FinishAttempt = (_, result) -> {
+            seen.SetResult(result.Outcome)
+            return Task.FromResult(result)
+        } }
+        let completed = rig.Driver.RunAsync(work, run)
+        let _ = await delay.NextArmingAsync()
+        let abort = rig.Cancellation.AbortAsync()
+        try {
+            await blocked.Task
+            Assert.True(run.MainToken.IsCancellationRequested)
+            await rig.Cancellation.InterruptAttemptAsync()
+            Assert.IsType[AttemptOutcome.SteeringInterrupted](await seen.Task)
+        } finally { release.SetResult() }
+        await abort
+        let result = Assert.IsType[RunResult.Failed](await completed)
+        let outcome = Assert.IsType[AttemptOutcome.UserAbort](result.Failure.LastAttempt)
+        Assert.Equal(TurnCancellationSource.Main, outcome.Source)
+        AssertPairs(rig, []string{"0"})
+    }
+
+    @Fact
+    public async func ClosingSessionKeepsTheAdmittedTurnWriterUntilTurnEnd() Task {
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration())
+        using let session = engine.OpenSession(CancellationToken.None)
+        let route = session.Route!!
+        let clock = ManualTimeProvider()
+        let delay = ModelStep.Delay(TimeSpan.FromMinutes(1))
+        let model = ScriptedModelClient(clock, []ModelScript{
+            ModelScript(AttemptOutcome.ResponseEmitted(nil), []ModelStep{delay})
+        })
+        let finishing = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let work = Work(model) with { FinishAttempt = async (_, result) -> {
+            finishing.SetResult()
+            await release.Task
+            return result
+        } }
+        Assert.True(route.TurnDriver.TryEnqueue(work))
+        let drain = route.TurnDriver.DrainQueueAsync()
+        let _ = await delay.NextArmingAsync()
+        session.Dispose()
+        await finishing.Task
+        try {
+            Assert.False(route.TurnDriver.TryEnqueue(work))
+            Assert.False(session.CloseCompletion.IsCompleted)
+            Assert.True(engine.Routes.IsRegistered(route.Key))
+        } finally { release.SetResult() }
+        Assert.IsType[QueueDrainResult.Aborted](await drain)
+        await session.CloseCompletion
+        Assert.False(engine.Routes.IsRegistered(route.Key))
+        AssertPairs(route.Events, []string{"0"})
+    }
+
+    @Fact
+    public async func AbortDuringSuccessfulCompletionDoesNotStartTheNextQueuedRun() Task {
+        using let rig = Rig()
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            ModelScript(AttemptOutcome.ResponseEmitted(nil)), ModelScript(AttemptOutcome.ResponseEmitted(nil))
+        })
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let work = Work(model) with { FinishAttempt = async (_, result) -> {
+            entered.SetResult()
+            await release.Task
+            return result
+        } }
+        Assert.True(rig.Driver.TryEnqueue(work))
+        Assert.True(rig.Driver.TryEnqueue(Work(model)))
+        let drain = rig.Driver.DrainQueueAsync()
+        await entered.Task
+        try { await rig.Cancellation.AbortAsync() } finally { release.SetResult() }
+        let aborted = Assert.IsType[QueueDrainResult.Aborted](await drain)
+        Assert.IsType[RunResult.Failed](Assert.Single(aborted.Runs))
+        Assert.Single(model.Calls)
+        AssertPairs(rig, []string{"0"})
+        Assert.Single(Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync()).Runs)
     }
 
     @Fact
@@ -133,7 +229,8 @@ public class TurnLoopDriverTests {
             ModelScript(AttemptOutcome.ResponseEmitted(nil), []ModelStep{
                 ModelStep.Chunk(chunks.Build(true, content: "first")),
                 delay,
-                ModelStep.Chunk(chunks.Build(true, content: "second"))
+                ModelStep.Chunk(chunks.Build(true, content: "second")),
+                delay
             })
         })
         let seen = List[string?]()
@@ -142,12 +239,15 @@ public class TurnLoopDriverTests {
             return ValueTask.CompletedTask
         } }))
         let drained = rig.Driver.DrainQueueAsync()
-        let _ = await delay.Armed
+        let _ = await delay.NextArmingAsync()
         Assert.IsType[QueueDrainResult.Busy](await rig.Driver.DrainQueueAsync())
         rig.Clock.Advance(TimeSpan.FromSeconds(4))
         Assert.Equal("first", Assert.Single(seen))
         Assert.False(drained.IsCompleted)
         rig.Clock.Advance(TimeSpan.FromSeconds(1))
+        let _ = await delay.NextArmingAsync()
+        Assert.False(drained.IsCompleted)
+        rig.Clock.Advance(TimeSpan.FromSeconds(5))
         let result = Assert.IsType[QueueDrainResult.Drained](await drained)
         Assert.IsType[RunResult.Completed](Assert.Single(result.Runs))
         Assert.Equal([]string?{"first", "second"}, seen.ToArray())
@@ -186,8 +286,10 @@ public class TurnLoopDriverTests {
         Assert.True(settled)
     }
 
-    private func AssertPairs(rig Rig, ids []string) {
-        let records = rig.Events.Read(nil, 1000)
+    private func AssertPairs(rig Rig, ids []string) -> AssertPairs(rig.Events, ids)
+
+    private func AssertPairs(events SessionEventCore, ids []string) {
+        let records = events.Read(nil, 1000)
         Assert.Equal(ids.Length * 2, records.Length)
         for i in Enumerable.Range(0, ids.Length) {
             let start = records[2 * i]
@@ -211,7 +313,7 @@ public class TurnLoopDriverTests {
         internal init() {
             let key = RegistryKey.Issue("turns")
             Events = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(Clock), Clock, () -> true)
-            Driver = TurnLoopDriver(key.Id, Events, Cancellation)
+            Driver = TurnLoopDriver(Events, Cancellation)
         }
 
         public func Dispose() {

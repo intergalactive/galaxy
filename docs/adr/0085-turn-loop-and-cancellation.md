@@ -21,15 +21,20 @@ finish before the attempt finished recording its effects.
   setup otherwise; callers may preserve lifecycle work.
 - The main source signals an HTTP registration, not the attempt task.
   Each attempt combines that registration with its own interrupt source.
-  A transport-only interruption can continue the run. A main abort reports
-  S05-006; when both sources fired, prefer the main source. The transport
-  does not decide which source fired. Check for main cancellation again
-  before every dispatch; once started, await the attempt and its completion
-  work without cancelling either wait.
+  The callbacks record their sources before signalling the request. A
+  transport-only interruption can continue the run. If both callbacks
+  have fired when the attempt observes cancellation, prefer main.
+  A later main abort stops the run without changing the attempt's observed
+  cause. A main abort reports S05-006. Check for main cancellation before
+  dispatch and after completion work. Once dispatched, await the attempt
+  and its completion work without cancelling either wait.
 - A run starts at turn zero, or at the supplied previous turn count plus
   one. Emit a durable start and exactly one durable end per started turn;
-  report failure before the end and settle after it. Carry continuation
-  state between turns. There is no main-loop iteration cap. This slice
+  report failure before the end and settle after it. Close rejects new work
+  and cancels the active run. The admitted run keeps its event writer
+  through settlement, so route retirement and publication drain cannot
+  overtake its final events. Carry continuation state between turns.
+  There is no main-loop iteration cap. This slice
   retains retry outcomes but never delays or retries them.
 - Declare turn payloads in the public schema event map. This adds typed
   public events without rewriting existing stable record branches.

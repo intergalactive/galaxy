@@ -6,6 +6,7 @@ import Galaxy.Contracts
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Providers
+import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
 import System.IO
@@ -254,6 +255,75 @@ public class ProviderDispatchTests {
         Assert.Equal("echo: " + secret, filter.RedactLogText("echo: " + secret))
     }
 
+    @Theory
+    @InlineData(429, false)
+    @InlineData(200, true)
+    public async func ModelAdapterDisposesOpenedResponsesAndPreservesFailureContinuation(status int32, failRead bool) Task {
+        let body = TrackingBody()
+        using let fetch = FixtureFetch(CaptureHandler(status: HttpStatusCode(status), responseContent: () -> StreamContent(body)))
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        let reader = FailingReader()
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"), reader)
+        let context = ModelContext()
+        let result = await client.AttemptAsync(context, _ -> ValueTask.CompletedTask, CancellationToken.None)
+        Assert.Same(context.Continuation, result.Continuation)
+        Assert.True(body.Closed)
+        if failRead {
+            Assert.IsType[AttemptOutcome.NonRetryableError](result.Outcome)
+            Assert.True(reader.Entered)
+        } else {
+            let error = Assert.IsType[AttemptOutcome.ApiError](result.Outcome)
+            Assert.Equal(status, error.Payload.GetProperty("status").GetInt32())
+            Assert.False(reader.Entered)
+        }
+    }
+
+    @Theory
+    @InlineData("transport")
+    @InlineData("unrelated")
+    @InlineData("supplied")
+    public async func ModelAdapterOnlyPropagatesCancellationOfTheSuppliedToken(kind string) Task {
+        using let cancel = CancellationTokenSource()
+        using let fetch = FixtureFetch(CaptureHandler(() -> {
+            if kind == "transport" { throw HttpRequestException("Fixture request failed.") }
+            if kind == "supplied" { cancel.Cancel() }
+            throw OperationCanceledException()
+        }))
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"), FailingReader())
+        let context = ModelContext()
+        let pending = () -> client.AttemptAsync(context, _ -> ValueTask.CompletedTask, cancel.Token)
+        if kind == "supplied" {
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](pending)
+        } else {
+            let result = await pending()
+            Assert.IsType[AttemptOutcome.NonRetryableError](result.Outcome)
+            Assert.Same(context.Continuation, result.Continuation)
+        }
+    }
+
+    private func ModelContext() TurnAttemptContext ->
+        TurnAttemptContext("0", ScriptedModelClient.Config(), ContinuationState(ConsecutiveEmptyResponses: 2U), "turnStart")
+
+    private sealed class FailingReader : IProviderStreamReader {
+        internal var Entered bool
+        public func ReadAsync(attempt ProviderAttemptMetadata, response ProviderHttpResponse, context TurnAttemptContext,
+                              onChunk Func[StreamingChunk, ValueTask], httpToken CancellationToken) Task[ModelAttemptResult] {
+            Entered = true
+            return Task.FromException[ModelAttemptResult](IOException("Fixture body failure."))
+        }
+    }
+
+    private sealed class TrackingBody : MemoryStream {
+        internal var Closed bool
+        protected override func Dispose(disposing bool) {
+            Closed = true
+            base.Dispose(disposing)
+        }
+    }
+
     private func Key(type string) ProviderKey ->
         ProviderKey("fixture", if type == "openai" { ProviderKind.OpenAi } else { ProviderKind.Anthropic })
 
@@ -276,7 +346,8 @@ public class ProviderDispatchTests {
 
     private data class Captured(Method HttpMethod, Url Uri, Headers Dictionary[string, string], Body string)
 
-    private sealed class CaptureHandler(beforeResponse Action? = nil) : HttpMessageHandler {
+    private sealed class CaptureHandler(beforeResponse Action? = nil, status HttpStatusCode = HttpStatusCode.OK,
+                                        responseContent Func[HttpContent]? = nil) : HttpMessageHandler {
         internal let Requests List[Captured] = List[Captured]()
 
         protected override async func SendAsync(message HttpRequestMessage, token CancellationToken) Task[HttpResponseMessage] {
@@ -287,8 +358,8 @@ public class ProviderDispatchTests {
             let body = await content.ReadAsStringAsync(token)
             Requests.Add(Captured(message.Method, message.RequestUri!!, headers, body))
             beforeResponse?.Invoke()
-            let response = HttpResponseMessage(HttpStatusCode.OK)
-            response.Content = StringContent("{}")
+            let response = HttpResponseMessage(status)
+            response.Content = responseContent?.Invoke() ?? StringContent("{}")
             return response
         }
     }

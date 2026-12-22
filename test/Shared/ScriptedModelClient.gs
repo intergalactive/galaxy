@@ -8,6 +8,7 @@ import System.Collections.Concurrent
 import System.Collections.Generic
 import System.Collections.Immutable
 import System.Threading
+import System.Threading.Channels
 import System.Threading.Tasks
 
 internal abstract class ModelStep {
@@ -16,13 +17,12 @@ internal abstract class ModelStep {
     }
 
     internal sealed class Delay(duration TimeSpan) : ModelStep {
-        private let armed TaskCompletionSource[CancellationToken] =
-            TaskCompletionSource[CancellationToken](TaskCreationOptions.RunContinuationsAsynchronously)
-        internal prop Armed Task[CancellationToken] -> armed.Task
+        private let armed Channel[CancellationToken] = Channel.CreateUnbounded[CancellationToken]()
+        internal func NextArmingAsync() ValueTask[CancellationToken] -> armed.Reader.ReadAsync()
 
         internal func WaitAsync(clock TimeProvider, token CancellationToken) Task {
             let pending = Task.Delay(duration, clock, token)
-            let _ = armed.TrySetResult(token)
+            let _ = armed.Writer.TryWrite(token)
             return pending
         }
     }

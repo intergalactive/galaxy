@@ -250,11 +250,12 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         trackClose?.Invoke(disposal)
         lock Engine.SessionGate {
             if Interlocked.Exchange(ref closing, 1) != 0 { return }
+            Route!!.TurnDriver.StopAccepting()
         }
         let _ = registration.Unregister()
+        TurnCancellation.Dispose()
         let completion = Tasks.RequestDisposal()
         try {
-            TurnCancellation.Dispose()
             HostEvents.Dispose()
             lock Engine.SessionGate {
                 for connection in Attachments.Snapshot() { connection.DetachSession(this) }

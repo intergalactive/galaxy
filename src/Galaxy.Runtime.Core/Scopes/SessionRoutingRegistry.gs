@@ -54,7 +54,7 @@ internal class SessionRoute : IDisposable {
             reportFault: error -> logging.ReportDeliveryError("Galaxy.Runtime.Core.Events", error, engine.Clock),
             admit: () -> engine.Routes.TryAdmit(key), isRegistered: () -> engine.Routes.IsRegistered(key),
             workerScope: engine.CreateOwnedTaskScope(), redaction: engine.Process.Redaction)
-        TurnDriver = TurnLoopDriver(key.Id, Events, session.TurnCancellation)
+        TurnDriver = TurnLoopDriver(Events, session.TurnCancellation)
     }
 
     public func Dispose() {

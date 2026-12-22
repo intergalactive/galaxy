@@ -36,8 +36,12 @@ internal sealed class SessionTurnCancellation : IDisposable {
     }
 
     internal func BeginRun() RunCancellation {
+        return TryBeginRun() ?? throw ObjectDisposedException(nameof(SessionTurnCancellation))
+    }
+
+    internal func TryBeginRun() RunCancellation? {
         lock gate {
-            ObjectDisposedException.ThrowIf(disposed, this)
+            if disposed { return nil }
             if active != nil { throw InvalidOperationException("A turn run is already active.") }
             let run = RunCancellation(ReleaseRun)
             active = run
@@ -100,7 +104,7 @@ internal sealed class RunCancellation : IDisposable {
         lock gate {
             ObjectDisposedException.ThrowIf(disposed, this)
             if active != nil { throw InvalidOperationException("An attempt is already active.") }
-            let attempt = AttemptCancellation(MainToken, http.Token, ReleaseAttempt)
+            let attempt = AttemptCancellation(http.Token, ReleaseAttempt)
             active = attempt
             return attempt
         }
@@ -136,26 +140,32 @@ internal sealed class RunCancellation : IDisposable {
 }
 
 internal sealed class AttemptCancellation : IDisposable {
-    private let main CancellationToken
     private let release Action[AttemptCancellation]
     private let interrupt TurnCancellationSignal = TurnCancellationSignal()
     private let request TurnCancellationSignal = TurnCancellationSignal()
     private let runRegistration NonblockingCancellationRegistration
     private let interruptRegistration NonblockingCancellationRegistration
+    private var fired int32
     internal prop HttpToken CancellationToken -> request.Token
 
-    internal init(main CancellationToken, httpRegistration CancellationToken, release Action[AttemptCancellation]) {
-        this.main = main
+    internal init(httpRegistration CancellationToken, release Action[AttemptCancellation]) {
         this.release = release
-        runRegistration = request.Link(httpRegistration)
-        interruptRegistration = request.Link(interrupt.Token)
+        runRegistration = NonblockingCancellationRegistration(httpRegistration.Register(() -> Signal(TurnCancellationSource.Main)))
+        interruptRegistration = NonblockingCancellationRegistration(interrupt.Token.Register(() -> Signal(TurnCancellationSource.Interrupt)))
     }
 
-    internal prop FiredSource TurnCancellationSource -> if main.IsCancellationRequested {
-        TurnCancellationSource.Main
-    } else if interrupt.Token.IsCancellationRequested {
-        TurnCancellationSource.Interrupt
-    } else { TurnCancellationSource.None }
+    internal prop FiredSource TurnCancellationSource {
+        get {
+            let sources = Volatile.Read(in fired)
+            return if (sources & int32(TurnCancellationSource.Main)) != 0 { TurnCancellationSource.Main }
+                else { TurnCancellationSource(sources) }
+        }
+    }
+
+    private func Signal(origin TurnCancellationSource) {
+        let _ = Interlocked.Or(ref fired, int32(origin))
+        request.Request()
+    }
 
     internal func InterruptAsync() Task -> interrupt.CancelAsync()
 

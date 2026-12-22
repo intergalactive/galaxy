@@ -76,11 +76,36 @@ internal class SessionEventCore : IDisposable {
                             token CancellationToken) Task[RecordedSessionEvent] ->
         EmitAsync(sessionId, EventEmission(type, payload, ephemeral, agentId), token)
 
+    internal func AdmitRun() RunWriter? {
+        RejectListenerReentry()
+        let admission = admit?.Invoke()
+        return if admit != nil && admission == nil { nil } else { RunWriter(this, admission) }
+    }
+
+    internal sealed class RunWriter(core SessionEventCore, admission AdmissionLease?) : IDisposable {
+        private var disposed int32
+
+        internal func EmitAsync(emission EventEmission) Task[RecordedSessionEvent] {
+            ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
+            return core.EmitAdmittedAsync(emission, CancellationToken.None, nil)
+        }
+
+        public func Dispose() {
+            if Interlocked.Exchange(ref disposed, 1) == 0 { admission?.Dispose() }
+        }
+    }
+
     internal async func EmitAsync(sessionId string, emission EventEmission, token CancellationToken,
                                   receipt EventEmission? = nil) Task[RecordedSessionEvent] {
         RejectListenerReentry()
         if sessionId != key.Id { throw EventEmissionException("Event session id does not match its owner.") }
         using let admission = if admit == nil { nil } else { admit() ?? throw ObjectDisposedException(nameof(SessionEventCore)) }
+        return await EmitAdmittedAsync(emission, token, receipt).ConfigureAwait(false)
+    }
+
+    private async func EmitAdmittedAsync(emission EventEmission, token CancellationToken,
+                                         receipt EventEmission?) Task[RecordedSessionEvent] {
+        RejectListenerReentry()
         using let owner = LockOwnerScope.Enter()
         let write = await writeLock.AcquireWriteAsync("record session event", token).ConfigureAwait(false)
         var reservation PublicationTicket? = nil

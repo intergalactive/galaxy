@@ -13,7 +13,7 @@ public class EventOrderGoldenTests {
         let actual = Events("[{\"type\":\"assistant.message\",\"id\":\"two\",\"timestamp\":\"now\",\"parentId\":\"new\",\"data\":{\"messageId\":\"b\",\"content\":\"hello\"}}]")
         EventOrderGolden.Matches("volatile fields", expected, actual)
         Assert.Throws[InvalidDataException](() -> EventOrderGolden.Matches("changed content", expected,
-            Events("[{\"type\":\"assistant.message\",\"data\":{\"content\":\"goodbye\"}}]")))
+            Events("[{\"type\":\"assistant.message\",\"id\":\"two\",\"timestamp\":\"now\",\"parentId\":\"new\",\"data\":{\"messageId\":\"b\",\"content\":\"goodbye\"}}]")))
 
         let calls = "[{\"type\":\"assistant.message\",\"data\":{\"apiCallId\":\"api-1\",\"toolRequests\":[{\"toolCallId\":\"tool-1\",\"arguments\":{\"toolCallId\":\"argument-tool\",\"apiCallId\":\"argument-api\"}}]}}," +
             "{\"type\":\"assistant.usage\",\"data\":{\"parentToolCallId\":\"tool-1\",\"inputTokens\":10}}," +
@@ -31,6 +31,12 @@ public class EventOrderGoldenTests {
             JsonElement.Parse(calls), Events(newCalls.Replace("\"inputTokens\":10", "\"inputTokens\":11"))))
         Assert.Throws[InvalidDataException](() -> EventOrderGolden.Matches("changed provider identity",
             JsonElement.Parse(calls), Events(newCalls.Replace("\"providerId\":\"provider\"", "\"providerId\":\"other\""))))
+        Assert.Throws[InvalidDataException](() -> EventOrderGolden.Matches("missing compaction anchor",
+            JsonElement.Parse(calls), Events(newCalls.Replace(",\"fromEventId\":\"anchor-2\",\"success\"", ",\"success\""))))
+        Assert.Throws[InvalidDataException](() -> EventOrderGolden.Matches("different request count",
+            JsonElement.Parse(calls), Events(newCalls.Replace("[\"request-2\"]", "[]"))))
+        Assert.Throws[InvalidDataException](() -> EventOrderGolden.Matches("null compaction anchor",
+            JsonElement.Parse(calls), Events(newCalls.Replace("\"fromEventId\":\"anchor-2\"", "\"fromEventId\":null"))))
     }
 
     @Fact

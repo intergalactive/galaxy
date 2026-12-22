@@ -142,7 +142,7 @@ public shared class EventOrderGolden {
         writer.WriteStartObject()
         for field in eventValue.EnumerateObject() {
             switch field.Name {
-                case "id", "timestamp", "parentId", "agentId": {}
+                case "id", "timestamp", "parentId", "agentId": WriteMaskedField(writer, field)
                 case "data": {
                     writer.WritePropertyName("data")
                     WriteData(writer, field.Value, tag.GetString()!!)
@@ -163,7 +163,10 @@ public shared class EventOrderGolden {
         }
         writer.WriteStartObject()
         for field in data.EnumerateObject() {
-            if IsCorrelationField(tag, field.Name) { continue }
+            if IsCorrelationField(tag, field.Name) {
+                WriteMaskedField(writer, field)
+                continue
+            }
             switch field.Name {
                 case "toolRequests": {
                     if tag == "assistant.message" && field.Value.ValueKind == JsonValueKind.Array {
@@ -238,10 +241,28 @@ public shared class EventOrderGolden {
     private func IsUsageCorrelationField(name string) bool ->
         name == "apiCallId" || name == "providerCallId" || name == "parentToolCallId"
 
+    private func WriteMaskedField(writer Utf8JsonWriter, field JsonProperty) {
+        writer.WritePropertyName(field.Name)
+        WriteMaskedValue(writer, field.Value)
+    }
+
+    private func WriteMaskedValue(writer Utf8JsonWriter, value JsonElement) {
+        switch value.ValueKind {
+            case JsonValueKind.Array: {
+                writer.WriteStartArray()
+                for item in value.EnumerateArray() { WriteMaskedValue(writer, item) }
+                writer.WriteEndArray()
+            }
+            case JsonValueKind.Null, JsonValueKind.Object: value.WriteTo(writer)
+            default: writer.WriteStringValue("__id__")
+        }
+    }
+
     private func WriteUsageRecord(writer Utf8JsonWriter, usage JsonElement) {
         writer.WriteStartObject()
         for field in usage.EnumerateObject() {
-            if !IsUsageCorrelationField(field.Name) { field.WriteTo(writer) }
+            if IsUsageCorrelationField(field.Name) { WriteMaskedField(writer, field) }
+            else { field.WriteTo(writer) }
         }
         writer.WriteEndObject()
     }
@@ -255,7 +276,8 @@ public shared class EventOrderGolden {
             }
             writer.WriteStartObject()
             for field in request.EnumerateObject() {
-                if !field.NameEquals("toolCallId") { field.WriteTo(writer) }
+                if field.NameEquals("toolCallId") { WriteMaskedField(writer, field) }
+                else { field.WriteTo(writer) }
             }
             writer.WriteEndObject()
         }

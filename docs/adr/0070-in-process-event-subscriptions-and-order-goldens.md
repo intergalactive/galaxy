@@ -43,9 +43,9 @@ lag at the expense of unbounded memory.
 
 The [shared golden harness](../../conformance/patterns/EventOrderGolden.gs)
 captures the snapshot and drains the live queue after a scenario's final
-publication. The comparison ignores envelope IDs and timestamps and known
-payload correlation IDs at their event paths, but keeps tool arguments and
-other payload values exact.
+publication. The comparison masks envelope IDs and timestamps and known payload
+correlation IDs at their event paths. It preserves field presence, nulls, and
+array lengths, and keeps tool arguments and other payload values exact.
 A `{"optional":[...]}` bracket matches its entire contents in place or
 nothing; it does not permit arbitrary events.
 

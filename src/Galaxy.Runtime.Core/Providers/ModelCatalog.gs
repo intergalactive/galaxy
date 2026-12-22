@@ -75,11 +75,11 @@ internal sealed class ModelCatalog {
 
     internal func PrefersResponses(id string) bool {
         if let row = FindExact(id) {
-            if let preference = row.ResponsesPreference { return preference }
             if !row.Endpoints.IsEmpty {
                 return row.Endpoints.Contains(ProviderEndpoint.Responses) &&
                     !row.Endpoints.Contains(ProviderEndpoint.ChatCompletions)
             }
+            if let preference = row.ResponsesPreference { return preference }
         }
         return ModelCatalogRules.GptGeneration(id) >= 5
     }

@@ -117,7 +117,9 @@ public class ModelCatalogTests {
 
     @Theory
     @InlineData("gpt-5-chat-latest", false)
-    @InlineData("gpt-5-nano", true)
+    @InlineData("gpt-5-nano", false)
+    @InlineData("o3", true)
+    @InlineData("grok-4.7", true)
     @InlineData("gpt-5.6-sol-fast", true)
     @InlineData("claude-opus-4.6-fast", false)
     @InlineData("gpt-7-foo", true)

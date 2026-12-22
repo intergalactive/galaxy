@@ -20,6 +20,10 @@ provider-specific capabilities.
   explicit overrides. Derive tiers from model lines and retirement status.
   Configuration warnings now read this baseline; endpoint hints never change
   the configured wire.
+- For the Responses warning, use a known endpoint list first: prefer
+  Responses when the list includes it but not Chat Completions. With no
+  endpoint list, use the row's Responses flag when present, then the GPT
+  generation rule.
 - Keep enumerated efforts, no setting, fixed reasoning, and vendor fallback
   distinct. A vendor ceiling applies on the matching hosted provider or when
   a gateway identifies the vendor. Pre-reasoning GPT generations never get a
@@ -38,10 +42,6 @@ provider-specific capabilities.
 - Preserve lifecycle dates and redirects without evaluating the current date
   or changing a model id. The Claude 3 retirement span is a group range, not
   an exact date for each id; undated Gemini redirects remain undated.
-- Use an explicit Responses flag for the configuration warning, even if the
-  row lists endpoints. Otherwise treat an endpoint list with Responses but
-  no Chat Completions as a preference; use the GPT generation rule only if
-  there is no endpoint list.
 
 ## Open decisions carried forward
 

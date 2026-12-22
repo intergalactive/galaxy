@@ -59,10 +59,11 @@ public class ExternalizerTests {
         }
     }
 
-    @Fact
-    public func PageProjectionPreservesEscapedLoneSurrogatesInRetainedValues() {
+    @Theory
+    @InlineData("{\"type\":\"text\",\"text\":\"\\uDC00\"}")
+    @InlineData("{\"type\":\"\\uDC00\"}")
+    public func PageProjectionPreservesEscapedLoneSurrogatesInRetainedValues(retained string) {
         let content = "\"\\uDC00\""
-        let retained = "{\"type\":\"text\",\"text\":$content}"
         let input = Envelope("tool.execution_complete",
             "{\"result\":{\"content\":$content,\"contents\":[{\"type\":\"shell_exit\"},$retained]}}")
         Assert.Equal(input.Data.GetRawText(), externalizer.History(input)!!.Data.GetRawText())

@@ -116,8 +116,17 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
         if hasContents { writer.WriteEndArray() }
     }
 
-    private func IsShellExit(block JsonElement) bool ->
-        block.ValueKind == JsonValueKind.Object && EventEmissionFields.Text(block, "type") == "shell_exit"
+    private func IsShellExit(block JsonElement) bool {
+        if block.ValueKind != JsonValueKind.Object || !block.TryGetProperty("type", out let kind) ||
+           kind.ValueKind != JsonValueKind.String {
+            return false
+        }
+        try {
+            return kind.ValueEquals("shell_exit")
+        } catch (InvalidOperationException) {
+            return false
+        }
+    }
 
     private func WriteMember(writer Utf8JsonWriter, member JsonProperty) {
         writer.WritePropertyName(member.Name)

@@ -67,6 +67,18 @@
     ],
     "05b-U033": [
       "xunit:Galaxy.Base.Tests.TurnLoopContractTests.KnobDefaultsAndRecoveryCredit"
+    ],
+    "06-1-U066": ["xunit:Galaxy.Base.Tests.ProviderDispatchTests.DispatchMatrixRefusesAllOtherPairs"],
+    "06-1-U067": ["xunit:Galaxy.Base.Tests.ProviderDispatchTests.SessionsOwnTheirCredentialsAndTurnsReleaseClients"],
+    "06-1-U069": [
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.AttemptsUseFreshIdsAndApplyChatRules",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ChatCannotSelectBufferedCacheKeepAliveMode",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.MessagesAttemptSetsBodyAndAcceptFromDispatchMode"
+    ],
+    "06-1-U087": ["xunit:Galaxy.Base.Tests.ProviderDispatchTests.RequestHeadersMatchGolden"],
+    "06-1-U088": [
+      "xunit:Galaxy.Architecture.Tests.FetchTests.ProviderHandlerDoesNotPropagateActivityHeaders",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.RequestHeadersMatchGolden"
     ]
   },
   "features": {

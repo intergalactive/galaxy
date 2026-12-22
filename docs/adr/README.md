@@ -97,6 +97,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0077](0077-model-catalog-lookup.md) | Model catalog lookup | Accepted | 2026-12-22 |
 | [0078](0078-model-policy-profiles.md) | Model policy profiles and build | Accepted | 2026-12-22 |
 | [0079](0079-turn-loop-contracts.md) | Turn-loop configuration and state | Accepted | 2026-12-22 |
+| [0080](0080-provider-dispatch-and-attempts.md) | Provider dispatch and HTTP attempts | Accepted | 2026-12-22 |
 | [0081](0081-ci-publish-matrix-and-time-budget.md) | PR publish matrix and CI time budget | Accepted | 2026-12-22 |
 
 ## Template

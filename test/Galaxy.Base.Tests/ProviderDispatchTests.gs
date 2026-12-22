@@ -1,0 +1,295 @@
+package Galaxy.Base.Tests
+
+import Galaxy.Base.Configuration
+import Galaxy.Base.Redaction
+import Galaxy.Contracts
+import Galaxy.Runtime
+import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Providers
+import System
+import System.Collections.Generic
+import System.IO
+import System.Linq
+import System.Net
+import System.Net.Http
+import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
+import Xunit
+
+public class ProviderDispatchTests {
+    private let fixtureAgent ProviderUserAgent = ProviderUserAgent("1.2.3", "Galaxy", "test-platform", "11.0", "test-term")
+
+    @Fact
+    public func DispatchMatrixRefusesAllOtherPairs() {
+        for kind in Enum.GetValues[ProviderKind]() {
+            for family in []string?{ClientKind.Chat, ClientKind.Anthropic, ClientKind.Responses,
+                                    ClientKind.WebSocketResponses, ClientKind.Interactions, nil} {
+                for transport in []string{"http", "websockets"} {
+                    let binding = ProviderBinding("fixture", kind, "", transport)
+                    if transport == "http" && kind == ProviderKind.OpenAi && family == ClientKind.Chat {
+                        let row = ProviderDispatcher.Require(binding, family)
+                        Assert.Equal("/chat/completions", row.Endpoint.Path)
+                        Assert.Equal("Authorization", row.ApiKeyHeader)
+                    } else if transport == "http" && kind == ProviderKind.Anthropic && family == ClientKind.Anthropic {
+                        let row = ProviderDispatcher.Require(binding, family)
+                        Assert.Equal("/v1/messages", row.Endpoint.Path)
+                        Assert.Equal("x-api-key", row.ApiKeyHeader)
+                    } else {
+                        let _ = Assert.Throws[ProviderHttpConfigurationException](() -> {
+                            let _ = ProviderDispatcher.Require(binding, family)
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    @Theory
+    @InlineData("openai", "/chat/completions")
+    @InlineData("anthropic", "/v1/messages")
+    public async func RequestHeadersMatchGolden(type string, path string) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let config = ProviderConfig{
+            Type: ProviderConfigType(type), BaseUrl: "https://provider.invalid/prefix/?deployment=fixture#local",
+            ApiKey: "fixture-key", BearerToken: if type == "openai" { "fixture-token" } else { nil },
+            Headers: Dictionary[string, string]{
+                ["X-Example"] = "configured", ["aCcEpT"] = "application/fixture",
+                ["x-stainless-lang"] = "forbidden", ["TRACEPARENT"] = "forbidden"
+            }
+        }
+        let key = Key(type)
+        using let registry = Registry(key, config)
+        let agent = if type == "openai" { fixtureAgent } else { ProviderUserAgent("1.2.3", nil, "test-platform", "11.0", nil) }
+        using let turn = Turn(fetch, registry, key, agent)
+        let extras = []FetchHeader{FetchHeader("x-example", "request"), FetchHeader("authorization", "per-call"),
+            FetchHeader("Editor-Version", "forbidden"), FetchHeader("Editor-Plugin-Version", "forbidden"),
+            FetchHeader("X-Goog-Api-Client", "forbidden"), FetchHeader("TrAcEsTaTe", "forbidden"),
+            FetchHeader("Copilot-Integration-Id", "forbidden"), FetchHeader("X-Request-ID", "not-the-attempt-id")}
+        let betas = if type == "anthropic" { []string{"fixture-beta-one", "fixture-beta-two"} } else { Array.Empty[string]() }
+        let attempt = turn.PrepareAttempt(JsonElement.Parse("{\"stream\":true}"), extras, messagesBetas: betas)
+        using let response = await attempt.OpenAsync(CancellationToken.None)
+        Assert.Equal(200, response.Status)
+        Assert.Equal("POST", attempt.Method.Method)
+        Assert.Equal("https://provider.invalid/prefix$path?deployment=fixture", attempt.Url.AbsoluteUri)
+        Assert.Equal(path, attempt.Metadata.ApiEndpoint)
+        Assert.Equal("http", attempt.Metadata.Transport)
+        let observed = Assert.Single(handler.Requests)
+        Assert.Equal(attempt.Method, observed.Method)
+        Assert.Equal(attempt.Url, observed.Url)
+        Assert.Equal(attempt.Metadata.RequestId, observed.Headers["x-request-id"])
+        observed.Headers["x-request-id"] = "<request-id>"
+        let lines = observed.Headers.OrderBy(pair -> pair.Key, StringComparer.Ordinal).Select(pair -> pair.Key + ": " + pair.Value)
+        let actual = "$type\n" + string.Join("\n", lines) + "\n"
+        let golden = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "provider-headers.golden.txt")).ReplaceLineEndings("\n")
+        let start = golden.IndexOf("$type\n", StringComparison.Ordinal)
+        let end = golden.IndexOf("\n\n", start, StringComparison.Ordinal)
+        Assert.Equal(if end < 0 { golden.Substring(start) } else { golden.Substring(start, end - start + 1) }, actual)
+    }
+
+    @Fact
+    public async func SessionsOwnTheirCredentialsAndTurnsReleaseClients() Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = ProviderKey("openai", ProviderKind.OpenAi)
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        await using let first = engine.OpenSession(CancellationToken.None, provider: ProviderConfig{ApiKey: "first"})
+        await using let second = engine.OpenSession(CancellationToken.None, provider: ProviderConfig{ApiKey: "second"})
+        let wrongKind = ProviderKey(key.Id, ProviderKind.Anthropic)
+        let _ = Assert.Throws[ProviderHttpConfigurationException](() -> {
+            using let ignored = Turn(fetch, first.Providers, wrongKind, fixtureAgent)
+        })
+        Assert.Empty(handler.Requests)
+        Assert.Contains(first.Providers.Resolve(key).AvailableModels(), row -> row.Id == "gpt-6.1-sol")
+        using let one = Turn(fetch, first.Providers, key, fixtureAgent)
+        using let two = Turn(fetch, second.Providers, key, fixtureAgent)
+        Assert.NotSame(one.Client, two.Client)
+        let a = one.PrepareAttempt(JsonElement.Parse("{}"))
+        let b = two.PrepareAttempt(JsonElement.Parse("{}"))
+        let unsent = one.PrepareAttempt(JsonElement.Parse("{}"))
+        using let responseA = await a.OpenAsync(CancellationToken.None)
+        using let responseB = await b.OpenAsync(CancellationToken.None)
+        Assert.Equal("Bearer first", handler.Requests[0].Headers["authorization"])
+        Assert.Equal("Bearer second", handler.Requests[1].Headers["authorization"])
+        Assert.NotEqual(a.Metadata.CallId, b.Metadata.CallId)
+        one.Dispose()
+        Assert.Null(one.Client)
+        let _ = Assert.Throws[ObjectDisposedException](() -> { let _ = one.PrepareAttempt(JsonElement.Parse("{}")) })
+        let _ = Assert.Throws[ObjectDisposedException](() -> { let _ = unsent.OpenAsync(CancellationToken.None) })
+        Assert.Equal(2, handler.Requests.Count)
+        Assert.NotNull(two.Client)
+    }
+
+    @Fact
+    public async func AttemptsUseFreshIdsAndApplyChatRules() Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        using let turn = Turn(fetch, registry, key, fixtureAgent, "o3-mini")
+        let request = JsonElement.Parse("{\"temperature\":1,\"messages\":[" +
+            "{\"role\":\"assistant\",\"reasoning_content\":\"reasoning only\"}," +
+            "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[]}," +
+            "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call\"}]}]," +
+            "\"tools\":[{\"function\":{\"name\":\"enabled\"}},{\"function\":{\"name\":\"disabled\"}}]," +
+            "\"tool_choice\":{\"function\":{\"name\":\"disabled\"}}}")
+        let allowed = HashSet[string](StringComparer.Ordinal){"enabled"}
+        let first = turn.PrepareAttempt(request, allowedTools: allowed)
+        let retry = turn.PrepareAttempt(request, allowedTools: allowed)
+        using let initial = await first.OpenAsync(CancellationToken.None)
+        using let repeated = await retry.OpenAsync(CancellationToken.None)
+        Assert.NotEqual(first.Metadata.RequestId, retry.Metadata.RequestId)
+        Assert.NotEqual(first.Metadata.CorrelationId, retry.Metadata.CorrelationId)
+        Assert.Equal(first.Metadata.CallId, retry.Metadata.CallId)
+        Assert.Equal(first.Metadata.RequestId, handler.Requests[0].Headers["x-request-id"])
+        Assert.Equal(retry.Metadata.RequestId, handler.Requests[1].Headers["x-request-id"])
+        Assert.Equal("text/event-stream", handler.Requests[0].Headers["accept"])
+        let body = JsonElement.Parse(handler.Requests[0].Body)
+        Assert.True(body.GetProperty("stream").GetBoolean())
+        Assert.Equal(42, body.GetProperty("max_completion_tokens").GetInt32())
+        Assert.False(body.TryGetProperty("max_tokens", out _))
+        Assert.False(body.TryGetProperty("temperature", out _))
+        Assert.False(body.TryGetProperty("tool_choice", out _))
+        Assert.Equal("", body.GetProperty("messages")[0].GetProperty("content").GetString())
+        Assert.Equal("", body.GetProperty("messages")[1].GetProperty("content").GetString())
+        Assert.Equal(JsonValueKind.Null, body.GetProperty("messages")[2].GetProperty("content").ValueKind)
+        Assert.Equal("enabled", Assert.Single(body.GetProperty("tools").EnumerateArray()).GetProperty("function").GetProperty("name").GetString())
+    }
+
+    @Fact
+    public async func ChatOmitsToolOptionsWhenAllowListRemovesEveryTool() Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        using let turn = Turn(fetch, registry, key, fixtureAgent)
+        let request = JsonElement.Parse("{\"tools\":[{\"function\":{\"name\":\"disabled\"}}]," +
+            "\"tool_choice\":\"auto\",\"parallel_tool_calls\":true}")
+        let attempt = turn.PrepareAttempt(request, allowedTools: HashSet[string](StringComparer.Ordinal))
+        using let response = await attempt.OpenAsync(CancellationToken.None)
+        let body = JsonElement.Parse(Assert.Single(handler.Requests).Body)
+        Assert.False(body.TryGetProperty("tools", out _))
+        Assert.False(body.TryGetProperty("tool_choice", out _))
+        Assert.False(body.TryGetProperty("parallel_tool_calls", out _))
+    }
+
+    @Theory
+    @InlineData("{}", true, "text/event-stream")
+    @InlineData("{\"stream\":false}", true, "text/event-stream")
+    @InlineData("{\"max_tokens\":0}", false, "application/json")
+    @InlineData("{\"max_tokens\":0.0}", false, "application/json")
+    @InlineData("{\"max_tokens\":0e0}", false, "application/json")
+    public async func MessagesAttemptSetsBodyAndAcceptFromDispatchMode(input string, streaming bool, accept string) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        using let turn = Turn(fetch, registry, key, fixtureAgent)
+        let mode = if streaming { ProviderAttemptMode.Generation } else { ProviderAttemptMode.MessagesCacheKeepAlive }
+        let attempt = turn.PrepareAttempt(JsonElement.Parse(input), mode: mode)
+        using let response = await attempt.OpenAsync(CancellationToken.None)
+        let request = Assert.Single(handler.Requests)
+        Assert.Equal(accept, request.Headers["accept"])
+        let body = JsonElement.Parse(request.Body)
+        Assert.Equal(streaming, body.GetProperty("stream").GetBoolean())
+        if !streaming { Assert.Equal("0", body.GetProperty("max_tokens").GetRawText()) }
+    }
+
+    @Fact
+    public func ChatCannotSelectBufferedCacheKeepAliveMode() {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        using let turn = Turn(fetch, registry, key, fixtureAgent)
+        let error = Assert.Throws[ProviderHttpConfigurationException](() -> {
+            let _ = turn.PrepareAttempt(JsonElement.Parse("{\"max_tokens\":0}"), mode: ProviderAttemptMode.MessagesCacheKeepAlive)
+        })
+        Assert.Contains("Messages cache keep-alive", error.Message)
+        Assert.Empty(handler.Requests)
+    }
+
+    @Fact
+    public async func RequestCredentialStaysRedactedUntilTheResponseIsDisposed() Task {
+        let filter = RedactionFilter(TimeProvider.System)
+        let secret = "request-only-fixture-token"
+        using let fetch = FixtureFetch(CaptureHandler())
+        using let config = ProviderConfiguration.Validate(ProviderConfig{}, filter, _ -> {})
+        let endpoint = Uri(config.BaseUrl)
+        let extras = []FetchHeader{FetchHeader("Authorization", "Bearer " + secret)}
+        using let response = await fetch.CreateProviderClient().OpenAsync(config, endpoint, HttpMethod.Post,
+            extras, nil, CancellationToken.None)
+        config.Dispose()
+        Assert.DoesNotContain(secret, filter.RedactLogText("echo: " + secret))
+        let _ = await response.ReadErrorBodyAsync(CancellationToken.None)
+        Assert.DoesNotContain(secret, filter.RedactLogText("echo: " + secret))
+        response.Dispose()
+        Assert.Equal("echo: " + secret, filter.RedactLogText("echo: " + secret))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func UnsuccessfulOpenReleasesTheRequestCredential(cancel bool) Task {
+        let filter = RedactionFilter(TimeProvider.System)
+        let secret = "unsuccessful-request-token"
+        using let cancellation = CancellationTokenSource()
+        let handler = CaptureHandler(() -> {
+            Assert.DoesNotContain(secret, filter.RedactLogText("echo: " + secret))
+            if cancel {
+                cancellation.Cancel()
+                cancellation.Token.ThrowIfCancellationRequested()
+            }
+            throw HttpRequestException("Fixture request failed.")
+        })
+        using let fetch = FixtureFetch(handler)
+        using let config = ProviderConfiguration.Validate(ProviderConfig{}, filter, _ -> {})
+        let client = fetch.CreateProviderClient()
+        let extras = []FetchHeader{FetchHeader("Authorization", "Bearer " + secret)}
+        let openRequest = () -> client.OpenAsync(config, Uri(config.BaseUrl), HttpMethod.Post, extras, nil, cancellation.Token)
+        if cancel { let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](openRequest) }
+        else { let _ = await Assert.ThrowsAsync[HttpRequestException](openRequest) }
+        Assert.Equal("echo: " + secret, filter.RedactLogText("echo: " + secret))
+    }
+
+    private func Key(type string) ProviderKey ->
+        ProviderKey("fixture", if type == "openai" { ProviderKind.OpenAi } else { ProviderKind.Anthropic })
+
+    private func Registry(key ProviderKey, config ProviderConfig) ProviderRegistry ->
+        ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id,
+            ProviderConfiguration.Validate(config, RedactionFilter(TimeProvider.System), _ -> {}))})
+
+    private func Turn(fetch EngineFetch, registry ProviderRegistry, key ProviderKey, agent ProviderUserAgent,
+                      model string = "fixture") ProviderTurn ->
+        fetch.CreateProviderTurn(registry, key, "fixture/" + model, model, model, 42.0, _ -> TestConverter(), userAgent: agent)
+
+    private func FixtureFetch(handler CaptureHandler) EngineFetch ->
+        EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(handler))
+
+    private sealed class TestConverter : IProviderConverter {
+        public func ToWireRequest(canonicalRequest JsonElement, maxOutputTokens float64?) JsonElement -> canonicalRequest
+        public func FromWireResponse(wireResponse JsonElement) CanonicalCompletion -> throw NotSupportedException()
+    }
+
+    private data class Captured(Method HttpMethod, Url Uri, Headers Dictionary[string, string], Body string)
+
+    private sealed class CaptureHandler(beforeResponse Action? = nil) : HttpMessageHandler {
+        internal let Requests List[Captured] = List[Captured]()
+
+        protected override async func SendAsync(message HttpRequestMessage, token CancellationToken) Task[HttpResponseMessage] {
+            let headers = Dictionary[string, string](StringComparer.Ordinal)
+            for field in message.Headers.NonValidated { headers.Add(field.Key.ToLowerInvariant(), field.Value.ToString()) }
+            let content = message.Content!!
+            for field in content.Headers.NonValidated { headers.Add(field.Key.ToLowerInvariant(), field.Value.ToString()) }
+            let body = await content.ReadAsStringAsync(token)
+            Requests.Add(Captured(message.Method, message.RequestUri!!, headers, body))
+            beforeResponse?.Invoke()
+            let response = HttpResponseMessage(HttpStatusCode.OK)
+            response.Content = StringContent("{}")
+            return response
+        }
+    }
+}

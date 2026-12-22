@@ -1,9 +1,11 @@
 package Galaxy.Architecture.Tests
 
 import Galaxy.Base.Configuration
+import Galaxy.Base.Network
 import Galaxy.Base.Redaction
 import Galaxy.Base.Time
 import Galaxy.Contracts
+import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import System
 import System.Collections.Generic
@@ -23,6 +25,71 @@ import Xunit
 
 public class FetchTests {
     private const Ok string = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public async func CancellationBeforeDispatchSendsNoBytes(byAlias bool) Task {
+        using let written = MemoryStream()
+        using let run = CancellationTokenSource()
+        using let fetch = EngineFetch(LaunchConfiguration(offline: true), ManualTimeProvider(), _ -> nil, _ -> {},
+            dial: (_, _, _) -> ValueTask[Stream](ScriptedHttpStream(written)))
+        let provider = fetch.CreateProviderClient()
+        using let registration = provider.Reserve("before", run: run)
+        if byAlias { await fetch.CancelAsync("before") }
+        else { await fetch.CancelAsync(registration.Id) }
+        Assert.True(run.IsCancellationRequested)
+        let failure = await Assert.ThrowsAnyAsync[OperationCanceledException](() ->
+            provider.OpenAsync(Uri("http://127.0.0.1/"), HttpMethod.Post, []FetchHeader{}, nil, run.Token, registration))
+        Assert.Equal("Request was aborted.", failure.Message)
+        Assert.Equal(0L, written.Length)
+    }
+
+    @Fact
+    public async func ClosingConnectionCancelsOnlyItsRequests() Task {
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory))
+        using let connection = engine.OpenConnection()
+        using let other = engine.OpenConnection()
+        using let written = MemoryStream()
+        using let fetch = EngineFetch(LaunchConfiguration(offline: true), ManualTimeProvider(), _ -> nil, _ -> {},
+            dial: (_, _, _) -> ValueTask[Stream](ScriptedHttpStream(written)))
+        let provider = fetch.CreateProviderClient()
+        let url = Uri("http://127.0.0.1/")
+        using let reserved = provider.Reserve("late", connection)
+        using let live = provider.Reserve("live", connection)
+        using let independent = provider.Reserve("other", other)
+        using let response = await provider.OpenAsync(url, HttpMethod.Get, []FetchHeader{}, nil, CancellationToken.None, live)
+        Assert.Equal(live.Id, response.RequestId)
+        Assert.NotEqual(0L, live.Id)
+        Assert.NotEqual(live.Id, independent.Id)
+        connection.Dispose()
+        await connection.CloseCompletion
+        Assert.True(reserved.Token.IsCancellationRequested)
+        Assert.False(independent.Token.IsCancellationRequested)
+        let failure = await Assert.ThrowsAnyAsync[OperationCanceledException](() ->
+            response.ReadAsync(([1]uint8).AsMemory(), CancellationToken.None).AsTask())
+        Assert.Equal("Request was aborted.", failure.Message)
+    }
+
+    @Theory
+    @InlineData(200, "Application/Json; charset=utf-8", "{\"ok\":true}", "{\"ok\":true}", nil)
+    @InlineData(429, "application/json", "{\"error\":{\"message\":\"busy\"}}", nil, "rate_limit")
+    @InlineData(200, "text/event-stream", "data: {\"error\":{\"message\":\"late\"}}\n\n", nil, "api_error")
+    public async func ProviderSeparatesBufferedCompletionAndWireErrors(status int32, contentType string, body string,
+                                                                       completion string?, category string?) Task {
+        using let written = MemoryStream()
+        let reply = "HTTP/1.1 $status Fixture\r\nContent-Type: $contentType\r\nContent-Length: ${body.Length}\r\nConnection: close\r\n\r\n$body"
+        using let fetch = EngineFetch(LaunchConfiguration(offline: true), ManualTimeProvider(), _ -> nil, _ -> {},
+            dial: (_, _, _) -> ValueTask[Stream](ScriptedHttpStream(written, reply)))
+        using let response = await fetch.CreateProviderClient().OpenAsync(Uri("http://127.0.0.1/"),
+            HttpMethod.Get, []FetchHeader{}, nil, CancellationToken.None)
+        using let parser = SseParser()
+        let result = await response.ReadWireAsync(parser, _ -> throw InvalidOperationException("Unexpected SSE frame."),
+            CancellationToken.None)
+        Assert.Equal(completion, result.BufferedJson)
+        Assert.Equal(category, result.Error?.Category)
+    }
 
     @Fact
     public async func ProviderHandlerDoesNotPropagateActivityHeaders() Task {
@@ -560,11 +627,12 @@ public class FetchTests {
         try {
             let request = FetchRequest(LocalUrl(listener))
             request.ReadTimeoutMs = 20
-            request.RequestId = 12L
+            using let registration = fetch.Reserve()
+            request.Registration = registration
             using let response = await fetch.OpenAsync(request, watchdog.Token)
             let pending = response.ReadAsync(([1]uint8).AsMemory(), watchdog.Token).AsTask()
             if cancel {
-                await fetch.CancelAsync(12L)
+                await fetch.CancelAsync(registration.Id)
                 let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> pending)
             } else {
                 clock.Advance(TimeSpan.FromMilliseconds(20))
@@ -663,7 +731,8 @@ public class FetchTests {
         let url = Uri("http://${listener.LocalEndpoint}/")
         let request = FetchRequest(url)
         request.BodyLimitBytes = int64(limit)
-        request.RequestId = 12L
+        using let registration = fetch.Reserve("bounded-body")
+        request.Registration = registration
         if buffered {
             if oversized {
                 let failure = await Assert.ThrowsAsync[FetchBodyLimitException](() -> fetch.SendAsync(request, token))
@@ -681,14 +750,14 @@ public class FetchTests {
                 Assert.Contains("body limit exceeded", failure.Message)
                 Assert.True(body.Length > 0)
                 let _ = await Assert.ThrowsAsync[ObjectDisposedException](() -> response.ReadAsync(bytes.AsMemory(), token).AsTask())
-                // Reuse the id before the caller disposes the stream.
-                await AssertRequestIdReleasedAsync(fetch, url, token)
+                // Reuse the alias before the caller disposes the stream.
+                await AssertCancellationAliasReleasedAsync(fetch, url, token)
             } else {
                 await ReadBodyAsync(response, body, bytes, token)
                 Assert.Equal(payload, Encoding.ASCII.GetString(body.ToArray()))
             }
         }
-        if buffered && oversized { await AssertRequestIdReleasedAsync(fetch, url, token) }
+        if buffered && oversized { await AssertCancellationAliasReleasedAsync(fetch, url, token) }
         await server
     }
 
@@ -700,9 +769,10 @@ public class FetchTests {
         }
     }
 
-    private async func AssertRequestIdReleasedAsync(fetch EngineFetch, url Uri, token CancellationToken) Task {
+    private async func AssertCancellationAliasReleasedAsync(fetch EngineFetch, url Uri, token CancellationToken) Task {
         let retry = FetchRequest(url)
-        retry.RequestId = 12L
+        using let registration = fetch.Reserve("bounded-body")
+        retry.Registration = registration
         let response = await fetch.SendAsync(retry, token)
         Assert.Equal("ok", Encoding.ASCII.GetString(response.Body))
     }
@@ -951,7 +1021,7 @@ public class FetchTests {
         await stream.WriteAsync(Encoding.ASCII.GetBytes(response).AsMemory(), token)
     }
 
-    private sealed class ScriptedHttpStream(request MemoryStream) : MemoryStream(Encoding.ASCII.GetBytes(Ok), false) {
+    private sealed class ScriptedHttpStream(request MemoryStream, reply string = Ok) : MemoryStream(Encoding.ASCII.GetBytes(reply), false) {
         public override prop CanWrite bool -> true
         public override func Write(buffer []uint8, offset int32, count int32) { request.Write(buffer, offset, count) }
         public override func WriteAsync(buffer ReadOnlyMemory[uint8], token CancellationToken) ValueTask ->

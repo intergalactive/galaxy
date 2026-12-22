@@ -1,0 +1,119 @@
+package Galaxy.Base.Network
+
+import System
+import System.Collections.Generic
+import System.IO
+import System.Text
+import System.Text.Json
+
+public enum SseEventKind { Data, Done, ApiError }
+public enum SseEnd { Complete, NoChunks, MissingFinishReason, MissingToolCallId, UnverifiedClose }
+public enum SseCloseNotify { Unknown, Received, Missing }
+public data class SseEvent(Kind SseEventKind, Name string?, Data string)
+public data class SseCompletion(Reason SseEnd, DoneSeen bool, CloseNotify SseCloseNotify)
+
+public sealed class SseParser : IDisposable {
+    private let line MemoryStream = MemoryStream()
+    private let data StringBuilder = StringBuilder()
+    private var name string?
+    private var first bool = true
+    private var afterCr bool
+    private var hasData bool
+    private var sawChunk bool
+    private var stopped bool
+    private var done bool
+
+    public prop IsStopped bool -> stopped
+
+    public func Push(bytes ReadOnlySpan[uint8]) IReadOnlyList[SseEvent] {
+        let events = List[SseEvent]()
+        for i in 0 ... bytes.Length {
+            if stopped { break }
+            let value = bytes[i]
+            if afterCr {
+                afterCr = false
+                if value == 10 { continue }
+            }
+            if value == 10 || value == 13 {
+                afterCr = value == 13
+                let text = Encoding.UTF8.GetString(line.GetBuffer(), 0, int32(line.Length))
+                line.SetLength(0)
+                ReadLine(if first && text.StartsWith("\ufeff", StringComparison.Ordinal) { text.Substring(1) } else { text }, events)
+                first = false
+            } else { line.WriteByte(value) }
+        }
+        return events
+    }
+
+    public func EndInput() SseEvent? {
+        if stopped || line.Length == 0 { return nil }
+        let text = Encoding.UTF8.GetString(line.GetBuffer(), 0, int32(line.Length))
+        let tail = if first && text.StartsWith("\ufeff", StringComparison.Ordinal) { text.Substring(1) } else { text }
+        let events = List[SseEvent]()
+        if tail.StartsWith("{", StringComparison.Ordinal) { ReadLine(tail, events) }
+        return if events.Count == 0 { nil } else { events[0] }
+    }
+
+    // Wire reducers supply their own semantic evidence (finish reasons and assembled tool ids).
+    public func Complete(finalizable bool, missingToolCallId bool = false, responses bool = false,
+                         terminalSeen bool = false, closeNotify SseCloseNotify = SseCloseNotify.Unknown) SseCompletion {
+        stopped = true
+        let reason = if !sawChunk { SseEnd.NoChunks }
+            else if missingToolCallId { SseEnd.MissingToolCallId }
+            else if !finalizable { SseEnd.MissingFinishReason }
+            else if responses && !terminalSeen && closeNotify != SseCloseNotify.Received { SseEnd.UnverifiedClose }
+            else { SseEnd.Complete }
+        return SseCompletion(reason, done, closeNotify)
+    }
+
+    private func ReadLine(text string, events List[SseEvent]) {
+        if text.Length == 0 {
+            if hasData { Emit(data.ToString(), events) }
+            name = nil
+            let _ = data.Clear()
+            hasData = false
+            return
+        }
+        if text[0] == ':' { return }
+        if text[0] == '{' && IsError(text, nil) {
+            stopped = true
+            events.Add(SseEvent(SseEventKind.ApiError, nil, text))
+            return
+        }
+        let separator = text.IndexOf(':')
+        let field = if separator < 0 { text } else { text.Substring(0, separator) }
+        var start = if separator < 0 { text.Length } else { separator + 1 }
+        if start < text.Length && text[start] == ' ' { start++ }
+        if field == "event" { name = text.Substring(start) }
+        if field == "data" {
+            if hasData { let _ = data.Append('\n') }
+            let _ = data.Append(text, start, text.Length - start)
+            hasData = true
+        }
+    }
+
+    private func Emit(payload string, events List[SseEvent]) {
+        if payload.StartsWith("[DONE]", StringComparison.Ordinal) {
+            done = true
+            stopped = true
+            events.Add(SseEvent(SseEventKind.Done, name, payload))
+        } else if IsError(payload, name) {
+            stopped = true
+            events.Add(SseEvent(SseEventKind.ApiError, name, payload))
+        } else {
+            sawChunk = true
+            events.Add(SseEvent(SseEventKind.Data, name, payload))
+        }
+    }
+
+    private func IsError(payload string, eventName string?) bool {
+        if eventName == "error" || eventName == "response.failed" { return true }
+        if !payload.TrimStart().StartsWith("{", StringComparison.Ordinal) { return false }
+        try {
+            using let json = JsonDocument.Parse(payload)
+            return json.RootElement.TryGetProperty("error", out let error) && error.ValueKind != JsonValueKind.Null
+        } catch (JsonException) { return false }
+    }
+
+    public func Dispose() -> line.Dispose()
+}

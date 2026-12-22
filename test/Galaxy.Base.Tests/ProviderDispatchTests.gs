@@ -303,7 +303,8 @@ public class ProviderDispatchTests {
         Assert.Same(context.Continuation, result.Continuation)
         Assert.True(body.Closed)
         if failRead {
-            Assert.IsType[AttemptOutcome.NonRetryableError](result.Outcome)
+            let error = Assert.IsType[AttemptOutcome.NonApiRetry](result.Outcome)
+            Assert.Equal("connection", error.ResultClass)
             Assert.True(reader.Entered)
         } else {
             let error = Assert.IsType[AttemptOutcome.ApiError](result.Outcome)
@@ -314,12 +315,14 @@ public class ProviderDispatchTests {
 
     @Theory
     @InlineData("transport")
+    @InlineData("timeout")
     @InlineData("unrelated")
     @InlineData("supplied")
     public async func ModelAdapterOnlyPropagatesCancellationOfTheSuppliedToken(kind string) Task {
         using let cancel = CancellationTokenSource()
         using let fetch = FixtureFetch(CaptureHandler(() -> {
             if kind == "transport" { throw HttpRequestException("Fixture request failed.") }
+            if kind == "timeout" { throw TimeoutException() }
             if kind == "supplied" { cancel.Cancel() }
             throw OperationCanceledException()
         }))
@@ -332,7 +335,13 @@ public class ProviderDispatchTests {
             let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](pending)
         } else {
             let result = await pending()
-            Assert.IsType[AttemptOutcome.NonRetryableError](result.Outcome)
+            if kind == "unrelated" {
+                let aborted = Assert.IsType[AttemptOutcome.UserAbort](result.Outcome)
+                Assert.Equal("Request was aborted.", aborted.ErrorText)
+            } else {
+                let failure = Assert.IsType[AttemptOutcome.NonApiRetry](result.Outcome)
+                Assert.Equal(if kind == "timeout" { "connection_timeout" } else { "connection" }, failure.ResultClass)
+            }
             Assert.Same(context.Continuation, result.Continuation)
         }
     }

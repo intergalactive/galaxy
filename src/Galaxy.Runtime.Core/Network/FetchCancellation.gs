@@ -1,45 +1,87 @@
 package Galaxy.Runtime.Core
 
 import System
-import System.Collections.Concurrent
+import Galaxy.Base.Network
+import System.Collections.Generic
 import System.Threading
 import System.Threading.Tasks
 
 internal sealed class FetchCancellation {
-    private let requests ConcurrentDictionary[int64, Registration] = ConcurrentDictionary[int64, Registration]()
+    private let gate object = Object()
+    private let requests Dictionary[int64, Registration] = Dictionary[int64, Registration]()
+    private let aliases Dictionary[string, Registration] = Dictionary[string, Registration](StringComparer.Ordinal)
 
-    internal func Register(id int64?) Registration? {
-        if !id.HasValue { return nil }
-        if id.Value == 0 { throw ArgumentOutOfRangeException(nameof(id)) }
-        let registration = Registration(this, id.Value)
-        if requests.TryAdd(id.Value, registration) { return registration }
-        registration.DisposeSource()
-        throw InvalidOperationException("The HTTP request id is already active.")
+    internal func Register(cancellationId string? = nil,
+                           ownerToken CancellationToken = default(CancellationToken),
+                           run CancellationTokenSource? = nil) Registration {
+        lock gate {
+            if cancellationId != nil && aliases.ContainsKey(cancellationId) {
+                throw InvalidOperationException("The HTTP cancellation id is already active.")
+            }
+            var key = WireRequestIds.Next()
+            while requests.ContainsKey(key) {
+                key = WireRequestIds.Next()
+            }
+            let registration = Registration(this, key, cancellationId, ownerToken, run)
+            requests.Add(key, registration)
+            if cancellationId != nil { aliases.Add(cancellationId, registration) }
+            return registration
+        }
     }
 
-    internal func CancelAsync(id int64) Task ->
-        if requests.TryGetValue(id, out let request) { request.CancelAsync() } else { Task.CompletedTask }
+    internal func CancelAsync(id int64) Task {
+        var request Registration?
+        lock gate { let _ = requests.TryGetValue(id, out request) }
+        return request?.CancelAsync() ?? Task.CompletedTask
+    }
+
+    internal func CancelAsync(cancellationId string) Task {
+        var request Registration?
+        lock gate { let _ = aliases.TryGetValue(cancellationId, out request) }
+        return request?.CancelAsync() ?? Task.CompletedTask
+    }
+
+    private func Remove(id int64, cancellationId string?) {
+        lock gate {
+            let _ = requests.Remove(id)
+            if cancellationId != nil { let _ = aliases.Remove(cancellationId) }
+        }
+    }
 
     internal sealed class Registration : IDisposable {
         private let owner FetchCancellation
-        private let id int64
+        internal let Id int64
+        private let alias string?
         private let gate object = Object()
-        private let source CancellationTokenSource = CancellationTokenSource()
+        private let source CancellationTokenSource
+        private let run CancellationTokenSource?
         private var cancelling Task? = nil
         private var released bool = false
+        private var dispatched int32
         internal let Token CancellationToken
 
-        internal init(owner FetchCancellation, id int64) {
+        internal init(owner FetchCancellation, id int64, alias string?, ownerToken CancellationToken, run CancellationTokenSource?) {
             this.owner = owner
-            this.id = id
+            Id = id
+            this.alias = alias
+            this.run = run
+            source = CancellationTokenSource.CreateLinkedTokenSource(ownerToken, run?.Token ?? CancellationToken.None)
             Token = source.Token
+        }
+
+        internal func Dispatch(registry FetchCancellation) {
+            if registry != owner || Interlocked.Exchange(ref dispatched, 1) != 0 {
+                throw InvalidOperationException("The HTTP request registration cannot be dispatched.")
+            }
+            lock gate { ObjectDisposedException.ThrowIf(released, this) }
         }
 
         internal func CancelAsync() Task {
             lock gate {
                 if released { return Task.CompletedTask }
                 if let existing = cancelling { return existing }
-                let pending = source.CancelAsync()
+                let pending = if let activeRun = run { Task.WhenAll(source.CancelAsync(), activeRun.CancelAsync()) }
+                    else { source.CancelAsync() }
                 cancelling = pending
                 return FinishCancelAsync(pending)
             }
@@ -55,13 +97,11 @@ internal sealed class FetchCancellation {
             }
         }
 
-        internal func DisposeSource() -> source.Dispose()
-
         public func Dispose() {
             lock gate {
                 if released { return }
                 released = true
-                let _ = owner.requests.TryRemove(id, out _)
+                owner.Remove(Id, alias)
                 if cancelling == nil { source.Dispose() }
             }
         }

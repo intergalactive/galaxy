@@ -261,7 +261,7 @@ public class ModelPolicyTests {
     @InlineData("claude-opus-5-5", "anthropic", nil, nil, "ModelEntry", "claude-opus-5.5", "claude-default")
     @InlineData("claude-opus-5-5", "anthropic", nil, "gpt-6.1-sol", "ModelEntry", "gpt-6.1-sol", "claude-default")
     @InlineData("mystery", "anthropic", nil, nil, "Default", nil, "default")
-    @InlineData("gpt-7", "anthropic", nil, nil, "Default", nil, "default")
+    @InlineData("gpt-7", "anthropic", nil, nil, "Local", nil, "local")
     @InlineData("gpt-7", "local_model", nil, nil, "Local", nil, "local")
     @InlineData("gpt-7", "azure", nil, nil, "VendorDefault", nil, "gpt56")
     @InlineData("gemini-9", "google-vertex", nil, nil, "VendorDefault", nil, "gemini")

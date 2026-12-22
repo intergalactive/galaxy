@@ -19,9 +19,10 @@ run by OpenAI.
   Repository settings, session options, and client or machine policy cannot
   supply this slot key.
 - Use a vendor default on the matching hosted provider or when the gateway
-  identifies the vendor. On a recognized hosted provider, an unrecognized or
-  different model prefix gets the default slot. Other endpoints get the local
-  slot. Classify the endpoint once per provider from its type and base URL.
+  identifies the vendor. An uncatalogued ID with a known vendor prefix gets
+  the local slot off that vendor's endpoints, including on another vendor's
+  hosted endpoint. An unrecognized prefix on a hosted provider gets the
+  default slot. Classify the endpoint once per provider from its type and base URL.
   For an `openai` provider over HTTPS, the exact host `api.x.ai` is xAI and
   `api.moonshot.ai` or `api.moonshot.cn` is Moonshot AI. Uncatalogued IDs
   with a matching prefix receive the vendor's default and effort ceiling

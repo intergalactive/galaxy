@@ -95,8 +95,7 @@ internal sealed class ModelPolicyCatalog(
                           reportedVendor CatalogVendor = CatalogVendor.Unknown, flags FeatureFlagSnapshot? = nil,
                           toolConfigOverrides ImmutableDictionary[string, JsonElement]? = nil) ResolvedModelPolicy {
         let (found, match) = catalog.FindBehaviorMatch(behaviorId, providerType)
-        let exact = if match == ModelCatalog.MatchKind.Exact { found } else { nil }
-        let slot = ResolveSlot(behaviorId, exact, providerType, hostedVendor, modelFamily, reportedVendor)
+        let slot = ResolveSlot(behaviorId, found, providerType, hostedVendor, modelFamily, reportedVendor)
         let policy = if found != nil { BuildPolicy(behaviorId, found, match, flags, hostedVendor, false) }
                      else {
                          switch slot.Kind {
@@ -118,8 +117,9 @@ internal sealed class ModelPolicyCatalog(
             behaviorId, slot, slotRow?.LegacyProfile, slotPolicy, effective))
     }
 
-    private func ResolveSlot(id string, exact CatalogRow?, providerType string, hostedVendor CatalogVendor, modelFamily string?,
+    private func ResolveSlot(id string, found CatalogRow?, providerType string, hostedVendor CatalogVendor, modelFamily string?,
                              reportedVendor CatalogVendor) ConfigurationSlot {
+        let exact = if found?.Id == id { found } else { nil }
         let nearest = if exact == nil { catalog.FindNearest(id) } else { nil }
         let explicit = exact ?? catalog.FindExactOrAlias(id)
         let claude = catalog.FindClaudeAlias(id)
@@ -143,9 +143,12 @@ internal sealed class ModelPolicyCatalog(
                 return ConfigurationSlot(ConfigurationSlotKind.VendorDefault, Vendor: vendor)
             }
         } else {
-            if hostedVendor == CatalogVendor.Unknown { return ConfigurationSlot(ConfigurationSlotKind.Local) }
-            if InferVendor(id) == hostedVendor {
+            let vendor = InferVendor(id)
+            if hostedVendor != CatalogVendor.Unknown && vendor == hostedVendor {
                 return ConfigurationSlot(ConfigurationSlotKind.VendorDefault, Vendor: hostedVendor)
+            }
+            if hostedVendor == CatalogVendor.Unknown || (found == nil && vendor != CatalogVendor.Unknown) {
+                return ConfigurationSlot(ConfigurationSlotKind.Local)
             }
         }
         return ConfigurationSlot(ConfigurationSlotKind.Default)

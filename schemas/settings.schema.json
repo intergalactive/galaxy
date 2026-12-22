@@ -61,6 +61,37 @@
       "default": null,
       "type": "string"
     },
+    "service": {
+      "description": "Service settings.",
+      "default": null,
+      "type": "object",
+      "properties": {
+        "agent": {
+          "description": "Agent service settings.",
+          "default": null,
+          "type": "object",
+          "properties": {
+            "modelFamily": {
+              "description": "Fallback model-policy slot key, used after the behavior model ID.",
+              "default": null,
+              "type": "string"
+            }
+          },
+          "patternProperties": {
+            "^[mM][oO][dD][eE][lL][-_]?[fF][aA][mM][iI][lL][yY](?![\\s\\S])": {
+              "$ref": "#/properties/service/properties/agent/properties/modelFamily"
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "patternProperties": {
+        "^[aA][gG][eE][nN][tT](?![\\s\\S])": {
+          "$ref": "#/properties/service/properties/agent"
+        }
+      },
+      "additionalProperties": true
+    },
     "telemetry": {
       "description": "Telemetry settings.",
       "default": null,
@@ -213,6 +244,9 @@
     },
     "^[pP][rR][oO][xX][yY][-_]?[uU][rR][lL](?![\\s\\S])": {
       "$ref": "#/properties/proxyUrl"
+    },
+    "^[sS][eE][rR][vV][iI][cC][eE](?![\\s\\S])": {
+      "$ref": "#/properties/service"
     },
     "^[tT][eE][lL][eE][mM][eE][tT][rR][yY](?![\\s\\S])": {
       "$ref": "#/properties/telemetry"

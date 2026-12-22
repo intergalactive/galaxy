@@ -201,6 +201,8 @@ internal sealed class SettingsMetadata {
 internal shared class SettingsRegistry {
     internal let Product SettingsMetadata = SettingsMetadata(ProductLeaves(), []SettingGroup{
         SettingGroup("memory", SettingsStrings.Description("memory"), booleanAlias: true),
+        SettingGroup("service", SettingsStrings.Description("service")),
+        SettingGroup("service.agent", SettingsStrings.Description("service.agent")),
         SettingGroup("telemetry", SettingsStrings.Description("telemetry")),
         SettingGroup("telemetry.capture", SettingsStrings.Description("telemetry.capture")),
         SettingGroup("telemetry.headersProvider", SettingsStrings.Description("telemetry.headersProvider"), closedObject: true)
@@ -214,6 +216,7 @@ internal shared class SettingsRegistry {
             SettingLeaf("proxyKerberosServicePrincipal", SettingKind.String, SettingsStrings.Description("proxyKerberosServicePrincipal")),
             SettingLeaf("logLevel", SettingKind.String, SettingsStrings.Description("logLevel"),
                 options: []string{"none", "error", "warning", "info", "debug", "all", "default"}),
+            SettingLeaf("service.agent.modelFamily", SettingKind.String, SettingsStrings.Description("service.agent.modelFamily")),
             SettingLeaf("telemetry.headersProvider.path", SettingKind.String,
                 SettingsStrings.Description("telemetry.headersProvider.path"), required: true, absolutePath: true),
             SettingLeaf("telemetry.headersProvider.args", SettingKind.StringArray,

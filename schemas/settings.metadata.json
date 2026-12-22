@@ -56,6 +56,15 @@
     "default": null
   },
   {
+    "path": "service.agent.modelFamily",
+    "kind": "string",
+    "description": "Fallback model-policy slot key, used after the behavior model ID.",
+    "audience": "public",
+    "options": [],
+    "managedOnly": false,
+    "default": null
+  },
+  {
     "path": "telemetry.capture.identity",
     "kind": "boolean",
     "description": "Capture identity information.",

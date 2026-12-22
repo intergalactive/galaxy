@@ -15,6 +15,22 @@ import System.Threading
 import Xunit
 
 public class SettingsLayerTests {
+    @Fact
+    public func ModelFamilyComesOnlyFromLaunchOrConfiguration() {
+        let family = JsonElement.Parse("{\"service\":{\"agent\":{\"modelFamily\":\"gpt-6.1-sol\"}}}")
+        let injected = JsonElement.Parse("{\"service\":{\"agent\":{\"modelFamily\":\"kimi-k3\"}}}")
+        let projection = SettingsProjection("", SettingsRegistry.Product, "user")
+        let settings = SettingsResolution(projection.ReadObject(family), nil, LaunchConfiguration(), value -> value)
+        Assert.Equal("gpt-6.1-sol", settings.Resolve(options: injected, clientManaged: injected).ModelFamily)
+        let empty = SettingsResolution(projection.Read(nil), nil, LaunchConfiguration(), value -> value)
+        Assert.Null(empty.Resolve(options: injected, clientManaged: injected).ModelFamily)
+        using let dir = TestTempDirectory()
+        let (launch, error, _) = LaunchArguments.Parse([]string{"--data-dir", dir.Path, "--model-family", "claude-opus-5.5"})
+        Assert.Null(error)
+        let cli = SettingsResolution(projection.ReadObject(family), nil, launch!!, value -> value)
+        Assert.Equal("claude-opus-5.5", cli.Resolve(options: injected).ModelFamily)
+    }
+
     @Theory
     @InlineData(0, true)
     @InlineData(1, false)

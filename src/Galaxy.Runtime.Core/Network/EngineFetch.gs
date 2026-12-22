@@ -4,10 +4,12 @@ import Galaxy.Base.Configuration
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.IO
 import System.Linq
 import System.Net
 import System.Net.Http
+import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
@@ -126,11 +128,17 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
 
     internal func CreateProviderTurn(config ProviderConfiguration, selectionId string, behaviorId string,
                                     sessionModelId string, maxOutputTokens float64?,
-                                    createConverter Func[string, IProviderConverter?]) ProviderTurn {
-        let route = ProviderPlanning.Route(config.Binding)
+                                    createConverter Func[string, IProviderConverter?],
+                                    toolConfigOverrides ImmutableDictionary[string, JsonElement]? = nil) ProviderTurn {
+        let policy = config.ResolvePolicy(behaviorId, toolConfigOverrides)
+        let route = ProviderPlanning.Route(config.Binding, policy.Capabilities)
         let converter = route.RequireConverter(createConverter)
+        let limit = ProviderPlanning.OutputTokenLimit(maxOutputTokens) ??
+            (if route.ClientKind == ClientKind.Anthropic && policy.Policy.MaxOutputTokens != nil {
+                float64(policy.Policy.MaxOutputTokens.Value)
+            } else { nil })
         return ProviderTurn(route, config.PlanModel(selectionId, behaviorId, sessionModelId),
-            ProviderPlanning.OutputTokenLimit(maxOutputTokens), converter, CreateProviderClient())
+            limit, converter, CreateProviderClient(), policy, config.Origin)
     }
 
     internal async func SendAsync(request FetchRequest, cancellation CancellationToken) Task[FetchResponse] {

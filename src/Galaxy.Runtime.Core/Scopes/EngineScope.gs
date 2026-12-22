@@ -266,7 +266,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         let warnings = if provider == nil { nil } else { List[string]() }
         try {
             if provider != nil && warnings != nil {
-                plan = ProviderConfiguration.Validate(provider, Process.Redaction, warnings.Add)
+                plan = ProviderConfiguration.Validate(provider, Process.Redaction, warnings.Add,
+                    resolved.ModelFamily, flags)
             }
             let session = PublishSession(caller, owner, mirroredState, localContext, id, native, disposeResource, routeMetadata,
                 flags, resolved, repo, ref plan)

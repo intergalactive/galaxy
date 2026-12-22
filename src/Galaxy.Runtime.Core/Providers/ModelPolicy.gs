@@ -91,6 +91,88 @@ internal sealed class ModelPolicyCatalog(
         return ModelToolVariant(style ?? toolDefaults.EditingToolsStyle, grep ?? toolDefaults.GrepToolName)
     }
 
+    internal func Resolve(behaviorId string, providerType string, host string? = nil, modelFamily string? = nil,
+                          reportedVendor CatalogVendor = CatalogVendor.Unknown, flags FeatureFlagSnapshot? = nil,
+                          toolConfigOverrides ImmutableDictionary[string, JsonElement]? = nil) ResolvedModelPolicy {
+        let exact = catalog.FindExact(behaviorId)
+        let slot = ResolveSlot(behaviorId, exact, providerType, host, modelFamily, reportedVendor)
+        let policy = if exact != nil { Build(exact.Id, flags) }
+                     else {
+                         switch slot.Kind {
+                             case ConfigurationSlotKind.ModelEntry: Build(slot.Key!!, flags)
+                             case ConfigurationSlotKind.VendorDefault: VendorPolicy(slot.Vendor, flags)
+                             case ConfigurationSlotKind.Local: ResolveProfile("local")
+                             default: ResolveProfile("default")
+                         }
+                     }
+        let effective = if let overrides = toolConfigOverrides { policy with { ToolConfigOverrides = overrides } }
+                        else { policy }
+        let slotRow = if let key = slot.Key { ExactRow(key) } else { nil }
+        let slotPolicy = if let key = slot.Key {
+            if exact == nil || key == exact.Id { policy } else { Build(key, flags) }
+        } else { nil }
+        return ResolvedModelPolicy(slot, effective, ModelClientCapabilities.Derive(
+            behaviorId, slot, slotRow?.LegacyProfile, slotPolicy, effective))
+    }
+
+    private func ResolveSlot(id string, exact CatalogRow?, providerType string, host string?, modelFamily string?,
+                             reportedVendor CatalogVendor) ConfigurationSlot {
+        let nearest = if exact == nil { catalog.FindNearest(id) } else { nil }
+        let legacy = exact ?? catalog.FindExactOrAlias(id) ??
+            (if providerType != ProviderType.OpenRouter { catalog.FindOllamaTag(id) } else { nil })
+        if let key = DirectSlotKey(id, legacy, nearest == nil) { return Entry(key) }
+        if let family = modelFamily {
+            if let key = DirectSlotKey(family, catalog.FindExact(family), true) { return Entry(key) }
+        }
+        if let key = RowSlotKey(nearest) { return Entry(key) }
+        let claude = catalog.FindClaudeAlias(id)
+        if let key = RowSlotKey(claude) { return Entry(key) }
+
+        if providerType is ProviderType.OpenRouter or ProviderType.GitHubCopilot {
+            let vendor = if providerType == ProviderType.GitHubCopilot { reportedVendor }
+                         else { (legacy ?? nearest ?? claude)?.Line ?? InferVendor(id) }
+            if vendor != CatalogVendor.Unknown { return ConfigurationSlot(ConfigurationSlotKind.VendorDefault, Vendor: vendor) }
+        } else {
+            let hosted = ModelCatalogRules.HostedVendor(providerType, host)
+            if hosted == CatalogVendor.Unknown { return ConfigurationSlot(ConfigurationSlotKind.Local) }
+            if InferVendor(id) == hosted { return ConfigurationSlot(ConfigurationSlotKind.VendorDefault, Vendor: hosted) }
+        }
+        return ConfigurationSlot(ConfigurationSlotKind.Default)
+    }
+
+    private func DirectSlotKey(id string, legacy CatalogRow?, allowLegacy bool) string? {
+        if let row = ExactRow(id) {
+            if row.Slot == ModelPolicySlot.Public || row.Slot == ModelPolicySlot.Internal { return id }
+        }
+        if allowLegacy && legacy != nil {
+            if let row = ExactRow(legacy.Id) {
+                if row.LegacyProfile != nil { return legacy.Id }
+            }
+        }
+        return nil
+    }
+
+    private func RowSlotKey(row CatalogRow?) string? ->
+        if let known = row { DirectSlotKey(known.Id, known, true) } else { nil }
+
+    private func Entry(key string) ConfigurationSlot -> ConfigurationSlot(ConfigurationSlotKind.ModelEntry, key)
+
+    private func VendorPolicy(vendor CatalogVendor, flags FeatureFlagSnapshot?) ModelPolicy -> switch vendor {
+        case CatalogVendor.Anthropic: Build("claude-default", flags)
+        case CatalogVendor.OpenAI: Build("gpt-6.1-sol", flags)
+        case CatalogVendor.Google: ResolveProfile("gemini")
+        case CatalogVendor.XAi: ResolveProfile("grok")
+        case CatalogVendor.MoonshotAi: ResolveProfile("kimi")
+        default: ResolveProfile("default")
+    }
+
+    private func InferVendor(id string) CatalogVendor {
+        for rule in catalog.VendorRules {
+            if id.StartsWith(rule.Prefix, StringComparison.Ordinal) { return rule.Vendor }
+        }
+        return CatalogVendor.Unknown
+    }
+
     internal func Build(key string, flags FeatureFlagSnapshot? = nil, offVendor bool = false) ModelPolicy {
         let vendorDefault = key == "claude-default"
         let id = if vendorDefault { anthropicDefaultModel } else { key }

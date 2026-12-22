@@ -44,6 +44,10 @@ Each `--config-source` is an existing absolute directory; sources retain
 their launch order. This build supports `--secret-store memory` and the
 `environment` and `ambient` proxy modes.
 
+Use `--model-family SLOT` to set the fallback model-policy slot for the
+launch. It overrides `service.agent.modelFamily` from configuration files,
+but an eligible behavior model ID still takes precedence.
+
 Use `--offline-allow-host HOST[:PORT]` only with `--offline`; IPv6 addresses
 with a port need brackets. `connect` reports the normalized offline
 configuration and the resolved absolute `runtimeConfiguration.logging.directory`,

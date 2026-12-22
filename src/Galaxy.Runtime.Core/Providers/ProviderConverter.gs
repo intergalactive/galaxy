@@ -7,18 +7,30 @@ import System.Text.Json
 // The reducer owns streaming; the converter receives its final wire response.
 // Converters share the tool, replay, and argument policies.
 internal interface IProviderConverter {
-    func ToWireRequest(canonicalRequest JsonElement, maxOutputTokens float64?) JsonElement;
+    func ToWireRequest(canonicalRequest JsonElement, options ProviderWireOptions) JsonElement;
     func FromWireResponse(wireResponse JsonElement) CanonicalCompletion;
 }
 
+internal data class ProviderWireOptions(MaxOutputTokens float64?, AnthropicThinkingBudget int32?,
+                                       Capabilities ModelClientCapabilities)
+
 internal data class ProviderTurn(Route ProviderRoute, Model ModelIdentity, MaxOutputTokens float64?,
-                                 Converter IProviderConverter, Client ProviderHttpClient) {
-    internal func SerializeRequest(canonicalRequest JsonElement) []uint8 {
+                                 Converter IProviderConverter, Client ProviderHttpClient, Policy ResolvedModelPolicy,
+                                 Origin ProviderOrigin) {
+    private prop AnthropicThinkingBudget int32? ->
+        if Route.ClientKind == ClientKind.Anthropic && Policy.Policy.ClientOptions.TryGetValue("thinkingBudget", out let budget) {
+            budget.GetInt32()
+        } else { nil }
+
+    internal func SerializeRequest(canonicalRequest JsonElement) []uint8 -> SerializeRequest(canonicalRequest, nil, false)
+
+    internal func SerializeRequest(canonicalRequest JsonElement, verbosity string?, hostedWebSearch bool) []uint8 {
         let request = if Route.ClientKind == ClientKind.Chat {
             ChatRequestOptions.ApplyOutputLimit(canonicalRequest, MaxOutputTokens)
         } else { canonicalRequest }
-        let wire = Converter.ToWireRequest(request, MaxOutputTokens)
-        return ProviderRequestJson.Serialize(wire)
+        let wire = Converter.ToWireRequest(request, ProviderWireOptions(MaxOutputTokens, AnthropicThinkingBudget, Policy.Capabilities))
+        return ProviderRequestJson.Serialize(ResponsesRequestOptions.Apply(
+            wire, Route.ClientKind, Policy.Capabilities, verbosity, hostedWebSearch))
     }
 }
 

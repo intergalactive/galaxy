@@ -4,6 +4,7 @@ import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.Globalization
 import System.IO
 import System.Linq
@@ -224,6 +225,117 @@ public class ModelPolicyTests {
         Assert.False(overlay.Supports["parallel_tool_calls"].GetBoolean())
         Assert.True(overlay.ClientOptions["disableWebSocketResponses"].GetBoolean())
         Assert.True(overlay.ShowReasoningHeaders)
+    }
+
+    @Theory
+    @InlineData("gpt-7", "openai", "api.openai.com", nil, "VendorDefault", nil, "gpt56")
+    @InlineData("gpt-7", "openai", "localhost", nil, "Local", nil, "local")
+    @InlineData("gpt-7", "openai", "localhost", "gpt-6.1-sol", "ModelEntry", "gpt-6.1-sol", "gpt56")
+    @InlineData("gpt-7", "openai", "localhost", "not-a-slot", "Local", nil, "local")
+    @InlineData("gpt-6.1-sol", "openai", "localhost", "kimi-k3", "ModelEntry", "gpt-6.1-sol", "gpt56")
+    @InlineData("gpt-6.3-sol", "openai", "localhost", "kimi-k3", "ModelEntry", "kimi-k3", "kimi")
+    @InlineData("gpt-6.3-sol", "openai", "localhost", nil, "ModelEntry", "gpt-6.2-sol", "gpt56")
+    @InlineData("claude-opus-5-5", "anthropic", nil, nil, "ModelEntry", "claude-opus-5.5", "claude-default")
+    @InlineData("mystery", "anthropic", nil, nil, "Default", nil, "default")
+    @InlineData("gpt-7", "anthropic", nil, nil, "Default", nil, "default")
+    @InlineData("grok-9", "openai", "api.x.ai", nil, "Local", nil, "local")
+    @InlineData("kimi-k9", "openai", "api.moonshot.ai", nil, "Local", nil, "local")
+    @InlineData("gpt-7", "local_model", nil, nil, "Local", nil, "local")
+    @InlineData("gpt-7", "azure", nil, nil, "VendorDefault", nil, "gpt56")
+    @InlineData("gemini-9", "google-vertex", nil, nil, "VendorDefault", nil, "gemini")
+    @InlineData("claude-mystery", "anthropic-bedrock", nil, nil, "VendorDefault", nil, "claude-default")
+    public func ConfigurationSlotsFollowPrecedence(id string, provider string, host string?, family string?,
+                                                  kind string, key string?, profile string) {
+        let resolved = policies.Resolve(id, provider, host, family)
+        Assert.Equal(kind, resolved.Slot.Kind.ToString())
+        Assert.Equal(key, resolved.Slot.Key)
+        Assert.Equal(profile, resolved.Policy.Profile)
+        if id == "gpt-7" && kind == "VendorDefault" {
+            Assert.Equal(CatalogVendor.OpenAI, resolved.Slot.Vendor)
+            Assert.Equal("gpt6", resolved.Policy.SystemMessageProfile)
+        }
+    }
+
+    @Fact
+    public func GatewayFallbackUsesTheBehaviorIdOrReportedVendor() {
+        let behavior = catalog.GatewayBehaviorId("x-ai/grok-9:fast")
+        let router = policies.Resolve(behavior, "openrouter")
+        Assert.Equal(ConfigurationSlot(ConfigurationSlotKind.VendorDefault, Vendor: CatalogVendor.XAi), router.Slot)
+        Assert.Equal("grok", router.Policy.Profile)
+        let copilot = policies.Resolve("gpt-7", "github-copilot", reportedVendor: CatalogVendor.Anthropic)
+        Assert.Equal(ConfigurationSlot(ConfigurationSlotKind.VendorDefault, Vendor: CatalogVendor.Anthropic), copilot.Slot)
+        Assert.Equal(48000, copilot.Policy.MaxOutputTokens)
+    }
+
+    @Fact
+    public func NonSlotExactRowsKeepTheirOwnPolicyForEveryResolvedSlot() {
+        let fixture = ReadFixture(
+            "row|Google|gemini-2.5-pro|-|100|10|no|-|mLMH|-|-\n",
+            "row|gemini-2.5-pro|gemini|-|fixture-system|no|-|claude-opus-5|-|-|-\n")
+        let expected = fixture.Build("gemini-2.5-pro")
+        Assert.Equal("gemini", expected.Profile)
+        Assert.Equal("fixture-system", expected.SystemMessageProfile)
+        Assert.Equal("claude-opus-5", expected.RefusalFallbackModel)
+        let cases = [](string, string?, string?, ConfigurationSlotKind){
+            ("openai", "localhost", "gpt-6.1-sol", ConfigurationSlotKind.ModelEntry),
+            ("google", nil, nil, ConfigurationSlotKind.VendorDefault),
+            ("anthropic", nil, nil, ConfigurationSlotKind.Default),
+            ("openai", "localhost", nil, ConfigurationSlotKind.Local)
+        }
+        for (provider, host, family, kind) in cases {
+            let resolved = fixture.Resolve("gemini-2.5-pro", provider, host, family)
+            Assert.True(kind == resolved.Slot.Kind, "$provider, family $family: expected $kind, got ${resolved.Slot}")
+            Assert.Equal(family, resolved.Slot.Key)
+            AssertOptions(expected.ClientOptions, resolved.Policy.ClientOptions)
+            Assert.Equal(expected.Profile, resolved.Policy.Profile)
+            Assert.Equal(expected.SystemMessageProfile, resolved.Policy.SystemMessageProfile)
+            Assert.Equal(expected.RefusalFallbackModel, resolved.Policy.RefusalFallbackModel)
+        }
+    }
+
+    @Fact
+    public func DerivedClientCapabilitiesMatchGolden() {
+        let fixture = ReadFixture(
+            "row|OpenAI|gpt-5-mini|-|100|10|yes|-|(none)|-|-\n" +
+            "row|OpenAI|gpt-5.6-sol-fixture|-|100|10|yes|-|(none)|-|-\n",
+            "row|gpt-5-mini|gpt5|-|-|yes|-|-|-|-|-\n" +
+            "row|gpt-5.6-sol-fixture|gpt56|-|-|internal|-|-|-|-|-\n")
+        for line in File.ReadLines(Path.Combine(AppContext.BaseDirectory, "model-capabilities.golden.txt")) {
+            if line.StartsWith("#", StringComparison.Ordinal) { continue }
+            let fields = line.Split('|')
+            let resolved = fixture.Resolve(fields[0], fields[1], Optional(fields[2]), Optional(fields[3]))
+            let caps = resolved.Capabilities
+            let actual = string.Join("|", []string{
+                resolved.Slot.Kind.ToString(), resolved.Slot.Key ?? "-",
+                caps.AnthropicCacheControl.ToString(), caps.WebSocketResponsesDisabled.ToString(),
+                caps.ProgrammaticToolCalling.ToString(), caps.ExplicitPromptCaching.ToString(), caps.CustomTools.ToString(),
+                caps.ToolCallIds.ToString(), caps.HostedWebSearch.ToString(), caps.GenericToolSearch.ToString(),
+                caps.ResponsesTextOptions?.GetRawText() ?? "-"
+            })
+            Assert.Equal(string.Join("|", fields.Skip(4)), actual)
+        }
+    }
+
+    @Fact
+    public func ReadsOnlyWireOptionsAndReplacesTheEntireToolOverrideObject() {
+        let overrides = ImmutableDictionary[string, JsonElement].Empty.Add("grepToolName", JsonElement.Parse("\"grep\""))
+        let modelEntry = policies.Resolve("gpt-6.1-sol", "openai", "api.openai.com", toolConfigOverrides: overrides)
+        AssertOptions(overrides, modelEntry.Policy.ToolConfigOverrides)
+        Assert.Equal("split", policies.ToolVariantFor(modelEntry.Policy).EditingToolsStyle)
+        let empty = policies.Resolve("gpt-6.1-sol", "openai", "api.openai.com",
+            toolConfigOverrides: ImmutableDictionary[string, JsonElement].Empty)
+        Assert.Empty(empty.Policy.ToolConfigOverrides)
+        let fallback = policies.Resolve("gpt-7", "openai", "api.openai.com")
+        Assert.True(fallback.Policy.ClientOptions.ContainsKey("responsesTextConfig"))
+        Assert.Null(fallback.Capabilities.ResponsesTextOptions)
+        let wire = JsonElement.Parse("{\"model\":\"test\"}")
+        let responses = ResponsesRequestOptions.Apply(wire, "responses", modelEntry.Capabilities, nil, false)
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse("{\"model\":\"test\",\"text\":{\"verbosity\":\"low\"}}"), responses))
+        let selected = ResponsesRequestOptions.Apply(wire, "responses", modelEntry.Capabilities, "high", true)
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(
+            "{\"model\":\"test\",\"text\":{\"verbosity\":\"high\"},\"tools\":[{\"type\":\"web_search\"}]}"), selected))
+        Assert.True(JsonElement.DeepEquals(wire, ResponsesRequestOptions.Apply(wire, "chat", modelEntry.Capabilities, "high", true)))
+        Assert.True(JsonElement.DeepEquals(wire, ResponsesRequestOptions.Apply(wire, "responses", fallback.Capabilities, nil, false)))
     }
 
     private func ReadFixture(modelRows string, policyRows string) ModelPolicyCatalog {

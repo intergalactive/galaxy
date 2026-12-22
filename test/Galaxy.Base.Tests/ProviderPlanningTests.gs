@@ -119,6 +119,19 @@ public class ProviderPlanningTests {
             Encoding.UTF8.GetString(turn.SerializeRequest(JsonElement.Parse("{}"))))
     }
 
+    @Theory
+    @InlineData("claude-opus-5.5", 48000.0, nil)
+    @InlineData("claude-haiku-4.5", nil, 1024)
+    public func AnthropicTurnPassesOnlyItsTypedPolicyOptions(id string, limit float64?, thinkingBudget int32?) {
+        let config = ProviderConfig{Type: ProviderConfigType("anthropic")}
+        using let binding = ProviderConfiguration.Validate(config, RedactionFilter(TimeProvider.System), _ -> {})
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
+        let turn = fetch.CreateProviderTurn(binding, "provider/" + id, id, id, nil,
+            _ -> TestWireConverter("{}", limit, thinkingBudget))
+        Assert.Equal("anthropic", turn.Route.ClientKind)
+        Assert.Equal("{}", Encoding.UTF8.GetString(turn.SerializeRequest(JsonElement.Parse("{}"))))
+    }
+
     @Fact
     public func ClaudeModelOnOpenAiUsesChatAndCreatesFreshTurnClients() {
         let config = ProviderConfig{
@@ -151,13 +164,14 @@ public class ProviderPlanningTests {
         if kind == "chat" { TestChatConverter() } else { nil }
 
     private sealed class TestChatConverter : IProviderConverter {
-        public func ToWireRequest(canonicalRequest JsonElement, maxOutputTokens float64?) JsonElement -> canonicalRequest
+        public func ToWireRequest(canonicalRequest JsonElement, options ProviderWireOptions) JsonElement -> canonicalRequest
         public func FromWireResponse(wireResponse JsonElement) CanonicalCompletion -> throw NotSupportedException()
     }
 
-    private sealed class TestWireConverter(wire string) : IProviderConverter {
-        public func ToWireRequest(canonicalRequest JsonElement, maxOutputTokens float64?) JsonElement {
-            Assert.Equal[float64?](42.0, maxOutputTokens)
+    private sealed class TestWireConverter(wire string, maxOutputTokens float64? = 42.0, thinkingBudget int32? = nil) : IProviderConverter {
+        public func ToWireRequest(canonicalRequest JsonElement, options ProviderWireOptions) JsonElement {
+            Assert.Equal(maxOutputTokens, options.MaxOutputTokens)
+            Assert.Equal(thinkingBudget, options.AnthropicThinkingBudget)
             return JsonElement.Parse(wire)
         }
         public func FromWireResponse(wireResponse JsonElement) CanonicalCompletion -> throw NotSupportedException()

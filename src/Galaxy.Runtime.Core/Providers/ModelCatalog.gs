@@ -94,7 +94,7 @@ internal sealed class ModelCatalog {
         return (nil, MatchKind.None)
     }
 
-    private func FindOllamaTag(id string) CatalogRow? {
+    internal func FindOllamaTag(id string) CatalogRow? {
         let colon = id.IndexOf(':')
         if colon <= 0 || colon == id.Length - 1 || id.IndexOf(':', colon + 1) >= 0 { return nil }
         let tag = id.Substring(colon + 1)
@@ -103,6 +103,8 @@ internal sealed class ModelCatalog {
     }
 
     internal func FindNearest(id string) CatalogRow? -> lookup.FindNearest(id)
+
+    internal func FindClaudeAlias(id string) CatalogRow? -> lookup.FindClaudeAlias(id)
 
     internal func HasCataloguedLimits(id string, providerType string? = nil) bool {
         let (row, kind) = FindMatch(id, providerType)
@@ -140,7 +142,8 @@ internal sealed class ModelCatalog {
         for rule in VendorRules {
             let matches = if providerType == ProviderType.GitHubCopilot { rule.Vendor == reportedVendor }
                           else { behaviorId.StartsWith(rule.Prefix, StringComparison.Ordinal) }
-            if matches && IsHosted(rule.Vendor, providerType, host) &&
+            if matches && ((providerType is ProviderType.OpenRouter or ProviderType.GitHubCopilot) ||
+                ModelCatalogRules.HostedVendor(providerType, host) == rule.Vendor) &&
                 !(rule.Vendor == CatalogVendor.OpenAI && ModelCatalogRules.GptGeneration(behaviorId) is 3 or 35 or 4 or 41) {
                 return rule.Ceiling
             }
@@ -148,18 +151,7 @@ internal sealed class ModelCatalog {
         return EffortSets["(none)"]
     }
 
-    private func IsHosted(vendor CatalogVendor, providerType string, host string?) bool {
-        if providerType is ProviderType.OpenRouter or ProviderType.GitHubCopilot { return true }
-        return switch vendor {
-            case CatalogVendor.OpenAI: providerType == ProviderType.Azure ||
-                (providerType == ProviderType.OpenAi && string.Equals(host, "api.openai.com", StringComparison.OrdinalIgnoreCase))
-            case CatalogVendor.Anthropic: providerType is ProviderType.Anthropic or ProviderType.AnthropicBedrock or ProviderType.AnthropicVertex
-            case CatalogVendor.Google: providerType is ProviderType.Google or ProviderType.GoogleVertex
-            default: false
-        }
-    }
-
-    private func GatewayBehaviorId(id string) string {
+    internal func GatewayBehaviorId(id string) string {
         let variant = id.IndexOf(':')
         let withoutVariant = if variant < 0 { id } else { id.Substring(0, variant) }
         return withoutVariant.Substring(withoutVariant.IndexOf('/') + 1)
@@ -167,6 +159,14 @@ internal sealed class ModelCatalog {
 }
 
 internal shared class ModelCatalogRules {
+    internal func HostedVendor(providerType string, host string?) CatalogVendor -> switch providerType {
+        case ProviderType.Azure: CatalogVendor.OpenAI
+        case ProviderType.OpenAi when string.Equals(host, "api.openai.com", StringComparison.OrdinalIgnoreCase): CatalogVendor.OpenAI
+        case ProviderType.Anthropic or ProviderType.AnthropicBedrock or ProviderType.AnthropicVertex: CatalogVendor.Anthropic
+        case ProviderType.Google or ProviderType.GoogleVertex: CatalogVendor.Google
+        default: CatalogVendor.Unknown
+    }
+
     internal func GptGeneration(id string) int32 {
         if !id.StartsWith("gpt-", StringComparison.Ordinal) { return 0 }
         var end = 4

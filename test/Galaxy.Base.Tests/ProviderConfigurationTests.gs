@@ -6,6 +6,7 @@ import Galaxy.Base.Strings
 import Galaxy.Contracts
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
 import System.IO
@@ -16,6 +17,26 @@ import Xunit
 
 public class ProviderConfigurationTests {
     private let filter RedactionFilter = RedactionFilter(TimeProvider.System)
+
+    @Theory
+    @InlineData("{\"baseUrl\":\"http://127.0.0.5:11434/v1\"}", "local_user", true)
+    @InlineData("{\"baseUrl\":\"http://localhost:11434/v1\"}", "local_user", true)
+    @InlineData("{\"baseUrl\":\"http://[::1]:11434/v1\"}", "local_user", true)
+    @InlineData("{\"baseUrl\":\"https://server.example.test\",\"serverKind\":\"ollama\"}", "local_user", true)
+    @InlineData("{\"baseUrl\":\"https://localhost.example.test\"}", "remote_user", false)
+    @InlineData("{\"type\":\"anthropic\",\"baseUrl\":\"http://127.0.0.5\"}", "remote_user", false)
+    public func ProviderOriginDistinguishesAttributionFromHostPolicy(json string, value string, local bool) {
+        using let config = Read(json)
+        Assert.Equal(value, config.Origin.Value)
+        Assert.Equal(if local { ProviderOriginClass.Local } else { ProviderOriginClass.Remote }, config.Origin.Class)
+        Assert.Equal(if local { "local" } else { "remote" }, config.Origin.ClassName)
+    }
+
+    @Fact
+    public func ManagedProviderOriginDoesNotRequireAnEndpoint() {
+        Assert.Equal(ProviderOrigin(ProviderOriginClass.Local, "local_managed"),
+            ProviderOrigin.Classify(ProviderKind.LocalModel, nil))
+    }
 
     @Theory
     @InlineData("local_model")

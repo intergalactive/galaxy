@@ -85,13 +85,8 @@ if [ "$RUNNER_MODE" = "native" ]; then
   echo "==> Collected $trx_count TRX file(s) into artifacts/trx/${TARGET_RID}"
 fi
 
-if [ "${RUN_PUBLISH:-true}" = "false" ]; then
-  echo "==> Skipping executable publish and verification for ${TARGET_RID}."
-  exit 0
-fi
-
-case "$TARGET_RID" in
-  linux-x64|linux-musl-x64|osx-arm64)
+case "${RUN_CONNECTION_TOKEN_PROBE:-${RUN_PUBLISH:-true}}:$TARGET_RID" in
+  true:linux-x64|true:linux-musl-x64|true:osx-arm64)
     probe_root="$PWD/out/connection-token-probe-${TARGET_RID}"
     echo "==> Publishing full-trim NativeAOT connection token probe (${TARGET_RID})"
     dotnet publish test/Fixtures/ConnectionTokenProbe/ConnectionTokenProbe.gsproj \
@@ -106,6 +101,11 @@ case "$TARGET_RID" in
     rm -rf "$probe_root"
     ;;
 esac
+
+if [ "${RUN_PUBLISH:-true}" = "false" ]; then
+  echo "==> Skipping executable publish and verification for ${TARGET_RID}."
+  exit 0
+fi
 
 mkdir -p "artifacts/bin/${TARGET_RID}/aot" "artifacts/bin/${TARGET_RID}/r2r"
 

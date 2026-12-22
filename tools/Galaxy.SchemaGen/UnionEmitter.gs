@@ -456,7 +456,9 @@ internal partial class WireEmitter {
             source.Line("        switch value {")
             for tag, variant in variants {
                 let field = if closedTypeUnion { ", \"type\"" } else { "" }
-                source.Line("            case item is $variant { ContractWire.WriteFlatUnion(writer, ${Quote(tag)}, item.Data, $context.Default.${payloads[tag]}$field) }")
+                let forbidden = if closedTypeUnion { ForbiddenRequiredMembers(ResolveSchema(references, cases[tag], caseAnchor)) } else { nil }
+                let exclusion = if forbidden == nil { "" } else { ", []string{${string.Join(", ", forbidden.Select(Quote))}}" }
+                source.Line("            case item is $variant { ContractWire.WriteFlatUnion(writer, ${Quote(tag)}, item.Data, $context.Default.${payloads[tag]}$field$exclusion) }")
             }
             if !closedTypeUnion { source.Line("            case unknown is Unknown$name { writer.WriteRawValue(unknown.RawData.GetRawText()) }") }
             source.Line("        }")

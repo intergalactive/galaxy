@@ -16,13 +16,17 @@ belong to the same event, but serve different readers.
   `type` union. An unknown attachment skips its containing record on load; a
   frozen tagged-file line and an asset ID on the same entry are invalid.
 - Fold durable events into immutable conversation state as they are recorded.
-  Replay folds the same state transitions in log order. System/developer
+  Compute projection changes for the whole emission before committing any
+  records. Replay validates durable observations, including internal binary
+  assets, before folding the same state transitions in log order. Internal
+  records are not exposed through public classification. System/developer
   slots, original instructions, and human approval evidence are separate from
   chat. Child events cannot change root chat; asset and permission-recovery
   observations may update shared state.
 - Writers put only prompt text in `transformedContent`. They persist each
   rendered tagged-file line on its attachment and record native document
-  negotiation separately. The reducer appends attachment blocks once and
+  negotiation separately. Writers reject a pre-rendered tagged-files block
+  alongside frozen lines. The reducer appends attachment blocks once and
   never reads a path. When no frozen information exists, only a recorded
   path is available as fallback.
 - Persist arguments as JSON values for function calls and strings for custom

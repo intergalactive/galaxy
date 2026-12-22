@@ -44,4 +44,13 @@ public class ConversationAttachmentTests {
         let _ = Assert.Throws[JsonException](() -> JsonSerializer.Deserialize(
             "{\"content\":\"prompt\",\"attachments\":[" + raw + "]}", context.UserMessageData))
     }
+
+    @Fact
+    public func GeneratedDtoCannotWriteBothFrozenLineAndAsset() {
+        let context = SessionEventsJsonContext.Default
+        let file MessageAttachment = MessageAttachmentFile(MessageAttachmentFileData{TaggedFilesEntry: "* a", AssetId: "asset"})
+        let directory MessageAttachment = MessageAttachmentDirectory(MessageAttachmentDirectoryData{TaggedFilesEntry: "* a", AssetId: "asset"})
+        let _ = Assert.Throws[JsonException](() -> JsonSerializer.Serialize(file, context.MessageAttachment))
+        let _ = Assert.Throws[JsonException](() -> JsonSerializer.Serialize(directory, context.MessageAttachment))
+    }
 }

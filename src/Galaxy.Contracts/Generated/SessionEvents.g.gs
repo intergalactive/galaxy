@@ -7,6 +7,168 @@ import System.Text.Json
 import System.Text.Json.Nodes
 import System.Text.Json.Serialization
 
+public partial class PermissionRecoveryAttempt {
+    private var _v_AttemptId string
+    internal var _hasAttemptId bool
+    @JsonPropertyName("attemptId")
+    @JsonPropertyOrder(0)
+    public prop AttemptId string {
+        get -> _v_AttemptId
+        set {
+            _v_AttemptId = value
+            _hasAttemptId = true
+        }
+    }
+
+    private var _v_Ordinal int64
+    internal var _hasOrdinal bool
+    @JsonPropertyName("ordinal")
+    @JsonPropertyOrder(1)
+    public prop Ordinal int64 {
+        get -> _v_Ordinal
+        set {
+            _v_Ordinal = value
+            _hasOrdinal = true
+        }
+    }
+
+    private var _v_PermissionKind string
+    internal var _hasPermissionKind bool
+    @JsonPropertyName("permissionKind")
+    @JsonPropertyOrder(2)
+    public prop PermissionKind string {
+        get -> _v_PermissionKind
+        set {
+            _v_PermissionKind = value
+            _hasPermissionKind = true
+        }
+    }
+
+    private var _v_RequestFingerprint string
+    internal var _hasRequestFingerprint bool
+    @JsonPropertyName("requestFingerprint")
+    @JsonPropertyOrder(3)
+    public prop RequestFingerprint string {
+        get -> _v_RequestFingerprint
+        set {
+            _v_RequestFingerprint = value
+            _hasRequestFingerprint = true
+        }
+    }
+
+    private var _v_Relation string
+    internal var _hasRelation bool
+    @JsonPropertyName("relation")
+    @JsonPropertyOrder(4)
+    public prop Relation string {
+        get -> _v_Relation
+        set {
+            _v_Relation = value
+            _hasRelation = true
+        }
+    }
+
+    private var _v_Disposition string
+    internal var _hasDisposition bool
+    @JsonPropertyName("disposition")
+    @JsonPropertyOrder(5)
+    public prop Disposition string {
+        get -> _v_Disposition
+        set {
+            _v_Disposition = value
+            _hasDisposition = true
+        }
+    }
+
+    private var _v_Reason string
+    internal var _hasReason bool
+    @JsonPropertyName("reason")
+    @JsonPropertyOrder(6)
+    public prop Reason string {
+        get -> _v_Reason
+        set {
+            _v_Reason = value
+            _hasReason = true
+        }
+    }
+
+    @JsonPropertyName("toolCallId")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ToolCallId string?
+
+    public init() {
+        _v_AttemptId = ""
+        _hasAttemptId = false
+        _v_Ordinal = default(int64)
+        _hasOrdinal = false
+        _v_PermissionKind = ""
+        _hasPermissionKind = false
+        _v_RequestFingerprint = ""
+        _hasRequestFingerprint = false
+        _v_Relation = ""
+        _hasRelation = false
+        _v_Disposition = ""
+        _hasDisposition = false
+        _v_Reason = ""
+        _hasReason = false
+        ToolCallId = nil
+    }
+}
+
+public partial class PermissionRecoveryRunState {
+    private var _v_ConsecutiveBlockedEpisodes int64
+    internal var _hasConsecutiveBlockedEpisodes bool
+    @JsonPropertyName("consecutiveBlockedEpisodes")
+    @JsonPropertyOrder(0)
+    public prop ConsecutiveBlockedEpisodes int64 {
+        get -> _v_ConsecutiveBlockedEpisodes
+        set {
+            _v_ConsecutiveBlockedEpisodes = value
+            _hasConsecutiveBlockedEpisodes = true
+        }
+    }
+
+    private var _v_TotalDenialDispositions int64
+    internal var _hasTotalDenialDispositions bool
+    @JsonPropertyName("totalDenialDispositions")
+    @JsonPropertyOrder(1)
+    public prop TotalDenialDispositions int64 {
+        get -> _v_TotalDenialDispositions
+        set {
+            _v_TotalDenialDispositions = value
+            _hasTotalDenialDispositions = true
+        }
+    }
+
+    private var _v_TerminalOutcomeClaimed bool
+    internal var _hasTerminalOutcomeClaimed bool
+    @JsonPropertyName("terminalOutcomeClaimed")
+    @JsonPropertyOrder(2)
+    public prop TerminalOutcomeClaimed bool {
+        get -> _v_TerminalOutcomeClaimed
+        set {
+            _v_TerminalOutcomeClaimed = value
+            _hasTerminalOutcomeClaimed = true
+        }
+    }
+
+    @JsonPropertyName("permissionRecoveryTerminalClaimed")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop PermissionRecoveryTerminalClaimed bool?
+
+    public init() {
+        _v_ConsecutiveBlockedEpisodes = default(int64)
+        _hasConsecutiveBlockedEpisodes = false
+        _v_TotalDenialDispositions = default(int64)
+        _hasTotalDenialDispositions = false
+        _v_TerminalOutcomeClaimed = default(bool)
+        _hasTerminalOutcomeClaimed = false
+        PermissionRecoveryTerminalClaimed = nil
+    }
+}
+
 public partial class MessageResponsesReasoning {
     private var _v_Model string
     internal var _hasModel bool
@@ -343,9 +505,9 @@ public class MessageAttachmentConverter : JsonConverter[MessageAttachment] {
     public override func Write(writer Utf8JsonWriter, value MessageAttachment, options JsonSerializerOptions) {
         switch value {
             case item is MessageAttachmentBlob { ContractWire.WriteFlatUnion(writer, "blob", item.Data, SessionEventsJsonContext.Default.MessageAttachmentBlobData, "type") }
-            case item is MessageAttachmentDirectory { ContractWire.WriteFlatUnion(writer, "directory", item.Data, SessionEventsJsonContext.Default.MessageAttachmentDirectoryData, "type") }
+            case item is MessageAttachmentDirectory { ContractWire.WriteFlatUnion(writer, "directory", item.Data, SessionEventsJsonContext.Default.MessageAttachmentDirectoryData, "type", []string{"taggedFilesEntry", "assetId"}) }
             case item is MessageAttachmentExtensionContext { ContractWire.WriteFlatUnion(writer, "extension_context", item.Data, SessionEventsJsonContext.Default.MessageAttachmentExtensionContextData, "type") }
-            case item is MessageAttachmentFile { ContractWire.WriteFlatUnion(writer, "file", item.Data, SessionEventsJsonContext.Default.MessageAttachmentFileData, "type") }
+            case item is MessageAttachmentFile { ContractWire.WriteFlatUnion(writer, "file", item.Data, SessionEventsJsonContext.Default.MessageAttachmentFileData, "type", []string{"taggedFilesEntry", "assetId"}) }
             case item is MessageAttachmentGithubActionsJob { ContractWire.WriteFlatUnion(writer, "github_actions_job", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubActionsJobData, "type") }
             case item is MessageAttachmentGithubCommit { ContractWire.WriteFlatUnion(writer, "github_commit", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubCommitData, "type") }
             case item is MessageAttachmentGithubFile { ContractWire.WriteFlatUnion(writer, "github_file", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubFileData, "type") }
@@ -2609,6 +2771,113 @@ public partial class AssistantTurnStartData {
     }
 }
 
+public partial class SessionPermissionRecoveryData {
+    private var _v_EpisodeId string
+    internal var _hasEpisodeId bool
+    @JsonPropertyName("episodeId")
+    @JsonPropertyOrder(0)
+    public prop EpisodeId string {
+        get -> _v_EpisodeId
+        set {
+            _v_EpisodeId = value
+            _hasEpisodeId = true
+        }
+    }
+
+    private var _v_Status string
+    internal var _hasStatus bool
+    @JsonPropertyName("status")
+    @JsonPropertyOrder(1)
+    public prop Status string {
+        get -> _v_Status
+        set {
+            _v_Status = value
+            _hasStatus = true
+        }
+    }
+
+    private var _v_OnBlocked string
+    internal var _hasOnBlocked bool
+    @JsonPropertyName("onBlocked")
+    @JsonPropertyOrder(2)
+    public prop OnBlocked string {
+        get -> _v_OnBlocked
+        set {
+            _v_OnBlocked = value
+            _hasOnBlocked = true
+        }
+    }
+
+    private var _v_Reason string
+    internal var _hasReason bool
+    @JsonPropertyName("reason")
+    @JsonPropertyOrder(3)
+    public prop Reason string {
+        get -> _v_Reason
+        set {
+            _v_Reason = value
+            _hasReason = true
+        }
+    }
+
+    private var _v_MaxAttempts int64
+    internal var _hasMaxAttempts bool
+    @JsonPropertyName("maxAttempts")
+    @JsonPropertyOrder(4)
+    public prop MaxAttempts int64 {
+        get -> _v_MaxAttempts
+        set {
+            _v_MaxAttempts = value
+            _hasMaxAttempts = true
+        }
+    }
+
+    private var _v_Attempts List[PermissionRecoveryAttempt]?
+    internal var _hasAttempts bool
+    @JsonPropertyName("attempts")
+    @JsonPropertyOrder(5)
+    public prop Attempts List[PermissionRecoveryAttempt]? {
+        get -> _v_Attempts
+        set {
+            _v_Attempts = value
+            _hasAttempts = true
+        }
+    }
+
+    @JsonPropertyName("ownerSessionId")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop OwnerSessionId string?
+
+    @JsonPropertyName("ownerAgentId")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop OwnerAgentId string?
+
+    @JsonPropertyName("runState")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop RunState PermissionRecoveryRunState?
+
+    public init() {
+        _v_EpisodeId = ""
+        _hasEpisodeId = false
+        _v_Status = ""
+        _hasStatus = false
+        _v_OnBlocked = ""
+        _hasOnBlocked = false
+        _v_Reason = ""
+        _hasReason = false
+        _v_MaxAttempts = default(int64)
+        _hasMaxAttempts = false
+        _v_Attempts = nil
+        _hasAttempts = false
+        OwnerSessionId = nil
+        OwnerAgentId = nil
+        RunState = nil
+    }
+}
+
 public partial class SystemMessageData {
     private var _v_Content string
     internal var _hasContent bool
@@ -2815,6 +3084,7 @@ public sealed partial class SessionEvent {
             case item is SessionHolderRegisteredEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionHolderRegisteredData)
             case item is SessionIdleEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionIdleData)
             case item is SessionInfoEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionInfoData)
+            case item is SessionPermissionRecoveryEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionPermissionRecoveryData)
             case item is SessionResumeEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionResumeData)
             case item is SessionRunSettledEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionRunSettledData)
             case item is SessionShutdownEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionShutdownData)
@@ -2854,6 +3124,7 @@ public sealed partial class SessionEvent {
             case _ is SessionHolderRegisteredEvent: SessionHolderRegisteredEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionHolderRegisteredData), cloned)
             case _ is SessionIdleEvent: SessionIdleEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionIdleData), cloned)
             case _ is SessionInfoEvent: SessionInfoEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionInfoData), cloned)
+            case _ is SessionPermissionRecoveryEvent: SessionPermissionRecoveryEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionPermissionRecoveryData), cloned)
             case _ is SessionResumeEvent: SessionResumeEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionResumeData), cloned)
             case _ is SessionRunSettledEvent: SessionRunSettledEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionRunSettledData), cloned)
             case _ is SessionShutdownEvent: SessionShutdownEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionShutdownData), cloned)
@@ -2942,6 +3213,16 @@ public class SessionInfoEvent : SessionEvent {
         Data = data
     }
     internal init(envelope SessionEventEnvelope, data SessionInfoData, rawData JsonElement) : base(envelope, "session.info", rawData, true) {
+        Data = data
+    }
+}
+
+public class SessionPermissionRecoveryEvent : SessionEvent {
+    public let Data SessionPermissionRecoveryData
+    public init(envelope SessionEventEnvelope, data SessionPermissionRecoveryData) : base(envelope, "session.permission_recovery", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data SessionPermissionRecoveryData, rawData JsonElement) : base(envelope, "session.permission_recovery", rawData, true) {
         Data = data
     }
 }
@@ -3045,6 +3326,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
             case "session.holder_registered": SessionHolderRegisteredEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionHolderRegisteredData), raw)
             case "session.idle": SessionIdleEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionIdleData), raw)
             case "session.info": SessionInfoEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionInfoData), raw)
+            case "session.permission_recovery": SessionPermissionRecoveryEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionPermissionRecoveryData), raw)
             case "session.resume": SessionResumeEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionResumeData), raw)
             case "session.run_settled": SessionRunSettledEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionRunSettledData), raw)
             case "session.shutdown": SessionShutdownEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionShutdownData), raw)
@@ -3103,6 +3385,8 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(ModelMetric))
 @JsonSerializable(typeof(ModelMetricRequests))
 @JsonSerializable(typeof(ModelMetricUsage))
+@JsonSerializable(typeof(PermissionRecoveryAttempt))
+@JsonSerializable(typeof(PermissionRecoveryRunState))
 @JsonSerializable(typeof(ResponsesReasoning))
 @JsonSerializable(typeof(SessionErrorData))
 @JsonSerializable(typeof(SessionErrorType))
@@ -3112,6 +3396,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(SessionIdleData))
 @JsonSerializable(typeof(SessionInfoData))
 @JsonSerializable(typeof(SessionInfoType))
+@JsonSerializable(typeof(SessionPermissionRecoveryData))
 @JsonSerializable(typeof(SessionRemediation))
 @JsonSerializable(typeof(SessionResumeData))
 @JsonSerializable(typeof(SessionRunSettledData))

@@ -16,6 +16,21 @@ internal class ConversationAttachments {
             "github_snippets", "", "session_references"
         }
 
+        internal func RequireUnrenderedPrompt(tag string, data JsonElement) {
+            if tag != "user.message" { return }
+            let prompt = ProjectionField.Text(data, "transformedContent")
+            if prompt == nil { return }
+            let start = prompt.IndexOf("<tagged_files>", StringComparison.Ordinal)
+            if start < 0 || prompt.IndexOf("</tagged_files>", start + "<tagged_files>".Length, StringComparison.Ordinal) < 0 { return }
+            let attachments = ProjectionField.Member(data, "attachments")
+            if attachments.ValueKind != JsonValueKind.Array { return }
+            for attachment in attachments.EnumerateArray() {
+                if (Field(attachment, "type") is "file" or "directory") && Field(attachment, "taggedFilesEntry") != "" {
+                    throw EventEmissionException("transformedContent must not contain a tagged-files block when attachments hold frozen lines.")
+                }
+            }
+        }
+
         internal func Compose(assets IReadOnlyDictionary[string, JsonElement], data JsonElement, prompt string) MessageContent {
             let attachments = ProjectionField.Items(data, "attachments")
             if attachments.Count == 0 { return TextContent(prompt) }
@@ -83,7 +98,7 @@ internal class ConversationAttachments {
             let url = Escaped(attachment, "url")
             switch Field(attachment, "type") {
                 case "github_reference" {
-                    lines[1].Add("#${Number(attachment, "number")} - ${Escaped(attachment, "title")} [${Field(attachment, "referenceType")}] [${Field(attachment, "state")}] (${Field(attachment, "url")})")
+                    lines[1].Add("#${Number(attachment, "number")} - ${Escaped(attachment, "title")} [${Escaped(attachment, "referenceType")}] [${Escaped(attachment, "state")}] ($url)")
                 }
                 case "github_commit" { lines[2].Add("$repo - ${Escaped(attachment, "oid")} - ${Escaped(attachment, "message")} ($url)") }
                 case "github_release" { lines[3].Add("$repo - ${Escaped(attachment, "name")} (${Escaped(attachment, "tagName")}) ($url)") }
@@ -199,7 +214,7 @@ internal class ConversationAttachments {
         private func StringSet(data JsonElement, field string) HashSet[string] {
             let strings = HashSet[string](StringComparer.Ordinal)
             for member in ProjectionField.Items(data, field) {
-                if member.ValueKind == JsonValueKind.String { let _ = strings.Add(member.GetString()!!) }
+                if let text = ProjectionField.DecodeString(member) { let _ = strings.Add(text) }
             }
             return strings
         }

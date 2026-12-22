@@ -707,10 +707,21 @@ internal shared class ContractWire {
         return JsonElement.Parse(WithStringMember(raw, "sessionId", sessionId))
     }
 
-    internal func WriteFlatUnion[T](writer Utf8JsonWriter, kind string, payload T, info JsonTypeInfo[T], discriminator string = "kind") {
+    internal func WriteFlatUnion[T](writer Utf8JsonWriter, kind string, payload T, info JsonTypeInfo[T],
+                                    discriminator string = "kind", forbiddenMembers IReadOnlyList[string]? = nil) {
         let raw = JsonSerializer.SerializeToElement(payload, info)
         if raw.ValueKind != JsonValueKind.Object {
             throw JsonException("Expected a flat union payload object.")
+        }
+        if forbiddenMembers != nil {
+            var allPresent = true
+            for member in forbiddenMembers {
+                if !raw.TryGetProperty(member, out _) {
+                    allPresent = false
+                    break
+                }
+            }
+            if allPresent { throw JsonException("Mutually exclusive members.") }
         }
         writer.WriteRawValue(WithStringMember(raw, discriminator, kind))
     }

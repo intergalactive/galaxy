@@ -3,6 +3,38 @@
   "title": "Galaxy session events",
   "description": "Shared session event envelopes and known conversation, lifecycle and diagnostic payloads.",
   "events": {
+    "session.binary_asset": {
+      "visibility": "internal",
+      "type": "object",
+      "description": "Durable bytes available to later events regardless of agent attribution.",
+      "required": ["assetId", "type", "mimeType", "byteLength", "data"],
+      "properties": {
+        "assetId": {"type": "string", "minLength": 1},
+        "type": {"type": "string", "enum": ["image", "resource"]},
+        "mimeType": {"type": "string", "minLength": 1},
+        "byteLength": {"type": "integer"},
+        "data": {"type": "string"},
+        "description": {"type": "string"},
+        "metadata": {"type": "object", "additionalProperties": true}
+      }
+    },
+    "session.permission_recovery": {
+      "stability": "experimental",
+      "type": "object",
+      "description": "Current state of one permission-recovery episode.",
+      "required": ["episodeId", "status", "onBlocked", "reason", "maxAttempts", "attempts"],
+      "properties": {
+        "episodeId": {"type": "string", "minLength": 1},
+        "status": {"type": "string", "enum": ["recovering", "awaiting_approval", "resolved", "blocked"]},
+        "onBlocked": {"type": "string", "enum": ["ask", "fail"]},
+        "reason": {"type": "string", "enum": ["permission_required", "repeated_attempt", "attempts_exhausted", "permission_approved", "permission_denied", "responder_unavailable", "equivalent_alternative_succeeded"]},
+        "maxAttempts": {"type": "integer"},
+        "attempts": {"type": "array", "items": {"$ref": "#/definitions/PermissionRecoveryAttempt"}},
+        "ownerSessionId": {"type": "string"},
+        "ownerAgentId": {"type": "string"},
+        "runState": {"$ref": "#/definitions/PermissionRecoveryRunState"}
+      }
+    },
     "user.message": {
       "stability": "stable",
       "description": "Prompt text and its durable attachment inputs.",
@@ -122,6 +154,30 @@
     }
   },
   "definitions": {
+    "PermissionRecoveryAttempt": {
+      "type": "object",
+      "required": ["attemptId", "ordinal", "permissionKind", "requestFingerprint", "relation", "disposition", "reason"],
+      "properties": {
+        "attemptId": {"type": "string"},
+        "ordinal": {"type": "integer"},
+        "permissionKind": {"type": "string"},
+        "requestFingerprint": {"type": "string"},
+        "relation": {"type": "string", "enum": ["initial", "retry", "alternative"]},
+        "disposition": {"type": "string", "enum": ["deferred", "prompted", "approved", "denied", "blocked", "succeeded"]},
+        "reason": {"type": "string"},
+        "toolCallId": {"type": "string"}
+      }
+    },
+    "PermissionRecoveryRunState": {
+      "type": "object",
+      "required": ["consecutiveBlockedEpisodes", "totalDenialDispositions", "terminalOutcomeClaimed"],
+      "properties": {
+        "consecutiveBlockedEpisodes": {"type": "integer"},
+        "totalDenialDispositions": {"type": "integer"},
+        "terminalOutcomeClaimed": {"type": "boolean"},
+        "permissionRecoveryTerminalClaimed": {"type": "boolean"}
+      }
+    },
     "SessionEvent": {
       "description": "Known lifecycle and diagnostic session records. Readers classify additional event types separately.",
       "type": "object",
@@ -169,6 +225,8 @@
     },
     "AssistantToolRequest": {
       "type": "object",
+      "if": {"required": ["type"], "properties": {"type": {"const": "custom"}}},
+      "then": {"required": ["arguments"], "properties": {"arguments": {"type": "string"}}},
       "required": ["toolCallId", "name"],
       "properties": {
         "toolCallId": {"type": "string"},

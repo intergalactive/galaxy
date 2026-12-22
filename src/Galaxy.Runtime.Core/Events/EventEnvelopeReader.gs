@@ -26,7 +26,7 @@ public class RecordReadResult {
         Reason = reason
     }
 
-    internal init(event SessionEvent, envelope SessionEventEnvelope, cursor int64) {
+    internal init(event SessionEvent?, envelope SessionEventEnvelope, cursor int64) {
         Classification = RecordClassification.Keep
         Event = event
         Envelope = envelope
@@ -110,7 +110,13 @@ public class EventEnvelopeReader {
     // non-object/missing type -> Skip; unknown type -> Skip; invalid envelope
     // or invalid known-type payload -> Invalid; otherwise -> Keep.
     // The forward cursor index is updated ONLY after full classification succeeds.
-    public func Classify(record JsonElement, position int64) RecordReadResult {
+    public func Classify(record JsonElement, position int64) RecordReadResult ->
+        ClassifyRecord(record, position, durable: false)
+
+    internal func ClassifyDurable(record JsonElement, position int64) RecordReadResult ->
+        ClassifyRecord(record, position, durable: true)
+
+    private func ClassifyRecord(record JsonElement, position int64, durable bool) RecordReadResult {
         typedRead = true
         try {
             if record.ValueKind != JsonValueKind.Object {
@@ -126,6 +132,10 @@ public class EventEnvelopeReader {
             if !SessionEventRecordValidator.IsKnownType(tag) {
                 return RecordReadResult(RecordClassification.Skip, "Unknown event type '$tag'.")
             }
+            let internalEvent = SessionEventPersistence.IsInternal(tag)
+            if internalEvent && !durable {
+                return RecordReadResult(RecordClassification.Skip, "Internal event type '$tag'.")
+            }
             let (envelope, error) = ValidateEnvelopeAndPayload(record, validatePayload: false)
             if envelope == nil {
                 return RecordReadResult(RecordClassification.Invalid, error)
@@ -137,7 +147,7 @@ public class EventEnvelopeReader {
                 return RecordReadResult(RecordClassification.Invalid, reason)
             }
 
-            let typed = SessionEvent.FromEnvelope(envelope)
+            let typed = if internalEvent { nil } else { SessionEvent.FromEnvelope(envelope) }
             let cursor = typedIndex.Record(envelope.Id, position)
             return RecordReadResult(typed, envelope, cursor)
         } catch (InvalidOperationException) {

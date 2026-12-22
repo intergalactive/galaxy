@@ -93,18 +93,48 @@ public class ConversationProjectionTests {
     }
 
     @Fact
-    public func RootHistoryIgnoresSubagentsButRetainsTheirSharedObservations() {
-        let root = Apply(ConversationProjection.Empty, "assistant.message", "{\"messageId\":\"root\",\"content\":\"root\"}")
-        let child = Apply(root, "assistant.message", "{\"messageId\":\"child\",\"content\":\"child\"}", "child")
-        Assert.Same(root, child)
-        let assets = Apply(child, "session.binary_asset", "{\"assetId\":\"asset\",\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"YQ==\"}", "child")
-        let recovery = Apply(assets, "session.permission_recovery", "{\"episodeId\":\"step\"}", "child")
-        Assert.True(recovery.BinaryAssets.ContainsKey("asset"))
-        Assert.True(recovery.PermissionRecovery.ContainsKey("step"))
-        Assert.Same(root.ChatMessages, recovery.ChatMessages)
-        let prompt = Apply(recovery, "user.message", "{\"content\":\"look\",\"attachments\":[{\"type\":\"blob\",\"assetId\":\"asset\"}]}")
-        let image = Assert.IsType[PartsContent](prompt.ChatMessages[1].Content).Value[2]
+    public async func DurableLogRetainsSharedObservationsWithoutExposingInternalAssets() Task {
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let _ = await Emit(core, key, "assistant.message", "{\"messageId\":\"child\",\"content\":\"child\"}", "child")
+        let _ = await Emit(core, key, "session.binary_asset", "{\"assetId\":\"asset\",\"type\":\"image\",\"mimeType\":\"image/png\",\"byteLength\":1,\"data\":\"YQ==\"}", "child")
+        let _ = await Emit(core, key, "session.permission_recovery", "{\"episodeId\":\"step\",\"status\":\"recovering\",\"onBlocked\":\"fail\",\"reason\":\"permission_required\",\"maxAttempts\":3,\"attempts\":[],\"runState\":{\"consecutiveBlockedEpisodes\":0,\"totalDenialDispositions\":1,\"terminalOutcomeClaimed\":false}}", "child")
+        let _ = await Emit(core, key, "user.message", "{\"content\":\"look\",\"attachments\":[{\"type\":\"blob\",\"assetId\":\"asset\"}]}")
+        let replay = ReplayLiveLog(core)
+        let live = core.ReadConversation()
+        Assert.Equal[uint8](Bytes(live), Bytes(replay))
+        Assert.Equal(live.PermissionRecovery["step"].GetRawText(), replay.PermissionRecovery["step"].GetRawText())
+        Assert.Equal(live.PermissionRecoveryRunState!!.GetRawText(), replay.PermissionRecoveryRunState!!.GetRawText())
+        Assert.DoesNotContain(core.ReadPublicHistory(), envelope -> envelope.Type == "session.binary_asset")
+        let image = Assert.IsType[PartsContent](Assert.Single(replay.ChatMessages).Content).Value[2]
         Assert.Equal("data:image/png;base64,YQ==", Assert.IsType[ImagePart](image).Url)
+        let invalid = "{\"type\":\"session.binary_asset\",\"id\":\"00000000-0000-4000-8000-000000000001\"," +
+            "\"timestamp\":\"2026-12-22T00:00:00.000Z\",\"parentId\":null,\"data\":{\"assetId\":\"asset\"}}"
+        Assert.Equal(RecordClassification.Invalid, EventEnvelopeReader().ClassifyDurable(JsonElement.Parse(invalid), 0).Classification)
+    }
+
+    @Fact
+    public async func CustomToolStringsDecodeWithoutPartiallyCommittingRejectedEvents() Task {
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let bad = "{\"messageId\":\"bad\",\"content\":\"\",\"toolRequests\":[{\"name\":\"render\",\"toolCallId\":\"a\",\"type\":\"custom\",\"arguments\":{}}]}"
+        let _ = await Assert.ThrowsAsync[EventEmissionException](async () -> { let _ = await Emit(core, key, "assistant.message", bad) })
+        Assert.Empty(core.Read(nil, 10))
+        Assert.Empty(core.ReadConversation().ChatMessages)
+        let good = "{\"messageId\":\"good\",\"content\":\"\",\"toolRequests\":[" +
+            "{\"name\":\"render\",\"toolCallId\":\"a\",\"type\":\"custom\",\"arguments\":\"x\\ud800\"}," +
+            "{\"name\":\"read\",\"toolCallId\":\"b\",\"type\":\"function\",\"arguments\":{\"path\":\"a\"}}]}"
+        let record = await Emit(core, key, "assistant.message", good)
+        Assert.Null(record.ParentId)
+        let calls = Assert.Single(core.ReadConversation().ChatMessages).ToolCalls!!
+        Assert.Equal("x\uFFFD", Assert.IsType[CustomInput](calls[0].Input).Input)
+        Assert.Equal("{\"path\":\"a\"}", Assert.IsType[FunctionInput](calls[1].Input).Arguments)
+        Assert.Equal[uint8](Bytes(core.ReadConversation()), Bytes(ReplayLiveLog(core)))
+        let wire = "{\"type\":\"assistant.message\",\"id\":\"00000000-0000-4000-8000-000000000001\"," +
+            "\"timestamp\":\"2026-12-22T00:00:00.000Z\",\"parentId\":null,\"data\":" + bad + "}"
+        Assert.Equal(RecordClassification.Invalid, EventEnvelopeReader().Classify(JsonElement.Parse(wire), 0).Classification)
     }
 
     @Theory
@@ -120,13 +150,23 @@ public class ConversationProjectionTests {
     }
 
     @Fact
-    public func FrozenTaggedFilesProjectOneBlockAndDoNotMixInUnfrozenPaths() {
-        let data = "{\"content\":\"display\",\"transformedContent\":\"model\",\"nativeDocumentPathFallbackPaths\":[\"fallback.pdf\"]," +
-            "\"attachments\":[{\"type\":\"file\",\"path\":\"ignored.txt\"},{\"type\":\"file\",\"path\":\"fallback.pdf\"}," +
-            "{\"type\":\"directory\",\"path\":\"dir\",\"taggedFilesEntry\":\"* dir (2 items)\"}]}"
-        let payload = Apply(ConversationProjection.Empty, "user.message", data)
-        Assert.Equal("model\n\n\n\n<tagged_files>\n* dir (2 items)\n* fallback.pdf\n</tagged_files>",
-            Assert.IsType[TextContent](Assert.Single(payload.ChatMessages).Content).Value)
+    public async func FrozenTaggedFilesProjectOneBlockAndDoNotMixInUnfrozenPaths() Task {
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let data = "{\"content\":\"display\",\"transformedContent\":\"model\",\"nativeDocumentPathFallbackPaths\":[\"fallback\\ud800.pdf\"]," +
+            "\"supportedNativeDocumentMimeTypes\":[\"application/\\ud800\"]," +
+            "\"attachments\":[{\"type\":\"file\",\"path\":\"ignored.txt\"},{\"type\":\"file\",\"path\":\"fallback\uFFFD.pdf\"}," +
+            "{\"type\":\"directory\",\"path\":\"dir\",\"taggedFilesEntry\":\"* dir (2 items)\"}," +
+            "{\"type\":\"github_reference\",\"number\":7,\"referenceType\":\"issue<\",\"state\":\"open>\",\"url\":\"https://example.test/?x=1&y=2\"}]}"
+        let duplicate = data.Replace("\"model\"", "\"model <tagged_files>already rendered</tagged_files>\"")
+        let _ = await Assert.ThrowsAsync[EventEmissionException](async () -> { let _ = await Emit(core, key, "user.message", duplicate) })
+        let _ = await Emit(core, key, "user.message", data)
+        let replay = ReplayLiveLog(core)
+        Assert.Equal[uint8](Bytes(core.ReadConversation()), Bytes(replay))
+        Assert.Equal("model\n\n\n\n<tagged_files>\n* dir (2 items)\n* fallback\uFFFD.pdf\n</tagged_files>\n\n" +
+            "<github_references>\n#7 -  [issue&lt;] [open&gt;] (https://example.test/?x=1&amp;y=2)\n</github_references>",
+            Assert.IsType[TextContent](Assert.Single(replay.ChatMessages).Content).Value)
     }
 
     @Fact
@@ -157,6 +197,33 @@ public class ConversationProjectionTests {
 
     private func Apply(state ConversationProjection, tag string, raw string, agent string? = nil) ConversationProjection ->
         ConversationReducer.Apply(state, SessionEventEnvelope{Type: tag, AgentId: agent, Data: JsonElement.Parse(raw)})
+
+    private func Emit(core SessionEventCore, key RegistryKey, tag string, raw string, agent string? = nil) Task[RecordedSessionEvent] ->
+        core.EmitAsync(key.Id, EventEmission(tag, JsonElement.Parse(raw), AgentId: agent), CancellationToken.None)
+
+    private func ReplayLiveLog(core SessionEventCore) ConversationProjection {
+        let archive = Externalizer()
+        let jsonl = StringBuilder()
+        for record in core.Read(nil, int32.MaxValue) {
+            if let envelope = archive.Archive(record.Snapshot()) {
+                let _ = jsonl.AppendLine(JsonSerializer.Serialize(envelope, SessionEventsJsonContext.Default.SessionEventEnvelope))
+            }
+        }
+        using let log = StringReader(jsonl.ToString())
+        let reader = EventEnvelopeReader()
+        let records = List[SessionEventEnvelope]()
+        while let raw = log.ReadLine() {
+            let line = JsonElement.Parse(raw)
+            let result = reader.ClassifyDurable(line, int64(records.Count))
+            Assert.Equal(RecordClassification.Keep, result.Classification)
+            if result.Envelope!!.Type == "session.binary_asset" {
+                Assert.Null(result.Event)
+                Assert.Equal(RecordClassification.Skip, EventEnvelopeReader().Classify(line, 0).Classification)
+            }
+            records.Add(result.Envelope!!)
+        }
+        return ConversationReducer.Replay(records)
+    }
 
     private func Bytes(state ConversationProjection) []uint8 {
         using let stream = MemoryStream()

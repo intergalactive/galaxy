@@ -555,6 +555,8 @@ internal shared class GenerationProfile {
                 continue
             }
             if key == "not" && ForbiddenRequiredMembers(node) != nil { continue }
+            if (key is "if" or "then") && path.StartsWith("session-events.schema.json#", StringComparison.Ordinal) &&
+               ConditionalStringMember(node) != nil { continue }
             if IsAnnotation(key) || key == "x-raw-json" {
                 if key == "x-deprecated-since" && !IsDeprecationDate(value) {
                     Error(errors, here, "expected a date in yyyy-MM-dd form")
@@ -929,6 +931,35 @@ func ForbiddenRequiredMembers(node JsonElement) List[string]? {
         names.Add(name)
     }
     return names
+}
+
+internal data class StringMemberCondition(Discriminator string, Tag string, Member string)
+
+func ConditionalStringMember(node JsonElement) StringMemberCondition? {
+    let fields = Field(node, "properties")
+    if Text(node, "type") != "object" || fields.ValueKind != JsonValueKind.Object ||
+       Field(node, "else").ValueKind != JsonValueKind.Undefined { return nil }
+    let condition = RequiredConditionalProperty(Field(node, "if"))
+    let consequence = RequiredConditionalProperty(Field(node, "then"))
+    if condition == nil || consequence == nil ||
+       !fields.TryGetProperty(condition.Item1, out let discriminator) || Text(discriminator, "type") != "string" ||
+       !fields.TryGetProperty(consequence.Item1, out _) || condition.Item1 == consequence.Item1 { return nil }
+    let literal = Field(condition.Item2, "const")
+    if literal.ValueKind != JsonValueKind.String || Text(consequence.Item2, "type") != "string" { return nil }
+    return StringMemberCondition(condition.Item1, literal.GetString()!!, consequence.Item1)
+}
+
+func RequiredConditionalProperty(branch JsonElement) Tuple[string, JsonElement]? {
+    if branch.ValueKind != JsonValueKind.Object || branch.GetPropertyCount() != 2 { return nil }
+    let required = Field(branch, "required")
+    let properties = Field(branch, "properties")
+    if required.ValueKind != JsonValueKind.Array || required.GetArrayLength() != 1 ||
+       required[0].ValueKind != JsonValueKind.String || properties.ValueKind != JsonValueKind.Object ||
+       properties.GetPropertyCount() != 1 { return nil }
+    let key = required[0].GetString()!!
+    if !properties.TryGetProperty(key, out let value) ||
+       value.ValueKind != JsonValueKind.Object || value.GetPropertyCount() != 1 { return nil }
+    return Tuple.Create(key, value)
 }
 
 func RefArm(node JsonElement) bool ->

@@ -176,7 +176,7 @@ internal class ConversationReducer {
                     if id == nil || name == nil { continue }
                     let arguments = ProjectionField.Member(request, "arguments")
                     let input ToolInput = if ProjectionField.Text(request, "type") == "custom" {
-                        CustomInput(name, if arguments.ValueKind == JsonValueKind.String { arguments.GetString()!! } else { "" })
+                        CustomInput(name, ProjectionField.DecodeString(arguments) ?? throw JsonException("Custom tool arguments must be a string."))
                     } else { FunctionInput(name, if arguments.ValueKind == JsonValueKind.Undefined { "{}" } else { ProjectionField.Compact(arguments) }) }
                     let callerData = ProjectionField.Member(request, "caller")
                     let caller = if let callerId = ProjectionField.Text(callerData, "callerId") { ProgramCaller(callerId) } else { nil }
@@ -227,8 +227,9 @@ internal class ProjectionField {
             return if member.ValueKind == JsonValueKind.Undefined { nil } else { member.Clone() }
         }
 
-        internal func Text(value JsonElement, name string) string? {
-            let member = Member(value, name)
+        internal func Text(value JsonElement, name string) string? -> DecodeString(Member(value, name))
+
+        internal func DecodeString(member JsonElement) string? {
             if member.ValueKind != JsonValueKind.String { return nil }
             try { return member.GetString() }
             catch (InvalidOperationException) {
@@ -262,7 +263,8 @@ internal class ProjectionField {
         internal func Compact(value JsonElement) string {
             try { return WriteCompact(value) }
             catch (InvalidOperationException) {
-                return WriteCompact(JsonElement.Parse(ContractWire.SanitizeLoneSurrogates(value.GetRawText())))
+                return WriteCompact(JsonElement.Parse(ContractWire.SanitizeLoneSurrogates(value.GetRawText()),
+                    JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting}))
             }
         }
 

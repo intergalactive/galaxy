@@ -448,6 +448,70 @@ public partial class ModelMetricUsage {
     }
 }
 
+public partial class PermissionRecoveryAttempt {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasAttemptId {
+            return "Missing required field '" + path + "." + "attemptId" + "'."
+        }
+        if AttemptId == nil {
+            return "Missing required field '" + path + "." + "attemptId" + "'."
+        }
+        if !_hasOrdinal {
+            return "Missing required field '" + path + "." + "ordinal" + "'."
+        }
+        if !_hasPermissionKind {
+            return "Missing required field '" + path + "." + "permissionKind" + "'."
+        }
+        if PermissionKind == nil {
+            return "Missing required field '" + path + "." + "permissionKind" + "'."
+        }
+        if !_hasRequestFingerprint {
+            return "Missing required field '" + path + "." + "requestFingerprint" + "'."
+        }
+        if RequestFingerprint == nil {
+            return "Missing required field '" + path + "." + "requestFingerprint" + "'."
+        }
+        if !_hasRelation {
+            return "Missing required field '" + path + "." + "relation" + "'."
+        }
+        if Relation == nil {
+            return "Missing required field '" + path + "." + "relation" + "'."
+        }
+        if !_hasDisposition {
+            return "Missing required field '" + path + "." + "disposition" + "'."
+        }
+        if Disposition == nil {
+            return "Missing required field '" + path + "." + "disposition" + "'."
+        }
+        if !_hasReason {
+            return "Missing required field '" + path + "." + "reason" + "'."
+        }
+        if Reason == nil {
+            return "Missing required field '" + path + "." + "reason" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class PermissionRecoveryRunState {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasConsecutiveBlockedEpisodes {
+            return "Missing required field '" + path + "." + "consecutiveBlockedEpisodes" + "'."
+        }
+        if !_hasTotalDenialDispositions {
+            return "Missing required field '" + path + "." + "totalDenialDispositions" + "'."
+        }
+        if !_hasTerminalOutcomeClaimed {
+            return "Missing required field '" + path + "." + "terminalOutcomeClaimed" + "'."
+        }
+        return nil
+    }
+}
+
 public partial class ResponsesReasoning {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
@@ -537,6 +601,58 @@ public partial class SessionInfoData {
         }
         if let nested0 = ResponsesReasoning {
             if let err = nested0.ValidateRequiredAssigned(path + "." + "responsesReasoning", visited) { return err }
+        }
+        return nil
+    }
+}
+
+public partial class SessionPermissionRecoveryData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasEpisodeId {
+            return "Missing required field '" + path + "." + "episodeId" + "'."
+        }
+        if EpisodeId == nil {
+            return "Missing required field '" + path + "." + "episodeId" + "'."
+        }
+        if !_hasStatus {
+            return "Missing required field '" + path + "." + "status" + "'."
+        }
+        if Status == nil {
+            return "Missing required field '" + path + "." + "status" + "'."
+        }
+        if !_hasOnBlocked {
+            return "Missing required field '" + path + "." + "onBlocked" + "'."
+        }
+        if OnBlocked == nil {
+            return "Missing required field '" + path + "." + "onBlocked" + "'."
+        }
+        if !_hasReason {
+            return "Missing required field '" + path + "." + "reason" + "'."
+        }
+        if Reason == nil {
+            return "Missing required field '" + path + "." + "reason" + "'."
+        }
+        if !_hasMaxAttempts {
+            return "Missing required field '" + path + "." + "maxAttempts" + "'."
+        }
+        if !_hasAttempts {
+            return "Missing required field '" + path + "." + "attempts" + "'."
+        }
+        if Attempts == nil {
+            return "Missing required field '" + path + "." + "attempts" + "'."
+        }
+        if let nested0 = Attempts {
+            var index0 = 0
+            for item0 in nested0 {
+                if item0 == nil { return "Missing required object at '" + path + "." + "attempts" + "[" + index0.ToString(CultureInfo.InvariantCulture) + "]" + "'." }
+                if let err = item0.ValidateRequiredAssigned(path + "." + "attempts" + "[" + index0.ToString(CultureInfo.InvariantCulture) + "]", visited) { return err }
+                index0++
+            }
+        }
+        if let nested0 = RunState {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "runState", visited) { return err }
         }
         return nil
     }
@@ -2029,6 +2145,166 @@ public partial class ModelMetricUsageBuilder {
     }
 }
 
+public partial class PermissionRecoveryAttemptBuilder {
+    private var hasAttemptId bool = false
+    private var hasOrdinal bool = false
+    private var hasPermissionKind bool = false
+    private var hasRequestFingerprint bool = false
+    private var hasRelation bool = false
+    private var hasDisposition bool = false
+    private var hasReason bool = false
+    private let data PermissionRecoveryAttempt = PermissionRecoveryAttempt()
+
+    public init() { }
+
+    public init($attemptId string, $ordinal int64, $permissionKind string, $requestFingerprint string, $relation string, $disposition string, $reason string) {
+        let _ = WithAttemptId($attemptId)
+        let _ = WithOrdinal($ordinal)
+        let _ = WithPermissionKind($permissionKind)
+        let _ = WithRequestFingerprint($requestFingerprint)
+        let _ = WithRelation($relation)
+        let _ = WithDisposition($disposition)
+        let _ = WithReason($reason)
+    }
+
+    public func WithAttemptId(value string) PermissionRecoveryAttemptBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.AttemptId = value
+        hasAttemptId = true
+        return this
+    }
+
+    public func WithOrdinal(value int64) PermissionRecoveryAttemptBuilder {
+        data.Ordinal = value
+        hasOrdinal = true
+        return this
+    }
+
+    public func WithPermissionKind(value string) PermissionRecoveryAttemptBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.PermissionKind = value
+        hasPermissionKind = true
+        return this
+    }
+
+    public func WithRequestFingerprint(value string) PermissionRecoveryAttemptBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.RequestFingerprint = value
+        hasRequestFingerprint = true
+        return this
+    }
+
+    public func WithRelation(value string) PermissionRecoveryAttemptBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Relation = value
+        hasRelation = true
+        return this
+    }
+
+    public func WithDisposition(value string) PermissionRecoveryAttemptBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Disposition = value
+        hasDisposition = true
+        return this
+    }
+
+    public func WithReason(value string) PermissionRecoveryAttemptBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Reason = value
+        hasReason = true
+        return this
+    }
+
+    public func WithToolCallId(value string?) PermissionRecoveryAttemptBuilder {
+        data.ToolCallId = value
+        return this
+    }
+
+    public func Build() PermissionRecoveryAttempt {
+        if !hasAttemptId {
+            throw InvalidOperationException("Missing required field '" + "attemptId" + "' on '" + "PermissionRecoveryAttempt" + "'.")
+        }
+        if !hasOrdinal {
+            throw InvalidOperationException("Missing required field '" + "ordinal" + "' on '" + "PermissionRecoveryAttempt" + "'.")
+        }
+        if !hasPermissionKind {
+            throw InvalidOperationException("Missing required field '" + "permissionKind" + "' on '" + "PermissionRecoveryAttempt" + "'.")
+        }
+        if !hasRequestFingerprint {
+            throw InvalidOperationException("Missing required field '" + "requestFingerprint" + "' on '" + "PermissionRecoveryAttempt" + "'.")
+        }
+        if !hasRelation {
+            throw InvalidOperationException("Missing required field '" + "relation" + "' on '" + "PermissionRecoveryAttempt" + "'.")
+        }
+        if !hasDisposition {
+            throw InvalidOperationException("Missing required field '" + "disposition" + "' on '" + "PermissionRecoveryAttempt" + "'.")
+        }
+        if !hasReason {
+            throw InvalidOperationException("Missing required field '" + "reason" + "' on '" + "PermissionRecoveryAttempt" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("PermissionRecoveryAttempt", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.PermissionRecoveryAttempt)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.PermissionRecoveryAttempt)
+    }
+}
+
+public partial class PermissionRecoveryRunStateBuilder {
+    private var hasConsecutiveBlockedEpisodes bool = false
+    private var hasTotalDenialDispositions bool = false
+    private var hasTerminalOutcomeClaimed bool = false
+    private let data PermissionRecoveryRunState = PermissionRecoveryRunState()
+
+    public init() { }
+
+    public init($consecutiveBlockedEpisodes int64, $totalDenialDispositions int64, $terminalOutcomeClaimed bool) {
+        let _ = WithConsecutiveBlockedEpisodes($consecutiveBlockedEpisodes)
+        let _ = WithTotalDenialDispositions($totalDenialDispositions)
+        let _ = WithTerminalOutcomeClaimed($terminalOutcomeClaimed)
+    }
+
+    public func WithConsecutiveBlockedEpisodes(value int64) PermissionRecoveryRunStateBuilder {
+        data.ConsecutiveBlockedEpisodes = value
+        hasConsecutiveBlockedEpisodes = true
+        return this
+    }
+
+    public func WithTotalDenialDispositions(value int64) PermissionRecoveryRunStateBuilder {
+        data.TotalDenialDispositions = value
+        hasTotalDenialDispositions = true
+        return this
+    }
+
+    public func WithTerminalOutcomeClaimed(value bool) PermissionRecoveryRunStateBuilder {
+        data.TerminalOutcomeClaimed = value
+        hasTerminalOutcomeClaimed = true
+        return this
+    }
+
+    public func WithPermissionRecoveryTerminalClaimed(value bool?) PermissionRecoveryRunStateBuilder {
+        data.PermissionRecoveryTerminalClaimed = value
+        return this
+    }
+
+    public func Build() PermissionRecoveryRunState {
+        if !hasConsecutiveBlockedEpisodes {
+            throw InvalidOperationException("Missing required field '" + "consecutiveBlockedEpisodes" + "' on '" + "PermissionRecoveryRunState" + "'.")
+        }
+        if !hasTotalDenialDispositions {
+            throw InvalidOperationException("Missing required field '" + "totalDenialDispositions" + "' on '" + "PermissionRecoveryRunState" + "'.")
+        }
+        if !hasTerminalOutcomeClaimed {
+            throw InvalidOperationException("Missing required field '" + "terminalOutcomeClaimed" + "' on '" + "PermissionRecoveryRunState" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("PermissionRecoveryRunState", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.PermissionRecoveryRunState)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.PermissionRecoveryRunState)
+    }
+}
+
 public partial class ResponsesReasoningBuilder {
     private var hasModel bool = false
     private var hasInitialEffort bool = false
@@ -2895,6 +3171,135 @@ public partial class SessionInfoEventBuilder : SessionEventBuilder {
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionInfoData)
         let wireEnvelope = envelope.CopyWithPayload("session.info", raw, "envelope")
         return SessionInfoEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class SessionPermissionRecoveryEventBuilder : SessionEventBuilder {
+    private var hasEpisodeId bool = false
+    private var hasStatus bool = false
+    private var hasOnBlocked bool = false
+    private var hasReason bool = false
+    private var hasMaxAttempts bool = false
+    private var hasAttempts bool = false
+    private let data SessionPermissionRecoveryData = SessionPermissionRecoveryData()
+
+    public init() : base("session.permission_recovery", false) { }
+
+    public init($episodeId string, $status string, $onBlocked string, $reason string, $maxAttempts int64, $attempts List[PermissionRecoveryAttempt]) : base("session.permission_recovery", false) {
+        let _ = WithEpisodeId($episodeId)
+        let _ = WithStatus($status)
+        let _ = WithOnBlocked($onBlocked)
+        let _ = WithReason($reason)
+        let _ = WithMaxAttempts($maxAttempts)
+        let _ = WithAttempts($attempts)
+    }
+
+    public func WithEpisodeId(value string) SessionPermissionRecoveryEventBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.EpisodeId = value
+        hasEpisodeId = true
+        return this
+    }
+
+    public func WithStatus(value string) SessionPermissionRecoveryEventBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Status = value
+        hasStatus = true
+        return this
+    }
+
+    public func WithOnBlocked(value string) SessionPermissionRecoveryEventBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.OnBlocked = value
+        hasOnBlocked = true
+        return this
+    }
+
+    public func WithReason(value string) SessionPermissionRecoveryEventBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Reason = value
+        hasReason = true
+        return this
+    }
+
+    public func WithMaxAttempts(value int64) SessionPermissionRecoveryEventBuilder {
+        data.MaxAttempts = value
+        hasMaxAttempts = true
+        return this
+    }
+
+    public func WithAttempts(value List[PermissionRecoveryAttempt]) SessionPermissionRecoveryEventBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Attempts = value
+        hasAttempts = true
+        return this
+    }
+
+    public func WithOwnerSessionId(value string?) SessionPermissionRecoveryEventBuilder {
+        data.OwnerSessionId = value
+        return this
+    }
+
+    public func WithOwnerAgentId(value string?) SessionPermissionRecoveryEventBuilder {
+        data.OwnerAgentId = value
+        return this
+    }
+
+    public func WithRunState(value PermissionRecoveryRunState?) SessionPermissionRecoveryEventBuilder {
+        data.RunState = value
+        return this
+    }
+
+    public func WithRunState(builder PermissionRecoveryRunStateBuilder?) SessionPermissionRecoveryEventBuilder {
+        return WithRunState(if builder == nil { nil } else { builder.Build() })
+    }
+
+    public func BuildData() SessionPermissionRecoveryData {
+        if !hasEpisodeId {
+            throw InvalidOperationException("Missing required field '" + "episodeId" + "' on event '" + "session.permission_recovery" + "'.")
+        }
+        if !hasStatus {
+            throw InvalidOperationException("Missing required field '" + "status" + "' on event '" + "session.permission_recovery" + "'.")
+        }
+        if !hasOnBlocked {
+            throw InvalidOperationException("Missing required field '" + "onBlocked" + "' on event '" + "session.permission_recovery" + "'.")
+        }
+        if !hasReason {
+            throw InvalidOperationException("Missing required field '" + "reason" + "' on event '" + "session.permission_recovery" + "'.")
+        }
+        if !hasMaxAttempts {
+            throw InvalidOperationException("Missing required field '" + "maxAttempts" + "' on event '" + "session.permission_recovery" + "'.")
+        }
+        if !hasAttempts {
+            throw InvalidOperationException("Missing required field '" + "attempts" + "' on event '" + "session.permission_recovery" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "session.permission_recovery" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SessionPermissionRecoveryData)
+        let validation = SessionEventRecordValidator.ValidatePayload("session.permission_recovery", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "session.permission_recovery" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.SessionPermissionRecoveryData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionPermissionRecoveryData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) SessionPermissionRecoveryEvent {
+        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope.Type != "session.permission_recovery" {
+            throw ArgumentException("Expected envelope type '" + "session.permission_recovery" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionPermissionRecoveryData)
+        let wireEnvelope = envelope.CopyWithPayload("session.permission_recovery", raw, "envelope")
+        return SessionPermissionRecoveryEvent(wireEnvelope, built, raw)
     }
 
     public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)

@@ -49,15 +49,28 @@ public class CanonicalConversationTests {
     @Theory
     @InlineData("{\"role\":\"system\",\"content\":{\"blocks\":[{\"content\":\"one\",\"cache_control\":{\"type\":\"ephemeral\"}},{\"content\":\"two\"}]}}")
     @InlineData("{\"role\":\"developer\",\"content\":\"instruction\"}")
+    @InlineData("{\"role\":\"developer\",\"content\":{\"blocks\":[{\"content\":\"one\",\"cache_control\":{\"type\":\"ephemeral\"}},{\"content\":\"two\"}]}}")
     @InlineData("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"See\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.test/image\",\"detail\":\"high\"}},{\"type\":\"file\",\"file\":{\"filename\":\"a.pdf\",\"file_data\":\"data:application/pdf;base64,QQ==\"}}]}")
     @InlineData("{\"role\":\"tool\",\"tool_call_id\":\"call\",\"content\":[{\"type\":\"tool_reference\",\"tool_name\":\"read\"}]}")
     @InlineData("{\"role\":\"function\",\"name\":\"legacy\",\"content\":\"result\"}")
     public func RoundTripsRolesAndContentShapes(json string) {
         let message = Read(json)
-        AssertJson(json, Write(writer -> CanonicalMessageJson.Write(writer, message)))
+        let written = Write(writer -> CanonicalMessageJson.Write(writer, message))
+        AssertJson(json, written)
+        Assert.Equal(written.GetRawText(), Write(writer -> CanonicalMessageJson.Write(writer, Read(written.GetRawText()))).GetRawText())
         if message.Content is SegmentedSystemContent segmented {
             Assert.Equal("one\n\ntwo", segmented.Flatten())
         }
+    }
+
+    @Fact
+    public func PreservesRawReasoningMembersAndOrderAcrossWrites() {
+        let envelope = "{\"extra\":[1,null],\"orderedBlocks\":[{\"type\":\"thinking\"}],\"provider\":\"anthropic-messages\",\"blocks\":[]}"
+        let message = CanonicalMessage(MessageRole.Assistant, ReasoningBlocks:
+            ReasoningEnvelope("anthropic-messages", Array.Empty[JsonElement](), Raw: JsonElement.Parse(envelope)))
+        let written = Write(writer -> CanonicalMessageJson.Write(writer, message))
+        Assert.Equal(envelope, written.GetProperty("reasoningBlocks").GetRawText())
+        Assert.Equal(written.GetRawText(), Write(writer -> CanonicalMessageJson.Write(writer, Read(written.GetRawText()))).GetRawText())
     }
 
     @Fact

@@ -6,6 +6,23 @@
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsAreRedactedInLogsAndHostEvents",
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.StaticCredentialsUseOneProviderHeader"
   ],
+  "06-2-U024": [
+    "xunit:Galaxy.Base.Tests.ModelCatalogTests.EffortAndEndpointShorthandsMatchGolden"
+  ],
+  "06-2-U026": [
+    "xunit:Galaxy.Base.Tests.ModelCatalogTests.LegacyAliasesMatchGolden"
+  ],
+  "06-2-U031": [
+    "xunit:Galaxy.Base.Tests.ModelCatalogTests.LoaderRejectsDanglingReferences",
+    "xunit:Galaxy.Base.Tests.ModelCatalogTests.ResponsesPreferenceUsesMetadataBeforeGeneration",
+    "xunit:Galaxy.Base.Tests.ModelCatalogTests.RowsAndLifecycleMatchGolden"
+  ],
+  "06-2-U033": [
+    "xunit:Galaxy.Base.Tests.ModelCatalogTests.RankAndVisibilityOrderMatchesGolden"
+  ],
+  "06-2-U036": [
+    "xunit:Galaxy.Base.Tests.ModelCatalogTests.VendorRulesAndFallbacksMatchGolden"
+  ],
   "06-3-U003": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.InvalidOrUnavailableSettingsNameTheField",
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.UnknownTypeUsesExactCatalogText",

@@ -1,0 +1,171 @@
+package Galaxy.Runtime.Core.Providers
+
+import System
+import System.Collections.Immutable
+import System.Globalization
+import System.IO
+import System.Linq
+
+internal enum CatalogVendor { Unknown, Anthropic, OpenAI, Google, XAi, MoonshotAi }
+internal enum CatalogList { Supported, Recommended, New, Hidden, SubagentOnly, Excluded, NotAutomaticDefault }
+internal enum CatalogLifecycleStatus { Retired, Deprecated, LimitedAvailability }
+internal enum CatalogEffort { None, Minimal, Low, Medium, High, XHigh, Max }
+internal enum CatalogEffortKind { Levels, None, Fixed, Vendor }
+
+internal data class CatalogEffortSet(Code string, Kind CatalogEffortKind, Levels ImmutableArray[CatalogEffort])
+internal data class CatalogLimits(Prompt int32?, Context int32?, Output int32?) {
+    internal prop HasLimits bool -> Prompt != nil || Context != nil || Output != nil
+}
+internal data class CatalogLifecycle(Status CatalogLifecycleStatus, Date DateOnly?, EndDate DateOnly?, RedirectTo string?)
+internal data class CatalogVendorRule(Prefix string, Vendor CatalogVendor, Ceiling CatalogEffortSet)
+internal data class CatalogRow(
+    Id string, Line CatalogVendor, Limits CatalogLimits, ResponsesPreference bool?,
+    Endpoints ImmutableArray[string], Efforts CatalogEffortSet, AgentDefault CatalogEffort?,
+    CliDefault CatalogEffort?, Tier string?, Lifecycle CatalogLifecycle?, Aliases ImmutableArray[string])
+
+internal sealed class ModelCatalog {
+    shared {
+        internal let BuiltIn ModelCatalog = Load()
+
+        private func Load() ModelCatalog {
+            using let stream = typeof(ModelCatalog).Assembly.GetManifestResourceStream("Galaxy.Providers.model-catalog")
+                ?? throw InvalidOperationException("The built-in model catalog resource is missing.")
+            using let reader = StreamReader(stream)
+            return ModelCatalogReader.Read(reader)
+        }
+    }
+
+    internal let Rows ImmutableDictionary[string, CatalogRow]
+    internal let EffortSets ImmutableDictionary[string, CatalogEffortSet]
+    internal let EndpointSets ImmutableDictionary[string, ImmutableArray[string]]
+    internal let Lists ImmutableDictionary[CatalogList, ImmutableArray[string]]
+    internal let VendorRules ImmutableArray[CatalogVendorRule]
+    internal let DefaultCandidates ImmutableArray[string]
+    private let aliases ImmutableDictionary[string, string]
+
+    internal init(rows ImmutableDictionary[string, CatalogRow], efforts ImmutableDictionary[string, CatalogEffortSet],
+                  endpoints ImmutableDictionary[string, ImmutableArray[string]],
+                  lists ImmutableDictionary[CatalogList, ImmutableArray[string]],
+                  vendorRules ImmutableArray[CatalogVendorRule], aliasIndex ImmutableDictionary[string, string]) {
+        Rows = rows
+        EffortSets = efforts
+        EndpointSets = endpoints
+        Lists = lists
+        VendorRules = vendorRules
+        aliases = aliasIndex
+        DefaultCandidates = Lists[CatalogList.Supported].Where(id ->
+            !id.StartsWith("claude-fable-", StringComparison.Ordinal) &&
+            !Lists[CatalogList.Hidden].Contains(id) && !Lists[CatalogList.SubagentOnly].Contains(id) &&
+            !Lists[CatalogList.Excluded].Contains(id) && !Lists[CatalogList.NotAutomaticDefault].Contains(id)
+        ).ToImmutableArray()
+    }
+
+    internal func FindExact(id string) CatalogRow? ->
+        if Rows.TryGetValue(id, out let row) { row } else { nil }
+
+    internal func FindExactOrAlias(id string) CatalogRow? ->
+        FindExact(id) ?? (if aliases.TryGetValue(id, out let target) { Rows[target] } else { nil })
+
+    internal func ParseEfforts(cell string) CatalogEffortSet {
+        return ModelCatalogReader.ParseEfforts(EffortSets, cell)
+    }
+
+    internal func PrefersResponses(id string) bool {
+        if let row = FindExact(id) {
+            if let preference = row.ResponsesPreference { return preference }
+            if !row.Endpoints.IsEmpty {
+                return row.Endpoints.Contains(ProviderEndpoint.Responses) &&
+                    !row.Endpoints.Contains(ProviderEndpoint.ChatCompletions)
+            }
+        }
+        return ModelCatalogRules.GptGeneration(id) >= 5
+    }
+
+    internal func ResolveEfforts(id string, providerType string, host string? = nil, reportedVendor CatalogVendor = CatalogVendor.Unknown) CatalogEffortSet {
+        let behaviorId = if providerType == ProviderType.OpenRouter { GatewayBehaviorId(id) } else { id }
+        if let row = FindExactOrAlias(behaviorId) {
+            if row.Efforts.Kind != CatalogEffortKind.Vendor { return row.Efforts }
+        }
+
+        for rule in VendorRules {
+            let matches = if providerType == ProviderType.GitHubCopilot { rule.Vendor == reportedVendor }
+                          else { behaviorId.StartsWith(rule.Prefix, StringComparison.Ordinal) }
+            if matches && IsHosted(rule.Vendor, providerType, host) &&
+                !(rule.Vendor == CatalogVendor.OpenAI && ModelCatalogRules.GptGeneration(behaviorId) is 3 or 35 or 4 or 41) {
+                return rule.Ceiling
+            }
+        }
+        return EffortSets["(none)"]
+    }
+
+    private func IsHosted(vendor CatalogVendor, providerType string, host string?) bool {
+        if providerType is ProviderType.OpenRouter or ProviderType.GitHubCopilot { return true }
+        return switch vendor {
+            case CatalogVendor.OpenAI: providerType == ProviderType.Azure ||
+                (providerType == ProviderType.OpenAi && string.Equals(host, "api.openai.com", StringComparison.OrdinalIgnoreCase))
+            case CatalogVendor.Anthropic: providerType is ProviderType.Anthropic or ProviderType.AnthropicBedrock or ProviderType.AnthropicVertex
+            case CatalogVendor.Google: providerType is ProviderType.Google or ProviderType.GoogleVertex
+            default: false
+        }
+    }
+
+    private func GatewayBehaviorId(id string) string {
+        let variant = id.IndexOf(':')
+        let withoutVariant = if variant < 0 { id } else { id.Substring(0, variant) }
+        return withoutVariant.Substring(withoutVariant.IndexOf('/') + 1)
+    }
+}
+
+internal shared class ModelCatalogRules {
+    internal func GptGeneration(id string) int32 {
+        if !id.StartsWith("gpt-", StringComparison.Ordinal) { return 0 }
+        var end = 4
+        while end < id.Length && id[end] >= '0' && id[end] <= '9' { end++ }
+        return if int32.TryParse(id.AsSpan(4, end - 4), NumberStyles.None, CultureInfo.InvariantCulture, out let generation) {
+            generation
+        } else { 0 }
+    }
+
+    internal func Limits(id string, line CatalogVendor, prompt int32?, context int32?, output int32?) CatalogLimits {
+        if line != CatalogVendor.Unknown &&
+            id is not ("gpt-4" or "gpt-4o" or "gpt-4o-2024-05-13" or "gpt-oss-20b" or "gpt-oss-120b") {
+            if prompt != nil { throw InvalidDataException("Unexpected prompt override for $id.") }
+            if let window = context, let cap = output {
+                if window <= cap { throw InvalidDataException("Invalid context and output limits for $id.") }
+                return CatalogLimits(window - cap, window, cap)
+            }
+        }
+        return CatalogLimits(prompt, context, output)
+    }
+
+    internal func Tier(id string, line CatalogVendor, lifecycle CatalogLifecycle?) string? {
+        if lifecycle?.Status == CatalogLifecycleStatus.Retired ||
+            id is "claude-opus-4.6-fast" or "claude-opus-4.8-fast" or "gpt-5.6-sol-fast" or
+                  "gpt-chat-latest" or "chat-latest" or "gpt-oss-20b" or "gpt-oss-120b" {
+            return nil
+        }
+        return switch line {
+            case CatalogVendor.Anthropic:
+                if id.StartsWith("claude-haiku-", StringComparison.Ordinal) { ModelTier.Small }
+                else if id.StartsWith("claude-sonnet-", StringComparison.Ordinal) { ModelTier.Standard }
+                else { ModelTier.Frontier }
+            case CatalogVendor.OpenAI:
+                if EndsWith(id, "-nano", "-mini", "-luna") { ModelTier.Small }
+                else if EndsWith(id, "-sol", "-astra") || id.StartsWith("o", StringComparison.Ordinal) { ModelTier.Frontier }
+                else { ModelTier.Standard }
+            case CatalogVendor.Google:
+                if id.EndsWith("-flash-lite", StringComparison.Ordinal) { ModelTier.Small }
+                else if id.Contains("-flash", StringComparison.Ordinal) || id == "gemini-4-hydrogen" { ModelTier.Standard }
+                else { ModelTier.Frontier }
+            default:
+                switch id {
+                    case "qwen3-coder-480b-a35b-instruct": ModelTier.Standard
+                    case "qwen3-coder-30b-a3b-instruct" or "qwen3.8-27b" or "gemma-4-26b" or "gemma-4-31b": ModelTier.Small
+                    default: nil
+                }
+        }
+    }
+
+    private func EndsWith(id string, suffixes ...string) bool ->
+        suffixes.Any(suffix -> id.EndsWith(suffix, StringComparison.Ordinal))
+}

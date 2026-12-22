@@ -118,6 +118,9 @@ public class ProviderConfigurationTests {
         Assert.Contains("200,000", warning)
         Assert.Contains("providers help", warning)
         warnings.Clear()
+        using let metadataOnly = Read("{\"modelId\":\"claude-opus-4.6-fast\"}", warnings.Add)
+        Assert.Contains("without explicit token limits", Assert.Single(warnings))
+        warnings.Clear()
         using let explicit = Read("{\"modelId\":\"uncatalogued-model\",\"maxPromptTokens\":1000}", warnings.Add)
         Assert.Empty(warnings)
     }

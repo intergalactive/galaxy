@@ -167,11 +167,12 @@ internal sealed class ProviderConfiguration : IDisposable {
             }
             if let model = config.ModelId {
                 let safeModel = redaction.RedactLogText(model)
-                if !ignoreWire && wire == "completions" && ProviderModelWarnings.PrefersResponses(model) {
+                let catalog = ModelCatalog.BuiltIn
+                if !ignoreWire && wire == "completions" && catalog.PrefersResponses(model) {
                     warn(InterfaceStrings.Format("SX-018", 4, []StringSlot{StringSlot("model", safeModel)}))
                 }
                 if config.MaxPromptTokens == nil && config.MaxContextWindowTokens == nil && config.MaxOutputTokens == nil &&
-                    !ProviderModelWarnings.IsKnown(model) {
+                    catalog.FindExact(model)?.Limits.HasLimits != true {
                     warn("Unknown model \"$safeModel\" without explicit token limits. Using a 128,000-token prompt budget and a 200,000-token context window. See the providers help topic.")
                 }
             }

@@ -65,6 +65,20 @@ public class SessionHostTests {
         Assert.Same(record, await subscription.Reader.ReadAsync().AsTask().WaitAsync(watchdog))
         Assert.False(subscription.Reader.TryRead(out _))
         Assert.Equal("�😀\\uDC00", record.Snapshot().Data.GetProperty("message").GetString())
+
+        let resume = JsonElement.Parse("{\"sessionId\":\"bridge\",\"eventType\":\"session.resume\",\"data\":{\"resumeTime\":\"2026-12-22T06:00:00Z\",\"eventCount\":1,\"selectedModel\":\"spoof\",\"providerId\":\"spoof\",\"reasoningEffortModel\":\"spoof\",\"reasoningEffortManaged\":true,\"contextTierManaged\":true,\"sessionWasActive\":true}}")
+        let _ = await session.InvokeHostEffectAsync("emit_event", resume, CancellationToken.None)
+        let retained = Assert.Single(route.Events.Tail(1)).Snapshot().Data
+        Assert.Equal(1, retained.GetProperty("eventCount").GetInt32())
+        for field in []string{"selectedModel", "providerId", "reasoningEffortModel",
+            "reasoningEffortManaged", "contextTierManaged", "sessionWasActive"} {
+            Assert.False(retained.TryGetProperty(field, out _))
+        }
+        let change = JsonElement.Parse("{\"sessionId\":\"bridge\",\"eventType\":\"session.model_change\",\"data\":{\"newModel\":\"spoof\"}}")
+        let error = await Assert.ThrowsAsync[StructuredRequestException](
+            () -> session.InvokeHostEffectAsync("emit_event", change, CancellationToken.None))
+        Assert.Equal(RequestErrorCode.InvalidParams, error.Error.Code)
+        Assert.Equal("session.resume", Assert.Single(route.Events.Tail(1)).Type)
     }
 
     @Fact

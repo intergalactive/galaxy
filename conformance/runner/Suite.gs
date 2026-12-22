@@ -108,6 +108,13 @@ public class ConformanceSuite {
         }
         AddSections(tables.GetProperty("requiredSections"))
         AddSections(tables.GetProperty("otherSections"))
+        if tables.TryGetProperty("testCoverage", out let tests) {
+            for entry in tests.EnumerateObject() {
+                let ids = SortedSet[string](StringComparer.Ordinal)
+                for test in entry.Value.EnumerateArray() { let _ = ids.Add(test.GetString()!!) }
+                sections.Add(entry.Name, ids)
+            }
+        }
         ReadUnitCoverage()
 
         let retired = HashSet[string](StringComparer.Ordinal)

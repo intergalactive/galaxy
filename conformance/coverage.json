@@ -1,4 +1,23 @@
 {
+  "03-U007": [
+    "EventEmissionTests.EphemeralityIsOverriddenByEmissionSite"
+  ],
+  "03-U011@P03": [
+    "EventSubscriptionTests.LifecycleIdleMatchesEventOrderGolden"
+  ],
+  "03-U047": [
+    "EventEmissionTests.ErrorsAreScopedAndIdleRequiresStartEvidence"
+  ],
+  "03-U049": [
+    "EventEmissionTests.PreprocessingKeepsPrivateControlsOutOfSnapshotsAndUsesSessionSelection",
+    "EventEmissionTests.ReceiptsFollowTheirTriggerWithoutChangingThePublicParent",
+    "EventEmissionTests.RedactionPrecedesAllEventObservation",
+    "EventSubscriptionTests.LifecycleIdleMatchesEventOrderGolden"
+  ],
+  "03-U086": [
+    "EventEmissionTests.DuplicateIdsPublishOnceAndUnknownCategoriesSurvive",
+    "EventEmissionTests.EnvelopeValidationKeepsRecordingAtomic"
+  ],
   "06-1-U006": [],
   "06-1-U065": [],
   "06-1-U086": [

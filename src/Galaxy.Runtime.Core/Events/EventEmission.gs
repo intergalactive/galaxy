@@ -1,0 +1,66 @@
+package Galaxy.Runtime.Core.Events
+
+import Galaxy.Contracts
+import System
+import System.Collections.Generic
+import System.IO
+import System.Text.Json
+
+internal data class EventEmission(Type string, Data JsonElement, Ephemeral bool? = nil, AgentId string? = nil,
+                                  Id string? = nil, Timestamp string? = nil, ParentId string? = nil,
+                                  HasParent bool = false)
+
+internal class EventEmissionException(message string, cause Exception? = nil) : ArgumentException(message, cause) {}
+
+internal data class UserMessageControls(ContinuationCount JsonElement, ContinuationLease JsonElement,
+                                        OriginatingMessageId string?)
+
+internal data class EventModelSelection(Model string?, ProviderId string?, ReasoningEffortModel string?,
+                                        ReasoningEffortManaged bool?, ContextTierManaged bool?, SessionWasActive bool?)
+
+internal shared class EventEmissionFields {
+    private data class DurabilityRule(Type string, Field string?, Category string?, Ephemeral bool)
+
+    private let rules []DurabilityRule = []DurabilityRule{
+        DurabilityRule("assistant.reasoning", nil, nil, true),
+        DurabilityRule("session.info", "infoType", SessionInfoType.Cancellation, true),
+        DurabilityRule("session.info", "infoType", SessionInfoType.Persistence, true),
+        DurabilityRule("session.warning", "warningType", SessionWarningType.PolicyBlocked, true),
+        DurabilityRule("session.error", "errorType", SessionErrorType.Persistence, true),
+        DurabilityRule("session.error", nil, nil, false)
+    }
+
+    internal let ContinuationCount string = "__galaxyNonObjectiveContinuationCount"
+    internal let ContinuationLease string = "__galaxyContinuationLease"
+    internal let OriginatingMessageId string = "__galaxyOriginatingMessageId"
+
+    internal func Text(data JsonElement, name string) string? ->
+        if data.TryGetProperty(name, out let field) && field.ValueKind == JsonValueKind.String { field.GetString() } else { nil }
+
+    internal func StringValue(value string) JsonElement -> JsonElement.Parse("\"" + JsonEncodedText.Encode(value).ToString() + "\"")
+
+    internal func Payload(fields Dictionary[string, JsonElement]) JsonElement {
+        using let buffer = MemoryStream()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartObject()
+        for field in fields {
+            writer.WritePropertyName(field.Key)
+            field.Value.WriteTo(writer)
+        }
+        writer.WriteEndObject()
+        writer.Flush()
+        using let document = JsonDocument.Parse(ReadOnlyMemory[uint8](buffer.ToArray()),
+            JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
+        return document.RootElement.Clone()
+    }
+
+    internal func Ephemeral(type string, data JsonElement, requested bool?) bool? {
+        for rule in rules {
+            if rule.Type == type {
+                let field = rule.Field
+                if field == nil || Text(data, field) == rule.Category { return rule.Ephemeral }
+            }
+        }
+        return requested
+    }
+}

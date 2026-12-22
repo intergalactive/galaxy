@@ -27,6 +27,7 @@ public class EventEnvelopeWriter {
     }
 
     private const LinkLimit int32 = 1024
+    private const TimestampFormat string = "yyyy-MM-dd'T'HH:mm:ss.fff'Z'"
     private let clock TimeProvider
     private var latest EventParentLink? = nil
     private var omissionCount int32 = 0
@@ -48,7 +49,10 @@ public class EventEnvelopeWriter {
         let envelope = BuildEnvelope(emission.Type, emission.Data, emission.Id, emission.Ephemeral,
             if String.IsNullOrEmpty(emission.AgentId) { nil } else { emission.AgentId })
         if let timestamp = emission.Timestamp {
-            if !EventEnvelopeReader.IsTimestamp(timestamp) { throw EventEmissionException("Invalid event timestamp.") }
+            if !DateTime.TryParseExact(timestamp, TimestampFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out let parsed) ||
+               parsed.ToString(TimestampFormat, CultureInfo.InvariantCulture) != timestamp {
+                throw EventEmissionException("Invalid event timestamp.")
+            }
             envelope.Timestamp = timestamp
         }
         if let parent = emission.ParentId {
@@ -106,7 +110,7 @@ public class EventEnvelopeWriter {
         }
         return SessionEventEnvelope{
             Type: tag, Data: data.Clone(), Ephemeral: if NeverPersist(tag) { true } else { ephemeral }, AgentId: agentId,
-            Id: eventId, Timestamp: clock.GetUtcNow().UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
+            Id: eventId, Timestamp: clock.GetUtcNow().UtcDateTime.ToString(TimestampFormat, CultureInfo.InvariantCulture),
             ParentId: latest?.Id
         }
     }

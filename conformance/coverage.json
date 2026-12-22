@@ -16,7 +16,7 @@
   ],
   "03-U086": [
     "EventEmissionTests.DuplicateIdsPublishOnceAndUnknownCategoriesSurvive",
-    "EventEmissionTests.InvalidEnvelopeRecordsNothing"
+    "EventEmissionTests.EnvelopeValidationKeepsRecordingAtomic"
   ],
   "06-1-U006": [],
   "06-1-U065": [],

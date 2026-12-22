@@ -51,7 +51,7 @@
     ],
     "03-U086": [
       "EventEmissionTests.DuplicateIdsPublishOnceAndUnknownCategoriesSurvive",
-      "EventEmissionTests.InvalidEnvelopeRecordsNothing"
+      "EventEmissionTests.EnvelopeValidationKeepsRecordingAtomic"
     ]
   },
   "features": {

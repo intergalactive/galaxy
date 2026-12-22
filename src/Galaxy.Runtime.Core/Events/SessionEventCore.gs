@@ -192,10 +192,13 @@ internal class SessionEventCore : IDisposable {
         if String.IsNullOrEmpty(emission.Type) || emission.Data.ValueKind != JsonValueKind.Object {
             throw EventEmissionException("Expected a non-empty event type and object data.")
         }
-        let (processed, controls) = Preprocess(emission)
-        let input = processed with { Data = stamp?.Invoke(processed) ?? processed.Data }
-        if input.Data.ValueKind != JsonValueKind.Object { throw EventEmissionException("Expected an object in event data.") }
         try {
+            if SessionEventRecordValidator.IsKnownType(emission.Type) && ContractValidation.HasDuplicateMembers(emission.Data) {
+                throw EventEmissionException("Duplicate object member in event payload.")
+            }
+            let (processed, controls) = Preprocess(emission)
+            let input = processed with { Data = stamp?.Invoke(processed) ?? processed.Data }
+            if input.Data.ValueKind != JsonValueKind.Object { throw EventEmissionException("Expected an object in event data.") }
             let ephemeral = EventEmissionFields.Ephemeral(input.Type, input.Data, input.Ephemeral)
             let envelope = envelopes.PrepareLive(input with { Ephemeral = ephemeral })
             if redaction != nil {
@@ -213,7 +216,9 @@ internal class SessionEventCore : IDisposable {
 
     private func SettleFor(idle JsonElement) EventEmission {
         let builder = SessionRunSettledEventBuilder()
-        if idle.TryGetProperty("aborted", out let aborted) { let _ = builder.WithAborted(aborted.GetBoolean()) }
+        if idle.TryGetProperty("aborted", out let aborted) && aborted.ValueKind != JsonValueKind.Null {
+            let _ = builder.WithAborted(aborted.GetBoolean())
+        }
         let _ = builder.WithMode(EventEmissionFields.Text(idle, "mode"))
         return EventEmission(builder.EventType, builder.BuildRawData(), false)
     }

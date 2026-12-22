@@ -16,24 +16,38 @@ public class EventEmissionTests {
     private let timeout TimeSpan = TimeSpan.FromSeconds(10)
 
     @Theory
-    @InlineData("[]", false)
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"\",\"data\":{}}", false)
-    @InlineData("{\"sessionId\":\"emission\",\"type\":42,\"data\":{}}", false)
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":[]}", false)
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"id\":false}", false)
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"timestamp\":42}", false)
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"ephemeral\":\"yes\"}", false)
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"parentId\":[]}", false)
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"parentId\":null}", true)
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"parentId\":\"bc623624-f568-4f2f-8011-b186c8c5201e\"}", true)
-    public async func InvalidEnvelopeRecordsNothing(json string, seeded bool) Task {
-        using let core = CreateCore()
+    @InlineData("[]", false, false)
+    @InlineData("{\"sessionId\":\"emission\",\"type\":\"\",\"data\":{}}", false, false)
+    @InlineData("{\"sessionId\":\"emission\",\"type\":42,\"data\":{}}", false, false)
+    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":[]}", false, false)
+    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"id\":false}", false, false)
+    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"timestamp\":42}", false, false)
+    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"timestamp\":\"2026-12-22T06:00Z\"}", false, false)
+    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"ephemeral\":\"yes\"}", false, false)
+    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"parentId\":[]}", false, false)
+    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"parentId\":null}", true, false)
+    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"parentId\":\"bc623624-f568-4f2f-8011-b186c8c5201e\"}", true, false)
+    @InlineData("{\"sessionId\":\"emission\",\"type\":\"session.resume\",\"data\":{\"resumeTime\":\"2026-12-22T06:00:00Z\",\"eventCount\":2,\"eventCount\":3}}", false, false)
+    @InlineData("{\"sessionId\":\"emission\",\"type\":\"session.idle\",\"data\":{\"aborted\":null}}", false, true)
+    public async func EnvelopeValidationKeepsRecordingAtomic(json string, seeded bool, settles bool) Task {
+        let clock = TimeProvider.System
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true,
+            selection: () -> EventModelSelection("selected", "provider", nil, nil, nil, nil))
         if seeded {
             let _ = await EmitAsync(core, "test.root", "{}")
             let _ = await core.EmitAsync(key.Id, EventEmission("test.ephemeral", JsonElement.Parse("{}"), true,
                 Id: "bc623624-f568-4f2f-8011-b186c8c5201e"), CancellationToken.None)
         }
         using let broadcasts = core.SubscribeBroadcast()
+        if settles {
+            let idle = await HostEventEmitBridge.EmitAsync(core, JsonElement.Parse(json), CancellationToken.None)
+            let receipt = Assert.Single(core.Tail(10))
+            Assert.Same(idle, Assert.Single(core.TailEphemeral()))
+            Assert.Equal("session.run_settled", receipt.Type)
+            Assert.Equal(idle.Ordinal + 1L, receipt.Ordinal)
+            Assert.False(receipt.Snapshot().Data.TryGetProperty("aborted", out _))
+            return
+        }
         await Assert.ThrowsAsync[EventEmissionException](async () -> {
             let _ = await HostEventEmitBridge.EmitAsync(core, JsonElement.Parse(json), CancellationToken.None)
         })

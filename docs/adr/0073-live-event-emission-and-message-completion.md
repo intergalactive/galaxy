@@ -11,10 +11,14 @@ retain safe payloads, and correlate request completion with session events.
 ## Decision
 
 - Under the session write lock, prepare and validate the trigger and any
-  receipt before admitting either. Redaction changes string values only.
+  receipt before admitting either. Reject duplicate members in known
+  payloads before preprocessing, and require supplied live timestamps
+  to use UTC with exactly three fractional digits. Redaction changes
+  string values only.
   Reject the batch if a key or non-string scalar contains a registered
   secret, and validate the retained payload again before recording it.
   Root session idle has a durable settle receipt immediately after it.
+  An explicit null `aborted` value is omitted from the receipt.
   Derive parents from the last public durable event and reject
   conflicting explicit parents. Retries of retained IDs must agree with the
   original parent if one is supplied. Keep durable IDs for the lifetime of

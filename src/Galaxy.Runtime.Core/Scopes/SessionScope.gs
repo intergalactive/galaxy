@@ -14,7 +14,7 @@ import System.Threading.Tasks
 internal enum SessionShutdownKind { ServerShutdown }
 
 internal class SessionScope : IDisposable, IAsyncDisposable {
-    private data class OrphanRetirementWait(Released Task)
+    private data class OrphanRetirementWait(Released Task, RunStarted Task)
 
     internal let Engine EngineScope
     internal let CallerCancellation CancellationToken
@@ -127,9 +127,11 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal func DisposeAsync(clock TimeProvider) ValueTask -> DisposeAsync(TimeSpan.FromSeconds(30), clock)
 
     internal func ShutdownAsync(kind SessionShutdownKind, token CancellationToken, checkActive Action? = nil,
-                                trackClose Action[Task]? = nil) Task ->
-        Engine.Routes.Lifecycle.RunSessionAsync[bool](PublicId, false, true,
+                                trackClose Action[Task]? = nil) Task {
+        Route!!.TurnDriver.ThrowIfReentrantClose()
+        return Engine.Routes.Lifecycle.RunSessionAsync[bool](PublicId, false, true,
             _ -> ShutdownUnderLifecycleAsync(kind, token, checkActive, trackClose), token)
+    }
 
     internal async func RetireOrphanAsync() Task {
         using let deadline = CancellationTokenSource(Limits.ConnectionCloseCleanupTimeout, Engine.Clock)
@@ -139,30 +141,35 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         try {
             for {
                 let attempt = Engine.Routes.Lifecycle.RunSessionAsync[OrphanRetirementWait?](PublicId, false, true,
-                    _ -> Task.FromResult(TryRetireOrphan(key, token)), token)
+                    _ -> Task.FromResult(TryCloseOrphan(key, token)), token)
                 let pending = await attempt.ConfigureAwait(false)
                 if pending == nil { return }
-                // Do not hold the lifecycle locks while an admitted operation drains.
-                await pending.Released.WaitAsync(token).ConfigureAwait(false)
+                // A queued run may acquire admission while ordinary work is draining.
+                let ready = await Task.WhenAny(pending.Released.WaitAsync(token),
+                    pending.RunStarted.WaitAsync(token)).ConfigureAwait(false)
+                await ready.ConfigureAwait(false)
             }
         } catch (OperationCanceledException) {
             if !token.IsCancellationRequested { rethrow }
         }
     }
 
-    private func TryRetireOrphan(key RegistryKey, token CancellationToken) OrphanRetirementWait? {
+    private func TryCloseOrphan(key RegistryKey, token CancellationToken) OrphanRetirementWait? {
         lock Engine.SessionGate {
             token.ThrowIfCancellationRequested()
             if Engine.ShutdownPhase != RequestShutdownPhase.Running ||
                 !Engine.IsSessionLiveLocked(this) || Engine.Routes.HasReferences(key) { return nil }
-            let admitted = Task.WhenAll(requests.WaitForDrainAsync(token), settlements.WaitForDrainAsync(token))
-            if !admitted.IsCompletedSuccessfully { return OrphanRetirementWait(admitted) }
-            let retirement = Engine.Routes.TryBeginRetirement(key, out let released)
-            if retirement == SessionRetirement.AdmissionBusy { return OrphanRetirementWait(released!!) }
-            if retirement != SessionRetirement.Started { return nil }
+            if !TurnCancellation.TryObserveActiveRun(out let started) {
+                let admitted = Task.WhenAll(requests.WaitForDrainAsync(token), settlements.WaitForDrainAsync(token))
+                if !admitted.IsCompletedSuccessfully { return OrphanRetirementWait(admitted, started) }
+                let retirement = Engine.Routes.TryBeginRetirement(key, out let released)
+                if retirement == SessionRetirement.AdmissionBusy { return OrphanRetirementWait(released!!, started) }
+                if retirement != SessionRetirement.Started { return nil }
+            }
+            if !TryClaimCloseLocked() { return nil }
         }
-        // The session owns the remaining drain and keeps the route reserved.
-        BeginClose()
+        // A run can hold its admission until cancellation; the session owns the drain.
+        StartClose()
         return nil
     }
 
@@ -234,6 +241,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             throw ArgumentOutOfRangeException("budget")
         }
         Tasks.ThrowIfReentrantShutdown()
+        Route!!.TurnDriver.ThrowIfReentrantClose()
         BeginClose()
         let report = await BoundedTeardown.DrainAsync(
             "session tasks", budget, clock, disposal
@@ -249,9 +257,18 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private func BeginClose(trackClose Action[Task]? = nil) {
         trackClose?.Invoke(disposal)
         lock Engine.SessionGate {
-            if Interlocked.Exchange(ref closing, 1) != 0 { return }
-            Route!!.TurnDriver.StopAccepting()
+            if !TryClaimCloseLocked() { return }
         }
+        StartClose()
+    }
+
+    private func TryClaimCloseLocked() bool {
+        if Interlocked.Exchange(ref closing, 1) != 0 { return false }
+        Route!!.TurnDriver.StopAccepting()
+        return true
+    }
+
+    private func StartClose() {
         let _ = registration.Unregister()
         TurnCancellation.Dispose()
         let completion = Tasks.RequestDisposal()

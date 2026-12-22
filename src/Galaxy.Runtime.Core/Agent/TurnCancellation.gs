@@ -11,6 +11,7 @@ internal sealed class SessionTurnCancellation : IDisposable {
     private var setup TurnCancellationSignal = TurnCancellationSignal()
     private var lifecycle TurnCancellationSignal = TurnCancellationSignal()
     private var active RunCancellation? = nil
+    private var runStarted TaskCompletionSource? = nil
     private var disposed bool
 
     internal func BeginSetup() CancellationToken {
@@ -45,7 +46,20 @@ internal sealed class SessionTurnCancellation : IDisposable {
             if active != nil { throw InvalidOperationException("A turn run is already active.") }
             let run = RunCancellation(ReleaseRun)
             active = run
+            let _ = runStarted?.TrySetResult()
+            runStarted = nil
             return run
+        }
+    }
+
+    internal func TryObserveActiveRun(out started Task) bool {
+        lock gate {
+            started = Task.CompletedTask
+            if active != nil { return true }
+            if disposed { return false }
+            runStarted ??= TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            started = runStarted!!.Task
+            return false
         }
     }
 
@@ -66,6 +80,14 @@ internal sealed class SessionTurnCancellation : IDisposable {
         }
     }
 
+    internal func FinishQueuedRun(run RunCancellation) bool {
+        // An abort either targets this run before the handoff or sees no active run.
+        lock gate {
+            if object.ReferenceEquals(active, run) { active = nil }
+            return run.MainToken.IsCancellationRequested
+        }
+    }
+
     private func ReleaseRun(run RunCancellation) {
         lock gate {
             if object.ReferenceEquals(active, run) { active = nil }
@@ -76,6 +98,8 @@ internal sealed class SessionTurnCancellation : IDisposable {
         lock gate {
             if disposed { return }
             disposed = true
+            let _ = runStarted?.TrySetResult()
+            runStarted = nil
             active?.RequestCancellation()
             setup.Request()
             lifecycle.Request()

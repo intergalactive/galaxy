@@ -30,10 +30,15 @@ finish before the attempt finished recording its effects.
   and its completion work without cancelling either wait.
 - A run starts at turn zero, or at the supplied previous turn count plus
   one. Emit a durable start and exactly one durable end per started turn;
-  report failure before the end and settle after it. Close rejects new work
-  and cancels the active run. The admitted run keeps its event writer
-  through settlement, so route retirement and publication drain cannot
-  overtake its final events. Carry continuation state between turns.
+  report failure before the end and settle after it. An abort during
+  settlement stops queue draining without changing the recorded outcome.
+  Close rejects new work and cancels the active run before waiting for
+  admission to drain. Orphan cleanup rechecks owners and retentions before
+  claiming close; a turn that starts while ordinary admissions are draining
+  wakes that check. The admitted run keeps its event writer through
+  settlement, so publication drains before the route is removed. Turn
+  callbacks can request non-waiting close but cannot await their own drain.
+  Carry continuation state between turns.
   There is no main-loop iteration cap. This slice
   retains retry outcomes but never delays or retries them.
 - Declare turn payloads in the public schema event map. This adds typed

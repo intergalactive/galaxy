@@ -42,6 +42,20 @@ internal abstract class QueueDrainResult {
 }
 
 internal sealed class TurnLoopDriver(events SessionEventCore, cancellation SessionTurnCancellation) {
+    private data class QueuedRun(Result RunResult, MainCancelled bool)
+
+    private sealed class RunFrame(context AsyncLocal[RunFrame?], parent RunFrame?) : IDisposable {
+        private var active int32 = 1
+        internal prop Parent RunFrame? -> parent
+        internal prop IsActive bool -> Volatile.Read(in active) != 0
+
+        public func Dispose() {
+            Volatile.Write(ref active, 0)
+            context.Value = parent
+        }
+    }
+
+    private let activeRun AsyncLocal[RunFrame?] = AsyncLocal[RunFrame?]()
     private let queue Channel[TurnRunWork] = Channel.CreateUnbounded[TurnRunWork](UnboundedChannelOptions{
         SingleReader: true, AllowSynchronousContinuations: false
     })
@@ -50,15 +64,27 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
     internal func TryEnqueue(work TurnRunWork) bool -> queue.Writer.TryWrite(work)
     internal func StopAccepting() { let _ = queue.Writer.TryComplete() }
 
+    internal func ThrowIfReentrantClose() {
+        var frame = activeRun.Value
+        while frame != nil {
+            if frame.IsActive {
+                throw InvalidOperationException("Cannot await session close from its active turn. Use Dispose() instead.")
+            }
+            frame = frame.Parent
+        }
+    }
+
     internal async func DrainQueueAsync() Task[QueueDrainResult] {
         if Interlocked.CompareExchange(ref draining, 1, 0) != 0 { return QueueDrainResult.Busy() }
         let results = ImmutableArray.CreateBuilder[RunResult]()
         try {
             while queue.Reader.TryRead(out let work) {
                 let pending = RunQueuedAsync(work)
-                let result = await pending.ConfigureAwait(false)
-                if result == nil { break }
+                let completed = await pending.ConfigureAwait(false)
+                if completed == nil { break }
+                let result = completed.Result
                 results.Add(result)
+                if completed.MainCancelled { return QueueDrainResult.Aborted(results.ToImmutable()) }
                 if let failed = result as RunResult.Failed {
                     if failed.Failure is FailedRun.AbortedRun { return QueueDrainResult.Aborted(results.ToImmutable()) }
                 }
@@ -69,12 +95,13 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
         }
     }
 
-    private async func RunQueuedAsync(work TurnRunWork) Task[RunResult?] {
+    private async func RunQueuedAsync(work TurnRunWork) Task[QueuedRun?] {
         using let writer = events.AdmitRun()
         if writer == nil { return nil }
         using let run = cancellation.TryBeginRun()
         if run == nil { return nil }
-        return await RunAdmittedAsync(work, run, writer).ConfigureAwait(false)
+        let result = await RunAdmittedAsync(work, run, writer).ConfigureAwait(false)
+        return QueuedRun(result, cancellation.FinishQueuedRun(run))
     }
 
     internal async func RunAsync(work TurnRunWork, cancellation RunCancellation) Task[RunResult] {
@@ -84,6 +111,8 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
 
     private async func RunAdmittedAsync(work TurnRunWork, cancellation RunCancellation,
                                        writer SessionEventCore.RunWriter) Task[RunResult] {
+        using let frame = RunFrame(activeRun, activeRun.Value)
+        activeRun.Value = frame
         let result = await TurnLoopAsync(work, cancellation, writer).ConfigureAwait(false)
         if let settle = work.Settle { await settle(result).ConfigureAwait(false) }
         return result

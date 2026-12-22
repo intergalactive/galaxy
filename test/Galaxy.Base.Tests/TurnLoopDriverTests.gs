@@ -132,13 +132,19 @@ public class TurnLoopDriverTests {
         AssertPairs(rig, []string{"0"})
     }
 
-    @Fact
-    public async func ClosingSessionKeepsTheAdmittedTurnWriterUntilTurnEnd() Task {
+    @Theory
+    @InlineData(false, false)
+    @InlineData(true, false)
+    @InlineData(true, true)
+    public async func ClosingSessionKeepsTheAdmittedTurnWriterUntilTurnEnd(disconnectOwner bool, retain bool) Task {
         let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
-        using let engine = process.OpenEngine(LaunchConfiguration())
-        using let session = engine.OpenSession(CancellationToken.None)
-        let route = session.Route!!
         let clock = ManualTimeProvider()
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        using let connection = engine.OpenConnection(authenticated: true)
+        using let session = engine.OpenSession(CancellationToken.None, owner: connection)
+        let route = session.Route!!
+        using let retention = if retain { engine.Routes.TryReference(route.Key, retain: true)!! } else { nil }
+        using let admission = engine.Routes.TryAdmit(route.Key)!!
         let delay = ModelStep.Delay(TimeSpan.FromMinutes(1))
         let model = ScriptedModelClient(clock, []ModelScript{
             ModelScript(AttemptOutcome.ResponseEmitted(nil), []ModelStep{delay})
@@ -152,17 +158,63 @@ public class TurnLoopDriverTests {
         } }
         Assert.True(route.TurnDriver.TryEnqueue(work))
         let drain = route.TurnDriver.DrainQueueAsync()
-        let _ = await delay.NextArmingAsync()
-        session.Dispose()
-        await finishing.Task
+        let http = await delay.NextArmingAsync()
         try {
+            if disconnectOwner {
+                connection.Dispose()
+                // Barrier for the retirement claim, which must not wait on the run.
+                let _ = await engine.Routes.Lifecycle.RunSessionAsync[bool](session.PublicId, false, true,
+                    _ -> Task.FromResult(true), CancellationToken.None)
+                if retain {
+                    Assert.False(session.IsClosing)
+                    Assert.False(http.IsCancellationRequested)
+                    session.Dispose()
+                }
+            } else { session.Dispose() }
+            Assert.True(session.IsClosing)
+            await finishing.Task
             Assert.False(route.TurnDriver.TryEnqueue(work))
             Assert.False(session.CloseCompletion.IsCompleted)
             Assert.True(engine.Routes.IsRegistered(route.Key))
         } finally { release.SetResult() }
         Assert.IsType[QueueDrainResult.Aborted](await drain)
+        Assert.False(session.CloseCompletion.IsCompleted)
+        admission.Dispose()
         await session.CloseCompletion
         Assert.False(engine.Routes.IsRegistered(route.Key))
+        AssertPairs(route.Events, []string{"0"})
+    }
+
+    @Fact
+    public async func AwaitedCloseFromTurnCallbacksIsRejectedWithoutClosingTheSession() Task {
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        let clock = ManualTimeProvider()
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        using let session = engine.OpenSession(CancellationToken.None)
+        let route = session.Route!!
+        let model = ScriptedModelClient(clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil))})
+        let work = Work(model) with {
+            FinishAttempt = async (_, result) -> {
+                let closing = session.DisposeAsync(clock).AsTask()
+                Assert.True(closing.IsCompleted)
+                let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> closing)
+                return result
+            },
+            Settle = async (_) -> {
+                let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> {
+                    let closing = session.ShutdownAsync(SessionShutdownKind.ServerShutdown, CancellationToken.None)
+                    Assert.True(closing.IsCompleted)
+                    return closing
+                })
+                Assert.False(session.IsClosing)
+                session.Dispose()
+                Assert.False(session.CloseCompletion.IsCompleted)
+            }
+        }
+        Assert.True(route.TurnDriver.TryEnqueue(work))
+        let aborted = Assert.IsType[QueueDrainResult.Aborted](await route.TurnDriver.DrainQueueAsync())
+        Assert.IsType[RunResult.Completed](Assert.Single(aborted.Runs))
+        await session.CloseCompletion
         AssertPairs(route.Events, []string{"0"})
     }
 
@@ -186,6 +238,31 @@ public class TurnLoopDriverTests {
         try { await rig.Cancellation.AbortAsync() } finally { release.SetResult() }
         let aborted = Assert.IsType[QueueDrainResult.Aborted](await drain)
         Assert.IsType[RunResult.Failed](Assert.Single(aborted.Runs))
+        Assert.Single(model.Calls)
+        AssertPairs(rig, []string{"0"})
+        Assert.Single(Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync()).Runs)
+    }
+
+    @Fact
+    public async func AbortDuringSettlementStopsTheDrainWithoutChangingTheCompletedRun() Task {
+        using let rig = Rig()
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{
+            ModelScript(AttemptOutcome.ResponseEmitted(nil)), ModelScript(AttemptOutcome.ResponseEmitted(nil))
+        })
+        let settling = TaskCompletionSource[RunResult](TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let work = Work(model) with { Settle = async (result) -> {
+            settling.SetResult(result)
+            await release.Task
+        } }
+        Assert.True(rig.Driver.TryEnqueue(work))
+        Assert.True(rig.Driver.TryEnqueue(Work(model)))
+        let drain = rig.Driver.DrainQueueAsync()
+        let recorded = await settling.Task
+        try { await rig.Cancellation.AbortAsync() } finally { release.SetResult() }
+        let aborted = Assert.IsType[QueueDrainResult.Aborted](await drain)
+        let completed = Assert.IsType[RunResult.Completed](Assert.Single(aborted.Runs))
+        Assert.Same(recorded, completed)
         Assert.Single(model.Calls)
         AssertPairs(rig, []string{"0"})
         Assert.Single(Assert.IsType[QueueDrainResult.Drained](await rig.Driver.DrainQueueAsync()).Runs)

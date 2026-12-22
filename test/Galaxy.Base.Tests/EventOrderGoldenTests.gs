@@ -26,6 +26,13 @@ public class EventOrderGoldenTests {
     }
 
     @Fact
+    public func UnknownEventPayloadIdsRemainSignificant() {
+        let expected = JsonElement.Parse("[{\"type\":\"custom.record\",\"id\":\"envelope-a\",\"data\":{\"id\":\"payload-a\"}}]")
+        let actual = Events("[{\"type\":\"custom.record\",\"id\":\"envelope-b\",\"data\":{\"id\":\"payload-b\"}}]")
+        Assert.Throws[InvalidDataException](() -> EventOrderGolden.Matches("changed custom record id", expected, actual))
+    }
+
+    @Fact
     public func AReorderedPairReportsTheFirstDivergentEvent() {
         let expected = JsonElement.Parse("[{\"type\":\"assistant.idle\"},{\"type\":\"session.idle\"}]")
         let actual = Events("[{\"type\":\"session.idle\"},{\"type\":\"assistant.idle\"}]")

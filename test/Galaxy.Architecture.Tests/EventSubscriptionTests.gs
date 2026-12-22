@@ -12,6 +12,7 @@ import System.IO
 import System.Linq
 import System.Text.Json
 import System.Threading
+import System.Threading.Channels
 import System.Threading.Tasks
 import Xunit
 
@@ -141,20 +142,34 @@ public class EventSubscriptionTests {
         using let primary = core.SubscribeHandler("*", EventHandlerTarget.Host, false, "owner")
         using let all = core.SubscribeHandler("*", EventHandlerTarget.AutopilotObjective)
         using let exact = core.SubscribeHandler("session.warning", EventHandlerTarget.Host)
+        using let exactWithChildren = core.SubscribeHandler("session.warning", EventHandlerTarget.Host, true)
+        let warning = JsonElement.Parse("{\"warningType\":\"policy\",\"message\":\"test warning\"}")
         let child = await EmitAsync(core, agentId: "child")
         let root = await EmitAsync(core)
+        let childWarning = await core.EmitAsync(key.Id, "session.warning", warning, false, "child", CancellationToken.None)
+        let rootWarning = await core.EmitAsync(key.Id, "session.warning", warning, false, nil, CancellationToken.None)
+        using let typed = core.SubscribeTyped("session.warning")
+        using let typedWithChildren = core.SubscribeTyped("session.warning", includeSubAgents: true)
+        let liveInfo = await EmitAsync(core)
+        let liveChild = await core.EmitAsync(key.Id, "session.warning", warning, false, "child", CancellationToken.None)
+        let liveRoot = await core.EmitAsync(key.Id, "session.warning", warning, false, nil, CancellationToken.None)
         await core.DrainAsync().WaitAsync(timeout)
 
         Assert.Equal("event-handler-1", primary.Handle)
         Assert.Equal("event-handler-2", all.Handle)
         Assert.Equal(EventHandlerTarget.Host, primary.Target)
         Assert.Equal("owner", primary.HostOwnerToken)
-        Assert.True(primary.Reader.TryRead(out let received))
-        Assert.Same(root, received)
-        Assert.False(primary.Reader.TryRead(out _))
-        Assert.True(all.Reader.TryRead(out let included))
-        Assert.Same(child, included)
-        Assert.False(exact.Reader.TryRead(out _))
+        Assert.Equal[RecordedSessionEvent]([]RecordedSessionEvent{root, rootWarning, liveInfo, liveRoot},
+            ReadAvailable(primary.Reader))
+        Assert.Equal[RecordedSessionEvent]([]RecordedSessionEvent{child, root, childWarning, rootWarning, liveInfo, liveChild, liveRoot},
+            ReadAvailable(all.Reader))
+        Assert.Equal[RecordedSessionEvent]([]RecordedSessionEvent{rootWarning, liveRoot}, ReadAvailable(exact.Reader))
+        Assert.Equal[RecordedSessionEvent]([]RecordedSessionEvent{childWarning, rootWarning, liveChild, liveRoot},
+            ReadAvailable(exactWithChildren.Reader))
+        Assert.Same(rootWarning, Assert.Single(typed.Snapshot))
+        Assert.Equal[RecordedSessionEvent]([]RecordedSessionEvent{childWarning, rootWarning}, typedWithChildren.Snapshot)
+        Assert.Same(liveRoot, Assert.Single(ReadAvailable(typed.Reader)))
+        Assert.Equal[RecordedSessionEvent]([]RecordedSessionEvent{liveChild, liveRoot}, ReadAvailable(typedWithChildren.Reader))
     }
 
     @Fact
@@ -182,6 +197,12 @@ public class EventSubscriptionTests {
     private func CreateCore() SessionEventCore {
         let clock = TimeProvider.System
         return SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+    }
+
+    private func ReadAvailable(reader ChannelReader[RecordedSessionEvent]) List[RecordedSessionEvent] {
+        let records = List[RecordedSessionEvent]()
+        while reader.TryRead(out let record) { records.Add(record) }
+        return records
     }
 
     private func EmitAsync(core SessionEventCore, ephemeral bool? = nil, agentId string? = nil) Task[RecordedSessionEvent] ->

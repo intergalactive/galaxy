@@ -145,7 +145,7 @@ public shared class EventOrderGolden {
                 case "id", "timestamp", "parentId", "agentId": {}
                 case "data": {
                     writer.WritePropertyName("data")
-                    WriteData(writer, field.Value, tag)
+                    WriteData(writer, field.Value, tag.GetString()!!)
                 }
                 default: field.WriteTo(writer)
             }
@@ -156,23 +156,17 @@ public shared class EventOrderGolden {
         return document.RootElement.Clone()
     }
 
-    private func WriteData(writer Utf8JsonWriter, data JsonElement, tag JsonElement) {
+    private func WriteData(writer Utf8JsonWriter, data JsonElement, tag string) {
         if data.ValueKind != JsonValueKind.Object {
             data.WriteTo(writer)
             return
         }
         writer.WriteStartObject()
         for field in data.EnumerateObject() {
+            if IsCorrelationField(tag, field.Name) { continue }
             switch field.Name {
-                case "id", "timestamp", "agentId", "sessionId", "messageId", "originatingMessageId",
-                     "runId", "turnId", "reasoningId", "toolCallId", "parentToolCallId", "providerCallId",
-                     "requestId", "runtimeInstanceId", "ownerNativeSessionId": {}
-                case "apiCallId": {
-                    if !tag.ValueEquals("assistant.message") && !tag.ValueEquals("assistant.reasoning") &&
-                       !tag.ValueEquals("assistant.usage") { field.WriteTo(writer) }
-                }
                 case "toolRequests": {
-                    if tag.ValueEquals("assistant.message") && field.Value.ValueKind == JsonValueKind.Array {
+                    if tag == "assistant.message" && field.Value.ValueKind == JsonValueKind.Array {
                         writer.WritePropertyName("toolRequests")
                         WriteToolRequests(writer, field.Value)
                     } else {
@@ -180,7 +174,7 @@ public shared class EventOrderGolden {
                     }
                 }
                 case "usage": {
-                    if tag.ValueEquals("session.usage_record") && field.Value.ValueKind == JsonValueKind.Object {
+                    if tag == "session.usage_record" && field.Value.ValueKind == JsonValueKind.Object {
                         writer.WritePropertyName("usage")
                         WriteUsageRecord(writer, field.Value)
                     } else {
@@ -191,6 +185,48 @@ public shared class EventOrderGolden {
             }
         }
         writer.WriteEndObject()
+    }
+
+    private func IsCorrelationField(tag string, name string) bool {
+        return switch tag {
+            case "assistant.message": name == "messageId" || name == "originatingMessageId" ||
+                name == "apiCallId" || name == "turnId" || name == "requestId"
+            case "assistant.reasoning": name == "reasoningId" || name == "turnId" || name == "apiCallId"
+            case "assistant.reasoning_delta": name == "reasoningId"
+            case "assistant.usage": name == "apiCallId" || name == "providerCallId"
+            case "assistant.message_start", "session.remote_send": name == "messageId"
+            case "assistant.message_delta": name == "messageId" || name == "parentToolCallId"
+            case "user.message": name == "messageId" || name == "turnId"
+            case "assistant.turn_start", "assistant.turn_retry", "assistant.model_routed", "model.call_finished": name == "turnId"
+            case "assistant.turn_end", "model.call_start": name == "turnId" || name == "parentToolCallId"
+            case "session.warning", "session.run_started", "session.run_ended": name == "originatingMessageId"
+            case "session.error": name == "originatingMessageId" || name == "providerCallId"
+            case "session.start": name == "sessionId" || name == "runtimeInstanceId"
+            case "session.journal_link": name == "sessionId"
+            case "session.resume", "session.shutdown", "session.holder_registered": name == "runtimeInstanceId"
+            case "tool.execution_start": name == "toolCallId" || name == "turnId" || name == "ownerNativeSessionId"
+            case "tool.execution_complete":
+                name == "toolCallId" || name == "turnId" || name == "ownerNativeSessionId" || name == "parentToolCallId"
+            case "assistant.tool_call_delta", "tool.user_requested", "tool.shell_output", "tool.execution_progress",
+                 "session.completion_checks", "session.completion_check_started", "program.execution",
+                 "session.context_message", "subagent.completed", "subagent.failed": name == "toolCallId"
+            case "subagent.started": name == "toolCallId" || name == "agentId"
+            case "session.decision_record": name == "toolCallId" || name == "turnId"
+            case "hook.start", "hook.end": name == "parentToolCallId"
+            case "external_tool.requested": name == "requestId" || name == "sessionId" || name == "toolCallId"
+            case "attention.opened": name == "requestId" || name == "toolCallId" || name == "agentId"
+            case "elicitation.requested", "human_response.recorded", "permission.completed", "user_input.requested":
+                name == "requestId" || name == "toolCallId"
+            case "external_tool.completed", "ui.ephemeral_query", "session.autopilot_stopped", "permission.requested",
+                 "user_input.completed", "elicitation.completed", "exit_plan_mode.requested", "exit_plan_mode.completed",
+                 "attention.closed", "sampling.requested", "sampling.completed", "mcp.oauth_required", "mcp.oauth_completed",
+                 "mcp.oauth_recovery_completed", "mcp.headers_refresh_required", "mcp.headers_refresh_completed",
+                 "command.queued", "command.execute", "command.completed": name == "requestId"
+            case "workflow.run_updated", "workflow.run_started", "workflow.run_settled": name == "runId"
+            case "session.autopilot_objective_changed", "session.schedule_created",
+                 "session.schedule_cancelled", "session.schedule_rearmed": name == "id"
+            default: false
+        }
     }
 
     private func WriteUsageRecord(writer Utf8JsonWriter, usage JsonElement) {

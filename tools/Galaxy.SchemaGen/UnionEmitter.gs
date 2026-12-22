@@ -9,7 +9,7 @@ import System.Text.Json
 internal partial class WireEmitter {
     private func KindUnion(root JsonElement, name string, site JsonElement, anchor JsonElement?) bool {
         if let choice = FindKindUnion(site, anchor) {
-            Union(root, name, choice.Cases, nil, caseAnchor: choice.Anchor)
+            Union(root, name, choice.Cases, nil, caseAnchor: choice.Anchor, closedTypeUnion: choice.ClosedType)
             return true
         }
         return false
@@ -25,14 +25,16 @@ internal partial class WireEmitter {
             return nil
         }
         let cases = SortedDictionary[string, JsonElement](StringComparer.Ordinal)
+        let closedType = Text(schema, "x-discriminator") == "type"
+        let key = if closedType { "type" } else { "kind" }
         for arm in alternatives.EnumerateArray() {
             let branch = ObjectShape(references, arm, anchor, opaqueRaw: true)
-            let tag = WireLiteral(branch.Fields["kind"], branch.Anchors.GetValueOrDefault("kind")).Value
+            let tag = WireLiteral(branch.Fields[key], branch.Anchors.GetValueOrDefault(key)).Value
             if tag == nil || !cases.TryAdd(tag, arm) {
                 throw InvalidDataException("A discriminator outside the schema authoring profile reached code generation.")
             }
         }
-        return KindUnionSite(anchor, cases)
+        return KindUnionSite(anchor, cases, closedType)
     }
 
     internal func Events(root JsonElement, catalog EventCatalog) {
@@ -134,7 +136,7 @@ internal partial class WireEmitter {
                 }
                 pending.Push((target, anchor, path))
             }
-            if publicEvent && FindKindUnion(schema, anchor) != nil {
+            if publicEvent && FindKindUnion(schema, anchor) is KindUnionSite { ClosedType: false } {
                 throw InvalidDataException("Event '$tag' payload at '$path' uses a kind-discriminated union, which event builders do not support.")
             }
             let properties = Field(schema, "properties")
@@ -158,12 +160,13 @@ internal partial class WireEmitter {
         root JsonElement, name string, cases SortedDictionary[string, JsonElement], envelopeShape ObjectShape?,
         caseAnchor JsonElement? = nil,
         dataAnchors Dictionary[string, JsonElement?]? = nil, rawPayloads HashSet[string]? = nil,
-        variantFields Dictionary[string, EventVariantEnvelope]? = nil, catalog EventCatalog? = nil
+        variantFields Dictionary[string, EventVariantEnvelope]? = nil, catalog EventCatalog? = nil,
+        closedTypeUnion bool = false
     ) {
-        Reserve("Unknown$name")
+        if !closedTypeUnion { Reserve("Unknown$name") }
         Reserve(name + "Converter")
         let events = envelopeShape != nil
-        let key = if events { "Type" } else { "Kind" }
+        let key = if events || closedTypeUnion { "Type" } else { "Kind" }
         let arg = if events { "envelope SessionEventEnvelope" } else { "kind string" }
         let variants = SortedDictionary[string, string](StringComparer.Ordinal)
         let payloads = Dictionary[string, string](StringComparer.Ordinal)
@@ -253,8 +256,22 @@ internal partial class WireEmitter {
             }
             source.Line("            case unknown is Unknown$name: Unknown$name(nextEnvelope, cloned, if unknown.RawElement.ValueKind == JsonValueKind.Object { ContractWire.ReplacePropertyRaw(unknown.RawElement, \"data\", cloned) } else { JsonSerializer.SerializeToElement(nextEnvelope, $context.Default.SessionEventEnvelope) })\n        }\n    }")
         } else {
-            source.Line("    public let Kind string")
-            source.Line("    internal init($arg) { Kind = kind }")
+            source.Line("    public let $key string")
+            source.Line("    internal init($arg) { $key = kind }")
+            if closedTypeUnion {
+                let tags = string.Join(" or ", variants.Keys.Select(Quote))
+                source.Line("    shared {")
+                source.Line("        public func IsKnownType(tag string) bool -> tag is $tags")
+                source.Line("    }")
+            }
+            if closedTypeUnion && context == "SessionEventsJsonContext" {
+                let _ = AssignmentUnions.Add(name)
+                source.Line("    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? -> switch this {")
+                for _, variant in variants {
+                    source.Line("        case item is $variant: item.Data.ValidateRequiredAssigned(path, visited)")
+                }
+                source.Line("    }")
+            }
         }
         source.Line("}\n")
         for tag, variant in variants {
@@ -287,12 +304,12 @@ internal partial class WireEmitter {
                 source.Line("    public init(data $dataType) : base(${Quote(tag)}) { Data = $assignment }\n}\n")
             }
         }
-        source.Line("public class Unknown$name : $name {")
+        if !closedTypeUnion { source.Line("public class Unknown$name : $name {") }
         if events {
             source.Line("    public let RawElement JsonElement")
             source.Line("    public init($arg, rawData JsonElement) : base(envelope, envelope.Type, rawData, true) { RawElement = default(JsonElement) }")
             source.Line("    public init($arg, rawData JsonElement, rawElement JsonElement) : base(envelope, envelope.Type, rawData, true) { RawElement = if rawElement.ValueKind == JsonValueKind.Undefined { rawElement } else { rawElement.Clone() } }\n}\n")
-        } else {
+        } else if !closedTypeUnion {
             source.Line("    public let RawData JsonElement")
             source.Line("    public init($arg, rawData JsonElement) : base(kind) { RawData = rawData.Clone() }\n}\n")
         }
@@ -322,13 +339,16 @@ internal partial class WireEmitter {
             source.Line("        let tag = envelope.Type")
             source.Line("        if raw.ValueKind == JsonValueKind.Undefined { throw JsonException(\"Missing event data.\") }")
         } else {
+            let wireKey = if closedTypeUnion { "type" } else { "kind" }
             source.Line("        let raw = JsonElement.ParseValue(ref reader)")
-            source.Line("        if raw.ValueKind != JsonValueKind.Object || !raw.TryGetProperty(\"kind\", out let kind) || kind.ValueKind != JsonValueKind.String {")
-            source.Line("            throw JsonException(\"Missing kind.\")\n        }")
+            source.Line("        if raw.ValueKind != JsonValueKind.Object || !raw.TryGetProperty(\"$wireKey\", out let kind) || kind.ValueKind != JsonValueKind.String {")
+            source.Line("            throw JsonException(\"Missing $wireKey.\")\n        }")
             source.Line("        let tag = kind.GetString()!!")
         }
         source.Line("        if string.IsNullOrEmpty(tag) { throw JsonException(\"Missing $key discriminator.\") }")
-        let fallback = if events { "Unknown$name(envelope, raw, rawRecord)" } else { "Unknown$name(tag, raw)" }
+        let fallback = if events { "Unknown$name(envelope, raw, rawRecord)" }
+                       else if closedTypeUnion { "throw JsonException(\"Unknown type discriminator.\")" }
+                       else { "Unknown$name(tag, raw)" }
         if variants.Count > 0 {
             source.Line("        return switch tag {")
             for tag, variant in variants {
@@ -352,7 +372,15 @@ internal partial class WireEmitter {
                     }
                 } else { "" }
                 let suffix = if events { ", raw" } else { "" }
-                source.Line("            case ${Quote(tag)}: $variant($prefix$data$extras$fields$suffix)")
+                let forbidden = if closedTypeUnion {
+                    ForbiddenRequiredMembers(ResolveSchema(references, cases[tag], caseAnchor))
+                } else { nil }
+                if forbidden != nil {
+                    let present = string.Join(" && ", forbidden.Select(member -> "raw.TryGetProperty(${Quote(member)}, out _)"))
+                    source.Line("            case ${Quote(tag)}: if $present { throw JsonException(\"Mutually exclusive members.\") } else { $variant($data) }")
+                } else {
+                    source.Line("            case ${Quote(tag)}: $variant($prefix$data$extras$fields$suffix)")
+                }
             }
             source.Line("            default: $fallback\n        }")
         } else {
@@ -427,9 +455,11 @@ internal partial class WireEmitter {
         } else {
             source.Line("        switch value {")
             for tag, variant in variants {
-                source.Line("            case item is $variant { ContractWire.WriteFlatUnion(writer, ${Quote(tag)}, item.Data, $context.Default.${payloads[tag]}) }")
+                let field = if closedTypeUnion { ", \"type\"" } else { "" }
+                source.Line("            case item is $variant { ContractWire.WriteFlatUnion(writer, ${Quote(tag)}, item.Data, $context.Default.${payloads[tag]}$field) }")
             }
-            source.Line("            case unknown is Unknown$name { writer.WriteRawValue(unknown.RawData.GetRawText()) }\n        }")
+            if !closedTypeUnion { source.Line("            case unknown is Unknown$name { writer.WriteRawValue(unknown.RawData.GetRawText()) }") }
+            source.Line("        }")
         }
         source.Line("    }")
         if (variantFields?.Count ?? 0) > 0 {
@@ -456,7 +486,7 @@ internal partial class WireEmitter {
 }
 
 internal data class EventVariantEnvelope(Named ObjectShape, PreserveExtras bool)
-internal data class KindUnionSite(Anchor JsonElement?, Cases SortedDictionary[string, JsonElement])
+internal data class KindUnionSite(Anchor JsonElement?, Cases SortedDictionary[string, JsonElement], ClosedType bool)
 
 func ResolveDiscriminator(references ApiReferences, common ObjectShape, branch ObjectShape, name string) StringLiteralResolution {
     let sites = DiscriminatorSites(name, common).Concat(DiscriminatorSites(name, branch))

@@ -57,6 +57,54 @@ public partial class AssistantIdleData {
     }
 }
 
+public partial class AssistantMessageData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasMessageId {
+            return "Missing required field '" + path + "." + "messageId" + "'."
+        }
+        if MessageId == nil {
+            return "Missing required field '" + path + "." + "messageId" + "'."
+        }
+        if !_hasContent {
+            return "Missing required field '" + path + "." + "content" + "'."
+        }
+        if Content == nil {
+            return "Missing required field '" + path + "." + "content" + "'."
+        }
+        if let nested0 = ToolRequests {
+            var index0 = 0
+            for item0 in nested0 {
+                if item0 == nil { return "Missing required object at '" + path + "." + "toolRequests" + "[" + index0.ToString(CultureInfo.InvariantCulture) + "]" + "'." }
+                if let err = item0.ValidateRequiredAssigned(path + "." + "toolRequests" + "[" + index0.ToString(CultureInfo.InvariantCulture) + "]", visited) { return err }
+                index0++
+            }
+        }
+        return nil
+    }
+}
+
+public partial class AssistantToolRequest {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasToolCallId {
+            return "Missing required field '" + path + "." + "toolCallId" + "'."
+        }
+        if ToolCallId == nil {
+            return "Missing required field '" + path + "." + "toolCallId" + "'."
+        }
+        if !_hasName {
+            return "Missing required field '" + path + "." + "name" + "'."
+        }
+        if Name == nil {
+            return "Missing required field '" + path + "." + "name" + "'."
+        }
+        return nil
+    }
+}
+
 public partial class AssistantTurnEndData {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
@@ -80,6 +128,264 @@ public partial class AssistantTurnStartData {
         }
         if TurnId == nil {
             return "Missing required field '" + path + "." + "turnId" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class MessageAttachmentBlobData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasType {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if Type == nil {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class MessageAttachmentDirectoryData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasType {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if Type == nil {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class MessageAttachmentExtensionContextData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasType {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if Type == nil {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class MessageAttachmentFileData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasType {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if Type == nil {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class MessageAttachmentGithubActionsJobData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasType {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if Type == nil {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class MessageAttachmentGithubCommitData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasType {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if Type == nil {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class MessageAttachmentGithubFileData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasType {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if Type == nil {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class MessageAttachmentGithubFileDiffData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasType {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if Type == nil {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class MessageAttachmentGithubReferenceData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasType {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if Type == nil {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class MessageAttachmentGithubReleaseData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasType {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if Type == nil {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class MessageAttachmentGithubRepositoryData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasType {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if Type == nil {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class MessageAttachmentGithubSnippetData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasType {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if Type == nil {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class MessageAttachmentGithubTreeComparisonData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasType {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if Type == nil {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class MessageAttachmentGithubUrlData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasType {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if Type == nil {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class MessageAttachmentSelectionData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasType {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if Type == nil {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class MessageAttachmentSessionReferenceData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasType {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if Type == nil {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class MessageCodeContext {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        return nil
+    }
+}
+
+public partial class MessageResponsesReasoning {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasModel {
+            return "Missing required field '" + path + "." + "model" + "'."
+        }
+        if Model == nil {
+            return "Missing required field '" + path + "." + "model" + "'."
+        }
+        if !_hasInitialEffort {
+            return "Missing required field '" + path + "." + "initialEffort" + "'."
+        }
+        if InitialEffort == nil {
+            return "Missing required field '" + path + "." + "initialEffort" + "'."
+        }
+        if !_hasEffort {
+            return "Missing required field '" + path + "." + "effort" + "'."
+        }
+        if Effort == nil {
+            return "Missing required field '" + path + "." + "effort" + "'."
         }
         return nil
     }
@@ -398,6 +704,65 @@ public partial class SessionWarningData {
     }
 }
 
+public partial class SystemMessageData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasContent {
+            return "Missing required field '" + path + "." + "content" + "'."
+        }
+        if Content == nil {
+            return "Missing required field '" + path + "." + "content" + "'."
+        }
+        if !_hasRole {
+            return "Missing required field '" + path + "." + "role" + "'."
+        }
+        if Role == nil {
+            return "Missing required field '" + path + "." + "role" + "'."
+        }
+        if let nested0 = Metadata {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "metadata", visited) { return err }
+        }
+        return nil
+    }
+}
+
+public partial class SystemMessageMetadata {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        return nil
+    }
+}
+
+public partial class UserMessageData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasContent {
+            return "Missing required field '" + path + "." + "content" + "'."
+        }
+        if Content == nil {
+            return "Missing required field '" + path + "." + "content" + "'."
+        }
+        if let nested0 = Attachments {
+            var index0 = 0
+            for item0 in nested0 {
+                if item0 == nil { return "Missing required object at '" + path + "." + "attachments" + "[" + index0.ToString(CultureInfo.InvariantCulture) + "]" + "'." }
+                if let err = item0.ValidateRequiredAssigned(path + "." + "attachments" + "[" + index0.ToString(CultureInfo.InvariantCulture) + "]", visited) { return err }
+                index0++
+            }
+        }
+        if let nested0 = ResponsesReasoning {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "responsesReasoning", visited) { return err }
+        }
+        if let nested0 = CodeContext {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "codeContext", visited) { return err }
+        }
+        return nil
+    }
+}
+
 public partial class WorkingDirectoryContext {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
@@ -489,6 +854,1028 @@ public partial class AgentMetricBuilder {
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AgentMetric)
         return ContractWire.Read(raw, SessionEventsJsonContext.Default.AgentMetric)
+    }
+}
+
+public partial class AssistantToolRequestBuilder {
+    private var hasToolCallId bool = false
+    private var hasName bool = false
+    private let data AssistantToolRequest = AssistantToolRequest()
+
+    public init() { }
+
+    public init($toolCallId string, $name string) {
+        let _ = WithToolCallId($toolCallId)
+        let _ = WithName($name)
+    }
+
+    public func WithToolCallId(value string) AssistantToolRequestBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.ToolCallId = value
+        hasToolCallId = true
+        return this
+    }
+
+    public func WithName(value string) AssistantToolRequestBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Name = value
+        hasName = true
+        return this
+    }
+
+    public func WithToolTitle(value string?) AssistantToolRequestBuilder {
+        data.ToolTitle = value
+        return this
+    }
+
+    public func WithIntentionSummary(value string?) AssistantToolRequestBuilder {
+        data.IntentionSummary = value
+        return this
+    }
+
+    public func WithMcpServerName(value string?) AssistantToolRequestBuilder {
+        data.McpServerName = value
+        return this
+    }
+
+    public func WithMcpServerDisplayName(value string?) AssistantToolRequestBuilder {
+        data.McpServerDisplayName = value
+        return this
+    }
+
+    public func WithMcpToolName(value string?) AssistantToolRequestBuilder {
+        data.McpToolName = value
+        return this
+    }
+
+    public func WithArguments(value JsonElement) AssistantToolRequestBuilder {
+        data.Arguments = value.Clone()
+        return this
+    }
+
+    public func WithType(value string?) AssistantToolRequestBuilder {
+        data.Type = value
+        return this
+    }
+
+    public func WithCaller(value JsonElement) AssistantToolRequestBuilder {
+        data.Caller = value.Clone()
+        return this
+    }
+
+    public func Build() AssistantToolRequest {
+        if !hasToolCallId {
+            throw InvalidOperationException("Missing required field '" + "toolCallId" + "' on '" + "AssistantToolRequest" + "'.")
+        }
+        if !hasName {
+            throw InvalidOperationException("Missing required field '" + "name" + "' on '" + "AssistantToolRequest" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("AssistantToolRequest", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantToolRequest)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.AssistantToolRequest)
+    }
+}
+
+public partial class MessageAttachmentBlobDataBuilder {
+    private var hasType bool = false
+    private let data MessageAttachmentBlobData = MessageAttachmentBlobData()
+
+    public init() { }
+
+    public init($type string) {
+        let _ = WithType($type)
+    }
+
+    public func WithType(value string) MessageAttachmentBlobDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Type = value
+        hasType = true
+        return this
+    }
+
+    public func WithDisplayName(value string?) MessageAttachmentBlobDataBuilder {
+        data.DisplayName = value
+        return this
+    }
+
+    public func WithData(value string?) MessageAttachmentBlobDataBuilder {
+        data.Data = value
+        return this
+    }
+
+    public func WithAssetId(value string?) MessageAttachmentBlobDataBuilder {
+        data.AssetId = value
+        return this
+    }
+
+    public func WithMimeType(value string?) MessageAttachmentBlobDataBuilder {
+        data.MimeType = value
+        return this
+    }
+
+    public func WithOmittedReason(value string?) MessageAttachmentBlobDataBuilder {
+        data.OmittedReason = value
+        return this
+    }
+
+    public func WithByteLength(value int64?) MessageAttachmentBlobDataBuilder {
+        data.ByteLength = value
+        return this
+    }
+
+    public func Build() MessageAttachmentBlobData {
+        if !hasType {
+            throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentBlobData" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentBlobData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentBlobData)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentBlobData)
+    }
+}
+
+public partial class MessageAttachmentDirectoryDataBuilder {
+    private var hasType bool = false
+    private let data MessageAttachmentDirectoryData = MessageAttachmentDirectoryData()
+
+    public init() { }
+
+    public init($type string) {
+        let _ = WithType($type)
+    }
+
+    public func WithType(value string) MessageAttachmentDirectoryDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Type = value
+        hasType = true
+        return this
+    }
+
+    public func WithPath(value string?) MessageAttachmentDirectoryDataBuilder {
+        data.Path = value
+        return this
+    }
+
+    public func WithTaggedFilesEntry(value string?) MessageAttachmentDirectoryDataBuilder {
+        data.TaggedFilesEntry = value
+        return this
+    }
+
+    public func WithAssetId(value string?) MessageAttachmentDirectoryDataBuilder {
+        data.AssetId = value
+        return this
+    }
+
+    public func Build() MessageAttachmentDirectoryData {
+        if !hasType {
+            throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentDirectoryData" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentDirectoryData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentDirectoryData)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentDirectoryData)
+    }
+}
+
+public partial class MessageAttachmentExtensionContextDataBuilder {
+    private var hasType bool = false
+    private let data MessageAttachmentExtensionContextData = MessageAttachmentExtensionContextData()
+
+    public init() { }
+
+    public init($type string) {
+        let _ = WithType($type)
+    }
+
+    public func WithType(value string) MessageAttachmentExtensionContextDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Type = value
+        hasType = true
+        return this
+    }
+
+    public func WithExtensionId(value string?) MessageAttachmentExtensionContextDataBuilder {
+        data.ExtensionId = value
+        return this
+    }
+
+    public func WithCanvasId(value string?) MessageAttachmentExtensionContextDataBuilder {
+        data.CanvasId = value
+        return this
+    }
+
+    public func WithInstanceId(value string?) MessageAttachmentExtensionContextDataBuilder {
+        data.InstanceId = value
+        return this
+    }
+
+    public func WithTitle(value string?) MessageAttachmentExtensionContextDataBuilder {
+        data.Title = value
+        return this
+    }
+
+    public func WithCapturedAt(value string?) MessageAttachmentExtensionContextDataBuilder {
+        data.CapturedAt = value
+        return this
+    }
+
+    public func WithOmittedReason(value string?) MessageAttachmentExtensionContextDataBuilder {
+        data.OmittedReason = value
+        return this
+    }
+
+    public func WithPayload(value JsonElement) MessageAttachmentExtensionContextDataBuilder {
+        data.Payload = value.Clone()
+        return this
+    }
+
+    public func Build() MessageAttachmentExtensionContextData {
+        if !hasType {
+            throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentExtensionContextData" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentExtensionContextData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentExtensionContextData)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentExtensionContextData)
+    }
+}
+
+public partial class MessageAttachmentFileDataBuilder {
+    private var hasType bool = false
+    private let data MessageAttachmentFileData = MessageAttachmentFileData()
+
+    public init() { }
+
+    public init($type string) {
+        let _ = WithType($type)
+    }
+
+    public func WithType(value string) MessageAttachmentFileDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Type = value
+        hasType = true
+        return this
+    }
+
+    public func WithPath(value string?) MessageAttachmentFileDataBuilder {
+        data.Path = value
+        return this
+    }
+
+    public func WithDisplayName(value string?) MessageAttachmentFileDataBuilder {
+        data.DisplayName = value
+        return this
+    }
+
+    public func WithTaggedFilesEntry(value string?) MessageAttachmentFileDataBuilder {
+        data.TaggedFilesEntry = value
+        return this
+    }
+
+    public func WithAssetId(value string?) MessageAttachmentFileDataBuilder {
+        data.AssetId = value
+        return this
+    }
+
+    public func WithMimeType(value string?) MessageAttachmentFileDataBuilder {
+        data.MimeType = value
+        return this
+    }
+
+    public func WithOmittedReason(value string?) MessageAttachmentFileDataBuilder {
+        data.OmittedReason = value
+        return this
+    }
+
+    public func WithByteLength(value int64?) MessageAttachmentFileDataBuilder {
+        data.ByteLength = value
+        return this
+    }
+
+    public func Build() MessageAttachmentFileData {
+        if !hasType {
+            throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentFileData" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentFileData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentFileData)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentFileData)
+    }
+}
+
+public partial class MessageAttachmentGithubActionsJobDataBuilder {
+    private var hasType bool = false
+    private let data MessageAttachmentGithubActionsJobData = MessageAttachmentGithubActionsJobData()
+
+    public init() { }
+
+    public init($type string) {
+        let _ = WithType($type)
+    }
+
+    public func WithType(value string) MessageAttachmentGithubActionsJobDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Type = value
+        hasType = true
+        return this
+    }
+
+    public func WithOwner(value string?) MessageAttachmentGithubActionsJobDataBuilder {
+        data.Owner = value
+        return this
+    }
+
+    public func WithRepo(value string?) MessageAttachmentGithubActionsJobDataBuilder {
+        data.Repo = value
+        return this
+    }
+
+    public func WithJobName(value string?) MessageAttachmentGithubActionsJobDataBuilder {
+        data.JobName = value
+        return this
+    }
+
+    public func WithWorkflowName(value string?) MessageAttachmentGithubActionsJobDataBuilder {
+        data.WorkflowName = value
+        return this
+    }
+
+    public func WithConclusion(value string?) MessageAttachmentGithubActionsJobDataBuilder {
+        data.Conclusion = value
+        return this
+    }
+
+    public func WithUrl(value string?) MessageAttachmentGithubActionsJobDataBuilder {
+        data.Url = value
+        return this
+    }
+
+    public func Build() MessageAttachmentGithubActionsJobData {
+        if !hasType {
+            throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentGithubActionsJobData" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubActionsJobData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentGithubActionsJobData)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubActionsJobData)
+    }
+}
+
+public partial class MessageAttachmentGithubCommitDataBuilder {
+    private var hasType bool = false
+    private let data MessageAttachmentGithubCommitData = MessageAttachmentGithubCommitData()
+
+    public init() { }
+
+    public init($type string) {
+        let _ = WithType($type)
+    }
+
+    public func WithType(value string) MessageAttachmentGithubCommitDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Type = value
+        hasType = true
+        return this
+    }
+
+    public func WithOwner(value string?) MessageAttachmentGithubCommitDataBuilder {
+        data.Owner = value
+        return this
+    }
+
+    public func WithRepo(value string?) MessageAttachmentGithubCommitDataBuilder {
+        data.Repo = value
+        return this
+    }
+
+    public func WithOid(value string?) MessageAttachmentGithubCommitDataBuilder {
+        data.Oid = value
+        return this
+    }
+
+    public func WithMessage(value string?) MessageAttachmentGithubCommitDataBuilder {
+        data.Message = value
+        return this
+    }
+
+    public func WithUrl(value string?) MessageAttachmentGithubCommitDataBuilder {
+        data.Url = value
+        return this
+    }
+
+    public func Build() MessageAttachmentGithubCommitData {
+        if !hasType {
+            throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentGithubCommitData" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubCommitData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentGithubCommitData)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubCommitData)
+    }
+}
+
+public partial class MessageAttachmentGithubFileDataBuilder {
+    private var hasType bool = false
+    private let data MessageAttachmentGithubFileData = MessageAttachmentGithubFileData()
+
+    public init() { }
+
+    public init($type string) {
+        let _ = WithType($type)
+    }
+
+    public func WithType(value string) MessageAttachmentGithubFileDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Type = value
+        hasType = true
+        return this
+    }
+
+    public func WithOwner(value string?) MessageAttachmentGithubFileDataBuilder {
+        data.Owner = value
+        return this
+    }
+
+    public func WithRepo(value string?) MessageAttachmentGithubFileDataBuilder {
+        data.Repo = value
+        return this
+    }
+
+    public func WithPath(value string?) MessageAttachmentGithubFileDataBuilder {
+        data.Path = value
+        return this
+    }
+
+    public func WithRef(value string?) MessageAttachmentGithubFileDataBuilder {
+        data.Ref = value
+        return this
+    }
+
+    public func WithUrl(value string?) MessageAttachmentGithubFileDataBuilder {
+        data.Url = value
+        return this
+    }
+
+    public func Build() MessageAttachmentGithubFileData {
+        if !hasType {
+            throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentGithubFileData" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubFileData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentGithubFileData)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubFileData)
+    }
+}
+
+public partial class MessageAttachmentGithubFileDiffDataBuilder {
+    private var hasType bool = false
+    private let data MessageAttachmentGithubFileDiffData = MessageAttachmentGithubFileDiffData()
+
+    public init() { }
+
+    public init($type string) {
+        let _ = WithType($type)
+    }
+
+    public func WithType(value string) MessageAttachmentGithubFileDiffDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Type = value
+        hasType = true
+        return this
+    }
+
+    public func WithBase(value JsonElement) MessageAttachmentGithubFileDiffDataBuilder {
+        data.Base = value.Clone()
+        return this
+    }
+
+    public func WithHead(value JsonElement) MessageAttachmentGithubFileDiffDataBuilder {
+        data.Head = value.Clone()
+        return this
+    }
+
+    public func WithUrl(value string?) MessageAttachmentGithubFileDiffDataBuilder {
+        data.Url = value
+        return this
+    }
+
+    public func Build() MessageAttachmentGithubFileDiffData {
+        if !hasType {
+            throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentGithubFileDiffData" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubFileDiffData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentGithubFileDiffData)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubFileDiffData)
+    }
+}
+
+public partial class MessageAttachmentGithubReferenceDataBuilder {
+    private var hasType bool = false
+    private let data MessageAttachmentGithubReferenceData = MessageAttachmentGithubReferenceData()
+
+    public init() { }
+
+    public init($type string) {
+        let _ = WithType($type)
+    }
+
+    public func WithType(value string) MessageAttachmentGithubReferenceDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Type = value
+        hasType = true
+        return this
+    }
+
+    public func WithTitle(value string?) MessageAttachmentGithubReferenceDataBuilder {
+        data.Title = value
+        return this
+    }
+
+    public func WithReferenceType(value string?) MessageAttachmentGithubReferenceDataBuilder {
+        data.ReferenceType = value
+        return this
+    }
+
+    public func WithState(value string?) MessageAttachmentGithubReferenceDataBuilder {
+        data.State = value
+        return this
+    }
+
+    public func WithUrl(value string?) MessageAttachmentGithubReferenceDataBuilder {
+        data.Url = value
+        return this
+    }
+
+    public func WithNumber(value int64?) MessageAttachmentGithubReferenceDataBuilder {
+        data.Number = value
+        return this
+    }
+
+    public func Build() MessageAttachmentGithubReferenceData {
+        if !hasType {
+            throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentGithubReferenceData" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubReferenceData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentGithubReferenceData)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubReferenceData)
+    }
+}
+
+public partial class MessageAttachmentGithubReleaseDataBuilder {
+    private var hasType bool = false
+    private let data MessageAttachmentGithubReleaseData = MessageAttachmentGithubReleaseData()
+
+    public init() { }
+
+    public init($type string) {
+        let _ = WithType($type)
+    }
+
+    public func WithType(value string) MessageAttachmentGithubReleaseDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Type = value
+        hasType = true
+        return this
+    }
+
+    public func WithOwner(value string?) MessageAttachmentGithubReleaseDataBuilder {
+        data.Owner = value
+        return this
+    }
+
+    public func WithRepo(value string?) MessageAttachmentGithubReleaseDataBuilder {
+        data.Repo = value
+        return this
+    }
+
+    public func WithName(value string?) MessageAttachmentGithubReleaseDataBuilder {
+        data.Name = value
+        return this
+    }
+
+    public func WithTagName(value string?) MessageAttachmentGithubReleaseDataBuilder {
+        data.TagName = value
+        return this
+    }
+
+    public func WithUrl(value string?) MessageAttachmentGithubReleaseDataBuilder {
+        data.Url = value
+        return this
+    }
+
+    public func Build() MessageAttachmentGithubReleaseData {
+        if !hasType {
+            throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentGithubReleaseData" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubReleaseData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentGithubReleaseData)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubReleaseData)
+    }
+}
+
+public partial class MessageAttachmentGithubRepositoryDataBuilder {
+    private var hasType bool = false
+    private let data MessageAttachmentGithubRepositoryData = MessageAttachmentGithubRepositoryData()
+
+    public init() { }
+
+    public init($type string) {
+        let _ = WithType($type)
+    }
+
+    public func WithType(value string) MessageAttachmentGithubRepositoryDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Type = value
+        hasType = true
+        return this
+    }
+
+    public func WithOwner(value string?) MessageAttachmentGithubRepositoryDataBuilder {
+        data.Owner = value
+        return this
+    }
+
+    public func WithRepo(value string?) MessageAttachmentGithubRepositoryDataBuilder {
+        data.Repo = value
+        return this
+    }
+
+    public func WithRef(value string?) MessageAttachmentGithubRepositoryDataBuilder {
+        data.Ref = value
+        return this
+    }
+
+    public func WithDescription(value string?) MessageAttachmentGithubRepositoryDataBuilder {
+        data.Description = value
+        return this
+    }
+
+    public func WithUrl(value string?) MessageAttachmentGithubRepositoryDataBuilder {
+        data.Url = value
+        return this
+    }
+
+    public func Build() MessageAttachmentGithubRepositoryData {
+        if !hasType {
+            throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentGithubRepositoryData" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubRepositoryData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentGithubRepositoryData)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubRepositoryData)
+    }
+}
+
+public partial class MessageAttachmentGithubSnippetDataBuilder {
+    private var hasType bool = false
+    private let data MessageAttachmentGithubSnippetData = MessageAttachmentGithubSnippetData()
+
+    public init() { }
+
+    public init($type string) {
+        let _ = WithType($type)
+    }
+
+    public func WithType(value string) MessageAttachmentGithubSnippetDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Type = value
+        hasType = true
+        return this
+    }
+
+    public func WithOwner(value string?) MessageAttachmentGithubSnippetDataBuilder {
+        data.Owner = value
+        return this
+    }
+
+    public func WithRepo(value string?) MessageAttachmentGithubSnippetDataBuilder {
+        data.Repo = value
+        return this
+    }
+
+    public func WithPath(value string?) MessageAttachmentGithubSnippetDataBuilder {
+        data.Path = value
+        return this
+    }
+
+    public func WithRef(value string?) MessageAttachmentGithubSnippetDataBuilder {
+        data.Ref = value
+        return this
+    }
+
+    public func WithUrl(value string?) MessageAttachmentGithubSnippetDataBuilder {
+        data.Url = value
+        return this
+    }
+
+    public func WithStartLine(value int64?) MessageAttachmentGithubSnippetDataBuilder {
+        data.StartLine = value
+        return this
+    }
+
+    public func WithEndLine(value int64?) MessageAttachmentGithubSnippetDataBuilder {
+        data.EndLine = value
+        return this
+    }
+
+    public func Build() MessageAttachmentGithubSnippetData {
+        if !hasType {
+            throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentGithubSnippetData" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubSnippetData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentGithubSnippetData)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubSnippetData)
+    }
+}
+
+public partial class MessageAttachmentGithubTreeComparisonDataBuilder {
+    private var hasType bool = false
+    private let data MessageAttachmentGithubTreeComparisonData = MessageAttachmentGithubTreeComparisonData()
+
+    public init() { }
+
+    public init($type string) {
+        let _ = WithType($type)
+    }
+
+    public func WithType(value string) MessageAttachmentGithubTreeComparisonDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Type = value
+        hasType = true
+        return this
+    }
+
+    public func WithBase(value JsonElement) MessageAttachmentGithubTreeComparisonDataBuilder {
+        data.Base = value.Clone()
+        return this
+    }
+
+    public func WithHead(value JsonElement) MessageAttachmentGithubTreeComparisonDataBuilder {
+        data.Head = value.Clone()
+        return this
+    }
+
+    public func WithUrl(value string?) MessageAttachmentGithubTreeComparisonDataBuilder {
+        data.Url = value
+        return this
+    }
+
+    public func Build() MessageAttachmentGithubTreeComparisonData {
+        if !hasType {
+            throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentGithubTreeComparisonData" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubTreeComparisonData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentGithubTreeComparisonData)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubTreeComparisonData)
+    }
+}
+
+public partial class MessageAttachmentGithubUrlDataBuilder {
+    private var hasType bool = false
+    private let data MessageAttachmentGithubUrlData = MessageAttachmentGithubUrlData()
+
+    public init() { }
+
+    public init($type string) {
+        let _ = WithType($type)
+    }
+
+    public func WithType(value string) MessageAttachmentGithubUrlDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Type = value
+        hasType = true
+        return this
+    }
+
+    public func WithUrl(value string?) MessageAttachmentGithubUrlDataBuilder {
+        data.Url = value
+        return this
+    }
+
+    public func Build() MessageAttachmentGithubUrlData {
+        if !hasType {
+            throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentGithubUrlData" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentGithubUrlData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentGithubUrlData)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubUrlData)
+    }
+}
+
+public partial class MessageAttachmentSelectionDataBuilder {
+    private var hasType bool = false
+    private let data MessageAttachmentSelectionData = MessageAttachmentSelectionData()
+
+    public init() { }
+
+    public init($type string) {
+        let _ = WithType($type)
+    }
+
+    public func WithType(value string) MessageAttachmentSelectionDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Type = value
+        hasType = true
+        return this
+    }
+
+    public func WithPath(value string?) MessageAttachmentSelectionDataBuilder {
+        data.Path = value
+        return this
+    }
+
+    public func WithText(value string?) MessageAttachmentSelectionDataBuilder {
+        data.Text = value
+        return this
+    }
+
+    public func WithStartLine(value int64?) MessageAttachmentSelectionDataBuilder {
+        data.StartLine = value
+        return this
+    }
+
+    public func WithEndLine(value int64?) MessageAttachmentSelectionDataBuilder {
+        data.EndLine = value
+        return this
+    }
+
+    public func Build() MessageAttachmentSelectionData {
+        if !hasType {
+            throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentSelectionData" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentSelectionData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentSelectionData)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentSelectionData)
+    }
+}
+
+public partial class MessageAttachmentSessionReferenceDataBuilder {
+    private var hasType bool = false
+    private let data MessageAttachmentSessionReferenceData = MessageAttachmentSessionReferenceData()
+
+    public init() { }
+
+    public init($type string) {
+        let _ = WithType($type)
+    }
+
+    public func WithType(value string) MessageAttachmentSessionReferenceDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Type = value
+        hasType = true
+        return this
+    }
+
+    public func WithSessionId(value string?) MessageAttachmentSessionReferenceDataBuilder {
+        data.SessionId = value
+        return this
+    }
+
+    public func WithLabel(value string?) MessageAttachmentSessionReferenceDataBuilder {
+        data.Label = value
+        return this
+    }
+
+    public func Build() MessageAttachmentSessionReferenceData {
+        if !hasType {
+            throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentSessionReferenceData" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("MessageAttachmentSessionReferenceData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageAttachmentSessionReferenceData)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentSessionReferenceData)
+    }
+}
+
+public partial class MessageCodeContextBuilder {
+    private let data MessageCodeContext = MessageCodeContext()
+
+    public init() { }
+
+    public func WithIndexKey(value string?) MessageCodeContextBuilder {
+        data.IndexKey = value
+        return this
+    }
+
+    public func WithProfileKey(value string?) MessageCodeContextBuilder {
+        data.ProfileKey = value
+        return this
+    }
+
+    public func WithDecisionId(value string?) MessageCodeContextBuilder {
+        data.DecisionId = value
+        return this
+    }
+
+    public func WithGeneration(value int64?) MessageCodeContextBuilder {
+        data.Generation = value
+        return this
+    }
+
+    public func WithFirstStage(value JsonElement) MessageCodeContextBuilder {
+        data.FirstStage = value.Clone()
+        return this
+    }
+
+    public func WithAnchors(value JsonElement) MessageCodeContextBuilder {
+        data.Anchors = value.Clone()
+        return this
+    }
+
+    public func WithChunks(value JsonElement) MessageCodeContextBuilder {
+        data.Chunks = value.Clone()
+        return this
+    }
+
+    public func WithTokens(value int64?) MessageCodeContextBuilder {
+        data.Tokens = value
+        return this
+    }
+
+    public func Build() MessageCodeContext {
+        if let missing = data.ValidateRequiredAssigned("MessageCodeContext", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageCodeContext)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageCodeContext)
+    }
+}
+
+public partial class MessageResponsesReasoningBuilder {
+    private var hasModel bool = false
+    private var hasInitialEffort bool = false
+    private var hasEffort bool = false
+    private let data MessageResponsesReasoning = MessageResponsesReasoning()
+
+    public init() { }
+
+    public init($model string, $initialEffort string, $effort string) {
+        let _ = WithModel($model)
+        let _ = WithInitialEffort($initialEffort)
+        let _ = WithEffort($effort)
+    }
+
+    public func WithModel(value string) MessageResponsesReasoningBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Model = value
+        hasModel = true
+        return this
+    }
+
+    public func WithInitialEffort(value string) MessageResponsesReasoningBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.InitialEffort = value
+        hasInitialEffort = true
+        return this
+    }
+
+    public func WithEffort(value string) MessageResponsesReasoningBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Effort = value
+        hasEffort = true
+        return this
+    }
+
+    public func Build() MessageResponsesReasoning {
+        if !hasModel {
+            throw InvalidOperationException("Missing required field '" + "model" + "' on '" + "MessageResponsesReasoning" + "'.")
+        }
+        if !hasInitialEffort {
+            throw InvalidOperationException("Missing required field '" + "initialEffort" + "' on '" + "MessageResponsesReasoning" + "'.")
+        }
+        if !hasEffort {
+            throw InvalidOperationException("Missing required field '" + "effort" + "' on '" + "MessageResponsesReasoning" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("MessageResponsesReasoning", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.MessageResponsesReasoning)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageResponsesReasoning)
     }
 }
 
@@ -746,6 +2133,30 @@ public partial class SessionShutdownCodeChangesBuilder {
     }
 }
 
+public partial class SystemMessageMetadataBuilder {
+    private let data SystemMessageMetadata = SystemMessageMetadata()
+
+    public init() { }
+
+    public func WithPromptVersion(value string?) SystemMessageMetadataBuilder {
+        data.PromptVersion = value
+        return this
+    }
+
+    public func WithVariables(value JsonElement) SystemMessageMetadataBuilder {
+        data.Variables = value.Clone()
+        return this
+    }
+
+    public func Build() SystemMessageMetadata {
+        if let missing = data.ValidateRequiredAssigned("SystemMessageMetadata", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SystemMessageMetadata)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.SystemMessageMetadata)
+    }
+}
+
 public partial class WorkingDirectoryContextBuilder {
     private var hasCwd bool = false
     private let data WorkingDirectoryContext = WorkingDirectoryContext()
@@ -854,6 +2265,174 @@ public partial class AssistantIdleEventBuilder : SessionEventBuilder {
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantIdleData)
         let wireEnvelope = envelope.CopyWithPayload("assistant.idle", raw, "envelope")
         return AssistantIdleEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class AssistantMessageEventBuilder : SessionEventBuilder {
+    private var hasMessageId bool = false
+    private var hasContent bool = false
+    private let data AssistantMessageData = AssistantMessageData()
+
+    public init() : base("assistant.message", false) { }
+
+    public init($messageId string, $content string) : base("assistant.message", false) {
+        let _ = WithMessageId($messageId)
+        let _ = WithContent($content)
+    }
+
+    public func WithMessageId(value string) AssistantMessageEventBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.MessageId = value
+        hasMessageId = true
+        return this
+    }
+
+    public func WithContent(value string) AssistantMessageEventBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Content = value
+        hasContent = true
+        return this
+    }
+
+    public func WithOriginatingMessageId(value string?) AssistantMessageEventBuilder {
+        data.OriginatingMessageId = value
+        return this
+    }
+
+    public func WithModel(value string?) AssistantMessageEventBuilder {
+        data.Model = value
+        return this
+    }
+
+    public func WithProviderId(value string?) AssistantMessageEventBuilder {
+        data.ProviderId = value
+        return this
+    }
+
+    public func WithReasoningText(value string?) AssistantMessageEventBuilder {
+        data.ReasoningText = value
+        return this
+    }
+
+    public func WithEncryptedContent(value string?) AssistantMessageEventBuilder {
+        data.EncryptedContent = value
+        return this
+    }
+
+    public func WithReasoningWireField(value string?) AssistantMessageEventBuilder {
+        data.ReasoningWireField = value
+        return this
+    }
+
+    public func WithPhase(value string?) AssistantMessageEventBuilder {
+        data.Phase = value
+        return this
+    }
+
+    public func WithInteractionId(value string?) AssistantMessageEventBuilder {
+        data.InteractionId = value
+        return this
+    }
+
+    public func WithTurnId(value string?) AssistantMessageEventBuilder {
+        data.TurnId = value
+        return this
+    }
+
+    public func WithApiCallId(value string?) AssistantMessageEventBuilder {
+        data.ApiCallId = value
+        return this
+    }
+
+    public func WithRequestId(value string?) AssistantMessageEventBuilder {
+        data.RequestId = value
+        return this
+    }
+
+    public func WithClientRequestId(value string?) AssistantMessageEventBuilder {
+        data.ClientRequestId = value
+        return this
+    }
+
+    public func WithToolRequests(value List[AssistantToolRequest]?) AssistantMessageEventBuilder {
+        data.ToolRequests = value
+        return this
+    }
+
+    public func WithReasoningOpaque(value string?) AssistantMessageEventBuilder {
+        data.ReasoningOpaque = value
+        return this
+    }
+
+    public func WithReasoningBlocks(value JsonElement) AssistantMessageEventBuilder {
+        data.ReasoningBlocks = value.Clone()
+        return this
+    }
+
+    public func WithServerTools(value JsonElement) AssistantMessageEventBuilder {
+        data.ServerTools = value.Clone()
+        return this
+    }
+
+    public func WithCitations(value JsonElement) AssistantMessageEventBuilder {
+        data.Citations = value.Clone()
+        return this
+    }
+
+    public func WithChunkIndex(value int64?) AssistantMessageEventBuilder {
+        data.ChunkIndex = value
+        return this
+    }
+
+    public func WithChunkCount(value int64?) AssistantMessageEventBuilder {
+        data.ChunkCount = value
+        return this
+    }
+
+    public func WithOutputTokens(value int64?) AssistantMessageEventBuilder {
+        data.OutputTokens = value
+        return this
+    }
+
+    public func WithInterrupted(value bool?) AssistantMessageEventBuilder {
+        data.Interrupted = value
+        return this
+    }
+
+    public func BuildData() AssistantMessageData {
+        if !hasMessageId {
+            throw InvalidOperationException("Missing required field '" + "messageId" + "' on event '" + "assistant.message" + "'.")
+        }
+        if !hasContent {
+            throw InvalidOperationException("Missing required field '" + "content" + "' on event '" + "assistant.message" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "assistant.message" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantMessageData)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.message", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "assistant.message" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.AssistantMessageData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantMessageData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) AssistantMessageEvent {
+        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope.Type != "assistant.message" {
+            throw ArgumentException("Expected envelope type '" + "assistant.message" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantMessageData)
+        let wireEnvelope = envelope.CopyWithPayload("assistant.message", raw, "envelope")
+        return AssistantMessageEvent(wireEnvelope, built, raw)
     }
 
     public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
@@ -1933,6 +3512,237 @@ public partial class SessionWarningEventBuilder : SessionEventBuilder {
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SessionWarningData)
         let wireEnvelope = envelope.CopyWithPayload("session.warning", raw, "envelope")
         return SessionWarningEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class SystemMessageEventBuilder : SessionEventBuilder {
+    private var hasContent bool = false
+    private var hasRole bool = false
+    private let data SystemMessageData = SystemMessageData()
+
+    public init() : base("system.message", false) { }
+
+    public init($content string, $role string) : base("system.message", false) {
+        let _ = WithContent($content)
+        let _ = WithRole($role)
+    }
+
+    public func WithContent(value string) SystemMessageEventBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Content = value
+        hasContent = true
+        return this
+    }
+
+    public func WithName(value string?) SystemMessageEventBuilder {
+        data.Name = value
+        return this
+    }
+
+    public func WithInteractionId(value string?) SystemMessageEventBuilder {
+        data.InteractionId = value
+        return this
+    }
+
+    public func WithRole(value string) SystemMessageEventBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Role = value
+        hasRole = true
+        return this
+    }
+
+    public func WithContentBlocks(value List[JsonElement]?) SystemMessageEventBuilder {
+        data.ContentBlocks = value
+        return this
+    }
+
+    public func WithMetadata(value SystemMessageMetadata?) SystemMessageEventBuilder {
+        data.Metadata = value
+        return this
+    }
+
+    public func WithMetadata(builder SystemMessageMetadataBuilder?) SystemMessageEventBuilder {
+        return WithMetadata(if builder == nil { nil } else { builder.Build() })
+    }
+
+    public func BuildData() SystemMessageData {
+        if !hasContent {
+            throw InvalidOperationException("Missing required field '" + "content" + "' on event '" + "system.message" + "'.")
+        }
+        if !hasRole {
+            throw InvalidOperationException("Missing required field '" + "role" + "' on event '" + "system.message" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "system.message" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SystemMessageData)
+        let validation = SessionEventRecordValidator.ValidatePayload("system.message", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "system.message" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.SystemMessageData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SystemMessageData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) SystemMessageEvent {
+        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope.Type != "system.message" {
+            throw ArgumentException("Expected envelope type '" + "system.message" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.SystemMessageData)
+        let wireEnvelope = envelope.CopyWithPayload("system.message", raw, "envelope")
+        return SystemMessageEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class UserMessageEventBuilder : SessionEventBuilder {
+    private var hasContent bool = false
+    private let data UserMessageData = UserMessageData()
+
+    public init() : base("user.message", false) { }
+
+    public init($content string) : base("user.message", false) {
+        let _ = WithContent($content)
+    }
+
+    public func WithContent(value string) UserMessageEventBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Content = value
+        hasContent = true
+        return this
+    }
+
+    public func WithTransformedContent(value string?) UserMessageEventBuilder {
+        data.TransformedContent = value
+        return this
+    }
+
+    public func WithMessageId(value string?) UserMessageEventBuilder {
+        data.MessageId = value
+        return this
+    }
+
+    public func WithClientTurnId(value string?) UserMessageEventBuilder {
+        data.ClientTurnId = value
+        return this
+    }
+
+    public func WithSource(value string?) UserMessageEventBuilder {
+        data.Source = value
+        return this
+    }
+
+    public func WithInteractionId(value string?) UserMessageEventBuilder {
+        data.InteractionId = value
+        return this
+    }
+
+    public func WithTurnId(value string?) UserMessageEventBuilder {
+        data.TurnId = value
+        return this
+    }
+
+    public func WithParentAgentTaskId(value string?) UserMessageEventBuilder {
+        data.ParentAgentTaskId = value
+        return this
+    }
+
+    public func WithAttachments(value List[MessageAttachment]?) UserMessageEventBuilder {
+        data.Attachments = value
+        return this
+    }
+
+    public func WithSupportedNativeDocumentMimeTypes(value List[string]?) UserMessageEventBuilder {
+        data.SupportedNativeDocumentMimeTypes = value
+        return this
+    }
+
+    public func WithNativeDocumentPathFallbackPaths(value List[string]?) UserMessageEventBuilder {
+        data.NativeDocumentPathFallbackPaths = value
+        return this
+    }
+
+    public func WithCausalDependencies(value List[string]?) UserMessageEventBuilder {
+        data.CausalDependencies = value
+        return this
+    }
+
+    public func WithDelivery(value string?) UserMessageEventBuilder {
+        data.Delivery = value
+        return this
+    }
+
+    public func WithAgentMode(value string?) UserMessageEventBuilder {
+        data.AgentMode = value
+        return this
+    }
+
+    public func WithIsAutopilotContinuation(value bool?) UserMessageEventBuilder {
+        data.IsAutopilotContinuation = value
+        return this
+    }
+
+    public func WithHasSubmittedTask(value bool?) UserMessageEventBuilder {
+        data.HasSubmittedTask = value
+        return this
+    }
+
+    public func WithResponsesReasoning(value MessageResponsesReasoning?) UserMessageEventBuilder {
+        data.ResponsesReasoning = value
+        return this
+    }
+
+    public func WithResponsesReasoning(builder MessageResponsesReasoningBuilder?) UserMessageEventBuilder {
+        return WithResponsesReasoning(if builder == nil { nil } else { builder.Build() })
+    }
+
+    public func WithCodeContext(value MessageCodeContext?) UserMessageEventBuilder {
+        data.CodeContext = value
+        return this
+    }
+
+    public func WithCodeContext(builder MessageCodeContextBuilder?) UserMessageEventBuilder {
+        return WithCodeContext(if builder == nil { nil } else { builder.Build() })
+    }
+
+    public func BuildData() UserMessageData {
+        if !hasContent {
+            throw InvalidOperationException("Missing required field '" + "content" + "' on event '" + "user.message" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "user.message" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.UserMessageData)
+        let validation = SessionEventRecordValidator.ValidatePayload("user.message", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "user.message" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.UserMessageData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.UserMessageData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) UserMessageEvent {
+        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope.Type != "user.message" {
+            throw ArgumentException("Expected envelope type '" + "user.message" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.UserMessageData)
+        let wireEnvelope = envelope.CopyWithPayload("user.message", raw, "envelope")
+        return UserMessageEvent(wireEnvelope, built, raw)
     }
 
     public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)

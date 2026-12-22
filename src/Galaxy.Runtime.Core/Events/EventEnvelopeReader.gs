@@ -126,10 +126,17 @@ public class EventEnvelopeReader {
             if !SessionEventRecordValidator.IsKnownType(tag) {
                 return RecordReadResult(RecordClassification.Skip, "Unknown event type '$tag'.")
             }
-            let (envelope, error) = ValidateEnvelopeAndPayload(record)
+            let (envelope, error) = ValidateEnvelopeAndPayload(record, validatePayload: false)
             if envelope == nil {
                 return RecordReadResult(RecordClassification.Invalid, error)
             }
+            if tag == "user.message" && HasUnknownAttachment(envelope.Data) {
+                return RecordReadResult(RecordClassification.Skip, "Unknown user message attachment type.")
+            }
+            if let reason = InvalidPayload(tag, envelope.Data) {
+                return RecordReadResult(RecordClassification.Invalid, reason)
+            }
+
             let typed = SessionEvent.FromEnvelope(envelope)
             let cursor = typedIndex.Record(envelope.Id, position)
             return RecordReadResult(typed, envelope, cursor)
@@ -140,7 +147,18 @@ public class EventEnvelopeReader {
         }
     }
 
-    private func ValidateEnvelopeAndPayload(record JsonElement) (SessionEventEnvelope?, string?) {
+    private func HasUnknownAttachment(data JsonElement) bool {
+        let attachments = ProjectionField.Member(data, "attachments")
+        if attachments.ValueKind != JsonValueKind.Array { return false }
+        for attachment in attachments.EnumerateArray() {
+            if let tag = ProjectionField.Text(attachment, "type") {
+                if tag != "" && !MessageAttachment.IsKnownType(tag) { return true }
+            }
+        }
+        return false
+    }
+
+    private func ValidateEnvelopeAndPayload(record JsonElement, validatePayload bool = true) (SessionEventEnvelope?, string?) {
         if record.ValueKind != JsonValueKind.Object { return (nil, "Expected an event object.") }
         for key in []string{"galaxyArchive", "galaxyTranscript", "galaxyTrajectory"} {
             if record.TryGetProperty(key, out _) { return (nil, "Reserved top-level member: $key.") }
@@ -172,15 +190,21 @@ public class EventEnvelopeReader {
         if !OptionalFlag(record, "checkpoint", out let checkpoint) {
             return (nil, "Expected boolean checkpoint.")
         }
-        let payloadValidation = SessionEventRecordValidator.ValidatePayload(tag, data)
-        if payloadValidation.Status == SessionEventPayloadStatus.Invalid {
-            return (nil, payloadValidation.Reason ?? "Invalid payload for event '$tag'.")
+        if validatePayload {
+            if let reason = InvalidPayload(tag, data) { return (nil, reason) }
         }
         let envelope = SessionEventEnvelope{
             Type: tag, Data: data.Clone(), Ephemeral: ephemeral, AgentId: agentId,
             Id: id, Timestamp: time, ParentId: parent.GetString(), Checkpoint: checkpoint
         }
         return (envelope, nil)
+    }
+
+    private func InvalidPayload(tag string, data JsonElement) string? {
+        let validation = SessionEventRecordValidator.ValidatePayload(tag, data)
+        return if validation.Status == SessionEventPayloadStatus.Invalid {
+            validation.Reason ?? "Invalid payload for event '$tag'."
+        } else { nil }
     }
 
     private func StringField(record JsonElement, key string) string {

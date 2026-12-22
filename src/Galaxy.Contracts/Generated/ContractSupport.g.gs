@@ -707,12 +707,12 @@ internal shared class ContractWire {
         return JsonElement.Parse(WithStringMember(raw, "sessionId", sessionId))
     }
 
-    internal func WriteFlatUnion[T](writer Utf8JsonWriter, kind string, payload T, info JsonTypeInfo[T]) {
+    internal func WriteFlatUnion[T](writer Utf8JsonWriter, kind string, payload T, info JsonTypeInfo[T], discriminator string = "kind") {
         let raw = JsonSerializer.SerializeToElement(payload, info)
         if raw.ValueKind != JsonValueKind.Object {
             throw JsonException("Expected a flat union payload object.")
         }
-        writer.WriteRawValue(WithStringMember(raw, "kind", kind))
+        writer.WriteRawValue(WithStringMember(raw, discriminator, kind))
     }
 
     private func WithStringMember(raw JsonElement, name string, value string) []uint8 ->

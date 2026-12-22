@@ -548,6 +548,13 @@ internal shared class GenerationProfile {
             let key = field.Name
             let value = field.Value
             let here = "$path/${SchemaRules.Escape(key)}"
+            if key == "x-discriminator" {
+                if !choice || Text(node, key) != "type" {
+                    Error(errors, here, "expected 'type' on a discriminated union")
+                }
+                continue
+            }
+            if key == "not" && ForbiddenRequiredMembers(node) != nil { continue }
             if IsAnnotation(key) || key == "x-raw-json" {
                 if key == "x-deprecated-since" && !IsDeprecationDate(value) {
                     Error(errors, here, "expected a date in yyyy-MM-dd form")
@@ -769,7 +776,7 @@ internal shared class GenerationProfile {
         let eventUnion = path is "session-events.schema.json#" or
             "session-events.schema.json#/definitions/SessionEvent" or "session-events.schema.json#/$$defs/SessionEvent" or
             "session-events.schema.json#/definitions/SessionEventEnvelope" or "session-events.schema.json#/$$defs/SessionEventEnvelope"
-        let discriminator = if eventUnion { "type" } else { "kind" }
+        let discriminator = if eventUnion || Text(node, "x-discriminator") == "type" { "type" } else { "kind" }
         let seen = HashSet[string](StringComparer.Ordinal)
         var i = 0
         for arm in Field(node, "oneOf").EnumerateArray() {
@@ -905,6 +912,24 @@ internal shared class GenerationProfile {
 }
 
 func IsRawJson(node JsonElement) bool -> Field(node, "x-raw-json").ValueKind == JsonValueKind.True
+
+func ForbiddenRequiredMembers(node JsonElement) List[string]? {
+    let rule = Field(node, "not")
+    let required = Field(rule, "required")
+    if Text(node, "type") != "object" || rule.ValueKind != JsonValueKind.Object ||
+       rule.GetPropertyCount() != 1 || required.ValueKind != JsonValueKind.Array ||
+       required.GetArrayLength() < 2 { return nil }
+    let fields = Field(node, "properties")
+    if fields.ValueKind != JsonValueKind.Object { return nil }
+    let names = List[string]()
+    for member in required.EnumerateArray() {
+        if member.ValueKind != JsonValueKind.String { return nil }
+        let name = member.GetString()!!
+        if !fields.TryGetProperty(name, out _) || names.Contains(name) { return nil }
+        names.Add(name)
+    }
+    return names
+}
 
 func RefArm(node JsonElement) bool ->
     node.ValueKind == JsonValueKind.Object && node.GetPropertyCount() == 1 &&

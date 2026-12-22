@@ -132,7 +132,8 @@ internal class EventBuilderEmitter {
         var current = kind
         while visited.Add(current) {
             if Primitive(current) || current is "JsonElement" or "OptionalMoney" { return false }
-            if session.AssignmentObjects.ContainsKey(current) || peer?.AssignmentObjects.ContainsKey(current) == true { return true }
+            if session.AssignmentObjects.ContainsKey(current) || peer?.AssignmentObjects.ContainsKey(current) == true ||
+               session.AssignmentUnions.Contains(current) { return true }
             let inner = NullableElement(current) ?? OptionalKind(current) ??
                         ScalarKind(current) ?? CollectionElement(current, "List[") ??
                         CollectionElement(current, "Dictionary[string, ")

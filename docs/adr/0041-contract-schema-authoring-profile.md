@@ -50,6 +50,14 @@ The lifecycle `contextTier` fields retain their legacy `JsonElement` API.
 An explicit event check preserves their closed nullable enum on read and
 write without walking the opaque schema.
 
+For closed payload unions, `x-discriminator: "type"` selects a required
+`type` literal instead of `kind`. The generated union rejects unrecognized
+tags rather than returning an unknown variant. To forbid a combination of
+members, declare `not: { "required": [...] }` on the object variant, naming
+two or more of its own properties. The closed union reader and event
+validator reject combinations where all of those properties are present.
+See [ADR-0087](0087-conversation-event-projection.md).
+
 ### 2026-12-20 amendment: reference scope
 
 [Issue #76](https://github.com/intergalactive/galaxy/issues/76) defines the

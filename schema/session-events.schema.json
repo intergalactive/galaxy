@@ -1,8 +1,79 @@
 {
   "$schema": "https://json-schema.org/draft/2019-09/schema",
   "title": "Galaxy session events",
-  "description": "Shared session event envelopes and known lifecycle and diagnostic payloads.",
+  "description": "Shared session event envelopes and known conversation, lifecycle and diagnostic payloads.",
   "events": {
+    "user.message": {
+      "stability": "stable",
+      "description": "Prompt text and its durable attachment inputs.",
+      "type": "object",
+      "required": ["content"],
+      "properties": {
+        "content": {"type": "string"},
+        "transformedContent": {"type": "string", "description": "Model-facing prompt without attachment blocks; the projector reconstructs them."},
+        "messageId": {"type": "string"},
+        "clientTurnId": {"type": "string"},
+        "source": {"type": "string"},
+        "interactionId": {"type": "string"},
+        "turnId": {"type": "string"},
+        "parentAgentTaskId": {"type": "string"},
+        "attachments": {"type": "array", "items": {"$ref": "#/definitions/MessageAttachment"}},
+        "supportedNativeDocumentMimeTypes": {"type": "array", "items": {"type": "string"}},
+        "nativeDocumentPathFallbackPaths": {"type": "array", "items": {"type": "string"}},
+        "causalDependencies": {"type": "array", "items": {"type": "string"}},
+        "delivery": {"type": "string", "enum": ["idle", "steering", "queued"]},
+        "agentMode": {"type": "string", "enum": ["interactive", "plan", "autopilot", "shell"]},
+        "isAutopilotContinuation": {"type": "boolean"},
+        "hasSubmittedTask": {"type": "boolean"},
+        "responsesReasoning": {"$ref": "#/definitions/MessageResponsesReasoning"},
+        "codeContext": {"$ref": "#/definitions/MessageCodeContext", "x-stability": "experimental"}
+      }
+    },
+    "system.message": {
+      "stability": "experimental",
+      "description": "Snapshot of a system or developer prompt slot.",
+      "type": "object",
+      "required": ["content", "role"],
+      "properties": {
+        "content": {"type": "string"},
+        "name": {"type": "string"},
+        "interactionId": {"type": "string"},
+        "role": {"type": "string", "enum": ["system", "developer"]},
+        "contentBlocks": {"type": "array", "items": {"type": "object", "x-raw-json": true}},
+        "metadata": {"$ref": "#/definitions/SystemMessageMetadata"}
+      }
+    },
+    "assistant.message": {
+      "stability": "stable",
+      "description": "A completed assistant reply or reply chunk.",
+      "type": "object",
+      "required": ["messageId", "content"],
+      "properties": {
+        "messageId": {"type": "string"},
+        "content": {"type": "string"},
+        "originatingMessageId": {"type": "string"},
+        "model": {"type": "string"},
+        "providerId": {"type": "string"},
+        "reasoningText": {"type": "string"},
+        "encryptedContent": {"type": "string", "x-stability": "experimental"},
+        "reasoningWireField": {"type": "string", "x-stability": "experimental"},
+        "phase": {"type": "string"},
+        "interactionId": {"type": "string"},
+        "turnId": {"type": "string"},
+        "apiCallId": {"type": "string"},
+        "requestId": {"type": "string"},
+        "clientRequestId": {"type": "string"},
+        "toolRequests": {"type": "array", "items": {"$ref": "#/definitions/AssistantToolRequest"}},
+        "reasoningOpaque": {"type": "string", "x-stability": "experimental"},
+        "reasoningBlocks": {"type": "object", "x-raw-json": true, "x-stability": "experimental"},
+        "serverTools": {"type": "object", "x-raw-json": true, "x-stability": "experimental"},
+        "citations": {"type": "object", "x-raw-json": true, "x-stability": "experimental"},
+        "chunkIndex": {"type": "integer"},
+        "chunkCount": {"type": "integer"},
+        "outputTokens": {"type": "integer"},
+        "interrupted": {"type": "boolean"}
+      }
+    },
     "assistant.turn_start": {
       "stability": "stable",
       "type": "object",
@@ -66,6 +137,273 @@
         { "$ref": "#/definitions/SessionWarningRecord" },
         { "$ref": "#/definitions/SessionInfoRecord" }
       ]
+    },
+    "MessageResponsesReasoning": {
+      "type": "object",
+      "required": ["model", "initialEffort", "effort"],
+      "properties": {
+        "model": {"type": "string"},
+        "initialEffort": {"type": "string"},
+        "effort": {"type": "string"}
+      }
+    },
+    "MessageCodeContext": {
+      "type": "object",
+      "properties": {
+        "indexKey": {"type": "string"},
+        "profileKey": {"type": "string"},
+        "decisionId": {"type": "string"},
+        "generation": {"type": "integer"},
+        "firstStage": {"x-raw-json": true},
+        "anchors": {"x-raw-json": true},
+        "chunks": {"x-raw-json": true},
+        "tokens": {"type": "integer"}
+      }
+    },
+    "SystemMessageMetadata": {
+      "type": "object",
+      "properties": {
+        "promptVersion": {"type": "string"},
+        "variables": {"type": "object", "x-raw-json": true}
+      }
+    },
+    "AssistantToolRequest": {
+      "type": "object",
+      "required": ["toolCallId", "name"],
+      "properties": {
+        "toolCallId": {"type": "string"},
+        "name": {"type": "string"},
+        "toolTitle": {"type": "string"},
+        "intentionSummary": {"type": "string"},
+        "mcpServerName": {"type": "string"},
+        "mcpServerDisplayName": {"type": "string"},
+        "mcpToolName": {"type": "string"},
+        "arguments": {"x-raw-json": true},
+        "type": {"type": "string", "enum": ["function", "custom"]},
+        "caller": {"type": "object", "x-raw-json": true}
+      }
+    },
+    "MessageAttachment": {
+      "type": "object",
+      "x-discriminator": "type",
+      "oneOf": [
+        {"$ref": "#/definitions/MessageAttachmentFileData"},
+        {"$ref": "#/definitions/MessageAttachmentDirectoryData"},
+        {"$ref": "#/definitions/MessageAttachmentSelectionData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubReferenceData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubCommitData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubReleaseData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubActionsJobData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubRepositoryData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubFileDiffData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubTreeComparisonData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubUrlData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubFileData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubSnippetData"},
+        {"$ref": "#/definitions/MessageAttachmentBlobData"},
+        {"$ref": "#/definitions/MessageAttachmentExtensionContextData"},
+        {"$ref": "#/definitions/MessageAttachmentSessionReferenceData"}
+      ]
+    },
+    "MessageAttachmentFileData": {
+      "type": "object",
+      "not": {"required": ["taggedFilesEntry", "assetId"]},
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "const": "file"},
+        "path": {"type": "string"},
+        "displayName": {"type": "string"},
+        "taggedFilesEntry": {"type": "string", "description": "Exact line rendered at send time, never combined with an asset reference."},
+        "assetId": {"type": "string"},
+        "mimeType": {"type": "string"},
+        "omittedReason": {"type": "string"},
+        "byteLength": {"type": "integer"}
+      }
+    },
+    "MessageAttachmentDirectoryData": {
+      "type": "object",
+      "not": {"required": ["taggedFilesEntry", "assetId"]},
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "const": "directory"},
+        "path": {"type": "string"},
+        "taggedFilesEntry": {"type": "string", "description": "Exact line rendered at send time, never combined with an asset reference."},
+        "assetId": {"type": "string"}
+      }
+    },
+    "MessageAttachmentSelectionData": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "const": "selection"},
+        "path": {"type": "string"},
+        "text": {"type": "string"},
+        "startLine": {"type": "integer"},
+        "endLine": {"type": "integer"}
+      }
+    },
+    "MessageAttachmentGithubReferenceData": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "const": "github_reference"},
+        "title": {"type": "string"},
+        "referenceType": {"type": "string"},
+        "state": {"type": "string"},
+        "url": {"type": "string"},
+        "number": {"type": "integer"}
+      },
+      "x-stability": "experimental"
+    },
+    "MessageAttachmentGithubCommitData": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "const": "github_commit"},
+        "owner": {"type": "string"},
+        "repo": {"type": "string"},
+        "oid": {"type": "string"},
+        "message": {"type": "string"},
+        "url": {"type": "string"}
+      },
+      "x-stability": "experimental"
+    },
+    "MessageAttachmentGithubReleaseData": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "const": "github_release"},
+        "owner": {"type": "string"},
+        "repo": {"type": "string"},
+        "name": {"type": "string"},
+        "tagName": {"type": "string"},
+        "url": {"type": "string"}
+      },
+      "x-stability": "experimental"
+    },
+    "MessageAttachmentGithubActionsJobData": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "const": "github_actions_job"},
+        "owner": {"type": "string"},
+        "repo": {"type": "string"},
+        "jobName": {"type": "string"},
+        "workflowName": {"type": "string"},
+        "conclusion": {"type": "string"},
+        "url": {"type": "string"}
+      },
+      "x-stability": "experimental"
+    },
+    "MessageAttachmentGithubRepositoryData": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "const": "github_repository"},
+        "owner": {"type": "string"},
+        "repo": {"type": "string"},
+        "ref": {"type": "string"},
+        "description": {"type": "string"},
+        "url": {"type": "string"}
+      },
+      "x-stability": "experimental"
+    },
+    "MessageAttachmentGithubFileDiffData": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "const": "github_file_diff"},
+        "base": {"type": "object", "x-raw-json": true},
+        "head": {"type": "object", "x-raw-json": true},
+        "url": {"type": "string"}
+      },
+      "x-stability": "experimental"
+    },
+    "MessageAttachmentGithubTreeComparisonData": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "const": "github_tree_comparison"},
+        "base": {"type": "object", "x-raw-json": true},
+        "head": {"type": "object", "x-raw-json": true},
+        "url": {"type": "string"}
+      },
+      "x-stability": "experimental"
+    },
+    "MessageAttachmentGithubUrlData": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "const": "github_url"},
+        "url": {"type": "string"}
+      },
+      "x-stability": "experimental"
+    },
+    "MessageAttachmentGithubFileData": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "const": "github_file"},
+        "owner": {"type": "string"},
+        "repo": {"type": "string"},
+        "path": {"type": "string"},
+        "ref": {"type": "string"},
+        "url": {"type": "string"}
+      },
+      "x-stability": "experimental"
+    },
+    "MessageAttachmentGithubSnippetData": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "const": "github_snippet"},
+        "owner": {"type": "string"},
+        "repo": {"type": "string"},
+        "path": {"type": "string"},
+        "ref": {"type": "string"},
+        "url": {"type": "string"},
+        "startLine": {"type": "integer"},
+        "endLine": {"type": "integer"}
+      },
+      "x-stability": "experimental"
+    },
+    "MessageAttachmentBlobData": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "const": "blob"},
+        "displayName": {"type": "string"},
+        "data": {"type": "string"},
+        "assetId": {"type": "string"},
+        "mimeType": {"type": "string"},
+        "omittedReason": {"type": "string"},
+        "byteLength": {"type": "integer"}
+      }
+    },
+    "MessageAttachmentExtensionContextData": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "const": "extension_context"},
+        "extensionId": {"type": "string"},
+        "canvasId": {"type": "string"},
+        "instanceId": {"type": "string"},
+        "title": {"type": "string"},
+        "capturedAt": {"type": "string"},
+        "omittedReason": {"type": "string"},
+        "payload": {"x-raw-json": true}
+      },
+      "x-stability": "experimental"
+    },
+    "MessageAttachmentSessionReferenceData": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "const": "session_reference"},
+        "sessionId": {"type": "string"},
+        "label": {"type": "string"}
+      },
+      "x-stability": "experimental"
     },
     "SessionStartRecord": {
       "type": "object",

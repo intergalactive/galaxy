@@ -260,6 +260,10 @@ internal class EventValidationEmitter {
         EmitConstCheck(schema)
         EmitClosedEnumCheck(schema)
         EmitStringLengthChecks(schema)
+        if let forbidden = ForbiddenRequiredMembers(schema) {
+            let present = string.Join(" && ", forbidden.Select(name -> "value.TryGetProperty(${Quote(name)}, out _)"))
+            source.Line("        if value.ValueKind == JsonValueKind.Object && $present { return \"Mutually exclusive members at '\" + path + \"'.\" }")
+        }
         EmitObjectChecks(schema, required)
         EmitArrayChecks(schema)
 

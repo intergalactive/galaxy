@@ -219,6 +219,7 @@ public shared class SessionEventPersistence {
         "subagent.completed",
         "subagent.failed",
         "subagent.started",
+        "system.message",
         "tool.execution_complete",
         "tool.execution_progress",
         "tool.execution_start",

@@ -102,6 +102,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0082](0082-model-slots-and-provider-origin.md) | Model slots, client capabilities, and provider origin | Accepted | 2026-12-22 |
 | [0083](0083-externalize-session-events-at-public-boundaries.md) | Externalize session events at public boundaries | Accepted | 2026-12-22 |
 | [0085](0085-turn-loop-and-cancellation.md) | Turn loop and cancellation | Accepted | 2026-12-22 |
+| [0087](0087-conversation-event-projection.md) | Conversation event projection | Accepted | 2026-12-22 |
 
 ## Template
 

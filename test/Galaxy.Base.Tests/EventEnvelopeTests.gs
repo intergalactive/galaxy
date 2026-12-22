@@ -48,7 +48,7 @@ public class EventEnvelopeTests {
         let json = JsonSerializer.Serialize(first, SessionEventsJsonContext.Default.SessionEventEnvelope)
         Assert.Equal("{\"type\":\"user.message\",\"data\":{\"content\":\"hi\"},\"id\":\"$Id\",\"timestamp\":\"$Timestamp\",\"parentId\":null}", json)
         clock.Advance(TimeSpan.FromMilliseconds(1))
-        let next = writer.Create("assistant.message", Json("{}"))
+        let next = writer.Create("assistant.message", Json("{\"messageId\":\"reply\",\"content\":\"\"}"))
         Assert.Matches("^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$", next.Id)
         Assert.Equal("2024-02-29T05:06:07.009Z", next.Timestamp)
         Assert.Equal(first.Id, next.ParentId)
@@ -61,8 +61,8 @@ public class EventEnvelopeTests {
         let readerSchema = definitions.GetProperty("SessionEventEnvelope")
         let writerSchema = definitions.GetProperty("SessionEventWriterEnvelope")
         let writer = EventEnvelopeWriter(ManualTimeProvider())
-        let _ = writer.Create("user.message", Json("{}"))
-        let envelope = writer.Create("assistant.message", Json("{}"))
+        let _ = writer.Create("user.message", Json("{\"content\":\"\"}"))
+        let envelope = writer.Create("assistant.message", Json("{\"messageId\":\"reply\",\"content\":\"\"}"))
         let wire = Json(JsonSerializer.Serialize(envelope, SessionEventsJsonContext.Default.SessionEventEnvelope))
         let properties = writerSchema.GetProperty("properties")
         for key in []string{"id", "timestamp", "parentId"} {
@@ -90,15 +90,16 @@ public class EventEnvelopeTests {
     @InlineData("not-an-id")
     public func BadPremintedIdsDoNotAdvanceParent(id string) {
         let writer = EventEnvelopeWriter(ManualTimeProvider())
-        let _ = Assert.Throws[ArgumentException](() -> writer.Create("user.message", Json("{}"), id, nil))
-        Assert.Null(writer.Create("user.message", Json("{}")).ParentId)
+        let payload = Json("{\"content\":\"\"}")
+        let _ = Assert.Throws[ArgumentException](() -> writer.Create("user.message", payload, id, nil))
+        Assert.Null(writer.Create("user.message", payload).ParentId)
     }
 
     @Fact
     public func OnlyDurablePublicEventsCanParent() {
         let writer = EventEnvelopeWriter(ManualTimeProvider())
         let data = Json("{}")
-        let root = writer.Create("user.message", data)
+        let root = writer.Create("user.message", Json("{\"content\":\"\"}"))
         let idle = writer.Create("session.idle", data)
         Assert.True(idle.Ephemeral)
         Assert.Equal(root.Id, idle.ParentId)
@@ -112,12 +113,12 @@ public class EventEnvelopeTests {
         Assert.NotNull(writer.PrepareForPersistence(receipt))
         let run = Json("{\"originatingMessageId\":\"message\",\"interactionId\":\"interaction\",\"kind\":\"message\"}")
         Assert.Equal(root.Id, writer.Create("session.run_started", run).ParentId)
-        Assert.Equal(root.Id, writer.Create("assistant.message", data).ParentId)
+        Assert.Equal(root.Id, writer.Create("assistant.message", Json("{\"messageId\":\"reply\",\"content\":\"\"}")).ParentId)
     }
 
     @Fact
     public func BridgeUsesTheParentClockAndChainAndNeverCopiesPrivateEnvelopeState() {
-        let data = Json("{\"content\":\"hello\"}")
+        let data = Json("{\"messageId\":\"reply\",\"content\":\"hello\"}")
         let child = EventEnvelopeWriter(ManualTimeProvider()).Create("assistant.message", data)
         child.Checkpoint = true
         let clock = ManualTimeProvider()
@@ -154,7 +155,7 @@ public class EventEnvelopeTests {
         Assert.Null(writer.PrepareForPersistence(nextDuplicate))
         Assert.Equal(other.Id, writer.PrepareForPersistence(queued)!!.ParentId)
         Assert.Equal(nextDuplicate.Id, queued.ParentId)
-        Assert.Equal(queued.Id, writer.Create("assistant.message", Json("{}")).ParentId)
+        Assert.Equal(queued.Id, writer.Create("assistant.message", Json("{\"messageId\":\"reply\",\"content\":\"\"}")).ParentId)
     }
 
     @Fact
@@ -185,14 +186,14 @@ public class EventEnvelopeTests {
         var expectedParent string? = nil
         var duplicate SessionEventEnvelope? = nil
         if repairParent {
-            let prompt = Json("{\"content\":\"prompt\"}")
+            let prompt = Json("{\"role\":\"system\",\"content\":\"prompt\"}")
             let first = writer.Create("system.message", prompt)
             Assert.NotNull(writer.PrepareForPersistence(first))
             duplicate = writer.Create("system.message", prompt)
             expectedParent = first.Id
         }
         let original = writer.CreateEvent(SessionInfoEventBuilder(SessionInfoType(SessionInfoType.Notification), "before"))
-        let next = writer.Create("user.message", Json("{}"))
+        let next = writer.Create("user.message", Json("{\"content\":\"\"}"))
         if let omitted = duplicate {
             Assert.Equal(omitted.Id, original.Envelope.ParentId)
             Assert.Null(writer.PrepareForPersistence(omitted))
@@ -212,11 +213,11 @@ public class EventEnvelopeTests {
     @Fact
     public func RepreparingARepairedPromptDoesNotDeduplicateAgainstItself() {
         let writer = EventEnvelopeWriter(ManualTimeProvider())
-        let prompt = Json("{\"content\":\"first\"}")
+        let prompt = Json("{\"role\":\"system\",\"content\":\"first\"}")
         let first = writer.Create("system.message", prompt)
         Assert.NotNull(writer.PrepareForPersistence(first))
         let duplicate = writer.Create("system.message", prompt)
-        let queued = writer.Create("system.message", Json("{\"content\":\"changed\"}"))
+        let queued = writer.Create("system.message", Json("{\"role\":\"system\",\"content\":\"changed\"}"))
         Assert.Null(writer.PrepareForPersistence(duplicate))
         let repaired = writer.PrepareForPersistence(queued)!!
         Assert.Equal(first.Id, repaired.ParentId)
@@ -226,11 +227,11 @@ public class EventEnvelopeTests {
     @Fact
     public func RepreparingAnEditedPromptCannotMoveItsDedupFingerprint() {
         let writer = EventEnvelopeWriter(ManualTimeProvider())
-        let seed = Json("{\"name\":\"seed\",\"content\":\"first\"}")
+        let seed = Json("{\"role\":\"system\",\"name\":\"seed\",\"content\":\"first\"}")
         let first = writer.Create("system.message", seed)
         Assert.NotNull(writer.PrepareForPersistence(first))
         let duplicate = writer.Create("system.message", seed)
-        let queued = writer.Create("system.message", Json("{\"name\":\"bootstrap\",\"content\":\"second\"}"))
+        let queued = writer.Create("system.message", Json("{\"role\":\"system\",\"name\":\"bootstrap\",\"content\":\"second\"}"))
         Assert.Null(writer.PrepareForPersistence(duplicate))
         let repaired = writer.PrepareForPersistence(queued)!!
         Assert.Equal(first.Id, repaired.ParentId)
@@ -246,8 +247,8 @@ public class EventEnvelopeTests {
     @Fact
     public func AdmittedPromptCannotBeReplacedWithNonObjectData() {
         let writer = EventEnvelopeWriter(ManualTimeProvider())
-        let original = writer.Create("system.message", Json("{\"content\":\"prompt\"}"))
-        let next = writer.Create("user.message", Json("{}"))
+        let original = writer.Create("system.message", Json("{\"role\":\"system\",\"content\":\"prompt\"}"))
+        let next = writer.Create("user.message", Json("{\"content\":\"\"}"))
         let event = SessionEvent.FromEnvelope(original)
         let error = Assert.Throws[ArgumentException](() -> event.WithRawData(Json("null")))
         Assert.Contains("must be an object", error.Message, StringComparison.Ordinal)
@@ -263,7 +264,7 @@ public class EventEnvelopeTests {
         let original = writer.CreateEvent(SessionInfoEventBuilder(SessionInfoType(SessionInfoType.Notification), "before"))
         let candidate = if copy { original.TransformDataObject(obj -> { obj["message"] = "after" }) } else { original }
         let data = candidate.Envelope.Data
-        let next = writer.Create("user.message", Json("{}"))
+        let next = writer.Create("user.message", Json("{\"content\":\"\"}"))
         candidate.Envelope.Data = Json("{}")
         let error = Assert.Throws[ArgumentException](() -> writer.PrepareForPersistence(candidate.Envelope))
         Assert.Contains("data.infoType", error.Message, StringComparison.Ordinal)
@@ -283,7 +284,7 @@ public class EventEnvelopeTests {
         let emitted = writer.CreateEvent(SessionInfoEventBuilder(SessionInfoType(SessionInfoType.Notification), "before"), Id, nil)
         let original = emitted.Envelope
         let admitted = emitted.TransformDataObject(obj -> { obj["message"] = "after" }).Envelope
-        let next = writer.Create("user.message", Json("{}"))
+        let next = writer.Create("user.message", Json("{\"content\":\"\"}"))
         switch field {
             case "ephemeral" { original.Ephemeral = true }
             case "id" { original.Id = "00000000-0000-4000-8000-000000000001" }
@@ -299,12 +300,10 @@ public class EventEnvelopeTests {
         Assert.Equal(persisted.Id, writer.PrepareForPersistence(next)!!.ParentId)
     }
 
-    @Theory
-    @InlineData("role")
-    @InlineData("name")
-    public func UndecodablePromptSlotPersistsOriginalPayload(stringField string) {
+    @Fact
+    public func UndecodablePromptSlotPersistsOriginalPayload() {
         let writer = EventEnvelopeWriter(ManualTimeProvider())
-        let raw = "{\"$stringField\":\"\\ud800\",\"content\":\"hello\"}"
+        let raw = "{\"role\":\"system\",\"name\":\"\\ud800\",\"content\":\"hello\"}"
         let first = writer.Create("system.message", Json(raw))
         let repeat = writer.Create("system.message", Json(raw))
         Assert.Same(first, writer.PrepareForPersistence(first))
@@ -318,24 +317,24 @@ public class EventEnvelopeTests {
     @Fact
     public func ReusedUuidDoesNotInheritAnEarlierOccurrenceOmission() {
         let writer = EventEnvelopeWriter(ManualTimeProvider())
-        let prompt = Json("{\"content\":\"hello\"}")
+        let prompt = Json("{\"role\":\"system\",\"content\":\"hello\"}")
         let first = writer.Create("system.message", prompt)
         Assert.NotNull(writer.PrepareForPersistence(first))
         let omitted = writer.Create("system.message", prompt, Id, nil)
-        let replacement = writer.Create("user.message", Json("{}"), Id, nil)
+        let replacement = writer.Create("user.message", Json("{\"content\":\"\"}"), Id, nil)
         let queued = writer.Create("session.usage_record", Json("{}"))
 
         Assert.Null(writer.PrepareForPersistence(omitted))
         Assert.Equal(first.Id, writer.PrepareForPersistence(replacement)!!.ParentId)
         Assert.Equal(Id, replacement.ParentId)
         Assert.Equal(Id, writer.PrepareForPersistence(queued)!!.ParentId)
-        Assert.Equal(Id, writer.Create("assistant.message", Json("{}")).ParentId)
+        Assert.Equal(Id, writer.Create("assistant.message", Json("{\"messageId\":\"reply\",\"content\":\"\"}")).ParentId)
     }
 
     @Fact
     public func Link1025PersistsRatherThanEvictingAnOlderLink() {
         let writer = EventEnvelopeWriter(ManualTimeProvider())
-        let prompt = Json("{\"content\":\"hello\"}")
+        let prompt = Json("{\"role\":\"system\",\"content\":\"hello\"}")
         let first = writer.Create("system.message", prompt)
         Assert.NotNull(writer.PrepareForPersistence(first))
         for i in 0 ... 1024 {
@@ -345,7 +344,7 @@ public class EventEnvelopeTests {
         }
         let persisted = writer.PrepareForPersistence(writer.Create("system.message", prompt))!!
         Assert.Equal(first.Id, persisted.ParentId)
-        Assert.Equal(persisted.Id, writer.Create("user.message", Json("{}")).ParentId)
+        Assert.Equal(persisted.Id, writer.Create("user.message", Json("{\"content\":\"\"}")).ParentId)
     }
 
     @Theory

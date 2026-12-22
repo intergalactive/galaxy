@@ -1,0 +1,41 @@
+# ADR-0087: Conversation Event Projection
+
+- **Status:** Accepted
+- **Date:** 2026-12-22
+
+## Context
+
+Live conversations and replay must agree without storing a second chat
+transcript. Timeline text, model-facing prompt text, and attachment metadata
+belong to the same event, but serve different readers.
+
+## Decision
+
+- Add the three conversation leaves through the additive event map, without
+  changing the stable dispatch schema. Generate the attachment DTO as a closed
+  `type` union. An unknown attachment skips its containing record on load; a
+  frozen tagged-file line and an asset ID on the same entry are invalid.
+- Fold durable events into immutable conversation state as they are recorded.
+  Replay folds the same state transitions in log order. System/developer
+  slots, original instructions, and human approval evidence are separate from
+  chat. Child events cannot change root chat; asset and permission-recovery
+  observations may update shared state.
+- Writers put only prompt text in `transformedContent`. They persist each
+  rendered tagged-file line on its attachment and record native document
+  negotiation separately. The reducer appends attachment blocks once and
+  never reads a path. When no frozen information exists, only a recorded
+  path is available as fallback.
+- Persist arguments as JSON values for function calls and strings for custom
+  calls. Interrupted replies never project tool calls; their trailing
+  whitespace is distinct from the main text. Keep provider reasoning
+  envelopes intact in canonical history, not in public model-independent
+  fields.
+
+## Alternatives and consequences
+
+Storing both live chat and the event log would introduce two authorities.
+Reading attachment paths during projection would make replay depend on files
+that may have changed or disappeared. Durable events remain authoritative,
+and future emitters are responsible for freezing information the reducer
+cannot obtain. Older records without frozen lines cannot restore historical
+file counts. Unknown message origins do not become human approval evidence.

@@ -96,18 +96,19 @@ internal sealed class ModelPolicyCatalog(
         let id = if vendorDefault { anthropicDefaultModel } else { key }
         let exact = catalog.FindExact(id)
         let exactRow = PolicyFor(exact)
-        let found = exact ?? catalog.Find(id)
+        let explicitMatch = exact ?? catalog.FindExactOrAlias(id)
+        let found = explicitMatch ?? catalog.Find(id)
         let foundRow = PolicyFor(found)
-        let legacy = foundRow?.LegacyProfile
+        let legacy = PolicyFor(explicitMatch)?.LegacyProfile
         let nearest = if exact == nil && legacy == nil { catalog.FindNearest(id) } else { nil }
-        let model = exact ?? (if legacy != nil { found } else { nearest })
+        let model = exact ?? (if legacy != nil { explicitMatch } else { nearest })
         let row = PolicyFor(model)
         let tuningKey = row?.TuningSource ?? model?.Id ?? id
 
         let profile = if profiles.ContainsKey(id) { id }
                       else if let own = exactRow { own.Profile }
                       else if id == "gpt-5.6-luna-utility" { "gpt56" }
-                      else { legacy ?? row?.Profile ?? (if offVendor && found == nil { "local" } else { "default" }) }
+                      else { legacy ?? row?.Profile ?? (if offVendor { "local" } else { "default" }) }
         var policy = profiles[profile]
         if let message = (row ?? foundRow)?.SystemMessageOverride {
             policy = policy with { SystemMessageProfile = message }

@@ -184,6 +184,8 @@ public class ModelPolicyTests {
     @InlineData("gpt-6.3-sol", false, "gpt56", "gpt6")
     @InlineData("unknown", false, "default", "default")
     @InlineData("gpt-oss:latest", true, "local", "default")
+    @InlineData("claude-sonnet-5-5", true, "local", "claude-sonnet-5.5")
+    @InlineData("claude-opus-4-1-20261130", false, "default", "default")
     public func MissingRowsFollowProfilePrecedence(id string, offVendor bool, profile string, message string) {
         let policy = policies.Build(id, offVendor: offVendor)
         Assert.Equal(profile, policy.Profile)

@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core
 import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
 import Galaxy.Contracts
+import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
 import System.Linq
@@ -10,27 +11,34 @@ import System.Text.Json
 import System.Threading
 
 internal sealed class ProviderConfiguration : IDisposable {
-    internal let Type string
-    internal let WireApi string
+    internal let Binding ProviderBinding
+    internal prop Type string -> Binding.Type
+    internal prop WireApi string -> Binding.WireApi
     internal let BaseUrl string
     internal let ModelProvider string
+    private let providerModelId string?
+    private let wireModel string?
     private let origin Uri
     private let configuredHeaders []FetchHeader
     private let credential FetchHeader?
     private let registration CredentialRegistration
     private var disposed int32
 
-    private init(config ProviderConfig, type string, wireApi string, baseUrl string, origin Uri,
+    private init(config ProviderConfig, binding ProviderBinding, baseUrl string, origin Uri,
                  configuredHeaders []FetchHeader, credential FetchHeader?, registration CredentialRegistration) {
-        Type = type
-        WireApi = wireApi
+        Binding = binding
         BaseUrl = baseUrl
-        ModelProvider = config.ModelProvider?.Value ?? type
+        ModelProvider = config.ModelProvider?.Value ?? binding.Type
+        providerModelId = config.ModelId
+        wireModel = config.WireModel
         this.origin = origin
         this.credential = credential
         this.configuredHeaders = configuredHeaders
         this.registration = registration
     }
+
+    internal func PlanModel(selectionId string, behaviorId string, sessionModelId string) ModelIdentity ->
+        ModelIdentity(selectionId, behaviorId, ProviderPlanning.WireModel(sessionModelId, providerModelId, wireModel))
 
     internal func BuildHeaders(target Uri, extras IEnumerable[FetchHeader]) []FetchHeader {
         ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
@@ -127,24 +135,7 @@ internal sealed class ProviderConfiguration : IDisposable {
                 let safeType = redaction.RedactLogText(type)
                 throw ProviderHttpConfigurationException(InterfaceStrings.Format("SX-018", []StringSlot{StringSlot("type", safeType)}))
             }
-            let ignoreWire = type is "anthropic" or "anthropic-bedrock" or "anthropic-vertex" or "google" or "google-vertex"
-            let wire = config.WireApi?.Value ?? "completions"
-            let transport = config.Transport?.Value ?? "http"
-            if transport == "websockets" {
-                if type != "openai" {
-                    throw ProviderHttpConfigurationException("Provider transport \"websockets\" requires provider type \"openai\".")
-                }
-                if wire != "responses" {
-                    throw ProviderHttpConfigurationException("Provider transport \"websockets\" requires wireApi \"responses\".")
-                }
-            } else if transport != "http" {
-                throw ProviderHttpConfigurationException("Invalid transport: must be http or websockets.")
-            }
-            if !ignoreWire && (wire is not ("completions" or "responses" or "messages") ||
-                              (wire == "messages" && type != "openrouter")) {
-                throw ProviderHttpConfigurationException("Invalid wireApi: messages is only supported on openrouter; use completions or responses.")
-            }
-            if ignoreWire && config.WireApi != nil { warn("Provider type \"$type\" ignores wireApi.") }
+            let binding = ProviderPlanning.Bind(type, config.WireApi?.Value, config.Transport?.Value, warn)
             if type != "azure" && config.Azure?.ApiVersion != nil { warn("azure.apiVersion is ignored unless type is \"azure\".") }
 
             ValidateLimit(config.MaxPromptTokens, "maxPromptTokens")
@@ -167,7 +158,8 @@ internal sealed class ProviderConfiguration : IDisposable {
             }
             if let model = config.ModelId {
                 let safeModel = redaction.RedactLogText(model)
-                if !ignoreWire && wire == "completions" && ProviderModelWarnings.PrefersResponses(model) {
+                if type is ("openai" or "azure" or "openrouter") && binding.WireApi == "completions" &&
+                    ProviderModelWarnings.PrefersResponses(model) {
                     warn(InterfaceStrings.Format("SX-018", 4, []StringSlot{StringSlot("model", safeModel)}))
                 }
                 if config.MaxPromptTokens == nil && config.MaxContextWindowTokens == nil && config.MaxOutputTokens == nil &&
@@ -177,8 +169,8 @@ internal sealed class ProviderConfiguration : IDisposable {
             }
 
             if type is not ("openai" or "anthropic") { throw Unavailable("type") }
-            if transport == "websockets" { throw Unavailable("transport") }
-            if !ignoreWire && wire == "responses" { throw Unavailable("wireApi") }
+            if binding.Transport == "websockets" { throw Unavailable("transport") }
+            if binding.UsesResponsesApi { throw Unavailable("wireApi") }
             if config.HasBearerTokenProvider == true { throw Unavailable("hasBearerTokenProvider") }
             if config.ApiKeyCommand != nil && token == nil { throw Unavailable("apiKeyCommand") }
             if config.Azure?.ManagedIdentity.ValueKind is not (nil or JsonValueKind.Undefined) { throw Unavailable("azure.managedIdentity") }
@@ -224,7 +216,7 @@ internal sealed class ProviderConfiguration : IDisposable {
                     }
                 }
             }
-            return ProviderConfiguration(config, type, if ignoreWire { "messages" } else { wire }, baseUrl,
+            return ProviderConfiguration(config, binding, baseUrl,
                 origin, configured, credential, registration)
         }
 

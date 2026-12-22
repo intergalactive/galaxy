@@ -1,0 +1,152 @@
+package Galaxy.Base.Tests
+
+import Galaxy.Base.Configuration
+import Galaxy.Base.Redaction
+import Galaxy.Contracts
+import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Providers
+import System
+import System.Buffers
+import System.Collections.Generic
+import System.Text.Json
+import Xunit
+
+public class ProviderPlanningTests {
+    @Theory
+    @InlineData(nil, nil, nil, "OpenAi", "chat", "/chat/completions")
+    @InlineData("openai", "completions", "http", "OpenAi", "chat", "/chat/completions")
+    @InlineData("openai", "responses", "http", "OpenAi", "responses", "/responses")
+    @InlineData("openai", "responses", "websockets", "OpenAi", "websocket_responses", "/responses")
+    @InlineData("azure", nil, "http", "AzureOpenAi", "chat", "/chat/completions")
+    @InlineData("azure", "responses", "http", "AzureOpenAi", "responses", "/responses")
+    @InlineData("anthropic", nil, "http", "Anthropic", "anthropic", "/v1/messages")
+    @InlineData("anthropic", "responses", nil, "Anthropic", "anthropic", "/v1/messages")
+    @InlineData("anthropic-bedrock", "completions", "http", "AnthropicBedrock", "anthropic", "/v1/messages")
+    @InlineData("anthropic-vertex", "responses", "http", "AnthropicVertex", "anthropic", "/publishers/anthropic/models/{model}:streamRawPredict")
+    @InlineData("google", nil, "http", "Google", "interactions", "/interactions")
+    @InlineData("google-vertex", "responses", "http", "GoogleVertex", "interactions", "/interactions")
+    @InlineData("openrouter", nil, "http", "OpenRouter", "chat", "/chat/completions")
+    @InlineData("openrouter", "responses", "http", "OpenRouter", "responses", "/responses")
+    @InlineData("openrouter", "messages", "http", "OpenRouter", "anthropic", "/messages")
+    @InlineData("local_model", "responses", "http", "LocalModel", "chat", "/chat/completions")
+    @InlineData("claude-agent", nil, nil, "ClaudeAgent", nil, nil)
+    @InlineData("github-copilot", nil, nil, "GitHubCopilot", nil, nil)
+    public func BindingSelectsClientAndEndpoint(type string?, wire string?, transport string?, kind string,
+                                               client string?, path string?) {
+        let binding = ProviderPlanning.Bind(type, wire, transport, _ -> {})
+        let route = ProviderPlanning.Route(binding)
+        Assert.Equal(kind, binding.Kind.ToString())
+        Assert.Equal(client, route.ClientKind)
+        Assert.Equal(path, route.EndpointPath)
+        Assert.Equal(client is ("responses" or "websocket_responses"), binding.UsesResponsesApi)
+    }
+
+    @Theory
+    @InlineData("anthropic", nil, nil, true)
+    @InlineData("openai", "completions", nil, false)
+    @InlineData("openai", "responses", "http", false)
+    @InlineData("openai", "responses", "websockets", false)
+    @InlineData("google", nil, nil, false)
+    @InlineData("claude-agent", nil, nil, false)
+    public func PdfIsNativeOnlyOnAnthropic(type string, wire string?, transport string?, native bool) {
+        let route = ProviderPlanning.Route(ProviderPlanning.Bind(type, wire, transport, _ -> {}))
+        Assert.Equal(if native { DocumentDelivery.Native } else { DocumentDelivery.Inline },
+            route.NativeDocumentDelivery("application/pdf"))
+        Assert.Equal(DocumentDelivery.Inline, route.NativeDocumentDelivery("text/plain"))
+        if native { Assert.Equal("application/pdf", Assert.Single(route.ToolResultDocumentTypes)) }
+        else { Assert.Empty(route.ToolResultDocumentTypes) }
+    }
+
+    @Theory
+    @InlineData("anthropic", nil, "messages")
+    @InlineData("anthropic-bedrock", nil, "messages")
+    @InlineData("anthropic-vertex", nil, "messages")
+    @InlineData("google", nil, "completions")
+    @InlineData("google-vertex", nil, "completions")
+    @InlineData("github-copilot", "websockets", "completions")
+    public func IgnoredFieldsWarnAndDoNotAffectTheBinding(type string, transport string?, effectiveWire string) {
+        let warnings = List[string]()
+        let binding = ProviderPlanning.Bind(type, "responses", transport, warnings.Add)
+        Assert.Equal(effectiveWire, binding.WireApi)
+        Assert.Equal("http", binding.Transport)
+        Assert.Equal(if transport == nil { 1 } else { 2 }, warnings.Count)
+        Assert.Contains("Provider type \"$type\" ignores wireApi.", warnings)
+        if transport != nil { Assert.Contains("Provider type \"$type\" ignores transport.", warnings) }
+    }
+
+    @Theory
+    @InlineData("openai", "messages")
+    @InlineData("anthropic", "messages")
+    @InlineData("google", "messages")
+    public func ExplicitMessagesIsReservedForOpenRouter(type string, wire string) {
+        let error = Assert.Throws[ProviderHttpConfigurationException](() -> {
+            let _ = ProviderPlanning.Bind(type, wire, nil, _ -> {})
+        })
+        Assert.Contains("messages is only supported on openrouter", error.Message)
+    }
+
+    @Theory
+    @InlineData("public", "public", "deployment", "deployment")
+    @InlineData("deployment", "public", "deployment", "deployment")
+    @InlineData("custom", "public", "deployment", "custom")
+    @InlineData("Public", "public", "deployment", "Public")
+    @InlineData("public", "public", nil, "public")
+    @InlineData("custom", nil, "deployment", "custom")
+    public func WireOverrideAppliesOnlyToTheBoundModel(session string, provider string?, wire string?, expected string) {
+        Assert.Equal(expected, ProviderPlanning.WireModel(session, provider, wire))
+    }
+
+    @Theory
+    @InlineData(nil, "{}")
+    @InlineData(-1.0, "{}")
+    @InlineData(float64.NaN, "{}")
+    @InlineData(float64.PositiveInfinity, "{}")
+    @InlineData(float64.NegativeInfinity, "{}")
+    @InlineData(0.0, "{\"max_output_tokens\":0}")
+    @InlineData(42.0, "{\"max_output_tokens\":42}")
+    public func WritesOnlyFiniteNonNegativeOutputLimits(limit float64?, expected string) {
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartObject()
+        ProviderPlanning.WriteMaxOutputTokens(writer, limit)
+        writer.WriteEndObject()
+        writer.Flush()
+        Assert.Equal(expected, JsonElement.Parse(buffer.WrittenSpan).GetRawText())
+    }
+
+    @Fact
+    public func ClaudeModelOnOpenAiUsesChatAndCreatesFreshTurnClients() {
+        let config = ProviderConfig{
+            Type: ProviderConfigType("openai"), WireApi: ProviderConfigWireApi("completions"),
+            ModelId: "claude-sonnet", WireModel: "deployment",
+            MaxOutputTokens: 42L
+        }
+        using let binding = ProviderConfiguration.Validate(config, RedactionFilter(TimeProvider.System), _ -> {})
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
+        let first = fetch.CreateProviderTurn(binding, "provider/claude-sonnet", "claude-sonnet", "claude-sonnet", CreateChat)
+        let second = fetch.CreateProviderTurn(binding, "provider/claude-sonnet", "claude-sonnet", "claude-sonnet", CreateChat)
+        Assert.Equal("chat", first.Route.ClientKind)
+        Assert.Equal(ModelIdentity("provider/claude-sonnet", "claude-sonnet", "deployment"), first.Model)
+        Assert.NotSame(first.Client, second.Client)
+        Assert.NotSame(first.Converter, second.Converter)
+    }
+
+    @Theory
+    @InlineData("openai", "responses", "no converter")
+    @InlineData("google", nil, "no converter")
+    @InlineData("claude-agent", nil, "no planned wire route")
+    public func MissingConverterDoesNotFallBackToChat(type string, wire string?, expected string) {
+        let route = ProviderPlanning.Route(ProviderPlanning.Bind(type, wire, nil, _ -> {}))
+        let error = Assert.Throws[ProviderHttpConfigurationException](() -> route.RequireConverter(
+            kind -> if kind == "chat" { TestChatConverter() } else { nil }))
+        Assert.Contains(expected, error.Message)
+    }
+
+    private func CreateChat(kind string) IProviderConverter? ->
+        if kind == "chat" { TestChatConverter() } else { nil }
+
+    private sealed class TestChatConverter : IProviderConverter {
+        public func ToWireRequest(canonicalRequest JsonElement) JsonElement -> canonicalRequest
+        public func FromWireResponse(wireResponse JsonElement) CanonicalCompletion -> throw NotSupportedException()
+    }
+}

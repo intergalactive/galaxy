@@ -29,6 +29,8 @@ internal class ProviderEndpoint {
     internal const Responses string = "/responses"
     internal const WebSocketResponses string = "ws:/responses"
     internal const Messages string = "/v1/messages"
+    internal const OpenRouterMessages string = "/messages"
+    internal const VertexMessages string = "/publishers/anthropic/models/{model}:streamRawPredict"
     internal const Interactions string = "/interactions"
 }
 

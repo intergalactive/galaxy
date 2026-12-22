@@ -1,5 +1,24 @@
 {
+  "06-1-U003": [
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.ClaudeModelOnOpenAiUsesChatAndCreatesFreshTurnClients",
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.MissingConverterDoesNotFallBackToChat"
+  ],
   "06-1-U006": [],
+  "06-1-U011": [
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.BindingSelectsClientAndEndpoint"
+  ],
+  "06-1-U012": [
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.BindingSelectsClientAndEndpoint",
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.PdfIsNativeOnlyOnAnthropic"
+  ],
+  "06-1-U013": [
+    "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.WebsocketConstraintsPrecedeAvailability",
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.BindingSelectsClientAndEndpoint",
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.ExplicitMessagesIsReservedForOpenRouter",
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.IgnoredFieldsWarnAndDoNotAffectTheBinding",
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.WireOverrideAppliesOnlyToTheBoundModel",
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.WritesOnlyFiniteNonNegativeOutputLimits"
+  ],
   "06-1-U065": [],
   "06-1-U086": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.NormalizesOnlyHttpBaseUrls"

@@ -91,6 +91,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0070](0070-in-process-event-subscriptions-and-order-goldens.md) | In-process Event Subscriptions and Order Goldens | Accepted | 2026-12-22 |
 | [0071](0071-cross-wire-tool-and-reasoning-policies.md) | Cross-wire tool and reasoning policies | Accepted | 2026-12-22 |
 | [0072](0072-provider-config-and-static-credentials.md) | Provider configuration and static credentials | Accepted | 2026-12-22 |
+| [0076](0076-provider-routing-and-planning.md) | Provider routing and planning | Accepted | 2026-12-22 |
 
 ## Template
 

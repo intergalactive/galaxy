@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core.Providers
 
+import Galaxy.Runtime.Core
 import System.Collections.Generic
 import System.Text.Json
 
@@ -9,6 +10,9 @@ internal interface IProviderConverter {
     func ToWireRequest(canonicalRequest JsonElement) JsonElement;
     func FromWireResponse(wireResponse JsonElement) CanonicalCompletion;
 }
+
+internal data class ProviderTurn(Route ProviderRoute, Model ModelIdentity, Converter IProviderConverter,
+                                 Client ProviderHttpClient)
 
 internal data class CompletionChoice(Index int32, Message CanonicalMessage, FinishReason string?)
 

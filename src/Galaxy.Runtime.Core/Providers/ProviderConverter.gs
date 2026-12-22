@@ -1,6 +1,5 @@
 package Galaxy.Runtime.Core.Providers
 
-import Galaxy.Runtime.Core
 import System.Collections.Generic
 import System.Text.Json
 
@@ -13,26 +12,6 @@ internal interface IProviderConverter {
 
 internal data class ProviderWireOptions(MaxOutputTokens float64?, AnthropicThinkingBudget int32?,
                                        Capabilities ModelClientCapabilities)
-
-internal data class ProviderTurn(Route ProviderRoute, Model ModelIdentity, MaxOutputTokens float64?,
-                                 Converter IProviderConverter, Client ProviderHttpClient, Policy ResolvedModelPolicy,
-                                 Origin ProviderOrigin) {
-    private prop AnthropicThinkingBudget int32? ->
-        if Route.ClientKind == ClientKind.Anthropic && Policy.Policy.ClientOptions.TryGetValue("thinkingBudget", out let budget) {
-            budget.GetInt32()
-        } else { nil }
-
-    internal func SerializeRequest(canonicalRequest JsonElement) []uint8 -> SerializeRequest(canonicalRequest, nil, false)
-
-    internal func SerializeRequest(canonicalRequest JsonElement, verbosity string?, hostedWebSearch bool) []uint8 {
-        let request = if Route.ClientKind == ClientKind.Chat {
-            ChatRequestOptions.ApplyOutputLimit(canonicalRequest, MaxOutputTokens)
-        } else { canonicalRequest }
-        let wire = Converter.ToWireRequest(request, ProviderWireOptions(MaxOutputTokens, AnthropicThinkingBudget, Policy.Capabilities))
-        return ProviderRequestJson.Serialize(ResponsesRequestOptions.Apply(
-            wire, Route.ClientKind, Policy.Capabilities, verbosity, hostedWebSearch))
-    }
-}
 
 internal data class CompletionChoice(Index int32, Message CanonicalMessage, FinishReason string?)
 

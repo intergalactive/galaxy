@@ -102,7 +102,9 @@ public class ProviderPlanningTests {
     public func SerializesPlannedOutputTokenLimit(limit float64, expectedLimit float64?, expected string) {
         using let config = ProviderConfiguration.Validate(ProviderConfig{}, RedactionFilter(TimeProvider.System), _ -> {})
         using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
-        let turn = fetch.CreateProviderTurn(config, "provider/fixture", "fixture", "fixture", limit, CreateChat)
+        let key = ProviderKey("provider", config.Binding.Kind)
+        using let providers = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, config)})
+        using let turn = fetch.CreateProviderTurn(providers, key, "provider/fixture", "fixture", "fixture", limit, CreateChat)
         let request = JsonElement.Parse("{\"model\":\"fixture\",\"max_tokens\":100}")
         Assert.Equal(expectedLimit, turn.MaxOutputTokens)
         Assert.Equal(expected, JsonElement.Parse(turn.SerializeRequest(request)).GetRawText())
@@ -113,7 +115,9 @@ public class ProviderPlanningTests {
         using let config = ProviderConfiguration.Validate(ProviderConfig{}, RedactionFilter(TimeProvider.System), _ -> {})
         using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
         let wire = "{ \"max_tokens\": 128, \"temperature\": 1.0 }"
-        let turn = fetch.CreateProviderTurn(config, "provider/fixture", "fixture", "fixture", 42.0,
+        let key = ProviderKey("provider", config.Binding.Kind)
+        using let providers = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, config)})
+        using let turn = fetch.CreateProviderTurn(providers, key, "provider/fixture", "fixture", "fixture", 42.0,
             _ -> TestWireConverter(wire))
         Assert.Equal("{\"max_tokens\":128,\"temperature\":1}",
             Encoding.UTF8.GetString(turn.SerializeRequest(JsonElement.Parse("{}"))))
@@ -126,10 +130,13 @@ public class ProviderPlanningTests {
         let config = ProviderConfig{Type: ProviderConfigType("anthropic")}
         using let binding = ProviderConfiguration.Validate(config, RedactionFilter(TimeProvider.System), _ -> {})
         using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
-        let turn = fetch.CreateProviderTurn(binding, "provider/" + id, id, id, nil,
+        let key = ProviderKey("provider", binding.Binding.Kind)
+        using let providers = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, binding)})
+        using let turn = fetch.CreateProviderTurn(providers, key, "provider/" + id, id, id, nil,
             _ -> TestWireConverter("{}", limit, thinkingBudget))
         Assert.Equal("anthropic", turn.Route.ClientKind)
         Assert.Equal("{}", Encoding.UTF8.GetString(turn.SerializeRequest(JsonElement.Parse("{}"))))
+        let _ = turn.PrepareAttempt(JsonElement.Parse("{}"))
     }
 
     @Fact
@@ -141,8 +148,10 @@ public class ProviderPlanningTests {
         }
         using let binding = ProviderConfiguration.Validate(config, RedactionFilter(TimeProvider.System), _ -> {})
         using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
-        let first = fetch.CreateProviderTurn(binding, "provider/claude-sonnet", "claude-sonnet", "claude-sonnet", nil, CreateChat)
-        let second = fetch.CreateProviderTurn(binding, "provider/claude-sonnet", "claude-sonnet", "claude-sonnet", nil, CreateChat)
+        let key = ProviderKey("provider", binding.Binding.Kind)
+        using let providers = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, binding)})
+        using let first = fetch.CreateProviderTurn(providers, key, "provider/claude-sonnet", "claude-sonnet", "claude-sonnet", nil, CreateChat)
+        using let second = fetch.CreateProviderTurn(providers, key, "provider/claude-sonnet", "claude-sonnet", "claude-sonnet", nil, CreateChat)
         Assert.Equal("chat", first.Route.ClientKind)
         Assert.Equal(ModelIdentity("provider/claude-sonnet", "claude-sonnet", "deployment"), first.Model)
         Assert.NotSame(first.Client, second.Client)

@@ -12,6 +12,8 @@ import System.Text.Json
 import System.Threading
 
 internal sealed class ProviderConfiguration : IDisposable {
+    internal const OpenAiBaseUrl string = "https://api.openai.com/v1"
+    internal const AnthropicBaseUrl string = "https://api.anthropic.com"
     internal let Binding ProviderBinding
     internal prop Type string -> Binding.Type
     internal prop WireApi string -> Binding.WireApi
@@ -23,14 +25,15 @@ internal sealed class ProviderConfiguration : IDisposable {
     private let origin Uri
     private let configuredHeaders []FetchHeader
     private let credential FetchHeader?
+    private let hasBearerToken bool
     private let registration CredentialRegistration
     private let modelFamily string?
     private let policyFlags SessionFeatureFlags?
     private var disposed int32
 
     private init(config ProviderConfig, binding ProviderBinding, baseUrl string, origin Uri,
-                 configuredHeaders []FetchHeader, credential FetchHeader?, registration CredentialRegistration,
-                 modelFamily string?, policyFlags SessionFeatureFlags?) {
+                 configuredHeaders []FetchHeader, credential FetchHeader?, hasBearerToken bool,
+                 registration CredentialRegistration, modelFamily string?, policyFlags SessionFeatureFlags?) {
         Binding = binding
         BaseUrl = baseUrl
         Origin = ProviderOrigin.Classify(binding.Kind, origin, config.ServerKind?.Value)
@@ -39,6 +42,7 @@ internal sealed class ProviderConfiguration : IDisposable {
         wireModel = config.WireModel
         this.origin = origin
         this.credential = credential
+        this.hasBearerToken = hasBearerToken
         this.configuredHeaders = configuredHeaders
         this.registration = registration
         this.modelFamily = modelFamily
@@ -52,15 +56,35 @@ internal sealed class ProviderConfiguration : IDisposable {
         ModelPolicyCatalog.BuiltIn.Resolve(behaviorId, Type, origin.Host, modelFamily, flags: policyFlags?.Snapshot(),
             toolConfigOverrides: toolConfigOverrides)
 
-    internal func BuildHeaders(target Uri, extras IEnumerable[FetchHeader]) []FetchHeader {
+    internal func RequireRequestOrigin(target Uri) {
         ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
         if !target.IsAbsoluteUri || !EngineFetch.SameOrigin(origin, target) {
             throw ProviderHttpConfigurationException("Provider request must use the configured baseUrl origin.")
         }
+    }
+
+    internal func RegisterRequestCredentials(headers IEnumerable[FetchHeader]) IDisposable ->
+        registration.RegisterRequest(headers)
+
+    internal func BuildHeaders(target Uri, extras IEnumerable[FetchHeader], defaults IEnumerable[FetchHeader]? = nil,
+                               wire IEnumerable[FetchHeader]? = nil, requestId string? = nil) []FetchHeader {
+        RequireRequestOrigin(target)
         let headers = Dictionary[string, FetchHeader](StringComparer.OrdinalIgnoreCase)
-        for header in configuredHeaders { headers[header.Name] = header }
-        for header in extras { headers[header.Name] = header }
+        if defaults != nil { ProviderHeaders.Apply(headers, defaults) }
         if let active = credential { headers[active.Name] = active }
+        if wire != nil { ProviderHeaders.Apply(headers, wire) }
+        let attemptId = if requestId == nil { nil } else { FetchHeader("X-Request-Id", requestId) }
+        if attemptId != nil { headers[attemptId.Name] = attemptId }
+        ProviderHeaders.Apply(headers, configuredHeaders)
+        ProviderHeaders.Apply(headers, extras)
+        if hasBearerToken && credential != nil { headers[credential.Name] = credential }
+        if attemptId != nil { headers[attemptId.Name] = attemptId }
+        var hostSeen = false
+        for header in headers.Values {
+            if let error = EngineFetch.HeaderValidationError(target, header.Name, header.Value, ref hostSeen) {
+                throw ProviderHttpConfigurationException(error)
+            }
+        }
         return headers.Values.ToArray()
     }
 
@@ -91,6 +115,17 @@ internal sealed class ProviderConfiguration : IDisposable {
                         Register(trimmed.Substring(space + 1).TrimStart())
                     }
                 }
+            }
+        }
+
+        internal func RegisterRequest(headers IEnumerable[FetchHeader]) IDisposable {
+            let request = CredentialRegistration(redaction)
+            try {
+                for header in headers { request.RegisterHeader(header.Name, header.Value) }
+                return request
+            } catch (Exception) {
+                request.Dispose()
+                rethrow
             }
         }
 
@@ -200,9 +235,7 @@ internal sealed class ProviderConfiguration : IDisposable {
                 }
             }
 
-            let baseUrl = NormalizeBaseUrl(config.BaseUrl ?? (if type == "openai" {
-                "https://api.openai.com/v1"
-            } else { "https://api.anthropic.com" }))
+            let baseUrl = NormalizeBaseUrl(config.BaseUrl ?? (if type == "openai" { OpenAiBaseUrl } else { AnthropicBaseUrl }))
             let origin = Uri(baseUrl)
             let configured = [headers.Length]FetchHeader
             var hostSeen = false
@@ -213,12 +246,8 @@ internal sealed class ProviderConfiguration : IDisposable {
                 }
                 configured[i] = FetchHeader(entry.Key, entry.Value)
             }
-            var credential FetchHeader? = nil
-            if token != nil { credential = FetchHeader("Authorization", "Bearer " + token) }
-            else if apiKey != nil {
-                credential = if type == "anthropic" { FetchHeader("x-api-key", apiKey) }
-                             else { FetchHeader("Authorization", "Bearer " + apiKey) }
-            }
+            let dispatch = ProviderDispatcher.Require(binding, ProviderPlanning.Route(binding).ClientKind)
+            let credential = dispatch.Credential(apiKey, token)
             if let current = credential {
                 if let error = EngineFetch.HeaderValidationError(origin, current.Name, current.Value, ref hostSeen) {
                     let field = if token != nil { "bearerToken" } else { "apiKey" }
@@ -226,13 +255,13 @@ internal sealed class ProviderConfiguration : IDisposable {
                 }
                 for header in configured {
                     if string.Equals(header.Name, current.Name, StringComparison.OrdinalIgnoreCase) {
-                        warn("Provider headers duplicate credential header \"${current.Name}\"; the credential takes precedence.")
+                        warn("Provider headers duplicate credential header \"${current.Name}\".")
                         break
                     }
                 }
             }
             return ProviderConfiguration(config, binding, baseUrl,
-                origin, configured, credential, registration, modelFamily, flags)
+                origin, configured, credential, token != nil, registration, modelFamily, flags)
         }
 
         private func NormalizeBaseUrl(value string) string {

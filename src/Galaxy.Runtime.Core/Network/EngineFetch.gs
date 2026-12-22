@@ -70,7 +70,8 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                   resolve Func[string, CancellationToken, Task[[]IPAddress]]? = nil,
                   dial Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]]? = nil,
                   proxyResolver Func[FetchProxyContext, CancellationToken, ValueTask[FetchProxyRoute?]]? = nil,
-                  captureProviderProxy Func[FetchProxyEnvironment]? = nil) {
+                  captureProviderProxy Func[FetchProxyEnvironment]? = nil,
+                  buildClient Func[FetchClientKey, HttpMessageInvoker]? = nil) {
         Admission = NetworkAdmission(launch)
         this.clock = clock
         proxyMode = launch.ProxyMode
@@ -81,7 +82,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         shutdown = stopping.Token
         trust = FetchTrustRoots(read, warn)
         dialer = FetchDialer(Admission, trust, resolve, dial, shutdown)
-        pool = FetchClientPool(dialer.Build)
+        pool = FetchClientPool(buildClient ?? dialer.Build)
     }
 
     public func Dispose() {
@@ -126,19 +127,24 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     internal func CreateProviderClient() ProviderHttpClient ->
         ProviderHttpClient(this, captureProviderProxy(), trust.Fingerprint, readEnvironment)
 
-    internal func CreateProviderTurn(config ProviderConfiguration, selectionId string, behaviorId string,
+    internal func CreateProviderTurn(providers ProviderRegistry, key ProviderKey, selectionId string, behaviorId string,
                                     sessionModelId string, maxOutputTokens float64?,
-                                    createConverter Func[string, IProviderConverter?],
+                                    createConverter Func[string, IProviderConverter?], clientName string? = nil,
+                                    userAgent ProviderUserAgent? = nil,
                                     toolConfigOverrides ImmutableDictionary[string, JsonElement]? = nil) ProviderTurn {
+        let provider = providers.Resolve(key)
+        let config = provider.Configuration
         let policy = config.ResolvePolicy(behaviorId, toolConfigOverrides)
         let route = ProviderPlanning.Route(config.Binding, policy.Capabilities)
+        let dispatcher = ProviderDispatcher.Require(config.Binding, route.ClientKind)
         let converter = route.RequireConverter(createConverter)
         let limit = ProviderPlanning.OutputTokenLimit(maxOutputTokens) ??
             (if route.ClientKind == ClientKind.Anthropic && policy.Policy.MaxOutputTokens != nil {
                 float64(policy.Policy.MaxOutputTokens.Value)
             } else { nil })
         return ProviderTurn(route, config.PlanModel(selectionId, behaviorId, sessionModelId),
-            limit, converter, CreateProviderClient(), policy, config.Origin)
+            limit, converter, CreateProviderClient(), provider, dispatcher.Endpoint,
+            userAgent ?? ProviderUserAgent.Capture(clientName, readEnvironment("TERM_PROGRAM")), policy)
     }
 
     internal async func SendAsync(request FetchRequest, cancellation CancellationToken) Task[FetchResponse] {

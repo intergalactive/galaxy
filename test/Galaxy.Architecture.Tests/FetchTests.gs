@@ -7,6 +7,7 @@ import Galaxy.Contracts
 import Galaxy.Runtime.Core
 import System
 import System.Collections.Generic
+import System.Diagnostics
 import System.IO
 import System.Net
 import System.Net.Http
@@ -22,6 +23,35 @@ import Xunit
 
 public class FetchTests {
     private const Ok string = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+
+    @Fact
+    public async func ProviderHandlerDoesNotPropagateActivityHeaders() Task {
+        let captured = List[MemoryStream]()
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        using let fetch = EngineFetch(LaunchConfiguration(offline: true), TimeProvider.System, _ -> nil, _ -> {},
+            (_, _) -> { throw InvalidOperationException("Unexpected DNS query.") },
+            (_, _, _) -> {
+                let bytes = MemoryStream()
+                captured.Add(bytes)
+                return ValueTask[Stream](ScriptedHttpStream(bytes))
+            })
+        let endpoint = Uri("http://127.0.0.1/")
+        using let activity = Activity("provider trace").SetIdFormat(ActivityIdFormat.W3C).Start()
+        activity.TraceStateString = "fixture=value"
+        let _ = activity.AddBaggage("fixture", "value")
+        let regular = await fetch.SendAsync(FetchRequest(endpoint), watchdog.Token)
+        Assert.Equal(200, regular.Status)
+        using let provider = await fetch.CreateProviderClient().OpenAsync(endpoint, HttpMethod.Get, []FetchHeader{},
+            nil, watchdog.Token)
+        Assert.Equal(200, provider.Status)
+        Assert.Equal(2, captured.Count)
+        let control = Encoding.ASCII.GetString(captured[0].ToArray())
+        Assert.Contains("\r\ntraceparent:", control, StringComparison.OrdinalIgnoreCase)
+        let request = Encoding.ASCII.GetString(captured[1].ToArray())
+        for header in []string{"traceparent", "tracestate", "baggage", "request-id", "correlation-context"} {
+            Assert.DoesNotContain("\r\n$header:", request, StringComparison.OrdinalIgnoreCase)
+        }
+    }
 
     @Theory
     @InlineData(false)
@@ -919,6 +949,13 @@ public class FetchTests {
             Assert.Equal(expectedBody, String(body))
         }
         await stream.WriteAsync(Encoding.ASCII.GetBytes(response).AsMemory(), token)
+    }
+
+    private sealed class ScriptedHttpStream(request MemoryStream) : MemoryStream(Encoding.ASCII.GetBytes(Ok), false) {
+        public override prop CanWrite bool -> true
+        public override func Write(buffer []uint8, offset int32, count int32) { request.Write(buffer, offset, count) }
+        public override func WriteAsync(buffer ReadOnlyMemory[uint8], token CancellationToken) ValueTask ->
+            request.WriteAsync(buffer, token)
     }
 
     private sealed class FixtureHandler : HttpMessageHandler {

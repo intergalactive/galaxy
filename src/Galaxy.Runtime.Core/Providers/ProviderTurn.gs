@@ -1,0 +1,100 @@
+package Galaxy.Runtime.Core.Providers
+
+import Galaxy.Runtime.Core
+import System
+import System.Collections.Generic
+import System.Net.Http
+import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
+
+internal data class ProviderAttemptMetadata(CallId string, CorrelationId string, RequestId string,
+                                           ApiEndpoint string, Transport string)
+
+internal enum ProviderAttemptMode { Generation, MessagesCacheKeepAlive }
+
+internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri, method HttpMethod,
+                                      headers []FetchHeader, body []uint8,
+                                      send Func[Uri, HttpMethod, []FetchHeader, []uint8, CancellationToken,
+                                                Task[ProviderHttpResponse]]) {
+    internal let Metadata ProviderAttemptMetadata = metadata
+    internal let Url Uri = url
+    internal let Method HttpMethod = method
+    private var opened int32
+
+    internal func OpenAsync(token CancellationToken) Task[ProviderHttpResponse] {
+        if Interlocked.Exchange(ref opened, 1) != 0 { throw InvalidOperationException("The provider attempt has already started.") }
+        return send(Url, Method, headers, body, token)
+    }
+}
+
+internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, maxOutputTokens float64?,
+                                   converter IProviderConverter, client ProviderHttpClient, provider ProviderInstance,
+                                   endpoint DispatchEndpoint, userAgent ProviderUserAgent, policy ResolvedModelPolicy) : IDisposable {
+    internal let Route ProviderRoute = route
+    internal let Model ModelIdentity = model
+    internal let MaxOutputTokens float64? = maxOutputTokens
+    internal let Converter IProviderConverter = converter
+    internal let Policy ResolvedModelPolicy = policy
+    internal prop Origin ProviderOrigin -> provider.Configuration.Origin
+    private let callId string = Guid.NewGuid().ToString("N")
+    private var turnClient ProviderHttpClient? = client
+    internal prop Client ProviderHttpClient? -> Volatile.Read(in turnClient)
+
+    private prop AnthropicThinkingBudget int32? ->
+        if Route.ClientKind == ClientKind.Anthropic && Policy.Policy.ClientOptions.TryGetValue("thinkingBudget", out let budget) {
+            budget.GetInt32()
+        } else { nil }
+
+    internal func SerializeRequest(canonicalRequest JsonElement) []uint8 -> SerializeRequest(canonicalRequest, nil, false)
+
+    internal func SerializeRequest(canonicalRequest JsonElement, verbosity string?, hostedWebSearch bool) []uint8 ->
+        ProviderRequestJson.Serialize(ConvertRequest(canonicalRequest, nil, verbosity, hostedWebSearch))
+
+    internal func PrepareAttempt(canonicalRequest JsonElement, extras IEnumerable[FetchHeader]? = nil,
+                                 allowedTools IReadOnlySet[string]? = nil,
+                                 messagesBetas IReadOnlyList[string]? = nil,
+                                 mode ProviderAttemptMode = ProviderAttemptMode.Generation,
+                                 verbosity string? = nil, hostedWebSearch bool = false) ProviderAttempt {
+        let _ = RequireClient()
+        let wire = ConvertRequest(canonicalRequest, allowedTools, verbosity, hostedWebSearch)
+        let stream = mode == ProviderAttemptMode.Generation
+        if !stream && (mode != ProviderAttemptMode.MessagesCacheKeepAlive || Route.ClientKind != ClientKind.Anthropic ||
+            !wire.TryGetProperty("max_tokens", out let maxTokens) || !ProviderRequestJson.IsZeroNumber(maxTokens)) {
+            throw ProviderHttpConfigurationException("Buffered attempts require a Messages cache keep-alive with max_tokens set to zero.")
+        }
+        let defaults = []FetchHeader{FetchHeader("Content-Type", "application/json"),
+            FetchHeader("Accept", if stream { "text/event-stream" } else { "application/json" }),
+            FetchHeader("User-Agent", userAgent.Format())}
+        let requestId = Guid.NewGuid().ToString("N")
+        let wireHeaders = List[FetchHeader]()
+        if Route.ClientKind == ClientKind.Anthropic {
+            wireHeaders.Add(FetchHeader("anthropic-version", "2023-06-01"))
+            if messagesBetas != nil && messagesBetas.Count != 0 {
+                wireHeaders.Add(FetchHeader("anthropic-beta", string.Join(",", messagesBetas)))
+            }
+        }
+        let target = endpoint.Resolve(provider.ResolveBaseUrl())
+        let headers = provider.ResolveHeaders(target, extras ?? Array.Empty[FetchHeader](),
+            defaults, wireHeaders.ToArray(), requestId)
+        let metadata = ProviderAttemptMetadata(callId, Guid.NewGuid().ToString("N"), requestId, endpoint.Path, "http")
+        return ProviderAttempt(metadata, target, endpoint.Method, headers, ProviderRequestJson.Serialize(wire, stream), SendAsync)
+    }
+
+    private func ConvertRequest(canonicalRequest JsonElement, allowedTools IReadOnlySet[string]?,
+                                verbosity string?, hostedWebSearch bool) JsonElement {
+        let chat = Route.ClientKind == ClientKind.Chat
+        let request = ChatRequestOptions.Prepare(canonicalRequest, chat, MaxOutputTokens, allowedTools)
+        let wire = Converter.ToWireRequest(request, ProviderWireOptions(MaxOutputTokens, AnthropicThinkingBudget, Policy.Capabilities))
+        return if chat { ChatRequestOptions.FinalizeWireBody(wire, Model.BehaviorId) }
+               else { ResponsesRequestOptions.Apply(wire, Route.ClientKind, Policy.Capabilities, verbosity, hostedWebSearch) }
+    }
+
+    private func SendAsync(url Uri, method HttpMethod, headers []FetchHeader, body []uint8,
+                           token CancellationToken) Task[ProviderHttpResponse] ->
+        RequireClient().OpenRegisteredAsync(provider.Configuration, url, method, headers, body.AsMemory(), token)
+
+    private func RequireClient() ProviderHttpClient -> Client ?? throw ObjectDisposedException("ProviderTurn")
+
+    public func Dispose() { let _ = Interlocked.Exchange(ref turnClient, nil) }
+}

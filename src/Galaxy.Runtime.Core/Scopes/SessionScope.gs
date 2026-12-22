@@ -4,6 +4,7 @@ import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
 import Galaxy.Base.Protocol
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.Providers
 import System
 import System.Runtime.ExceptionServices
 import System.Text.Json
@@ -23,7 +24,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let Settings SettingsSnapshot
     internal let Repository RepositorySettings
     internal let State ScopeSlots = ScopeSlots()
-    internal let Provider ProviderConfiguration?
+    internal let Providers ProviderRegistry
     internal let Tasks OwnedTaskScope
     internal let MirroredState JsonElement
     internal let LocalContext LocalSessionContext?
@@ -53,7 +54,9 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         FeatureFlags = featureFlags
         Settings = settings
         Repository = repository
-        Provider = provider
+        Providers = ProviderRegistry(if provider == nil { Array.Empty[ProviderInstance]() } else {
+            []ProviderInstance{ProviderInstance(provider.Type, provider)}
+        })
         MirroredState = if mirroredState.ValueKind == JsonValueKind.Undefined { mirroredState } else { mirroredState.Clone() }
         LocalContext = localContext
         PublicId = publicId

@@ -15,8 +15,9 @@ run by OpenAI.
 - Resolve a model-entry slot from the behavior ID, the configured model family,
   the nearest catalog version, or a Claude alias, in that order. Try a nearest
   version only when there is no exact row. `--model-family` takes precedence
-  over `service.agent.modelFamily` in configuration files. Session options
-  and client or machine policy cannot supply this slot key.
+  over `service.agent.modelFamily` in named configuration sources.
+  Repository settings, session options, and client or machine policy cannot
+  supply this slot key.
 - Use a vendor default on the matching hosted provider or when the gateway
   identifies the vendor. On a recognized hosted provider, an unrecognized or
   different model prefix gets the default slot. Other endpoints get the local

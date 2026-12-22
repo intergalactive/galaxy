@@ -60,7 +60,7 @@ internal class SessionRoute : IDisposable {
             Events.Dispose()
             lifecycle.Dispose()
         } finally {
-            Scope.Provider?.Dispose()
+            Scope.Providers.Dispose()
         }
     }
 }

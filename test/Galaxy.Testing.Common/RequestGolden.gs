@@ -18,10 +18,13 @@ public shared class RequestGolden {
 
     // Returns a diff, or nil when the requests match. This method does no I/O.
     public func Compare(expected []uint8, actual []uint8, mode RequestComparisonMode,
-                        options ReplayNormalizationOptions? = nil) string? {
+                        captureOptions ReplayNormalizationOptions? = nil,
+                        liveOptions ReplayNormalizationOptions? = nil) string? {
         switch mode {
             case RequestComparisonMode.Normalized {
-                let result = ReplayRequestComparer.CompareRaw(utf8.GetString(expected), utf8.GetString(actual), options)
+                let capture = ReplayRequestNormalizer.NormalizeJson(utf8.GetString(expected), captureOptions)
+                let live = ReplayRequestNormalizer.NormalizeJson(utf8.GetString(actual), liveOptions)
+                let result = ReplayRequestComparer.Compare(capture, live)
                 return if result.IsEqual { nil } else { result.FormatReport() }
             }
             case RequestComparisonMode.Raw {
@@ -37,11 +40,12 @@ public shared class RequestGolden {
     }
 
     public func MatchesFile(path string, actual []uint8, mode RequestComparisonMode,
-                            options ReplayNormalizationOptions? = nil) {
+                            captureOptions ReplayNormalizationOptions? = nil,
+                            liveOptions ReplayNormalizationOptions? = nil) {
         if !File.Exists(path) {
             throw XunitException("Request golden not found: '$path'. Run the explicit request golden update command to create it.")
         }
-        let diff = Compare(File.ReadAllBytes(path), actual, mode, options)
+        let diff = Compare(File.ReadAllBytes(path), actual, mode, captureOptions, liveOptions)
         if diff != nil { throw XunitException("Golden '$path':\n$diff") }
     }
 

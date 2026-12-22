@@ -15,7 +15,9 @@ functional checks that survive deliberate rewording.
 Use the shared `RequestGolden` test helper with an explicit mode:
 
 - **Normalized:** Normalize both canonical request bodies with the existing
-  replay normalizer and compare them with the replay comparator. Reports name
+  replay normalizer and compare them with the replay comparator. Pass separate
+  `captureOptions` and `liveOptions` when roots or other normalization inputs
+  differ. An omitted option uses the replay defaults on that side. Reports name
   the differing JSON paths and values.
 - **Raw:** Compare bytes without parsing, decoding, or converting line endings
   for equality. Reports show the first differing offset and nearby text. Git
@@ -32,8 +34,10 @@ dotnet run --project conformance/runner/Galaxy.Conformance.Runner.gsproj -- \
 
 The command requires an existing destination directory and a JSON object with a
 `messages` array. It copies the capture bytes unchanged and refuses to run if
-`CI` or `GITHUB_ACTIONS` is set. Before committing a golden, review the diff and
-confirm the capture contains only synthetic data.
+any of `CI`, `GITHUB_ACTIONS`, `TF_BUILD`, `JENKINS_URL`, `BUILDKITE`,
+`GITLAB_CI`, or `TEAMCITY_VERSION` is present, regardless of its value. Before
+committing a golden, review the diff and confirm the capture contains only
+synthetic data.
 
 Use `PromptContractCheck` with a target word count and named evidence
 predicates, one per directive. The checker counts runs of non-whitespace
@@ -46,9 +50,12 @@ for the open question on counting and evidence conventions.
 ## Alternatives considered
 
 Using one comparison mode would either freeze volatile fields or miss exact
-layout regressions. Reblessing in the assertion path would let an ambient
-setting turn a test into a write operation. Requiring verbatim directive text
-would turn a functional contract into a prose golden.
+layout regressions. Storing only normalized JSON would lose in-memory replay
+provenance, such as whether a placeholder represents a recorded tool
+interruption. Keeping canonical captures preserves that distinction and lets
+the same golden serve raw comparisons. Reblessing in the assertion path would
+let an ambient setting turn a test into a write operation. Requiring verbatim
+directive text would turn a functional contract into a prose golden.
 
 ## Consequences
 

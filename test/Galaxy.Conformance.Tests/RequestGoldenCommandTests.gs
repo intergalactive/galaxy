@@ -9,10 +9,16 @@ import Xunit
 
 public class RequestGoldenCommandTests {
     @Theory
-    @InlineData("CI")
-    @InlineData("GITHUB_ACTIONS")
-    @InlineData("")
-    public async func UpdateRequiresALocalCommandAndPreservesCaptureBytes(ciVariable string) Task {
+    @InlineData("CI", "false")
+    @InlineData("CI", "")
+    @InlineData("GITHUB_ACTIONS", "false")
+    @InlineData("TF_BUILD", "false")
+    @InlineData("JENKINS_URL", "false")
+    @InlineData("BUILDKITE", "false")
+    @InlineData("GITLAB_CI", "false")
+    @InlineData("TEAMCITY_VERSION", "false")
+    @InlineData("", "")
+    public async func UpdateRequiresALocalCommandAndPreservesCaptureBytes(ciVariable string, value string) Task {
         using let work = TestTempDirectory("request-golden")
         let capture = work.ChildPath("capture.json")
         let golden = work.ChildPath("test.request.golden.json")
@@ -23,16 +29,17 @@ public class RequestGoldenCommandTests {
 
         let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
         options.Timeout = TimeSpan.FromSeconds(30)
-        options.EnvironmentVariables["CI"] = nil
-        options.EnvironmentVariables["GITHUB_ACTIONS"] = nil
-        if ciVariable.Length > 0 { options.EnvironmentVariables[ciVariable] = "true" }
+        for variable in []string{"CI", "GITHUB_ACTIONS", "TF_BUILD", "JENKINS_URL", "BUILDKITE", "GITLAB_CI", "TEAMCITY_VERSION"} {
+            options.EnvironmentVariables[variable] = nil
+        }
+        if ciVariable.Length > 0 { options.EnvironmentVariables[ciVariable] = value }
         options.Arguments.AddRange([]string{
             Path.Combine(AppContext.BaseDirectory, "Galaxy.Conformance.Runner.dll"), "golden", "--update", capture, golden
         })
         let result = await ChildProcessRunner.RunAsync(options)
         if ciVariable.Length > 0 {
             Assert.Equal(1, result.ExitCode)
-            Assert.Contains("can only be updated locally", result.StderrUtf8)
+            Assert.Contains("$ciVariable is set", result.StderrUtf8)
             Assert.Equal[uint8](original, File.ReadAllBytes(golden))
         } else {
             Assert.True(result.ExitCode == 0, result.StderrUtf8)

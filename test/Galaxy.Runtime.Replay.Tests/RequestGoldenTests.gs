@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Replay.Tests
 
+import Galaxy.Runtime.Replay
 import Galaxy.Testing.Common
 import System.IO
 import System.Text
@@ -28,6 +29,19 @@ public class RequestGoldenTests {
         Assert.Contains(".messages[0].content", diff)
         Assert.Contains("expected \"first question\"", diff)
         Assert.Contains("actual \"second question\"", diff)
+    }
+
+    @Fact
+    public func NormalizedModeUsesEachCapturesCheckoutRoot() {
+        let path = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Galaxy.Runtime.Replay.Tests",
+            "Goldens", "checkout-path.request.golden.json")
+        let live = Encoding.UTF8.GetBytes(File.ReadAllText(path).Replace("/local/checkout", "/runner/checkout"))
+        let recordedOptions = ReplayNormalizationOptions(workingDirectory: "/local/checkout")
+        let liveOptions = ReplayNormalizationOptions(workingDirectory: "/runner/checkout")
+        RequestGolden.MatchesFile(path, live, RequestComparisonMode.Normalized,
+            captureOptions: recordedOptions, liveOptions: liveOptions)
+        Assert.Throws[XunitException](() -> RequestGolden.MatchesFile(path, live, RequestComparisonMode.Normalized,
+            captureOptions: recordedOptions, liveOptions: recordedOptions))
     }
 
     @Fact

@@ -9,10 +9,12 @@ func UpdateRequestGolden(args []string) int32 {
        !args[3].EndsWith(".request.golden.json", StringComparison.Ordinal) {
         return Usage()
     }
-    if Environment.GetEnvironmentVariable("CI") != nil ||
-       Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != nil {
-        Console.Error.WriteLine("Request goldens can only be updated locally; CI and GITHUB_ACTIONS must be unset.")
-        return 1
+    let environment = Environment.GetEnvironmentVariables()
+    for variable in []string{"CI", "GITHUB_ACTIONS", "TF_BUILD", "JENKINS_URL", "BUILDKITE", "GITLAB_CI", "TEAMCITY_VERSION"} {
+        if environment.Contains(variable) || Environment.GetEnvironmentVariable(variable) != nil {
+            Console.Error.WriteLine("Request goldens can only be updated locally; $variable is set.")
+            return 1
+        }
     }
     try {
         let bytes = File.ReadAllBytes(args[2])

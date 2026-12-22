@@ -109,8 +109,10 @@
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.LegacyCapsAndOverlaysWorkOnSyntheticRows"
   ],
   "06-2-U042": [
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.ClaudeAliasSlotUsesOnlyAnAgreedRefusalFallback",
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.ConfigurationSlotsFollowPrecedence",
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.GatewayFallbackUsesTheBehaviorIdOrReportedVendor",
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.LegacyClaudeIdentityWinsBeforeConfiguredFamily",
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.NonSlotExactRowsKeepTheirOwnPolicyForEveryResolvedSlot",
     "xunit:Galaxy.Base.Tests.SettingsLayerTests.ModelFamilyComesOnlyFromLaunchOrConfiguration"
   ],

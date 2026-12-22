@@ -19,11 +19,10 @@ internal data class ProviderOrigin(Class ProviderOriginClass, Value string) {
 
         private func IsLoopback(url Uri?) bool {
             if url == nil { return false }
-            let host = url.DnsSafeHost
+            let host = url.DnsSafeHost.TrimEnd('.')
             if string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) { return true }
-            return IPAddress.TryParse(host, out let address) &&
-                (address.Equals(IPAddress.IPv6Loopback) ||
-                    (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && IPAddress.IsLoopback(address)))
+            if !IPAddress.TryParse(host, out let address) { return false }
+            return IPAddress.IsLoopback(if address.IsIPv4MappedToIPv6 { address.MapToIPv4() } else { address })
         }
     }
 }

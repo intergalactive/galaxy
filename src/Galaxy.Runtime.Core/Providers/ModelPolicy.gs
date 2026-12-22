@@ -95,8 +95,8 @@ internal sealed class ModelPolicyCatalog(
                           reportedVendor CatalogVendor = CatalogVendor.Unknown, flags FeatureFlagSnapshot? = nil,
                           toolConfigOverrides ImmutableDictionary[string, JsonElement]? = nil) ResolvedModelPolicy {
         let exact = catalog.FindExact(behaviorId)
-        let slot = ResolveSlot(behaviorId, exact, providerType, host, modelFamily, reportedVendor)
-        let policy = if exact != nil { Build(exact.Id, flags) }
+        let (slot, viaClaudeAlias) = ResolveSlot(behaviorId, exact, providerType, host, modelFamily, reportedVendor)
+        var policy = if exact != nil { Build(exact.Id, flags) }
                      else {
                          switch slot.Kind {
                              case ConfigurationSlotKind.ModelEntry: Build(slot.Key!!, flags)
@@ -105,6 +105,14 @@ internal sealed class ModelPolicyCatalog(
                              default: ResolveProfile("default")
                          }
                      }
+        if exact == nil && viaClaudeAlias {
+            let fallback = if flags?.IsEnabled(RefusalFallbackFlag) == true { nil }
+                               else { catalog.FindRefusalFallback(behaviorId, RefusalFallbackFor) }
+            let options = policy.ClientOptions.Remove("refusalFallbackModel")
+            policy = policy with { ClientOptions = if let value = fallback {
+                options.SetItem("refusalFallbackModel", JsonString(value))
+            } else { options } }
+        }
         let effective = if let overrides = toolConfigOverrides { policy with { ToolConfigOverrides = overrides } }
                         else { policy }
         let slotRow = if let key = slot.Key { ExactRow(key) } else { nil }
@@ -116,28 +124,37 @@ internal sealed class ModelPolicyCatalog(
     }
 
     private func ResolveSlot(id string, exact CatalogRow?, providerType string, host string?, modelFamily string?,
-                             reportedVendor CatalogVendor) ConfigurationSlot {
+                             reportedVendor CatalogVendor) (ConfigurationSlot, bool) {
         let nearest = if exact == nil { catalog.FindNearest(id) } else { nil }
-        let legacy = exact ?? catalog.FindExactOrAlias(id) ??
-            (if providerType != ProviderType.OpenRouter { catalog.FindOllamaTag(id) } else { nil })
-        if let key = DirectSlotKey(id, legacy, nearest == nil) { return Entry(key) }
-        if let family = modelFamily {
-            if let key = DirectSlotKey(family, catalog.FindExact(family), true) { return Entry(key) }
-        }
-        if let key = RowSlotKey(nearest) { return Entry(key) }
+        let explicit = exact ?? catalog.FindExactOrAlias(id)
         let claude = catalog.FindClaudeAlias(id)
-        if let key = RowSlotKey(claude) { return Entry(key) }
+        let legacy = explicit ?? claude ??
+            (if providerType != ProviderType.OpenRouter { catalog.FindOllamaTag(id) } else { nil })
+        if let key = DirectSlotKey(id, legacy, nearest == nil) {
+            return (Entry(key), claude != nil)
+        }
+        if let family = modelFamily {
+            if let key = DirectSlotKey(family, catalog.FindExact(family), true) { return (Entry(key), false) }
+        }
+        if let key = RowSlotKey(nearest) { return (Entry(key), false) }
+        if let key = RowSlotKey(claude) { return (Entry(key), true) }
 
         if providerType is ProviderType.OpenRouter or ProviderType.GitHubCopilot {
+            let catalogVendor = (explicit ?? nearest ?? claude)?.Line ?? CatalogVendor.Unknown
             let vendor = if providerType == ProviderType.GitHubCopilot { reportedVendor }
-                         else { (legacy ?? nearest ?? claude)?.Line ?? InferVendor(id) }
-            if vendor != CatalogVendor.Unknown { return ConfigurationSlot(ConfigurationSlotKind.VendorDefault, Vendor: vendor) }
+                         else if catalogVendor == CatalogVendor.Unknown { InferVendor(id) }
+                         else { catalogVendor }
+            if vendor != CatalogVendor.Unknown {
+                return (ConfigurationSlot(ConfigurationSlotKind.VendorDefault, Vendor: vendor), false)
+            }
         } else {
             let hosted = ModelCatalogRules.HostedVendor(providerType, host)
-            if hosted == CatalogVendor.Unknown { return ConfigurationSlot(ConfigurationSlotKind.Local) }
-            if InferVendor(id) == hosted { return ConfigurationSlot(ConfigurationSlotKind.VendorDefault, Vendor: hosted) }
+            if hosted == CatalogVendor.Unknown { return (ConfigurationSlot(ConfigurationSlotKind.Local), false) }
+            if InferVendor(id) == hosted {
+                return (ConfigurationSlot(ConfigurationSlotKind.VendorDefault, Vendor: hosted), false)
+            }
         }
-        return ConfigurationSlot(ConfigurationSlotKind.Default)
+        return (ConfigurationSlot(ConfigurationSlotKind.Default), false)
     }
 
     private func DirectSlotKey(id string, legacy CatalogRow?, allowLegacy bool) string? {

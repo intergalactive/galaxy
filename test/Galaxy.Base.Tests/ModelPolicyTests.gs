@@ -236,6 +236,7 @@ public class ModelPolicyTests {
     @InlineData("gpt-6.3-sol", "openai", "localhost", "kimi-k3", "ModelEntry", "kimi-k3", "kimi")
     @InlineData("gpt-6.3-sol", "openai", "localhost", nil, "ModelEntry", "gpt-6.2-sol", "gpt56")
     @InlineData("claude-opus-5-5", "anthropic", nil, nil, "ModelEntry", "claude-opus-5.5", "claude-default")
+    @InlineData("claude-opus-5-5", "anthropic", nil, "gpt-6.1-sol", "ModelEntry", "gpt-6.1-sol", "gpt56")
     @InlineData("mystery", "anthropic", nil, nil, "Default", nil, "default")
     @InlineData("gpt-7", "anthropic", nil, nil, "Default", nil, "default")
     @InlineData("grok-9", "openai", "api.x.ai", nil, "Local", nil, "local")
@@ -265,6 +266,42 @@ public class ModelPolicyTests {
         let copilot = policies.Resolve("gpt-7", "github-copilot", reportedVendor: CatalogVendor.Anthropic)
         Assert.Equal(ConfigurationSlot(ConfigurationSlotKind.VendorDefault, Vendor: CatalogVendor.Anthropic), copilot.Slot)
         Assert.Equal(48000, copilot.Policy.MaxOutputTokens)
+        let fixture = ReadFixture(
+            "row|Unknown|kimi-fixture|-|100|10|no|-|(none)|-|-\n",
+            "row|kimi-fixture|kimi|-|-|no|-|-|-|-|-\n")
+        let moonshot = fixture.Resolve("kimi-fixture", "openrouter")
+        Assert.Equal(ConfigurationSlot(ConfigurationSlotKind.VendorDefault, Vendor: CatalogVendor.MoonshotAi), moonshot.Slot)
+        Assert.Equal(ToolCallIdStyle.FunctionIndexed, moonshot.Capabilities.ToolCallIds)
+    }
+
+    @Fact
+    public func LegacyClaudeIdentityWinsBeforeConfiguredFamily() {
+        let fixture = ReadFixture(
+            "row|Anthropic|claude-fixture-9.2|-|100|10|-|-|(none)|-|-\n",
+            "row|claude-fixture-9.2|claude|claude|-|no|-|claude-opus-5|-|-|-\n")
+        let resolved = fixture.Resolve("claude-fixture-9-2", "anthropic", modelFamily: "gpt-6.1-sol")
+        Assert.Equal("claude-fixture-9.2", resolved.Slot.Key)
+        Assert.True(resolved.Capabilities.AnthropicCacheControl)
+        Assert.Equal("claude-opus-5", resolved.Policy.RefusalFallbackModel)
+    }
+
+    @Fact
+    public func ClaudeAliasSlotUsesOnlyAnAgreedRefusalFallback() {
+        let fixture = ReadFixture(
+            "row|Anthropic|claude-fixture-9.2|-|100|10|-|-|(none)|-|-\n" +
+            "row|Anthropic|claude-fixture-9-2|-|100|10|-|-|(none)|-|-\n" +
+            "alias|claude-fixture-9-2-20251002|claude-fixture-9-2\n",
+            "row|claude-fixture-9.2|claude-effort|-|-|yes|-|claude-opus-5|-|-|-\n" +
+            "row|claude-fixture-9-2|claude|claude|-|yes|-|claude-opus-4.8|-|-|-\n")
+        let alias = fixture.Resolve("claude-fixture-9-2-20251001", "anthropic")
+        Assert.Equal("claude-fixture-9.2", alias.Slot.Key)
+        Assert.Equal("claude-effort", alias.Policy.Profile)
+        Assert.True(alias.Capabilities.AnthropicCacheControl)
+        Assert.Null(alias.Policy.RefusalFallbackModel)
+        let explicit = fixture.Resolve("claude-fixture-9-2-20251002", "anthropic")
+        Assert.Equal("claude-fixture-9-2", explicit.Slot.Key)
+        Assert.Null(explicit.Policy.RefusalFallbackModel)
+        Assert.Equal("claude-opus-5", fixture.Resolve("claude-fixture-9.2", "anthropic").Policy.RefusalFallbackModel)
     }
 
     @Fact
@@ -328,12 +365,13 @@ public class ModelPolicyTests {
         let fallback = policies.Resolve("gpt-7", "openai", "api.openai.com")
         Assert.True(fallback.Policy.ClientOptions.ContainsKey("responsesTextConfig"))
         Assert.Null(fallback.Capabilities.ResponsesTextOptions)
-        let wire = JsonElement.Parse("{\"model\":\"test\"}")
+        let wire = JsonElement.Parse("{\"model\":\"test\",\"text\":{\"format\":{\"type\":\"text\"},\"verbosity\":\"medium\"}}")
         let responses = ResponsesRequestOptions.Apply(wire, "responses", modelEntry.Capabilities, nil, false)
-        Assert.True(JsonElement.DeepEquals(JsonElement.Parse("{\"model\":\"test\",\"text\":{\"verbosity\":\"low\"}}"), responses))
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(
+            "{\"model\":\"test\",\"text\":{\"verbosity\":\"low\",\"format\":{\"type\":\"text\"}}}"), responses))
         let selected = ResponsesRequestOptions.Apply(wire, "responses", modelEntry.Capabilities, "high", true)
         Assert.True(JsonElement.DeepEquals(JsonElement.Parse(
-            "{\"model\":\"test\",\"text\":{\"verbosity\":\"high\"},\"tools\":[{\"type\":\"web_search\"}]}"), selected))
+            "{\"model\":\"test\",\"text\":{\"verbosity\":\"high\",\"format\":{\"type\":\"text\"}},\"tools\":[{\"type\":\"web_search\"}]}"), selected))
         Assert.True(JsonElement.DeepEquals(wire, ResponsesRequestOptions.Apply(wire, "chat", modelEntry.Capabilities, "high", true)))
         Assert.True(JsonElement.DeepEquals(wire, ResponsesRequestOptions.Apply(wire, "responses", fallback.Capabilities, nil, false)))
     }

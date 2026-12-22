@@ -8,6 +8,7 @@ gpt-6.3-astra|openai|api.openai.com|-|ModelEntry|gpt-6.3-astra|False|False|False
 chat-latest|openai|api.openai.com|-|ModelEntry|chat-latest|False|False|False|False|False|Standard|True|False|-
 gpt-oss-20b|openai|localhost|-|ModelEntry|gpt-oss-20b|False|False|False|False|False|Standard|False|False|-
 kimi-k3|openrouter|-|-|ModelEntry|kimi-k3|False|False|False|False|False|NameIndexed|False|True|-
+kimi-k3.1-pro|openrouter|-|-|ModelEntry|kimi-k3.1-pro|False|False|False|False|False|FunctionIndexed|False|True|-
 kimi-k2.7-code|openrouter|-|-|ModelEntry|kimi-k2.7-code|False|False|False|False|False|FunctionIndexed|False|True|-
 grok-4.7|openrouter|-|-|ModelEntry|grok-4.7|False|False|False|False|False|Standard|False|True|-
 claude-mystery|anthropic|-|-|VendorDefault|-|True|False|False|False|False|Standard|False|False|-

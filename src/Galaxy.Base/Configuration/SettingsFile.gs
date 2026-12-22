@@ -30,7 +30,7 @@ public sealed class SettingsSnapshot : IConfigSection {
         return if service.ValueKind == JsonValueKind.Object &&
             service.TryGetProperty("agent", out let agent) && agent.ValueKind == JsonValueKind.Object &&
             agent.TryGetProperty("modelFamily", out let key) && key.ValueKind == JsonValueKind.String {
-            key.GetString()
+            PersistenceJson.DecodeString(key)
         } else { nil }
     }
 
@@ -151,7 +151,7 @@ internal sealed class SettingsProjection(path string, metadata SettingsMetadata,
                 result[member.Key] = Opaque(member.Value)
                 continue
             }
-            if child.Path == "service.agent.modelFamily" && source is ("option" or "client") { continue }
+            if child.Path == "service.agent.modelFamily" && source is ("option" or "client" or "machine") { continue }
             let value = ProjectValue(member.Value, child, problems, Join(location, child.Name))
             if value != nil { result[child.Name] = value.Value }
             else { let _ = result.Remove(child.Name) }

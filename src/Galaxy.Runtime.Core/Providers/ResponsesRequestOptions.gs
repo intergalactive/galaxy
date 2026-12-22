@@ -7,18 +7,22 @@ internal shared class ResponsesRequestOptions {
     internal func Apply(wire JsonElement, client string?, capabilities ModelClientCapabilities,
                         verbosity string?, hostedWebSearch bool) JsonElement {
         if client is not (ClientKind.Responses or ClientKind.WebSocketResponses) { return wire }
-        let text = capabilities.ResponsesText(verbosity)
+        let profileText = capabilities.ResponsesTextOptions
         let search = hostedWebSearch && capabilities.AllowsHostedWebSearch(client)
-        if text == nil && !search { return wire }
+        if profileText == nil && verbosity == nil && !search { return wire }
         let body = JsonNode.Parse(wire.GetRawText())!!.AsObject()
-        if let options = text {
-            let current = body["text"] as JsonObject ?? JsonObject()
-            for item in options.EnumerateObject() {
-                if !current.ContainsKey(item.Name) || (item.Name == "verbosity" && verbosity != nil) {
-                    current[item.Name] = JsonNode.Parse(item.Value.GetRawText())
+        if profileText != nil || verbosity != nil {
+            let text = if let options = profileText { JsonNode.Parse(options.GetRawText())!!.AsObject() }
+                       else { JsonObject() }
+            if body["text"] is JsonObject {
+                for item in body["text"]!!.AsObject() {
+                    if !text.ContainsKey(item.Key) || item.Key == "format" {
+                        text[item.Key] = item.Value?.DeepClone()
+                    }
                 }
             }
-            if body["text"] is not JsonObject { body["text"] = current }
+            if verbosity != nil { text["verbosity"] = JsonValue.Create(verbosity) }
+            body["text"] = text
         }
         if search {
             let tools = body["tools"] as JsonArray ?? JsonArray()

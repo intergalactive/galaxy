@@ -2,7 +2,6 @@ package Galaxy.Runtime.Core.Providers
 
 import System
 import System.Text.Json
-import System.Text.Json.Nodes
 
 internal enum ConfigurationSlotKind { ModelEntry, VendorDefault, Default, Local }
 internal data class ConfigurationSlot(Kind ConfigurationSlotKind, Key string? = nil, Vendor CatalogVendor = CatalogVendor.Unknown)
@@ -16,14 +15,6 @@ internal data class ModelClientCapabilities(
 
     internal func AllowsHostedWebSearch(client string?) bool ->
         HostedWebSearch && client is (ClientKind.Responses or ClientKind.WebSocketResponses)
-
-    internal func ResponsesText(verbosity string?) JsonElement? {
-        if verbosity == nil { return ResponsesTextOptions }
-        let text = if let options = ResponsesTextOptions { JsonNode.Parse(options.GetRawText())!!.AsObject() }
-                   else { JsonObject() }
-        text["verbosity"] = JsonValue.Create(verbosity)
-        return JsonElement.Parse(text.ToJsonString())
-    }
 
     shared {
         internal func Derive(id string, slot ConfigurationSlot, legacyProfile string?,

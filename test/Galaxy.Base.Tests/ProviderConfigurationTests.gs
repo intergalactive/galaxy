@@ -21,7 +21,10 @@ public class ProviderConfigurationTests {
     @Theory
     @InlineData("{\"baseUrl\":\"http://127.0.0.5:11434/v1\"}", "local_user", true)
     @InlineData("{\"baseUrl\":\"http://localhost:11434/v1\"}", "local_user", true)
+    @InlineData("{\"baseUrl\":\"http://LOCALHOST.:11434/v1\"}", "local_user", true)
     @InlineData("{\"baseUrl\":\"http://[::1]:11434/v1\"}", "local_user", true)
+    @InlineData("{\"baseUrl\":\"http://[::ffff:127.0.0.5]:11434/v1\"}", "local_user", true)
+    @InlineData("{\"baseUrl\":\"http://[::ffff:192.0.2.1]:11434/v1\"}", "remote_user", false)
     @InlineData("{\"baseUrl\":\"https://server.example.test\",\"serverKind\":\"ollama\"}", "local_user", true)
     @InlineData("{\"baseUrl\":\"https://localhost.example.test\"}", "remote_user", false)
     @InlineData("{\"type\":\"anthropic\",\"baseUrl\":\"http://127.0.0.5\"}", "remote_user", false)

@@ -15,8 +15,8 @@ run by OpenAI.
 - Resolve a model-entry slot from the behavior ID, the configured model family,
   the nearest catalog version, or a Claude alias, in that order. Try a nearest
   version only when there is no exact row. `--model-family` takes precedence
-  over `service.agent.modelFamily` in configuration files; neither session
-  options nor client-managed settings can supply this slot key.
+  over `service.agent.modelFamily` in configuration files. Session options
+  and client or machine policy cannot supply this slot key.
 - Use a vendor default on the matching hosted provider or when the gateway
   identifies the vendor. On a recognized hosted provider, an unrecognized or
   different model prefix gets the default slot. Other endpoints get the local
@@ -25,8 +25,9 @@ run by OpenAI.
 - A slot never replaces an exact row's policy, system-message profile, or
   refusal fallback. Derive wire capabilities separately from the slot, the
   effective policy where required, and the behavior ID for explicit caching.
-  Keep hosted search and `text` on the Responses wire. Session verbosity
-  overrides the initial `text.verbosity`. Host tool overrides replace the
+  Keep hosted search and `text` on the Responses wire. Start `text` with the
+  model-entry profile, add the converter's format, and apply session
+  verbosity last. Host tool overrides replace the
   entire policy override map, including when the supplied map is empty.
 - Mark managed local providers `local_managed`. Mark OpenAI-compatible
   providers `local_user` only for loopback hosts or an explicit `serverKind`.

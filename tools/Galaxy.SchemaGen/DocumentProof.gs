@@ -146,19 +146,21 @@ internal class DocumentProof {
         if structural.Length == 0 {
             return
         }
-        if opaqueUse ||
-           SchemaDiffEngine.OpaqueShape(before) || SchemaDiffEngine.OpaqueShape(after) ||
+        let bothDirections = (direction == CompatDirection.Request || UsedInDirection(before, after, CompatDirection.Request)) &&
+            (direction == CompatDirection.Response || UsedInDirection(before, after, CompatDirection.Response))
+        if bothDirections || SchemaDiffEngine.OpaqueShape(before) || SchemaDiffEngine.OpaqueShape(after) ||
            HasReference(before) || HasReference(after) {
             RejectEdit("unproven-change", Path(path, structural[0]), wholeNodeExperimental, before, after)
             return
         }
-        let bothDirections = (direction == CompatDirection.Request || UsedInDirection(before, after, CompatDirection.Request)) &&
-            (direction == CompatDirection.Response || UsedInDirection(before, after, CompatDirection.Response))
-        if bothDirections {
-            RejectEdit("unproven-change", Path(path, structural[0]), wholeNodeExperimental, before, after)
+        let simpleObject = IsSimpleObject(before, rootGroups, eventDeclaration) && IsSimpleObject(after, rootGroups, eventDeclaration)
+        if opaqueUse {
+            if !simpleObject || structural.Length != 1 || structural[0] != "properties" ||
+               !ProvesComposedAdditions(before, after) {
+                RejectEdit("unproven-change", Path(path, structural[0]), wholeNodeExperimental, before, after)
+            }
             return
         }
-        let simpleObject = IsSimpleObject(before, rootGroups, eventDeclaration) && IsSimpleObject(after, rootGroups, eventDeclaration)
         let simpleScalar = IsSimpleScalar(before) && IsSimpleScalar(after)
         let proofDirection = if UsedInDirection(before, after, CompatDirection.Invariant) {
             CompatDirection.Invariant
@@ -187,6 +189,25 @@ internal class DocumentProof {
                 RejectEdit("unproven-change", here, wholeNodeExperimental, before, after)
             }
         }
+    }
+
+    private func ProvesComposedAdditions(before JsonElement, after JsonElement) bool {
+        if Text(before, "type") != "object" || Text(after, "type") != "object" ||
+           !(Field(before, "additionalProperties").ValueKind is JsonValueKind.Undefined or JsonValueKind.True) ||
+           !(Field(after, "additionalProperties").ValueKind is JsonValueKind.Undefined or JsonValueKind.True) {
+            return false
+        }
+        let left = Field(before, "properties")
+        let right = Field(after, "properties")
+        let oldKeys = Keys(left)
+        let required = StringSet(Field(after, "required"))
+        if !IsMap(left) || !IsMap(right) ||
+           !oldKeys.SequenceEqual(Keys(right).Where(key -> Field(left, key).ValueKind != JsonValueKind.Undefined), StringComparer.Ordinal) {
+            return false
+        }
+        return ChangedKeys(left, right).All(key -> Field(left, key).ValueKind == JsonValueKind.Undefined &&
+            IsSchema(Field(right, key)) && required?.Contains(key) != true &&
+            baseUses.PermitsAddition(before, key) && candUses.PermitsAddition(after, key))
     }
 
     private func IsRemoteVersionIncrease(before JsonElement, after JsonElement, keyword string) bool {

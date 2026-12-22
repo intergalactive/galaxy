@@ -6,6 +6,7 @@ import Galaxy.Contracts
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.Linq
 import System.Text.Json
 import System.Threading
@@ -17,22 +18,29 @@ internal sealed class ProviderConfiguration : IDisposable {
     internal prop Type string -> Binding.Type
     internal prop WireApi string -> Binding.WireApi
     internal let BaseUrl string
+    internal let Origin ProviderOrigin
     internal let ModelProvider string
     internal let DeclaredModelId string?
     private let wireModel string?
     private let origin Uri
+    internal let HostedVendor CatalogVendor
     private let configuredHeaders []FetchHeader
     private let credential FetchHeader?
     private let credentialHeader string
     private let registration CredentialRegistration
+    private let modelFamily string?
+    private let policyFlags SessionFeatureFlags?
     private let warnRequest Action[string]
     private var disposed int32
 
     private init(config ProviderConfig, binding ProviderBinding, baseUrl string, origin Uri,
                  configuredHeaders []FetchHeader, credential FetchHeader?, credentialHeader string,
-                 registration CredentialRegistration, warnRequest Action[string]) {
+                 registration CredentialRegistration, warnRequest Action[string],
+                 modelFamily string?, policyFlags SessionFeatureFlags?) {
         Binding = binding
         BaseUrl = baseUrl
+        Origin = ProviderOrigin.Classify(binding.Kind, origin, config.ServerKind?.Value)
+        HostedVendor = ModelCatalogRules.HostedVendor(binding.Type, origin)
         ModelProvider = config.ModelProvider?.Value ?? binding.Type
         DeclaredModelId = config.ModelId
         wireModel = config.WireModel
@@ -41,11 +49,17 @@ internal sealed class ProviderConfiguration : IDisposable {
         this.credentialHeader = credentialHeader
         this.configuredHeaders = configuredHeaders
         this.registration = registration
+        this.modelFamily = modelFamily
+        this.policyFlags = policyFlags
         this.warnRequest = warnRequest
     }
 
     internal func PlanModel(selectionId string, behaviorId string, sessionModelId string) ModelIdentity ->
         ModelIdentity(selectionId, behaviorId, ProviderPlanning.WireModel(sessionModelId, DeclaredModelId, wireModel))
+
+    internal func ResolvePolicy(behaviorId string, toolConfigOverrides ImmutableDictionary[string, JsonElement]?) ResolvedModelPolicy ->
+        ModelPolicyCatalog.BuiltIn.Resolve(behaviorId, Type, HostedVendor, modelFamily, flags: policyFlags?.Snapshot(),
+            toolConfigOverrides: toolConfigOverrides)
 
     internal func RequireRequestOrigin(target Uri) {
         ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
@@ -150,7 +164,8 @@ internal sealed class ProviderConfiguration : IDisposable {
         }
 
         internal func Validate(config ProviderConfig, redaction RedactionFilter, warn Action[string],
-                               warnRequest Action[string]? = nil) ProviderConfiguration {
+                               warnRequest Action[string]? = nil, modelFamily string? = nil,
+                               flags SessionFeatureFlags? = nil) ProviderConfiguration {
             let apiKey = NonEmpty(config.ApiKey)
             let token = NonEmpty(config.BearerToken)
             let headers = config.Headers?.ToArray() ?? Array.Empty[KeyValuePair[string, string]]()
@@ -159,7 +174,8 @@ internal sealed class ProviderConfiguration : IDisposable {
                 registration.Register(apiKey)
                 registration.Register(token)
                 for entry in headers { registration.RegisterHeader(entry.Key, entry.Value) }
-                return ValidateCore(config, redaction, warn, apiKey, token, headers, registration, warnRequest ?? warn)
+                return ValidateCore(config, redaction, warn, apiKey, token, headers, registration, warnRequest ?? warn,
+                    modelFamily, flags)
             } catch (Exception) {
                 registration.Dispose()
                 rethrow
@@ -168,7 +184,8 @@ internal sealed class ProviderConfiguration : IDisposable {
 
         private func ValidateCore(config ProviderConfig, redaction RedactionFilter, warn Action[string],
                                   apiKey string?, token string?, headers []KeyValuePair[string, string],
-                                  registration CredentialRegistration, warnRequest Action[string]) ProviderConfiguration {
+                                  registration CredentialRegistration, warnRequest Action[string], modelFamily string?,
+                                  flags SessionFeatureFlags?) ProviderConfiguration {
             let type = config.Type?.Value ?? "openai"
             if type is not ("openai" or "azure" or "anthropic" or "google" or "google-vertex" or
                            "openrouter" or "anthropic-bedrock" or "anthropic-vertex" or "local_model") {
@@ -253,7 +270,7 @@ internal sealed class ProviderConfiguration : IDisposable {
                 }
             }
             return ProviderConfiguration(config, binding, baseUrl,
-                origin, configured.ToArray(), credential, credentialHeader, registration, warnRequest)
+                origin, configured.ToArray(), credential, credentialHeader, registration, warnRequest, modelFamily, flags)
         }
 
         private func NormalizeBaseUrl(value string) string {

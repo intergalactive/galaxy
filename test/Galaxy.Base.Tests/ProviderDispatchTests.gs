@@ -302,7 +302,7 @@ public class ProviderDispatchTests {
             buildClient: _ -> HttpMessageInvoker(handler))
 
     private sealed class TestConverter : IProviderConverter {
-        public func ToWireRequest(canonicalRequest JsonElement, maxOutputTokens float64?) JsonElement -> canonicalRequest
+        public func ToWireRequest(canonicalRequest JsonElement, options ProviderWireOptions) JsonElement -> canonicalRequest
         public func FromWireResponse(wireResponse JsonElement) CanonicalCompletion -> throw NotSupportedException()
     }
 

@@ -190,10 +190,10 @@ public class ModelCatalogTests {
             let rule = catalog.VendorRules[idx]
             Assert.Equal(string.Join("|", rules[idx]), "vendor|${rule.Prefix}|${rule.Vendor}|${rule.Ceiling.Code}")
         }
-        Assert.Equal("LMHXM", catalog.ResolveEfforts("gpt-7-foo", "openai", "api.openai.com").Code)
-        Assert.Equal("(none)", catalog.ResolveEfforts("gpt-41-deploy", "openai", "api.openai.com").Code)
+        Assert.Equal("LMHXM", catalog.ResolveEfforts("gpt-7-foo", "openai", CatalogVendor.OpenAI).Code)
+        Assert.Equal("(none)", catalog.ResolveEfforts("gpt-41-deploy", "openai", CatalogVendor.OpenAI).Code)
         Assert.Equal("LMHX", catalog.ResolveEfforts("x-ai/grok-9", "openrouter").Code)
-        Assert.Equal("(none)", catalog.ResolveEfforts("gpt-7-foo", "openai", "example.com").Code)
+        Assert.Equal("(none)", catalog.ResolveEfforts("gpt-7-foo", "openai", CatalogVendor.Unknown).Code)
         Assert.Equal("LMH", catalog.ResolveEfforts("openai/gpt-oss-20b", "openrouter").Code)
         Assert.Equal("LMHX", catalog.ResolveEfforts("x-ai/grok-4.7:free", "openrouter").Code)
         Assert.Equal("(none)", catalog.ResolveEfforts("claude-haiku-4.5", "anthropic").Code)

@@ -10,6 +10,7 @@ public shared class SettingsStrings {
         case "proxyUrl": "Explicit proxy URL for HTTP and HTTPS requests."
         case "proxyKerberosServicePrincipal": "Service principal override for Negotiate proxy authentication."
         case "logLevel": "Logging verbosity."
+        case "service.agent.modelFamily": "Fallback model-policy slot key, used after the behavior model ID."
         case "memory": "Agentic memory settings. A boolean sets memory.enabled."
         case "telemetry": "Telemetry settings."
         case "telemetry.capture": "Opt-ins for recording content in telemetry."

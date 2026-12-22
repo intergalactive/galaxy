@@ -143,9 +143,11 @@ internal shared class EmbeddedHostStart {
                             "Warning: Using the process logging settings; ignoring differences in ${string.Join(", ", differences)}.")
                     }
                 }
-                return LaunchConfiguration(data, launch.ConfigSources, proxyMode: launch.ProxyMode, logLevel: effective.Level,
+                let effectiveLaunch = LaunchConfiguration(data, launch.ConfigSources, proxyMode: launch.ProxyMode, logLevel: effective.Level,
                     logDirectory: effective.Directory, offline: launch.Offline, offlineAllowedHosts: launch.OfflineAllowedHosts,
                     fileLoggingEnabled: effective.FileLogging)
+                effectiveLaunch.ModelFamily = launch.ModelFamily
+                return effectiveLaunch
             })
         if fileFailure != nil {
             Report(stderr, "S01-027", SafeSlot(process, fileFailure.Message), variant: 2, standalone: standalone)

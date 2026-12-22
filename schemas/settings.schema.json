@@ -71,6 +71,11 @@
           "default": null,
           "type": "object",
           "properties": {
+            "modelFamily": {
+              "description": "Fallback model-policy slot key, used after the behavior model ID.",
+              "default": null,
+              "type": "string"
+            },
             "retryPolicy": {
               "description": "Agent retry configuration.",
               "default": null,
@@ -110,6 +115,9 @@
             }
           },
           "patternProperties": {
+            "^[mM][oO][dD][eE][lL][-_]?[fF][aA][mM][iI][lL][yY](?![\\s\\S])": {
+              "$ref": "#/properties/service/properties/agent/properties/modelFamily"
+            },
             "^[rR][eE][tT][rR][yY][-_]?[pP][oO][lL][iI][cC][yY](?![\\s\\S])": {
               "$ref": "#/properties/service/properties/agent/properties/retryPolicy"
             }

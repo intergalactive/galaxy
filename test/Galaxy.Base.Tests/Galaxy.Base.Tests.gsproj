@@ -11,6 +11,7 @@
   <ItemGroup>
     <None Include="..\..\conformance\vectors\framing\vectors.json" Link="framing-vectors.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="model-catalog.golden.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="model-capabilities.golden.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="model-policy.golden.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="provider-headers.golden.txt" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />

@@ -93,6 +93,10 @@
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsAreRedactedInLogsAndHostEvents",
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.StaticCredentialsUseOneProviderHeader"
   ],
+  "06-2-U010": [
+    "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.ManagedProviderOriginDoesNotRequireAnEndpoint",
+    "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.ProviderOriginDistinguishesAttributionFromHostPolicy"
+  ],
   "06-2-U024": [
     "xunit:Galaxy.Base.Tests.ModelCatalogTests.EffortAndEndpointShorthandsMatchGolden"
   ],
@@ -137,6 +141,10 @@
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.RefusalFallbackIsOmittedOnlyWhenTheFlagIsOn",
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.ResolvedProfilesAndToolVariantsMatchGolden"
   ],
+  "06-2-U039": [
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.ReadsOnlyWireOptionsAndReplacesTheEntireToolOverrideObject",
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.AnthropicTurnPassesOnlyItsTypedPolicyOptions"
+  ],
   "06-2-U040": [
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.LegacyCapsAndOverlaysWorkOnSyntheticRows",
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.OverlayKeysApplyTheirOwnChanges"
@@ -145,6 +153,17 @@
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.ClaudeCapRulesMatchOnlyEligibleSpellings",
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.ClaudeOutputCapsMatchGolden",
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.LegacyCapsAndOverlaysWorkOnSyntheticRows"
+  ],
+  "06-2-U042": [
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.ClaudeAliasSlotUsesOnlyAnAgreedRefusalFallback",
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.ConfigurationSlotsFollowPrecedence",
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.GatewayFallbackUsesTheBehaviorIdOrReportedVendor",
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.LegacyClaudeIdentityWinsBeforeConfiguredFamily",
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.NonSlotExactRowsKeepTheirOwnPolicyForEveryResolvedSlot",
+    "xunit:Galaxy.Base.Tests.SettingsLayerTests.ModelFamilyComesOnlyFromLaunchOrConfiguration"
+  ],
+  "06-2-U043": [
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.DerivedClientCapabilitiesMatchGolden"
   ],
   "06-2-U052": [
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.ExactRowsMatchPolicySnapshots",

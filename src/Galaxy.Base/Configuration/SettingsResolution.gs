@@ -71,7 +71,8 @@ internal sealed class SettingsResolution(user SettingsSnapshot, machine JsonElem
         }
         let _ = values.Remove("proxyMode")
         ApplyHeadersProviderDefaults(values)
-        return SettingsSnapshot(values, problems)
+        let family = launch.ModelFamily ?? user.ReadModelFamily()
+        return SettingsSnapshot(values, problems, family)
     }
 
     shared {

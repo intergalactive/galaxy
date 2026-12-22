@@ -55,7 +55,7 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
             }
             projected.Data = RewriteObject(writer -> {
                 for member in projected.Data.EnumerateObject() {
-                    if member.Name is not ("contentId" or "contentLength" or "content") { member.WriteTo(writer) }
+                    if member.Name is not ("contentId" or "contentLength" or "content") { WriteMember(writer, member) }
                 }
                 writer.WriteString("content", content)
             })
@@ -69,7 +69,7 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
         if data.ValueKind != JsonValueKind.Object || !data.EnumerateObject().Any(member -> IsPrivate(member.Name)) { return data }
         return RewriteObject(writer -> {
             for member in data.EnumerateObject() {
-                if !IsPrivate(member.Name) { member.WriteTo(writer) }
+                if !IsPrivate(member.Name) { WriteMember(writer, member) }
             }
         })
     }
@@ -87,14 +87,14 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
         return RewriteObject(writer -> {
             for member in data.EnumerateObject() {
                 if !member.NameEquals("result") || member.Value.ValueKind != JsonValueKind.Object {
-                    member.WriteTo(writer)
+                    WriteMember(writer, member)
                 } else {
                     writer.WriteStartObject("result")
                     for field in member.Value.EnumerateObject() {
                         if field.NameEquals("contents") && field.Value.ValueKind == JsonValueKind.Array {
                             WriteContents(writer, field.Value)
                         } else {
-                            field.WriteTo(writer)
+                            WriteMember(writer, field)
                         }
                     }
                     writer.WriteEndObject()
@@ -111,13 +111,23 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
                 writer.WriteStartArray("contents")
                 hasContents = true
             }
-            block.WriteTo(writer)
+            WriteToken(writer, block)
         }
         if hasContents { writer.WriteEndArray() }
     }
 
     private func IsShellExit(block JsonElement) bool ->
         block.ValueKind == JsonValueKind.Object && EventEmissionFields.Text(block, "type") == "shell_exit"
+
+    private func WriteMember(writer Utf8JsonWriter, member JsonProperty) {
+        writer.WritePropertyName(member.Name)
+        WriteToken(writer, member.Value)
+    }
+
+    private func WriteToken(writer Utf8JsonWriter, value JsonElement) {
+        // Parsed durable JSON can contain escaped lone surrogates that WriteTo would try to decode.
+        writer.WriteRawValue(value.GetRawText(), skipInputValidation: true)
+    }
 
     private func RewriteObject(write Action[Utf8JsonWriter]) JsonElement {
         using let buffer = MemoryStream()

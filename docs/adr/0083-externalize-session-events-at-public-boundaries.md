@@ -24,7 +24,9 @@ but archive and in-process readers still need the original durable form.
   optional asset resolution before expanding skill references. Only the
   expanded `skill.invoked` leaves the boundary; a missing body drops and
   reports a live event but fails a read. Only event-log pages remove
-  `shell_exit` blocks and omit empty `result.contents`.
+  `shell_exit` blocks and omit empty `result.contents`. Keep retained JSON
+  values as raw tokens so old records with lone-surrogate escapes remain
+  readable.
 - Declare the two run receipts in the schema's internal event payload map.
   The existing pipeline validates their required fields and closed
   discriminants without adding public SDK union cases or modifying the

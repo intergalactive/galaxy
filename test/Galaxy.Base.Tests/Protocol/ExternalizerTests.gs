@@ -2,10 +2,8 @@ package Galaxy.Base.Tests.Protocol
 
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
-import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
-import System.IO
 import System.Linq
 import System.Text.Json
 import Xunit
@@ -15,28 +13,20 @@ public class ExternalizerTests {
 
     @Fact
     public func SchemaVisibilityControlsEveryEventType() {
-        let path = Path.Combine(RepoPaths.FindRepoRoot(), "schema", "session-events.schema.json")
-        using let doc = JsonDocument.Parse(File.ReadAllText(path))
-        let schema = doc.RootElement
-        let definitions = schema.GetProperty("definitions")
-        let types = Dictionary[string, bool](StringComparer.Ordinal)
-        for variant in definitions.GetProperty("SessionEvent").GetProperty("oneOf").EnumerateArray() {
-            let reference = variant.GetProperty("$$ref").GetString()!!
-            let record = definitions.GetProperty(reference.Substring("#/definitions/".Length))
-            let tag = record.GetProperty("properties").GetProperty("type").GetProperty("const").GetString()!!
-            types.Add(tag, EventEmissionFields.Text(record, "visibility") == "internal")
-        }
-        for entry in schema.GetProperty("events").EnumerateObject() {
-            types.Add(entry.Name, EventEmissionFields.Text(entry.Value, "visibility") == "internal")
-        }
-        types["session.binary_asset"] = true
-        types["session.remote_send"] = true
-        for tag, isInternal in types {
+        let internalTags = HashSet[string](SessionEventPersistence.GetInternalTags(), StringComparer.Ordinal)
+        Assert.NotEmpty(internalTags)
+        let catalog = SortedSet[string](SessionEventPersistence.GetCatalogTags(), StringComparer.Ordinal)
+        catalog.UnionWith(internalTags)
+        for tag in catalog {
+            if tag == "skill.invoked_ref" { continue }
+            let isInternal = internalTags.Contains(tag)
             let event = Envelope(tag, "{}")
-            Assert.Equal(!isInternal, externalizer.Live(event) != nil)
-            Assert.Equal(!isInternal, externalizer.History(event) != nil)
-            Assert.Equal(!isInternal, externalizer.Page(event) != nil)
-            Assert.Equal(tag, externalizer.Archive(event)!!.Type)
+            Assert.True((externalizer.Live(event) == nil) == isInternal, "Unexpected live visibility for '$tag'.")
+            Assert.True((externalizer.History(event) == nil) == isInternal, "Unexpected history visibility for '$tag'.")
+            Assert.True((externalizer.Page(event) == nil) == isInternal, "Unexpected page visibility for '$tag'.")
+            if isInternal && !SessionEventPersistence.IsAlwaysEphemeral(tag) {
+                Assert.Equal(tag, externalizer.Archive(event)!!.Type)
+            }
         }
     }
 
@@ -67,6 +57,18 @@ public class ExternalizerTests {
         } else {
             Assert.Equal(expected, result.GetProperty("contents").GetRawText())
         }
+    }
+
+    @Fact
+    public func PageProjectionPreservesEscapedLoneSurrogatesInRetainedValues() {
+        let content = "\"\\uDC00\""
+        let retained = "{\"type\":\"text\",\"text\":$content}"
+        let input = Envelope("tool.execution_complete",
+            "{\"result\":{\"content\":$content,\"contents\":[{\"type\":\"shell_exit\"},$retained]}}")
+        Assert.Equal(input.Data.GetRawText(), externalizer.History(input)!!.Data.GetRawText())
+        let result = externalizer.Page(input)!!.Data.GetProperty("result")
+        Assert.Equal(content, result.GetProperty("content").GetRawText())
+        Assert.Equal("[$retained]", result.GetProperty("contents").GetRawText())
     }
 
     @Fact

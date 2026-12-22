@@ -20,19 +20,15 @@ internal sealed class ProviderConfiguration : IDisposable {
     private let registration CredentialRegistration
     private var disposed int32
 
-    private init(config ProviderConfig, type string, wireApi string, baseUrl string,
-                 credential FetchHeader?, registration CredentialRegistration) {
+    private init(config ProviderConfig, type string, wireApi string, baseUrl string, origin Uri,
+                 configuredHeaders []FetchHeader, credential FetchHeader?, registration CredentialRegistration) {
         Type = type
         WireApi = wireApi
         BaseUrl = baseUrl
         ModelProvider = config.ModelProvider?.Value ?? type
-        origin = Uri(baseUrl)
+        this.origin = origin
         this.credential = credential
-        let copied = List[FetchHeader]()
-        if let headers = config.Headers {
-            for entry in headers { copied.Add(FetchHeader(entry.Key, entry.Value)) }
-        }
-        configuredHeaders = copied.ToArray()
+        this.configuredHeaders = configuredHeaders
         this.registration = registration
     }
 
@@ -52,18 +48,34 @@ internal sealed class ProviderConfiguration : IDisposable {
         if Interlocked.Exchange(ref disposed, 1) == 0 { registration.Dispose() }
     }
 
-    private sealed class CredentialRegistration : IDisposable {
-        private let key IDisposable?
-        private let token IDisposable?
+    private sealed class CredentialRegistration(redaction RedactionFilter) : IDisposable {
+        private let leases List[IDisposable] = List[IDisposable]()
 
-        internal init(redaction RedactionFilter, apiKey string?, bearerToken string?) {
-            key = if apiKey == nil { nil } else { redaction.Register(apiKey) }
-            token = if bearerToken == nil { nil } else { redaction.Register(bearerToken) }
+        internal func Register(value string?) {
+            if !string.IsNullOrEmpty(value) { leases.Add(redaction.Register(value)) }
+        }
+
+        internal func RegisterHeader(name string, value string?) {
+            let field = name.ToLowerInvariant()
+            if value == nil || field is not ("authorization" or "x-api-key" or "api-key" or
+                "x-goog-api-key" or "x-amz-security-token") { return }
+            Register(value)
+            let trimmed = value.Trim()
+            if trimmed != value { Register(trimmed) }
+            if field == "authorization" {
+                let space = trimmed.IndexOfAny([]char{' ', '\t'})
+                if space >= 0 {
+                    let scheme = trimmed.Substring(0, space)
+                    if string.Equals(scheme, "Bearer", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(scheme, "Basic", StringComparison.OrdinalIgnoreCase) {
+                        Register(trimmed.Substring(space + 1).TrimStart())
+                    }
+                }
+            }
         }
 
         public func Dispose() {
-            token?.Dispose()
-            key?.Dispose()
+            for lease in leases { lease.Dispose() }
         }
     }
 
@@ -93,9 +105,13 @@ internal sealed class ProviderConfiguration : IDisposable {
         internal func Validate(config ProviderConfig, redaction RedactionFilter, warn Action[string]) ProviderConfiguration {
             let apiKey = NonEmpty(config.ApiKey)
             let token = NonEmpty(config.BearerToken)
-            let registration = CredentialRegistration(redaction, apiKey, token)
+            let headers = config.Headers?.ToArray() ?? Array.Empty[KeyValuePair[string, string]]()
+            let registration = CredentialRegistration(redaction)
             try {
-                return ValidateCore(config, redaction, warn, apiKey, token, registration)
+                registration.Register(apiKey)
+                registration.Register(token)
+                for entry in headers { registration.RegisterHeader(entry.Key, entry.Value) }
+                return ValidateCore(config, redaction, warn, apiKey, token, headers, registration)
             } catch (Exception) {
                 registration.Dispose()
                 rethrow
@@ -103,7 +119,8 @@ internal sealed class ProviderConfiguration : IDisposable {
         }
 
         private func ValidateCore(config ProviderConfig, redaction RedactionFilter, warn Action[string],
-                                  apiKey string?, token string?, registration CredentialRegistration) ProviderConfiguration {
+                                  apiKey string?, token string?, headers []KeyValuePair[string, string],
+                                  registration CredentialRegistration) ProviderConfiguration {
             let type = config.Type?.Value ?? "openai"
             if type is not ("openai" or "azure" or "anthropic" or "google" or "google-vertex" or
                            "openrouter" or "anthropic-bedrock" or "anthropic-vertex") {
@@ -179,22 +196,32 @@ internal sealed class ProviderConfiguration : IDisposable {
             let baseUrl = NormalizeBaseUrl(config.BaseUrl ?? (if type == "openai" {
                 "https://api.openai.com/v1"
             } else { "https://api.anthropic.com" }))
+            let origin = Uri(baseUrl)
+            let configured = [headers.Length]FetchHeader
+            var hostSeen = false
+            for i, entry in headers {
+                if let error = EngineFetch.HeaderValidationError(origin, entry.Key, entry.Value, ref hostSeen) {
+                    let name = JsonEncodedText.Encode(redaction.RedactLogText(entry.Key)).ToString()
+                    throw ProviderHttpConfigurationException("Invalid headers[\"$name\"]: $error")
+                }
+                configured[i] = FetchHeader(entry.Key, entry.Value)
+            }
             var credential FetchHeader? = nil
             if token != nil { credential = FetchHeader("Authorization", "Bearer " + token) }
             else if apiKey != nil {
                 credential = if type == "anthropic" { FetchHeader("x-api-key", apiKey) }
                              else { FetchHeader("Authorization", "Bearer " + apiKey) }
             }
-            if let current = credential, let headers = config.Headers {
-                for name in headers.Keys {
-                    if string.Equals(name, current.Name, StringComparison.OrdinalIgnoreCase) {
+            if let current = credential {
+                for header in configured {
+                    if string.Equals(header.Name, current.Name, StringComparison.OrdinalIgnoreCase) {
                         warn("Provider headers duplicate credential header \"${current.Name}\"; the credential takes precedence.")
                         break
                     }
                 }
             }
             return ProviderConfiguration(config, type, if ignoreWire { "messages" } else { wire }, baseUrl,
-                credential, registration)
+                origin, configured, credential, registration)
         }
 
         private func NormalizeBaseUrl(value string) string {

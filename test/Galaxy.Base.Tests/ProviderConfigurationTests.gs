@@ -47,6 +47,8 @@ public class ProviderConfigurationTests {
     @InlineData("{\"maxPromptTokens\":0}", "maxPromptTokens")
     @InlineData("{\"maxContextWindowTokens\":-1}", "maxContextWindowTokens")
     @InlineData("{\"maxOutputTokens\":1.5}", "maxOutputTokens")
+    @InlineData("{\"headers\":{\"X-Test\":null}}", "headers[\"X-Test\"]: HTTP header value must not be null")
+    @InlineData("{\"headers\":{\"Connection\":\"keep-alive\"}}", "headers[\"Connection\"]: HTTP header is reserved")
     public func InvalidOrUnavailableSettingsNameTheField(json string, field string) {
         let error = Assert.Throws[ProviderHttpConfigurationException](() -> Read(json).Dispose())
         Assert.Contains(field, error.Message)
@@ -143,27 +145,43 @@ public class ProviderConfigurationTests {
         await using let engine = process.OpenEngine(LaunchConfiguration(), captureHostLogs: true)
         let canary = "provider-key-redaction-canary"
         let token = "provider-token-redaction-canary"
+        let headerSecrets = []string{"configured-bearer-canary", "configured-x-api-key-canary",
+            "configured-api-key-canary", "configured-google-key-canary", "configured-aws-token-canary"}
+        let headers = Dictionary[string, string]{
+            ["aUtHoRiZaTiOn"] = "Bearer " + headerSecrets[0], ["X-Api-Key"] = headerSecrets[1],
+            ["API-Key"] = headerSecrets[2], ["X-Goog-Api-Key"] = headerSecrets[3],
+            ["X-Amz-Security-Token"] = headerSecrets[4]
+        }
         await using let session = engine.OpenSession(CancellationToken.None,
-            provider: ProviderConfig{ApiKey: canary, BearerToken: token, ModelId: canary})
+            provider: ProviderConfig{ApiKey: canary, BearerToken: token, ModelId: canary, Headers: headers})
         let provider = Assert.IsType[ProviderConfiguration](session.Provider)
-        let header = Assert.Single(provider.BuildHeaders(Uri(provider.BaseUrl), Array.Empty[FetchHeader]()))
+        let header = Assert.Single(provider.BuildHeaders(Uri(provider.BaseUrl), Array.Empty[FetchHeader]()),
+            field -> field.Name == "Authorization")
         Assert.Equal("Authorization: <redacted>", header.ToString())
         Assert.DoesNotContain(canary, FetchHeader("x-api-key", canary).ToString())
         Assert.True(engine.HostEvents.LogRecords!!.TryRead(out let warning))
         Assert.DoesNotContain(canary, warning.Payload.GetRawText())
         Assert.Contains("Unknown model", warning.Payload.GetProperty("message").GetString())
+        Assert.True(engine.HostEvents.LogRecords!!.TryRead(out let conflict))
+        Assert.Contains("duplicate credential header", conflict.Payload.GetProperty("message").GetString())
         let id = JsonEncodedText.Encode(session.PublicId).ToString()
-        logger.Write(RuntimeLogLevel.Warn, "provider", "echo: $canary $token",
-            JsonElement.Parse("{\"session_id\":\"$id\",\"detail\":\"$canary\"}"), engine)
+        let configuredSecrets = string.Join(" ", headerSecrets)
+        logger.Write(RuntimeLogLevel.Warn, "provider", "echo: $canary $token $configuredSecrets",
+            JsonElement.Parse("{\"session_id\":\"$id\",\"detail\":\"$configuredSecrets\"}"), engine)
         Assert.True(engine.HostEvents.LogRecords!!.TryRead(out let record))
         let payload = record.Payload.GetRawText()
         Assert.DoesNotContain(canary, payload)
         Assert.DoesNotContain(token, payload)
-        Assert.Contains("echo: ****** ******", payload)
+        Assert.Contains("echo: ****** ****** ****** ****** ****** ****** ******", payload)
         await logger.StopStderrAsync().WaitAsync(TimeSpan.FromSeconds(15))
-        Assert.DoesNotContain(canary, stderr.ToString())
-        Assert.DoesNotContain(token, stderr.ToString())
-        Assert.Contains("echo: ****** ******", stderr.ToString())
+        let stderrText = stderr.ToString()
+        Assert.DoesNotContain(canary, stderrText)
+        Assert.DoesNotContain(token, stderrText)
+        for secret in headerSecrets {
+            Assert.DoesNotContain(secret, payload)
+            Assert.DoesNotContain(secret, stderrText)
+        }
+        Assert.Contains("echo: ****** ****** ****** ****** ****** ****** ******", stderrText)
     }
 
     private func Read(json string, warn Action[string]? = nil) ProviderConfiguration {

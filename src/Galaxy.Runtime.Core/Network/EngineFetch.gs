@@ -336,35 +336,45 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     private func ValidateHeaders(target Uri, headers []FetchHeader) {
         var hostSeen = false
         for header in headers {
-            let name = header.Name.ToLowerInvariant()
-            if header.Name.Length == 0 { throw ArgumentException("Invalid HTTP header name.") }
-            for ch in header.Name {
-                if !(ch >= 'a' && ch <= 'z') && !(ch >= 'A' && ch <= 'Z') &&
-                    !(ch >= '0' && ch <= '9') && "!#$%&'*+-.^_`|~".IndexOf(ch) < 0 {
-                    throw ArgumentException("Invalid HTTP header name.")
-                }
-            }
-            for ch in header.Value {
-                if (ch < ' ' && ch != '\t') || ch == '\u007f' { throw ArgumentException("Invalid HTTP header value.") }
-            }
-            if name is "content-length" or "transfer-encoding" or "connection" or "proxy-connection" or
-                "keep-alive" or "upgrade" or "trailer" or "te" or "expect" or "proxy-authorization" {
-                throw ArgumentException("HTTP header is reserved for the transport.")
-            }
-            if name == "host" {
-                if hostSeen { throw ArgumentException("Duplicate HTTP Host header.") }
-                hostSeen = true
-                if target.Scheme == "https" && !MatchesAuthority(target, header.Value) {
-                    throw ArgumentException("HTTPS Host header must match the request authority.")
-                }
+            if let error = HeaderValidationError(target, header.Name, header.Value, ref hostSeen) {
+                throw ArgumentException(error)
             }
         }
     }
 
-    private func MatchesAuthority(target Uri, value string) bool {
-        let host = if target.HostNameType == UriHostNameType.IPv6 { "[${target.IdnHost}]" } else { target.IdnHost }
-        return (target.IsDefaultPort && string.Equals(host, value, StringComparison.OrdinalIgnoreCase)) ||
-            string.Equals("$host:${target.Port}", value, StringComparison.OrdinalIgnoreCase)
+    shared {
+        internal func HeaderValidationError(target Uri, field string, value string?, ref hostSeen bool) string? {
+            if field.Length == 0 { return "Invalid HTTP header name." }
+            for ch in field {
+                if !(ch >= 'a' && ch <= 'z') && !(ch >= 'A' && ch <= 'Z') &&
+                    !(ch >= '0' && ch <= '9') && "!#$%&'*+-.^_`|~".IndexOf(ch) < 0 {
+                    return "Invalid HTTP header name."
+                }
+            }
+            if value == nil { return "HTTP header value must not be null." }
+            for ch in value {
+                if (ch < ' ' && ch != '\t') || ch == '\u007f' { return "Invalid HTTP header value." }
+            }
+            let name = field.ToLowerInvariant()
+            if name is "content-length" or "transfer-encoding" or "connection" or "proxy-connection" or
+                "keep-alive" or "upgrade" or "trailer" or "te" or "expect" or "proxy-authorization" {
+                return "HTTP header is reserved for the transport."
+            }
+            if name == "host" {
+                if hostSeen { return "Duplicate HTTP Host header." }
+                hostSeen = true
+                if target.Scheme == "https" && !MatchesAuthority(target, value) {
+                    return "HTTPS Host header must match the request authority."
+                }
+            }
+            return nil
+        }
+
+        private func MatchesAuthority(target Uri, value string) bool {
+            let host = if target.HostNameType == UriHostNameType.IPv6 { "[${target.IdnHost}]" } else { target.IdnHost }
+            return (target.IsDefaultPort && string.Equals(host, value, StringComparison.OrdinalIgnoreCase)) ||
+                string.Equals("$host:${target.Port}", value, StringComparison.OrdinalIgnoreCase)
+        }
     }
 
     private func ValidateTarget(target Uri) {

@@ -20,11 +20,14 @@ provider or wire protocol is unavailable.
   when the selected built-in type has no explicit `baseUrl`. Custom
   OpenAI-compatible hosts can omit credentials.
 - Use the process's redaction filter. A session owns its credential
-  registrations until its tasks and event delivery drain. Warnings name
+  registrations, including configured authentication headers, until its
+  tasks and event delivery drain. Warnings name
   fields, not environment variables, and do not echo header values. Header
   diagnostics print only the header name and a redaction marker. The
   existing provider HTTP client applies the configured headers and credentials
   only to the configured origin.
+- Validate configured headers before admitting a session, using the same
+  rules as the transport. Header errors identify the field, not its value.
 - A static bearer token supersedes the API key and makes `apiKeyCommand`
   irrelevant. Without a token, setting that command fails instead of falling
   back to a static key. Other unavailable mechanisms also fail without

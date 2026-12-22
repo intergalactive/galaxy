@@ -1,4 +1,8 @@
 {
+  "02-U041": [
+    "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsStayOutOfLogsEventsAndSettings",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.SessionsOwnTheirCredentialsAndTurnsReleaseClients"
+  ],
   "03-U007": [
     "EventEmissionTests.EphemeralityIsOverriddenByEmissionSite"
   ],
@@ -43,8 +47,26 @@
   "05a-U010": [
     "xunit:Galaxy.Base.Tests.TurnLoopContractTests.ContinuationStateSurvivesATurnBoundary"
   ],
+  "05a-U019": [
+    "xunit:Galaxy.Architecture.Tests.EventSubscriptionTests.RecordedSessionMatchesEventOrderGolden",
+    "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.RollsOverWithoutACapAndStopsOnTheFirstRetryOutcome"
+  ],
+  "05a-U048": [
+    "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.CancelledBeforeAttemptDoesNotDispatch",
+    "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.InterruptCancelsOnlyTheCurrentHttpRegistration",
+    "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.SetupAndLifecycleCancellationAreIndependentOfTheRun",
+    "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.UserAbortReportsMainSourceAndLetsTheAttemptFinish"
+  ],
+  "05b-U028": [
+    "xunit:Galaxy.Architecture.Tests.EventSubscriptionTests.RecordedSessionMatchesEventOrderGolden",
+    "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.InterruptCancelsOnlyTheCurrentHttpRegistration"
+  ],
   "05b-U033": [
     "xunit:Galaxy.Base.Tests.TurnLoopContractTests.KnobDefaultsAndRecoveryCredit"
+  ],
+  "05b-U036": [
+    "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.ScriptedChunksAndDelayUseOnlyTheManualClock",
+    "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.UserAbortReportsMainSourceAndLetsTheAttemptFinish"
   ],
   "06-1-U003": [
     "xunit:Galaxy.Base.Tests.ProviderPlanningTests.ClaudeModelOnOpenAiUsesChatAndCreatesFreshTurnClients",
@@ -169,6 +191,11 @@
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.ExactRowsMatchPolicySnapshots",
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.ResolvedProfilesAndToolVariantsMatchGolden"
   ],
+  "06-3-U002": [
+    "xunit:Galaxy.Base.Tests.ProviderContextTests.SingleProviderIsExclusiveAndNotRecoveredFromPreviousSessionsOrConfigSources",
+    "xunit:Galaxy.Base.Tests.ProviderContextTests.SingleProviderRequiresAnExplicitModel",
+    "xunit:Galaxy.Base.Tests.ProviderContextTests.UnsupportedOrMalformedOptionsNameTheField"
+  ],
   "06-3-U003": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.InvalidOrUnavailableSettingsNameTheField",
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.ResponsesWarningUsesCatalogOnlyForAnHonoredCompletionsBinding",
@@ -176,9 +203,17 @@
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.WarningsNameConfigurationFields",
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.WebsocketConstraintsPrecedeAvailability"
   ],
+  "06-4-U025": [
+    "xunit:Galaxy.Base.Tests.EnvironmentKnobRegistryTests.CatalogPinsOperationalKnobsAndKeepsTheExistingTestHookSeparate",
+    "xunit:Galaxy.Base.Tests.ProviderContextTests.ProviderVariablesAreNotReadOrUsed"
+  ],
   "08b-U001": [
     "xunit:Galaxy.Runtime.Replay.Tests.PromptContractTests.AppliesInclusiveWordCountBounds",
     "xunit:Galaxy.Runtime.Replay.Tests.PromptContractTests.NamesTheMissingDirective"
+  ],
+  "13-U022": [
+    "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsStayOutOfLogsEventsAndSettings",
+    "xunit:Galaxy.Base.Tests.ProviderContextTests.ProviderVariablesAreNotReadOrUsed"
   ],
   "16 §1": [],
   "16 §10": [],

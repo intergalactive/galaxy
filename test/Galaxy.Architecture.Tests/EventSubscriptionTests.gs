@@ -1,6 +1,7 @@
 package Galaxy.Architecture.Tests
 
 import Galaxy.Base.Concurrency
+import Galaxy.Base.Time
 import Galaxy.Conformance.Patterns
 import Galaxy.Contracts
 import Galaxy.Runtime.Core
@@ -181,13 +182,23 @@ public class EventSubscriptionTests {
 
     @Fact
     public async func RecordedSessionMatchesEventOrderGolden() Task {
-        using let core = CreateCore()
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
         let _ = await EmitAsync(core)
         using let typed = core.SubscribeTyped()
         let actual = await EventOrderGolden.CaptureAsync[RecordedSessionEvent](typed.Snapshot, typed.Reader, async () -> {
+            using let cancellation = SessionTurnCancellation()
+            let driver = TurnLoopDriver(core, cancellation)
+            let model = ScriptedModelClient(clock, []ModelScript{
+                ModelScript(AttemptOutcome.ContinuationAdded(nil)),
+                ModelScript(AttemptOutcome.NonRetryableError(nil, "scripted failure"))
+            })
+            Assert.True(driver.TryEnqueue(TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState())))
+            let drained = Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
+            Assert.IsType[RunResult.Failed](Assert.Single(drained.Runs))
             let _ = await core.EmitAsync(key.Id, "session.info",
                 JsonElement.Parse("{\"infoType\":\"test\",\"message\":\"publication\"}"), true, nil, CancellationToken.None)
-            await core.DrainAsync().WaitAsync(timeout)
+            await core.DrainAsync()
         }, record -> JsonSerializer.SerializeToElement(record.Snapshot(), SessionEventsJsonContext.Default.SessionEventEnvelope))
         let path = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Galaxy.Architecture.Tests", "Goldens", "record-and-publish.events.golden.json")
         if EventOrderGolden.UpdateRequested() { EventOrderGolden.UpdateFile(path, actual) }

@@ -10,6 +10,55 @@
     "parentId": null
   },
   {
+    "type": "assistant.turn_start",
+    "data": {
+      "turnId": "__id__",
+      "phase": "turnStart"
+    },
+    "id": "__id__",
+    "timestamp": "__id__",
+    "parentId": "__id__"
+  },
+  {
+    "type": "assistant.turn_end",
+    "data": {
+      "turnId": "__id__"
+    },
+    "id": "__id__",
+    "timestamp": "__id__",
+    "parentId": "__id__"
+  },
+  {
+    "type": "assistant.turn_start",
+    "data": {
+      "turnId": "__id__",
+      "phase": "toolFollowUp"
+    },
+    "id": "__id__",
+    "timestamp": "__id__",
+    "parentId": "__id__"
+  },
+  {
+    "type": "model.call_failure",
+    "data": {
+      "source": "top_level",
+      "errorMessage": "scripted failure"
+    },
+    "ephemeral": true,
+    "id": "__id__",
+    "timestamp": "__id__",
+    "parentId": "__id__"
+  },
+  {
+    "type": "assistant.turn_end",
+    "data": {
+      "turnId": "__id__"
+    },
+    "id": "__id__",
+    "timestamp": "__id__",
+    "parentId": "__id__"
+  },
+  {
     "type": "session.info",
     "data": {
       "infoType": "test",

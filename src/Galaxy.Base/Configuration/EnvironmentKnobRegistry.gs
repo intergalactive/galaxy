@@ -141,6 +141,33 @@ public class EnvironmentKnobRegistry {
         private let llmResponseMaxBytes EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             LlmResponseMaxBytesName, "134217728", "Maximum provider response size in bytes."
         )
+        private let termProgram EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "TERM_PROGRAM", "unset", "Optional terminal identification for provider User-Agent metadata."
+        )
+        private let localServerPath EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "LLAMACPP_SERVER_PATH", "unset", "Path to the managed llama-server binary."
+        )
+        private let disableWebSocketResponses EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "GALAXY_DISABLE_WEBSOCKET_RESPONSES", "false", "Force HTTP when a provider selects WebSocket Responses."
+        )
+        private let backgroundCompactionThreshold EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "GALAXY_BACKGROUND_COMPACTION_THRESHOLD", "0.8", "Background compaction threshold."
+        )
+        private let bufferExhaustionThreshold EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "GALAXY_BUFFER_EXHAUSTION_THRESHOLD", "0.95", "Buffer exhaustion threshold."
+        )
+        private let adaptivePromptCacheTtl EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "ANTHROPIC_ADAPTIVE_PROMPT_CACHE_TTL", "full", "Adaptive prompt cache TTL level."
+        )
+        private let webSocketMaxConnectionAge EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "GALAXY_WEBSOCKET_MAX_CONNECTION_AGE_SECS", "3300", "Maximum WebSocket connection age in seconds."
+        )
+        private let disableWebSocketHttpFallback EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "GALAXY_DISABLE_WEBSOCKET_HTTP_FALLBACK", "false", "Disable same-dispatch HTTP fallback."
+        )
+        private let disableResponsesReplaySanitation EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "GALAXY_DISABLE_RESPONSES_REPLAY_SANITATION", "false", "Disable Responses replay sanitation."
+        )
         private let testClock EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             RuntimeClock.HookEnvironmentVariable, "unset = system clock",
             "Child clock hook endpoint; rejected when test hooks are not compiled in.", EnvironmentKnobQualifier.TestHook
@@ -149,11 +176,14 @@ public class EnvironmentKnobRegistry {
         public let Entries ImmutableArray[EnvironmentKnobDefinition] = ImmutableArray.CreateRange(
             []EnvironmentKnobDefinition{connectionToken, fileLogging, processLogFile, debug, agentDebug,
                 httpsProxy, httpProxy, noProxy, nodeExtraCerts, sslCertFile, sslCertDir, curlCertBundle,
-                tmpDir, proxySpn, nativeHttpTimeout, llmResponseMaxBytes, testClock}
+                tmpDir, proxySpn, nativeHttpTimeout, llmResponseMaxBytes, localServerPath, disableWebSocketResponses,
+                backgroundCompactionThreshold, bufferExhaustionThreshold, adaptivePromptCacheTtl, webSocketMaxConnectionAge,
+                disableWebSocketHttpFallback, disableResponsesReplaySanitation, termProgram, testClock}
         )
         private let lookup Dictionary[string, EnvironmentKnobDefinition] = BuildLookup()
 
-        public let Process EnvironmentKnobRegistry = EnvironmentKnobRegistry(ProcessEnvironmentSource(), TimeProvider.System)
+        public let Process EnvironmentKnobRegistry = ForProcess()
+        internal func ForProcess() EnvironmentKnobRegistry -> EnvironmentKnobRegistry(ProcessEnvironmentSource(), TimeProvider.System)
 
         public func IsRegistered(name string) bool -> lookup.ContainsKey(name)
 
@@ -227,6 +257,8 @@ public class EnvironmentKnobRegistry {
     internal func ReadNativeHttpTimeout() string? -> ReadExact(nativeHttpTimeout.Name, "ReadNativeHttpTimeout")
 
     internal func ReadLlmResponseMaxBytes() string? -> ReadExact(llmResponseMaxBytes.Name, "ReadLlmResponseMaxBytes")
+
+    internal func ReadTermProgram() string? -> ReadExact(termProgram.Name, "ReadTermProgram")
 
     internal func ReadFetchEnvironment(name string) string? {
         if GetDefinition(name).Qualifier != EnvironmentKnobQualifier.StandardNetwork {

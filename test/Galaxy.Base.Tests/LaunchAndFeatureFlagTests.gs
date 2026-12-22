@@ -70,16 +70,15 @@ public class LaunchAndFeatureFlagTests {
             for var i = 0; i < names.Length; i++ {
                 Environment.SetEnvironmentVariable(names[i], nil)
             }
-            let before = EnvironmentKnobRegistry.Process.SnapshotReads()
-            let (defaultLaunch, defaultFlags) = BuildExplicitLaunch()
+            let knobs = EnvironmentKnobRegistry.ForProcess()
+            let (defaultLaunch, defaultFlags) = BuildExplicitLaunch(knobs)
             for var i = 0; i < names.Length; i++ {
                 Environment.SetEnvironmentVariable(names[i], values[i])
             }
-            let (ambientLaunch, ambientFlags) = BuildExplicitLaunch()
-            let audit = EnvironmentKnobRegistry.Process.SnapshotReads()
-            Assert.Equal(before.DroppedCount, audit.DroppedCount)
-            for i in before.Reads.Length ... audit.Reads.Length {
-                let entry = audit.Reads[i]
+            let (ambientLaunch, ambientFlags) = BuildExplicitLaunch(knobs)
+            let audit = knobs.SnapshotReads()
+            Assert.False(audit.Overflowed)
+            for entry in audit.Reads {
                 Assert.Equal("ReadFetchEnvironment", entry.CallerTag)
                 Assert.Equal(EnvironmentKnobQualifier.StandardNetwork, EnvironmentKnobRegistry.GetDefinition(entry.Name).Qualifier)
             }
@@ -96,10 +95,10 @@ public class LaunchAndFeatureFlagTests {
         }
     }
 
-    private func BuildExplicitLaunch() (LaunchConfiguration, FeatureFlagSnapshot) {
+    private func BuildExplicitLaunch(knobs EnvironmentKnobRegistry) (LaunchConfiguration, FeatureFlagSnapshot) {
         let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
         let launch = LaunchConfiguration(dataDirectory: "explicit-data")
-        using let engine = process.OpenEngine(launch)
+        using let engine = process.OpenEngine(launch, knobs: knobs)
         using let session = engine.OpenSession(CancellationToken.None)
         return (engine.LaunchConfiguration, session.FeatureFlags.Snapshot())
     }

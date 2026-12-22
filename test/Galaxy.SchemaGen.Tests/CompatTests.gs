@@ -429,6 +429,32 @@ public class CompatTests {
         Assert.Equal("/definitions/Envelope/properties", Assert.Single(report.BlockingFindings).Path)
     }
 
+    @Fact
+    public func InlineEventChoicesDoNotHideEnclosingPropertyRulesFromComposedAdditions() {
+        using let pair = CompatFixturePair()
+        let before = "{\"definitions\":{\"SessionEvent\":{\"type\":\"object\"," +
+            "\"properties\":{\"note\":{\"type\":\"integer\"}},\"oneOf\":[{\"type\":\"object\",\"required\":[\"type\"]," +
+            "\"properties\":{\"type\":{\"const\":\"example\"}},\"allOf\":[{\"$$ref\":\"#/definitions/Envelope\"}]}]}," +
+            "\"Envelope\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}}}}}"
+        pair.Change("session-events.schema.json", before, before.Replace("\"id\":", "\"note\":{\"type\":\"string\"},\"id\":"))
+        let report = pair.Check()
+        Assert.Empty(report.Errors)
+        Assert.Equal("/definitions/Envelope/properties", Assert.Single(report.BlockingFindings).Path)
+    }
+
+    @Fact
+    public func OuterRequiredIdDoesNotBlockOptionalComposedBodyId() {
+        using let pair = CompatFixturePair()
+        let record = "{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"string\"}," +
+            "\"body\":{\"type\":\"object\",\"allOf\":[{\"$$ref\":\"#/definitions/Body\"}]}}}"
+        let body = "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}"
+        let after = body.Replace("\"text\":", "\"id\":{\"type\":\"string\"},\"text\":")
+        pair.Change("api.schema.json", Api("", record, "{\"Body\":$body}"), Api("", record, "{\"Body\":$after}"))
+        let report = pair.Check()
+        Assert.Empty(report.Errors)
+        Assert.Empty(report.BlockingFindings)
+    }
+
     @Theory
     @InlineData("\"const\":{\"event\":{\"note\":42}}")
     @InlineData("\"enum\":[{\"event\":{\"note\":42}}]")

@@ -10,15 +10,15 @@ internal enum AdditivePath { Ordinary, EventChoice, CompositionReference, Compos
 internal class CompatUseSites {
     private class AdditionConstraints {
         internal let Required HashSet[string] = HashSet[string](StringComparer.Ordinal)
-        internal var FixedValue bool
+        internal var Opaque bool
 
-        internal func Include(ancestors AdditionConstraints?) bool {
+        internal func Include(ancestors AdditionConstraints?, inheritRequired bool = true) bool {
             if ancestors == nil { return false }
             let count = Required.Count
-            let fixedValue = FixedValue
-            Required.UnionWith(ancestors.Required)
-            FixedValue = FixedValue || ancestors.FixedValue
-            return count != Required.Count || fixedValue != FixedValue
+            let wasOpaque = Opaque
+            if inheritRequired { Required.UnionWith(ancestors.Required) }
+            Opaque = Opaque || ancestors.Opaque
+            return count != Required.Count || wasOpaque != Opaque
         }
     }
 
@@ -108,24 +108,25 @@ internal class CompatUseSites {
     }
 
     private func Walk(node JsonElement, experimental bool, referenced bool, underOpaque bool, direction CompatDirection,
-                      additive AdditivePath, ancestors AdditionConstraints?, excluded HashSet[string]? = nil) {
+                      additive AdditivePath, ancestors AdditionConstraints?, excluded HashSet[string]? = nil,
+                      inheritRequired bool = true) {
         if node.ValueKind != JsonValueKind.Object && !SchemaRules.IsBoolean(node) { return }
         let visit = (node, experimental, referenced, underOpaque, (direction, additive))
         let constraints = if seen.TryGetValue(visit, out let previous) {
             // Revisit recursive or shared references only when their restrictions grow.
-            if !previous.Include(ancestors) { return }
+            if !previous.Include(ancestors, inheritRequired) { return }
             previous
         } else {
             let current = AdditionConstraints()
-            let _ = current.Include(ancestors)
+            let _ = current.Include(ancestors, inheritRequired)
             AddRequiredKeys(current.Required, node)
-            current.FixedValue = current.FixedValue || Field(node, "const").ValueKind != JsonValueKind.Undefined ||
+            current.Opaque = current.Opaque || Field(node, "const").ValueKind != JsonValueKind.Undefined ||
                 Field(node, "enum").ValueKind != JsonValueKind.Undefined
             seen.Add(visit, current)
             current
         }
         if constraints.Required.Count != 0 { ProtectedKeys(node).UnionWith(constraints.Required) }
-        if constraints.FixedValue { let _ = opaqueForAdditions.Add(node) }
+        if constraints.Opaque { let _ = opaqueForAdditions.Add(node) }
         let declared = Text(node, "x-stability")
         let isExperimental = if referenced || underOpaque {
             // A target or opaque arm cannot relax an incoming stable use.
@@ -168,9 +169,16 @@ internal class CompatUseSites {
                !node.EnumerateObject().Any(p -> SchemaDiffEngine.IsRef(p.Name)) &&
                !SchemaDiffEngine.OpaqueShape(node, ignoreOneOf: true) {
                 // The event proof understands this discriminator; all other choices remain opaque.
+                let branchConstraints = if HasEnclosingPropertyRules(node) {
+                    let restricted = AdditionConstraints()
+                    let _ = restricted.Include(constraints)
+                    restricted.Opaque = true
+                    restricted
+                } else { constraints }
                 for branch in field.Value.EnumerateArray() {
                     if !persisted || !DocumentProof.DirectlyPinned(branch) {
-                        Walk(branch, DocumentProof.ExperimentalEvent(branch), referenced, underOpaque, direction, AdditivePath.Ordinary, constraints)
+                        Walk(branch, DocumentProof.ExperimentalEvent(branch), referenced, underOpaque, direction,
+                            AdditivePath.Ordinary, branchConstraints)
                     }
                 }
             } else if field.Name == "properties" && field.Value.ValueKind == JsonValueKind.Object {
@@ -178,7 +186,7 @@ internal class CompatUseSites {
                     let path = if members != nil && members.All(member -> Unconstrained(Field(Field(member, "properties"), property.Name))) {
                         AdditivePath.CompositionReference
                     } else { AdditivePath.Ordinary }
-                    Walk(property.Value, isExperimental, referenced, opaqueShape, direction, path, constraints)
+                    Walk(property.Value, isExperimental, referenced, opaqueShape, direction, path, constraints, inheritRequired: false)
                 }
             } else if field.Name == "oneOf" && !underOpaque && referenceEventUnions.Contains(node) {
                 // Disjoint, required tags fix the choice before a payload is validated.
@@ -205,6 +213,11 @@ internal class CompatUseSites {
             }
         }
     }
+
+    private func HasEnclosingPropertyRules(node JsonElement) bool ->
+        node.EnumerateObject().Any(entry -> entry.Name is "properties" or "additionalProperties" or "patternProperties" or
+            "propertyNames" or "unevaluatedProperties" or "dependencies" or "dependentRequired" or "dependentSchemas" or
+            "minProperties" or "maxProperties")
 
     private func OpenScope(node JsonElement, applicator string) bool {
         let extra = Field(node, "additionalProperties").ValueKind

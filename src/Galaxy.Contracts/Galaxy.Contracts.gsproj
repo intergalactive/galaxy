@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Galaxy.Runtime.Core" />
+    <InternalsVisibleTo Include="Galaxy.Base.Tests" />
     <!-- Compile isolated build outputs, not the committed golden copy. -->
     <Compile Remove="Generated/**/*.gs" />
     <!-- Resolve the host tool's actual output path. Keep the tool independent of

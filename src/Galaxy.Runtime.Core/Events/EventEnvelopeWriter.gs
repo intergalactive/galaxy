@@ -165,7 +165,7 @@ public class EventEnvelopeWriter {
     }
 
     private func NeverPersist(tag string) bool ->
-        SessionEventPersistence.IsAlwaysEphemeral(tag) || tag == "assistant.reasoning"
+        SessionEventPersistence.IsAlwaysEphemeral(tag) || tag == "assistant.reasoning" || Externalizer.IsScratch(tag)
 
     private func TrySlotField(data JsonElement, key string, out slot string?) bool {
         slot = nil

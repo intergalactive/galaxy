@@ -96,15 +96,17 @@ public class ProviderPlanningTests {
     }
 
     @Theory
-    @InlineData(42.0, 42.0, "{\"model\":\"fixture\",\"max_tokens\":42}")
-    @InlineData(0.0, 0.0, "{\"model\":\"fixture\"}")
-    @InlineData(float64.PositiveInfinity, nil, "{\"model\":\"fixture\"}")
-    public func SerializesPlannedOutputTokenLimit(limit float64, expectedLimit float64?, expected string) {
+    @InlineData("fixture", 42.0, 42.0, "{\"model\":\"fixture\",\"max_tokens\":42}")
+    @InlineData("fixture", 0.0, 0.0, "{\"model\":\"fixture\"}")
+    @InlineData("fixture", float64.PositiveInfinity, nil, "{\"model\":\"fixture\"}")
+    @InlineData("claude-opus-5.5", nil, 48000.0, "{\"model\":\"fixture\",\"max_tokens\":48000}")
+    @InlineData("claude-opus-5.5", 42.0, 42.0, "{\"model\":\"fixture\",\"max_tokens\":42}")
+    public func SerializesPlannedOutputTokenLimit(id string, limit float64?, expectedLimit float64?, expected string) {
         using let config = ProviderConfiguration.Validate(ProviderConfig{}, RedactionFilter(TimeProvider.System), _ -> {})
         using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
         let key = ProviderKey("provider", config.Binding.Kind)
         using let providers = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, config)})
-        using let turn = fetch.CreateProviderTurn(providers, key, "provider/fixture", "fixture", "fixture", limit, CreateChat)
+        using let turn = fetch.CreateProviderTurn(providers, key, "provider/" + id, id, id, limit, CreateChat)
         let request = JsonElement.Parse("{\"model\":\"fixture\",\"max_tokens\":100}")
         Assert.Equal(expectedLimit, turn.MaxOutputTokens)
         Assert.Equal(expected, JsonElement.Parse(turn.SerializeRequest(request)).GetRawText())

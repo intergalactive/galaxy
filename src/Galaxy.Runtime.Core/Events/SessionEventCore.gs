@@ -31,6 +31,7 @@ internal class SessionEventCore : IDisposable {
     private let ephemeralEvents Queue[RecordedSessionEvent] = Queue[RecordedSessionEvent]()
     private var evictedThrough int64
     private let broadcast BroadcastEventFanout = BroadcastEventFanout()
+    private let externalizer Externalizer
     private let listeners List[Action[RecordedSessionEvent]] = List[Action[RecordedSessionEvent]]()
     private let trackCompletion Action[RecordedSessionEvent]?
     private let reportFault Action[Exception]?
@@ -52,7 +53,7 @@ internal class SessionEventCore : IDisposable {
                   workerScope OwnedTaskScope? = nil, redaction RedactionFilter? = nil,
                   selection Func[EventModelSelection?]? = nil, stamp Func[EventEmission, JsonElement]? = nil,
                   followUp Func[RecordedSessionEvent, CancellationToken, Task]? = nil,
-                  applyProjection Action[RecordedSessionEvent]? = nil) {
+                  applyProjection Action[RecordedSessionEvent]? = nil, externalizer Externalizer? = nil) {
         this.key = key
         this.writeLock = writeLock
         this.isCurrent = isCurrent
@@ -64,6 +65,7 @@ internal class SessionEventCore : IDisposable {
         this.selection = selection
         this.stamp = stamp
         this.applyProjection = applyProjection
+        this.externalizer = externalizer ?? Externalizer()
         modifiedAt = clock.GetUtcNow()
         envelopes = EventEnvelopeWriter(clock)
         sequencer = PublicationSequencer(clock, isRegistered ?? isCurrent, publisher ?? RecordedEventPublisher(),
@@ -324,6 +326,14 @@ internal class SessionEventCore : IDisposable {
         }
     }
 
+    internal func ReadPublicHistory() []SessionEventEnvelope {
+        let events = List[SessionEventEnvelope]()
+        for record in Read(nil, int32.MaxValue) {
+            if let projected = externalizer.History(record.Snapshot()) { events.Add(projected) }
+        }
+        return events.ToArray()
+    }
+
     internal func Tail(limit int32) []RecordedSessionEvent {
         ArgumentOutOfRangeException.ThrowIfNegative(limit)
         lock stateLock {
@@ -380,7 +390,7 @@ internal class SessionEventCore : IDisposable {
     // Transport supplies the actual round trip. No emitter waits for this
     // consumer; every invocation completes before the next one starts.
     internal func StartDetachedHostDelivery(tasks OwnedTaskScope,
-                                            deliver Func[RecordedSessionEvent, CancellationToken, Task]) OwnedTaskHandle {
+                                            deliver Func[ExternalizedSessionEvent, CancellationToken, Task]) OwnedTaskHandle {
         if Interlocked.Exchange(ref hostDeliveryStarted, 1) != 0 {
             throw InvalidOperationException("Detached host delivery already started.")
         }
@@ -405,7 +415,7 @@ internal class SessionEventCore : IDisposable {
     }
 
     private async func DeliverHostAsync(subscription EventSubscription,
-                                      deliver Func[RecordedSessionEvent, CancellationToken, Task],
+                                      deliver Func[ExternalizedSessionEvent, CancellationToken, Task],
                                       token CancellationToken) Task {
         using let lifetime = subscription
         let reader = subscription.Reader
@@ -419,10 +429,12 @@ internal class SessionEventCore : IDisposable {
     }
 
     private async func DeliverOneAsync(record RecordedSessionEvent,
-                                       deliver Func[RecordedSessionEvent, CancellationToken, Task],
+                                       deliver Func[ExternalizedSessionEvent, CancellationToken, Task],
                                        token CancellationToken) Task {
         try {
-            await deliver(record, token).ConfigureAwait(false)
+            if let projected = externalizer.Live(record.Snapshot(), Report) {
+                await deliver(ExternalizedSessionEvent(record.Ordinal, projected), token).ConfigureAwait(false)
+            }
         } catch (error Exception) {
             if token.IsCancellationRequested { rethrow }
             Report(error)

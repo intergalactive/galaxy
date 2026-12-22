@@ -322,6 +322,15 @@ internal class EventCatalog {
         source.Line("public shared class SessionEventPersistence {")
         EmitSet(source, "AlwaysEphemeral", pinned)
         EmitSet(source, "Internal", receipts)
+        source.Line("    internal func GetInternalTags() []string -> System.Linq.Enumerable.ToArray(InternalTypes)")
+        let catalog = SortedSet[string](AllCases.Keys, StringComparer.Ordinal)
+        catalog.UnionWith(EventProtocolV1.Stable)
+        catalog.UnionWith(pinned)
+        source.Line("    internal func GetCatalogTags() []string -> []string{")
+        for tag in catalog {
+            source.Line("        ${Quote(tag)},")
+        }
+        source.Line("    }")
         source.Line("}")
         return source.Finish()
     }

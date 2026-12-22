@@ -131,6 +131,7 @@ public class AuthoringProfileTests {
 
     private func EnvelopeFixture(path string) JsonNode {
         let root = JsonNode.Parse(File.ReadAllText(path))!!
+        let _ = root.AsObject().Remove("events")
         let definitions = root["definitions"]!!.AsObject()
         for name in definitions.Select(entry -> entry.Key).ToArray() {
             if name is not "SessionEventEnvelope" and not "SessionEventWriterEnvelope" {

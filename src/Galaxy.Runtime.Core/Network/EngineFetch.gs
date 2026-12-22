@@ -139,9 +139,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         let dispatcher = ProviderDispatcher.Require(config.Binding, route.ClientKind)
         let converter = route.RequireConverter(createConverter)
         let limit = ProviderPlanning.OutputTokenLimit(maxOutputTokens) ??
-            (if route.ClientKind == ClientKind.Anthropic && policy.Policy.MaxOutputTokens != nil {
-                float64(policy.Policy.MaxOutputTokens.Value)
-            } else { nil })
+            (if let cap = policy.Policy.MaxOutputTokens { float64(cap) } else { nil })
         return ProviderTurn(route, config.PlanModel(selectionId, behaviorId, sessionModelId),
             limit, converter, CreateProviderClient(), provider, dispatcher.Endpoint,
             userAgent ?? ProviderUserAgent.Capture(clientName, readEnvironment("TERM_PROGRAM")), policy)

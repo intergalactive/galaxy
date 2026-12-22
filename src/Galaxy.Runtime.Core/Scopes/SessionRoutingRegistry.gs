@@ -52,7 +52,8 @@ internal class SessionRoute : IDisposable {
                 "Recorded event subscriber backlog: $queued.", clock: engine.Clock),
             reportFault: error -> logging.ReportDeliveryError("Galaxy.Runtime.Core.Events", error, engine.Clock),
             admit: () -> engine.Routes.TryAdmit(key), isRegistered: () -> engine.Routes.IsRegistered(key),
-            workerScope: engine.CreateOwnedTaskScope())
+            workerScope: engine.CreateOwnedTaskScope(), redaction: engine.Process.Redaction,
+            selection: () -> session.EventSelection)
     }
 
     public func Dispose() {

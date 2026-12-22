@@ -89,6 +89,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0068](0068-session-event-recording-and-publication.md) | Session Event Recording and Publication | Accepted | 2026-12-20 |
 | [0069](0069-provider-http-client.md) | Provider HTTP client on engine fetch | Accepted | 2026-12-20 |
 | [0070](0070-in-process-event-subscriptions-and-order-goldens.md) | In-process Event Subscriptions and Order Goldens | Accepted | 2026-12-22 |
+| [0073](0073-live-event-emission-and-message-completion.md) | Live Event Emission and Message Completion | Accepted | 2026-12-22 |
 
 ## Template
 

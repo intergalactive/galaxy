@@ -1177,18 +1177,23 @@ public partial class SessionInfoData {
         }
     }
 
-    @JsonPropertyName("url")
+    @JsonPropertyName("originatingMessageId")
     @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop OriginatingMessageId string?
+
+    @JsonPropertyName("url")
+    @JsonPropertyOrder(3)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Url string?
 
     @JsonPropertyName("tip")
-    @JsonPropertyOrder(3)
+    @JsonPropertyOrder(4)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Tip string?
 
     @JsonPropertyName("responsesReasoning")
-    @JsonPropertyOrder(4)
+    @JsonPropertyOrder(5)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ResponsesReasoning ResponsesReasoning?
 
@@ -1197,6 +1202,7 @@ public partial class SessionInfoData {
         _hasInfoType = false
         _v_Message = ""
         _hasMessage = false
+        OriginatingMessageId = nil
         Url = nil
         Tip = nil
         ResponsesReasoning = nil

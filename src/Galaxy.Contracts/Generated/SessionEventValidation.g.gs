@@ -306,14 +306,17 @@ public shared class SessionEventRecordValidator {
                 return "Missing required field '" + path + "." + "message" + "'."
             }
             if !(req_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "message" + "'." }
-            if value.TryGetProperty("url", out let opt_2) && opt_2.ValueKind != JsonValueKind.Null {
-                if !(opt_2.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "url" + "'." }
+            if value.TryGetProperty("originatingMessageId", out let opt_2) && opt_2.ValueKind != JsonValueKind.Null {
+                if !(opt_2.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "originatingMessageId" + "'." }
             }
-            if value.TryGetProperty("tip", out let opt_3) && opt_3.ValueKind != JsonValueKind.Null {
-                if !(opt_3.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "tip" + "'." }
+            if value.TryGetProperty("url", out let opt_3) && opt_3.ValueKind != JsonValueKind.Null {
+                if !(opt_3.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "url" + "'." }
             }
-            if value.TryGetProperty("responsesReasoning", out let opt_4) && opt_4.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_32(opt_4, path + "." + "responsesReasoning") { return err }
+            if value.TryGetProperty("tip", out let opt_4) && opt_4.ValueKind != JsonValueKind.Null {
+                if !(opt_4.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "tip" + "'." }
+            }
+            if value.TryGetProperty("responsesReasoning", out let opt_5) && opt_5.ValueKind != JsonValueKind.Null {
+                if let err = ValidateNode_32(opt_5, path + "." + "responsesReasoning") { return err }
             }
         }
         return nil

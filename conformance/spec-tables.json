@@ -38,6 +38,21 @@
     "16 §16", "16 §16.1", "16 §16.2", "16 §16.3", "16 §16.4", "16 §16.5", "16 §16.6",
     "16 §16.7", "16 §17", "16 §18", "16 §19"
   ],
+  "testCoverage": {
+    "03-U007": ["EventEmissionTests.EphemeralityIsOverriddenByEmissionSite"],
+    "03-U011@P03": ["EventSubscriptionTests.LifecycleIdleMatchesEventOrderGolden"],
+    "03-U047": ["EventEmissionTests.ErrorsAreScopedAndIdleRequiresStartEvidence"],
+    "03-U049": [
+      "EventEmissionTests.PreprocessingKeepsPrivateControlsOutOfSnapshotsAndUsesSessionSelection",
+      "EventEmissionTests.ReceiptsFollowTheirTriggerWithoutChangingThePublicParent",
+      "EventEmissionTests.RedactionPrecedesAllEventObservation",
+      "EventSubscriptionTests.LifecycleIdleMatchesEventOrderGolden"
+    ],
+    "03-U086": [
+      "EventEmissionTests.DuplicateIdsPublishOnceAndUnknownCategoriesSurvive",
+      "EventEmissionTests.InvalidEnvelopeRecordsNothing"
+    ]
+  },
   "features": {
     "uri over wss:// (§4.7)": { "dotnet": "yes", "python": "later", "typescript": "later" },
     "daemon kind (§4.1)": { "dotnet": "yes", "python": "later", "typescript": "later" },

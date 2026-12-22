@@ -44,8 +44,23 @@ public class EventEnvelopeWriter {
     public func Create(tag string, data JsonElement, id string?, ephemeral bool?) SessionEventEnvelope ->
         Emit(tag, data, id, ephemeral, nil)
 
-    internal func CreateLive(tag string, data JsonElement, ephemeral bool?, agentId string?) SessionEventEnvelope ->
-        Emit(tag, data, nil, ephemeral, if String.IsNullOrEmpty(agentId) { nil } else { agentId })
+    internal func PrepareLive(emission EventEmission) SessionEventEnvelope {
+        let envelope = BuildEnvelope(emission.Type, emission.Data, emission.Id, emission.Ephemeral,
+            if String.IsNullOrEmpty(emission.AgentId) { nil } else { emission.AgentId })
+        if let timestamp = emission.Timestamp {
+            if !EventEnvelopeReader.IsTimestamp(timestamp) { throw EventEmissionException("Invalid event timestamp.") }
+            envelope.Timestamp = timestamp
+        }
+        if let parent = emission.ParentId {
+            if !EventEnvelopeReader.IsUuid(parent) { throw EventEmissionException("Invalid event parentId.") }
+        }
+        return envelope
+    }
+
+    internal func AdmitLive(envelope SessionEventEnvelope, emission EventEmission) {
+        envelope.ParentId = if emission.HasParent { emission.ParentId } else { latest?.Id }
+        Admit(envelope)
+    }
 
     public func CreateEvent(builder SessionEventBuilder) SessionEvent -> CreateEvent(builder, nil, nil)
 
@@ -86,7 +101,10 @@ public class EventEnvelopeWriter {
     }
 
     private func Admit(envelope SessionEventEnvelope) {
-        let occurrence = EventOccurrence(envelope, latest)
+        let parentId = envelope.ParentId
+        let parent = if parentId == latest?.Id { latest }
+            else if parentId == nil { nil } else { EventParentLink(parentId) }
+        let occurrence = EventOccurrence(envelope, parent)
         emissions.Add(envelope, occurrence)
         envelope.persistenceOrigin = envelope
         if envelope.Ephemeral != true && !SessionEventPersistence.IsInternal(envelope.Type) {

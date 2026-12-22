@@ -145,7 +145,7 @@ public shared class EventOrderGolden {
                 case "id", "timestamp", "parentId", "agentId": {}
                 case "data": {
                     writer.WritePropertyName("data")
-                    WriteData(writer, field.Value)
+                    WriteData(writer, field.Value, tag)
                 }
                 default: field.WriteTo(writer)
             }
@@ -156,7 +156,7 @@ public shared class EventOrderGolden {
         return document.RootElement.Clone()
     }
 
-    private func WriteData(writer Utf8JsonWriter, data JsonElement) {
+    private func WriteData(writer Utf8JsonWriter, data JsonElement, tag JsonElement) {
         if data.ValueKind != JsonValueKind.Object {
             data.WriteTo(writer)
             return
@@ -167,9 +167,37 @@ public shared class EventOrderGolden {
                 case "id", "timestamp", "agentId", "sessionId", "messageId", "originatingMessageId",
                      "runId", "turnId", "reasoningId", "toolCallId", "parentToolCallId", "providerCallId",
                      "requestId", "runtimeInstanceId", "ownerNativeSessionId": {}
+                case "apiCallId": {
+                    if !tag.ValueEquals("assistant.message") && !tag.ValueEquals("assistant.reasoning") &&
+                       !tag.ValueEquals("assistant.usage") { field.WriteTo(writer) }
+                }
+                case "toolRequests": {
+                    if tag.ValueEquals("assistant.message") && field.Value.ValueKind == JsonValueKind.Array {
+                        writer.WritePropertyName("toolRequests")
+                        WriteToolRequests(writer, field.Value)
+                    } else {
+                        field.WriteTo(writer)
+                    }
+                }
                 default: field.WriteTo(writer)
             }
         }
         writer.WriteEndObject()
+    }
+
+    private func WriteToolRequests(writer Utf8JsonWriter, requests JsonElement) {
+        writer.WriteStartArray()
+        for request in requests.EnumerateArray() {
+            if request.ValueKind != JsonValueKind.Object {
+                request.WriteTo(writer)
+                continue
+            }
+            writer.WriteStartObject()
+            for field in request.EnumerateObject() {
+                if !field.NameEquals("toolCallId") { field.WriteTo(writer) }
+            }
+            writer.WriteEndObject()
+        }
+        writer.WriteEndArray()
     }
 }

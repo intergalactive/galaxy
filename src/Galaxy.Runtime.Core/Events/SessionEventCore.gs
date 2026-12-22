@@ -124,7 +124,8 @@ internal class SessionEventCore : IDisposable {
     internal func SubscribeBroadcast() BroadcastEventSubscription -> broadcast.Subscribe()
     internal func SubscribeRecorded() EventSubscription -> sequencer.Subscribe()
 
-    internal func SubscribeTyped(eventType string = "*", includeSubAgents bool? = nil) TypedEventSubscription {
+    internal func SubscribeTyped(eventType string = "*", includeSubAgents bool? = nil,
+                                 afterSnapshotForTest Action[object]? = nil) TypedEventSubscription {
         RejectListenerReentry()
         ArgumentException.ThrowIfNullOrWhiteSpace(eventType)
         let filter = EventFilter(eventType, includeSubAgents)
@@ -133,6 +134,7 @@ internal class SessionEventCore : IDisposable {
             // Recorded events up to this ordinal are already in the durable
             // snapshot or were ephemeral, even if their tickets haven't published.
             let snapshot = durable.Where(filter.Matches).ToArray()
+            afterSnapshotForTest?.Invoke(publicationLock)
             return TypedEventSubscription(snapshot, sequencer.Subscribe(ordinal, filter))
         }
     }

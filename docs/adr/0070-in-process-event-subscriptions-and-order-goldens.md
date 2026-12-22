@@ -44,7 +44,8 @@ lag at the expense of unbounded memory.
 The [shared golden harness](../../conformance/patterns/EventOrderGolden.gs)
 captures the snapshot and drains the live queue after a scenario's final
 publication. The comparison ignores envelope IDs and timestamps and known
-top-level payload correlation fields, but keeps other payload values exact.
+payload correlation IDs at their event paths, but keeps tool arguments and
+other payload values exact.
 A `{"optional":[...]}` bracket matches its entire contents in place or
 nothing; it does not permit arbitrary events.
 
@@ -63,4 +64,5 @@ The contract does not define lag recovery at the in-process API, the fate of
 pre-registration ephemerals, typed and handler queue capacity, handler handle
 scope or explicit-filter precedence, or the golden syntax and which payload
 fields count as volatile.
-The decisions above define those details for this implementation.
+The decisions above define those details for this implementation. Tracked in
+[#268](https://github.com/intergalactive/galaxy/issues/268).

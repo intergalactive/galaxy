@@ -98,6 +98,44 @@ public class EventSubscriptionTests {
     }
 
     @Fact
+    public async func WriterCannotEnterBetweenTypedSnapshotAndLiveRegistration() Task {
+        using let core = CreateCore()
+        let prior = await EmitAsync(core)
+        let captured = TaskCompletionSource[object](TaskCreationOptions.RunContinuationsAsynchronously)
+        let register = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let opening = Task.Run[TypedEventSubscription](() -> core.SubscribeTyped(afterSnapshotForTest: gate -> {
+            captured.SetResult(gate)
+            register.Task.WaitAsync(timeout).GetAwaiter().GetResult()
+        }))
+
+        try {
+            let gate = await captured.Task.WaitAsync(timeout)
+            let attempted = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+            let recording = Task.Run[RecordedSessionEvent](() -> {
+                // Probe the recorder's gate, not task timing, while registration is paused.
+                let canRecord = Monitor.TryEnter(gate)
+                if canRecord { Monitor.Exit(gate) }
+                attempted.SetResult(canRecord)
+                return EmitAsync(core)
+            })
+            let writerCanRecord = await attempted.Task.WaitAsync(timeout)
+            if writerCanRecord { let _ = await recording.WaitAsync(timeout) }
+            register.SetResult()
+            using let typed = await opening.WaitAsync(timeout)
+            let next = await recording.WaitAsync(timeout)
+            await core.DrainAsync().WaitAsync(timeout)
+
+            Assert.False(writerCanRecord, "A writer could record after snapshot capture but before live registration.")
+            Assert.Same(prior, Assert.Single(typed.Snapshot))
+            Assert.True(typed.Reader.TryRead(out let received))
+            Assert.Same(next, received)
+            Assert.False(typed.Reader.TryRead(out _))
+        } finally {
+            let _ = register.TrySetResult()
+        }
+    }
+
+    @Fact
     public async func HandlerFiltersSubagentEventsEvenForWildcardAndRetainsRoutingMetadata() Task {
         using let core = CreateCore()
         using let primary = core.SubscribeHandler("*", EventHandlerTarget.Host, false, "owner")

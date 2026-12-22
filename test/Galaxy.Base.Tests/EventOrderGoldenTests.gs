@@ -14,6 +14,12 @@ public class EventOrderGoldenTests {
         EventOrderGolden.Matches("volatile fields", expected, actual)
         Assert.Throws[InvalidDataException](() -> EventOrderGolden.Matches("changed content", expected,
             Events("[{\"type\":\"assistant.message\",\"data\":{\"content\":\"goodbye\"}}]")))
+
+        let calls = "[{\"type\":\"assistant.message\",\"data\":{\"apiCallId\":\"api-1\",\"toolRequests\":[{\"toolCallId\":\"tool-1\",\"arguments\":{\"toolCallId\":\"argument-tool\",\"apiCallId\":\"argument-api\"}}]}}]"
+        let newCalls = calls.Replace("api-1", "api-2").Replace("tool-1", "tool-2")
+        EventOrderGolden.Matches("call ids", JsonElement.Parse(calls), Events(newCalls))
+        Assert.Throws[InvalidDataException](() -> EventOrderGolden.Matches("changed tool arguments",
+            JsonElement.Parse(calls), Events(newCalls.Replace("argument-tool", "different-argument"))))
     }
 
     @Fact

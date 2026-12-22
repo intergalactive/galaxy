@@ -23,6 +23,8 @@ internal data class CatalogRow(
     CliDefault CatalogEffort?, Tier string?, Lifecycle CatalogLifecycle?, Aliases ImmutableArray[string])
 
 internal sealed class ModelCatalog {
+    private enum MatchKind { None, Exact, LegacyAlias, NearestVersion, ClaudeIdentity, OllamaTag }
+
     shared {
         internal let BuiltIn ModelCatalog = Load()
 
@@ -41,6 +43,7 @@ internal sealed class ModelCatalog {
     internal let VendorRules ImmutableArray[CatalogVendorRule]
     internal let DefaultCandidates ImmutableArray[string]
     private let aliases ImmutableDictionary[string, string]
+    private let lookup ModelCatalogLookup
 
     internal init(rows ImmutableDictionary[string, CatalogRow], efforts ImmutableDictionary[string, CatalogEffortSet],
                   endpoints ImmutableDictionary[string, ImmutableArray[string]],
@@ -52,6 +55,7 @@ internal sealed class ModelCatalog {
         Lists = lists
         VendorRules = vendorRules
         aliases = aliasIndex
+        lookup = ModelCatalogLookup(rows, lists[CatalogList.Excluded])
         let candidates = ImmutableArray.CreateBuilder[string]()
         for id in Lists[CatalogList.Supported] {
             if !id.StartsWith("claude-fable-", StringComparison.Ordinal) &&
@@ -67,14 +71,55 @@ internal sealed class ModelCatalog {
         if Rows.TryGetValue(id, out let row) { row } else { nil }
 
     internal func FindExactOrAlias(id string) CatalogRow? ->
-        FindExact(id) ?? (if aliases.TryGetValue(id, out let target) { Rows[target] } else { nil })
+        FindExact(id) ?? FindLegacyAlias(id)
+
+    private func FindLegacyAlias(id string) CatalogRow? ->
+        if aliases.TryGetValue(id, out let target) { Rows[target] } else { nil }
+
+    internal func Find(id string, providerType string? = nil) CatalogRow? {
+        let (row, _) = FindMatch(id, providerType)
+        return row
+    }
+
+    private func FindMatch(id string, providerType string?) (CatalogRow?, MatchKind) {
+        let gateway = providerType == ProviderType.OpenRouter
+        let behaviorId = if gateway { GatewayBehaviorId(id) } else { id }
+        if let row = FindExact(behaviorId) { return (row, MatchKind.Exact) }
+        if let row = FindLegacyAlias(behaviorId) { return (row, MatchKind.LegacyAlias) }
+        if let row = FindNearest(behaviorId) { return (row, MatchKind.NearestVersion) }
+        if let row = lookup.FindClaudeAlias(behaviorId) { return (row, MatchKind.ClaudeIdentity) }
+        if !gateway {
+            if let row = FindOllamaTag(id) { return (row, MatchKind.OllamaTag) }
+        }
+        return (nil, MatchKind.None)
+    }
+
+    private func FindOllamaTag(id string) CatalogRow? {
+        let colon = id.IndexOf(':')
+        if colon <= 0 || colon == id.Length - 1 || id.IndexOf(':', colon + 1) >= 0 { return nil }
+        let tag = id.Substring(colon + 1)
+        if tag == "latest" { return nil }
+        return FindExactOrAlias(id.Substring(0, colon) + "-" + tag)
+    }
+
+    internal func FindNearest(id string) CatalogRow? -> lookup.FindNearest(id)
+
+    internal func HasCataloguedLimits(id string, providerType string? = nil) bool {
+        let (row, kind) = FindMatch(id, providerType)
+        return (kind is MatchKind.Exact or MatchKind.ClaudeIdentity) && row?.Limits.HasLimits == true
+    }
+
+    internal func FindRefusalFallback(id string, fallbackForRow Func[CatalogRow, string?]) string? {
+        if let row = FindExact(id) { return fallbackForRow(row) }
+        return lookup.AgreeingClaudeFallback(id, FindLegacyAlias(id), fallbackForRow)
+    }
 
     internal func ParseEfforts(cell string) CatalogEffortSet {
         return ModelCatalogReader.ParseEfforts(EffortSets, cell)
     }
 
-    internal func PrefersResponses(id string) bool {
-        let known = FindExactOrAlias(id)
+    internal func PrefersResponses(id string, providerType string? = nil) bool {
+        let known = Find(id, providerType)
         if let row = known {
             if !row.Endpoints.IsEmpty {
                 return row.Endpoints.Contains(ProviderEndpoint.Responses) &&
@@ -82,12 +127,13 @@ internal sealed class ModelCatalog {
             }
             if let preference = row.ResponsesPreference { return preference }
         }
-        return ModelCatalogRules.GptGeneration(known?.Id ?? id) >= 5
+        let behaviorId = if providerType == ProviderType.OpenRouter { GatewayBehaviorId(id) } else { id }
+        return ModelCatalogRules.GptGeneration(known?.Id ?? behaviorId) >= 5
     }
 
     internal func ResolveEfforts(id string, providerType string, host string? = nil, reportedVendor CatalogVendor = CatalogVendor.Unknown) CatalogEffortSet {
         let behaviorId = if providerType == ProviderType.OpenRouter { GatewayBehaviorId(id) } else { id }
-        if let row = FindExactOrAlias(behaviorId) {
+        if let row = Find(id, providerType) {
             if row.Efforts.Kind != CatalogEffortKind.Vendor { return row.Efforts }
         }
 

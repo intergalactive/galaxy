@@ -121,7 +121,15 @@ public class ProviderConfigurationTests {
         using let explicit = Read("{\"modelId\":\"uncatalogued-model\",\"maxPromptTokens\":1000}", warnings.Add)
         Assert.Empty(warnings)
         using let alias = Read("{\"modelId\":\"claude-haiku-4-5-20251001\"}", warnings.Add)
+        Assert.Contains("without explicit token limits", Assert.Single(warnings))
+        warnings.Clear()
+        using let nearestClaude = Read("{\"modelId\":\"claude-opus-4.9\"}", warnings.Add)
+        Assert.Contains("without explicit token limits", Assert.Single(warnings))
+        warnings.Clear()
+        using let claudeAlias = Read("{\"modelId\":\"claude-sonnet-5-5\"}", warnings.Add)
         Assert.Empty(warnings)
+        using let ollama = Read("{\"modelId\":\"gpt-oss:20b\",\"serverKind\":\"ollama\"}", warnings.Add)
+        Assert.Contains("without explicit token limits", Assert.Single(warnings))
     }
 
     @Fact

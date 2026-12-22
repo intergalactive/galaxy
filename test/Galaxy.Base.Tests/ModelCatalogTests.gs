@@ -81,6 +81,92 @@ public class ModelCatalogTests {
         Assert.Null(catalog.FindExactOrAlias("gemini-flash-latest"))
     }
 
+    @Theory
+    @InlineData("gpt-oss:20b", nil, "gpt-oss-20b", nil, false)
+    @InlineData("qwen3-coder:480b-a35b-instruct", nil, "qwen3-coder-480b-a35b-instruct", nil, false)
+    @InlineData("claude-haiku:4-5-20251001", nil, "claude-haiku-4.5", nil, false)
+    @InlineData("qwen3-coder:30b", nil, nil, nil, false)
+    @InlineData("gpt-oss:latest", nil, nil, nil, false)
+    @InlineData("chat:latest", nil, nil, nil, false)
+    @InlineData("gpt-oss:20b:extra", nil, nil, nil, false)
+    @InlineData("claude-sonnet-5:5", nil, nil, nil, false)
+    @InlineData("gpt:6.3-sol", nil, nil, nil, false)
+    @InlineData("openai/gpt-oss-20b", nil, "gpt-oss-20b", nil, false)
+    @InlineData("claude-sonnet-5-5", nil, "claude-sonnet-5.5", nil, true)
+    @InlineData("claude-haiku-4-5-20251001", nil, "claude-haiku-4.5", nil, false)
+    @InlineData("claude-haiku-4-5-20240229", nil, "claude-haiku-4.5", nil, true)
+    @InlineData("claude-haiku-4-5-20230229", nil, nil, nil, false)
+    @InlineData("claude-fable-5.3", nil, "claude-fable-5.2", "claude-fable-5.2", false)
+    @InlineData("gpt-6.3-sol", nil, "gpt-6.2-sol", "gpt-6.2-sol", false)
+    @InlineData("gpt-4.2", nil, nil, nil, false)
+    @InlineData("gpt-6-terra", nil, nil, nil, false)
+    @InlineData("claude-opus-4.9", nil, "claude-opus-4.8", "claude-opus-4.8", false)
+    @InlineData("claude-opus-5-5", nil, "claude-opus-5.5", nil, true)
+    @InlineData("claude-opus-5.5-20240229", nil, "claude-opus-5.5", nil, true)
+    @InlineData("claude-opus-5-20240229", nil, "claude-opus-5", nil, true)
+    @InlineData("gpt-7-sol", nil, nil, nil, false)
+    @InlineData("gpt-6.05-sol", nil, nil, nil, false)
+    @InlineData("claude-opus-5-5-fast", nil, nil, nil, false)
+    @InlineData("claude-opus-5-5-fast-20260101", nil, nil, nil, false)
+    @InlineData("claude-opus-5-5-20260101-fast", nil, nil, nil, false)
+    @InlineData("claude-opus-5-5-20261340", nil, nil, nil, false)
+    @InlineData("20261340", nil, nil, nil, false)
+    @InlineData("~openai/gpt-6.3-sol:nitro", "openrouter", "gpt-6.2-sol", nil, false)
+    @InlineData("anthropic/claude-sonnet-5-5:free", "openrouter", "claude-sonnet-5.5", nil, true)
+    @InlineData("openai/gpt-oss:20b", "openrouter", nil, nil, false)
+    @InlineData("meta/muse-wonder", "openrouter", "muse-wonder-1.0", nil, false)
+    @InlineData("meta/muse-glimmer-1.5", "openrouter", "meta/muse-glimmer-1.5", "meta/muse-glimmer-1.5", false)
+    public func CatalogLookupKeepsMatchingModesDistinct(
+        id string, providerType string?, expected string?, nearest string?, hasLimits bool) {
+        Assert.Equal(expected, catalog.Find(id, providerType)?.Id)
+        Assert.Equal(nearest, catalog.FindNearest(id)?.Id)
+        Assert.Equal(hasLimits, catalog.HasCataloguedLimits(id, providerType))
+        let exact = if expected == id { expected } else { nil }
+        Assert.Equal(exact, catalog.FindExact(id)?.Id)
+    }
+
+    @Fact
+    public func RefusalFallbackRequiresClaudeAliasRowsToAgree() {
+        let fixture = ReadFixture(
+            "effort|(none)|\n" +
+            "row|Anthropic|claude-fixture-9.2|-|100|10|-|-|(none)|-|-\n" +
+            "row|Anthropic|claude-fixture-9-2|-|100|10|-|-|(none)|-|-\n" +
+            "alias|claude-fixture-9-2-20251001|claude-fixture-9-2\n" +
+            "list|Supported|\nlist|Recommended|\nlist|New|\nlist|Hidden|\n" +
+            "list|SubagentOnly|\nlist|Excluded|\nlist|NotAutomaticDefault|\n")
+        let alias = "claude-fixture-9-2-20240229"
+        Assert.Equal("agreed", fixture.FindRefusalFallback(alias, _ -> "agreed"))
+        Assert.Null(fixture.FindRefusalFallback(alias, row -> row.Id))
+        Assert.Null(fixture.FindRefusalFallback(alias, row -> if row.Id == "claude-fixture-9.2" { "fallback" } else { nil }))
+        Assert.Null(fixture.FindRefusalFallback("claude-fixture-9-2-20251001", row -> row.Id))
+        Assert.Equal("claude-fixture-9-2", fixture.FindRefusalFallback("claude-fixture-9-2", row -> row.Id))
+        Assert.Null(catalog.FindRefusalFallback("claude-fable-5.3", _ -> "fallback"))
+    }
+
+    @Fact
+    public func NearestVersionRespectsExclusionsAndFastVariants() {
+        let fixture = ReadFixture(
+            "effort|(none)|\nendpoint|CR|/chat/completions,/responses\n" +
+            "row|OpenAI|gpt-4|-|100|10|-|-|(none)|-|-\n" +
+            "row|OpenAI|gpt-9|-|100|10|-|-|(none)|-|-\n" +
+            "row|OpenAI|gpt-9.1|-|100|10|-|-|(none)|-|-\n" +
+            "row|OpenAI|gpt-9-nano|-|100|10|yes|CR|(none)|-|-\n" +
+            "row|Anthropic|claude-fixture-9.2-fast|-|100|10|-|-|(none)|-|-\n" +
+            "list|Supported|\nlist|Recommended|\nlist|New|\nlist|Hidden|\n" +
+            "list|SubagentOnly|\nlist|Excluded|gpt-9.1\nlist|NotAutomaticDefault|\n")
+        Assert.True(fixture.HasCataloguedLimits("gpt-4"))
+        Assert.Null(fixture.FindNearest("gpt-4.2"))
+        Assert.True(fixture.HasCataloguedLimits("gpt-9.1"))
+        Assert.Equal("gpt-9", fixture.FindNearest("gpt-9.2")?.Id)
+        Assert.Equal("gpt-9-nano", fixture.FindNearest("gpt-9.1-nano")?.Id)
+        Assert.False(fixture.PrefersResponses("gpt-9.1-nano"))
+        Assert.Equal("claude-fixture-9.2-fast", fixture.FindNearest("claude-fixture-9.2-fast")?.Id)
+        Assert.True(fixture.HasCataloguedLimits("claude-fixture-9.2-fast"))
+        Assert.Null(fixture.FindNearest("claude-fixture-9-2-fast"))
+        Assert.True(fixture.HasCataloguedLimits("claude-fixture-9-2-fast"))
+        Assert.Null(fixture.Find("claude-fixture-9.2"))
+    }
+
     @Fact
     public func RankAndVisibilityOrderMatchesGolden() {
         let lists = Cases("list")
@@ -111,6 +197,7 @@ public class ModelCatalogTests {
         Assert.Equal("LMH", catalog.ResolveEfforts("openai/gpt-oss-20b", "openrouter").Code)
         Assert.Equal("LMHX", catalog.ResolveEfforts("x-ai/grok-4.7:free", "openrouter").Code)
         Assert.Equal("(none)", catalog.ResolveEfforts("claude-haiku-4.5", "anthropic").Code)
+        Assert.Equal("LMHXM", catalog.ResolveEfforts("claude-sonnet-5-5", "anthropic").Code)
     }
 
     @Theory

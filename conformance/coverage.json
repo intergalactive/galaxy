@@ -72,6 +72,11 @@
     "xunit:Galaxy.Base.Tests.ModelCatalogTests.ResponsesPreferenceUsesMetadataBeforeGeneration",
     "xunit:Galaxy.Base.Tests.ModelCatalogTests.RowsAndLifecycleMatchGolden"
   ],
+  "06-2-U032": [
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.ExactRowsMatchPolicySnapshots",
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.NativeAdvisorRanksAndExactOnlyUpdatesMatchGolden",
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.NonSlotExactRowsAndExplicitTuningCopiesBuildIndependentlyOfLookupFallback"
+  ],
   "06-2-U033": [
     "xunit:Galaxy.Base.Tests.ModelCatalogTests.NonPublicCatalogCasesUseSyntheticRows",
     "xunit:Galaxy.Base.Tests.ModelCatalogTests.RankAndVisibilityOrderMatchesGolden"
@@ -79,6 +84,25 @@
   "06-2-U036": [
     "xunit:Galaxy.Base.Tests.ModelCatalogTests.NonPublicCatalogCasesUseSyntheticRows",
     "xunit:Galaxy.Base.Tests.ModelCatalogTests.VendorRulesAndFallbacksMatchGolden"
+  ],
+  "06-2-U038": [
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.InheritanceReplacesNestedOptionValuesAndEffortMarkersRemainDistinct",
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.MissingRowsFollowProfilePrecedence",
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.RefusalFallbackIsOmittedOnlyWhenTheFlagIsOn",
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.ResolvedProfilesAndToolVariantsMatchGolden"
+  ],
+  "06-2-U040": [
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.LegacyCapsAndOverlaysWorkOnSyntheticRows",
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.OverlayKeysApplyTheirOwnChanges"
+  ],
+  "06-2-U041": [
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.ClaudeCapRulesMatchOnlyEligibleSpellings",
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.ClaudeOutputCapsMatchGolden",
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.LegacyCapsAndOverlaysWorkOnSyntheticRows"
+  ],
+  "06-2-U052": [
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.ExactRowsMatchPolicySnapshots",
+    "xunit:Galaxy.Base.Tests.ModelPolicyTests.ResolvedProfilesAndToolVariantsMatchGolden"
   ],
   "06-3-U003": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.InvalidOrUnavailableSettingsNameTheField",

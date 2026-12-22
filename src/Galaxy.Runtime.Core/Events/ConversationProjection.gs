@@ -154,7 +154,9 @@ internal class ConversationReducer {
             let content MessageContent = if blocks.Count > 0 {
                 let selected = ImmutableList.CreateBuilder[SystemBlock]()
                 for block in blocks {
-                    if ProjectionField.Text(block, "content") != nil { selected.Add(SystemBlock(block.Clone())) }
+                    if ProjectionField.Member(block, "content").ValueKind == JsonValueKind.String {
+                        selected.Add(SystemBlock.FromJson(block))
+                    }
                 }
                 if selected.Count > 0 { SegmentedSystemContent(selected.ToImmutable()) } else { TextContent(text) }
             } else { TextContent(text) }

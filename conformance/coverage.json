@@ -32,8 +32,8 @@
     "EventSubscriptionTests.LifecycleIdleMatchesEventOrderGolden"
   ],
   "03-U051": [
-    "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.OnlyRecognizedHumanOriginsAreApprovalEvidence",
-    "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RootHistoryIgnoresSubagentsButRetainsTheirSharedObservations"
+    "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.DurableLogRetainsSharedObservationsWithoutExposingInternalAssets",
+    "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.OnlyRecognizedHumanOriginsAreApprovalEvidence"
   ],
   "03-U052": [
     "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ProjectionRows",

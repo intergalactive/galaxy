@@ -1,5 +1,7 @@
 package Galaxy.Runtime.Core.Providers
 
+import Galaxy.Base.Protocol
+import Galaxy.Contracts
 import System.Collections.Generic
 import System.Text
 import System.Text.Json
@@ -41,6 +43,16 @@ internal class SegmentedSystemContent(Blocks IReadOnlyList[SystemBlock]) : Messa
 
 // Keep block metadata with its text (e.g. cache markers).
 internal data class SystemBlock(Raw JsonElement) {
+    shared {
+        internal func FromJson(block JsonElement) SystemBlock {
+            let raw = block.GetRawText()
+            let normalized = ContractWire.SanitizeLoneSurrogates(raw)
+            return SystemBlock(if raw == normalized { block.Clone() } else {
+                JsonElement.Parse(normalized, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+            })
+        }
+    }
+
     internal prop Content string -> Raw.GetProperty("content").GetString()!!
 }
 

@@ -20,8 +20,8 @@ internal class ConversationAttachments {
                               rejectRenderedAttachments bool) MessageContent {
             let attachments = ProjectionField.Items(data, "attachments")
             if attachments.Count == 0 { return TextContent(prompt) }
-            let fallbacks = StringSet(data, "nativeDocumentPathFallbackPaths")
-            let native = StringSet(data, "supportedNativeDocumentMimeTypes")
+            let fallbacks = StringSet(data, "nativeDocumentPathFallbackPaths", StringComparer.Ordinal)
+            let native = StringSet(data, "supportedNativeDocumentMimeTypes", StringComparer.OrdinalIgnoreCase)
             let lines = List[List[string]](Tags.Length)
             for i in 0 ... Tags.Length { lines.Add(List[string]()) }
             let fallbackLines = List[string]()
@@ -220,8 +220,8 @@ internal class ConversationAttachments {
             return false
         }
 
-        private func StringSet(data JsonElement, field string) HashSet[string] {
-            let strings = HashSet[string](StringComparer.Ordinal)
+        private func StringSet(data JsonElement, field string, comparer StringComparer) HashSet[string] {
+            let strings = HashSet[string](comparer)
             for member in ProjectionField.Items(data, field) {
                 if let text = ProjectionField.DecodeString(member) { let _ = strings.Add(text) }
             }

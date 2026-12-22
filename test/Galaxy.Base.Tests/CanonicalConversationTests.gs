@@ -65,11 +65,14 @@ public class CanonicalConversationTests {
 
     @Fact
     public func PreservesRawReasoningMembersAndOrderAcrossWrites() {
-        let envelope = "{\"extra\":[1,null],\"orderedBlocks\":[{\"type\":\"thinking\"}],\"provider\":\"anthropic-messages\",\"blocks\":[]}"
+        let envelope = "{\"extra\":[1,null,\"\\ud800\"],\"orderedBlocks\":[{\"type\":\"thinking\"}],\"provider\":\"anthropic-messages\",\"blocks\":[]}"
+        let citations = "{\"title\":\"\\udfff\"}"
         let message = CanonicalMessage(MessageRole.Assistant, ReasoningBlocks:
-            ReasoningEnvelope("anthropic-messages", Array.Empty[JsonElement](), Raw: JsonElement.Parse(envelope)))
+            ReasoningEnvelope("anthropic-messages", Array.Empty[JsonElement](), Raw: JsonElement.Parse(envelope)),
+            Citations: JsonElement.Parse(citations))
         let written = Write(writer -> CanonicalMessageJson.Write(writer, message))
         Assert.Equal(envelope, written.GetProperty("reasoningBlocks").GetRawText())
+        Assert.Equal(citations, written.GetProperty("citations").GetRawText())
         Assert.Equal(written.GetRawText(), Write(writer -> CanonicalMessageJson.Write(writer, Read(written.GetRawText()))).GetRawText())
     }
 
@@ -234,6 +237,19 @@ public class CanonicalConversationTests {
         let messages = AssistantChunkCoalescer.Coalesce([]CanonicalMessage{first, second}, ClientKind.Chat)
         Assert.Equal(expectedCount, messages.Count)
         Assert.Same(first.ReasoningBlocks, messages[0].ReasoningBlocks)
+    }
+
+    @Theory
+    @InlineData("first", 1)
+    @InlineData("different", 2)
+    public func CoalescingKeepsDistinctRawReasoningEnvelopes(extra string, expectedCount int32) {
+        let first = Read("{\"role\":\"assistant\",\"content\":\"one\",\"apiCallId\":\"call\",\"providerId\":\"provider\"," +
+            "\"reasoningBlocks\":{\"provider\":\"openai-responses\",\"blocks\":[],\"extra\":\"first\"}}")
+        let second = Read("{\"role\":\"assistant\",\"content\":\"two\",\"apiCallId\":\"call\",\"providerId\":\"provider\"," +
+            "\"reasoningBlocks\":{\"provider\":\"openai-responses\",\"blocks\":[],\"extra\":\"$extra\"}}")
+        let messages = AssistantChunkCoalescer.Coalesce([]CanonicalMessage{first, second}, ClientKind.Chat)
+        Assert.Equal(expectedCount, messages.Count)
+        if expectedCount == 2 { Assert.Same(second, messages[1]) }
     }
 
     @Fact

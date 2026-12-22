@@ -21,7 +21,8 @@ belong to the same event, but serve different readers.
   assets, before folding the same state transitions in log order. Internal
   records are not exposed through public classification. System/developer
   slots, original instructions, and human approval evidence are separate from
-  chat. Child events cannot change root chat; asset and permission-recovery
+  chat. Segmented system blocks replace invalid UTF-16 escapes before use.
+  Child events cannot change root chat; asset and permission-recovery
   observations may update shared state and retain their durability across a
   child-to-root bridge.
 - Writers put only prompt text in `transformedContent`. They persist each
@@ -37,7 +38,8 @@ belong to the same event, but serve different readers.
   whitespace is distinct from the main text. Keep provider reasoning
   envelopes intact in canonical history, not in public model-independent
   fields. An envelope without `blocks` has an empty parsed block list,
-  while its original representation remains unchanged.
+  while its original representation remains unchanged. Chunks with different
+  retained reasoning envelopes do not coalesce.
 
 ## Alternatives and consequences
 

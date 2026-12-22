@@ -82,7 +82,7 @@ internal class CanonicalMessageJson {
             if let envelope = message.ReasoningBlocks {
                 if let raw = envelope.Raw {
                     writer.WritePropertyName("reasoningBlocks")
-                    raw.WriteTo(writer)
+                    writer.WriteRawValue(raw.GetRawText(), skipInputValidation: true)
                 } else {
                     writer.WriteStartObject("reasoningBlocks")
                     writer.WriteString("provider", envelope.Provider)
@@ -109,7 +109,7 @@ internal class CanonicalMessageJson {
             WriteString(writer, "galaxyInterruptedSeparator", message.GalaxyInterruptedSeparator)
             if let citations = message.Citations {
                 writer.WritePropertyName("citations")
-                citations.WriteTo(writer)
+                writer.WriteRawValue(citations.GetRawText(), skipInputValidation: true)
             }
             if let tokens = message.OutputTokens { writer.WriteNumber("outputTokens", tokens) }
             if let baseline = message.ResponsesReasoning {
@@ -173,8 +173,9 @@ internal class CanonicalMessageJson {
             let blocks = List[SystemBlock]()
             let values = content.GetProperty("blocks")
             for block in values.EnumerateArray() {
-                let _ = ReadRequiredString(block, "content")
-                blocks.Add(SystemBlock(block.Clone()))
+                let normalized = SystemBlock.FromJson(block)
+                let _ = ReadRequiredString(normalized.Raw, "content")
+                blocks.Add(normalized)
             }
             return SegmentedSystemContent(blocks.AsReadOnly())
         }

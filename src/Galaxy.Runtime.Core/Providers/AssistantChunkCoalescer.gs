@@ -106,7 +106,8 @@ internal class AssistantChunkCoalescer {
 
         private func EnvelopesConflict(first ReasoningEnvelope?, next ReasoningEnvelope?) bool ->
             first != nil && next != nil && !System.Object.ReferenceEquals(first, next) &&
-            (first.Provider != next.Provider || !SameBlocks(first.Blocks, next.Blocks) ||
+            (first.Provider != next.Provider || first.Raw?.GetRawText() != next.Raw?.GetRawText() ||
+                !SameBlocks(first.Blocks, next.Blocks) ||
                 !SameBlocks(first.OrderedBlocks, next.OrderedBlocks))
 
         private func SameBlocks(first IReadOnlyList[JsonElement]?, next IReadOnlyList[JsonElement]?) bool {

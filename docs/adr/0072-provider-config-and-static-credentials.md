@@ -50,7 +50,17 @@ provider or wire protocol is unavailable.
 - Reject enabled thread mode, slot affinity, and request caps until their
   behavior can be enforced. The schema can describe them before then.
 
-Follow-up: [#273](https://github.com/intergalactive/galaxy/issues/273).
+## Decision update — 2026-12-22
+
+- Reject fragments in `baseUrl`, including an empty fragment delimiter. Keep
+  the query and trim only trailing path slashes. The existing user-information
+  and scoped IPv6 errors still apply.
+- Ignore configured headers that collide with the runtime-owned header set,
+  including the credential header, and warn without printing values. Drop
+  colliding per-request extras with a warning. See
+  [ADR-0080](0080-provider-dispatch-and-attempts.md).
+
+Decided in [#273](https://github.com/intergalactive/galaxy/issues/273).
 
 ## Consequences
 

@@ -1,5 +1,5 @@
 openai
-accept: application/fixture
+accept: text/event-stream
 authorization: Bearer fixture-token
 content-type: application/json
 user-agent: galaxy-runtime/1.2.3 (client/Galaxy test-platform 11.0) term/test-term
@@ -7,9 +7,9 @@ x-example: request
 x-request-id: <request-id>
 
 anthropic
-accept: application/fixture
+accept: text/event-stream
 anthropic-beta: fixture-beta-one,fixture-beta-two
-anthropic-version: 2023-06-01
+anthropic-version: configured-version
 authorization: per-call
 content-type: application/json
 user-agent: galaxy-runtime/1.2.3 (test-platform 11.0) term/unknown

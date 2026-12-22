@@ -36,6 +36,7 @@ internal sealed class FetchStream(url Uri, response HttpResponseMessage, body St
     private const Cancelled int32 = 2
     private var state int32
     private var closed int32
+    private let retired TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
 
     internal func SetLifetime(clock TimeProvider, deadline CancellationTokenSource?, lifetime CancellationTokenSource,
                               original CancellationToken, owner CancellationToken, shutdown CancellationToken,
@@ -116,7 +117,10 @@ internal sealed class FetchStream(url Uri, response HttpResponseMessage, body St
     }
 
     internal async func CloseForShutdownAsync(signaling Task) Task {
-        if Interlocked.CompareExchange(ref state, Disposed, Open) != Open { return }
+        if Interlocked.CompareExchange(ref state, Disposed, Open) != Open {
+            await retired.Task.ConfigureAwait(false)
+            return
+        }
         try { CloseTransport() }
         finally {
             // Unlinking the lifetime can wait for an executing cancellation callback.
@@ -134,10 +138,14 @@ internal sealed class FetchStream(url Uri, response HttpResponseMessage, body St
     }
 
     private func ReleaseLifetime() {
-        lifetime?.Dispose()
-        deadline?.Dispose()
-        registration?.Dispose()
-        untrack?.Invoke(this)
+        try {
+            lifetime?.Dispose()
+            deadline?.Dispose()
+            registration?.Dispose()
+        } finally {
+            untrack?.Invoke(this)
+            retired.SetResult()
+        }
     }
 
     shared {

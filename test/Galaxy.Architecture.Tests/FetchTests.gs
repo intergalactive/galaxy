@@ -100,8 +100,38 @@ public class FetchTests {
     }
 
     @Fact
-    public async func ProviderDeliversCompletedFramesBeforeLimitFailure() Task {
+    public async func ShutdownJoinsResponseRetirementAlreadyStartedByCancellation() Task {
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let release = ManualResetEventSlim()
+        using let pool = FetchClientPool(_ -> HttpMessageInvoker(FixtureHandler()))
+        let lease = pool.Rent(FetchClientKey(nil, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero), false)
+        let body = BlockingDisposeStream(entered, release)
+        let message = HttpResponseMessage(HttpStatusCode.OK)
+        message.Content = StreamContent(body)
+        using let response = FetchStream(Uri("http://127.0.0.1/"), message, body, lease)
+        using let registration = FetchCancellation().Register()
+        let lifetime = CancellationTokenSource()
+        response.SetLifetime(ManualTimeProvider(), nil, lifetime, CancellationToken.None, CancellationToken.None,
+            CancellationToken.None, registration, 1000, nil, _ -> {})
+        response.CloseOnCancellation()
+        let cancelling = lifetime.CancelAsync()
+        var closing = Task.CompletedTask
+        try {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(15))
+            closing = response.CloseForShutdownAsync(Task.CompletedTask)
+            Assert.False(closing.IsCompleted)
+        } finally {
+            release.Set()
+            await Task.WhenAll(cancelling, closing)
+        }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func ProviderDeliversCompletedFramesBeforeLimitFailure(cancelInCallback bool) Task {
         using let written = MemoryStream()
+        using let cancellation = CancellationTokenSource()
         let body = "data: ok\n\nxxxxxxxxx"
         let reply = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: ${body.Length}\r\nConnection: close\r\n\r\n$body"
         using let fetch = EngineFetch(LaunchConfiguration(offline: true), ManualTimeProvider(), _ -> nil, _ -> {},
@@ -110,11 +140,18 @@ public class FetchTests {
             HttpMethod.Get, []FetchHeader{}, nil, CancellationToken.None)
         using let parser = SseParser(8)
         let delivered = List[SseEvent]()
-        let failure = await Assert.ThrowsAsync[SseLimitException](() -> response.ReadWireAsync(parser, frame -> {
+        let pending = response.ReadWireAsync(parser, frame -> {
             delivered.Add(frame)
+            if cancelInCallback { cancellation.Cancel() }
             return ValueTask.CompletedTask
-        }, CancellationToken.None))
-        Assert.Equal(SseLimit.Line, failure.Limit)
+        }, cancellation.Token)
+        if cancelInCallback {
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> pending)
+        } else {
+            let failure = await Assert.ThrowsAsync[SseLimitException](() -> pending)
+            Assert.Equal(SseLimit.Line, failure.Limit)
+        }
+        Assert.True(parser.IsStopped)
         Assert.Equal("ok", Assert.Single(delivered).Data)
     }
 
@@ -1078,5 +1115,15 @@ public class FetchTests {
     private sealed class FixtureHandler : HttpMessageHandler {
         protected override func SendAsync(message HttpRequestMessage, token CancellationToken) Task[HttpResponseMessage] ->
             throw NotSupportedException()
+    }
+
+    private sealed class BlockingDisposeStream(entered TaskCompletionSource, release ManualResetEventSlim) : MemoryStream {
+        protected override func Dispose(disposing bool) {
+            if disposing {
+                entered.SetResult()
+                release.Wait()
+            }
+            base.Dispose(disposing)
+        }
     }
 }

@@ -247,7 +247,10 @@ internal sealed class ProviderHttpResponse : IDisposable {
                 let delivery = onEvent(frame)
                 await delivery.ConfigureAwait(false)
             }
-            if overflow != nil { throw overflow }
+            if overflow != nil {
+                cancellation.ThrowIfCancellationRequested()
+                throw overflow
+            }
         }
         return ProviderWireRead(nil, nil, SseCloseNotify.Unknown)
     }

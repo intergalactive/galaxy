@@ -24,7 +24,7 @@ without duplicating HTTP behavior.
   unframed diagnostics. These parser limits are separate from the HTTP
   response-wide limit and report line versus event overflow. A terminal
   limit failure carries completed frames from the same chunk for delivery
-  before the failure. See
+  before the failure, unless the caller cancels during delivery. See
   [#323](https://github.com/intergalactive/galaxy/issues/323).
 - Carry an explicit TLS close signal. `HttpClient` cannot vouch for TLS
   shutdown, so its signal remains unknown and Responses needs a terminal
@@ -46,7 +46,8 @@ without duplicating HTTP behavior.
   also signals the supplied run source; connection closure signals its
   requests without affecting other owners. Cancelling a live response
   closes its transport, and caller cancellation takes precedence over an
-  elapsed deadline.
+  elapsed deadline. Engine shutdown joins any response cleanup already in
+  progress.
 
 ## Consequences
 

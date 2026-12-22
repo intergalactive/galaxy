@@ -93,7 +93,8 @@ internal sealed class ModelPolicyCatalog(
 
     internal func Resolve(behaviorId string, providerType string, hostedVendor CatalogVendor, modelFamily string? = nil,
                           reportedVendor CatalogVendor = CatalogVendor.Unknown, flags FeatureFlagSnapshot? = nil,
-                          toolConfigOverrides ImmutableDictionary[string, JsonElement]? = nil) ResolvedModelPolicy {
+                          toolConfigOverrides ImmutableDictionary[string, JsonElement]? = nil,
+                          declaredCapabilities JsonElement = default(JsonElement)) ResolvedModelPolicy {
         let (found, match) = catalog.FindBehaviorMatch(behaviorId, providerType)
         let slot = ResolveSlot(behaviorId, found, providerType, hostedVendor, modelFamily, reportedVendor)
         let policy = if found != nil { BuildPolicy(behaviorId, found, match, flags, hostedVendor, false) }
@@ -113,8 +114,15 @@ internal sealed class ModelPolicyCatalog(
         let slotPolicy = if let key = slot.Key {
             if found == nil || key == found.Id { policy } else { Build(key, flags) }
         } else { nil }
+        let exact = catalog.FindExact(behaviorId)
+        let family = if let id = modelFamily { catalog.FindExact(id) } else { nil }
+        let nativeId = exact?.Id ?? catalog.FindClaudeAlias(behaviorId)?.Id ?? behaviorId
+        let thinking = AnthropicThinkingPolicy.Resolve(behaviorId,
+            ReasoningPolicy.Capability(declaredCapabilities, "adaptive_thinking"), UpdatesFor(nativeId).Reasoning, flags)
+        let inheritedFamily = found == nil && family != nil && slot.Key == family.Id
         return ResolvedModelPolicy(slot, effective, ModelClientCapabilities.Derive(
-            behaviorId, slot, slotRow?.LegacyProfile, slotPolicy, effective))
+            behaviorId, slot, slotRow?.LegacyProfile, slotPolicy, effective),
+            ReasoningPolicy.Resolve(effective, exact, found, family, declaredCapabilities, thinking, inheritedFamily))
     }
 
     private func ResolveSlot(id string, found CatalogRow?, providerType string, hostedVendor CatalogVendor, modelFamily string?,

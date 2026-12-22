@@ -231,6 +231,62 @@ public class ProviderDispatchTests {
         if !streaming { Assert.Equal("0", body.GetProperty("max_tokens").GetRawText()) }
     }
 
+    @Theory
+    @InlineData("openai", "ollama", "think")
+    @InlineData("openai", "llama-server", "chat_template_kwargs")
+    @InlineData("openai", nil, nil)
+    @InlineData("anthropic", nil, "thinking")
+    public func NoneEffortUsesProviderThinkingOffShape(provider string, server string?, field string?) {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key(provider)
+        using let registry = Registry(key, ProviderConfig{
+            Type: ProviderConfigType(provider), ApiKey: "fixture",
+            BaseUrl: if server == nil { nil } else { "http://localhost:8000/v1" },
+            ServerKind: if server == nil { nil } else { ProviderConfigServerKind(server) },
+            ModelCapabilities: JsonElement.Parse("{\"supports\":{\"reasoning_effort\":[\"none\",\"low\"]}}")
+        })
+        using let turn = Turn(fetch, registry, key, fixtureAgent, if server == nil { "gpt-5.2" } else { "fixture" })
+        Assert.True(turn.Policy.Reasoning.AllowedEfforts.Contains(CatalogEffort.None))
+        let input = if provider == "anthropic" {
+            "{\"thinking\":{\"type\":\"adaptive\"},\"output_config\":{\"effort\":\"none\",\"other\":true},\"reasoning_effort\":\"none\"}"
+        } else if server == "llama-server" {
+            "{\"reasoning_effort\":\"none\",\"chat_template_kwargs\":{\"enable_thinking\":true,\"other\":true}}"
+        } else { "{\"reasoning_effort\":\"none\"}" }
+        let body = JsonElement.Parse(turn.SerializeRequest(JsonElement.Parse(input), nil, false, effort: CatalogEffort.None))
+        Assert.False(body.TryGetProperty("reasoning_effort", out _))
+        switch field {
+            case "thinking": {
+                Assert.Equal("{\"type\":\"disabled\"}", body.GetProperty("thinking").GetRawText())
+                Assert.Equal("{\"other\":true}", body.GetProperty("output_config").GetRawText())
+            }
+            case "think": Assert.False(body.GetProperty("think").GetBoolean())
+            case "chat_template_kwargs": {
+                let kwargs = body.GetProperty("chat_template_kwargs")
+                Assert.False(kwargs.GetProperty("enable_thinking").GetBoolean())
+                Assert.True(kwargs.GetProperty("other").GetBoolean())
+            }
+            default: {
+                Assert.False(body.TryGetProperty("think", out _))
+                Assert.False(body.TryGetProperty("chat_template_kwargs", out _))
+            }
+        }
+    }
+
+    @Fact
+    public func ChatFinalizationPreservesPositiveWireEffort() {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        using let turn = Turn(fetch, registry, key, fixtureAgent, "gpt-5.2")
+        let request = JsonElement.Parse("{\"reasoning_effort\":\"low\"}")
+        let body = JsonElement.Parse(turn.SerializeRequest(request, nil, false, effort: CatalogEffort.Low))
+        Assert.Equal("low", body.GetProperty("reasoning_effort").GetString())
+        let disabled = JsonElement.Parse(turn.SerializeRequest(request, nil, false, effort: CatalogEffort.None))
+        Assert.False(disabled.TryGetProperty("reasoning_effort", out _))
+    }
+
     @Fact
     public func ChatCannotSelectBufferedCacheKeepAliveMode() {
         let handler = CaptureHandler()

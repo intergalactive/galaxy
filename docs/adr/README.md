@@ -104,6 +104,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0084](0084-explicit-session-provider-context.md) | Explicit session provider context | Accepted | 2026-12-22 |
 | [0085](0085-turn-loop-and-cancellation.md) | Turn loop and cancellation | Accepted | 2026-12-22 |
 | [0086](0086-request-goldens-and-prompt-contracts.md) | Request goldens and prompt-contract checks | Accepted | 2026-12-22 |
+| [0088](0088-reasoning-effort-and-adaptive-thinking.md) | Reasoning effort and adaptive thinking | Accepted | 2026-12-22 |
 
 ## Template
 

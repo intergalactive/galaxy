@@ -96,6 +96,10 @@ public class ProcessScope {
         }
         let router = NativeRouter(routes, registry)
         let fetchStartup = FetchStartupEnvironment(environment, knobs ?? EnvironmentKnobRegistry.Process)
+        let thinkingDisplayUpdates bool? =
+            if environment != nil && environment.TryGet(EnvironmentKnobRegistry.ThinkingDisplayUpdatesName, out let value) {
+                EnvironmentKnobRegistry.IsEnabledValue(value)
+            } else { nil }
         let fetch = EngineFetch(launch, engineClock, fetchStartup.Read, fetchStartup.Warn, captureProviderProxy: captureProviderProxy,
             startupProxy: startupProxy)
         var engine EngineScope
@@ -103,7 +107,7 @@ public class ProcessScope {
             lock gate {
                 engine = EngineScope(this, launch, providerGates, router, servers, hosts, engineClock,
                     captureHostLogs, requestHooks, queries, environment, runtimeInstanceId ?? Guid.NewGuid(), completeLaunch != nil,
-                    settings.Resolution, settings.Snapshot, settings.Sources, connectionToken, fetch)
+                    settings.Resolution, settings.Snapshot, settings.Sources, connectionToken, fetch, thinkingDisplayUpdates)
                 if completeLaunch == nil { engine.IsPublished = true }
             }
         } catch (Exception) {

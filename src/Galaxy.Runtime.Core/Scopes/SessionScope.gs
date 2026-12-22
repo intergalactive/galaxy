@@ -145,12 +145,22 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
                 let pending = await attempt.ConfigureAwait(false)
                 if pending == nil { return }
                 // A queued run may acquire admission while ordinary work is draining.
-                let ready = await Task.WhenAny(pending.Released.WaitAsync(token),
-                    pending.RunStarted.WaitAsync(token)).ConfigureAwait(false)
-                await ready.ConfigureAwait(false)
+                await WaitForOrphanProgressAsync(pending, token).ConfigureAwait(false)
             }
         } catch (OperationCanceledException) {
             if !token.IsCancellationRequested { rethrow }
+        }
+    }
+
+    private async func WaitForOrphanProgressAsync(pending OrphanRetirementWait, token CancellationToken) Task {
+        using let race = CancellationTokenSource.CreateLinkedTokenSource(token)
+        try {
+            let ready = await Task.WhenAny(pending.Released.WaitAsync(race.Token),
+                pending.RunStarted.WaitAsync(race.Token)).ConfigureAwait(false)
+            await ready.ConfigureAwait(false)
+        } finally {
+            // Unregister the losing wait even when its signal stays pending.
+            race.Cancel()
         }
     }
 

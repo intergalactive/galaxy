@@ -109,10 +109,13 @@ internal shared class FeatureFlagResolver {
     internal func ResolveSession(gates ProviderGates, isExperimentalMode bool,
                                  hostBase IReadOnlyDictionary[string, bool]?,
                                  settings IReadOnlyDictionary[string, bool]?,
-                                 overrides IReadOnlyDictionary[string, bool]?) SessionFeatureFlags {
+                                 overrides IReadOnlyDictionary[string, bool]?, thinkingDisplayUpdates bool? = nil) SessionFeatureFlags {
         let values = if hostBase == nil { Defaults(isExperimentalMode) }
                      else { ImmutableDictionary.CreateBuilder[string, bool](StringComparer.Ordinal) }
         Apply(values, hostBase, false)
+        if let display = thinkingDisplayUpdates {
+            values[EnvironmentKnobRegistry.ThinkingDisplayUpdatesName] = display
+        }
         Apply(values, settings, false)
         Apply(values, overrides, false)
         values[GitHub] = gates.GitHubCopilot

@@ -4,6 +4,7 @@ import System
 import System.Buffers
 import System.Collections.Generic
 import System.Text.Json
+import System.Text.Json.Nodes
 
 internal class ChatRequestOptions {
     shared {
@@ -58,13 +59,18 @@ internal class ChatRequestOptions {
             return i > 1 && (i == model.Length || model[i] == '-')
         }
 
-        internal func FinalizeWireBody(wire JsonElement, behaviorId string) JsonElement {
+        internal func FinalizeWireBody(wire JsonElement, behaviorId string, thinkingOff bool, serverKind string?) JsonElement {
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer)
             let oSeries = IsOSeries(behaviorId)
             let explicitLimit = wire.TryGetProperty("max_completion_tokens", out _)
+            let thinkingOffServer = if thinkingOff { serverKind } else { nil }
             writer.WriteStartObject()
             for property in wire.EnumerateObject() {
+                if (property.NameEquals("reasoning_effort") && (thinkingOff ||
+                    (property.Value.ValueKind == JsonValueKind.String && property.Value.ValueEquals("none")))) ||
+                    (thinkingOffServer == "ollama" && property.NameEquals("think")) ||
+                    (thinkingOffServer == "llama-server" && property.NameEquals("chat_template_kwargs")) { continue }
                 if oSeries && property.NameEquals("temperature") && property.Value.ValueKind == JsonValueKind.Number &&
                     property.Value.TryGetDouble(out let temperature) && temperature == 1.0 { continue }
                 if oSeries && property.NameEquals("max_tokens") {
@@ -77,6 +83,14 @@ internal class ChatRequestOptions {
                     for message in property.Value.EnumerateArray() { WriteMessage(writer, message) }
                     writer.WriteEndArray()
                 } else { property.WriteTo(writer) }
+            }
+            if thinkingOffServer == "ollama" { writer.WriteBoolean("think", false) }
+            if thinkingOffServer == "llama-server" {
+                let kwargs = if wire.TryGetProperty("chat_template_kwargs", out let value) &&
+                    value.ValueKind == JsonValueKind.Object { JsonObject.Create(value) ?? JsonObject() } else { JsonObject() }
+                kwargs["enable_thinking"] = JsonValue.Create(false)
+                writer.WritePropertyName("chat_template_kwargs")
+                kwargs.WriteTo(writer)
             }
             writer.WriteEndObject()
             writer.Flush()

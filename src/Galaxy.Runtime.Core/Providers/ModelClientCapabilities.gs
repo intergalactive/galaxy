@@ -6,7 +6,8 @@ import System.Text.Json
 internal enum ConfigurationSlotKind { ModelEntry, VendorDefault, Default, Local }
 internal data class ConfigurationSlot(Kind ConfigurationSlotKind, Key string? = nil, Vendor CatalogVendor = CatalogVendor.Unknown)
 
-internal data class ResolvedModelPolicy(Slot ConfigurationSlot, Policy ModelPolicy, Capabilities ModelClientCapabilities)
+internal data class ResolvedModelPolicy(Slot ConfigurationSlot, Policy ModelPolicy, Capabilities ModelClientCapabilities,
+                                       Reasoning ModelReasoningPolicy)
 
 internal data class ModelClientCapabilities(
     AnthropicCacheControl bool, WebSocketResponsesDisabled bool, ProgrammaticToolCalling bool,

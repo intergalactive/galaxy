@@ -14,6 +14,7 @@
   <ItemGroup>
     <Compile Include="../../src/Shared/WindowsArgumentEscaper.gs" Link="WindowsArgumentEscaper.gs" />
     <ProjectReference Include="..\..\src\Galaxy.Base\Galaxy.Base.gsproj" />
+    <ProjectReference Include="..\..\src\Galaxy.Runtime.Replay\Galaxy.Runtime.Replay.gsproj" />
   </ItemGroup>
 
 </Project>

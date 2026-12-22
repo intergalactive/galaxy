@@ -34,10 +34,12 @@ public class ToolWirePolicyTests {
             "{\"role\":\"assistant\",\"tool_calls\":[{\"id\":\"call_0\",\"type\":\"custom\"," +
             "\"custom\":{\"name\":\"edit\",\"input\":\"text\"},\"caller\":{\"type\":\"program\",\"callerId\":\"p1\"}}," +
             "{\"id\":\"call_0\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}"))
-        let mapped = ToolCallIds.Remap([]CanonicalMessage{message}, ClientKind.Chat)
+        let result = CanonicalMessage(MessageRole.Tool, TextContent("direct result"), ToolCallId: "call_0")
+        let mapped = ToolCallIds.Remap([]CanonicalMessage{message, result}, ClientKind.Chat)
         let calls = mapped[0].ToolCalls!!
         Assert.Equal("call_0", calls[0].Id)
         Assert.Equal("call_1", calls[1].Id)
+        Assert.Equal(calls[1].Id, mapped[1].ToolCallId)
         Assert.Equal("text", Assert.IsType[CustomInput](calls[0].Input).Input)
         let output = JsonElement.Parse(Render(writer -> CanonicalMessageJson.Write(writer, mapped[0])))
         let caller = output.GetProperty("tool_calls")[0].GetProperty("caller")
@@ -57,6 +59,16 @@ public class ToolWirePolicyTests {
         Assert.Equal("{\"type\":\"object\",\"properties\":{\"default\":{\"type\":\"string\"}," +
             "\"item\":{\"anyOf\":[{\"type\":\"integer\"},{\"const\":{\"examples\":true}}]}}," +
             "\"allOf\":[{\"required\":[\"item\"]}]}", ToolSchemas.Anthropic(schema).GetRawText())
+    }
+
+    @Fact
+    public func RejectsLocalReferencesToPrunedSchemas() {
+        let valid = "{\"type\":\"object\",\"properties\":{\"item\":{\"$$ref\":\"#/patternProperties/child~1a~0\"}}," +
+            "\"patternProperties\":{\"child/a~\":{\"type\":\"string\"}}}"
+        let schema = JsonElement.Parse(valid)
+        Assert.Equal(valid, ToolSchemas.OpenAi(schema).GetRawText())
+        let error = Assert.Throws[JsonException](() -> ToolSchemas.Anthropic(schema))
+        Assert.Equal("Tool schema reference '#/patternProperties/child~1a~0' has no target after sanitization.", error.Message)
     }
 
     @Fact
@@ -107,6 +119,22 @@ public class ToolWirePolicyTests {
         let failure = checked.Failure!!
         Assert.Equal("call", failure.ToolCallId)
         Assert.Equal(expected, Assert.IsType[TextContent](failure.Content).Value)
+    }
+
+    @Theory
+    @InlineData("{\"value\":\"\\uD800\"}")
+    @InlineData("{\"value\":\"\\uD800\",}")
+    @InlineData("{\"\\uD800\":0}")
+    @InlineData("{\"\\uD800\":0,}")
+    public func RejectsUndecodableArgumentsBeforeExecution(raw string) {
+        let checked = ToolArguments.Check(ToolCall("call", FunctionInput("read", raw)), ClientKind.Anthropic)
+        Assert.Equal(ToolArgumentStatus.Failed, checked.Status)
+        Assert.Equal("{}", Assert.IsType[FunctionInput](checked.Call.Input).Arguments)
+        let failure = checked.Failure!!
+        Assert.Equal("call", failure.ToolCallId)
+        let text = Assert.IsType[TextContent](failure.Content).Value
+        Assert.StartsWith("Unable to parse tool parameter JSON from model. Please retry your request or adjust your prompt. Error: ", text)
+        Assert.EndsWith(". JSON: " + raw, text)
     }
 
     @Fact

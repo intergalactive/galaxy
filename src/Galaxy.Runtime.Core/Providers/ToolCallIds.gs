@@ -58,12 +58,12 @@ internal class ToolCallIds {
                                 }
                             }
                             let _ = used.Add(id)
+                            if !pending.TryGetValue(call.Id, out var queue) {
+                                queue = Queue[string]()
+                                pending.Add(call.Id, queue)
+                            }
+                            queue.Enqueue(id)
                         }
-                        if !pending.TryGetValue(call.Id, out var queue) {
-                            queue = Queue[string]()
-                            pending.Add(call.Id, queue)
-                        }
-                        queue.Enqueue(id)
                         mapped.Add(if id == call.Id { call } else { call with { Id = id } })
                     }
                     projected = projected with { ToolCalls = mapped.AsReadOnly() }

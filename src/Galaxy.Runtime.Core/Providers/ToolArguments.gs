@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Base.Strings
+import System
 import System.Collections.Generic
 import System.Text
 import System.Text.Json
@@ -31,17 +32,27 @@ internal class ToolArguments {
                 let raw = function.Arguments
                 var error = "Expected a JSON object"
                 try {
-                    let value = JsonElement.Parse(raw)
+                    var value JsonElement
+                    var repaired = false
+                    try {
+                        value = JsonElement.Parse(raw)
+                    } catch (exception JsonException) {
+                        error = exception.Message.TrimEnd('.')
+                        value = TryRepair(raw) ?? JsonElement()
+                        repaired = true
+                    }
                     if value.ValueKind == JsonValueKind.Object {
+                        ValidateStrings(value)
+                        if repaired {
+                            let arguments = Encoding.UTF8.GetString(ProviderRequestJson.Serialize(value))
+                            return CheckedToolCall(ToolArgumentStatus.Repaired, call with {
+                                Input = FunctionInput(function.Name, arguments)
+                            })
+                        }
                         return CheckedToolCall(ToolArgumentStatus.Ready, call)
                     }
-                } catch (exception JsonException) {
+                } catch (exception InvalidOperationException) {
                     error = exception.Message.TrimEnd('.')
-                    if let repaired = TryRepair(raw) {
-                        return CheckedToolCall(ToolArgumentStatus.Repaired, call with {
-                            Input = FunctionInput(function.Name, repaired.GetRawText())
-                        })
-                    }
                 }
                 let message = if wire == ClientKind.Anthropic {
                     InterfaceStrings.Format("SX-013", []StringSlot{StringSlot("parse error", error), StringSlot("raw json", raw)})
@@ -54,6 +65,22 @@ internal class ToolArguments {
         private func Fail(call ToolCall, text string) CheckedToolCall ->
             CheckedToolCall(ToolArgumentStatus.Failed, call,
                 CanonicalMessage(MessageRole.Tool, TextContent(text), ToolCallId: call.Id))
+
+        // Parsing can succeed before a property name or string value is decoded.
+        private func ValidateStrings(value JsonElement) {
+            switch value.ValueKind {
+                case JsonValueKind.Object: {
+                    for property in value.EnumerateObject() {
+                        let _ = property.Name
+                        ValidateStrings(property.Value)
+                    }
+                }
+                case JsonValueKind.Array: {
+                    for item in value.EnumerateArray() { ValidateStrings(item) }
+                }
+                case JsonValueKind.String: { let _ = value.GetString() }
+            }
+        }
 
         private func TryRepair(raw string) JsonElement? {
             let closes = Stack[char]()
@@ -81,9 +108,7 @@ internal class ToolArguments {
             for c in closes { let _ = candidate.Append(c) }
             try {
                 let value = JsonElement.Parse(candidate.ToString(), JsonDocumentOptions{AllowTrailingCommas: true})
-                return if value.ValueKind == JsonValueKind.Object {
-                    JsonElement.Parse(ProviderRequestJson.Serialize(value))
-                } else { nil }
+                return if value.ValueKind == JsonValueKind.Object { value } else { nil }
             } catch (JsonException) {
                 return nil
             }

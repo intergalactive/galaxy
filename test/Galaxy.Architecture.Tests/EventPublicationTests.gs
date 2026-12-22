@@ -55,9 +55,12 @@ public class EventPublicationTests {
 
         let all = recorded.OrderBy(record -> record.Ordinal).ToArray()
         let expected = Enumerable.Range(1, all.Length).Select(i -> int64(i)).ToArray()
-        for reader in []EventSubscription{first, second, broadcast} {
+        for reader in []EventSubscription{first, second} {
             Assert.Equal[int64](expected, ReadSequences(reader))
         }
+        let broadcastSequences = List[int64]()
+        while broadcast.TryRead(out let item) { broadcastSequences.Add(item.Ordinal) }
+        Assert.Equal[int64](expected, broadcastSequences)
         Assert.Equal[int64](expected, observed)
         let durable = all.Where(record -> !record.Ephemeral).ToArray()
         Assert.Equal[int64](durable.Select(record -> record.Ordinal), writer.Sequences)

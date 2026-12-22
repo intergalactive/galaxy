@@ -86,6 +86,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0065](0065-session-routing-and-lock-ownership.md) | Session Routing and Lock Ownership | Accepted | 2026-12-20 |
 | [0067](0067-engine-network-admission-and-fetch.md) | Engine network admission and shared fetch | Accepted | 2026-12-20 |
 | [0068](0068-session-event-recording-and-publication.md) | Session Event Recording and Publication | Accepted | 2026-12-20 |
+| [0070](0070-in-process-event-subscriptions-and-order-goldens.md) | In-process Event Subscriptions and Order Goldens | Accepted | 2026-12-22 |
 
 ## Template
 

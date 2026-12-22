@@ -1,0 +1,17 @@
+[
+  {
+    "type": "session.info",
+    "data": {
+      "infoType": "test",
+      "message": "recording"
+    }
+  },
+  {
+    "type": "session.info",
+    "data": {
+      "infoType": "test",
+      "message": "publication"
+    },
+    "ephemeral": true
+  }
+]

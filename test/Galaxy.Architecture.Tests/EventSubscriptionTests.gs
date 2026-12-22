@@ -1,0 +1,151 @@
+package Galaxy.Architecture.Tests
+
+import Galaxy.Base.Concurrency
+import Galaxy.Conformance.Patterns
+import Galaxy.Contracts
+import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Events
+import Galaxy.Testing.Common
+import System
+import System.Collections.Generic
+import System.IO
+import System.Linq
+import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
+import Xunit
+
+public class EventSubscriptionTests {
+    private let timeout TimeSpan = TimeSpan.FromSeconds(15)
+    private let key RegistryKey = RegistryKey.Issue("subscriptions")
+    private let data JsonElement = JsonElement.Parse("{\"infoType\":\"test\",\"message\":\"recording\"}")
+
+    @Fact
+    public async func SlowBroadcastReaderReportsLossBeforeResumingAtOldestRetainedEvent() Task {
+        using let core = CreateCore()
+        using let slow = core.SubscribeBroadcast()
+        using let fast = core.SubscribeBroadcast()
+        for i in 1 ... (EventCoreLimits.BroadcastCapacity + 8) {
+            let record = await EmitAsync(core, true)
+            Assert.True(fast.TryRead(out let received))
+            Assert.Same(record, received)
+        }
+        let lag = await Assert.ThrowsAsync[BroadcastLagException](async () -> {
+            let _ = await slow.ReadAsync().WaitAsync(timeout)
+        })
+        Assert.Equal(7L, lag.SkippedCount)
+        for i in 8 ... (EventCoreLimits.BroadcastCapacity + 8) {
+            Assert.True(slow.TryRead(out let record))
+            Assert.Equal(int64(i), record.Ordinal)
+        }
+        Assert.False(slow.TryRead(out _))
+        await core.DrainAsync().WaitAsync(timeout)
+    }
+
+    @Fact
+    public async func TypedSnapshotAndLiveStreamMeetAtTheRecordingBoundaryEvenWithPendingPublications() Task {
+        let publishing = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releasePublication = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let publisher = RecordedEventPublisher(observe: record -> {
+            if record.Ordinal == 1L {
+                publishing.SetResult()
+                releasePublication.Task.WaitAsync(timeout).GetAwaiter().GetResult()
+            }
+        })
+        let clock = TimeProvider.System
+        let writeLock = RecursiveReadWriteLock.CreateSessionLock(clock)
+        using let core = SessionEventCore(key, writeLock, clock, () -> true, publisher)
+        try {
+            let _ = await EmitAsync(core)
+            await publishing.Task.WaitAsync(timeout)
+            let _ = await EmitAsync(core, true)
+            let _ = await EmitAsync(core)
+            let pending = List[Task[RecordedSessionEvent]]()
+            let attempted = List[Task]()
+            var subscription TypedEventSubscription
+            {
+                using let owner = LockOwnerScope.Enter()
+                using let held = await writeLock.AcquireWriteAsync()
+                for i in 0 ... 12 {
+                    let ephemeral = i % 2 == 0
+                    let waiting = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+                    attempted.Add(waiting.Task)
+                    pending.Add(Task.Run[RecordedSessionEvent](() -> {
+                        using let independent = LockOwnerScope.ResetForIndependentWork()
+                        let emission = EmitAsync(core, ephemeral)
+                        waiting.SetResult()
+                        return emission
+                    }))
+                }
+                await Task.WhenAll(attempted).WaitAsync(timeout)
+                Assert.Equal(pending.Count, writeLock.WaitingWriterCount)
+                subscription = core.SubscribeTyped()
+            }
+            using let typed = subscription
+            let emitted = await Task.WhenAll(pending).WaitAsync(timeout)
+            releasePublication.SetResult()
+            await core.DrainAsync().WaitAsync(timeout)
+
+            Assert.Equal[int64]([]int64{1L, 3L}, typed.Snapshot.Select(record -> record.Ordinal))
+            for record in emitted.OrderBy(record -> record.Ordinal) {
+                Assert.True(typed.Reader.TryRead(out let received))
+                Assert.Same(record, received)
+            }
+            Assert.False(typed.Reader.TryRead(out _))
+        } finally {
+            let _ = releasePublication.TrySetResult()
+        }
+    }
+
+    @Fact
+    public async func HandlerFiltersSubagentEventsEvenForWildcardAndRetainsRoutingMetadata() Task {
+        using let core = CreateCore()
+        using let primary = core.SubscribeHandler("*", EventHandlerTarget.Host, false, "owner")
+        using let all = core.SubscribeHandler("*", EventHandlerTarget.AutopilotObjective)
+        using let exact = core.SubscribeHandler("session.warning", EventHandlerTarget.Host)
+        let child = await EmitAsync(core, agentId: "child")
+        let root = await EmitAsync(core)
+        await core.DrainAsync().WaitAsync(timeout)
+
+        Assert.Equal("event-handler-1", primary.Handle)
+        Assert.Equal("event-handler-2", all.Handle)
+        Assert.Equal(EventHandlerTarget.Host, primary.Target)
+        Assert.Equal("owner", primary.HostOwnerToken)
+        Assert.True(primary.Reader.TryRead(out let received))
+        Assert.Same(root, received)
+        Assert.False(primary.Reader.TryRead(out _))
+        Assert.True(all.Reader.TryRead(out let included))
+        Assert.Same(child, included)
+        Assert.False(exact.Reader.TryRead(out _))
+    }
+
+    @Fact
+    public func LimitsMatchTheEventCoreContract() {
+        Assert.Equal(1_024, EventCoreLimits.BroadcastCapacity)
+        Assert.Equal(4_096, EventCoreLimits.PendingPublications)
+        Assert.Equal(1_000, EventCoreLimits.RecordNesting)
+    }
+
+    @Fact
+    public async func RecordedSessionMatchesEventOrderGolden() Task {
+        using let core = CreateCore()
+        let _ = await EmitAsync(core)
+        using let typed = core.SubscribeTyped()
+        let actual = await EventOrderGolden.CaptureAsync[RecordedSessionEvent](typed.Snapshot, typed.Reader, async () -> {
+            let _ = await core.EmitAsync(key.Id, "session.info",
+                JsonElement.Parse("{\"infoType\":\"test\",\"message\":\"publication\"}"), true, nil, CancellationToken.None)
+            await core.DrainAsync().WaitAsync(timeout)
+        }, record -> JsonSerializer.SerializeToElement(record.Snapshot(), SessionEventsJsonContext.Default.SessionEventEnvelope))
+        let path = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Galaxy.Architecture.Tests", "Goldens", "record-and-publish.events.golden.json")
+        if EventOrderGolden.UpdateRequested() { EventOrderGolden.UpdateFile(path, actual) }
+        EventOrderGolden.MatchesFile(path, actual)
+    }
+
+    private func CreateCore() SessionEventCore {
+        let clock = TimeProvider.System
+        return SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+    }
+
+    private func EmitAsync(core SessionEventCore, ephemeral bool? = nil, agentId string? = nil) Task[RecordedSessionEvent] ->
+        core.EmitAsync(key.Id, "session.info", data, ephemeral, agentId, CancellationToken.None)
+}

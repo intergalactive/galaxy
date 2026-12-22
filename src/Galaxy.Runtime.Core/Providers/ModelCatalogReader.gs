@@ -54,7 +54,7 @@ internal shared class ModelCatalogReader {
                     AddUnique(lifecycle, cells[1], ReadLifecycle(cells))
                 }
                 case "list" when cells.Length == 3 {
-                    if !Enum.TryParse[CatalogList](cells[1], out let name) || name.ToString() != cells[1] {
+                    if !Enum.TryParse[CatalogList](cells[1], out let name) || name.ToString() != cells[1] || !Enum.IsDefined(name) {
                         throw InvalidDataException("Unknown model list: ${cells[1]}")
                     }
                     AddUnique(lists, name, Split(cells[2]))

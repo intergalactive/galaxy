@@ -74,14 +74,15 @@ internal sealed class ModelCatalog {
     }
 
     internal func PrefersResponses(id string) bool {
-        if let row = FindExact(id) {
+        let known = FindExactOrAlias(id)
+        if let row = known {
             if !row.Endpoints.IsEmpty {
                 return row.Endpoints.Contains(ProviderEndpoint.Responses) &&
                     !row.Endpoints.Contains(ProviderEndpoint.ChatCompletions)
             }
             if let preference = row.ResponsesPreference { return preference }
         }
-        return ModelCatalogRules.GptGeneration(id) >= 5
+        return ModelCatalogRules.GptGeneration(known?.Id ?? id) >= 5
     }
 
     internal func ResolveEfforts(id string, providerType string, host string? = nil, reportedVendor CatalogVendor = CatalogVendor.Unknown) CatalogEffortSet {

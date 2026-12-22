@@ -123,6 +123,8 @@ public class ProviderConfigurationTests {
         warnings.Clear()
         using let explicit = Read("{\"modelId\":\"uncatalogued-model\",\"maxPromptTokens\":1000}", warnings.Add)
         Assert.Empty(warnings)
+        using let alias = Read("{\"modelId\":\"gpt-4o-2024-08-06\"}", warnings.Add)
+        Assert.Empty(warnings)
     }
 
     @Fact

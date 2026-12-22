@@ -118,7 +118,9 @@ public class ModelCatalogTests {
     @Theory
     @InlineData("gpt-5-chat-latest", false)
     @InlineData("gpt-5-nano", false)
+    @InlineData("gpt-5-nano-2025-08-07", false)
     @InlineData("o3", true)
+    @InlineData("o3-2025-04-16", true)
     @InlineData("grok-4.7", true)
     @InlineData("gpt-5.6-sol-fast", true)
     @InlineData("claude-opus-4.6-fast", false)
@@ -129,14 +131,15 @@ public class ModelCatalogTests {
     }
 
     @Theory
-    @InlineData("alias|old|missing")
-    @InlineData("lifecycle|missing|retired|-|-|-")
-    @InlineData("lifecycle|known|deprecated|-|-|missing")
-    @InlineData("list|Supported|missing")
-    public func LoaderRejectsDanglingReferences(record string) {
+    @InlineData("alias|old|missing", "no row: missing")
+    @InlineData("lifecycle|missing|retired|-|-|-", "no row: missing")
+    @InlineData("lifecycle|known|deprecated|-|-|missing", "no row: missing")
+    @InlineData("list|Supported|missing", "no row: missing")
+    @InlineData("list|99|missing", "Unknown model list: 99")
+    public func LoaderRejectsDanglingReferences(record string, message string) {
         using let reader = StringReader("row|Unknown|known|-|-|-|-|-|(none)|-|-\n" + record)
         let error = Assert.Throws[InvalidDataException](() -> { let _ = ModelCatalogReader.Read(reader) })
-        Assert.Contains("no row: missing", error.Message)
+        Assert.Contains(message, error.Message)
     }
 
     private func Cases(kind string) [][]string ->

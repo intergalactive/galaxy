@@ -24,6 +24,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let Repository RepositorySettings
     internal let State ScopeSlots = ScopeSlots()
     internal let Provider ProviderConfiguration?
+    internal let TurnLoop TurnLoopConfig
     internal let Tasks OwnedTaskScope
     internal let MirroredState JsonElement
     internal let LocalContext LocalSessionContext?
@@ -48,12 +49,14 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal init(engine EngineScope, featureFlags SessionFeatureFlags, caller CancellationToken,
                   mirroredState JsonElement, localContext LocalSessionContext?, publicId string, nativeId string,
                   disposeResource Func[SessionShutdownKind, CancellationToken, Task]?,
-                  settings SettingsSnapshot, repository RepositorySettings, provider ProviderConfiguration? = nil) {
+                  settings SettingsSnapshot, repository RepositorySettings, turnLoop TurnLoopConfig,
+                  provider ProviderConfiguration? = nil) {
         Engine = engine
         FeatureFlags = featureFlags
         Settings = settings
         Repository = repository
         Provider = provider
+        TurnLoop = turnLoop
         MirroredState = if mirroredState.ValueKind == JsonValueKind.Undefined { mirroredState } else { mirroredState.Clone() }
         LocalContext = localContext
         PublicId = publicId

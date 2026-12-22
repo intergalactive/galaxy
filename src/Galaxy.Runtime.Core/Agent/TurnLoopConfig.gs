@@ -1,0 +1,89 @@
+package Galaxy.Runtime.Core
+
+import Galaxy.Base.Configuration
+import Galaxy.Runtime.Core.Providers
+import System
+import System.Collections.Generic
+import System.Collections.Immutable
+import System.Text.Json
+
+internal data class RateLimitRetryPolicy(DefaultRetryAfterSeconds float64, InitialRetryAfterBackoffExtraSeconds float64,
+                                         RetryAfterBackoffExtraGrowth float64, MaxRetryAfterSeconds float64)
+
+internal data class TurnLoopConfig(
+    ErrorCodesToRetry ImmutableArray[RetryStatusRange], Streaming bool, AllowMultipleToolCalls bool,
+    RateLimitRetryPolicy RateLimitRetryPolicy, TerminalToolNames ImmutableHashSet[string],
+    InitialTurnCount uint32? = nil, MaxSlowStreamRetries uint32? = nil, ResponseFormat JsonElement? = nil,
+    Model string? = nil, ModelInfoJson string? = nil) {
+    internal prop MaxRetries uint32 -> DefaultMaxRetries
+    internal prop FirstTurn uint64 -> if InitialTurnCount == nil { 0UL } else { uint64(InitialTurnCount.Value) + 1UL }
+
+    internal func AllowsExtraStatus(status int32) bool {
+        for statuses in ErrorCodesToRetry {
+            if statuses.Contains(status) { return true }
+        }
+        return false
+    }
+
+    shared {
+        private const DefaultMaxRetries uint32 = 5U
+
+        private func RatePolicy(wireApi string?) RateLimitRetryPolicy ->
+            RateLimitRetryPolicy(5.0, 1.0, 2.0, if wireApi == ClientKind.Responses { 60.0 } else { 180.0 })
+
+        internal func ForTurn(config TurnLoopConfig, model string, modelInfoJson string, wireApi string,
+                              terminalTools IEnumerable[string], responseFormat JsonElement? = nil,
+                              initialTurnCount uint32? = nil, maxSlowStreamRetries uint32? = nil) TurnLoopConfig ->
+            config with { Model = model, ModelInfoJson = modelInfoJson, RateLimitRetryPolicy = RatePolicy(wireApi),
+                ResponseFormat = responseFormat?.Clone(), InitialTurnCount = initialTurnCount,
+                MaxSlowStreamRetries = maxSlowStreamRetries,
+                TerminalToolNames = ImmutableHashSet.CreateRange(StringComparer.Ordinal, terminalTools) }
+
+        internal func Resolve(settings SettingsSnapshot, sessionOptions JsonElement?, wireApi string?) TurnLoopConfig {
+            if sessionOptions != nil && sessionOptions.Value.ValueKind != JsonValueKind.Object {
+                throw InvalidOption("Session options must be an object.")
+            }
+            let explicitCodes = Member(sessionOptions, RetryStatusRange.OptionName)
+            let settingCodes = Member(Member(Member(settings.Get("service"), "agent"), "retryPolicy"), RetryStatusRange.OptionName)
+            let codes = explicitCodes ?? settingCodes
+            var ranges = ImmutableArray[RetryStatusRange].Empty
+            if codes != nil {
+                let (parsed, error) = RetryStatusRange.Parse(codes.Value)
+                if error != nil { throw InvalidOption(error) }
+                ranges = parsed
+            }
+            return TurnLoopConfig(ranges, ReadBoolean(sessionOptions, "streaming", false),
+                ReadBoolean(sessionOptions, "allowMultipleToolCalls", true), RatePolicy(wireApi),
+                TerminalToolNames: ImmutableHashSet[string].Empty)
+        }
+
+        private func ReadBoolean(options JsonElement?, name string, fallback bool) bool {
+            let value = Member(options, name)
+            if value == nil { return fallback }
+            if value.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False) {
+                throw InvalidOption("$name must be a boolean.")
+            }
+            return value.Value.GetBoolean()
+        }
+
+        private func InvalidOption(message string) StructuredRequestException ->
+            StructuredRequestException(RequestErrorEnvelope(RequestErrorCode.InvalidParams, message, nil))
+
+        private func Member(value JsonElement?, name string) JsonElement? ->
+            if value?.ValueKind == JsonValueKind.Object && value.Value.TryGetProperty(name, out let field) { field } else { nil }
+    }
+}
+
+internal data struct TurnRetryBudget(Retries uint32 = 0U, RecoveryCreditUsed bool = false) {
+    internal func TryApiRetry(config TurnLoopConfig, delaySeconds float64, outcome AttemptOutcome.ApiError) TurnRetryBudget? ->
+        TryRetry(config, delaySeconds, outcome.CredentialRefreshed || outcome.RequestChangedByProcessor)
+
+    internal func TryRetry(config TurnLoopConfig, delaySeconds float64, processorRecovery bool) TurnRetryBudget? {
+        if !(delaySeconds >= 0.0 && delaySeconds <= config.RateLimitRetryPolicy.MaxRetryAfterSeconds) { return nil }
+        if Retries < config.MaxRetries { return TurnRetryBudget(Retries + 1U, RecoveryCreditUsed) }
+        if Retries == config.MaxRetries && processorRecovery && !RecoveryCreditUsed {
+            return TurnRetryBudget(Retries + 1U, true)
+        }
+        return nil
+    }
+}

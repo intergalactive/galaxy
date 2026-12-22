@@ -57,6 +57,31 @@ public class SettingsTests {
         Assert.Contains(written.Problems, problem -> problem.Key == "telemetry.capture.FutureField")
     }
 
+    @Fact
+    public async func EditingAnUnrelatedSettingDoesNotRoundRetryStatusTokens() Task {
+        using let dir = TestTempDirectory()
+        let path = dir.ChildPath("settings.json")
+        let file = SettingsFile(path, TimeProvider.System)
+        let scalar = "418.00000000000001"
+        let end = "599.00000000000001"
+        File.WriteAllText(path, "{\"SERVICE\":{\"AGENT\":{\"RETRY_POLICY\":{\"error_codes_to_retry\":[$scalar,[5e2,$end]]}}}}")
+        let before = await file.ReadAsync(token)
+        let problem = Assert.Single(before.Problems)
+        Assert.Equal(ConfigurationProblemCodes.InvalidValue, problem.Code)
+        Assert.Equal("service.agent.retryPolicy.errorCodesToRetry", problem.Key)
+
+        let _ = await file.WriteKeyAsync("logLevel", JsonElement.Parse("\"info\""), token)
+        let after = await file.ReadAsync(token)
+        Assert.Equal(problem, Assert.Single(after.Problems))
+        let retry = after.Get("service")!!.GetProperty("agent").GetProperty("retryPolicy").GetProperty("errorCodesToRetry")
+        Assert.Empty(retry.EnumerateArray())
+        let stored = JsonElement.Parse(File.ReadAllText(path)).GetProperty("SERVICE").GetProperty("AGENT")
+            .GetProperty("RETRY_POLICY").GetProperty("error_codes_to_retry")
+        Assert.Equal(scalar, stored[0].GetRawText())
+        Assert.Equal("5e2", stored[1][0].GetRawText())
+        Assert.Equal(end, stored[1][1].GetRawText())
+    }
+
     @Theory
     @InlineData("// only a comment\n /* block */", true)
     @InlineData("{\"log_level\":", false)
@@ -118,7 +143,13 @@ public class SettingsTests {
         let loaded = await SettingsFile(path, TimeProvider.System).ReadAsync(token)
         Assert.Empty(loaded.Problems)
         let expected = JsonElement.Parse(canonical)
-        Assert.Equal(expected.GetPropertyCount(), loaded.Values.Count - 1) // Registered telemetry defaults.
+        let hasService = expected.TryGetProperty("service", out _)
+        let defaultGroups = if hasService { 1 } else { 2 } // Telemetry, plus service when not supplied.
+        Assert.Equal(expected.GetPropertyCount() + defaultGroups, loaded.Values.Count)
+        if !hasService {
+            let retryCodes = loaded.Get("service")!!.GetProperty("agent").GetProperty("retryPolicy").GetProperty("errorCodesToRetry")
+            Assert.Empty(retryCodes.EnumerateArray())
+        }
         for member in expected.EnumerateObject() {
             Assert.True(JsonElement.DeepEquals(member.Value, loaded.Get(member.Name)!!), member.Name)
         }

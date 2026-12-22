@@ -14,6 +14,22 @@ public class ProcessEnvironmentCollection {}
 @Collection("Process environment")
 public class LaunchAndFeatureFlagTests {
     @Fact
+    public func RuntimeDoesNotReadTheCliRetryStatusesVariable() {
+        let name = "GALAXY_AGENT_ERROR_CODES_TO_RETRY"
+        let saved = Environment.GetEnvironmentVariable(name)
+        try {
+            Environment.SetEnvironmentVariable(name, "418")
+            let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+            using let engine = process.OpenEngine(LaunchConfiguration())
+            using let session = engine.OpenSession(CancellationToken.None)
+            Assert.Empty(session.TurnLoop.ErrorCodesToRetry)
+            Assert.False(EnvironmentKnobRegistry.IsRegistered(name))
+        } finally {
+            Environment.SetEnvironmentVariable(name, saved)
+        }
+    }
+
+    @Fact
     public func ConfigurationAndFlagsDoNotComeFromTheEnvironment() {
         let names = []string{"GALAXY_HOME", "GALAXY_RUNTIME_PATH", "GALAXY_ENABLED_FEATURE_FLAGS",
                              "GALAXY_NO_UPDATE_CHECK", "ANTHROPIC_API_KEY", "GALAXY_FEATURE_FLAGS", "TOOL_SEARCH",

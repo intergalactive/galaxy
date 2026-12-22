@@ -1,7 +1,8 @@
 {
   "06-1-U003": [
     "xunit:Galaxy.Base.Tests.ProviderPlanningTests.ClaudeModelOnOpenAiUsesChatAndCreatesFreshTurnClients",
-    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.MissingConverterDoesNotFallBackToChat"
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.MissingConverterDoesNotFallBackToChat",
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.PreservesTheConvertersWireBody"
   ],
   "06-1-U006": [],
   "06-1-U011": [

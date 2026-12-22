@@ -7,6 +7,7 @@ import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
+import System.Text
 import System.Text.Json
 import Xunit
 
@@ -96,15 +97,26 @@ public class ProviderPlanningTests {
     }
 
     @Theory
-    @InlineData(42.0, "{\"model\":\"fixture\",\"max_tokens\":42}")
-    @InlineData(0.0, "{\"model\":\"fixture\",\"max_tokens\":0}")
-    @InlineData(float64.PositiveInfinity, "{\"model\":\"fixture\"}")
-    public func SerializesPlannedOutputTokenLimit(limit float64, expected string) {
+    @InlineData(42.0, 42.0, "{\"model\":\"fixture\",\"max_tokens\":42}")
+    @InlineData(0.0, 0.0, "{\"model\":\"fixture\"}")
+    @InlineData(float64.PositiveInfinity, nil, "{\"model\":\"fixture\"}")
+    public func SerializesPlannedOutputTokenLimit(limit float64, expectedLimit float64?, expected string) {
         using let config = ProviderConfiguration.Validate(ProviderConfig{}, RedactionFilter(TimeProvider.System), _ -> {})
         using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
         let turn = fetch.CreateProviderTurn(config, "provider/fixture", "fixture", "fixture", limit, CreateChat)
-        let request = JsonElement.Parse("{\"model\":\"fixture\"}")
+        let request = JsonElement.Parse("{\"model\":\"fixture\",\"max_tokens\":100}")
+        Assert.Equal(expectedLimit, turn.MaxOutputTokens)
         Assert.Equal(expected, JsonElement.Parse(turn.SerializeRequest(request)).GetRawText())
+    }
+
+    @Fact
+    public func PreservesTheConvertersWireBody() {
+        using let config = ProviderConfiguration.Validate(ProviderConfig{}, RedactionFilter(TimeProvider.System), _ -> {})
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
+        let wire = "{ \"max_tokens\": 128, \"temperature\": 1.0 }"
+        let turn = fetch.CreateProviderTurn(config, "provider/fixture", "fixture", "fixture", 42.0,
+            _ -> TestWireConverter(wire))
+        Assert.Equal(wire, Encoding.UTF8.GetString(turn.SerializeRequest(JsonElement.Parse("{}"))))
     }
 
     @Fact
@@ -139,7 +151,15 @@ public class ProviderPlanningTests {
         if kind == "chat" { TestChatConverter() } else { nil }
 
     private sealed class TestChatConverter : IProviderConverter {
-        public func ToWireRequest(canonicalRequest JsonElement) JsonElement -> canonicalRequest
+        public func ToWireRequest(canonicalRequest JsonElement, maxOutputTokens float64?) JsonElement -> canonicalRequest
+        public func FromWireResponse(wireResponse JsonElement) CanonicalCompletion -> throw NotSupportedException()
+    }
+
+    private sealed class TestWireConverter(wire string) : IProviderConverter {
+        public func ToWireRequest(canonicalRequest JsonElement, maxOutputTokens float64?) JsonElement {
+            Assert.Equal[float64?](42.0, maxOutputTokens)
+            return JsonElement.Parse(wire)
+        }
         public func FromWireResponse(wireResponse JsonElement) CanonicalCompletion -> throw NotSupportedException()
     }
 }

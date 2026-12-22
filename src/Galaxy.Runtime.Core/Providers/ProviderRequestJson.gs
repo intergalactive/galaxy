@@ -7,40 +7,21 @@ import System.Text.Json
 
 internal class ProviderRequestJson {
     shared {
-        internal func Serialize(body JsonElement) []uint8 -> SerializeBody(body, nil, nil)
-
-        internal func SerializeTurn(body JsonElement, clientKind string?, maxOutputTokens float64?) []uint8 {
-            if maxOutputTokens == nil { return Serialize(body) }
-            let field string? = switch clientKind {
-                case ClientKind.Chat or ClientKind.Anthropic: "max_tokens"
-                case ClientKind.Responses or ClientKind.WebSocketResponses: "max_output_tokens"
-                default: nil
-            }
-            return SerializeBody(body, field, maxOutputTokens)
-        }
-
-        private func SerializeBody(body JsonElement, outputTokenField string?, maxOutputTokens float64?) []uint8 {
+        internal func Serialize(body JsonElement) []uint8 {
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer)
-            Write(writer, body, outputTokenField, maxOutputTokens)
+            Write(writer, body)
             writer.Flush()
             return buffer.WrittenSpan.ToArray()
         }
 
-        private func Write(writer Utf8JsonWriter, value JsonElement, outputTokenField string? = nil,
-                           maxOutputTokens float64? = nil) {
+        internal func Write(writer Utf8JsonWriter, value JsonElement) {
             switch value.ValueKind {
                 case JsonValueKind.Object: {
                     writer.WriteStartObject()
                     for property in value.EnumerateObject() {
-                        if outputTokenField != nil && property.NameEquals(outputTokenField) { continue }
                         writer.WritePropertyName(property.Name)
                         Write(writer, property.Value)
-                    }
-                    if outputTokenField != nil && maxOutputTokens != nil {
-                        writer.WritePropertyName(outputTokenField)
-                        writer.WriteRawValue(WholeNumber(maxOutputTokens.Value.ToString("R", CultureInfo.InvariantCulture)),
-                            skipInputValidation: true)
                     }
                     writer.WriteEndObject()
                 }

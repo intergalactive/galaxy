@@ -25,8 +25,12 @@ internal sealed class FetchStartupEnvironment(environment EnvironmentSnapshot?, 
                               windows bool) EnvironmentSnapshot ->
             EnvironmentSnapshot.Capture(names, key -> ReadRegistered(registry, key), overrides, windows)
 
-        internal func CaptureLiveProxy(registry EnvironmentKnobRegistry, windows bool) FetchProxyEnvironment ->
-            FetchProxyEnvironment.Capture(key -> EnvironmentSnapshot.ReadInherited(key, registry.ReadFetchEnvironment, windows))
+        internal func CaptureLiveProxy(registry EnvironmentKnobRegistry, windows bool) FetchProxyEnvironment {
+            lock OperationalKnobEnvironment.ProxyConfigurationGate {
+                return FetchProxyEnvironment.CaptureLive(
+                    key -> EnvironmentSnapshot.ReadInherited(key, registry.ReadFetchEnvironment, windows))
+            }
+        }
 
         private func ReadRegistered(registry EnvironmentKnobRegistry, key string) string? {
             if key == EnvironmentKnobRegistry.NativeHttpTimeoutName { return registry.ReadNativeHttpTimeout() }

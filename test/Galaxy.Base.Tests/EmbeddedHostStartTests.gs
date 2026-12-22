@@ -50,6 +50,53 @@ public class EmbeddedHostStartTests {
     }
 
     @Fact
+    public async func LiveProxyAliasHandoffNeverProducesADirectRoute() Task {
+        let proxy = "http://proxy.invalid"
+        let values = Dictionary[string, string?](StringComparer.Ordinal)
+        values["HTTPS_PROXY"] = proxy
+        let knobs = EnvironmentKnobRegistry(ObservedEnvironment((name string) -> {
+            let value = if values.TryGetValue(name, out let current) { current } else { nil }
+            if name == "https_proxy" && value == nil {
+                values[name] = proxy
+                let _ = values.Remove("HTTPS_PROXY")
+            }
+            return value
+        }), TimeProvider.System)
+
+        let captured = FetchStartupEnvironment.CaptureLiveProxy(knobs, false)
+        Assert.Equal(proxy, captured.HttpsProxy)
+        let remote = FetchProxyContext(Uri("https://example.invalid"), captured, ProxyMode.Environment, FetchOwner(FetchOwnerKind.None))
+        let failure = await Assert.ThrowsAsync[FetchProxyConfigurationException](async () -> {
+            let _ = await FetchProxy.SelectAsync(remote, nil, CancellationToken.None)
+        })
+        Assert.Contains("HTTPS_PROXY", failure.Message)
+    }
+
+    @Fact
+    public async func UnstableLiveProxyCaptureFailsClosedExceptForLoopback() Task {
+        var revision = 0
+        let knobs = EnvironmentKnobRegistry(ObservedEnvironment((name string) -> {
+            if name != "https_proxy" { return nil }
+            revision++
+            return "http://proxy-$revision.invalid"
+        }), TimeProvider.System)
+        let captured = FetchStartupEnvironment.CaptureLiveProxy(knobs, false)
+        let owner = FetchOwner(FetchOwnerKind.None)
+        let remote = FetchProxyContext(Uri("https://example.invalid"), captured, ProxyMode.Environment, owner)
+        let failure = await Assert.ThrowsAsync[FetchProxyConfigurationException](async () -> {
+            let _ = await FetchProxy.SelectAsync(remote, nil, CancellationToken.None)
+        })
+        Assert.Equal("Proxy environment changed during capture.", failure.Message)
+        let loopback = FetchProxyContext(Uri("http://127.0.0.1"), captured, ProxyMode.Environment, owner)
+        Assert.Null(await FetchProxy.SelectAsync(loopback, nil, CancellationToken.None))
+    }
+
+    private class ObservedEnvironment(read Func[string, string?]) : IEnvironmentKnobSource {
+        public func Read(name string) string? -> read(name)
+        public func TakeConnectionToken() string? -> nil
+    }
+
+    @Fact
     public async func ValidationUsesExactDiagnosticsInOrderAndDoesNotWrite() Task {
         using let temp = TestTempDirectory("embedded-validation")
         let data = WrapperArgumentTests.PrivateDataDirectory(temp)

@@ -14,6 +14,12 @@ egress path or a separate pool lifecycle.
 - Use the engine fetch stack from [ADR-0067](0067-engine-network-admission-and-fetch.md).
   Each standalone turn reads only the registered proxy knobs and uses their
   effective proxy settings for both routing and the networking identity.
+  It publishes one immutable proxy configuration per turn. Galaxy's environment
+  writer and the capture share a lock. The process APIs do not offer an atomic
+  multi-key named read against writers outside that lock, so the turn confirms
+  the named values in reverse order and retries on a mismatch. If it cannot
+  confirm the values, non-loopback routing fails closed. Writers that need a
+  transactional handoff must share Galaxy's lock.
   The SHA-256 identity covers the HTTP proxy, HTTPS proxy and bypass variables and the
   engine's loaded trust-bundle fingerprint, including whether the bundle
   replaces platform trust. The identity partitions the engine's existing

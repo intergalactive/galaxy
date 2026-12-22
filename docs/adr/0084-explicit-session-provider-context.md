@@ -30,6 +30,11 @@ configuration.
   runtime configuration;
   [intergalactive/galaxy#307](https://github.com/intergalactive/galaxy/issues/307)
   tracks the remaining tool-environment contract.
+- The Unix NativeAOT wrapper's existing managed startup setter can initialize
+  .NET's whole environment cache internally. Galaxy does not read ambient
+  provider credentials from it. Avoiding that cold-start copy and adding a
+  NativeAOT canary are tracked in
+  [intergalactive/galaxy#310](https://github.com/intergalactive/galaxy/issues/310).
 - Register runtime provider knobs with their defaults, separately from CLI
   options. A registry entry does not activate a feature. Do not look up
   managed-identity variables at all until Azure managed identity is supported;

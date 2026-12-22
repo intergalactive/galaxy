@@ -5,6 +5,7 @@ import System.Runtime.InteropServices
 
 internal shared class OperationalKnobEnvironment {
     internal const ConnectionTokenName string = "GALAXY_CONNECTION_TOKEN"
+    internal let ProxyConfigurationGate object = Object()
 
     @DllImport("libc", EntryPoint: "getenv", CharSet: CharSet.Ansi, ExactSpelling: true)
     private func LinuxGetEnv(name string) nint;

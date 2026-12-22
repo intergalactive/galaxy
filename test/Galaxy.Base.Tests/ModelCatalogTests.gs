@@ -132,7 +132,7 @@ public class ModelCatalogTests {
     @InlineData("lifecycle|known|deprecated|-|-|missing")
     @InlineData("list|Supported|missing")
     public func LoaderRejectsDanglingReferences(record string) {
-        using let reader = StringReader("row|Other|known|-|-|-|-|-|(none)|-|-\n" + record)
+        using let reader = StringReader("row|Unknown|known|-|-|-|-|-|(none)|-|-\n" + record)
         let error = Assert.Throws[InvalidDataException](() -> { let _ = ModelCatalogReader.Read(reader) })
         Assert.Contains("no row: missing", error.Message)
     }

@@ -113,22 +113,22 @@ row|Google|gemini-4-carbon|-|1048576|65536|no|C|LMH|medium|medium
 row|Google|gemini-4-argon|-|1048576|65536|no|-|LMH|medium|medium
 row|Google|gemini-4-neon|-|1048576|65536|no|-|LMHX|-|-
 row|Google|gemini-4-hydrogen|-|1048576|65536|no|-|LMHX|-|-
-row|Other|grok-4.5|372000|500000|128000|yes|-|LMH|-|-
-row|Other|grok-4.6|372000|500000|128000|yes|-|LMHX|-|-
-row|Other|grok-4.7|372000|500000|128000|yes|-|LMHX|high|high
-row|Other|grok-code-fast-1|-|-|-|-|-|(from vendor)|-|-
-row|Other|kimi-k2.7-code|224000|256000|32000|no|-|(from vendor)|-|-
-row|Other|kimi-k3|917504|1048576|131072|no|-|LHM|high|high
-row|Other|deepseek-flash|655360|1048576|393216|no|CRM|LHM|high|high
-row|Other|deepseek-v4-pro|655360|1048576|393216|no|CRM|LHM|high|high
-row|Other|qwen3-coder-30b-a3b-instruct|262144|262144|16384|-|-|(none)|-|-
-row|Other|qwen3-coder-480b-a35b-instruct|262144|262144|32768|-|-|(none)|-|-
-row|Other|qwen3.8-27b|262144|262144|16384|-|-|nLMHX|medium|medium
-row|Other|gemma-4-26b|131072|131072|16384|-|-|nLMH|-|-
-row|Other|gemma-4-31b|131072|131072|16384|-|-|nLMH|-|-
-row|Other|llama-3.3-70b-instruct|131072|131072|-|-|-|(none)|-|-
-row|Other|mistral-small-2503|131072|131072|-|-|C|(none)|-|-
-row|Other|devstral-small-2505|131072|131072|-|-|C|(none)|-|-
+row|Unknown|grok-4.5|372000|500000|128000|yes|-|LMH|-|-
+row|Unknown|grok-4.6|372000|500000|128000|yes|-|LMHX|-|-
+row|Unknown|grok-4.7|372000|500000|128000|yes|-|LMHX|high|high
+row|Unknown|grok-code-fast-1|-|-|-|-|-|(from vendor)|-|-
+row|Unknown|kimi-k2.7-code|224000|256000|32000|no|-|(from vendor)|-|-
+row|Unknown|kimi-k3|917504|1048576|131072|no|-|LHM|high|high
+row|Unknown|deepseek-flash|655360|1048576|393216|no|CRM|LHM|high|high
+row|Unknown|deepseek-v4-pro|655360|1048576|393216|no|CRM|LHM|high|high
+row|Unknown|qwen3-coder-30b-a3b-instruct|262144|262144|16384|-|-|(none)|-|-
+row|Unknown|qwen3-coder-480b-a35b-instruct|262144|262144|32768|-|-|(none)|-|-
+row|Unknown|qwen3.8-27b|262144|262144|16384|-|-|nLMHX|medium|medium
+row|Unknown|gemma-4-26b|131072|131072|16384|-|-|nLMH|-|-
+row|Unknown|gemma-4-31b|131072|131072|16384|-|-|nLMH|-|-
+row|Unknown|llama-3.3-70b-instruct|131072|131072|-|-|-|(none)|-|-
+row|Unknown|mistral-small-2503|131072|131072|-|-|C|(none)|-|-
+row|Unknown|devstral-small-2505|131072|131072|-|-|C|(none)|-|-
 lifecycle|claude-sonnet-4|retired|2026-06-15|-|-
 lifecycle|claude-sonnet-4-20250514|retired|2026-06-15|-|-
 lifecycle|claude-opus-4|retired|2026-06-15|-|-

@@ -4,7 +4,6 @@ import System
 import System.Collections.Immutable
 import System.Globalization
 import System.IO
-import System.Linq
 
 internal enum CatalogVendor { Unknown, Anthropic, OpenAI, Google, XAi, MoonshotAi }
 internal enum CatalogList { Supported, Recommended, New, Hidden, SubagentOnly, Excluded, NotAutomaticDefault }
@@ -53,11 +52,15 @@ internal sealed class ModelCatalog {
         Lists = lists
         VendorRules = vendorRules
         aliases = aliasIndex
-        DefaultCandidates = Lists[CatalogList.Supported].Where(id ->
-            !id.StartsWith("claude-fable-", StringComparison.Ordinal) &&
-            !Lists[CatalogList.Hidden].Contains(id) && !Lists[CatalogList.SubagentOnly].Contains(id) &&
-            !Lists[CatalogList.Excluded].Contains(id) && !Lists[CatalogList.NotAutomaticDefault].Contains(id)
-        ).ToImmutableArray()
+        let candidates = ImmutableArray.CreateBuilder[string]()
+        for id in Lists[CatalogList.Supported] {
+            if !id.StartsWith("claude-fable-", StringComparison.Ordinal) &&
+                !Lists[CatalogList.Hidden].Contains(id) && !Lists[CatalogList.SubagentOnly].Contains(id) &&
+                !Lists[CatalogList.Excluded].Contains(id) && !Lists[CatalogList.NotAutomaticDefault].Contains(id) {
+                candidates.Add(id)
+            }
+        }
+        DefaultCandidates = candidates.ToImmutable()
     }
 
     internal func FindExact(id string) CatalogRow? ->
@@ -166,6 +169,10 @@ internal shared class ModelCatalogRules {
         }
     }
 
-    private func EndsWith(id string, suffixes ...string) bool ->
-        suffixes.Any(suffix -> id.EndsWith(suffix, StringComparison.Ordinal))
+    private func EndsWith(id string, suffixes ...string) bool {
+        for suffix in suffixes {
+            if id.EndsWith(suffix, StringComparison.Ordinal) { return true }
+        }
+        return false
+    }
 }

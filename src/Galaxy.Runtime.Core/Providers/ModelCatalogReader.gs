@@ -29,9 +29,13 @@ internal shared class ModelCatalogReader {
                 }
                 case "endpoint" when cells.Length == 3 {
                     let values = Split(cells[2])
-                    if values.IsEmpty || values.Distinct().Count() != values.Length ||
-                        values.Any(value -> value is not (ProviderEndpoint.Messages or ProviderEndpoint.ChatCompletions or ProviderEndpoint.Responses)) {
+                    if values.IsEmpty || values.Distinct().Count() != values.Length {
                         throw InvalidDataException("Invalid endpoint set: $line")
+                    }
+                    for value in values {
+                        if value is not (ProviderEndpoint.Messages or ProviderEndpoint.ChatCompletions or ProviderEndpoint.Responses) {
+                            throw InvalidDataException("Unknown catalog endpoint: $value")
+                        }
                     }
                     AddUnique(endpoints, cells[1], values)
                 }
@@ -130,7 +134,7 @@ internal shared class ModelCatalogReader {
                          aliases ImmutableArray[string]) CatalogRow {
         let id = cells[2]
         if id.Length == 0 { throw InvalidDataException("Empty model id.") }
-        let line = if cells[1] == "Other" { CatalogVendor.Unknown } else { ReadVendor(cells[1]) }
+        let line = ReadVendor(cells[1])
         let limits = ModelCatalogRules.Limits(id, line, ReadLimit(cells[3]), ReadLimit(cells[4]), ReadLimit(cells[5]))
         let preference bool? = switch cells[6] {
             case "yes": true

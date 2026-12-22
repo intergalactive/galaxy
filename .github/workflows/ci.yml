@@ -62,7 +62,10 @@ jobs:
     env:
       CI_JOB_TIMEOUT_MINUTES: ${{ matrix.rid == 'osx-x64' && 55 || 30 }}
       PRODUCT_CONTAINER: galaxy-product-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.rid }}
-      RUN_PUBLISH: ${{ needs.changes.outputs.run_publish == 'true' }}
+      # Product packages use a representative per OS/libc family on PRs.
+      # The separate full-trim probe keeps its existing RID coverage.
+      RUN_PUBLISH: ${{ needs.changes.outputs.run_publish == 'true' && (github.event_name != 'pull_request' || matrix.pr_publish == true) }}
+      RUN_CONNECTION_TOKEN_PROBE: ${{ needs.changes.outputs.run_publish == 'true' }}
       GALAXY_CONCURRENCY_STRESS: ${{ contains(fromJSON('["linux-x64","osx-arm64","win-x64"]'), matrix.rid) && '1' || '0' }}
       GALAXY_P01_JUNIT_PATH: ${{ contains(fromJSON('["linux-x64","osx-arm64","win-x64"]'), matrix.rid) && 'artifacts/checkpoint-p01/selftest.xml' || '' }}
       GALAXY_P02_WIRE_JUNIT_PATH: artifacts/checkpoint-p02/wire.xml
@@ -71,6 +74,7 @@ jobs:
       matrix:
         include:
           - rid: linux-x64
+            pr_publish: true
             os_family: linux
             runner: ubuntu-24.04
             runner_mode: native
@@ -89,6 +93,7 @@ jobs:
             alpine: true
             container_image: alpine:3.21
           - rid: linux-musl-arm64
+            pr_publish: true
             os_family: linux-musl
             runner: ubuntu-24.04-arm
             runner_mode: native
@@ -101,12 +106,14 @@ jobs:
             alpine: false
             container_image: ""
           - rid: osx-arm64
+            pr_publish: true
             os_family: macos
             runner: macos-15
             runner_mode: native
             alpine: false
             container_image: ""
           - rid: win-x64
+            pr_publish: true
             os_family: windows
             runner: windows-2025
             runner_mode: native
@@ -184,6 +191,7 @@ jobs:
             -e TARGET_RID="$TARGET_RID" \
             -e RUNNER_MODE="$RUNNER_MODE" \
             -e RUN_PUBLISH \
+            -e RUN_CONNECTION_TOKEN_PROBE \
             -e GALAXY_P02_WIRE_JUNIT_PATH \
             -e EXPECTED_SHA="$EXPECTED_SHA" \
             -e CI_RUN_ID="$CI_RUN_ID" \
@@ -280,7 +288,7 @@ jobs:
           retention-days: 14
 
       - name: Upload published executables (Unix tar.gz preserving +x mode)
-        if: ${{ needs.changes.outputs.run_publish == 'true' && matrix.os_family != 'windows' }}
+        if: ${{ env.RUN_PUBLISH == 'true' && matrix.os_family != 'windows' }}
         uses: actions/upload-artifact@v4
         with:
           name: bin-${{ matrix.rid }}
@@ -290,7 +298,7 @@ jobs:
           retention-days: 14
 
       - name: Upload published executables (Windows)
-        if: ${{ needs.changes.outputs.run_publish == 'true' && matrix.os_family == 'windows' }}
+        if: ${{ env.RUN_PUBLISH == 'true' && matrix.os_family == 'windows' }}
         uses: actions/upload-artifact@v4
         with:
           name: bin-${{ matrix.rid }}

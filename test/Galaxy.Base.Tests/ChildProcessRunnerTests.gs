@@ -15,8 +15,7 @@ public class ChildProcessRunnerTests {
     @Fact
     public async func RawBytes_PreservesExactStdoutAndStderrBytes() Task {
         let root = RepoPaths.FindRepoRoot()
-        using let temp = TestTempDirectory("child-raw-bytes")
-        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+        let fixtureDll = ChildFixtureDll()
 
         let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
         options.WorkingDirectory = root
@@ -34,8 +33,7 @@ public class ChildProcessRunnerTests {
     @Fact
     public async func LargeStdin_WhenChildExitsWithoutReading_CompletesCleanlyWithoutDeadlock() Task {
         let root = RepoPaths.FindRepoRoot()
-        using let temp = TestTempDirectory("child-large-stdin")
-        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+        let fixtureDll = ChildFixtureDll()
 
         // 4 MiB exceeds standard OS pipe buffers (64 KiB on Linux/Windows).
         let largeStdin = [4 * 1024 * 1024]uint8
@@ -86,8 +84,7 @@ public class ChildProcessRunnerTests {
     @Fact
     public async func TimeoutDisarmedOnCompletion_AdvancingClockBeforeWaitForExitDoesNotMarkTimedOut() Task {
         let root = RepoPaths.FindRepoRoot()
-        using let temp = TestTempDirectory("child-disarm-timeout")
-        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+        let fixtureDll = ChildFixtureDll()
 
         let clock = ManualTimeProvider()
         let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
@@ -118,7 +115,7 @@ public class ChildProcessRunnerTests {
     public async func OrphanDescendantHoldingPipes_WhenRootExitsEarly_TimesOutCleanlyAndCleansUpDescendant() Task {
         let root = RepoPaths.FindRepoRoot()
         using let temp = TestTempDirectory("child-orphan-pipe")
-        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+        let fixtureDll = ChildFixtureDll()
         let readyFile = temp.ChildPath("orphan.ready")
 
         let clock = ManualTimeProvider()
@@ -175,7 +172,7 @@ public class ChildProcessRunnerTests {
     public async func OrphanDescendantHoldingStdinAndPipes_WithLargeStdin_TimesOutCleanly() Task {
         let root = RepoPaths.FindRepoRoot()
         using let temp = TestTempDirectory("child-orphan-large-stdin")
-        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+        let fixtureDll = ChildFixtureDll()
         let readyFile = temp.ChildPath("orphan-stdin.ready")
 
         // 4 MiB exceeds OS pipe buffers so PumpStdinAsync remains blocked until timeout cancels/closes stdin.
@@ -238,8 +235,7 @@ public class ChildProcessRunnerTests {
     @Fact
     public async func OnStdoutLineCallbackThrows_FailsPromptlyWithoutDeadlockAndKillsChild() Task {
         let root = RepoPaths.FindRepoRoot()
-        using let temp = TestTempDirectory("child-callback-fault")
-        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+        let fixtureDll = ChildFixtureDll()
 
         let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
         options.WorkingDirectory = root
@@ -265,8 +261,7 @@ public class ChildProcessRunnerTests {
     @Fact
     public async func Timeout_PreservesBufferedStdoutAndStderrSentinelBytes() Task {
         let root = RepoPaths.FindRepoRoot()
-        using let temp = TestTempDirectory("child-timeout-buffered")
-        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+        let fixtureDll = ChildFixtureDll()
 
         let clock = ManualTimeProvider()
         let sentinelObserved = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -305,7 +300,7 @@ public class ChildProcessRunnerTests {
     public async func PostExitOrphanStderrCallbackThrows_PropagatesExceptionAndKillsOrphan() Task {
         let root = RepoPaths.FindRepoRoot()
         using let temp = TestTempDirectory("child-post-exit-stderr-fault")
-        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+        let fixtureDll = ChildFixtureDll()
         let readyFile = temp.ChildPath("orphan-stderr.ready")
         let triggerFile = temp.ChildPath("orphan-stderr.go")
 
@@ -365,8 +360,7 @@ public class ChildProcessRunnerTests {
     @Fact
     public async func StartFollowedImmediatelyByDispose_RepeatedlyCompletesCleanlyWithoutStallOrErrors() Task {
         let root = RepoPaths.FindRepoRoot()
-        using let temp = TestTempDirectory("child-immediate-dispose")
-        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+        let fixtureDll = ChildFixtureDll()
 
         for _ in 0 ... 15 {
             let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
@@ -428,8 +422,7 @@ public class ChildProcessRunnerTests {
     @Fact
     public async func EchoStdin_RoundTripsBinaryBytesAndCleanEof() Task {
         let root = RepoPaths.FindRepoRoot()
-        using let temp = TestTempDirectory("child-echo-stdin-binary")
-        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+        let fixtureDll = ChildFixtureDll()
 
         let payload = []uint8{0x00, 0x01, 0xFF, 0x0D, 0x0A, 0x0D, 0x0A, 0x80, 0xC0, 0xFE, 0x42, 0x00}
         let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
@@ -449,8 +442,7 @@ public class ChildProcessRunnerTests {
     @Fact
     public async func EchoStdin_RoundTripsLarge256KiBPayloadWithoutDeadlock() Task {
         let root = RepoPaths.FindRepoRoot()
-        using let temp = TestTempDirectory("child-echo-stdin-large")
-        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+        let fixtureDll = ChildFixtureDll()
 
         let payload = [256 * 1024]uint8
         for i in 0 ... payload.Length {
@@ -474,8 +466,7 @@ public class ChildProcessRunnerTests {
     @Fact
     public async func EchoStdin_EmptyAndNullStdin_DeliversImmediateEof() Task {
         let root = RepoPaths.FindRepoRoot()
-        using let temp = TestTempDirectory("child-echo-stdin-eof")
-        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+        let fixtureDll = ChildFixtureDll()
 
         let emptyOptions = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
         emptyOptions.WorkingDirectory = root
@@ -607,8 +598,7 @@ public class ChildProcessRunnerTests {
     @Fact
     public async func TimeoutOnControllableClock_KillsChildAndGrandchildProcessTree() Task {
         let root = RepoPaths.FindRepoRoot()
-        using let temp = TestTempDirectory("child-tree-kill")
-        let fixtureDll = await ChildProcessRunnerTests.BuildTestChildFixtureAsync(root, temp.ChildPath("artifacts"), "Debug", false)
+        let fixtureDll = ChildFixtureDll()
 
         let clock = ManualTimeProvider()
         let grandchildReady = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -672,6 +662,12 @@ public class ChildProcessRunnerTests {
     }
 
     shared {
+        private func ChildFixtureDll() string {
+            let path = Path.Combine(AppContext.BaseDirectory, "child-fixture", "TestChildFixture.dll")
+            Assert.True(File.Exists(path), "Child fixture missing at '$path'; build Galaxy.Base.Tests before running it.")
+            return path
+        }
+
         internal async func BuildTestChildFixtureAsync(
             repoRoot string,
             artifactsDir string,

@@ -182,18 +182,8 @@ internal shared class ModelCatalogReader {
         return level
     }
 
-    private func ReadEffort(value string) CatalogEffort {
-        return switch value {
-            case "none": CatalogEffort.None
-            case "minimal": CatalogEffort.Minimal
-            case "low": CatalogEffort.Low
-            case "medium": CatalogEffort.Medium
-            case "high": CatalogEffort.High
-            case "xhigh": CatalogEffort.XHigh
-            case "max": CatalogEffort.Max
-            default: throw InvalidDataException("Unknown effort: $value")
-        }
-    }
+    private func ReadEffort(value string) CatalogEffort ->
+        ReasoningPolicy.ParseEffort(value) ?? throw InvalidDataException("Unknown effort: $value")
 
     private func ReadVendor(name string) CatalogVendor {
         if Enum.TryParse[CatalogVendor](name, out let value) && value.ToString() == name && Enum.IsDefined(value) { return value }

@@ -372,7 +372,9 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     private func IsRedirect(status int32) bool ->
         status == 301 || status == 302 || status == 303 || status == 307 || status == 308
 
-    private func SameOrigin(first Uri, second Uri) bool ->
-        first.Scheme == second.Scheme && first.Port == second.Port &&
-        string.Equals(first.IdnHost, second.IdnHost, StringComparison.OrdinalIgnoreCase)
+    shared {
+        internal func SameOrigin(first Uri, second Uri) bool ->
+            first.Scheme == second.Scheme && first.Port == second.Port &&
+            string.Equals(first.IdnHost, second.IdnHost, StringComparison.OrdinalIgnoreCase)
+    }
 }

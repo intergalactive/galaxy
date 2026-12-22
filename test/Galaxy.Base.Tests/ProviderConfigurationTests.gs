@@ -1,0 +1,169 @@
+package Galaxy.Base.Tests
+
+import Galaxy.Base.Configuration
+import Galaxy.Base.Redaction
+import Galaxy.Base.Strings
+import Galaxy.Contracts
+import Galaxy.Runtime
+import Galaxy.Runtime.Core
+import System
+import System.Collections.Generic
+import System.IO
+import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
+import Xunit
+
+public class ProviderConfigurationTests {
+    private let filter RedactionFilter = RedactionFilter(TimeProvider.System)
+
+    @Theory
+    @InlineData("local_model")
+    @InlineData("github-copilot")
+    @InlineData("claude-agent")
+    public func UnknownTypeUsesExactCatalogText(type string) {
+        let expected = InterfaceStrings.Format("SX-018", []StringSlot{StringSlot("type", type)})
+        let error = Assert.Throws[ProviderHttpConfigurationException](() -> Read("{\"type\":\"$type\"}").Dispose())
+        Assert.Equal("Invalid provider type: \"$type\". Must be one of: openai, azure, anthropic, google, google-vertex, openrouter, anthropic-bedrock, anthropic-vertex", error.Message)
+        Assert.Equal(expected, error.Message)
+    }
+
+    @Theory
+    @InlineData("{\"transport\":\"websockets\",\"wireApi\":\"completions\"}", "Provider transport \"websockets\" requires wireApi \"responses\".")
+    @InlineData("{\"type\":\"anthropic\",\"transport\":\"websockets\",\"wireApi\":\"responses\"}", "Provider transport \"websockets\" requires provider type \"openai\".")
+    public func WebsocketConstraintsPrecedeAvailability(json string, expected string) {
+        let error = Assert.Throws[ProviderHttpConfigurationException](() -> Read(json).Dispose())
+        Assert.Equal(expected, error.Message)
+    }
+
+    @Theory
+    @InlineData("{\"wireApi\":\"messages\"}", "wireApi")
+    @InlineData("{\"wireApi\":\"responses\"}", "wireApi")
+    @InlineData("{\"transport\":\"websockets\",\"wireApi\":\"responses\"}", "transport")
+    @InlineData("{\"type\":\"azure\"}", "type")
+    @InlineData("{\"hasBearerTokenProvider\":true,\"bearerToken\":\"static-canary\"}", "hasBearerTokenProvider")
+    @InlineData("{\"apiKeyCommand\":\"unused\"}", "apiKeyCommand")
+    @InlineData("{\"modelProvider\":\"acme\"}", "modelProvider")
+    @InlineData("{\"maxPromptTokens\":0}", "maxPromptTokens")
+    @InlineData("{\"maxContextWindowTokens\":-1}", "maxContextWindowTokens")
+    @InlineData("{\"maxOutputTokens\":1.5}", "maxOutputTokens")
+    public func InvalidOrUnavailableSettingsNameTheField(json string, field string) {
+        let error = Assert.Throws[ProviderHttpConfigurationException](() -> Read(json).Dispose())
+        Assert.Contains(field, error.Message)
+    }
+
+    @Theory
+    @InlineData("{}", "https://api.openai.com/v1")
+    @InlineData("{\"type\":\"anthropic\"}", "https://api.anthropic.com")
+    @InlineData("{\"baseUrl\":\"http://127.0.0.1:8080/v1///\"}", "http://127.0.0.1:8080/v1")
+    @InlineData("{\"baseUrl\":\"https://provider.test/\"}", "https://provider.test")
+    @InlineData("{\"baseUrl\":\"http://[::1]:8080/v1/\"}", "http://[::1]:8080/v1")
+    @InlineData("{\"baseUrl\":\"https://provider.test/v1/?q=/\"}", "https://provider.test/v1?q=/")
+    @InlineData("{\"baseUrl\":\"ftp://provider.test/v1\"}", nil)
+    @InlineData("{\"baseUrl\":\"https:///v1\"}", nil)
+    @InlineData("{\"baseUrl\":\"/v1\"}", nil)
+    @InlineData("{\"baseUrl\":\"\"}", nil)
+    @InlineData("{\"baseUrl\":\"https://abc:secret@provider.test\"}", nil)
+    public func NormalizesOnlyHttpBaseUrls(json string, expected string?) {
+        if expected == nil {
+            let error = Assert.Throws[ProviderHttpConfigurationException](() -> Read(json).Dispose())
+            Assert.Contains("baseUrl", error.Message)
+            Assert.DoesNotContain("secret", error.Message)
+        } else {
+            using let plan = Read(json)
+            Assert.Equal(expected, plan.BaseUrl)
+        }
+    }
+
+    @Theory
+    @InlineData("{\"apiKey\":\"key-canary\"}", "Authorization", "Bearer key-canary")
+    @InlineData("{\"type\":\"anthropic\",\"apiKey\":\"key-canary\"}", "x-api-key", "key-canary")
+    @InlineData("{\"bearerToken\":\"token-canary\",\"apiKey\":\"key-canary\",\"apiKeyCommand\":\"ignored\"}", "Authorization", "Bearer token-canary")
+    @InlineData("{\"type\":\"anthropic\",\"bearerToken\":\"token-canary\",\"apiKey\":\"key-canary\"}", "Authorization", "Bearer token-canary")
+    @InlineData("{\"baseUrl\":\"http://localhost:9000/v1\"}", nil, nil)
+    public func StaticCredentialsUseOneProviderHeader(json string, name string?, value string?) {
+        using let plan = Read(json)
+        let headers = plan.BuildHeaders(Uri(plan.BaseUrl), Array.Empty[FetchHeader]())
+        if name == nil { Assert.Empty(headers) }
+        else {
+            let header = Assert.Single(headers)
+            Assert.Equal(name, header.Name)
+            Assert.Equal(value, header.Value)
+        }
+    }
+
+    @Fact
+    public func WarningsNameConfigurationFields() {
+        let warnings = List[string]()
+        using let anthropic = Read("{\"type\":\"anthropic\",\"wireApi\":\"responses\"," +
+            "\"azure\":{\"apiVersion\":\"2025-01-01\"}}", warnings.Add)
+        Assert.Equal("messages", anthropic.WireApi)
+        Assert.Contains("Provider type \"anthropic\" typically requires authentication. Set apiKey, apiKeyCommand or bearerToken.", warnings)
+        Assert.Contains("Provider type \"anthropic\" ignores wireApi.", warnings)
+        Assert.Contains("azure.apiVersion is ignored unless type is \"azure\".", warnings)
+        warnings.Clear()
+        using let openai = Read("{\"modelId\":\"gpt-5.5\",\"modelProvider\":\"other\"}", warnings.Add)
+        Assert.Equal("other", openai.ModelProvider)
+        Assert.Equal("Model \"gpt-5.5\" works best with wireApi: \"responses\". Set wireApi to \"responses\" to enable full model capabilities.",
+            Assert.Single(warnings))
+        warnings.Clear()
+        using let unknown = Read("{\"modelId\":\"uncatalogued-model\"}", warnings.Add)
+        let warning = Assert.Single(warnings)
+        Assert.Contains("128,000", warning)
+        Assert.Contains("200,000", warning)
+        Assert.Contains("providers help", warning)
+        warnings.Clear()
+        using let explicit = Read("{\"modelId\":\"uncatalogued-model\",\"maxPromptTokens\":1000}", warnings.Add)
+        Assert.Empty(warnings)
+    }
+
+    @Fact
+    public func CredentialOverridesCaseInsensitiveDuplicatesAndStaysOnOrigin() {
+        let warnings = List[string]()
+        using let plan = Read("{\"apiKey\":\"key-canary\",\"headers\":{\"authorization\":\"configured\",\"X-Extra\":\"config\"}}", warnings.Add)
+        Assert.Contains("credential header \"Authorization\"", Assert.Single(warnings))
+        let headers = plan.BuildHeaders(Uri(plan.BaseUrl),
+            []FetchHeader{FetchHeader("AUTHORIZATION", "per-request"), FetchHeader("x-extra", "request")})
+        Assert.Equal(2, headers.Length)
+        Assert.Contains(headers, item -> item.Name == "Authorization" && item.Value == "Bearer key-canary")
+        Assert.Contains(headers, item -> item.Name == "x-extra" && item.Value == "request")
+        let _ = Assert.Throws[ProviderHttpConfigurationException](() -> {
+            let _ = plan.BuildHeaders(Uri("https://elsewhere.test/"), Array.Empty[FetchHeader]())
+        })
+    }
+
+    @Fact
+    public async func SessionCredentialsAreRedactedInLogsAndHostEvents() Task {
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        let logger = process.Logging
+        using let stderr = StringWriter()
+        Assert.True(logger.TryRegisterStderr(stderr))
+        Assert.True(logger.TryRegisterHostSink())
+        await using let engine = process.OpenEngine(LaunchConfiguration(), captureHostLogs: true)
+        let canary = "provider-key-redaction-canary"
+        let token = "provider-token-redaction-canary"
+        await using let session = engine.OpenSession(CancellationToken.None,
+            provider: ProviderConfig{ApiKey: canary, BearerToken: token, ModelId: canary})
+        Assert.NotNull(session.Provider)
+        Assert.True(engine.HostEvents.LogRecords!!.TryRead(out let warning))
+        Assert.DoesNotContain(canary, warning.Payload.GetRawText())
+        Assert.Contains("Unknown model", warning.Payload.GetProperty("message").GetString())
+        let id = JsonEncodedText.Encode(session.PublicId).ToString()
+        logger.Write(RuntimeLogLevel.Warn, "provider", "echo: $canary $token",
+            JsonElement.Parse("{\"session_id\":\"$id\",\"detail\":\"$canary\"}"), engine)
+        Assert.True(engine.HostEvents.LogRecords!!.TryRead(out let record))
+        let payload = record.Payload.GetRawText()
+        Assert.DoesNotContain(canary, payload)
+        Assert.DoesNotContain(token, payload)
+        Assert.Contains("echo: ****** ******", payload)
+        await logger.StopStderrAsync().WaitAsync(TimeSpan.FromSeconds(15))
+        Assert.DoesNotContain(canary, stderr.ToString())
+        Assert.DoesNotContain(token, stderr.ToString())
+        Assert.Contains("echo: ****** ******", stderr.ToString())
+    }
+
+    private func Read(json string, warn Action[string]? = nil) ProviderConfiguration {
+        let report Action[string] = warn ?? ((message string) -> {})
+        return ProviderConfiguration.Read(JsonElement.Parse(json), filter, report)
+    }
+}

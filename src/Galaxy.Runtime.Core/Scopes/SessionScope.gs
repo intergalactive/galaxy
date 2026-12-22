@@ -23,6 +23,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let Settings SettingsSnapshot
     internal let Repository RepositorySettings
     internal let State ScopeSlots = ScopeSlots()
+    internal let Provider ProviderConfiguration?
     internal let Tasks OwnedTaskScope
     internal let MirroredState JsonElement
     internal let LocalContext LocalSessionContext?
@@ -47,11 +48,12 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal init(engine EngineScope, featureFlags SessionFeatureFlags, caller CancellationToken,
                   mirroredState JsonElement, localContext LocalSessionContext?, publicId string, nativeId string,
                   disposeResource Func[SessionShutdownKind, CancellationToken, Task]?,
-                  settings SettingsSnapshot, repository RepositorySettings) {
+                  settings SettingsSnapshot, repository RepositorySettings, provider ProviderConfiguration? = nil) {
         Engine = engine
         FeatureFlags = featureFlags
         Settings = settings
         Repository = repository
+        Provider = provider
         MirroredState = if mirroredState.ValueKind == JsonValueKind.Undefined { mirroredState } else { mirroredState.Clone() }
         LocalContext = localContext
         PublicId = publicId
@@ -256,12 +258,16 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     }
 
     private async func FinishCloseAsync(route SessionRoute, completion Task) Task {
-        await completion.ConfigureAwait(false)
-        await route.Lifetime.RetireWhenIdleAsync(CancellationToken.None).ConfigureAwait(false)
         try {
-            await route.Events.DrainAsync().ConfigureAwait(false)
+            await completion.ConfigureAwait(false)
+            await route.Lifetime.RetireWhenIdleAsync(CancellationToken.None).ConfigureAwait(false)
+            try {
+                await route.Events.DrainAsync().ConfigureAwait(false)
+            } finally {
+                Engine.Routes.CompleteDisposal(route.Key)
+            }
         } finally {
-            Engine.Routes.CompleteDisposal(route.Key)
+            Provider?.Dispose()
         }
     }
 }

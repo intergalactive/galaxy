@@ -122,16 +122,6 @@ internal class ProcessLogging {
         }
     }
 
-    internal func EnqueueStartupWarning(warning string) {
-        try {
-            let text = redaction.RedactRegistered(warning + Environment.NewLine)
-            let line = if text.EndsWith('\n') { text } else { text + Environment.NewLine }
-            if Volatile.Read(in stderr)?.TryOffer(line) != true { Drop() }
-        } catch (Exception) {
-            Drop()
-        }
-    }
-
     internal func QueueStartDiagnostic(writer TextWriter, warning string) {
         try {
             let text = redaction.RedactRegistered(warning + Environment.NewLine)

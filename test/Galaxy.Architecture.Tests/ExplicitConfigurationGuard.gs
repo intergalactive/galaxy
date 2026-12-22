@@ -11,7 +11,6 @@ internal shared class ExplicitConfigurationGuard {
     private const Supervisor string = "Galaxy.Base.Processes.ContainmentSupervisor"
     private const Host string = "Galaxy.Base.Processes.SupervisorHost"
     private const Windows string = "Galaxy.Base.Processes.WindowsContainment"
-    private const Snapshot string = "Galaxy.Runtime.Core.EnvironmentSnapshot"
     private const Startup string = "Galaxy.Runtime.Host.WrapperStartupEnvironment"
 
     internal func AppliesTo(name string) bool {
@@ -47,11 +46,6 @@ internal shared class ExplicitConfigurationGuard {
                     if let target = names.ResolveCallTarget(instruction.Token) {
                         if assembly.Name == "galaxy-runtime" && typeName == Startup &&
                            IsStartupEnvironmentAccess(target, caller) {
-                            continue
-                        }
-                        if assembly.Name == "Galaxy.Runtime.Core" && typeName == Snapshot && caller == "ReadProcess" &&
-                           instruction.OpCode == ILOpCode.Call && target.DeclaringType == "System.Environment" &&
-                           target.MethodName == "GetEnvironmentVariables" && target.Signature == "():System.Collections.IDictionary" {
                             continue
                         }
                         if IsForbidden(target, baseType, caller, callerSignature, instruction.OpCode) {
@@ -119,8 +113,7 @@ internal shared class ExplicitConfigurationGuard {
             return switch target.MethodName {
                 case "GetEnvironmentVariable":
                     !(directKnobCall && target.Signature == "(String):String" &&
-                      (origin == "Read(String):String" || origin == "TakeConnectionToken():String" ||
-                       origin == "TriggerRedactionRefresh():Void"))
+                      (origin == "Read(String):String" || origin == "TakeConnectionToken():String"))
                 case "SetEnvironmentVariable":
                     !(directKnobCall && target.Signature == "(String, String):Void" &&
                       (origin == "TakeConnectionToken():String" || origin == "WriteStartupVariable(String, String):Void"))
@@ -151,7 +144,6 @@ internal shared class ExplicitConfigurationGuard {
                 case "LinuxGetEnv" or "MacGetEnv": !tokenAccess
                 case "LinuxUnsetEnv" or "MacUnsetEnv": !(tokenAccess || startupWrite)
                 case "LinuxSetEnv" or "MacSetEnv": !startupWrite
-                case "TryRegisterRedactionSink": true
                 default: false
             }
         }

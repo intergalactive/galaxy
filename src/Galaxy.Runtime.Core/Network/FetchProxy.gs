@@ -3,7 +3,6 @@ package Galaxy.Runtime.Core
 import Galaxy.Base.Configuration
 import System
 import System.Collections.Generic
-import System.Linq
 import System.Threading
 import System.Threading.Tasks
 
@@ -13,20 +12,34 @@ internal data class FetchProxyContext(Target Uri, Environment FetchProxyEnvironm
 
 internal sealed class FetchProxyConfigurationException(message string) : InvalidOperationException(message)
 
-internal data class FetchProxyEnvironment(HttpProxy string?, HttpsProxy string?, NoProxy string?) {
+internal data class FetchProxyEnvironment(HttpProxy string?, HttpsProxy string?, NoProxy string?, Unstable bool = false) {
     shared {
+        private let names []string = []string{"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"}
+
         internal func Capture(read Func[string, string?]) FetchProxyEnvironment ->
             FetchProxyEnvironment(Pick(read, "http_proxy", "HTTP_PROXY"),
                 Pick(read, "https_proxy", "HTTPS_PROXY"), Pick(read, "no_proxy", "NO_PROXY"))
 
-        internal func CaptureSnapshot(entries IEnumerable[KeyValuePair[string, string]], windows bool) FetchProxyEnvironment {
-            let proxy = entries.Where(pair -> IsProxyKey(EnvironmentSnapshot.CanonicalKey(pair.Key, windows)))
-            let snapshot = EnvironmentSnapshot.Create(proxy, Dictionary[string, string](), windows, _ -> {})
-            return Capture(key -> if snapshot.TryGet(key, out let value) { value } else { nil })
+        internal func IsKey(name string) bool -> Array.IndexOf(names, name) >= 0
+
+        internal func CaptureConfirmed(read Func[string, string?]) Dictionary[string, string?]? {
+            let values = Dictionary[string, string?](StringComparer.Ordinal)
+            for attempt in 0 ... 3 {
+                for name in names { values[name] = read(name) }
+                // Confirm in reverse order so a change of spelling cannot look like removal.
+                var stable = true
+                for var i = names.Length - 1; i >= 0; i-- {
+                    let name = names[i]
+                    if !string.Equals(values[name], read(name), StringComparison.Ordinal) { stable = false }
+                }
+                if stable { return values }
+            }
+            return nil
         }
 
-        private func IsProxyKey(name string) bool ->
-            name is "http_proxy" or "HTTP_PROXY" or "https_proxy" or "HTTPS_PROXY" or "no_proxy" or "NO_PROXY"
+        internal func FromConfirmed(values IReadOnlyDictionary[string, string?]?) FetchProxyEnvironment ->
+            if values == nil { FetchProxyEnvironment(nil, nil, nil, Unstable: true) }
+            else { Capture(key -> values[key]) }
 
         private func Pick(read Func[string, string?], lower string, upper string) string? {
             let value = read(lower)
@@ -40,6 +53,9 @@ internal shared class FetchProxy {
                          resolve Func[FetchProxyContext, CancellationToken, ValueTask[FetchProxyRoute?]]?,
                          cancellation CancellationToken) ValueTask[Uri?] {
         if NetworkAdmission.IsLoopback(NetworkAdmission.Normalize(context.Target.IdnHost)) { return nil }
+        if context.Environment.Unstable {
+            throw FetchProxyConfigurationException("Proxy environment changed during capture.")
+        }
         if resolve != nil {
             if let route = await resolve(context, cancellation).ConfigureAwait(false) { return route.Proxy }
         }

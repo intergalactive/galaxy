@@ -45,8 +45,10 @@ internal shared class WrapperStartupEnvironment {
         }
 
         try {
-            for name in remove { write(name, nil) }
-            for entry in values { write(entry.Key, entry.Value) }
+            lock OperationalKnobEnvironment.ProxyConfigurationGate {
+                for name in remove { write(name, nil) }
+                for entry in values { write(entry.Key, entry.Value) }
+            }
         } catch (Exception) {
             return (StartupEnvironmentFailure.Rejected, nil)
         }

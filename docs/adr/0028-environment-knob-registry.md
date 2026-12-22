@@ -102,8 +102,9 @@ may make the single-name `Environment.GetEnvironmentVariable` call. Only the
 token take may call `Environment.SetEnvironmentVariable` or the native
 `getenv` and `unsetenv` imports. The registry's private source is the sole
 operational caller of the backend. Bulk reads, expansion, and OS special folders
-are forbidden, except for the one embedded environment snapshot approved in
-[ADR-0051](0051-embedded-host-start.md). ADR-0019's opaque containment snapshots
+are forbidden. [ADR-0084](0084-explicit-session-provider-context.md) removed the
+embedded bulk-read exception and the parameterless redaction refresh.
+ADR-0019's opaque containment snapshots
 and narrowly allowed subprocess handoff sites are unchanged. Calls, method
 pointers (including delegate captures), and method tokens are checked.
 Negative fixtures exercise direct calls, overloads, delegates, lambdas, and a

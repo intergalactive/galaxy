@@ -287,6 +287,25 @@ public class ProviderDispatchTests {
         Assert.False(disabled.TryGetProperty("reasoning_effort", out _))
     }
 
+    @Theory
+    @InlineData(nil, "medium", false)
+    @InlineData("max", "xhigh", true)
+    public func GenerationPassesResolvedReasoningToWireConverter(effort string?, expectedEffort string, concise bool) {
+        using let fetch = FixtureFetch(CaptureHandler())
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        let converter = RecordingConverter()
+        using let turn = fetch.CreateProviderTurn(registry, key, "fixture/gpt-5.2", "gpt-5.2", "gpt-5.2", 42.0,
+            _ -> converter, userAgent: fixtureAgent)
+        let summary ReasoningSummary? = if concise { ReasoningSummary.Concise } else { nil }
+        let _ = turn.PrepareAttempt(JsonElement.Parse("{}"), nil, nil, nil, ProviderAttemptMode.Generation,
+            nil, false, ReasoningPolicy.ParseEffort(effort), summary)
+
+        let options = Assert.Single(converter.RequestOptions)
+        Assert.Equal(ReasoningPolicy.ParseEffort(expectedEffort), options.ReasoningEffort)
+        Assert.Equal(if concise { ReasoningSummary.Concise } else { ReasoningSummary.Detailed }, options.Summary)
+    }
+
     @Fact
     public func ChatCannotSelectBufferedCacheKeepAliveMode() {
         let handler = CaptureHandler()
@@ -422,14 +441,20 @@ public class ProviderDispatchTests {
 
     private func Turn(fetch EngineFetch, registry ProviderRegistry, key ProviderKey, agent ProviderUserAgent,
                       model string = "fixture") ProviderTurn ->
-        fetch.CreateProviderTurn(registry, key, "fixture/" + model, model, model, 42.0, _ -> TestConverter(), userAgent: agent)
+        fetch.CreateProviderTurn(registry, key, "fixture/" + model, model, model, 42.0, _ -> RecordingConverter(), userAgent: agent)
 
     private func FixtureFetch(handler CaptureHandler) EngineFetch ->
         EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
             buildClient: _ -> HttpMessageInvoker(handler))
 
-    private sealed class TestConverter : IProviderConverter {
-        public func ToWireRequest(canonicalRequest JsonElement, options ProviderWireOptions) JsonElement -> canonicalRequest
+    private sealed class RecordingConverter : IProviderConverter {
+        internal let RequestOptions List[ProviderWireOptions] = List[ProviderWireOptions]()
+
+        public func ToWireRequest(canonicalRequest JsonElement, options ProviderWireOptions) JsonElement {
+            RequestOptions.Add(options)
+            return canonicalRequest
+        }
+
         public func FromWireResponse(wireResponse JsonElement) CanonicalCompletion -> throw NotSupportedException()
     }
 

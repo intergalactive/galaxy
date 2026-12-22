@@ -253,21 +253,26 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             }
         } finally {
             using let independent = LockOwnerScope.ResetForIndependentWork()
-            drained.SetResult(FinishCloseAsync(Route!!, completion))
+            let route = Route!!
+            let pending = if Provider == nil { FinishCloseAsync(route, completion) }
+                          else { FinishCloseWithProviderAsync(route, completion, Provider) }
+            drained.SetResult(pending)
         }
     }
 
+    private async func FinishCloseWithProviderAsync(route SessionRoute, completion Task,
+                                                     provider ProviderConfiguration) Task {
+        using let held = provider
+        await FinishCloseAsync(route, completion).ConfigureAwait(false)
+    }
+
     private async func FinishCloseAsync(route SessionRoute, completion Task) Task {
+        await completion.ConfigureAwait(false)
+        await route.Lifetime.RetireWhenIdleAsync(CancellationToken.None).ConfigureAwait(false)
         try {
-            await completion.ConfigureAwait(false)
-            await route.Lifetime.RetireWhenIdleAsync(CancellationToken.None).ConfigureAwait(false)
-            try {
-                await route.Events.DrainAsync().ConfigureAwait(false)
-            } finally {
-                Engine.Routes.CompleteDisposal(route.Key)
-            }
+            await route.Events.DrainAsync().ConfigureAwait(false)
         } finally {
-            Provider?.Dispose()
+            Engine.Routes.CompleteDisposal(route.Key)
         }
     }
 }

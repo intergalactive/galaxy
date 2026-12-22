@@ -2,6 +2,29 @@
   "$schema": "https://json-schema.org/draft/2019-09/schema",
   "title": "Galaxy session events",
   "description": "Shared session event envelopes and known lifecycle and diagnostic payloads.",
+  "events": {
+    "session.run_started": {
+      "visibility": "internal",
+      "type": "object",
+      "description": "Durable receipt that a run began.",
+      "required": ["originatingMessageId", "interactionId", "kind"],
+      "properties": {
+        "originatingMessageId": { "type": "string" },
+        "interactionId": { "type": "string" },
+        "kind": { "type": "string", "enum": ["message", "messages", "notification", "continuation", "resume_pending", "recovery"] }
+      }
+    },
+    "session.run_ended": {
+      "visibility": "internal",
+      "type": "object",
+      "description": "Durable receipt that a run ended.",
+      "required": ["originatingMessageId", "outcome"],
+      "properties": {
+        "originatingMessageId": { "type": "string" },
+        "outcome": { "type": "string", "enum": ["completed", "aborted", "failed", "halted", "interrupted", "closed"] }
+      }
+    }
+  },
   "definitions": {
     "SessionEvent": {
       "description": "Known lifecycle and diagnostic session records. Readers classify additional event types separately.",

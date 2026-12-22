@@ -285,17 +285,22 @@ public class EventPublicationTests {
         })
         try {
             let data = JsonElement.Parse("{\"infoType\":\"test\",\"message\":\"chunk\"}")
-            let _ = await core.EmitAsync(key.Id, "session.info", data, true, nil, CancellationToken.None)
+            let _ = await core.EmitAsync(key.Id, "session.info", data, false, nil, CancellationToken.None)
             await entered.Task.WaitAsync(timeout)
-            let _ = await core.EmitAsync(key.Id, "session.info", data, true, nil, CancellationToken.None)
+            let receipt = await core.EmitAsync(key.Id, "session.run_ended",
+                JsonElement.Parse("{\"originatingMessageId\":\"message\",\"outcome\":\"completed\"}"), nil, nil, CancellationToken.None)
+            let next = await core.EmitAsync(key.Id, "session.info", data, false, nil, CancellationToken.None)
             await core.DrainAsync().WaitAsync(timeout)
             Assert.Equal(1L, Assert.Single(seen))
+            Assert.Equal("session.run_ended", core.Read(nil, 3)[1].Type)
+            Assert.DoesNotContain(core.ReadPublicHistory(), event -> event.Id == receipt.Id)
+            Assert.Equal(next.Id, core.ReadPublicHistory()[1].Id)
         } finally {
             core.Dispose()
             let _ = release.TrySetResult()
             await worker.Completion.WaitAsync(timeout)
         }
-        Assert.Equal[int64]([]int64{1L, 2L}, seen)
+        Assert.Equal[int64]([]int64{1L, 3L}, seen)
     }
 
     private func ReadSequences(subscription EventSubscription) List[int64] {

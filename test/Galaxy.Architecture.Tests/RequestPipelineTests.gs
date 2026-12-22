@@ -1201,12 +1201,15 @@ public class RequestPipelineTests {
             })
         })
         using let connection = engine.OpenConnection()
-        await using let host = WireHost(connection, budget: RetainedBytesBudget(9000L))
+        // A reply can reach the peer before its request's byte lease is returned.
+        // Allow all four small frames to overlap, but not a large frame plus the held request.
+        let smallCharge = int64(Limits.RetainedRequestOverheadBytes + 128)
+        await using let host = WireHost(connection, budget: RetainedBytesBudget(4L * smallCharge))
         await host.SendAsync(RequestBody("10", method, "{\"hold\":true}"))
         await started.Task.WaitAsync(HangLimit)
         await host.SendAsync(RequestBody("1e1", method, "{\"hold\":false}"))
         Error(await host.ReadAsync(), "1e1", -32600, "Duplicate in-flight request id")
-        let padding = String('x', 1000)
+        let padding = String('x', 3 * Limits.RetainedRequestOverheadBytes)
         let oversized = "{\"hold\":false,\"padding\":\"$padding\"}"
         await host.SendAsync(RequestBody("\"10\"", method, oversized))
         Error(await host.ReadAsync(), "\"10\"", -32603, "over its retained-request byte budget")
@@ -1214,12 +1217,16 @@ public class RequestPipelineTests {
         Error(await host.ReadAsync(), "10.0", -32600, "Duplicate in-flight request id")
         await host.SendAsync(RequestBody("\"10\"", method, "{\"hold\":false}"))
         let reused = await host.ReadAsync()
-        Assert.Equal("10", reused.GetProperty("id").GetString())
-        Assert.False(reused.GetProperty("result").GetProperty("hold").GetBoolean())
+        Assert.Equal("\"10\"", reused.GetProperty("id").GetRawText())
+        Assert.True(reused.TryGetProperty("result", out let reusedResult), reused.GetRawText())
+        Assert.False(reusedResult.GetProperty("hold").GetBoolean())
         release.SetResult()
         Assert.Equal(10, (await host.ReadAsync()).GetProperty("id").GetInt32())
         await host.SendAsync(RequestBody("10", method, "{\"hold\":false}"))
-        Assert.False((await host.ReadAsync()).GetProperty("result").GetProperty("hold").GetBoolean())
+        let numericReuse = await host.ReadAsync()
+        Assert.Equal("10", numericReuse.GetProperty("id").GetRawText())
+        Assert.True(numericReuse.TryGetProperty("result", out let numericResult), numericReuse.GetRawText())
+        Assert.False(numericResult.GetProperty("hold").GetBoolean())
     }
 
     @Theory

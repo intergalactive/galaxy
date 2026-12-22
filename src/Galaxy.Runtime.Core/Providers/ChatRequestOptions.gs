@@ -59,14 +59,16 @@ internal class ChatRequestOptions {
             return i > 1 && (i == model.Length || model[i] == '-')
         }
 
-        internal func FinalizeWireBody(wire JsonElement, behaviorId string, thinkingOffServer string? = nil) JsonElement {
+        internal func FinalizeWireBody(wire JsonElement, behaviorId string, thinkingOff bool, serverKind string?) JsonElement {
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer)
             let oSeries = IsOSeries(behaviorId)
             let explicitLimit = wire.TryGetProperty("max_completion_tokens", out _)
+            let thinkingOffServer = if thinkingOff { serverKind } else { nil }
             writer.WriteStartObject()
             for property in wire.EnumerateObject() {
-                if property.NameEquals("reasoning_effort") ||
+                if (property.NameEquals("reasoning_effort") && (thinkingOff ||
+                    (property.Value.ValueKind == JsonValueKind.String && property.Value.ValueEquals("none")))) ||
                     (thinkingOffServer == "ollama" && property.NameEquals("think")) ||
                     (thinkingOffServer == "llama-server" && property.NameEquals("chat_template_kwargs")) { continue }
                 if oSeries && property.NameEquals("temperature") && property.Value.ValueKind == JsonValueKind.Number &&

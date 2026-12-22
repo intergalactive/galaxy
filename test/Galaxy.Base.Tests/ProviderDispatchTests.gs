@@ -274,6 +274,20 @@ public class ProviderDispatchTests {
     }
 
     @Fact
+    public func ChatFinalizationPreservesPositiveWireEffort() {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        using let turn = Turn(fetch, registry, key, fixtureAgent, "gpt-5.2")
+        let request = JsonElement.Parse("{\"reasoning_effort\":\"low\"}")
+        let body = JsonElement.Parse(turn.SerializeRequest(request, nil, false, effort: CatalogEffort.Low))
+        Assert.Equal("low", body.GetProperty("reasoning_effort").GetString())
+        let disabled = JsonElement.Parse(turn.SerializeRequest(request, nil, false, effort: CatalogEffort.None))
+        Assert.False(disabled.TryGetProperty("reasoning_effort", out _))
+    }
+
+    @Fact
     public func ChatCannotSelectBufferedCacheKeepAliveMode() {
         let handler = CaptureHandler()
         using let fetch = FixtureFetch(handler)

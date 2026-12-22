@@ -102,8 +102,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
             if disablesThinking { nil } else { resolved }, reasoning.ResolveSummary(summary),
             if anthropic { reasoning.Anthropic } else { nil }))
         return if chat {
-                   ChatRequestOptions.FinalizeWireBody(wire, Model.BehaviorId,
-                       if disablesThinking { provider.Configuration.ServerKind } else { nil })
+                   ChatRequestOptions.FinalizeWireBody(wire, Model.BehaviorId, disablesThinking, provider.Configuration.ServerKind)
                } else if anthropic && disablesThinking {
                    ReasoningRequestOptions.DisableAnthropicThinking(wire)
                } else { ResponsesRequestOptions.Apply(wire, Route.ClientKind, Policy.Capabilities, verbosity, hostedWebSearch) }

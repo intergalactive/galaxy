@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Runtime.Core
+import Galaxy.Base.Configuration
 import System
 import System.Text.Json
 
@@ -15,7 +16,6 @@ internal data class AnthropicThinkingPolicy(
     internal func IsInterruption(text string) bool -> DisplayUpdates && text == InterruptionSentinel
 
     shared {
-        internal const DisplayUpdatesFlag string = "THINKING_DISPLAY_UPDATES"
         internal const InterruptionSentinel string = "This part of the response was interrupted before it finished."
 
         internal func Resolve(id string, declaration JsonElement, updates ModelUpdateEncoding,
@@ -37,7 +37,8 @@ internal data class AnthropicThinkingPolicy(
                 else if (family == "claude-opus" && opusOrSonnet55) || haiku55 { CatalogEffort.Medium }
                 else { CatalogEffort.High }
             return AnthropicThinkingPolicy(Normalize(StaticAdaptive(id, version, opusOrSonnet55, haiku55), declaration),
-                binding, progress && flags?.IsEnabled(DisplayUpdatesFlag) == true, native, haiku45, haiku45)
+                binding, progress && flags?.IsEnabled(EnvironmentKnobRegistry.ThinkingDisplayUpdatesName) == true,
+                native, haiku45, haiku45)
         }
 
         internal func Normalize(fallback AdaptiveThinking, declaration JsonElement) AdaptiveThinking ->

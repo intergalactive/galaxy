@@ -28,7 +28,8 @@ belong to the same event, but serve different readers.
   rendered tagged-file line on its attachment and record native document
   negotiation separately. Live projection rejects an exact, standalone
   attachment suffix derived from the effective prompt's structured
-  attachments; replay replaces that suffix with its own rendered block.
+  attachments, even if it is followed by whitespace; replay replaces that
+  suffix with its own rendered block.
   Inline markup remains prompt text. The reducer never reads a path. When
   no frozen information exists, only a recorded path is available as fallback.
 - Persist arguments as JSON values for function calls and strings for custom

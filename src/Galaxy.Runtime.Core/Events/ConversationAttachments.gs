@@ -85,7 +85,8 @@ internal class ConversationAttachments {
 
         private func UnrenderedPrompt(prompt string, rendered string, tagged string, rejectRenderedAttachments bool) string {
             // Match only the block derived from these attachments, as a standalone suffix.
-            let start = RenderedSuffix(prompt, rendered) ?? RenderedSuffix(prompt, tagged)
+            let trimmed = prompt.TrimEnd()
+            let start = RenderedSuffix(trimmed, rendered) ?? RenderedSuffix(trimmed, tagged)
             if start == nil { return prompt }
             if rejectRenderedAttachments {
                 throw EventEmissionException("Effective prompt must not already end with its rendered tagged-files block.")

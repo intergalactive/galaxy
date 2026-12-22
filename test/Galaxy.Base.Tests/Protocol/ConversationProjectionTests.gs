@@ -174,6 +174,25 @@ public class ConversationProjectionTests {
     }
 
     @Theory
+    @InlineData("\\n")
+    @InlineData("\\r\\n")
+    @InlineData("  ")
+    public async func TrailingWhitespaceDoesNotHidePreRenderedTaggedFiles(suffix string) Task {
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let baked = "model\\n\\n\\n\\n<tagged_files>\\n* a.txt (1 line)\\n</tagged_files>$suffix"
+        let data = "{\"content\":\"$baked\",\"attachments\":[{\"type\":\"file\",\"path\":\"a.txt\",\"taggedFilesEntry\":\"* a.txt (1 line)\"}]}"
+        let error = await Assert.ThrowsAsync[EventEmissionException](async () -> {
+            let _ = await Emit(core, key, "user.message", data)
+        })
+        Assert.Contains("rendered tagged-files block", error.Message)
+        let replay = Apply(ConversationProjection.Empty, "user.message", data)
+        Assert.Equal("model\n\n\n\n<tagged_files>\n* a.txt (1 line)\n</tagged_files>",
+            Assert.IsType[TextContent](Assert.Single(replay.ChatMessages).Content).Value)
+    }
+
+    @Theory
     @InlineData(true)
     @InlineData(false)
     public async func PreRenderedAttachmentFallbackFailsBeforeBatchCommit(frozen bool) Task {

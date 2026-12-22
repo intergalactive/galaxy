@@ -15,6 +15,36 @@ import System.Threading
 import Xunit
 
 public class SettingsLayerTests {
+    @Fact
+    public func ModelFamilyComesOnlyFromLaunchOrConfiguration() {
+        let family = JsonElement.Parse("{\"service\":{\"agent\":{\"modelFamily\":\"gpt-6.1-sol\"}}}")
+        let injected = JsonElement.Parse("{\"service\":{\"agent\":{\"modelFamily\":\"kimi-k3\"}}}")
+        let projection = SettingsProjection("", SettingsRegistry.Product, "user")
+        let settings = SettingsResolution(projection.ReadObject(family), nil, LaunchConfiguration(), value -> value)
+        Assert.Equal("gpt-6.1-sol", settings.Resolve(options: injected, clientManaged: injected).ModelFamily)
+        let empty = SettingsResolution(projection.Read(nil), nil, LaunchConfiguration(), value -> value)
+        Assert.Null(empty.Resolve(options: injected, clientManaged: injected).ModelFamily)
+        let machineOnly = SettingsResolution(projection.Read(nil), injected, LaunchConfiguration(), value -> value)
+        Assert.Null(machineOnly.Resolve().ModelFamily)
+        let isolated = JsonElement.Parse("{\"service\":{\"agent\":{\"modelFamily\":\"\\uD800\"}}}")
+        let isolatedSource = SettingsResolution(projection.ReadObject(isolated), nil, LaunchConfiguration(), value -> value)
+        Assert.Equal(0xD800, int32(isolatedSource.Resolve().ModelFamily!![0]))
+        using let dir = TestTempDirectory()
+        let reader = RecordingReader()
+        reader.Set(".galaxy/settings.json", injected.GetRawText())
+        let repo = RepositorySettingsResolver.Resolve(dir.Path, true, true, reader.ReadSettings)
+        let resolved = settings.Resolve(repo)
+        Assert.Equal("gpt-6.1-sol", resolved.ModelFamily)
+        let problem = Assert.Single(resolved.Problems)
+        Assert.Equal(ConfigurationProblemCodes.UnsupportedRepoKey, problem.Code)
+        Assert.Equal("service", problem.Key)
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        let (launch, error, _) = LaunchArguments.Parse([]string{"--data-dir", data, "--model-family", "claude-opus-5.5"})
+        Assert.Null(error)
+        let cli = SettingsResolution(projection.ReadObject(family), nil, launch!!, value -> value)
+        Assert.Equal("claude-opus-5.5", cli.Resolve(options: injected).ModelFamily)
+    }
+
     @Theory
     @InlineData(0, true)
     @InlineData(1, false)

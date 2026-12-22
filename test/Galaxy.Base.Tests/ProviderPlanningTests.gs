@@ -13,28 +13,34 @@ import Xunit
 
 public class ProviderPlanningTests {
     @Theory
-    @InlineData(nil, nil, nil, "OpenAi", "chat", "/chat/completions")
-    @InlineData("openai", "completions", "http", "OpenAi", "chat", "/chat/completions")
-    @InlineData("openai", "responses", "http", "OpenAi", "responses", "/responses")
-    @InlineData("openai", "responses", "websockets", "OpenAi", "websocket_responses", "/responses")
-    @InlineData("azure", nil, "http", "AzureOpenAi", "chat", "/chat/completions")
-    @InlineData("azure", "responses", "http", "AzureOpenAi", "responses", "/responses")
-    @InlineData("anthropic", nil, "http", "Anthropic", "anthropic", "/v1/messages")
-    @InlineData("anthropic", "responses", nil, "Anthropic", "anthropic", "/v1/messages")
-    @InlineData("anthropic-bedrock", "completions", "http", "AnthropicBedrock", "anthropic", "/v1/messages")
-    @InlineData("anthropic-vertex", "responses", "http", "AnthropicVertex", "anthropic", "/publishers/anthropic/models/{model}:streamRawPredict")
-    @InlineData("google", nil, "http", "Google", "interactions", "/interactions")
-    @InlineData("google-vertex", "responses", "http", "GoogleVertex", "interactions", "/interactions")
-    @InlineData("openrouter", nil, "http", "OpenRouter", "chat", "/chat/completions")
-    @InlineData("openrouter", "responses", "http", "OpenRouter", "responses", "/responses")
-    @InlineData("openrouter", "messages", "http", "OpenRouter", "anthropic", "/messages")
-    @InlineData("local_model", "responses", "http", "LocalModel", "chat", "/chat/completions")
-    @InlineData("claude-agent", nil, nil, "ClaudeAgent", nil, nil)
-    @InlineData("github-copilot", nil, nil, "GitHubCopilot", nil, nil)
+    @InlineData(nil, nil, nil, "OpenAi", "chat", "/chat/completions", nil)
+    @InlineData("openai", "completions", "http", "OpenAi", "chat", "/chat/completions", nil)
+    @InlineData("openai", "responses", "http", "OpenAi", "responses", "/responses", nil)
+    @InlineData("openai", "responses", "websockets", "OpenAi", "websocket_responses", "/responses", nil)
+    @InlineData("openai", "responses", "websockets", "OpenAi", "responses", "/responses", "gpt-5-mini")
+    @InlineData("openai", "responses", "websockets", "OpenAi", "websocket_responses", "/responses", "gpt-6.1-sol")
+    @InlineData("azure", nil, "http", "AzureOpenAi", "chat", "/chat/completions", nil)
+    @InlineData("azure", "responses", "http", "AzureOpenAi", "responses", "/responses", nil)
+    @InlineData("anthropic", nil, "http", "Anthropic", "anthropic", "/v1/messages", nil)
+    @InlineData("anthropic", "responses", nil, "Anthropic", "anthropic", "/v1/messages", nil)
+    @InlineData("anthropic-bedrock", "completions", "http", "AnthropicBedrock", "anthropic", "/v1/messages", nil)
+    @InlineData("anthropic-vertex", "responses", "http", "AnthropicVertex", "anthropic", "/publishers/anthropic/models/{model}:streamRawPredict", nil)
+    @InlineData("google", nil, "http", "Google", "interactions", "/interactions", nil)
+    @InlineData("google-vertex", "responses", "http", "GoogleVertex", "interactions", "/interactions", nil)
+    @InlineData("openrouter", nil, "http", "OpenRouter", "chat", "/chat/completions", nil)
+    @InlineData("openrouter", "responses", "http", "OpenRouter", "responses", "/responses", nil)
+    @InlineData("openrouter", "messages", "http", "OpenRouter", "anthropic", "/messages", nil)
+    @InlineData("local_model", "responses", "http", "LocalModel", "chat", "/chat/completions", nil)
+    @InlineData("claude-agent", nil, nil, "ClaudeAgent", nil, nil, nil)
+    @InlineData("github-copilot", nil, nil, "GitHubCopilot", nil, nil, nil)
     public func BindingSelectsClientAndEndpoint(type string?, wire string?, transport string?, kind string,
-                                               client string?, path string?) {
+                                               client string?, path string?, modelSlot string?) {
         let binding = ProviderPlanning.Bind(type, wire, transport, _ -> {})
-        let route = ProviderPlanning.Route(binding)
+        let capabilities = if let id = modelSlot {
+            let policy = ModelPolicyCatalog.BuiltIn.Build(id)
+            ModelClientCapabilities.Derive(id, ConfigurationSlot(ConfigurationSlotKind.ModelEntry, id), nil, policy, policy)
+        } else { nil }
+        let route = ProviderPlanning.Route(binding, capabilities)
         Assert.Equal(kind, binding.Kind.ToString())
         Assert.Equal(client, route.ClientKind)
         Assert.Equal(path, route.EndpointPath)
@@ -98,15 +104,17 @@ public class ProviderPlanningTests {
     }
 
     @Theory
-    @InlineData(42.0, 42.0, "{\"model\":\"fixture\",\"max_tokens\":42}")
-    @InlineData(0.0, 0.0, "{\"model\":\"fixture\"}")
-    @InlineData(float64.PositiveInfinity, nil, "{\"model\":\"fixture\"}")
-    public func SerializesPlannedOutputTokenLimit(limit float64, expectedLimit float64?, expected string) {
+    @InlineData("fixture", 42.0, 42.0, "{\"model\":\"fixture\",\"max_tokens\":42}")
+    @InlineData("fixture", 0.0, 0.0, "{\"model\":\"fixture\"}")
+    @InlineData("fixture", float64.PositiveInfinity, nil, "{\"model\":\"fixture\"}")
+    @InlineData("claude-opus-5.5", nil, 48000.0, "{\"model\":\"fixture\",\"max_tokens\":48000}")
+    @InlineData("claude-opus-5.5", 42.0, 42.0, "{\"model\":\"fixture\",\"max_tokens\":42}")
+    public func SerializesPlannedOutputTokenLimit(id string, limit float64?, expectedLimit float64?, expected string) {
         using let config = ProviderConfiguration.Validate(ProviderConfig{}, RedactionFilter(TimeProvider.System), _ -> {})
         using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
         let key = ProviderKey("provider", config.Binding.Kind)
         using let providers = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, config)})
-        using let turn = fetch.CreateProviderTurn(providers, key, "provider/fixture", "fixture", "fixture", limit, CreateChat)
+        using let turn = fetch.CreateProviderTurn(providers, key, "provider/" + id, id, id, limit, CreateChat)
         let request = JsonElement.Parse("{\"model\":\"fixture\",\"max_tokens\":100}")
         Assert.Equal(expectedLimit, turn.MaxOutputTokens)
         Assert.Equal(expected, JsonElement.Parse(turn.SerializeRequest(request)).GetRawText())
@@ -123,6 +131,23 @@ public class ProviderPlanningTests {
             _ -> TestWireConverter(wire))
         Assert.Equal("{\"max_tokens\":128,\"temperature\":1}",
             Encoding.UTF8.GetString(turn.SerializeRequest(JsonElement.Parse("{}"))))
+    }
+
+    @Theory
+    @InlineData("claude-opus-5.5", 48000.0, nil)
+    @InlineData("claude-opus-5-5", 48000.0, nil)
+    @InlineData("claude-haiku-4.5", nil, 1024)
+    public func AnthropicTurnPassesOnlyItsTypedPolicyOptions(id string, limit float64?, thinkingBudget int32?) {
+        let config = ProviderConfig{Type: ProviderConfigType("anthropic")}
+        using let binding = ProviderConfiguration.Validate(config, RedactionFilter(TimeProvider.System), _ -> {})
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
+        let key = ProviderKey("provider", binding.Binding.Kind)
+        using let providers = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, binding)})
+        using let turn = fetch.CreateProviderTurn(providers, key, "provider/" + id, id, id, nil,
+            _ -> TestWireConverter("{}", limit, thinkingBudget))
+        Assert.Equal("anthropic", turn.Route.ClientKind)
+        Assert.Equal("{}", Encoding.UTF8.GetString(turn.SerializeRequest(JsonElement.Parse("{}"))))
+        let _ = turn.PrepareAttempt(JsonElement.Parse("{}"))
     }
 
     @Fact
@@ -159,13 +184,14 @@ public class ProviderPlanningTests {
         if kind == "chat" { TestChatConverter() } else { nil }
 
     private sealed class TestChatConverter : IProviderConverter {
-        public func ToWireRequest(canonicalRequest JsonElement, maxOutputTokens float64?) JsonElement -> canonicalRequest
+        public func ToWireRequest(canonicalRequest JsonElement, options ProviderWireOptions) JsonElement -> canonicalRequest
         public func FromWireResponse(wireResponse JsonElement) CanonicalCompletion -> throw NotSupportedException()
     }
 
-    private sealed class TestWireConverter(wire string) : IProviderConverter {
-        public func ToWireRequest(canonicalRequest JsonElement, maxOutputTokens float64?) JsonElement {
-            Assert.Equal[float64?](42.0, maxOutputTokens)
+    private sealed class TestWireConverter(wire string, maxOutputTokens float64? = 42.0, thinkingBudget int32? = nil) : IProviderConverter {
+        public func ToWireRequest(canonicalRequest JsonElement, options ProviderWireOptions) JsonElement {
+            Assert.Equal(maxOutputTokens, options.MaxOutputTokens)
+            Assert.Equal(thinkingBudget, options.AnthropicThinkingBudget)
             return JsonElement.Parse(wire)
         }
         public func FromWireResponse(wireResponse JsonElement) CanonicalCompletion -> throw NotSupportedException()

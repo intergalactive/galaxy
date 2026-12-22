@@ -25,13 +25,19 @@ internal class EnvironmentSnapshot {
             for name in names {
                 let key = CanonicalKey(name, windows)
                 if !visited.Add(key) { continue }
-                if overrides.TryGetValue(key, out let value) {
-                    if Valid(value) { entries.Add(key, value) }
-                } else if let inherited = ReadInherited(name, read, windows) {
-                    entries.Add(key, inherited)
+                if let value = ReadEffective(name, read, overrides, windows) {
+                    entries.Add(key, value)
                 }
             }
             return EnvironmentSnapshot(entries, windows)
+        }
+
+        internal func ReadEffective(name string, read Func[string, string?],
+                                    overrides IReadOnlyDictionary[string, string], windows bool) string? {
+            if overrides.TryGetValue(CanonicalKey(name, windows), out let value) {
+                return if Valid(value) { value } else { nil }
+            }
+            return ReadInherited(name, read, windows)
         }
 
         internal func ReadInherited(name string, read Func[string, string?], windows bool) string? {

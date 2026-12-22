@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core
 
 import Galaxy.Base.Configuration
 import System
+import System.Collections.Generic
 import System.Threading
 import System.Threading.Tasks
 
@@ -19,24 +20,26 @@ internal data class FetchProxyEnvironment(HttpProxy string?, HttpsProxy string?,
             FetchProxyEnvironment(Pick(read, "http_proxy", "HTTP_PROXY"),
                 Pick(read, "https_proxy", "HTTPS_PROXY"), Pick(read, "no_proxy", "NO_PROXY"))
 
-        internal func CaptureLive(read Func[string, string?]) FetchProxyEnvironment {
-            let values = [names.Length]string?
+        internal func IsKey(name string) bool -> Array.IndexOf(names, name) >= 0
+
+        internal func CaptureConfirmed(read Func[string, string?]) Dictionary[string, string?]? {
+            let values = Dictionary[string, string?](StringComparer.Ordinal)
             for attempt in 0 ... 3 {
-                for i in 0 ... names.Length { values[i] = read(names[i]) }
+                for name in names { values[name] = read(name) }
                 // Confirm in reverse order so a change of spelling cannot look like removal.
                 var stable = true
                 for var i = names.Length - 1; i >= 0; i-- {
-                    if !string.Equals(values[i], read(names[i]), StringComparison.Ordinal) { stable = false }
+                    let name = names[i]
+                    if !string.Equals(values[name], read(name), StringComparison.Ordinal) { stable = false }
                 }
-                if stable {
-                    return FetchProxyEnvironment(Prefer(values[0], values[1]), Prefer(values[2], values[3]),
-                        Prefer(values[4], values[5]))
-                }
+                if stable { return values }
             }
-            return FetchProxyEnvironment(nil, nil, nil, Unstable: true)
+            return nil
         }
 
-        private func Prefer(lower string?, upper string?) string? -> if string.IsNullOrWhiteSpace(lower) { upper } else { lower }
+        internal func FromConfirmed(values IReadOnlyDictionary[string, string?]?) FetchProxyEnvironment ->
+            if values == nil { FetchProxyEnvironment(nil, nil, nil, Unstable: true) }
+            else { Capture(key -> values[key]) }
 
         private func Pick(read Func[string, string?], lower string, upper string) string? {
             let value = read(lower)

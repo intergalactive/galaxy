@@ -7,12 +7,14 @@ import Galaxy.Base.Strings
 import Galaxy.Base.Tests.Protocol
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
 import System
 import System.Collections.Concurrent
 import System.Collections.Generic
 import System.IO
 import System.Linq
+import System.Net.Http
 import System.Runtime.InteropServices
 import System.Security.Cryptography
 import System.Text
@@ -70,6 +72,44 @@ public class EmbeddedHostStartTests {
             let _ = await FetchProxy.SelectAsync(remote, nil, CancellationToken.None)
         })
         Assert.Contains("HTTPS_PROXY", failure.Message)
+    }
+
+    @OsFact(TestOs.Unix, "Uses case-sensitive Unix environment names.")
+    public async func EmbeddedStartupConfirmsProxyAliasesAndFreezesTheirRouting() Task {
+        using let temp = TestTempDirectory("embedded-proxy-handoff")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let values = Dictionary[string, string?](StringComparer.Ordinal)
+        values["HTTPS_PROXY"] = "http://inherited.invalid"
+        let knobs = EnvironmentKnobRegistry(ObservedEnvironment((name string) -> {
+            let value = if values.TryGetValue(name, out let current) { current } else { nil }
+            if name == "https_proxy" && value == nil && values.Remove("HTTPS_PROXY") {
+                values[name] = "http://inherited.invalid"
+            }
+            return value
+        }), TimeProvider.System)
+        let process = NewProcess()
+        using let errors = StringWriter()
+        let id = await Start(process, []string{"--data-dir=$data"}, errors, knobs: knobs)
+        Assert.NotEqual(0U, id)
+        await using let engine = process.FindServer(id)!!
+        Assert.True(engine.Environment.Value.TryGet("https_proxy", out let captured))
+        Assert.Equal("http://inherited.invalid", captured)
+        let _ = values.Remove("https_proxy")
+        let client = engine.Fetch.CreateProviderClient()
+        let failure = await Assert.ThrowsAsync[ProviderHttpConfigurationException](async () -> {
+            using let _ = await client.OpenAsync(Uri("https://example.invalid"), HttpMethod.Get,
+                Array.Empty[FetchHeader](), nil, CancellationToken.None)
+        })
+        Assert.Contains("HTTPS_PROXY", failure.Message)
+
+        values["https_proxy"] = "http://inherited.invalid"
+        let overrideId = await Start(process, []string{"--data-dir=$data"}, errors, knobs: knobs,
+            env: Utf8("{\"https_proxy\":\"http://override.invalid\"}"))
+        Assert.NotEqual(0U, overrideId)
+        await using let overridden = process.FindServer(overrideId)!!
+        Assert.True(overridden.Environment.Value.TryGet("https_proxy", out let explicitProxy))
+        Assert.Equal("http://override.invalid", explicitProxy)
+        Assert.NotEqual(client.NetworkingId, overridden.Fetch.CreateProviderClient().NetworkingId)
     }
 
     @Fact

@@ -22,13 +22,22 @@ internal sealed class FetchStartupEnvironment(environment EnvironmentSnapshot?, 
             EnvironmentKnobRegistry.NativeHttpTimeoutName, EnvironmentKnobRegistry.LlmResponseMaxBytesName, "TERM_PROGRAM"}
 
         internal func Capture(registry EnvironmentKnobRegistry, overrides IReadOnlyDictionary[string, string],
-                              windows bool) EnvironmentSnapshot ->
-            EnvironmentSnapshot.Capture(names, key -> ReadRegistered(registry, key), overrides, windows)
+                              windows bool) (EnvironmentSnapshot, FetchProxyEnvironment) {
+            var proxyValues Dictionary[string, string?]?
+            lock OperationalKnobEnvironment.ProxyConfigurationGate {
+                proxyValues = FetchProxyEnvironment.CaptureConfirmed(
+                    key -> EnvironmentSnapshot.ReadEffective(key, registry.ReadFetchEnvironment, overrides, windows))
+            }
+            let snapshot = EnvironmentSnapshot.Capture(names, key ->
+                if FetchProxyEnvironment.IsKey(key) { if proxyValues == nil { nil } else { proxyValues[key] } }
+                else { ReadRegistered(registry, key) }, overrides, windows)
+            return (snapshot, FetchProxyEnvironment.FromConfirmed(proxyValues))
+        }
 
         internal func CaptureLiveProxy(registry EnvironmentKnobRegistry, windows bool) FetchProxyEnvironment {
             lock OperationalKnobEnvironment.ProxyConfigurationGate {
-                return FetchProxyEnvironment.CaptureLive(
-                    key -> EnvironmentSnapshot.ReadInherited(key, registry.ReadFetchEnvironment, windows))
+                return FetchProxyEnvironment.FromConfirmed(FetchProxyEnvironment.CaptureConfirmed(
+                    key -> EnvironmentSnapshot.ReadInherited(key, registry.ReadFetchEnvironment, windows)))
             }
         }
 

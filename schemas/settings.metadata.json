@@ -56,6 +56,15 @@
     "default": null
   },
   {
+    "path": "service.agent.modelFamily",
+    "kind": "string",
+    "description": "Fallback model-policy slot key, used after the behavior model ID.",
+    "audience": "public",
+    "options": [],
+    "managedOnly": false,
+    "default": null
+  },
+  {
     "path": "service.agent.retryPolicy.errorCodesToRetry",
     "kind": "retryStatusArray",
     "description": "Extra retryable HTTP statuses or inclusive status ranges. Omit a range end to include all higher HTTP statuses.",

@@ -20,6 +20,51 @@ public class ProviderConfigurationTests {
     private let filter RedactionFilter = RedactionFilter(TimeProvider.System)
 
     @Theory
+    @InlineData("openai", "https://API.X.AI/v1", "grok-9", "VendorDefault", "grok", "LMHX")
+    @InlineData("openai", "http://api.x.ai/v1", "grok-9", "Local", "local", "(none)")
+    @InlineData("openai", "https://api.x.ai.example.test/v1", "grok-9", "Local", "local", "(none)")
+    @InlineData("openai", "https://api.x.ai./v1", "grok-9", "Local", "local", "(none)")
+    @InlineData("anthropic", "https://api.x.ai/v1", "grok-9", "Local", "local", "(none)")
+    @InlineData("openai", "https://api.x.ai/v1", "kimi-k9", "Local", "local", "(none)")
+    @InlineData("openai", "https://api.moonshot.ai/v1", "grok-9", "Local", "local", "(none)")
+    @InlineData("openai", "https://api.moonshot.ai/v1", "kimi-k9", "VendorDefault", "kimi", "(none)")
+    @InlineData("openai", "https://api.moonshot.cn/v1", "kimi-k9", "VendorDefault", "kimi", "(none)")
+    @InlineData("openai", "https://moonshot.example.test/v1", "kimi-k9", "Local", "local", "(none)")
+    @InlineData("openai", "http://api.moonshot.cn/v1", "kimi-k9", "Local", "local", "(none)")
+    public func VendorFallbackRequiresTheMatchingHostedEndpoint(type string, url string, id string,
+                                                                 slot string, profile string, efforts string) {
+        using let config = ProviderConfiguration.Validate(
+            ProviderConfig{Type: ProviderConfigType(type), BaseUrl: url}, filter, _ -> {})
+        let resolved = config.ResolvePolicy(id, nil)
+        Assert.Equal(slot, resolved.Slot.Kind.ToString())
+        Assert.Equal(profile, resolved.Policy.Profile)
+        Assert.Equal(efforts, resolved.Policy.Efforts.Code)
+    }
+
+    @Theory
+    @InlineData("{\"baseUrl\":\"http://127.0.0.5:11434/v1\"}", "local_user", true)
+    @InlineData("{\"baseUrl\":\"http://localhost:11434/v1\"}", "local_user", true)
+    @InlineData("{\"baseUrl\":\"http://LOCALHOST.:11434/v1\"}", "local_user", true)
+    @InlineData("{\"baseUrl\":\"http://[::1]:11434/v1\"}", "local_user", true)
+    @InlineData("{\"baseUrl\":\"http://[::ffff:127.0.0.5]:11434/v1\"}", "local_user", true)
+    @InlineData("{\"baseUrl\":\"http://[::ffff:192.0.2.1]:11434/v1\"}", "remote_user", false)
+    @InlineData("{\"baseUrl\":\"https://server.example.test\",\"serverKind\":\"ollama\"}", "local_user", true)
+    @InlineData("{\"baseUrl\":\"https://localhost.example.test\"}", "remote_user", false)
+    @InlineData("{\"type\":\"anthropic\",\"baseUrl\":\"http://127.0.0.5\"}", "remote_user", false)
+    public func ProviderOriginDistinguishesAttributionFromHostPolicy(json string, value string, local bool) {
+        using let config = Read(json)
+        Assert.Equal(value, config.Origin.Value)
+        Assert.Equal(if local { ProviderOriginClass.Local } else { ProviderOriginClass.Remote }, config.Origin.Class)
+        Assert.Equal(if local { "local" } else { "remote" }, config.Origin.ClassName)
+    }
+
+    @Fact
+    public func ManagedProviderOriginDoesNotRequireAnEndpoint() {
+        Assert.Equal(ProviderOrigin(ProviderOriginClass.Local, "local_managed"),
+            ProviderOrigin.Classify(ProviderKind.LocalModel, nil))
+    }
+
+    @Theory
     @InlineData("github-copilot")
     @InlineData("claude-agent")
     public func UnknownTypeUsesExactCatalogText(type string) {

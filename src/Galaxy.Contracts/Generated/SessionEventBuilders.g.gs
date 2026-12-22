@@ -57,6 +57,34 @@ public partial class AssistantIdleData {
     }
 }
 
+public partial class AssistantTurnEndData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasTurnId {
+            return "Missing required field '" + path + "." + "turnId" + "'."
+        }
+        if TurnId == nil {
+            return "Missing required field '" + path + "." + "turnId" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class AssistantTurnStartData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasTurnId {
+            return "Missing required field '" + path + "." + "turnId" + "'."
+        }
+        if TurnId == nil {
+            return "Missing required field '" + path + "." + "turnId" + "'."
+        }
+        return nil
+    }
+}
+
 public partial class ModelMetric {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
@@ -826,6 +854,143 @@ public partial class AssistantIdleEventBuilder : SessionEventBuilder {
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantIdleData)
         let wireEnvelope = envelope.CopyWithPayload("assistant.idle", raw, "envelope")
         return AssistantIdleEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class AssistantTurnEndEventBuilder : SessionEventBuilder {
+    private var hasTurnId bool = false
+    private let data AssistantTurnEndData = AssistantTurnEndData()
+
+    public init() : base("assistant.turn_end", false) { }
+
+    public init($turnId string) : base("assistant.turn_end", false) {
+        let _ = WithTurnId($turnId)
+    }
+
+    public func WithTurnId(value string) AssistantTurnEndEventBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.TurnId = value
+        hasTurnId = true
+        return this
+    }
+
+    public func WithModel(value string?) AssistantTurnEndEventBuilder {
+        data.Model = value
+        return this
+    }
+
+    public func WithParentToolCallId(value string?) AssistantTurnEndEventBuilder {
+        data.ParentToolCallId = value
+        return this
+    }
+
+    public func BuildData() AssistantTurnEndData {
+        if !hasTurnId {
+            throw InvalidOperationException("Missing required field '" + "turnId" + "' on event '" + "assistant.turn_end" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "assistant.turn_end" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantTurnEndData)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.turn_end", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "assistant.turn_end" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.AssistantTurnEndData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantTurnEndData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) AssistantTurnEndEvent {
+        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope.Type != "assistant.turn_end" {
+            throw ArgumentException("Expected envelope type '" + "assistant.turn_end" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantTurnEndData)
+        let wireEnvelope = envelope.CopyWithPayload("assistant.turn_end", raw, "envelope")
+        return AssistantTurnEndEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class AssistantTurnStartEventBuilder : SessionEventBuilder {
+    private var hasTurnId bool = false
+    private let data AssistantTurnStartData = AssistantTurnStartData()
+
+    public init() : base("assistant.turn_start", false) { }
+
+    public init($turnId string) : base("assistant.turn_start", false) {
+        let _ = WithTurnId($turnId)
+    }
+
+    public func WithTurnId(value string) AssistantTurnStartEventBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.TurnId = value
+        hasTurnId = true
+        return this
+    }
+
+    public func WithModel(value string?) AssistantTurnStartEventBuilder {
+        data.Model = value
+        return this
+    }
+
+    public func WithInteractionId(value string?) AssistantTurnStartEventBuilder {
+        data.InteractionId = value
+        return this
+    }
+
+    public func WithAgentMode(value string?) AssistantTurnStartEventBuilder {
+        data.AgentMode = value
+        return this
+    }
+
+    public func WithPhase(value string?) AssistantTurnStartEventBuilder {
+        data.Phase = value
+        return this
+    }
+
+    public func WithEffort(value string?) AssistantTurnStartEventBuilder {
+        data.Effort = value
+        return this
+    }
+
+    public func BuildData() AssistantTurnStartData {
+        if !hasTurnId {
+            throw InvalidOperationException("Missing required field '" + "turnId" + "' on event '" + "assistant.turn_start" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "assistant.turn_start" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantTurnStartData)
+        let validation = SessionEventRecordValidator.ValidatePayload("assistant.turn_start", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "assistant.turn_start" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.AssistantTurnStartData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantTurnStartData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) AssistantTurnStartEvent {
+        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope.Type != "assistant.turn_start" {
+            throw ArgumentException("Expected envelope type '" + "assistant.turn_start" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantTurnStartData)
+        let wireEnvelope = envelope.CopyWithPayload("assistant.turn_start", raw, "envelope")
+        return AssistantTurnStartEvent(wireEnvelope, built, raw)
     }
 
     public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)

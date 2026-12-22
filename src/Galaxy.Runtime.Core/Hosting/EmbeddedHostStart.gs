@@ -110,7 +110,7 @@ internal shared class EmbeddedHostStart {
     private func StartValidated(process ProcessScope, launch LaunchConfiguration, overrides IReadOnlyDictionary[string, string],
                                 options uint32, stderr TextWriter, knobs EnvironmentKnobRegistry, clock TimeProvider,
                                 windows bool, standalone bool, connectionToken ConnectionToken?) uint32 {
-        let environment = FetchStartupEnvironment.Capture(knobs, overrides, windows)
+        let (environment, startupProxy) = FetchStartupEnvironment.Capture(knobs, overrides, windows)
         let captureProviderProxy Func[FetchProxyEnvironment]? =
             if standalone { () -> FetchStartupEnvironment.CaptureLiveProxy(knobs, windows) } else { nil }
         let data = launch.DataDirectory!!
@@ -122,7 +122,8 @@ internal shared class EmbeddedHostStart {
             (options & FileLoggingOption) != 0U && level != RuntimeLogLevel.None)
         var fileFailure Exception? = nil
         let engine = process.OpenEngine(launch, clock: clock, environment: environment, runtimeInstanceId: Guid.NewGuid(),
-            prepared: settings, connectionToken: connectionToken, captureProviderProxy: captureProviderProxy, completeLaunch: started -> {
+            prepared: settings, connectionToken: connectionToken, captureProviderProxy: captureProviderProxy, startupProxy: startupProxy,
+            completeLaunch: started -> {
                 started.OwnedStderr = logging.RegisterStderr(stderr)
                 let (effective, failure, published) = logging.CommitHostLogging(requested, data, knobs, clock)
                 fileFailure = failure
@@ -137,9 +138,11 @@ internal shared class EmbeddedHostStart {
                             "Warning: Using the process logging settings; ignoring differences in ${string.Join(", ", differences)}.")
                     }
                 }
-                return LaunchConfiguration(data, launch.ConfigSources, proxyMode: launch.ProxyMode, logLevel: effective.Level,
+                let effectiveLaunch = LaunchConfiguration(data, launch.ConfigSources, proxyMode: launch.ProxyMode, logLevel: effective.Level,
                     logDirectory: effective.Directory, offline: launch.Offline, offlineAllowedHosts: launch.OfflineAllowedHosts,
                     fileLoggingEnabled: effective.FileLogging)
+                effectiveLaunch.ModelFamily = launch.ModelFamily
+                return effectiveLaunch
             })
         if fileFailure != nil {
             Report(stderr, "S01-027", SafeSlot(process, fileFailure.Message), variant: 2, standalone: standalone)

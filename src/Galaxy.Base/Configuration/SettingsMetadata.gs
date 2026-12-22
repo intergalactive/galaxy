@@ -221,6 +221,7 @@ internal shared class SettingsRegistry {
             SettingLeaf("proxyKerberosServicePrincipal", SettingKind.String, SettingsStrings.Description("proxyKerberosServicePrincipal")),
             SettingLeaf("logLevel", SettingKind.String, SettingsStrings.Description("logLevel"),
                 options: []string{"none", "error", "warning", "info", "debug", "all", "default"}),
+            SettingLeaf("service.agent.modelFamily", SettingKind.String, SettingsStrings.Description("service.agent.modelFamily")),
             SettingLeaf("telemetry.headersProvider.path", SettingKind.String,
                 SettingsStrings.Description("telemetry.headersProvider.path"), required: true, absolutePath: true),
             SettingLeaf("telemetry.headersProvider.args", SettingKind.StringArray,

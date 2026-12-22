@@ -31,6 +31,16 @@ public class SessionEventUnionTests {
     private func AllGoldenPairs() []Tuple[string, string, string] {
         return []Tuple[string, string, string]{
             Tuple.Create(
+                "assistant.turn_start",
+                EnvelopeJson("assistant.turn_start", "{\"turnId\":\"0\"}", nil),
+                EnvelopeJson("assistant.turn_start", "{\"turnId\":\"4\",\"model\":\"model\",\"interactionId\":\"run\",\"agentMode\":\"plan\",\"phase\":\"toolFollowUp\",\"effort\":\"medium\"}", nil)
+            ),
+            Tuple.Create(
+                "assistant.turn_end",
+                EnvelopeJson("assistant.turn_end", "{\"turnId\":\"0\"}", nil),
+                EnvelopeJson("assistant.turn_end", "{\"turnId\":\"4\",\"model\":\"model\",\"parentToolCallId\":\"tool\"}", nil)
+            ),
+            Tuple.Create(
                 "session.start",
                 EnvelopeJson(
                     "session.start",
@@ -152,10 +162,10 @@ public class SessionEventUnionTests {
     }
 
     @Fact
-    public func AllTenAuthoredEventsRoundTripMinimalAndFullGoldensByteIdentically() {
+    public func AuthoredEventsRoundTripMinimalAndFullGoldensByteIdentically() {
         let context = SessionEventsJsonContext.Default
         let pairs = AllGoldenPairs()
-        Assert.Equal(10, pairs.Length)
+        Assert.Equal(12, pairs.Length)
 
         for entry in pairs {
             let tag = entry.Item1
@@ -171,6 +181,16 @@ public class SessionEventUnionTests {
                 Assert.Equal(wire, JsonSerializer.Serialize[SessionEvent](parsed, context.SessionEvent))
             }
         }
+    }
+
+    @Theory
+    @InlineData("assistant.turn_start", "{\"phase\":\"turnStart\"}", "turnId")
+    @InlineData("assistant.turn_start", "{\"turnId\":\"0\",\"phase\":\"answer\"}", "phase")
+    @InlineData("assistant.turn_end", "{\"turnId\":0}", "turnId")
+    public func TurnEventsRejectInvalidPayloads(tag string, payload string, field string) {
+        let validation = SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(payload))
+        Assert.Equal(SessionEventPayloadStatus.Invalid, validation.Status)
+        Assert.Contains("data." + field, validation.Reason!!, StringComparison.Ordinal)
     }
 
     @Fact

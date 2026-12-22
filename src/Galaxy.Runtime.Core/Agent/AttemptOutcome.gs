@@ -23,8 +23,10 @@ internal sealed class AttemptOutcome {
         internal let ReplyText string? = replyText
     }
 
-    internal class UserAbort(resultClass string?, errorText string?) : AttemptOutcome(resultClass) {
+    internal class UserAbort(resultClass string?, errorText string?, source TurnCancellationSource = TurnCancellationSource.None)
+        : AttemptOutcome(resultClass) {
         internal let ErrorText string? = errorText
+        internal let Source TurnCancellationSource = source
     }
 
     internal class ApiError(resultClass string?, payload JsonElement, processorRetryAfterSeconds float64?,

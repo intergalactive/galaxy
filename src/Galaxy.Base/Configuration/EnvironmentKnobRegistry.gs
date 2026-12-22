@@ -182,7 +182,8 @@ public class EnvironmentKnobRegistry {
         )
         private let lookup Dictionary[string, EnvironmentKnobDefinition] = BuildLookup()
 
-        public let Process EnvironmentKnobRegistry = EnvironmentKnobRegistry(ProcessEnvironmentSource(), TimeProvider.System)
+        public let Process EnvironmentKnobRegistry = ForProcess()
+        internal func ForProcess() EnvironmentKnobRegistry -> EnvironmentKnobRegistry(ProcessEnvironmentSource(), TimeProvider.System)
 
         public func IsRegistered(name string) bool -> lookup.ContainsKey(name)
 

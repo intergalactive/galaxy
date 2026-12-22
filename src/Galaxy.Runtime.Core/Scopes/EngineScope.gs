@@ -270,7 +270,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             if provider != nil && warnings != nil {
                 try {
                     plan = ProviderConfiguration.Validate(provider.Config, Process.Redaction, warnings.Add,
-                        SessionProviderWarnings(this, id).Write, singleProvider: true)
+                        warnRequest: SessionProviderWarnings(this, id).Write, modelFamily: resolved.ModelFamily,
+                        flags: flags, singleProvider: true)
                 } catch (error ProviderHttpConfigurationException) {
                     throw SessionProviderOptions.Invalid(error.Message)
                 }

@@ -6,9 +6,12 @@ import System.Text.Json
 // The reducer owns streaming; the converter receives its final wire response.
 // Converters share the tool, replay, and argument policies.
 internal interface IProviderConverter {
-    func ToWireRequest(canonicalRequest JsonElement, maxOutputTokens float64?) JsonElement;
+    func ToWireRequest(canonicalRequest JsonElement, options ProviderWireOptions) JsonElement;
     func FromWireResponse(wireResponse JsonElement) CanonicalCompletion;
 }
+
+internal data class ProviderWireOptions(MaxOutputTokens float64?, AnthropicThinkingBudget int32?,
+                                       Capabilities ModelClientCapabilities)
 
 internal data class CompletionChoice(Index int32, Message CanonicalMessage, FinishReason string?)
 

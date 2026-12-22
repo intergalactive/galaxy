@@ -99,8 +99,10 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0079](0079-turn-loop-contracts.md) | Turn-loop configuration and state | Accepted | 2026-12-22 |
 | [0080](0080-provider-dispatch-and-attempts.md) | Provider dispatch and HTTP attempts | Accepted | 2026-12-22 |
 | [0081](0081-ci-publish-matrix-and-time-budget.md) | PR publish matrix and CI time budget | Accepted | 2026-12-22 |
+| [0082](0082-model-slots-and-provider-origin.md) | Model slots, client capabilities, and provider origin | Accepted | 2026-12-22 |
 | [0083](0083-externalize-session-events-at-public-boundaries.md) | Externalize session events at public boundaries | Accepted | 2026-12-22 |
 | [0084](0084-explicit-session-provider-context.md) | Explicit session provider context | Accepted | 2026-12-22 |
+| [0085](0085-turn-loop-and-cancellation.md) | Turn loop and cancellation | Accepted | 2026-12-22 |
 
 ## Template
 

@@ -13,15 +13,27 @@ public sealed class SettingsSnapshot : IConfigSection {
     public let Values IReadOnlyDictionary[string, JsonElement]
     public let Problems IReadOnlyList[ConfigurationProblem]
     internal let LayerValues IReadOnlyDictionary[string, JsonElement]
+    internal let ModelFamily string?
 
-    internal init(values OrderedDictionary[string, JsonElement], problems List[ConfigurationProblem]) {
+    internal init(values OrderedDictionary[string, JsonElement], problems List[ConfigurationProblem], modelFamily string? = nil) {
         LayerValues = ReadOnlyDictionary[string, JsonElement](values)
         Values = SettingsMerge.EffectiveValues(LayerValues)
         Problems = problems.AsReadOnly()
+        ModelFamily = modelFamily
     }
 
     public func Get(key string) JsonElement? ->
         if Values.TryGetValue(key, out let value) { value } else { nil }
+
+    internal func ReadModelFamily() string? {
+        guard let service = Get("service") else { return nil }
+        return if service.ValueKind == JsonValueKind.Object &&
+            service.TryGetProperty("agent", out let agent) && agent.ValueKind == JsonValueKind.Object &&
+            agent.TryGetProperty("modelFamily", out let key) && key.ValueKind == JsonValueKind.String {
+            PersistenceJson.DecodeString(key)
+        } else { nil }
+    }
+
 }
 
 public sealed class SettingsFile {
@@ -139,6 +151,7 @@ internal sealed class SettingsProjection(path string, metadata SettingsMetadata,
                 result[member.Key] = Opaque(member.Value)
                 continue
             }
+            if child.Path == "service.agent.modelFamily" && source is ("option" or "client" or "machine") { continue }
             let value = ProjectValue(member.Value, child, problems, Join(location, child.Name))
             if value != nil { result[child.Name] = value.Value }
             else { let _ = result.Remove(child.Name) }

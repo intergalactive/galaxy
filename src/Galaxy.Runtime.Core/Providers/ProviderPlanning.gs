@@ -73,12 +73,12 @@ internal class ProviderPlanning {
             return ProviderBinding(actualType, kind, effectiveWire, actualTransport)
         }
 
-        internal func Route(binding ProviderBinding) ProviderRoute {
+        internal func Route(binding ProviderBinding, capabilities ModelClientCapabilities? = nil) ProviderRoute {
             let client string? = switch binding.Kind {
                 case ProviderKind.ClaudeAgent or ProviderKind.GitHubCopilot: nil
                 case ProviderKind.Anthropic or ProviderKind.AnthropicBedrock or ProviderKind.AnthropicVertex: ClientKind.Anthropic
                 case ProviderKind.Google or ProviderKind.GoogleVertex: ClientKind.Interactions
-                default: SelectOpenAiCompatibleClient(binding)
+                default: SelectOpenAiCompatibleClient(binding, capabilities?.WebSocketResponsesDisabled == true)
             }
             let path = if binding.Kind == ProviderKind.AnthropicVertex { ProviderEndpoint.VertexMessages }
                        else if binding.Kind == ProviderKind.OpenRouter && client == ClientKind.Anthropic {
@@ -110,10 +110,11 @@ internal class ProviderPlanning {
         private func IsAnthropic(kind ProviderKind) bool ->
             kind is (ProviderKind.Anthropic or ProviderKind.AnthropicBedrock or ProviderKind.AnthropicVertex)
 
-        private func SelectOpenAiCompatibleClient(binding ProviderBinding) string {
+        private func SelectOpenAiCompatibleClient(binding ProviderBinding, disableWebSocket bool) string {
             if binding.Kind == ProviderKind.OpenRouter && binding.WireApi == "messages" { return ClientKind.Anthropic }
             if binding.UsesResponsesApi {
-                return if binding.Transport == "websockets" { ClientKind.WebSocketResponses } else { ClientKind.Responses }
+                return if binding.Transport == "websockets" && !disableWebSocket { ClientKind.WebSocketResponses }
+                       else { ClientKind.Responses }
             }
             return ClientKind.Chat
         }

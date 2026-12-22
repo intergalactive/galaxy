@@ -1267,6 +1267,86 @@ public partial class SessionEventEnvelope {
     }
 }
 
+public partial class AssistantTurnEndData {
+    private var _v_TurnId string
+    internal var _hasTurnId bool
+    @JsonPropertyName("turnId")
+    @JsonPropertyOrder(0)
+    public prop TurnId string {
+        get -> _v_TurnId
+        set {
+            _v_TurnId = value
+            _hasTurnId = true
+        }
+    }
+
+    @JsonPropertyName("model")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Model string?
+
+    @JsonPropertyName("parentToolCallId")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ParentToolCallId string?
+
+    public init() {
+        _v_TurnId = ""
+        _hasTurnId = false
+        Model = nil
+        ParentToolCallId = nil
+    }
+}
+
+public partial class AssistantTurnStartData {
+    private var _v_TurnId string
+    internal var _hasTurnId bool
+    @JsonPropertyName("turnId")
+    @JsonPropertyOrder(0)
+    public prop TurnId string {
+        get -> _v_TurnId
+        set {
+            _v_TurnId = value
+            _hasTurnId = true
+        }
+    }
+
+    @JsonPropertyName("model")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Model string?
+
+    @JsonPropertyName("interactionId")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop InteractionId string?
+
+    @JsonPropertyName("agentMode")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop AgentMode string?
+
+    @JsonPropertyName("phase")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Phase string?
+
+    @JsonPropertyName("effort")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Effort string?
+
+    public init() {
+        _v_TurnId = ""
+        _hasTurnId = false
+        Model = nil
+        InteractionId = nil
+        AgentMode = nil
+        Phase = nil
+        Effort = nil
+    }
+}
+
 @JsonConverter(typeof(SessionEventConverter))
 public sealed partial class SessionEvent {
     public let Envelope SessionEventEnvelope
@@ -1288,6 +1368,8 @@ public sealed partial class SessionEvent {
     internal func SerializeTypedData() JsonElement {
         return switch this {
             case item is AssistantIdleEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantIdleData)
+            case item is AssistantTurnEndEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantTurnEndData)
+            case item is AssistantTurnStartEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantTurnStartData)
             case item is SessionErrorEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionErrorData)
             case item is SessionHolderRegisteredEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionHolderRegisteredData)
             case item is SessionIdleEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionIdleData)
@@ -1322,6 +1404,8 @@ public sealed partial class SessionEvent {
         let cloned = nextEnvelope.Data
         return switch this {
             case _ is AssistantIdleEvent: AssistantIdleEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantIdleData), cloned)
+            case _ is AssistantTurnEndEvent: AssistantTurnEndEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantTurnEndData), cloned)
+            case _ is AssistantTurnStartEvent: AssistantTurnStartEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantTurnStartData), cloned)
             case _ is SessionErrorEvent: SessionErrorEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionErrorData), cloned)
             case _ is SessionHolderRegisteredEvent: SessionHolderRegisteredEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionHolderRegisteredData), cloned)
             case _ is SessionIdleEvent: SessionIdleEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionIdleData), cloned)
@@ -1342,6 +1426,26 @@ public class AssistantIdleEvent : SessionEvent {
         Data = data
     }
     internal init(envelope SessionEventEnvelope, data AssistantIdleData, rawData JsonElement) : base(envelope, "assistant.idle", rawData, true) {
+        Data = data
+    }
+}
+
+public class AssistantTurnEndEvent : SessionEvent {
+    public let Data AssistantTurnEndData
+    public init(envelope SessionEventEnvelope, data AssistantTurnEndData) : base(envelope, "assistant.turn_end", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data AssistantTurnEndData, rawData JsonElement) : base(envelope, "assistant.turn_end", rawData, true) {
+        Data = data
+    }
+}
+
+public class AssistantTurnStartEvent : SessionEvent {
+    public let Data AssistantTurnStartData
+    public init(envelope SessionEventEnvelope, data AssistantTurnStartData) : base(envelope, "assistant.turn_start", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data AssistantTurnStartData, rawData JsonElement) : base(envelope, "assistant.turn_start", rawData, true) {
         Data = data
     }
 }
@@ -1458,6 +1562,8 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
         if string.IsNullOrEmpty(tag) { throw JsonException("Missing Type discriminator.") }
         return switch tag {
             case "assistant.idle": AssistantIdleEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantIdleData), raw)
+            case "assistant.turn_end": AssistantTurnEndEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantTurnEndData), raw)
+            case "assistant.turn_start": AssistantTurnStartEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantTurnStartData), raw)
             case "session.error": SessionErrorEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionErrorData), raw)
             case "session.holder_registered": SessionHolderRegisteredEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionHolderRegisteredData), raw)
             case "session.idle": SessionIdleEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionIdleData), raw)
@@ -1492,6 +1598,8 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(AccountingSnapshot))
 @JsonSerializable(typeof(AgentMetric))
 @JsonSerializable(typeof(AssistantIdleData))
+@JsonSerializable(typeof(AssistantTurnEndData))
+@JsonSerializable(typeof(AssistantTurnStartData))
 @JsonSerializable(typeof(ModelMetric))
 @JsonSerializable(typeof(ModelMetricRequests))
 @JsonSerializable(typeof(ModelMetricUsage))

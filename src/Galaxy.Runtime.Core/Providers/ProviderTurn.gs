@@ -30,24 +30,34 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
 
 internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, maxOutputTokens float64?,
                                    converter IProviderConverter, client ProviderHttpClient, provider ProviderInstance,
-                                   endpoint DispatchEndpoint, userAgent ProviderUserAgent) : IDisposable {
+                                   endpoint DispatchEndpoint, userAgent ProviderUserAgent, policy ResolvedModelPolicy) : IDisposable {
     internal let Route ProviderRoute = route
     internal let Model ModelIdentity = model
     internal let MaxOutputTokens float64? = maxOutputTokens
     internal let Converter IProviderConverter = converter
+    internal let Policy ResolvedModelPolicy = policy
+    internal prop Origin ProviderOrigin -> provider.Configuration.Origin
     private let callId string = Guid.NewGuid().ToString("N")
     private var turnClient ProviderHttpClient? = client
     internal prop Client ProviderHttpClient? -> Volatile.Read(in turnClient)
 
-    internal func SerializeRequest(canonicalRequest JsonElement) []uint8 ->
-        ProviderRequestJson.Serialize(ConvertRequest(canonicalRequest, nil))
+    private prop AnthropicThinkingBudget int32? ->
+        if Route.ClientKind == ClientKind.Anthropic && Policy.Policy.ClientOptions.TryGetValue("thinkingBudget", out let budget) {
+            budget.GetInt32()
+        } else { nil }
+
+    internal func SerializeRequest(canonicalRequest JsonElement) []uint8 -> SerializeRequest(canonicalRequest, nil, false)
+
+    internal func SerializeRequest(canonicalRequest JsonElement, verbosity string?, hostedWebSearch bool) []uint8 ->
+        ProviderRequestJson.Serialize(ConvertRequest(canonicalRequest, nil, verbosity, hostedWebSearch))
 
     internal func PrepareAttempt(canonicalRequest JsonElement, extras IEnumerable[FetchHeader]? = nil,
                                  allowedTools IReadOnlySet[string]? = nil,
                                  messagesBetas IReadOnlyList[string]? = nil,
-                                 mode ProviderAttemptMode = ProviderAttemptMode.Generation) ProviderAttempt {
+                                 mode ProviderAttemptMode = ProviderAttemptMode.Generation,
+                                 verbosity string? = nil, hostedWebSearch bool = false) ProviderAttempt {
         let _ = RequireClient()
-        let wire = ConvertRequest(canonicalRequest, allowedTools)
+        let wire = ConvertRequest(canonicalRequest, allowedTools, verbosity, hostedWebSearch)
         let stream = mode == ProviderAttemptMode.Generation
         if !stream && (mode != ProviderAttemptMode.MessagesCacheKeepAlive || Route.ClientKind != ClientKind.Anthropic ||
             !wire.TryGetProperty("max_tokens", out let maxTokens) || !ProviderRequestJson.IsZeroNumber(maxTokens)) {
@@ -71,11 +81,13 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         return ProviderAttempt(metadata, target, endpoint.Method, headers, ProviderRequestJson.Serialize(wire, stream), SendAsync)
     }
 
-    private func ConvertRequest(canonicalRequest JsonElement, allowedTools IReadOnlySet[string]?) JsonElement {
+    private func ConvertRequest(canonicalRequest JsonElement, allowedTools IReadOnlySet[string]?,
+                                verbosity string?, hostedWebSearch bool) JsonElement {
         let chat = Route.ClientKind == ClientKind.Chat
         let request = ChatRequestOptions.Prepare(canonicalRequest, chat, MaxOutputTokens, allowedTools)
-        let wire = Converter.ToWireRequest(request, MaxOutputTokens)
-        return if chat { ChatRequestOptions.FinalizeWireBody(wire, Model.BehaviorId) } else { wire }
+        let wire = Converter.ToWireRequest(request, ProviderWireOptions(MaxOutputTokens, AnthropicThinkingBudget, Policy.Capabilities))
+        return if chat { ChatRequestOptions.FinalizeWireBody(wire, Model.BehaviorId) }
+               else { ResponsesRequestOptions.Apply(wire, Route.ClientKind, Policy.Capabilities, verbosity, hostedWebSearch) }
     }
 
     private func SendAsync(url Uri, method HttpMethod, headers []FetchHeader, body []uint8,

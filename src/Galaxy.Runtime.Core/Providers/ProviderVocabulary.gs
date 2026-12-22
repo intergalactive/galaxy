@@ -45,11 +45,6 @@ internal class ContextTier {
     internal const LongContext string = "long_context"
 }
 
-internal class ProviderOrigin {
-    internal const Local string = "local"
-    internal const Remote string = "remote"
-}
-
 internal class CostBasis {
     internal const Reported string = "reported"
     internal const Estimated string = "estimated"

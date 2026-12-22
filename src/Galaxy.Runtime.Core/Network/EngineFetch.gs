@@ -4,10 +4,12 @@ import Galaxy.Base.Configuration
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.IO
 import System.Linq
 import System.Net
 import System.Net.Http
+import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
@@ -69,13 +71,13 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                   dial Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]]? = nil,
                   proxyResolver Func[FetchProxyContext, CancellationToken, ValueTask[FetchProxyRoute?]]? = nil,
                   captureProviderProxy Func[FetchProxyEnvironment]? = nil,
-                  buildClient Func[FetchClientKey, HttpMessageInvoker]? = nil) {
+                  buildClient Func[FetchClientKey, HttpMessageInvoker]? = nil, startupProxy FetchProxyEnvironment? = nil) {
         Admission = NetworkAdmission(launch)
         this.clock = clock
         proxyMode = launch.ProxyMode
-        proxyEnvironment = FetchProxyEnvironment.Capture(read)
+        proxyEnvironment = startupProxy ?? FetchProxyEnvironment.Capture(read)
         readEnvironment = read
-        this.captureProviderProxy = captureProviderProxy ?? (() -> FetchProxyEnvironment.Capture(read))
+        this.captureProviderProxy = captureProviderProxy ?? (() -> startupProxy ?? FetchProxyEnvironment.Capture(read))
         this.proxyResolver = proxyResolver
         shutdown = stopping.Token
         trust = FetchTrustRoots(read, warn)
@@ -128,15 +130,19 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     internal func CreateProviderTurn(providers ProviderRegistry, key ProviderKey, selectionId string, behaviorId string,
                                     sessionModelId string, maxOutputTokens float64?,
                                     createConverter Func[string, IProviderConverter?], clientName string? = nil,
-                                    userAgent ProviderUserAgent? = nil) ProviderTurn {
+                                    userAgent ProviderUserAgent? = nil,
+                                    toolConfigOverrides ImmutableDictionary[string, JsonElement]? = nil) ProviderTurn {
         let provider = providers.Resolve(key)
         let config = provider.Configuration
-        let route = ProviderPlanning.Route(config.Binding)
+        let policy = config.ResolvePolicy(behaviorId, toolConfigOverrides)
+        let route = ProviderPlanning.Route(config.Binding, policy.Capabilities)
         let dispatcher = ProviderDispatcher.Require(config.Binding, route.ClientKind)
         let converter = route.RequireConverter(createConverter)
+        let limit = ProviderPlanning.OutputTokenLimit(maxOutputTokens) ??
+            (if let cap = policy.Policy.MaxOutputTokens { float64(cap) } else { nil })
         return ProviderTurn(route, config.PlanModel(selectionId, behaviorId, sessionModelId),
-            ProviderPlanning.OutputTokenLimit(maxOutputTokens), converter, CreateProviderClient(), provider,
-            dispatcher.Endpoint, userAgent ?? ProviderUserAgent.Capture(clientName, readEnvironment("TERM_PROGRAM")))
+            limit, converter, CreateProviderClient(), provider, dispatcher.Endpoint,
+            userAgent ?? ProviderUserAgent.Capture(clientName, readEnvironment("TERM_PROGRAM")), policy)
     }
 
     internal async func SendAsync(request FetchRequest, cancellation CancellationToken) Task[FetchResponse] {

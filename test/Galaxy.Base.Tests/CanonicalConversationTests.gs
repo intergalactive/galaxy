@@ -34,13 +34,16 @@ public class CanonicalConversationTests {
     @InlineData("gemini-interactions", "gemini-interactions", "google", "google", true)
     @InlineData("gemini-interactions", "gemini-interactions", "google-vertex", "google-vertex", true)
     @InlineData("gemini-interactions", "gemini-interactions", "google", "google-vertex", false)
+    @InlineData("gemini-interactions", "gemini-interactions", "google-vertex", "google", false)
     @InlineData("gemini-interactions", "gemini-interactions", nil, "google", false)
     @InlineData("gemini-interactions", "gemini-interactions", "google", nil, false)
     @InlineData("gemini-interactions", "gemini-interactions", nil, nil, false)
     public func ReplaysReasoningOnlyToCompatibleTargets(sourceFamily string, destinationFamily string,
                                                        sourceType string?, destinationType string?, expected bool) {
         let envelope = ReasoningEnvelope(sourceFamily, System.Array.Empty[JsonElement]())
-        Assert.Equal(expected, envelope.CanReplayTo(destinationFamily, sourceType, destinationType))
+        let message = CanonicalMessage(MessageRole.Assistant, ReasoningBlocks: envelope)
+        Assert.Same(if expected { envelope } else { nil },
+            ReasoningReplay.NativeEnvelope(message, destinationFamily, sourceType, destinationType))
     }
 
     @Theory
@@ -144,12 +147,11 @@ public class CanonicalConversationTests {
     @Fact
     public func CoalescesLongRunsWithoutChangingContentOrItemOrder() {
         let evenItems = []JsonElement{JsonElement.Parse("{\"id\":\"even\"}")}
-        let oddItems = []JsonElement{JsonElement.Parse("{\"id\":\"odd\"}")}
         let even = Assistant("x") with {
-            Name = "agent", ToolCalls = evenItems, ReasoningText = "r",
+            Name = "agent", ToolCalls = []ToolCall{ToolCall("even", FunctionInput("read", "{}"))}, ReasoningText = "r",
             ReasoningBlocks = ReasoningEnvelope(ReasoningFamily.OpenAiResponses, evenItems)
         }
-        let odd = even with { ToolCalls = oddItems }
+        let odd = even with { ToolCalls = []ToolCall{ToolCall("odd", FunctionInput("read", "{}"))} }
         let chunks = List[CanonicalMessage]()
         for i in 0 ... 1000 { chunks.Add(if i % 2 == 0 { even } else { odd }) }
         chunks.Add(Assistant("unused") with {
@@ -170,7 +172,7 @@ public class CanonicalConversationTests {
         Assert.Equal(1000, calls.Count)
         for i in 0 ... 1000 {
             let expected = if i % 2 == 0 { "even" } else { "odd" }
-            Assert.Equal(expected, calls[i].GetProperty("id").GetString())
+            Assert.Equal(expected, calls[i].Id)
         }
     }
 
@@ -251,7 +253,7 @@ public class CanonicalConversationTests {
             ReasoningBlocks = ReasoningEnvelope(family, blocks, orderedBlocks)
         } }
         let before = Assistant("before")
-        let after = Assistant("after") with { ToolCalls = []JsonElement{JsonElement.Parse("{\"id\":\"call\"}")} }
+        let after = Assistant("after") with { ToolCalls = []ToolCall{ToolCall("call", FunctionInput("read", "{}"))} }
         let history = AssistantChunkCoalescer.Coalesce([]CanonicalMessage{before, signed, after, signed}, ClientKind.Anthropic)
         if ordered {
             Assert.Equal(4, history.Count)

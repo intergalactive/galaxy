@@ -148,6 +148,7 @@ public shared class InterfaceStrings {
             "<error>Failed to execute `<tool>` tool with arguments: <json></error>"
         }, "", []SlotBinding{SlotBinding("tool", "tool"), SlotBinding("json", "json"), SlotBinding("message", "message value")}),
         StringEntry.Alias("S08-013", "S18-027", 2),
+        StringEntry("S08-050", "The tool input content"),
         StringEntry("S08-064", "<note>Content truncated. Call the fetch tool with a start_index of <n> to get more content.</note>",
             "", []SlotBinding{SlotBinding("n", "n")}),
         StringEntry("S08-065", "<error>No more content available.</error>"),
@@ -201,6 +202,12 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S16_034, "Cannot start: the previous runtime process has not exited; call stop() again"),
         StringEntry.Literal("S18-013", "<an image attachment was omitted from this request because image input is unavailable for the current model>"),
         StringEntry(StringKeys.S18_019, "The execution of this tool, or a previous tool was interrupted."),
+        StringEntry("S18-021", "{contract}",
+            "The output-token budget ran out while generating the arguments for '<tool name>', so the incomplete arguments were discarded. " +
+            "**The tool call did not run, and nothing changed.** " +
+            "Do not repeat the identical call, because it would be cut off again. " +
+            "Instead, break the work into several smaller calls, for example by writing an initial portion and adding the remainder through later edits.",
+            []SlotBinding{SlotBinding("tool name", "tool name")}),
         StringEntry("S18-027", "<Kind> too large to read at once (<size>). Saved to: <path>\n{contract}\n\n" +
             "Preview (first <n> chars):\n<preview>",
             "Use <grep tool name> (search), head/tail (beginning or end), view with view_range (selected sections), " +
@@ -228,6 +235,8 @@ public shared class InterfaceStrings {
             "", []SlotBinding{SlotBinding("id", "id")}),
         StringEntry("SX-009", "Request <method> failed unexpectedly without providing any details.", "",
             []SlotBinding{SlotBinding("method", "method")}),
+        StringEntry("SX-013", "Unable to parse tool parameter JSON from model. Please retry your request or adjust your prompt. Error: <parse error>. JSON: <raw json>", "",
+            []SlotBinding{SlotBinding("parse error", "parse error"), SlotBinding("raw json", "raw json")}),
         StringEntry(StringKeys.SX_045, []string{
             "(timed out waiting for completion)",
             "No turns starting at turn <n>.",
@@ -240,6 +249,14 @@ public shared class InterfaceStrings {
             "Agent <label>. <status_text>"
         }, "", []SlotBinding{SlotBinding("label", "label"), SlotBinding("n", "n"),
             SlotBinding("status_text", "status_text"), SlotBinding("timeout", "timeout")}),
+        StringEntry("SX-018", []string{
+            "Invalid provider type: \"<type>\". Must be one of: openai, azure, anthropic, google, google-vertex, openrouter, anthropic-bedrock, anthropic-vertex",
+            "Invalid <name>: must be a positive integer.",
+            "Provider type \"<type>\" typically requires authentication. Set apiKey, apiKeyCommand or bearerToken.",
+            "Provider type \"<type>\" typically requires authentication. Set GALAXY_PROVIDER_API_KEY, GALAXY_PROVIDER_API_KEY_COMMAND, or GALAXY_PROVIDER_BEARER_TOKEN.",
+            "Model \"<model>\" works best with wireApi: \"responses\". Set wireApi to \"responses\" to enable full model capabilities.",
+            "Model \"<model>\" works best with wireApi: \"responses\". Set GALAXY_PROVIDER_WIRE_API=responses to enable full model capabilities."
+        }, "", []SlotBinding{SlotBinding("type", "type"), SlotBinding("name", "name value"), SlotBinding("model", "model")}),
         StringEntry("SX-076", "Invalid sessionId in <method> request: <id>", "",
             []SlotBinding{SlotBinding("method", "method"), SlotBinding("id", "id")})
     }

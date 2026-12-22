@@ -1,7 +1,9 @@
 package Galaxy.Architecture.Tests
 
 import Galaxy.Base.Configuration
+import Galaxy.Base.Redaction
 import Galaxy.Base.Time
+import Galaxy.Contracts
 import Galaxy.Runtime.Core
 import System
 import System.Collections.Generic
@@ -41,8 +43,11 @@ public class FetchTests {
                 return DialLoopbackAsync(addresses, port, token)
             })
         let provider = fetch.CreateProviderClient()
-        using let response = await provider.OpenAsync(Uri("http://${first.LocalEndpoint}/"), HttpMethod.Get,
-            []FetchHeader{FetchHeader("Authorization", "Bearer fixture-token"), FetchHeader("X-Api-Key", "fixture-key")},
+        let endpoint = "http://${first.LocalEndpoint}/"
+        using let config = ProviderConfiguration.Validate(ProviderConfig{BaseUrl: endpoint, BearerToken: "fixture-token"},
+            RedactionFilter(TimeProvider.System), (message string) -> {})
+        using let response = await provider.OpenAsync(config, Uri(endpoint), HttpMethod.Get,
+            []FetchHeader{FetchHeader("Authorization", "ignored"), FetchHeader("X-Api-Key", "fixture-key")},
             nil, watchdog.Token)
         Assert.Equal(307, response.Status)
         Assert.Equal(location, Assert.Single(response.Headers["location"]))

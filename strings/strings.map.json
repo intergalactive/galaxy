@@ -395,6 +395,12 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "LineAliasUsesOnlyItsTargetLineSlots"
   },
+  "S08-050": {
+    "sliceId": "P03.09",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ToolWirePolicyTests",
+    "testMethod": "ProjectsToolMarkersForTheirWire"
+  },
   "S08-064": {
     "sliceId": "P05.64",
     "testAssembly": "Galaxy.StringCatalog.Tests",
@@ -569,6 +575,12 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "InterruptionAliasesShareResource"
   },
+  "S18-021": {
+    "sliceId": "P03.09",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ToolWirePolicyTests",
+    "testMethod": "NeverSalvagesAtTheOutputLimit"
+  },
   "S18-027": {
     "sliceId": "P03.102",
     "testAssembly": "Galaxy.StringCatalog.Tests",
@@ -635,11 +647,23 @@
     "testType": "Galaxy.Architecture.Tests.RequestPipelineTests",
     "testMethod": "HandlerFailuresUseCatalogTextAndOnlyOfflineCarriesData"
   },
+  "SX-013": {
+    "sliceId": "P03.09",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ToolWirePolicyTests",
+    "testMethod": "MalformedAnthropicArgumentsProduceExactFailure"
+  },
   "SX-045": {
     "sliceId": "P01.14",
     "testAssembly": "Galaxy.Runtime.Replay.Tests",
     "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
     "testMethod": "ReadAgentStatusCatalogTextsAndRecognizerPreserveResponseBodies"
+  },
+  "SX-018": {
+    "sliceId": "P03.26",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderConfigurationTests",
+    "testMethod": "UnknownTypeUsesExactCatalogText"
   },
   "SX-076": {
     "sliceId": "P03.01",

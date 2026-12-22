@@ -5,14 +5,34 @@ import System.Collections.Generic
 import System.Linq
 import System.Text.Json
 
+internal enum AdditivePath { Ordinary, EventChoice, CompositionReference, CompositionTarget }
+
 internal class CompatUseSites {
+    private class AdditionConstraints {
+        internal let Required HashSet[string] = HashSet[string](StringComparer.Ordinal)
+        internal var Opaque bool
+
+        internal func Include(ancestors AdditionConstraints?, inheritRequired bool = true) bool {
+            if ancestors == nil { return false }
+            let count = Required.Count
+            let wasOpaque = Opaque
+            if inheritRequired { Required.UnionWith(ancestors.Required) }
+            Opaque = Opaque || ancestors.Opaque
+            return count != Required.Count || wasOpaque != Opaque
+        }
+    }
+
     private let index CompatSchemaIndex
     private let stable HashSet[JsonElement] = HashSet[JsonElement]()
     private let opaque HashSet[JsonElement] = HashSet[JsonElement]()
+    // A supported composition relaxes only the additive proof, not stability or other edits.
+    private let opaqueForAdditions HashSet[JsonElement] = HashSet[JsonElement]()
+    private let protectedKeys Dictionary[JsonElement, HashSet[string]] = Dictionary[JsonElement, HashSet[string]]()
     private let directions HashSet[(JsonElement, CompatDirection)] = HashSet[(JsonElement, CompatDirection)]()
-    private let seen HashSet[(JsonElement, bool, bool, bool, CompatDirection)] =
-        HashSet[(JsonElement, bool, bool, bool, CompatDirection)]()
+    private let seen Dictionary[(JsonElement, bool, bool, bool, (CompatDirection, AdditivePath)), AdditionConstraints] =
+        Dictionary[(JsonElement, bool, bool, bool, (CompatDirection, AdditivePath)), AdditionConstraints]()
     private let eventUnions HashSet[JsonElement] = HashSet[JsonElement]()
+    private let referenceEventUnions HashSet[JsonElement] = HashSet[JsonElement]()
 
     shared {
         private let referenceKeywords []string = []string{"$$ref", "$$recursiveRef"}
@@ -24,6 +44,8 @@ internal class CompatUseSites {
 
     internal func Stable(node JsonElement) bool -> stable.Contains(node)
     internal func Opaque(node JsonElement) bool -> opaque.Contains(node)
+    internal func PermitsAddition(node JsonElement, key string) bool ->
+        !opaqueForAdditions.Contains(node) && (!protectedKeys.TryGetValue(node, out let keys) || !keys.Contains(key))
     internal func HasDirection(node JsonElement, direction CompatDirection) bool -> directions.Contains((node, direction))
     internal func Persisted(node JsonElement) bool -> HasDirection(node, CompatDirection.Persisted)
     internal func HasPersistedUse(node JsonElement) bool ->
@@ -40,6 +62,7 @@ internal class CompatUseSites {
         if DocumentProof.TaggedBranches(node) != nil {
             let _ = eventUnions.Add(node)
         }
+        if HasDisjointRecordReferences(node) { let _ = referenceEventUnions.Add(node) }
     }
 
     private func HasStableUse(node JsonElement, visited HashSet[JsonElement]) bool {
@@ -81,15 +104,29 @@ internal class CompatUseSites {
     }
 
     internal func AddRoot(node JsonElement, experimental bool, direction CompatDirection, excluded HashSet[string]? = nil) {
-        Walk(node, experimental, false, false, direction, excluded)
+        Walk(node, experimental, false, false, direction, AdditivePath.Ordinary, nil, excluded)
     }
 
     private func Walk(node JsonElement, experimental bool, referenced bool, underOpaque bool, direction CompatDirection,
-                      excluded HashSet[string]? = nil) {
-        if (node.ValueKind != JsonValueKind.Object && !SchemaRules.IsBoolean(node)) ||
-           !seen.Add((node, experimental, referenced, underOpaque, direction)) {
-            return
+                      additive AdditivePath, ancestors AdditionConstraints?, excluded HashSet[string]? = nil,
+                      inheritRequired bool = true) {
+        if node.ValueKind != JsonValueKind.Object && !SchemaRules.IsBoolean(node) { return }
+        let visit = (node, experimental, referenced, underOpaque, (direction, additive))
+        let constraints = if seen.TryGetValue(visit, out let previous) {
+            // Revisit recursive or shared references only when their restrictions grow.
+            if !previous.Include(ancestors, inheritRequired) { return }
+            previous
+        } else {
+            let current = AdditionConstraints()
+            let _ = current.Include(ancestors, inheritRequired)
+            AddRequiredKeys(current.Required, node)
+            current.Opaque = current.Opaque || Field(node, "const").ValueKind != JsonValueKind.Undefined ||
+                Field(node, "enum").ValueKind != JsonValueKind.Undefined
+            seen.Add(visit, current)
+            current
         }
+        if constraints.Required.Count != 0 { ProtectedKeys(node).UnionWith(constraints.Required) }
+        if constraints.Opaque { let _ = opaqueForAdditions.Add(node) }
         let declared = Text(node, "x-stability")
         let isExperimental = if referenced || underOpaque {
             // A target or opaque arm cannot relax an incoming stable use.
@@ -104,6 +141,7 @@ internal class CompatUseSites {
         if referenced {
             if underOpaque {
                 let _ = opaque.Add(node)
+                if additive != AdditivePath.CompositionTarget { let _ = opaqueForAdditions.Add(node) }
             }
             let _ = directions.Add((node, direction))
         }
@@ -111,9 +149,15 @@ internal class CompatUseSites {
             return
         }
         let opaqueShape = underOpaque || SchemaDiffEngine.OpaqueShape(node)
+        let members = if !underOpaque || additive == AdditivePath.EventChoice { OpenMembers(node) } else { nil }
         for keyword in referenceKeywords {
             if let target = index.Resolve(node, keyword) {
-                Walk(target, isExperimental, true, opaqueShape || SchemaDiffEngine.HasReferenceSiblings(node), direction)
+                let path = if keyword == "$$ref" && PlainReference(node) {
+                    if additive == AdditivePath.CompositionReference { AdditivePath.CompositionTarget }
+                    else if additive == AdditivePath.EventChoice { AdditivePath.EventChoice }
+                    else { AdditivePath.Ordinary }
+                } else { AdditivePath.Ordinary }
+                Walk(target, isExperimental, true, opaqueShape || SchemaDiffEngine.HasReferenceSiblings(node), direction, path, constraints)
             }
         }
         for field in node.EnumerateObject() {
@@ -125,31 +169,142 @@ internal class CompatUseSites {
                !node.EnumerateObject().Any(p -> SchemaDiffEngine.IsRef(p.Name)) &&
                !SchemaDiffEngine.OpaqueShape(node, ignoreOneOf: true) {
                 // The event proof understands this discriminator; all other choices remain opaque.
+                let branchConstraints = if HasEnclosingPropertyRules(node) {
+                    let restricted = AdditionConstraints()
+                    let _ = restricted.Include(constraints)
+                    restricted.Opaque = true
+                    restricted
+                } else { constraints }
                 for branch in field.Value.EnumerateArray() {
                     if !persisted || !DocumentProof.DirectlyPinned(branch) {
-                        Walk(branch, DocumentProof.ExperimentalEvent(branch), referenced, underOpaque, direction)
+                        Walk(branch, DocumentProof.ExperimentalEvent(branch), referenced, underOpaque, direction,
+                            AdditivePath.Ordinary, branchConstraints)
                     }
                 }
             } else if field.Name == "properties" && field.Value.ValueKind == JsonValueKind.Object {
                 for property in field.Value.EnumerateObject() {
-                    Walk(property.Value, isExperimental, referenced, opaqueShape, direction)
+                    let path = if members != nil && members.All(member -> Unconstrained(Field(Field(member, "properties"), property.Name))) {
+                        AdditivePath.CompositionReference
+                    } else { AdditivePath.Ordinary }
+                    Walk(property.Value, isExperimental, referenced, opaqueShape, direction, path, constraints, inheritRequired: false)
+                }
+            } else if field.Name == "oneOf" && !underOpaque && referenceEventUnions.Contains(node) {
+                // Disjoint, required tags fix the choice before a payload is validated.
+                for arm in field.Value.EnumerateArray() {
+                    Walk(arm, isExperimental, referenced, true, direction, AdditivePath.EventChoice, constraints)
+                }
+            } else if field.Name == "allOf" && members != nil {
+                var i = 0
+                for arm in field.Value.EnumerateArray() {
+                    if PlainReference(arm) {
+                        let target = members[i]
+                        ProtectKeys(target, node)
+                        for peer in members {
+                            if !peer.Equals(target) { ProtectKeys(target, peer) }
+                        }
+                        Walk(arm, isExperimental, referenced, true, direction, AdditivePath.CompositionReference, constraints)
+                    } else {
+                        WalkChildren(arm, isExperimental, referenced, direction, constraints)
+                    }
+                    i++
                 }
             } else {
-                WalkChildren(field.Value, isExperimental, referenced, direction)
+                WalkChildren(field.Value, isExperimental, referenced, direction, constraints)
             }
         }
     }
 
-    private func WalkChildren(value JsonElement, experimental bool, referenced bool, direction CompatDirection) {
+    private func HasEnclosingPropertyRules(node JsonElement) bool ->
+        node.EnumerateObject().Any(entry -> entry.Name is "properties" or "additionalProperties" or "patternProperties" or
+            "propertyNames" or "unevaluatedProperties" or "dependencies" or "dependentRequired" or "dependentSchemas" or
+            "minProperties" or "maxProperties")
+
+    private func OpenScope(node JsonElement, applicator string) bool {
+        let extra = Field(node, "additionalProperties").ValueKind
+        let type = Field(node, "type")
+        return node.ValueKind == JsonValueKind.Object &&
+            (type.ValueKind == JsonValueKind.Undefined || Text(node, "type") == "object") &&
+            (extra is JsonValueKind.Undefined or JsonValueKind.True) &&
+            node.EnumerateObject().All(entry -> entry.Name == applicator || SchemaDiffEngine.IsAnnotation(entry.Name) ||
+                entry.Name is "type" or "properties" or "required" or "additionalProperties" or "stability" or "visibility" or "x-stability")
+    }
+
+    private func OpenMembers(node JsonElement) List[JsonElement]? {
+        let allOf = Field(node, "allOf")
+        if allOf.ValueKind != JsonValueKind.Array || !OpenScope(node, "allOf") { return nil }
+        let members = List[JsonElement]()
+        for arm in allOf.EnumerateArray() {
+            let member = if PlainReference(arm) { index.Resolve(arm, "$$ref") ?? default(JsonElement) } else { arm }
+            if member.ValueKind != JsonValueKind.True && !OpenScope(member, "") { return nil }
+            members.Add(member)
+        }
+        return members
+    }
+
+    private func HasDisjointRecordReferences(node JsonElement) bool {
+        let arms = Field(node, "oneOf")
+        if arms.ValueKind != JsonValueKind.Array || Text(node, "type") != "object" || !OpenScope(node, "oneOf") ||
+           Field(node, "properties").ValueKind != JsonValueKind.Undefined { return false }
+        let tags = HashSet[string](StringComparer.Ordinal)
+        for arm in arms.EnumerateArray() {
+            if !PlainReference(arm) { return false }
+            let record = index.Resolve(arm, "$$ref") ?? default(JsonElement)
+            let members = OpenMembers(record)
+            let tag = Text(Field(Field(record, "properties"), "type"), "const")
+            if members == nil || tag == "" || !tags.Add(tag) ||
+               !(RequiresType(record) || members.Any(member -> RequiresType(member))) { return false }
+        }
+        return tags.Count > 0
+    }
+
+    private func RequiresType(node JsonElement) bool {
+        let required = Field(node, "required")
+        return required.ValueKind == JsonValueKind.Array &&
+            required.EnumerateArray().Any(name -> name.ValueKind == JsonValueKind.String && name.GetString() == "type")
+    }
+
+    private func ProtectedKeys(target JsonElement) HashSet[string] {
+        if protectedKeys.TryGetValue(target, out let existing) { return existing }
+        let created = HashSet[string](StringComparer.Ordinal)
+        protectedKeys.Add(target, created)
+        return created
+    }
+
+    private func ProtectKeys(target JsonElement, peer JsonElement) {
+        let keys = ProtectedKeys(target)
+        let properties = Field(peer, "properties")
+        if properties.ValueKind == JsonValueKind.Object {
+            for property in properties.EnumerateObject() { let _ = keys.Add(property.Name) }
+        }
+        AddRequiredKeys(keys, peer)
+    }
+
+    private func AddRequiredKeys(keys HashSet[string], node JsonElement) {
+        let required = Field(node, "required")
+        if required.ValueKind == JsonValueKind.Array {
+            for name in required.EnumerateArray() {
+                if name.ValueKind == JsonValueKind.String { let _ = keys.Add(name.GetString()!!) }
+            }
+        }
+    }
+
+    private func PlainReference(node JsonElement) bool ->
+        node.ValueKind == JsonValueKind.Object && node.GetPropertyCount() == 1 && Text(node, "$$ref") != ""
+
+    private func Unconstrained(node JsonElement) bool ->
+        (node.ValueKind is JsonValueKind.True or JsonValueKind.Undefined) ||
+        (node.ValueKind == JsonValueKind.Object && node.EnumerateObject().All(entry -> SchemaDiffEngine.IsAnnotation(entry.Name)))
+
+    private func WalkChildren(value JsonElement, experimental bool, referenced bool, direction CompatDirection, constraints AdditionConstraints) {
         if index.IsSchemaSite(value) {
-            Walk(value, experimental, referenced, true, direction)
+            Walk(value, experimental, referenced, true, direction, AdditivePath.Ordinary, constraints)
         } else if value.ValueKind == JsonValueKind.Object {
             for entry in value.EnumerateObject() {
-                WalkChildren(entry.Value, experimental, referenced, direction)
+                WalkChildren(entry.Value, experimental, referenced, direction, constraints)
             }
         } else if value.ValueKind == JsonValueKind.Array {
             for item in value.EnumerateArray() {
-                WalkChildren(item, experimental, referenced, direction)
+                WalkChildren(item, experimental, referenced, direction, constraints)
             }
         }
     }

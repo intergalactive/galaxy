@@ -59,6 +59,18 @@ public class SuiteTests {
         suite.CheckCoverage(false, false)
     }
 
+    @Fact
+    public func CoverageRegenerationPreservesUnitReferencesButNotStaleScenarios() {
+        using let fixture = SuiteFixture()
+        let path = Path.Combine(fixture.Root, "coverage.json")
+        let reference = "\"01-2-U999\":[\"xunit:Example.ProviderTests.ValidatesConfig\"]"
+        File.WriteAllText(path, "{$reference,\"SDK options validation\":[\"stale-999\"]}")
+        ConformanceSuite(fixture.Root).CheckCoverage(true, false)
+        let result = SuiteJson.Read(path)
+        Assert.Equal("xunit:Example.ProviderTests.ValidatesConfig", result.GetProperty("01-2-U999")[0].GetString())
+        Assert.DoesNotContain("stale-999", result.GetRawText())
+    }
+
     @Theory
     @InlineData("{}", "")
     @InlineData("{\"op\":\"unknown\"}", "")

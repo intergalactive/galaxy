@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-17
-- **Updated:** 2026-12-18
+- **Updated:** 2026-12-22
 
 ## Context
 
@@ -43,7 +43,17 @@ optional `source` string constraint. The gate compares two snapshots and
 cannot detect a key removed before the baseline. Do not reuse a retired
 persisted key for a different type.
 
-Any other edit is a finding, including changes under `allOf`, `anyOf`,
+The optional-property proof also covers a direct open definition referenced
+by an open `allOf` record. No ancestor or other member validating the same
+object may require the added key, and no other member may declare it. A
+record's own payload reference qualifies if the other members leave that
+property unconstrained. Disjoint, required event tags allow the same proof
+through referenced record choices.
+Closed members, `unevaluatedProperties`, and enclosing `const` or `enum`
+constraints remain opaque. Inline event choices remain opaque for this
+proof when their enclosing object declares property rules.
+
+Any other edit is a finding, including other changes under `allOf`, `anyOf`,
 general `oneOf` or other opaque applicators, `$ref` retargeting, ref sibling changes,
 and edits to constraint keywords outside the proven profile. An unchanged
 reference does not hide edits to its target. The resolver tracks local

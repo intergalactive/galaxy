@@ -6,6 +6,343 @@ import System.Collections.Generic
 import System.Text.Json
 import System.Text.Json.Serialization
 
+public partial class SessionProviderOptions {
+    @JsonPropertyName("provider")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Provider ProviderConfig?
+
+    public init() {
+        Provider = nil
+    }
+}
+
+@JsonConverter(typeof(ProviderConfigTypeConverter))
+public partial class ProviderConfigType {
+    public const Openai string = "openai"
+    public const Azure string = "azure"
+    public const Anthropic string = "anthropic"
+    public const Google string = "google"
+    public const GoogleVertex string = "google-vertex"
+    public const Openrouter string = "openrouter"
+    public const AnthropicBedrock string = "anthropic-bedrock"
+    public const AnthropicVertex string = "anthropic-vertex"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class ProviderConfigTypeConverter : JsonConverter[ProviderConfigType] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) ProviderConfigType {
+        return ProviderConfigType(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value ProviderConfigType, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+@JsonConverter(typeof(ProviderConfigWireApiConverter))
+public partial class ProviderConfigWireApi {
+    public const Completions string = "completions"
+    public const Responses string = "responses"
+    public const Messages string = "messages"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class ProviderConfigWireApiConverter : JsonConverter[ProviderConfigWireApi] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) ProviderConfigWireApi {
+        return ProviderConfigWireApi(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value ProviderConfigWireApi, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+@JsonConverter(typeof(ProviderConfigTransportConverter))
+public partial class ProviderConfigTransport {
+    public const Http string = "http"
+    public const Websockets string = "websockets"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class ProviderConfigTransportConverter : JsonConverter[ProviderConfigTransport] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) ProviderConfigTransport {
+        return ProviderConfigTransport(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value ProviderConfigTransport, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+@JsonConverter(typeof(ProviderConfigModelProviderConverter))
+public partial class ProviderConfigModelProvider {
+    public const Openai string = "openai"
+    public const Anthropic string = "anthropic"
+    public const AzureOpenai string = "azure_openai"
+    public const AwsBedrock string = "aws_bedrock"
+    public const Google string = "google"
+    public const GoogleVertex string = "google_vertex"
+    public const Openrouter string = "openrouter"
+    public const GithubCopilot string = "github_copilot"
+    public const ClaudeAgent string = "claude_agent"
+    public const Ollama string = "ollama"
+    public const LlamaCpp string = "llama_cpp"
+    public const Other string = "other"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class ProviderConfigModelProviderConverter : JsonConverter[ProviderConfigModelProvider] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) ProviderConfigModelProvider {
+        return ProviderConfigModelProvider(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value ProviderConfigModelProvider, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+@JsonConverter(typeof(ProviderConfigServerKindConverter))
+public partial class ProviderConfigServerKind {
+    public const LlamaServer string = "llama-server"
+    public const Ollama string = "ollama"
+    public const Vllm string = "vllm"
+    public const Lmstudio string = "lmstudio"
+    public const Other string = "other"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class ProviderConfigServerKindConverter : JsonConverter[ProviderConfigServerKind] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) ProviderConfigServerKind {
+        return ProviderConfigServerKind(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value ProviderConfigServerKind, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class ProviderConfig {
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Type ProviderConfigType?
+
+    @JsonPropertyName("baseUrl")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop BaseUrl string?
+
+    @JsonPropertyName("apiKey")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ApiKey string?
+
+    @JsonPropertyName("apiKeyCommand")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ApiKeyCommand string?
+
+    @JsonPropertyName("bearerToken")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop BearerToken string?
+
+    @JsonPropertyName("hasBearerTokenProvider")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop HasBearerTokenProvider bool?
+
+    @JsonPropertyName("wireApi")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop WireApi ProviderConfigWireApi?
+
+    @JsonPropertyName("transport")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Transport ProviderConfigTransport?
+
+    @JsonPropertyName("azure")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Azure ProviderAzureConfig?
+
+    @JsonPropertyName("vertex")
+    @JsonPropertyOrder(9)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Vertex ProviderVertexConfig?
+
+    @JsonPropertyName("modelId")
+    @JsonPropertyOrder(10)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ModelId string?
+
+    @JsonPropertyName("wireModel")
+    @JsonPropertyOrder(11)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop WireModel string?
+
+    @JsonPropertyName("maxPromptTokens")
+    @JsonPropertyOrder(12)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MaxPromptTokens int64?
+
+    @JsonPropertyName("maxContextWindowTokens")
+    @JsonPropertyOrder(13)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MaxContextWindowTokens int64?
+
+    @JsonPropertyName("maxOutputTokens")
+    @JsonPropertyOrder(14)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MaxOutputTokens int64?
+
+    @JsonPropertyName("headers")
+    @JsonPropertyOrder(15)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Headers Dictionary[string, string]?
+
+    @JsonPropertyName("modelCapabilities")
+    @JsonPropertyOrder(16)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop ModelCapabilities JsonElement
+
+    @JsonPropertyName("providerName")
+    @JsonPropertyOrder(17)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ProviderName string?
+
+    @JsonPropertyName("modelProvider")
+    @JsonPropertyOrder(18)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ModelProvider ProviderConfigModelProvider?
+
+    @JsonPropertyName("serverKind")
+    @JsonPropertyOrder(19)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ServerKind ProviderConfigServerKind?
+
+    @JsonPropertyName("slotAffinity")
+    @JsonPropertyOrder(20)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SlotAffinity bool?
+
+    @JsonPropertyName("maxConcurrentRequests")
+    @JsonPropertyOrder(21)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MaxConcurrentRequests int64?
+
+    @JsonPropertyName("messageThreads")
+    @JsonPropertyOrder(22)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MessageThreads bool?
+
+    @JsonPropertyName("aws")
+    @JsonPropertyOrder(23)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Aws ProviderAwsConfig?
+
+    public init() {
+        Type = nil
+        BaseUrl = nil
+        ApiKey = nil
+        ApiKeyCommand = nil
+        BearerToken = nil
+        HasBearerTokenProvider = nil
+        WireApi = nil
+        Transport = nil
+        Azure = nil
+        Vertex = nil
+        ModelId = nil
+        WireModel = nil
+        MaxPromptTokens = nil
+        MaxContextWindowTokens = nil
+        MaxOutputTokens = nil
+        Headers = nil
+        ModelCapabilities = default(JsonElement)
+        ProviderName = nil
+        ModelProvider = nil
+        ServerKind = nil
+        SlotAffinity = nil
+        MaxConcurrentRequests = nil
+        MessageThreads = nil
+        Aws = nil
+    }
+}
+
+public partial class ProviderAzureConfig {
+    @JsonPropertyName("apiVersion")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ApiVersion string?
+
+    @JsonPropertyName("managedIdentity")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop ManagedIdentity JsonElement
+
+    public init() {
+        ApiVersion = nil
+        ManagedIdentity = default(JsonElement)
+    }
+}
+
+public partial class ProviderManagedIdentityClient {
+    @JsonPropertyName("clientId")
+    @JsonPropertyOrder(0)
+    public prop ClientId string
+
+    public init() {
+        ClientId = ""
+    }
+}
+
+public partial class ProviderVertexConfig {
+    @JsonPropertyName("project")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Project string?
+
+    @JsonPropertyName("location")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Location string?
+
+    @JsonPropertyName("credentialsFile")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop CredentialsFile string?
+
+    public init() {
+        Project = nil
+        Location = nil
+        CredentialsFile = nil
+    }
+}
+
+public partial class ProviderAwsConfig {
+    @JsonPropertyName("region")
+    @JsonPropertyOrder(0)
+    public prop Region string
+
+    @JsonPropertyName("credentialsFile")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop CredentialsFile string?
+
+    @JsonPropertyName("profile")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Profile string?
+
+    public init() {
+        Region = ""
+        CredentialsFile = nil
+        Profile = nil
+    }
+}
+
 @JsonConverter(typeof(RuntimeLogRecordLevelConverter))
 public partial class RuntimeLogRecordLevel {
     public const Error string = "error"
@@ -814,6 +1151,16 @@ public partial class StatusGetResult {
 @JsonSerializable(typeof(ManagedPolicySourceKind))
 @JsonSerializable(typeof(PingParams))
 @JsonSerializable(typeof(PingResult))
+@JsonSerializable(typeof(ProviderAwsConfig))
+@JsonSerializable(typeof(ProviderAzureConfig))
+@JsonSerializable(typeof(ProviderConfig))
+@JsonSerializable(typeof(ProviderConfigModelProvider))
+@JsonSerializable(typeof(ProviderConfigServerKind))
+@JsonSerializable(typeof(ProviderConfigTransport))
+@JsonSerializable(typeof(ProviderConfigType))
+@JsonSerializable(typeof(ProviderConfigWireApi))
+@JsonSerializable(typeof(ProviderManagedIdentityClient))
+@JsonSerializable(typeof(ProviderVertexConfig))
 @JsonSerializable(typeof(RequestId))
 @JsonSerializable(typeof(RuntimeConfiguration))
 @JsonSerializable(typeof(RuntimeConfigurationProxyMode))
@@ -831,6 +1178,7 @@ public partial class StatusGetResult {
 @JsonSerializable(typeof(SecretsAddFilterValuesParams))
 @JsonSerializable(typeof(SecretsAddFilterValuesResult))
 @JsonSerializable(typeof(SessionId))
+@JsonSerializable(typeof(SessionProviderOptions))
 @JsonSerializable(typeof(StatusGetParams))
 @JsonSerializable(typeof(StatusGetResult))
 @JsonSerializable(typeof(Uuid))

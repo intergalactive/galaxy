@@ -4,6 +4,7 @@ import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
 import Galaxy.Base.Ids
 import Galaxy.Base.Protocol
+import Galaxy.Contracts
 import System
 import System.Collections.Generic
 import System.Collections.Immutable
@@ -241,7 +242,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                               cwd string? = nil, enableConfigDiscovery bool = false, trusted bool = false,
                               includeClaudeSettings bool = true, clientManagedSettings JsonElement? = nil,
                               enforceManagedModelDefaults bool = false, settingsOptions JsonElement? = nil,
-                              allowNativeAlias bool = false, routeMetadata SessionRouteMetadata? = nil) SessionScope {
+                              allowNativeAlias bool = false, routeMetadata SessionRouteMetadata? = nil,
+                              provider ProviderConfig? = nil) SessionScope {
         caller.ThrowIfCancellationRequested()
         let id = publicId ?? nativeId ?? SessionId.Mint()
         let native = nativeId ?? id
@@ -260,6 +262,41 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         }
         let flags = FeatureFlagResolver.ResolveSession(ProviderGates, isExperimentalMode, hostBase,
             FeatureFlagResolver.CombineSettings(resolved, settings), overrides)
+        var plan ProviderConfiguration? = nil
+        let warnings = if provider == nil { nil } else { List[string]() }
+        try {
+            if provider != nil && warnings != nil {
+                plan = ProviderConfiguration.Validate(provider, Process.Redaction, warnings.Add)
+            }
+            let session = PublishSession(caller, owner, mirroredState, localContext, id, native, disposeResource, routeMetadata,
+                flags, resolved, repo, ref plan)
+            WriteProviderWarnings(warnings, session.PublicId)
+            return session
+        } catch (Exception) {
+            WriteProviderWarnings(warnings, nil)
+            rethrow
+        } finally {
+            plan?.Dispose()
+        }
+    }
+
+    private func WriteProviderWarnings(warnings List[string]?, sessionId string?) {
+        if warnings == nil || warnings.Count == 0 { return }
+        let fields = if sessionId == nil { default(JsonElement) } else {
+            let encoded = JsonEncodedText.Encode(sessionId).ToString()
+            JsonElement.Parse("{\"session_id\":\"$encoded\"}")
+        }
+        for warning in warnings {
+            Process.Logging.Write(RuntimeLogLevel.Warn, "provider", warning, fields, engine: this)
+        }
+    }
+
+    private func PublishSession(caller CancellationToken, owner ConnectionScope?, mirroredState JsonElement,
+                                localContext LocalSessionContext?, id string, native string,
+                                disposeResource Func[SessionShutdownKind, CancellationToken, Task]?,
+                                routeMetadata SessionRouteMetadata?, flags SessionFeatureFlags,
+                                resolved SettingsSnapshot, repo RepositorySettings,
+                                ref plan ProviderConfiguration?) SessionScope {
         let startedAt = Clock.GetUtcNow()
         lock SessionGate {
             if closed {
@@ -274,8 +311,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             owner?.RequireRegistrationOpenLocked()
             let connection = if owner?.IsDirect == true { nil } else { owner }
             Routes.RequireAvailable(id, native)
-            let session = SessionScope(this, flags, caller, mirroredState, localContext, id, native, disposeResource, resolved, repo)
+            let session = SessionScope(this, flags, caller, mirroredState, localContext, id, native, disposeResource, resolved, repo, plan)
             session.Route = Routes.Insert(session, startedAt, routeMetadata ?? SessionRouteMetadata())
+            plan = nil
             if !IsSessionLiveLocked(session) || caller.IsCancellationRequested {
                 session.AbortUnpublished()
                 caller.ThrowIfCancellationRequested()

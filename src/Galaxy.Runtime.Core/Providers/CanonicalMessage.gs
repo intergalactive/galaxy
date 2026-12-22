@@ -97,8 +97,7 @@ internal data class ServerToolsEnvelope(Provider string, Model string, Items IRe
     }
 }
 
-// Additions retain the canonical request's tool-definition JSON.
-internal data class SdkToolSetUpdate(Additions IReadOnlyList[JsonElement], Removals IReadOnlyList[string])
+internal data class SdkToolSetUpdate(Additions IReadOnlyList[ToolDefinition], Removals IReadOnlyList[string])
 
 internal data class AssistantCoalesceKey(ApiCallId string, ProviderId string)
 
@@ -106,7 +105,7 @@ internal data class CanonicalMessage(
     Role string,
     Content MessageContent? = nil,
     Name string? = nil,
-    ToolCalls IReadOnlyList[JsonElement]? = nil,
+    ToolCalls IReadOnlyList[ToolCall]? = nil,
     ToolCallId string? = nil,
     ReasoningText string? = nil,
     ReasoningOpaque string? = nil,

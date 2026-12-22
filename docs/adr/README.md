@@ -93,6 +93,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0072](0072-provider-config-and-static-credentials.md) | Provider configuration and static credentials | Accepted | 2026-12-22 |
 | [0073](0073-live-event-emission-and-message-completion.md) | Live Event Emission and Message Completion | Accepted | 2026-12-22 |
 | [0075](0075-built-in-model-catalog.md) | Built-in model catalog | Accepted | 2026-12-22 |
+| [0076](0076-provider-routing-and-planning.md) | Provider routing and planning | Accepted | 2026-12-22 |
 | [0077](0077-model-catalog-lookup.md) | Model catalog lookup | Accepted | 2026-12-22 |
 
 ## Template

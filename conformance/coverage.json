@@ -18,7 +18,27 @@
     "EventEmissionTests.DuplicateIdsPublishOnceAndUnknownCategoriesSurvive",
     "EventEmissionTests.EnvelopeValidationKeepsRecordingAtomic"
   ],
+  "06-1-U003": [
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.ClaudeModelOnOpenAiUsesChatAndCreatesFreshTurnClients",
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.MissingConverterDoesNotFallBackToChat",
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.PreservesTheConvertersWireBody"
+  ],
   "06-1-U006": [],
+  "06-1-U011": [
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.BindingSelectsClientAndEndpoint"
+  ],
+  "06-1-U012": [
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.BindingSelectsClientAndEndpoint",
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.PdfIsNativeOnlyOnAnthropic"
+  ],
+  "06-1-U013": [
+    "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.WebsocketConstraintsPrecedeAvailability",
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.BindingSelectsClientAndEndpoint",
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.ExplicitMessagesIsReservedForOpenRouter",
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.IgnoredFieldsWarnAndDoNotAffectTheBinding",
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.SerializesPlannedOutputTokenLimit",
+    "xunit:Galaxy.Base.Tests.ProviderPlanningTests.WireOverrideAppliesOnlyToTheBoundModel"
+  ],
   "06-1-U065": [],
   "06-1-U086": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.NormalizesOnlyHttpBaseUrls"
@@ -62,6 +82,7 @@
   ],
   "06-3-U003": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.InvalidOrUnavailableSettingsNameTheField",
+    "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.ResponsesWarningUsesCatalogOnlyForAnHonoredCompletionsBinding",
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.UnknownTypeUsesExactCatalogText",
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.WarningsNameConfigurationFields",
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.WebsocketConstraintsPrecedeAvailability"

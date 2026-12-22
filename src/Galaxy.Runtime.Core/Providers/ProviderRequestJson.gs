@@ -15,7 +15,7 @@ internal class ProviderRequestJson {
             return buffer.WrittenSpan.ToArray()
         }
 
-        private func Write(writer Utf8JsonWriter, value JsonElement) {
+        internal func Write(writer Utf8JsonWriter, value JsonElement) {
             switch value.ValueKind {
                 case JsonValueKind.Object: {
                     writer.WriteStartObject()

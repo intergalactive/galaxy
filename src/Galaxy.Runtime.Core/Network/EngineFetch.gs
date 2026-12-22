@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Configuration
+import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
 import System.IO
@@ -122,6 +123,15 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
 
     internal func CreateProviderClient() ProviderHttpClient ->
         ProviderHttpClient(this, captureProviderProxy(), trust.Fingerprint, readEnvironment)
+
+    internal func CreateProviderTurn(config ProviderConfiguration, selectionId string, behaviorId string,
+                                    sessionModelId string, maxOutputTokens float64?,
+                                    createConverter Func[string, IProviderConverter?]) ProviderTurn {
+        let route = ProviderPlanning.Route(config.Binding)
+        let converter = route.RequireConverter(createConverter)
+        return ProviderTurn(route, config.PlanModel(selectionId, behaviorId, sessionModelId),
+            ProviderPlanning.OutputTokenLimit(maxOutputTokens), converter, CreateProviderClient())
+    }
 
     internal async func SendAsync(request FetchRequest, cancellation CancellationToken) Task[FetchResponse] {
         using let response = await OpenAsync(request, cancellation).ConfigureAwait(false)

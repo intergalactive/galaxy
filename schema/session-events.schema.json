@@ -3,6 +3,31 @@
   "title": "Galaxy session events",
   "description": "Shared session event envelopes and known lifecycle and diagnostic payloads.",
   "events": {
+    "assistant.turn_start": {
+      "stability": "stable",
+      "type": "object",
+      "description": "Begins one logical assistant turn, including any attempts.",
+      "required": ["turnId"],
+      "properties": {
+        "turnId": { "type": "string" },
+        "model": { "type": "string" },
+        "interactionId": { "type": "string" },
+        "agentMode": { "type": "string" },
+        "phase": { "type": "string", "enum": ["turnStart", "toolFollowUp", "continuation", "subagent"] },
+        "effort": { "type": "string" }
+      }
+    },
+    "assistant.turn_end": {
+      "stability": "stable",
+      "type": "object",
+      "description": "Ends the corresponding assistant turn, even on failure or abort.",
+      "required": ["turnId"],
+      "properties": {
+        "turnId": { "type": "string" },
+        "model": { "type": "string" },
+        "parentToolCallId": { "type": "string" }
+      }
+    },
     "session.run_started": {
       "visibility": "internal",
       "type": "object",

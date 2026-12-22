@@ -30,6 +30,7 @@
     <ProjectReference Include="..\..\src\Galaxy.Runtime\Galaxy.Runtime.gsproj" />
     <ProjectReference Include="..\..\src\galaxy-runtime\galaxy-runtime.gsproj" />
     <ProjectReference Include="..\Galaxy.Testing.Common\Galaxy.Testing.Common.gsproj" />
+    <Compile Include="../Shared/ScriptedModelClient.gs" Link="ScriptedModelClient.gs" />
   </ItemGroup>
 
   <Target Name="BuildClockFixtures" AfterTargets="Build">

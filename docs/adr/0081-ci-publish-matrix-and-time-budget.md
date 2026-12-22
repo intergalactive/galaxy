@@ -1,0 +1,92 @@
+# ADR-0081: PR publish matrix and CI time budget
+
+- **Status:** Accepted
+- **Date:** 2026-12-22
+
+## Context
+
+[Issue #282](https://github.com/intergalactive/galaxy/issues/282) tracks
+product matrix timeouts. [An Intel macOS job][intel-timeout] used 13:02 for
+build/catalog and ran out of its 40-minute budget during tests. [An Alpine
+x64 job][musl-timeout] finished every suite but timed out during publish.
+Recent jobs vary significantly by runner; the timeout is not a useful proxy
+for typical runtime.
+
+Logs from [a completed PR][pr-run] show 9:50 build, 19:47 test and 8:50
+publish/verify on Intel macOS. Architecture, Base and SchemaGen were the
+longest assemblies (5:45, 8:16 and 2:57). On the cancelled Alpine job the
+same assemblies took 4:04, 7:55 and 2:20. The solution test invocation
+already uses `--no-build`. The slow builds inside tests are a separate cost:
+the process-runner tests rebuild the same unhooked Debug child executable
+13 times. Other expensive tests intentionally perform clean builds or
+exercise compiled NativeAOT outputs.
+
+## Decision
+
+- Keep all eight native builds, full test suites, diagnostics and required
+  evidence. Build one unhooked Debug child fixture with the Base test
+  project and let the process-runner tests start independent child processes
+  from that read-only output. Keep the separate hook-enabled fixture and the
+  clean Release build used to verify that hooks are compiled out.
+- When PR path classification calls for a publish, publish and verify both
+  NativeAOT and ReadyToRun for all three executables on one native RID per
+  OS/libc family. The `bin-*` artifacts correspond to the same selection:
+
+  | Family | PR publish/verify | PR build and test without product publish |
+  | --- | --- | --- |
+  | Linux glibc | `linux-x64` | `linux-arm64` |
+  | Linux musl | `linux-musl-arm64` | `linux-musl-x64` |
+  | macOS | `osx-arm64` | `osx-x64` |
+  | Windows | `win-x64` | `win-arm64` |
+
+  Keep the full-trim connection-token probe on its existing three RIDs
+  (`linux-x64`, `linux-musl-x64`, `osx-arm64`) whenever publish paths change,
+  even on Alpine x64 without a product publish.
+- The required `gate` still checks the same jobs and evidence. A failed
+  test, required probe, publish, verification or upload fails its native
+  leg; no new job or successful skip can mask that failure.
+- Preserve full publish coverage on main and other non-PR product runs.
+  Leave the existing schema-only release-tag validation unchanged.
+- Keep the existing 30-minute job limits and the 55-minute Intel macOS
+  stopgap while collecting post-change samples. These are ceilings, not
+  targets; compare job durations from start to completion (excluding queue
+  time), the longest leg, and the sum of all eight native legs. Compare
+  publish-bearing PR runs with other publish-bearing PRs, and keep aborted
+  attempts separate from successful baselines. Revisit the Intel ceiling
+  once the observed upper tail supports lowering it.
+
+## First measurement
+
+The [first PR run][first-pr-run] passed all eight native legs and `gate`.
+Compared with the median of the three publish-bearing baselines cited in
+the [PR description][ci-pr], the longest native leg fell from 36:39 to 26:56
+and total native runner time fell from 175:26 to 148:08. Linux arm64 and
+macOS arm64 were 40 and 49 seconds slower than their own baseline medians,
+respectively, but both were within the baseline ranges. The Linux arm64
+test-time increase was mainly outside the Base suite; macOS arm64 spent
+less time in Base tests. This is one sample from before the main rewrite,
+not a reason to lower the time limits yet.
+
+## Alternatives considered
+
+Raising limits leaves the cost in place. Splitting publish into its own job
+could overlap work, but needs extra provisioning and cannot reuse the
+ordinary Release outputs as NativeAOT/ReadyToRun inputs: each publish has
+its own RID, build identity and intermediate output tree. Running test
+assemblies in parallel risks more contention between suites that already
+spawn compiler processes. Dropping suites or replacing clean builds with
+incremental ones would weaken the checks.
+
+## Consequences
+
+PRs get both publish forms and smoke checks per family, but architecture-
+specific packaging regressions on the other four RIDs may first surface on
+main. OS-specific and architecture-specific runtime tests still run before
+merge on all eight native RIDs. Consumers of PR artifacts must choose a
+representative RID; main still provides all eight.
+
+[intel-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51013478851/job/157495714007
+[musl-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51063135505/job/157664445493
+[pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51061266978
+[first-pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51077234891
+[ci-pr]: https://github.com/intergalactive/galaxy/pull/297

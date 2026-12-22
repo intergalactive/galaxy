@@ -34,9 +34,11 @@
     <PropertyGroup>
       <_ClockArtifacts>$(MSBuildProjectDirectory)/obj/clock-fixtures/$(Configuration)/$(RuntimeIdentifier)</_ClockArtifacts>
       <_ClockBuildArgs>-c Debug --artifacts-path &quot;$(_ClockArtifacts)&quot; -p:GalaxyTestHooks=true --nologo -nr:false</_ClockBuildArgs>
+      <_ChildArtifacts>$(MSBuildProjectDirectory)/obj/child-fixture/$(Configuration)/$(RuntimeIdentifier)</_ChildArtifacts>
     </PropertyGroup>
     <Exec Command="dotnet build &quot;../Fixtures/TestChildFixture/TestChildFixture.gsproj&quot; $(_ClockBuildArgs)" />
     <Exec Command="dotnet build &quot;../../src/galaxy-runtime/galaxy-runtime.gsproj&quot; $(_ClockBuildArgs)" />
+    <Exec Command="dotnet build &quot;../Fixtures/TestChildFixture/TestChildFixture.gsproj&quot; -c Debug --artifacts-path &quot;$(_ChildArtifacts)&quot; -p:GalaxyTestHooks=false --nologo -nr:false" />
     <ItemGroup>
       <_ClockFixtureFile Include="$(_ClockArtifacts)/bin/TestChildFixture/debug/**/*">
         <Fixture>TestChildFixture</Fixture>
@@ -44,9 +46,13 @@
       <_ClockFixtureFile Include="$(_ClockArtifacts)/bin/galaxy-runtime/debug/**/*">
         <Fixture>galaxy-runtime</Fixture>
       </_ClockFixtureFile>
+      <_ChildFixtureFile Include="$(_ChildArtifacts)/bin/TestChildFixture/debug/**/*" />
     </ItemGroup>
     <Copy SourceFiles="@(_ClockFixtureFile)"
           DestinationFiles="@(_ClockFixtureFile->'$(TargetDir)clock-fixtures/%(Fixture)/%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_ChildFixtureFile)"
+          DestinationFiles="@(_ChildFixtureFile->'$(TargetDir)child-fixture/%(RecursiveDir)%(Filename)%(Extension)')"
           SkipUnchangedFiles="true" />
   </Target>
 

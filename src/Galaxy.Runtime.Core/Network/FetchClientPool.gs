@@ -5,7 +5,8 @@ import System.Collections.Generic
 import System.Net.Http
 import System.Threading
 
-internal data class FetchClientKey(Proxy string?, ConnectTimeout TimeSpan, IdleTimeout TimeSpan, ConnectionLifetime TimeSpan)
+internal data class FetchClientKey(Proxy string?, ConnectTimeout TimeSpan, IdleTimeout TimeSpan, ConnectionLifetime TimeSpan,
+                                  NetworkingId string? = nil, Decompress bool = false)
 
 internal sealed class FetchClientPool(build Func[FetchClientKey, HttpMessageInvoker]) : IDisposable {
     private let gate object = Object()

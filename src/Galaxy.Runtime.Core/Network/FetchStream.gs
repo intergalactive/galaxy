@@ -7,12 +7,15 @@ import System.Net.Http
 import System.Threading
 import System.Threading.Tasks
 
+internal sealed class FetchBodyLimitException() : HttpRequestException("HTTP response body limit exceeded.")
+
 internal sealed class FetchStream(url Uri, response HttpResponseMessage, body Stream, lease FetchClientPool.Lease) : IDisposable {
     internal let Url Uri = url
     internal let Status int32 = int32(response.StatusCode)
     internal let StatusText string = response.ReasonPhrase ?? ""
     internal let Headers []FetchHeader = ReadHeaders(response)
     internal prop Location Uri? -> response.Headers.Location
+    internal prop HasContentEncoding bool -> response.Content.Headers.NonValidated.Contains("Content-Encoding")
     private var clock TimeProvider = TimeProvider.System
     private var deadline CancellationTokenSource? = nil
     private var lifetime CancellationTokenSource? = nil
@@ -28,14 +31,14 @@ internal sealed class FetchStream(url Uri, response HttpResponseMessage, body St
     private var busy int32 = 0
     private var disposed int32 = 0
 
-    internal func SetLifetime(clock TimeProvider, deadline CancellationTokenSource, lifetime CancellationTokenSource,
+    internal func SetLifetime(clock TimeProvider, deadline CancellationTokenSource?, lifetime CancellationTokenSource,
                               original CancellationToken, shutdown CancellationToken, registration FetchCancellation.Registration?,
                               readMs int32, limit int64?, untrack Action[FetchStream]) {
         this.clock = clock
         this.deadline = deadline
         this.lifetime = lifetime
         lifetimeToken = lifetime.Token
-        deadlineToken = deadline.Token
+        deadlineToken = deadline?.Token ?? CancellationToken.None
         this.original = original
         this.shutdown = shutdown
         this.untrack = untrack
@@ -56,7 +59,7 @@ internal sealed class FetchStream(url Uri, response HttpResponseMessage, body St
             let count = await pending.ConfigureAwait(false)
             linked.Token.ThrowIfCancellationRequested()
             read += count
-            if read > limit { throw HttpRequestException("HTTP response body limit exceeded.") }
+            if read > limit { throw FetchBodyLimitException() }
             return count
         } catch (error Exception) {
             Dispose()

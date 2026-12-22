@@ -25,6 +25,36 @@ public class EmbeddedHostStartTests {
     private let limit TimeSpan = TimeSpan.FromSeconds(5)
 
     @Fact
+    public async func StandaloneProviderTakesOneProxySnapshotPerTurnWithoutChangingEmbeddedSnapshot() Task {
+        using let temp = TestTempDirectory("provider-proxy-start")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
+        let snapshot = []KeyValuePair[string, string]{KeyValuePair[string, string]("HTTPS_PROXY", "http://first.invalid")}
+        let updated = []KeyValuePair[string, string]{KeyValuePair[string, string]("HTTP_PROXY", "http://second.invalid")}
+        var captures = 0
+        let process = NewProcess()
+        using let errors = StringWriter()
+        let argv = Encode([]string{"--data-dir=$data"})
+        let standaloneId = EmbeddedHostStart.Start(process, argv, nil, 0U, errors, knobs, TimeProvider.System,
+            snapshot, standalone: true, captureProcessEnvironment: () -> {
+                captures++
+                return if captures == 1 { snapshot } else { updated }
+            })
+        Assert.NotEqual(0U, standaloneId)
+        await using let standalone = process.FindServer(standaloneId)!!
+        let embeddedId = await Start(process, []string{"--data-dir=$data"}, errors, knobs: knobs, processEnvironment: snapshot)
+        Assert.NotEqual(0U, embeddedId)
+        await using let embedded = process.FindServer(embeddedId)!!
+
+        let initial = standalone.Fetch.CreateProviderClient().NetworkingId
+        Assert.Equal(1, captures)
+        Assert.Equal(initial, embedded.Fetch.CreateProviderClient().NetworkingId)
+        Assert.NotEqual(initial, standalone.Fetch.CreateProviderClient().NetworkingId)
+        Assert.Equal(initial, embedded.Fetch.CreateProviderClient().NetworkingId)
+        Assert.Equal(2, captures)
+    }
+
+    @Fact
     public async func ValidationUsesExactDiagnosticsInOrderAndDoesNotWrite() Task {
         using let temp = TestTempDirectory("embedded-validation")
         let data = WrapperArgumentTests.PrivateDataDirectory(temp)

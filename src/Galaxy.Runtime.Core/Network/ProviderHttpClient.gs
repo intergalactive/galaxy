@@ -1,0 +1,170 @@
+package Galaxy.Runtime.Core
+
+import Galaxy.Base.Configuration
+import System
+import System.Collections.Generic
+import System.Globalization
+import System.IO
+import System.Linq
+import System.Net.Http
+import System.Net.Http.Headers
+import System.Security.Cryptography
+import System.Text
+import System.Threading
+import System.Threading.Tasks
+
+internal sealed class ProviderHttpConfigurationException(message string) : Exception(message)
+
+// A turn snapshots networking settings; the engine owns the lazy client pool.
+internal sealed class ProviderHttpClient {
+    private let fetch EngineFetch
+    private let proxy FetchProxyEnvironment
+    private let headersMs int32
+    private let bodyLimit int64
+    internal let NetworkingId string
+
+    internal init(fetch EngineFetch, proxy FetchProxyEnvironment, trustFingerprint string, read Func[string, string?]) {
+        this.fetch = fetch
+        this.proxy = proxy
+        headersMs = int32(ReadPositive(read, EnvironmentKnobRegistry.NativeHttpTimeoutName, 600000, int32.MaxValue))
+        bodyLimit = ReadPositive(read, EnvironmentKnobRegistry.LlmResponseMaxBytesName, 134217728, int64.MaxValue)
+        // Length-prefixed fields distinguish absent, empty, and delimiter-containing values.
+        using let bytes = MemoryStream()
+        using let writer = BinaryWriter(bytes, Encoding.UTF8, leaveOpen: true)
+        for value in []string?{proxy.HttpProxy, proxy.HttpsProxy, proxy.NoProxy, trustFingerprint} {
+            writer.Write(value != nil)
+            if value != nil { writer.Write(value) }
+        }
+        NetworkingId = Convert.ToHexString(SHA256.HashData(bytes.GetBuffer().AsSpan(0, int32(bytes.Length))))
+    }
+
+    // The caller owns credential acquisition and its redaction leases.
+    internal async func OpenAsync(url Uri, method HttpMethod, headers IEnumerable[FetchHeader],
+                                  body ReadOnlyMemory[uint8]?, cancellation CancellationToken) Task[ProviderHttpResponse] {
+        let normalized = Dictionary[string, FetchHeader](StringComparer.OrdinalIgnoreCase)
+        for header in headers { normalized[header.Name] = header }
+        let request = FetchRequest(url)
+        request.Method = method
+        request.Headers = normalized.Values.ToArray()
+        // A non-null content object prevents the handler from replaying a sent, bodyless write.
+        request.Body = if body == nil && (method == HttpMethod.Post || method == HttpMethod.Patch) {
+            ReadOnlyMemory[uint8].Empty
+        } else { body }
+        request.Redirect = FetchRedirect.SameOrigin
+        request.TimeoutMs = headersMs
+        request.HeadersTimeoutOnly = true
+        request.BodyLimitBytes = bodyLimit
+        request.Decompress = true
+        request.NetworkingId = NetworkingId
+        request.ProxyEnv = proxy
+        try {
+            let response = await fetch.OpenAsync(request, cancellation).ConfigureAwait(false)
+            try { return ProviderHttpResponse(response) }
+            catch (Exception) {
+                response.Dispose()
+                rethrow
+            }
+        } catch (error FetchProxyConfigurationException) {
+            throw ProviderHttpConfigurationException(error.Message)
+        } catch (error HttpRequestException) {
+            // Platform exception text can include invalid wire data. Keep the error code, not that text.
+            throw HttpRequestException(error.HttpRequestError, "Provider HTTP request failed.", nil, error.StatusCode)
+        } catch (error OperationCanceledException) {
+            throw OperationCanceledException("Provider HTTP request canceled.", error.CancellationToken)
+        } catch (TimeoutException) {
+            throw TimeoutException("Provider HTTP request timed out.")
+        }
+    }
+
+    private func ReadPositive(read Func[string, string?], name string, fallback int64, maximum int64) int64 {
+        let value = read(name)
+        if string.IsNullOrWhiteSpace(value) { return fallback }
+        if int64.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out let parsed) &&
+            parsed > 0 && parsed <= maximum { return parsed }
+        throw ProviderHttpConfigurationException("$name must be a positive integer in range.")
+    }
+}
+
+internal sealed class ProviderHttpResponse : IDisposable {
+    private let stream FetchStream
+    internal let Status int32
+    internal let Headers IReadOnlyDictionary[string, []string]
+
+    internal init(stream FetchStream) {
+        if stream.HasContentEncoding {
+            throw ProviderHttpConfigurationException("Provider response has an unsupported or stacked content encoding.")
+        }
+        this.stream = stream
+        Status = stream.Status
+        let grouped = Dictionary[string, List[string]](StringComparer.Ordinal)
+        for header in stream.Headers {
+            let name = header.Name.ToLowerInvariant()
+            if grouped.TryGetValue(name, out let values) {
+                values.Add(header.Value)
+            } else {
+                grouped.Add(name, List[string]{header.Value})
+            }
+        }
+        let normalized = Dictionary[string, []string](StringComparer.Ordinal)
+        for field in grouped {
+            normalized.Add(field.Key, if field.Key == "set-cookie" { field.Value.ToArray() }
+                else { []string{string.Join(", ", field.Value)} })
+        }
+        Headers = normalized
+    }
+
+    internal async func ReadAsync(buffer Memory[uint8], cancellation CancellationToken) ValueTask[int32] {
+        try { return await stream.ReadAsync(buffer, cancellation).ConfigureAwait(false) }
+        catch (FetchBodyLimitException) {
+            throw ProviderHttpConfigurationException("Provider response exceeds GALAXY_LLM_RESPONSE_MAX_BYTES.")
+        } catch (error HttpRequestException) {
+            throw HttpRequestException(error.HttpRequestError, "Provider HTTP body read failed.", nil, error.StatusCode)
+        } catch (error HttpIOException) {
+            throw HttpIOException(error.HttpRequestError, "Provider HTTP body read failed.", nil)
+        } catch (IOException) {
+            throw IOException("Provider HTTP body read failed.")
+        } catch (error OperationCanceledException) {
+            throw OperationCanceledException("Provider HTTP body read canceled.", error.CancellationToken)
+        } catch (TimeoutException) {
+            throw TimeoutException("Provider HTTP response body deadline expired.")
+        }
+    }
+
+    internal async func ReadErrorBodyAsync(cancellation CancellationToken) Task[string] {
+        using let body = MemoryStream()
+        let bytes = [8192]uint8
+        for {
+            let count = await ReadAsync(bytes.AsMemory(), cancellation).ConfigureAwait(false)
+            if count == 0 { break }
+            body.Write(bytes, 0, count)
+        }
+        return DecodeErrorBody(body.GetBuffer(), int32(body.Length))
+    }
+
+    private func DecodeErrorBody(bytes []uint8, length int32) string {
+        if Headers.TryGetValue("content-type", out let field) && MediaTypeHeaderValue.TryParse(field[0], out let media) {
+            if let declared = media.CharSet {
+                let charset = declared.Trim('"')
+                if string.Equals(charset, "utf-16", StringComparison.OrdinalIgnoreCase) {
+                    if length >= 2 {
+                        if bytes[0] == 0xff && bytes[1] == 0xfe { return Encoding.Unicode.GetString(bytes, 2, length - 2) }
+                        if bytes[0] == 0xfe && bytes[1] == 0xff { return Encoding.BigEndianUnicode.GetString(bytes, 2, length - 2) }
+                    }
+                    return Encoding.BigEndianUnicode.GetString(bytes, 0, length)
+                }
+                return ErrorEncoding(charset).GetString(bytes, 0, length)
+            }
+        }
+        return Encoding.UTF8.GetString(bytes, 0, length)
+    }
+
+    private func ErrorEncoding(charset string) Encoding {
+        try { return Encoding.GetEncoding(charset) }
+        catch (error Exception) when (error is ArgumentException || error is NotSupportedException) {
+            let codePages = CodePagesEncodingProvider.Instance
+            return codePages.GetEncoding(charset) ?? Encoding.UTF8
+        }
+    }
+
+    public func Dispose() -> stream.Dispose()
+}

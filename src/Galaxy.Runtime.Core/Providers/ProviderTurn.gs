@@ -49,17 +49,24 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
 
     internal func SerializeRequest(canonicalRequest JsonElement) []uint8 -> SerializeRequest(canonicalRequest, nil, false)
 
-    internal func SerializeRequest(canonicalRequest JsonElement, verbosity string?, hostedWebSearch bool) []uint8 ->
-        ProviderRequestJson.Serialize(ConvertRequest(canonicalRequest, nil, verbosity, hostedWebSearch))
+    internal func SerializeRequest(canonicalRequest JsonElement, verbosity string?, hostedWebSearch bool,
+                                   effort CatalogEffort? = nil, summary ReasoningSummary? = nil) []uint8 ->
+        ProviderRequestJson.Serialize(ConvertRequest(canonicalRequest, nil, verbosity, hostedWebSearch, effort, summary, true))
 
     internal func PrepareAttempt(canonicalRequest JsonElement, extras IEnumerable[FetchHeader]? = nil,
                                  allowedTools IReadOnlySet[string]? = nil,
                                  messagesBetas IReadOnlyList[string]? = nil,
                                  mode ProviderAttemptMode = ProviderAttemptMode.Generation,
-                                 verbosity string? = nil, hostedWebSearch bool = false) ProviderAttempt {
+                                 verbosity string? = nil, hostedWebSearch bool = false) ProviderAttempt ->
+        PrepareAttempt(canonicalRequest, extras, allowedTools, messagesBetas, mode, verbosity, hostedWebSearch, nil, nil)
+
+    internal func PrepareAttempt(canonicalRequest JsonElement, extras IEnumerable[FetchHeader]?,
+                                 allowedTools IReadOnlySet[string]?, messagesBetas IReadOnlyList[string]?,
+                                 mode ProviderAttemptMode, verbosity string?, hostedWebSearch bool,
+                                 effort CatalogEffort?, summary ReasoningSummary?) ProviderAttempt {
         let _ = RequireClient()
-        let wire = ConvertRequest(canonicalRequest, allowedTools, verbosity, hostedWebSearch)
         let stream = mode == ProviderAttemptMode.Generation
+        let wire = ConvertRequest(canonicalRequest, allowedTools, verbosity, hostedWebSearch, effort, summary, stream)
         if !stream && (mode != ProviderAttemptMode.MessagesCacheKeepAlive || Route.ClientKind != ClientKind.Anthropic ||
             !wire.TryGetProperty("max_tokens", out let maxTokens) || !ProviderRequestJson.IsZeroNumber(maxTokens)) {
             throw ProviderHttpConfigurationException("Buffered attempts require a Messages cache keep-alive with max_tokens set to zero.")
@@ -83,12 +90,23 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
     }
 
     private func ConvertRequest(canonicalRequest JsonElement, allowedTools IReadOnlySet[string]?,
-                                verbosity string?, hostedWebSearch bool) JsonElement {
+                                verbosity string?, hostedWebSearch bool, effort CatalogEffort?,
+                                summary ReasoningSummary?, generation bool) JsonElement {
         let chat = Route.ClientKind == ClientKind.Chat
         let request = ChatRequestOptions.Prepare(canonicalRequest, chat, MaxOutputTokens, allowedTools)
-        let wire = Converter.ToWireRequest(request, ProviderWireOptions(MaxOutputTokens, AnthropicThinkingBudget, Policy.Capabilities))
-        return if chat { ChatRequestOptions.FinalizeWireBody(wire, Model.BehaviorId) }
-               else { ResponsesRequestOptions.Apply(wire, Route.ClientKind, Policy.Capabilities, verbosity, hostedWebSearch) }
+        let reasoning = Policy.Reasoning
+        let resolved = if generation { reasoning.ResolveEffort(effort) } else { nil }
+        let disablesThinking = resolved == CatalogEffort.None
+        let anthropic = Route.ClientKind == ClientKind.Anthropic
+        let wire = Converter.ToWireRequest(request, ProviderWireOptions(MaxOutputTokens,
+            if disablesThinking && anthropic { nil } else { AnthropicThinkingBudget }, Policy.Capabilities,
+            if disablesThinking { nil } else { resolved }, reasoning.ResolveSummary(summary),
+            if anthropic { reasoning.Anthropic } else { nil }))
+        return if chat {
+                   ChatRequestOptions.FinalizeWireBody(wire, Model.BehaviorId, disablesThinking, provider.Configuration.ServerKind)
+               } else if anthropic && disablesThinking {
+                   ReasoningRequestOptions.DisableAnthropicThinking(wire)
+               } else { ResponsesRequestOptions.Apply(wire, Route.ClientKind, Policy.Capabilities, verbosity, hostedWebSearch) }
     }
 
     private func SendAsync(url Uri, method HttpMethod, headers []FetchHeader, body []uint8,

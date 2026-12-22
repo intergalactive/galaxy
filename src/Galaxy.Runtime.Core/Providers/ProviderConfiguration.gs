@@ -19,6 +19,7 @@ internal sealed class ProviderConfiguration : IDisposable {
     internal prop WireApi string -> Binding.WireApi
     internal let BaseUrl string
     internal let Origin ProviderOrigin
+    internal let ServerKind string?
     internal let ModelProvider string
     internal let DeclaredModelId string?
     private let wireModel string?
@@ -29,6 +30,7 @@ internal sealed class ProviderConfiguration : IDisposable {
     private let credentialHeader string
     private let registration CredentialRegistration
     private let modelFamily string?
+    private let modelCapabilities JsonElement
     private let policyFlags SessionFeatureFlags?
     private let warnRequest Action[string]
     private var disposed int32
@@ -39,7 +41,8 @@ internal sealed class ProviderConfiguration : IDisposable {
                  modelFamily string?, policyFlags SessionFeatureFlags?) {
         Binding = binding
         BaseUrl = baseUrl
-        Origin = ProviderOrigin.Classify(binding.Kind, origin, config.ServerKind?.Value)
+        ServerKind = config.ServerKind?.Value
+        Origin = ProviderOrigin.Classify(binding.Kind, origin, ServerKind)
         HostedVendor = ModelCatalogRules.HostedVendor(binding.Type, origin)
         ModelProvider = config.ModelProvider?.Value ?? binding.Type
         DeclaredModelId = config.ModelId
@@ -50,6 +53,9 @@ internal sealed class ProviderConfiguration : IDisposable {
         this.configuredHeaders = configuredHeaders
         this.registration = registration
         this.modelFamily = modelFamily
+        modelCapabilities = if config.ModelCapabilities.ValueKind == JsonValueKind.Undefined {
+            default(JsonElement)
+        } else { config.ModelCapabilities.Clone() }
         this.policyFlags = policyFlags
         this.warnRequest = warnRequest
     }
@@ -59,7 +65,7 @@ internal sealed class ProviderConfiguration : IDisposable {
 
     internal func ResolvePolicy(behaviorId string, toolConfigOverrides ImmutableDictionary[string, JsonElement]?) ResolvedModelPolicy ->
         ModelPolicyCatalog.BuiltIn.Resolve(behaviorId, Type, HostedVendor, modelFamily, flags: policyFlags?.Snapshot(),
-            toolConfigOverrides: toolConfigOverrides)
+            toolConfigOverrides: toolConfigOverrides, declaredCapabilities: modelCapabilities)
 
     internal func RequireRequestOrigin(target Uri) {
         ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)

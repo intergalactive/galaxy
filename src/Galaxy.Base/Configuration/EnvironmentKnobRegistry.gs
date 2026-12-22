@@ -77,8 +77,11 @@ internal interface IEnvironmentKnobSource {
 public class EnvironmentKnobRegistry {
     internal const NativeHttpTimeoutName string = "GALAXY_NATIVE_HTTP_TIMEOUT_MS"
     internal const LlmResponseMaxBytesName string = "GALAXY_LLM_RESPONSE_MAX_BYTES"
+    internal const ThinkingDisplayUpdatesName string = "THINKING_DISPLAY_UPDATES"
 
     shared {
+        internal func IsEnabledValue(value string?) bool -> value == "1" || value == "true"
+
         internal func NormalizeProxyUrl(value string) string {
             let proxy = value.Trim()
             if proxy.StartsWith("//", StringComparison.Ordinal) { return "http:$proxy" }
@@ -144,6 +147,9 @@ public class EnvironmentKnobRegistry {
         private let termProgram EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             "TERM_PROGRAM", "unset", "Optional terminal identification for provider User-Agent metadata."
         )
+        private let thinkingDisplayUpdates EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            ThinkingDisplayUpdatesName, "off", "The values '1' and 'true' enable Anthropic progress-update display."
+        )
         private let localServerPath EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             "LLAMACPP_SERVER_PATH", "unset", "Path to the managed llama-server binary."
         )
@@ -178,7 +184,7 @@ public class EnvironmentKnobRegistry {
                 httpsProxy, httpProxy, noProxy, nodeExtraCerts, sslCertFile, sslCertDir, curlCertBundle,
                 tmpDir, proxySpn, nativeHttpTimeout, llmResponseMaxBytes, localServerPath, disableWebSocketResponses,
                 backgroundCompactionThreshold, bufferExhaustionThreshold, adaptivePromptCacheTtl, webSocketMaxConnectionAge,
-                disableWebSocketHttpFallback, disableResponsesReplaySanitation, termProgram, testClock}
+                disableWebSocketHttpFallback, disableResponsesReplaySanitation, termProgram, thinkingDisplayUpdates, testClock}
         )
         private let lookup Dictionary[string, EnvironmentKnobDefinition] = BuildLookup()
 
@@ -246,9 +252,9 @@ public class EnvironmentKnobRegistry {
 
     public func ReadProcessLogFile() string? -> ReadExact(processLogFile.Name, "ReadProcessLogFile")
 
-    public func ReadDebug() bool -> IsDebugEnabled(ReadExact(debug.Name, "ReadDebug"))
+    public func ReadDebug() bool -> IsEnabledValue(ReadExact(debug.Name, "ReadDebug"))
 
-    public func ReadAgentDebug() bool -> IsDebugEnabled(ReadExact(agentDebug.Name, "ReadAgentDebug"))
+    public func ReadAgentDebug() bool -> IsEnabledValue(ReadExact(agentDebug.Name, "ReadAgentDebug"))
 
     public func ReadHttpsProxy() string? -> ReadProxy(httpsProxy, "ReadHttpsProxy")
 
@@ -259,6 +265,8 @@ public class EnvironmentKnobRegistry {
     internal func ReadLlmResponseMaxBytes() string? -> ReadExact(llmResponseMaxBytes.Name, "ReadLlmResponseMaxBytes")
 
     internal func ReadTermProgram() string? -> ReadExact(termProgram.Name, "ReadTermProgram")
+
+    internal func ReadThinkingDisplayUpdates() string? -> ReadExact(thinkingDisplayUpdates.Name, "ReadThinkingDisplayUpdates")
 
     internal func ReadFetchEnvironment(name string) string? {
         if GetDefinition(name).Qualifier != EnvironmentKnobQualifier.StandardNetwork {
@@ -308,8 +316,6 @@ public class EnvironmentKnobRegistry {
             return NormalizeProxyUrl(value)
         }
     }
-
-    private func IsDebugEnabled(value string?) bool -> value == "1" || value == "true"
 
     private func TokenOrNone(value string?) string? -> if string.IsNullOrEmpty(value) { nil } else { value }
 

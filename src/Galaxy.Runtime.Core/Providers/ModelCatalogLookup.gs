@@ -78,11 +78,14 @@ internal sealed class ModelCatalogLookup {
 
     private data class Version(Family string, Major int32, Minor int32?, Variant string)
     private data class VersionRow(Row CatalogRow, Version Version)
-    private data class ClaudeIdentity(Family string, Major int32, Minor int32, Fast bool)
+    internal data class ClaudeIdentity(Family string, Major int32, Minor int32, Fast bool)
     private data class ClaudeSpelling(Identity ClaudeIdentity, Rank int32)
     private data class ClaudeRow(Row CatalogRow, Spelling ClaudeSpelling)
 
     shared {
+        internal func ClaudeVersion(id string) ClaudeIdentity? ->
+            if let version = ParseVersion(id) { ParseClaude(version)?.Identity } else { nil }
+
         private func ParseVersion(id string) Version? {
             var start = 0
             while start < id.Length {

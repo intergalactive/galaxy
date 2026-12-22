@@ -87,6 +87,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0066](0066-canonical-provider-conversation.md) | Canonical provider conversation and replay boundaries | Accepted | 2026-12-20 |
 | [0067](0067-engine-network-admission-and-fetch.md) | Engine network admission and shared fetch | Accepted | 2026-12-20 |
 | [0068](0068-session-event-recording-and-publication.md) | Session Event Recording and Publication | Accepted | 2026-12-20 |
+| [0069](0069-provider-http-client.md) | Provider HTTP client on engine fetch | Accepted | 2026-12-20 |
 | [0071](0071-cross-wire-tool-and-reasoning-policies.md) | Cross-wire tool and reasoning policies | Accepted | 2026-12-22 |
 
 ## Template

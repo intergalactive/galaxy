@@ -38,6 +38,11 @@ internal sealed class ProviderHttpClient {
         NetworkingId = Convert.ToHexString(SHA256.HashData(bytes.GetBuffer().AsSpan(0, int32(bytes.Length))))
     }
 
+    // Keep the configuration alive through response consumption and diagnostics.
+    internal func OpenAsync(config ProviderConfiguration, url Uri, method HttpMethod, headers IEnumerable[FetchHeader],
+                            body ReadOnlyMemory[uint8]?, cancellation CancellationToken) Task[ProviderHttpResponse] ->
+        OpenAsync(url, method, config.BuildHeaders(url, headers), body, cancellation)
+
     // The caller owns credential acquisition and its redaction leases.
     internal async func OpenAsync(url Uri, method HttpMethod, headers IEnumerable[FetchHeader],
                                   body ReadOnlyMemory[uint8]?, cancellation CancellationToken) Task[ProviderHttpResponse] {

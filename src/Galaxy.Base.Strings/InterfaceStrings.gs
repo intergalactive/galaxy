@@ -240,6 +240,14 @@ public shared class InterfaceStrings {
             "Agent <label>. <status_text>"
         }, "", []SlotBinding{SlotBinding("label", "label"), SlotBinding("n", "n"),
             SlotBinding("status_text", "status_text"), SlotBinding("timeout", "timeout")}),
+        StringEntry("SX-018", []string{
+            "Invalid provider type: \"<type>\". Must be one of: openai, azure, anthropic, google, google-vertex, openrouter, anthropic-bedrock, anthropic-vertex",
+            "Invalid <name>: must be a positive integer.",
+            "Provider type \"<type>\" typically requires authentication. Set apiKey, apiKeyCommand or bearerToken.",
+            "Provider type \"<type>\" typically requires authentication. Set GALAXY_PROVIDER_API_KEY, GALAXY_PROVIDER_API_KEY_COMMAND, or GALAXY_PROVIDER_BEARER_TOKEN.",
+            "Model \"<model>\" works best with wireApi: \"responses\". Set wireApi to \"responses\" to enable full model capabilities.",
+            "Model \"<model>\" works best with wireApi: \"responses\". Set GALAXY_PROVIDER_WIRE_API=responses to enable full model capabilities."
+        }, "", []SlotBinding{SlotBinding("type", "type"), SlotBinding("name", "name value"), SlotBinding("model", "model")}),
         StringEntry("SX-076", "Invalid sessionId in <method> request: <id>", "",
             []SlotBinding{SlotBinding("method", "method"), SlotBinding("id", "id")})
     }

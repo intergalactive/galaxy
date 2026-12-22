@@ -13,7 +13,12 @@ import System.Threading.Tasks
 internal enum FetchRedirect { Follow, SameOrigin, Manual, Error, RejectCrossOrigin }
 internal enum FetchOwnerKind { None, Connection, Session, Runtime }
 internal data class FetchOwner(Kind FetchOwnerKind, Connection ConnectionScope? = nil, Session SessionScope? = nil)
-internal data class FetchHeader(Name string, Value string)
+internal sealed class FetchHeader(name string, value string) {
+    internal let Name string = name
+    internal let Value string = value
+
+    public override func ToString() string -> "$Name: <redacted>"
+}
 
 internal sealed class FetchRequest(url Uri) {
     internal let Url Uri = url

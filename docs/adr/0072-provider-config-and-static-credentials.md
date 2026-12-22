@@ -21,7 +21,8 @@ provider or wire protocol is unavailable.
   OpenAI-compatible hosts can omit credentials.
 - Use the process's redaction filter. A session owns its credential
   registrations until its tasks and event delivery drain. Warnings name
-  fields, not environment variables, and do not echo header values. The
+  fields, not environment variables, and do not echo header values. Header
+  diagnostics print only the header name and a redaction marker. The
   existing provider HTTP client applies the configured headers and credentials
   only to the configured origin.
 - A static bearer token supersedes the API key and makes `apiKeyCommand`
@@ -33,7 +34,8 @@ provider or wire protocol is unavailable.
 
 - Trim trailing slashes from the URL path, leaving query and fragment text
   intact. Reject URL user information rather than permitting an implicit
-  credential source.
+  credential source. Reject scoped IPv6 addresses rather than silently dropping
+  the interface scope.
 - Resolve header collisions case-insensitively. Per-request extras replace
   configured extras, but the selected credential header wins over both.
 - Treat whitespace-only static credential values as missing. A partial set of
@@ -41,6 +43,8 @@ provider or wire protocol is unavailable.
   is still checked independently as a positive signed 64-bit integer.
 - Reject enabled thread mode, slot affinity, and request caps until their
   behavior can be enforced. The schema can describe them before then.
+
+Follow-up: [#273](https://github.com/intergalactive/galaxy/issues/273).
 
 ## Consequences
 

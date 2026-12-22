@@ -58,6 +58,7 @@ public class ProviderConfigurationTests {
     @InlineData("{\"baseUrl\":\"http://127.0.0.1:8080/v1///\"}", "http://127.0.0.1:8080/v1")
     @InlineData("{\"baseUrl\":\"https://provider.test/\"}", "https://provider.test")
     @InlineData("{\"baseUrl\":\"http://[::1]:8080/v1/\"}", "http://[::1]:8080/v1")
+    @InlineData("{\"baseUrl\":\"http://[fe80::1%2]:8080/v1/\"}", nil)
     @InlineData("{\"baseUrl\":\"https://provider.test/v1/?q=/\"}", "https://provider.test/v1?q=/")
     @InlineData("{\"baseUrl\":\"ftp://provider.test/v1\"}", nil)
     @InlineData("{\"baseUrl\":\"https:///v1\"}", nil)
@@ -144,7 +145,10 @@ public class ProviderConfigurationTests {
         let token = "provider-token-redaction-canary"
         await using let session = engine.OpenSession(CancellationToken.None,
             provider: ProviderConfig{ApiKey: canary, BearerToken: token, ModelId: canary})
-        Assert.NotNull(session.Provider)
+        let provider = Assert.IsType[ProviderConfiguration](session.Provider)
+        let header = Assert.Single(provider.BuildHeaders(Uri(provider.BaseUrl), Array.Empty[FetchHeader]()))
+        Assert.Equal("Authorization: <redacted>", header.ToString())
+        Assert.DoesNotContain(canary, FetchHeader("x-api-key", canary).ToString())
         Assert.True(engine.HostEvents.LogRecords!!.TryRead(out let warning))
         Assert.DoesNotContain(canary, warning.Payload.GetRawText())
         Assert.Contains("Unknown model", warning.Payload.GetProperty("message").GetString())

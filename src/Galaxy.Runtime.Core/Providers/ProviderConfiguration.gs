@@ -202,6 +202,9 @@ internal sealed class ProviderConfiguration : IDisposable {
                 uri.Host.Length == 0 || uri.UserInfo.Length != 0 {
                 throw ProviderHttpConfigurationException("baseUrl must be an absolute http or https URL with a host and without user information.")
             }
+            if uri.HostNameType == UriHostNameType.IPv6 && uri.DnsSafeHost.Contains('%') {
+                throw ProviderHttpConfigurationException("baseUrl does not support IPv6 scope IDs.")
+            }
             return uri.GetLeftPart(UriPartial.Path).TrimEnd('/') + uri.Query + uri.Fragment
         }
 

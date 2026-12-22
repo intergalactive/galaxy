@@ -122,8 +122,9 @@ internal shared class EmbeddedHostStart {
         let requested = HostLoggingSettings(level, logDirectory,
             (options & FileLoggingOption) != 0U && level != RuntimeLogLevel.None)
         var fileFailure Exception? = nil
+        let readProviderProxy Func[string, string?]? = if standalone { knobs.ReadFetchEnvironment } else { nil }
         let engine = process.OpenEngine(launch, clock: clock, environment: environment, runtimeInstanceId: Guid.NewGuid(),
-            prepared: settings, connectionToken: connectionToken, completeLaunch: started -> {
+            prepared: settings, connectionToken: connectionToken, readProviderProxy: readProviderProxy, completeLaunch: started -> {
                 started.OwnedStderr = logging.RegisterStderr(stderr)
                 let (effective, failure, published) = logging.CommitHostLogging(requested, data, knobs, clock)
                 fileFailure = failure

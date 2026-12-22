@@ -69,6 +69,8 @@ internal sealed class ProviderHttpClient {
         } catch (error HttpRequestException) {
             // Platform exception text can include invalid wire data. Keep the error code, not that text.
             throw HttpRequestException(error.HttpRequestError, "Provider HTTP request failed.", nil, error.StatusCode)
+        } catch (error OperationCanceledException) {
+            throw OperationCanceledException("Provider HTTP request canceled.", error.CancellationToken)
         } catch (TimeoutException) {
             throw TimeoutException("Provider HTTP request timed out.")
         }
@@ -115,10 +117,14 @@ internal sealed class ProviderHttpResponse : IDisposable {
         try { return await stream.ReadAsync(buffer, cancellation).ConfigureAwait(false) }
         catch (FetchBodyLimitException) {
             throw ProviderHttpConfigurationException("Provider response exceeds GALAXY_LLM_RESPONSE_MAX_BYTES.")
+        } catch (error HttpRequestException) {
+            throw HttpRequestException(error.HttpRequestError, "Provider HTTP body read failed.", nil, error.StatusCode)
         } catch (error HttpIOException) {
             throw HttpIOException(error.HttpRequestError, "Provider HTTP body read failed.", nil)
         } catch (IOException) {
             throw IOException("Provider HTTP body read failed.")
+        } catch (error OperationCanceledException) {
+            throw OperationCanceledException("Provider HTTP body read canceled.", error.CancellationToken)
         } catch (TimeoutException) {
             throw TimeoutException("Provider HTTP response body deadline expired.")
         }

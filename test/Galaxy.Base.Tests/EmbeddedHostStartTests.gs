@@ -25,6 +25,31 @@ public class EmbeddedHostStartTests {
     private let limit TimeSpan = TimeSpan.FromSeconds(5)
 
     @Fact
+    public async func StandaloneProviderRefreshesProxyWithoutChangingEmbeddedSnapshot() Task {
+        using let temp = TestTempDirectory("provider-proxy-start")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let values = Dictionary[string, string?] {["HTTPS_PROXY"] = "http://first.invalid"}
+        let knobs = EnvironmentKnobRegistry(LogEnvironment(values), TimeProvider.System)
+        let snapshot = []KeyValuePair[string, string]{KeyValuePair[string, string]("HTTPS_PROXY", values["HTTPS_PROXY"]!!)}
+        let process = NewProcess()
+        using let errors = StringWriter()
+        let argv = Encode([]string{"--data-dir=$data"})
+        let standaloneId = EmbeddedHostStart.Start(process, argv, nil, 0U, errors, knobs, TimeProvider.System,
+            snapshot, standalone: true)
+        Assert.NotEqual(0U, standaloneId)
+        await using let standalone = process.FindServer(standaloneId)!!
+        let embeddedId = await Start(process, []string{"--data-dir=$data"}, errors, knobs: knobs, processEnvironment: snapshot)
+        Assert.NotEqual(0U, embeddedId)
+        await using let embedded = process.FindServer(embeddedId)!!
+
+        let initial = standalone.Fetch.CreateProviderClient().NetworkingId
+        Assert.Equal(initial, embedded.Fetch.CreateProviderClient().NetworkingId)
+        values["HTTPS_PROXY"] = "http://second.invalid"
+        Assert.NotEqual(initial, standalone.Fetch.CreateProviderClient().NetworkingId)
+        Assert.Equal(initial, embedded.Fetch.CreateProviderClient().NetworkingId)
+    }
+
+    @Fact
     public async func ValidationUsesExactDiagnosticsInOrderAndDoesNotWrite() Task {
         using let temp = TestTempDirectory("embedded-validation")
         let data = WrapperArgumentTests.PrivateDataDirectory(temp)

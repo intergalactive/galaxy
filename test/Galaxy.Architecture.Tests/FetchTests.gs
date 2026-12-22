@@ -81,15 +81,27 @@ public class FetchTests {
         await server
     }
 
-    @Fact
-    public async func ProviderDoesNotExposeMalformedWireDataInExceptions() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func ProviderDoesNotExposeMalformedWireDataInExceptions(trailer bool) Task {
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
         using let listener = Listen()
-        let server = ServeAsync(listener, []string{"HTTP/1.1 fixture-echoed-secret\r\n\r\n"}, watchdog.Token)
+        let reply = if trailer {
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\nx\r\n0\r\nfixture-echoed-secret\r\n\r\n"
+        } else { "HTTP/1.1 fixture-echoed-secret\r\n\r\n" }
+        let server = ServeAsync(listener, []string{reply}, watchdog.Token)
         using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
         let provider = fetch.CreateProviderClient()
-        let failure = await Assert.ThrowsAsync[HttpRequestException](() ->
-            provider.OpenAsync(Uri("http://${listener.LocalEndpoint}/"), HttpMethod.Get, []FetchHeader{}, nil, watchdog.Token))
+        let url = Uri("http://${listener.LocalEndpoint}/")
+        var failure HttpRequestException
+        if trailer {
+            using let response = await provider.OpenAsync(url, HttpMethod.Get, []FetchHeader{}, nil, watchdog.Token)
+            failure = await Assert.ThrowsAsync[HttpRequestException](() -> response.ReadErrorBodyAsync(watchdog.Token))
+        } else {
+            failure = await Assert.ThrowsAsync[HttpRequestException](() ->
+                provider.OpenAsync(url, HttpMethod.Get, []FetchHeader{}, nil, watchdog.Token))
+        }
         Assert.DoesNotContain("fixture-echoed-secret", failure.ToString())
         Assert.Null(failure.InnerException)
         await server

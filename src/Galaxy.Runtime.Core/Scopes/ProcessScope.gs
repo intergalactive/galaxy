@@ -71,7 +71,7 @@ public class ProcessScope {
                              requestHooks RequestPipelineHooks? = nil, captureHostLogs bool = false,
                              environment EnvironmentSnapshot? = nil, runtimeInstanceId Guid? = nil,
                              completeLaunch Func[EngineScope, LaunchConfiguration]? = nil, prepared EngineSettings? = nil,
-                             connectionToken ConnectionToken? = nil) EngineScope {
+                             connectionToken ConnectionToken? = nil, readProviderProxy Func[string, string?]? = nil) EngineScope {
         ArgumentNullException.ThrowIfNull(launch)
         let settings = prepared ?? PrepareSettings(launch)
         let providerGates = FeatureFlagResolver.ResolveProviderGates(
@@ -95,7 +95,7 @@ public class ProcessScope {
         }
         let router = NativeRouter(routes, registry)
         let fetchStartup = FetchStartupEnvironment(environment)
-        let fetch = EngineFetch(launch, engineClock, fetchStartup.Read, fetchStartup.Warn)
+        let fetch = EngineFetch(launch, engineClock, fetchStartup.Read, fetchStartup.Warn, readProviderProxy: readProviderProxy)
         var engine EngineScope
         try {
             lock gate {

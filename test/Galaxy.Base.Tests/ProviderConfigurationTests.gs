@@ -19,6 +19,27 @@ public class ProviderConfigurationTests {
     private let filter RedactionFilter = RedactionFilter(TimeProvider.System)
 
     @Theory
+    @InlineData("openai", "https://API.X.AI/v1", "grok-9", "VendorDefault", "grok", "LMHX")
+    @InlineData("openai", "http://api.x.ai/v1", "grok-9", "Local", "local", "(none)")
+    @InlineData("openai", "https://api.x.ai.example.test/v1", "grok-9", "Local", "local", "(none)")
+    @InlineData("openai", "https://api.x.ai./v1", "grok-9", "Local", "local", "(none)")
+    @InlineData("anthropic", "https://api.x.ai/v1", "grok-9", "Default", "default", "(none)")
+    @InlineData("openai", "https://api.x.ai/v1", "kimi-k9", "Default", "default", "(none)")
+    @InlineData("openai", "https://api.moonshot.ai/v1", "kimi-k9", "VendorDefault", "kimi", "(none)")
+    @InlineData("openai", "https://api.moonshot.cn/v1", "kimi-k9", "VendorDefault", "kimi", "(none)")
+    @InlineData("openai", "https://moonshot.example.test/v1", "kimi-k9", "Local", "local", "(none)")
+    @InlineData("openai", "http://api.moonshot.cn/v1", "kimi-k9", "Local", "local", "(none)")
+    public func VendorFallbackRequiresTheMatchingHostedEndpoint(type string, url string, id string,
+                                                                 slot string, profile string, efforts string) {
+        using let config = ProviderConfiguration.Validate(
+            ProviderConfig{Type: ProviderConfigType(type), BaseUrl: url}, filter, _ -> {})
+        let resolved = config.ResolvePolicy(id, nil)
+        Assert.Equal(slot, resolved.Slot.Kind.ToString())
+        Assert.Equal(profile, resolved.Policy.Profile)
+        Assert.Equal(efforts, resolved.Policy.Efforts.Code)
+    }
+
+    @Theory
     @InlineData("{\"baseUrl\":\"http://127.0.0.5:11434/v1\"}", "local_user", true)
     @InlineData("{\"baseUrl\":\"http://localhost:11434/v1\"}", "local_user", true)
     @InlineData("{\"baseUrl\":\"http://LOCALHOST.:11434/v1\"}", "local_user", true)

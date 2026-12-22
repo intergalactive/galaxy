@@ -23,7 +23,7 @@ internal data class CatalogRow(
     CliDefault CatalogEffort?, Tier string?, Lifecycle CatalogLifecycle?, Aliases ImmutableArray[string])
 
 internal sealed class ModelCatalog {
-    private enum MatchKind { None, Exact, LegacyAlias, NearestVersion, ClaudeIdentity, OllamaTag }
+    internal enum MatchKind { None, Exact, LegacyAlias, NearestVersion, ClaudeIdentity, OllamaTag }
 
     shared {
         internal let BuiltIn ModelCatalog = Load()
@@ -81,15 +81,17 @@ internal sealed class ModelCatalog {
         return row
     }
 
-    private func FindMatch(id string, providerType string?) (CatalogRow?, MatchKind) {
+    private func FindMatch(id string, providerType string?) (CatalogRow?, MatchKind) ->
+        FindBehaviorMatch(if providerType == ProviderType.OpenRouter { GatewayBehaviorId(id) } else { id }, providerType)
+
+    internal func FindBehaviorMatch(behaviorId string, providerType string? = nil) (CatalogRow?, MatchKind) {
         let gateway = providerType == ProviderType.OpenRouter
-        let behaviorId = if gateway { GatewayBehaviorId(id) } else { id }
         if let row = FindExact(behaviorId) { return (row, MatchKind.Exact) }
         if let row = FindLegacyAlias(behaviorId) { return (row, MatchKind.LegacyAlias) }
         if let row = FindNearest(behaviorId) { return (row, MatchKind.NearestVersion) }
         if let row = lookup.FindClaudeAlias(behaviorId) { return (row, MatchKind.ClaudeIdentity) }
         if !gateway {
-            if let row = FindOllamaTag(id) { return (row, MatchKind.OllamaTag) }
+            if let row = FindOllamaTag(behaviorId) { return (row, MatchKind.OllamaTag) }
         }
         return (nil, MatchKind.None)
     }
@@ -133,17 +135,23 @@ internal sealed class ModelCatalog {
         return ModelCatalogRules.GptGeneration(known?.Id ?? behaviorId) >= 5
     }
 
-    internal func ResolveEfforts(id string, providerType string, host string? = nil, reportedVendor CatalogVendor = CatalogVendor.Unknown) CatalogEffortSet {
+    internal func ResolveEfforts(id string, providerType string, hostedVendor CatalogVendor = CatalogVendor.Unknown,
+                                 reportedVendor CatalogVendor = CatalogVendor.Unknown) CatalogEffortSet {
         let behaviorId = if providerType == ProviderType.OpenRouter { GatewayBehaviorId(id) } else { id }
         if let row = Find(id, providerType) {
             if row.Efforts.Kind != CatalogEffortKind.Vendor { return row.Efforts }
         }
 
+        return VendorEfforts(behaviorId, providerType, hostedVendor, reportedVendor)
+    }
+
+    internal func VendorEfforts(behaviorId string, providerType string, hostedVendor CatalogVendor,
+                                reportedVendor CatalogVendor) CatalogEffortSet {
         for rule in VendorRules {
             let matches = if providerType == ProviderType.GitHubCopilot { rule.Vendor == reportedVendor }
                           else { behaviorId.StartsWith(rule.Prefix, StringComparison.Ordinal) }
             if matches && ((providerType is ProviderType.OpenRouter or ProviderType.GitHubCopilot) ||
-                ModelCatalogRules.HostedVendor(providerType, host) == rule.Vendor) &&
+                hostedVendor == rule.Vendor) &&
                 !(rule.Vendor == CatalogVendor.OpenAI && ModelCatalogRules.GptGeneration(behaviorId) is 3 or 35 or 4 or 41) {
                 return rule.Ceiling
             }
@@ -159,9 +167,12 @@ internal sealed class ModelCatalog {
 }
 
 internal shared class ModelCatalogRules {
-    internal func HostedVendor(providerType string, host string?) CatalogVendor -> switch providerType {
+    internal func HostedVendor(providerType string, baseUrl Uri?) CatalogVendor -> switch providerType {
         case ProviderType.Azure: CatalogVendor.OpenAI
-        case ProviderType.OpenAi when string.Equals(host, "api.openai.com", StringComparison.OrdinalIgnoreCase): CatalogVendor.OpenAI
+        case ProviderType.OpenAi when baseUrl?.Host == "api.openai.com": CatalogVendor.OpenAI
+        case ProviderType.OpenAi when baseUrl?.Scheme == Uri.UriSchemeHttps && baseUrl?.Host == "api.x.ai": CatalogVendor.XAi
+        case ProviderType.OpenAi when baseUrl?.Scheme == Uri.UriSchemeHttps &&
+            baseUrl?.Host is ("api.moonshot.ai" or "api.moonshot.cn"): CatalogVendor.MoonshotAi
         case ProviderType.Anthropic or ProviderType.AnthropicBedrock or ProviderType.AnthropicVertex: CatalogVendor.Anthropic
         case ProviderType.Google or ProviderType.GoogleVertex: CatalogVendor.Google
         default: CatalogVendor.Unknown

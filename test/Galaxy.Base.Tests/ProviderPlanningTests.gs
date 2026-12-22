@@ -125,6 +125,7 @@ public class ProviderPlanningTests {
 
     @Theory
     @InlineData("claude-opus-5.5", 48000.0, nil)
+    @InlineData("claude-opus-5-5", 48000.0, nil)
     @InlineData("claude-haiku-4.5", nil, 1024)
     public func AnthropicTurnPassesOnlyItsTypedPolicyOptions(id string, limit float64?, thinkingBudget int32?) {
         let config = ProviderConfig{Type: ProviderConfigType("anthropic")}

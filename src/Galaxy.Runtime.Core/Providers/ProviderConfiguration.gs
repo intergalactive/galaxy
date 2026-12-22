@@ -23,6 +23,7 @@ internal sealed class ProviderConfiguration : IDisposable {
     private let providerModelId string?
     private let wireModel string?
     private let origin Uri
+    internal let HostedVendor CatalogVendor
     private let configuredHeaders []FetchHeader
     private let credential FetchHeader?
     private let hasBearerToken bool
@@ -37,6 +38,7 @@ internal sealed class ProviderConfiguration : IDisposable {
         Binding = binding
         BaseUrl = baseUrl
         Origin = ProviderOrigin.Classify(binding.Kind, origin, config.ServerKind?.Value)
+        HostedVendor = ModelCatalogRules.HostedVendor(binding.Type, origin)
         ModelProvider = config.ModelProvider?.Value ?? binding.Type
         providerModelId = config.ModelId
         wireModel = config.WireModel
@@ -53,7 +55,7 @@ internal sealed class ProviderConfiguration : IDisposable {
         ModelIdentity(selectionId, behaviorId, ProviderPlanning.WireModel(sessionModelId, providerModelId, wireModel))
 
     internal func ResolvePolicy(behaviorId string, toolConfigOverrides ImmutableDictionary[string, JsonElement]?) ResolvedModelPolicy ->
-        ModelPolicyCatalog.BuiltIn.Resolve(behaviorId, Type, origin.Host, modelFamily, flags: policyFlags?.Snapshot(),
+        ModelPolicyCatalog.BuiltIn.Resolve(behaviorId, Type, HostedVendor, modelFamily, flags: policyFlags?.Snapshot(),
             toolConfigOverrides: toolConfigOverrides)
 
     internal func RequireRequestOrigin(target Uri) {

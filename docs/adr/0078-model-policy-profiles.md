@@ -48,3 +48,18 @@ of an exact model ID are separate concerns.
   source tunings until they have their own.
 - Claude caps are the same across providers. Whether direct Anthropic
   access should relax them is deferred.
+
+## Decision update — 2026-12-22
+
+The [owner's decision](https://github.com/intergalactive/galaxy/issues/291)
+supersedes the interim rule for IDs without exact rows. A legacy alias,
+nearest version, Claude identity match, or Ollama spelling uses the matched
+row's policy and system-message profiles, overlays, and output cap. The
+overlay key follows the matched row or its declared tuning source. Claude
+identity candidates must still agree before a refusal fallback is used.
+
+The provider classifies its endpoint once from its type and base URL and
+passes the result into policy and slot resolution. With no catalog match,
+the slot supplies the fallback policy. Claude caps apply on every provider,
+including direct Anthropic, and leave room for the thinking budget. The
+effort and concrete-family rules above are unchanged.

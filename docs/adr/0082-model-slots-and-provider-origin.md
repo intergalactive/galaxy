@@ -21,11 +21,18 @@ run by OpenAI.
 - Use a vendor default on the matching hosted provider or when the gateway
   identifies the vendor. On a recognized hosted provider, an unrecognized or
   different model prefix gets the default slot. Other endpoints get the local
-  slot. No direct xAI or Moonshot AI endpoint counts as vendor-hosted
+  slot. Classify the endpoint once per provider from its type and base URL.
+  For an `openai` provider over HTTPS, the exact host `api.x.ai` is xAI and
+  `api.moonshot.ai` or `api.moonshot.cn` is Moonshot AI. Uncatalogued IDs
+  with a matching prefix receive the vendor's default and effort ceiling
   ([#299](https://github.com/intergalactive/galaxy/issues/299)).
-- A slot never replaces an exact row's policy, system-message profile, or
-  refusal fallback. Derive wire capabilities separately from the slot, the
-  effective policy where required, and the behavior ID for explicit caching.
+- A slot never replaces a catalog match's policy, system-message profile,
+  overlays, or output cap. Prefer the exact row; otherwise use the row found
+  by legacy alias, nearest version, Claude identity, or Ollama spelling.
+  Claude identity candidates must agree on a refusal fallback
+  ([#291](https://github.com/intergalactive/galaxy/issues/291)).
+  Derive wire capabilities separately from the slot, the effective policy
+  where required, and the behavior ID for explicit caching.
   Keep hosted search and `text` on the Responses wire. Start `text` with the
   model-entry profile, add the converter's format, and apply session
   verbosity last. Host tool overrides replace the

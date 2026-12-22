@@ -91,53 +91,48 @@ internal sealed class ModelPolicyCatalog(
         return ModelToolVariant(style ?? toolDefaults.EditingToolsStyle, grep ?? toolDefaults.GrepToolName)
     }
 
-    internal func Resolve(behaviorId string, providerType string, host string? = nil, modelFamily string? = nil,
+    internal func Resolve(behaviorId string, providerType string, hostedVendor CatalogVendor, modelFamily string? = nil,
                           reportedVendor CatalogVendor = CatalogVendor.Unknown, flags FeatureFlagSnapshot? = nil,
                           toolConfigOverrides ImmutableDictionary[string, JsonElement]? = nil) ResolvedModelPolicy {
-        let exact = catalog.FindExact(behaviorId)
-        let (slot, viaClaudeAlias) = ResolveSlot(behaviorId, exact, providerType, host, modelFamily, reportedVendor)
-        var policy = if exact != nil { Build(exact.Id, flags) }
+        let (found, match) = catalog.FindBehaviorMatch(behaviorId, providerType)
+        let exact = if match == ModelCatalog.MatchKind.Exact { found } else { nil }
+        let slot = ResolveSlot(behaviorId, exact, providerType, hostedVendor, modelFamily, reportedVendor)
+        let policy = if found != nil { BuildPolicy(behaviorId, found, match, flags, hostedVendor, false) }
                      else {
                          switch slot.Kind {
                              case ConfigurationSlotKind.ModelEntry: Build(slot.Key!!, flags)
-                             case ConfigurationSlotKind.VendorDefault: VendorPolicy(slot.Vendor, flags)
+                             case ConfigurationSlotKind.VendorDefault: VendorPolicy(slot.Vendor, flags) with {
+                                 Efforts = catalog.VendorEfforts(behaviorId, providerType, hostedVendor, reportedVendor)
+                             }
                              case ConfigurationSlotKind.Local: ResolveProfile("local")
                              default: ResolveProfile("default")
                          }
                      }
-        if exact == nil && viaClaudeAlias {
-            let fallback = if flags?.IsEnabled(RefusalFallbackFlag) == true { nil }
-                               else { catalog.FindRefusalFallback(behaviorId, RefusalFallbackFor) }
-            let options = policy.ClientOptions.Remove("refusalFallbackModel")
-            policy = policy with { ClientOptions = if let value = fallback {
-                options.SetItem("refusalFallbackModel", JsonString(value))
-            } else { options } }
-        }
         let effective = if let overrides = toolConfigOverrides { policy with { ToolConfigOverrides = overrides } }
                         else { policy }
         let slotRow = if let key = slot.Key { ExactRow(key) } else { nil }
         let slotPolicy = if let key = slot.Key {
-            if exact == nil || key == exact.Id { policy } else { Build(key, flags) }
+            if found == nil || key == found.Id { policy } else { Build(key, flags) }
         } else { nil }
         return ResolvedModelPolicy(slot, effective, ModelClientCapabilities.Derive(
             behaviorId, slot, slotRow?.LegacyProfile, slotPolicy, effective))
     }
 
-    private func ResolveSlot(id string, exact CatalogRow?, providerType string, host string?, modelFamily string?,
-                             reportedVendor CatalogVendor) (ConfigurationSlot, bool) {
+    private func ResolveSlot(id string, exact CatalogRow?, providerType string, hostedVendor CatalogVendor, modelFamily string?,
+                             reportedVendor CatalogVendor) ConfigurationSlot {
         let nearest = if exact == nil { catalog.FindNearest(id) } else { nil }
         let explicit = exact ?? catalog.FindExactOrAlias(id)
         let claude = catalog.FindClaudeAlias(id)
         let legacy = explicit ?? claude ??
             (if providerType != ProviderType.OpenRouter { catalog.FindOllamaTag(id) } else { nil })
         if let key = DirectSlotKey(id, legacy, nearest == nil) {
-            return (Entry(key), claude != nil)
+            return Entry(key)
         }
         if let family = modelFamily {
-            if let key = DirectSlotKey(family, catalog.FindExact(family), true) { return (Entry(key), false) }
+            if let key = DirectSlotKey(family, catalog.FindExact(family), true) { return Entry(key) }
         }
-        if let key = RowSlotKey(nearest) { return (Entry(key), false) }
-        if let key = RowSlotKey(claude) { return (Entry(key), true) }
+        if let key = RowSlotKey(nearest) { return Entry(key) }
+        if let key = RowSlotKey(claude) { return Entry(key) }
 
         if providerType is ProviderType.OpenRouter or ProviderType.GitHubCopilot {
             let catalogVendor = (explicit ?? nearest ?? claude)?.Line ?? CatalogVendor.Unknown
@@ -145,16 +140,15 @@ internal sealed class ModelPolicyCatalog(
                          else if catalogVendor == CatalogVendor.Unknown { InferVendor(id) }
                          else { catalogVendor }
             if vendor != CatalogVendor.Unknown {
-                return (ConfigurationSlot(ConfigurationSlotKind.VendorDefault, Vendor: vendor), false)
+                return ConfigurationSlot(ConfigurationSlotKind.VendorDefault, Vendor: vendor)
             }
         } else {
-            let hosted = ModelCatalogRules.HostedVendor(providerType, host)
-            if hosted == CatalogVendor.Unknown { return (ConfigurationSlot(ConfigurationSlotKind.Local), false) }
-            if InferVendor(id) == hosted {
-                return (ConfigurationSlot(ConfigurationSlotKind.VendorDefault, Vendor: hosted), false)
+            if hostedVendor == CatalogVendor.Unknown { return ConfigurationSlot(ConfigurationSlotKind.Local) }
+            if InferVendor(id) == hostedVendor {
+                return ConfigurationSlot(ConfigurationSlotKind.VendorDefault, Vendor: hostedVendor)
             }
         }
-        return (ConfigurationSlot(ConfigurationSlotKind.Default), false)
+        return ConfigurationSlot(ConfigurationSlotKind.Default)
     }
 
     private func DirectSlotKey(id string, legacy CatalogRow?, allowLegacy bool) string? {
@@ -190,26 +184,24 @@ internal sealed class ModelPolicyCatalog(
         return CatalogVendor.Unknown
     }
 
-    internal func Build(key string, flags FeatureFlagSnapshot? = nil, offVendor bool = false) ModelPolicy {
+    internal func Build(key string, flags FeatureFlagSnapshot? = nil, hostedVendor CatalogVendor? = nil) ModelPolicy {
         let vendorDefault = key == "claude-default"
         let id = if vendorDefault { anthropicDefaultModel } else { key }
-        let exact = catalog.FindExact(id)
-        let exactRow = PolicyFor(exact)
-        let explicitMatch = exact ?? catalog.FindExactOrAlias(id)
-        let found = explicitMatch ?? catalog.Find(id)
-        let foundRow = PolicyFor(found)
-        let legacy = PolicyFor(explicitMatch)?.LegacyProfile
-        let nearest = if exact == nil && legacy == nil { catalog.FindNearest(id) } else { nil }
-        let model = exact ?? (if legacy != nil { explicitMatch } else { nearest })
-        let row = PolicyFor(model)
-        let tuningKey = row?.TuningSource ?? model?.Id ?? id
+        let (found, match) = catalog.FindBehaviorMatch(id)
+        return BuildPolicy(id, found, match, flags, hostedVendor, vendorDefault)
+    }
+
+    private func BuildPolicy(id string, found CatalogRow?, match ModelCatalog.MatchKind, flags FeatureFlagSnapshot?,
+                             hostedVendor CatalogVendor?, vendorDefault bool) ModelPolicy {
+        let row = PolicyFor(found)
+        let tuningKey = row?.TuningSource ?? found?.Id ?? id
 
         let profile = if profiles.ContainsKey(id) { id }
-                      else if let own = exactRow { own.Profile }
+                      else if let known = row { known.Profile }
                       else if id == "gpt-5.6-luna-utility" { "gpt56" }
-                      else { legacy ?? row?.Profile ?? (if offVendor { "local" } else { "default" }) }
+                      else { if hostedVendor == CatalogVendor.Unknown { "local" } else { "default" } }
         var policy = profiles[profile]
-        if let message = (row ?? foundRow)?.SystemMessageOverride {
+        if let message = row?.SystemMessageOverride {
             policy = policy with { SystemMessageProfile = message }
         }
         if overlays.TryGetValue(tuningKey, out let overlay) {
@@ -221,17 +213,19 @@ internal sealed class ModelPolicyCatalog(
         } else if let cap = OutputOverride(tuningKey, found) {
             policy = WithCap(policy, cap)
         }
+        policy = policy with { ClientOptions = policy.ClientOptions.Remove("refusalFallbackModel") }
         if vendorDefault {
             policy = WithCap(policy, anthropicDefaultCap)
         } else if flags?.IsEnabled(RefusalFallbackFlag) != true {
-            let fallback = if let known = exactRow { known.RefusalFallbackOff }
-                           else if nearest != nil && found?.Id == nearest.Id { row?.RefusalFallbackOff }
+            let fallback = if match is ModelCatalog.MatchKind.Exact or ModelCatalog.MatchKind.NearestVersion {
+                               row?.RefusalFallbackOff
+                           }
                            else { catalog.FindRefusalFallback(id, RefusalFallbackFor) }
             if let value = fallback {
                 policy = policy with { ClientOptions = policy.ClientOptions.SetItem("refusalFallbackModel", JsonString(value)) }
             }
         }
-        if let efforts = (exact ?? model)?.Efforts {
+        if let efforts = found?.Efforts {
             if efforts.Kind != CatalogEffortKind.Vendor {
                 let levels = if efforts.Kind == CatalogEffortKind.Fixed { catalog.EffortSets["(none)"] } else { efforts }
                 policy = policy with { Efforts = levels }

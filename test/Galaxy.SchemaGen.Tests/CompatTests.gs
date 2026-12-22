@@ -374,6 +374,103 @@ public class CompatTests {
     }
 
     @Theory
+    @InlineData("", "", "optional", false)
+    @InlineData("", "", "required", true)
+    @InlineData(",\"additionalProperties\":false", "", "optional", true)
+    @InlineData("", ",\"unevaluatedProperties\":false", "optional", true)
+    @InlineData("", ",\"properties\":{\"note\":{\"type\":\"integer\"}}", "optional", true)
+    @InlineData("", "", "type", true)
+    public func OpenAllOfReferencesProveOnlyNewOptionalProperties(payloadRules string, recordRules string, edit string, blocks bool) {
+        using let pair = CompatFixturePair()
+        let payload = "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}$payloadRules}"
+        let after = switch edit {
+            case "required": payload.Replace("\"properties\":", "\"required\":[\"note\"],\"properties\":")
+                .Replace("\"text\":", "\"note\":{\"type\":\"string\"},\"text\":")
+            case "type": payload.Replace("\"type\":\"string\"", "\"type\":\"integer\"")
+            default: payload.Replace("\"text\":", "\"note\":{\"type\":\"string\"},\"text\":")
+        }
+        let record = "{\"type\":\"object\",\"allOf\":[{\"$$ref\":\"#/definitions/Payload\"}]$recordRules}"
+        pair.Change("api.schema.json", Api("", record, "{\"Payload\":$payload}"), Api("", record, "{\"Payload\":$after}"))
+        let report = pair.Check()
+        Assert.Empty(report.Errors)
+        Assert.Equal(blocks, report.HasBlocking)
+    }
+
+    @Theory
+    @InlineData("example", false)
+    @InlineData("other", true)
+    public func ComposedEventPayloadAdditionRequiresDisjointReferencedRecords(tag string, blocks bool) {
+        using let pair = CompatFixturePair()
+        let before = "{\"definitions\":{\"SessionEvent\":{\"type\":\"object\",\"oneOf\":[" +
+            "{\"$$ref\":\"#/definitions/Example\"},{\"$$ref\":\"#/definitions/Other\"}]}," +
+            "\"Envelope\":{\"type\":\"object\",\"required\":[\"type\",\"data\"],\"properties\":{\"data\":{}}}," +
+            "\"Example\":{\"type\":\"object\",\"allOf\":[{\"$$ref\":\"#/definitions/Envelope\"}]," +
+            "\"properties\":{\"type\":{\"const\":\"$tag\"},\"data\":{\"$$ref\":\"#/definitions/Payload\"}}}," +
+            "\"Other\":{\"type\":\"object\",\"allOf\":[{\"$$ref\":\"#/definitions/Envelope\"}]," +
+            "\"properties\":{\"type\":{\"const\":\"other\"}}}," +
+            "\"Payload\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}}}"
+        pair.Change("session-events.schema.json", before, before.Replace("\"text\":", "\"note\":{\"type\":\"string\"},\"text\":"))
+        let report = pair.Check()
+        Assert.Empty(report.Errors)
+        Assert.Equal(blocks, report.HasBlocking)
+    }
+
+    @Fact
+    public func ComposedEnvelopeCannotConstrainAnUndeclaredKeyRequiredByItsUnion() {
+        using let pair = CompatFixturePair()
+        let before = "{\"definitions\":{\"SessionEvent\":{\"type\":\"object\",\"required\":[\"note\"]," +
+            "\"oneOf\":[{\"$$ref\":\"#/definitions/Example\"}]}," +
+            "\"Envelope\":{\"type\":\"object\",\"required\":[\"type\"],\"properties\":{\"id\":{\"type\":\"string\"}}}," +
+            "\"Example\":{\"type\":\"object\",\"allOf\":[{\"$$ref\":\"#/definitions/Envelope\"}]," +
+            "\"properties\":{\"type\":{\"const\":\"example\"}}}}}"
+        pair.Change("session-events.schema.json", before, before.Replace("\"id\":", "\"note\":{\"type\":\"string\"},\"id\":"))
+        let report = pair.Check()
+        Assert.Empty(report.Errors)
+        Assert.Equal("/definitions/Envelope/properties", Assert.Single(report.BlockingFindings).Path)
+    }
+
+    @Fact
+    public func InlineEventChoicesDoNotHideEnclosingPropertyRulesFromComposedAdditions() {
+        using let pair = CompatFixturePair()
+        let before = "{\"definitions\":{\"SessionEvent\":{\"type\":\"object\"," +
+            "\"properties\":{\"note\":{\"type\":\"integer\"}},\"oneOf\":[{\"type\":\"object\",\"required\":[\"type\"]," +
+            "\"properties\":{\"type\":{\"const\":\"example\"}},\"allOf\":[{\"$$ref\":\"#/definitions/Envelope\"}]}]}," +
+            "\"Envelope\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}}}}}"
+        pair.Change("session-events.schema.json", before, before.Replace("\"id\":", "\"note\":{\"type\":\"string\"},\"id\":"))
+        let report = pair.Check()
+        Assert.Empty(report.Errors)
+        Assert.Equal("/definitions/Envelope/properties", Assert.Single(report.BlockingFindings).Path)
+    }
+
+    @Fact
+    public func OuterRequiredIdDoesNotBlockOptionalComposedBodyId() {
+        using let pair = CompatFixturePair()
+        let record = "{\"type\":\"object\",\"required\":[\"id\"],\"properties\":{\"id\":{\"type\":\"string\"}," +
+            "\"body\":{\"type\":\"object\",\"allOf\":[{\"$$ref\":\"#/definitions/Body\"}]}}}"
+        let body = "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}"
+        let after = body.Replace("\"text\":", "\"id\":{\"type\":\"string\"},\"text\":")
+        pair.Change("api.schema.json", Api("", record, "{\"Body\":$body}"), Api("", record, "{\"Body\":$after}"))
+        let report = pair.Check()
+        Assert.Empty(report.Errors)
+        Assert.Empty(report.BlockingFindings)
+    }
+
+    @Theory
+    @InlineData("\"const\":{\"event\":{\"note\":42}}")
+    @InlineData("\"enum\":[{\"event\":{\"note\":42}}]")
+    public func ComposedPayloadAdditionIsOpaqueBelowAnAncestorValueConstraint(assertion string) {
+        using let pair = CompatFixturePair()
+        let payload = "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}}}"
+        let after = payload.Replace("\"text\":", "\"note\":{\"type\":\"string\"},\"text\":")
+        let record = "{\"type\":\"object\",$assertion,\"properties\":{\"event\":{\"type\":\"object\"," +
+            "\"allOf\":[{\"$$ref\":\"#/definitions/Payload\"}]}}}"
+        pair.Change("api.schema.json", Api("", record, "{\"Payload\":$payload}"), Api("", record, "{\"Payload\":$after}"))
+        let report = pair.Check()
+        Assert.Empty(report.Errors)
+        Assert.Equal("/definitions/Payload/properties", Assert.Single(report.BlockingFindings).Path)
+    }
+
+    @Theory
     @InlineData("stable", false)
     @InlineData("experimental", true)
     public func NamedExperimentalFieldCannotWaiveAnInheritedStableExtraRule(parentStability string, canWaive bool) {

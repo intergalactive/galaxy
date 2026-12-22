@@ -1,10 +1,13 @@
 package Galaxy.Base.Tests
 
 import Galaxy.Base.Configuration
+import Galaxy.Cli
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import System
 import System.Collections.Generic
+import System.Text.Json
+import System.Text.Json.Nodes
 import System.Threading
 import Xunit
 
@@ -13,6 +16,30 @@ public class ProcessEnvironmentCollection {}
 
 @Collection("Process environment")
 public class LaunchAndFeatureFlagTests {
+    @Theory
+    @InlineData(nil)
+    @InlineData("")
+    @InlineData(" \t")
+    public func BlankCliRetryStatusesLeaveTheSettingInEffect(configured string?) {
+        let name = "GALAXY_AGENT_ERROR_CODES_TO_RETRY"
+        let saved = Environment.GetEnvironmentVariable(name)
+        try {
+            Environment.SetEnvironmentVariable(name, configured)
+            let options = JsonObject()
+            SessionOptionEnvironment.Apply(options)
+            Assert.False(options.ContainsKey("errorCodesToRetry"))
+
+            let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+            using let engine = process.OpenEngine(LaunchConfiguration())
+            let settings = JsonElement.Parse("{\"service\":{\"agent\":{\"retryPolicy\":{\"errorCodesToRetry\":[418]}}}}")
+            using let session = engine.OpenSession(CancellationToken.None, settingsOptions: settings,
+                sessionOptions: JsonElement.Parse(options.ToJsonString()))
+            Assert.True(session.TurnLoop.AllowsExtraStatus(418))
+        } finally {
+            Environment.SetEnvironmentVariable(name, saved)
+        }
+    }
+
     @Fact
     public func RuntimeDoesNotReadTheCliRetryStatusesVariable() {
         let name = "GALAXY_AGENT_ERROR_CODES_TO_RETRY"

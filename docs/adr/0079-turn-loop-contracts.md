@@ -17,13 +17,17 @@ without putting it in the session transcript. It builds on the
 - Resolve the loop configuration before publishing a session. An explicit
   `errorCodesToRetry`, including `[]`, replaces the registered
   `service.agent.retryPolicy.errorCodesToRetry` setting, which defaults to
-  `[]`. A bad session option returns invalid params and publishes nothing;
-  malformed settings use the existing settings diagnostics and fallback.
+  `[]`. One malformed entry rejects the whole list. A bad session option
+  returns invalid params (`-32602`) and publishes nothing; an invalid setting
+  reports an invalid value and is ignored.
   Settings writes preserve retry-list number tokens, so editing an unrelated
   key cannot make a rejected list take effect.
 - `GALAXY_AGENT_ERROR_CODES_TO_RETRY` belongs to the CLI's session option
   builder, not the runtime's environment registry. The CLI maps it to
-  `errorCodesToRetry` only if no explicit option is present.
+  `errorCodesToRetry` only if no explicit option is present. An empty or
+  whitespace-only value counts as unset: the CLI sends no retry option, so
+  the setting applies. Reject malformed comma-separated input rather than
+  silently dropping entries.
 - Use five ordinary retries and one shared credit per turn, available for
   request-changing recovery after the ordinary budget is spent. The rate
   limit policy uses a base of 5 seconds, an extra of 1 second, and growth of
@@ -44,14 +48,16 @@ without putting it in the session transcript. It builds on the
 ## Conservative choices
 
 - Accept integral JSON numbers from 100–599, including decimal and exponent
-  notation, as statuses or range bounds. Interpret `[start]` as `[start, 599]`.
-  Reject a null bound, a descending range, or any malformed entry rather
-  than applying a partial list.
-- Treat a set but blank CLI variable as an explicit empty list. Reject
-  malformed comma-separated input rather than silently dropping entries.
+  notation, as statuses or inclusive range bounds. Interpret `[start]` as
+  `[start, 599]`. A null bound or descending range such as `[599, 500]` is
+  malformed. The loader enforces ascending bounds; editor-schema parity is
+  tracked in [#294](https://github.com/intergalactive/galaxy/issues/294).
 - Keep provider result classifications and interruption reasons as internal
-  labels. An outcome before provider dispatch can have no provider result
-  class.
+  labels. An outcome before provider dispatch has no provider result class,
+  and its telemetry has no provider labels.
+
+These retry and pre-dispatch decisions were confirmed in
+[#292](https://github.com/intergalactive/galaxy/issues/292).
 
 The session publication and CLI option seams do not implement session RPCs
 or dispatch retries themselves. The loop driver, session handlers, and CLI

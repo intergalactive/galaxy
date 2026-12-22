@@ -19,6 +19,7 @@
     "EventEmissionTests.EnvelopeValidationKeepsRecordingAtomic"
   ],
   "05a-U007": [
+    "xunit:Galaxy.Base.Tests.LaunchAndFeatureFlagTests.BlankCliRetryStatusesLeaveTheSettingInEffect",
     "xunit:Galaxy.Base.Tests.LaunchAndFeatureFlagTests.RuntimeDoesNotReadTheCliRetryStatusesVariable",
     "xunit:Galaxy.Base.Tests.TurnLoopContractTests.InvalidOptionsReportInvalidParamsAndDoNotPublish",
     "xunit:Galaxy.Base.Tests.TurnLoopContractTests.InvalidSettingsReportTheKeyInsteadOfPartiallyApplyingIt",

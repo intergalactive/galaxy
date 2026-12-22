@@ -34,7 +34,7 @@ public class TurnLoopContractTests {
 
     @Theory
     @InlineData("[418,\"500\"]", "errorCodesToRetry[1]")
-    @InlineData("[[599,500]]", "errorCodesToRetry[0]")
+    @InlineData("[418,[599,500]]", "errorCodesToRetry[1]")
     @InlineData("[[500,null]]", "errorCodesToRetry[0]")
     @InlineData("[418.00000000000001]", "errorCodesToRetry[0]")
     @InlineData("[418.00000000000000000000000000001]", "errorCodesToRetry[0]")
@@ -53,11 +53,13 @@ public class TurnLoopContractTests {
         Assert.Empty(accepted.TurnLoop.ErrorCodesToRetry)
     }
 
-    @Fact
-    public func InvalidSettingsReportTheKeyInsteadOfPartiallyApplyingIt() {
+    @Theory
+    @InlineData("[418,[500,600]]")
+    @InlineData("[418,[599,500]]")
+    public func InvalidSettingsReportTheKeyInsteadOfPartiallyApplyingIt(statuses string) {
         using let engine = process.OpenEngine(LaunchConfiguration())
         using let session = engine.OpenSession(CancellationToken.None, settingsOptions:
-            JsonElement.Parse("{\"service\":{\"agent\":{\"retryPolicy\":{\"errorCodesToRetry\":[418,[500,600]]}}}}"))
+            JsonElement.Parse("{\"service\":{\"agent\":{\"retryPolicy\":{\"errorCodesToRetry\":$statuses}}}}"))
         Assert.Empty(session.TurnLoop.ErrorCodesToRetry)
         Assert.Contains(session.Settings.Problems, problem ->
             problem.Code == ConfigurationProblemCodes.InvalidValue && problem.Key == RetryStatusRange.SettingPath)

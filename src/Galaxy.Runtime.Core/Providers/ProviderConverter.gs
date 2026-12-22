@@ -4,6 +4,7 @@ import System.Collections.Generic
 import System.Text.Json
 
 // The reducer owns streaming; the converter receives its final wire response.
+// Converters share the tool, replay, and argument policies. Serialize the final body with ProviderRequestJson.
 internal interface IProviderConverter {
     func ToWireRequest(canonicalRequest JsonElement) JsonElement;
     func FromWireResponse(wireResponse JsonElement) CanonicalCompletion;

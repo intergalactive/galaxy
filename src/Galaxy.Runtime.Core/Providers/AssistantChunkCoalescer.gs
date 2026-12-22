@@ -53,7 +53,7 @@ internal class AssistantChunkCoalescer {
             var contentText StringBuilder? = nil
             var contentParts List[ContentPart]? = nil
             var nullContent MessageContent? = nil
-            var calls List[JsonElement]? = nil
+            var calls List[ToolCall]? = nil
             var refusal StringBuilder? = nil
             for i in start ... end {
                 let message = messages[i]
@@ -73,7 +73,7 @@ internal class AssistantChunkCoalescer {
                 } else if message.Content is NullContent {
                     nullContent = message.Content
                 }
-                calls = AppendItems[JsonElement](calls, message.ToolCalls)
+                calls = AppendItems[ToolCall](calls, message.ToolCalls)
                 refusal = AppendText(refusal, message.Refusal)
             }
             return messages[start] with {
@@ -93,10 +93,7 @@ internal class AssistantChunkCoalescer {
         }
 
         // A signed payload can stay on the first chunk, but cannot move back from a later one.
-        private func IsSigned(message CanonicalMessage) bool ->
-            message.ReasoningOpaque != nil ||
-            (message.ReasoningBlocks != nil && (message.ReasoningBlocks.Provider != ReasoningFamily.OpenAiResponses ||
-                message.ReasoningBlocks.OrderedBlocks != nil))
+        private func IsSigned(message CanonicalMessage) bool -> ReasoningReplay.IsMessageBound(message)
 
         private func PhaseOrAbsent(message CanonicalMessage) string? ->
             if message.Phase == "" { nil } else { message.Phase }

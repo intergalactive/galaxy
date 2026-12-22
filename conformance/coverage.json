@@ -1,4 +1,6 @@
 {
+  "06-1-U006": [],
+  "06-1-U065": [],
   "06-1-U086": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.NormalizesOnlyHttpBaseUrls"
   ],

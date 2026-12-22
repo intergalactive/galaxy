@@ -26,6 +26,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let State ScopeSlots = ScopeSlots()
     internal let Providers ProviderRegistry
     internal let TurnLoop TurnLoopConfig
+    internal let TurnCancellation SessionTurnCancellation = SessionTurnCancellation()
     internal let Tasks OwnedTaskScope
     internal let MirroredState JsonElement
     internal let LocalContext LocalSessionContext?
@@ -253,6 +254,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         let _ = registration.Unregister()
         let completion = Tasks.RequestDisposal()
         try {
+            TurnCancellation.Dispose()
             HostEvents.Dispose()
             lock Engine.SessionGate {
                 for connection in Attachments.Snapshot() { connection.DetachSession(this) }

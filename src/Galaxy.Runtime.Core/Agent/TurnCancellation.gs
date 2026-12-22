@@ -1,0 +1,218 @@
+package Galaxy.Runtime.Core
+
+import System
+import System.Threading
+import System.Threading.Tasks
+
+internal enum TurnCancellationSource { None, Main, Interrupt }
+
+internal sealed class SessionTurnCancellation : IDisposable {
+    private let gate object = Object()
+    private var setup TurnCancellationSignal = TurnCancellationSignal()
+    private var lifecycle TurnCancellationSignal = TurnCancellationSignal()
+    private var active RunCancellation? = nil
+    private var disposed bool
+
+    internal func BeginSetup() CancellationToken {
+        lock gate {
+            ObjectDisposedException.ThrowIf(disposed, this)
+            if setup.Token.IsCancellationRequested {
+                setup.Dispose()
+                setup = TurnCancellationSignal()
+            }
+            return setup.Token
+        }
+    }
+
+    internal func BeginLifecycleWork() CancellationToken {
+        lock gate {
+            ObjectDisposedException.ThrowIf(disposed, this)
+            if lifecycle.Token.IsCancellationRequested {
+                lifecycle.Dispose()
+                lifecycle = TurnCancellationSignal()
+            }
+            return lifecycle.Token
+        }
+    }
+
+    internal func BeginRun() RunCancellation {
+        lock gate {
+            ObjectDisposedException.ThrowIf(disposed, this)
+            if active != nil { throw InvalidOperationException("A turn run is already active.") }
+            let run = RunCancellation(ReleaseRun)
+            active = run
+            return run
+        }
+    }
+
+    internal func AbortAsync(preserveLifecycle bool = false) Task {
+        lock gate {
+            if disposed { return Task.CompletedTask }
+            let foreground = if let run = active { run.CancelAsync() } else { setup.CancelAsync() }
+            if preserveLifecycle { return foreground }
+            let background = lifecycle.CancelAsync()
+            return Task.WhenAll(foreground, background)
+        }
+    }
+
+    internal func InterruptAttemptAsync() Task {
+        lock gate {
+            if let run = active { return run.InterruptAttemptAsync() }
+            return Task.CompletedTask
+        }
+    }
+
+    private func ReleaseRun(run RunCancellation) {
+        lock gate {
+            if object.ReferenceEquals(active, run) { active = nil }
+        }
+    }
+
+    public func Dispose() {
+        lock gate {
+            if disposed { return }
+            disposed = true
+            active?.RequestCancellation()
+            setup.Request()
+            lifecycle.Request()
+            setup.Dispose()
+            lifecycle.Dispose()
+        }
+    }
+}
+
+internal sealed class RunCancellation : IDisposable {
+    private let gate object = Object()
+    private let release Action[RunCancellation]
+    private let main TurnCancellationSignal = TurnCancellationSignal()
+    private let http TurnCancellationSignal = TurnCancellationSignal()
+    private let registration NonblockingCancellationRegistration
+    private var active AttemptCancellation? = nil
+    private var disposed bool
+    internal prop MainToken CancellationToken -> main.Token
+
+    internal init(release Action[RunCancellation]) {
+        this.release = release
+        registration = http.Link(main.Token)
+    }
+
+    internal func BeginAttempt() AttemptCancellation {
+        lock gate {
+            ObjectDisposedException.ThrowIf(disposed, this)
+            if active != nil { throw InvalidOperationException("An attempt is already active.") }
+            let attempt = AttemptCancellation(MainToken, http.Token, ReleaseAttempt)
+            active = attempt
+            return attempt
+        }
+    }
+
+    internal func CancelAsync() Task -> main.CancelAsync()
+    internal func RequestCancellation() -> main.Request()
+
+    internal func InterruptAttemptAsync() Task {
+        lock gate {
+            if let attempt = active { return attempt.InterruptAsync() }
+            return Task.CompletedTask
+        }
+    }
+
+    private func ReleaseAttempt(attempt AttemptCancellation) {
+        lock gate {
+            if object.ReferenceEquals(active, attempt) { active = nil }
+        }
+    }
+
+    public func Dispose() {
+        lock gate {
+            if disposed { return }
+            if active != nil { throw InvalidOperationException("An attempt is still active.") }
+            disposed = true
+            registration.Dispose()
+            http.Dispose()
+            main.Dispose()
+        }
+        release(this)
+    }
+}
+
+internal sealed class AttemptCancellation : IDisposable {
+    private let main CancellationToken
+    private let release Action[AttemptCancellation]
+    private let interrupt TurnCancellationSignal = TurnCancellationSignal()
+    private let request TurnCancellationSignal = TurnCancellationSignal()
+    private let runRegistration NonblockingCancellationRegistration
+    private let interruptRegistration NonblockingCancellationRegistration
+    internal prop HttpToken CancellationToken -> request.Token
+
+    internal init(main CancellationToken, httpRegistration CancellationToken, release Action[AttemptCancellation]) {
+        this.main = main
+        this.release = release
+        runRegistration = request.Link(httpRegistration)
+        interruptRegistration = request.Link(interrupt.Token)
+    }
+
+    internal prop FiredSource TurnCancellationSource -> if main.IsCancellationRequested {
+        TurnCancellationSource.Main
+    } else if interrupt.Token.IsCancellationRequested {
+        TurnCancellationSource.Interrupt
+    } else { TurnCancellationSource.None }
+
+    internal func InterruptAsync() Task -> interrupt.CancelAsync()
+
+    public func Dispose() {
+        release(this)
+        interruptRegistration.Dispose()
+        runRegistration.Dispose()
+        request.Dispose()
+        interrupt.Dispose()
+    }
+}
+
+internal sealed class TurnCancellationSignal : IDisposable {
+    private let source CancellationTokenSource = CancellationTokenSource()
+    private let gate object = Object()
+    private var stopping Task? = nil
+    private var disposed bool
+    internal let Token CancellationToken
+
+    internal init() { Token = source.Token }
+
+    internal func Link(parent CancellationToken) NonblockingCancellationRegistration ->
+        NonblockingCancellationRegistration(parent.Register(Request))
+
+    internal func CancelAsync() Task {
+        lock gate {
+            if disposed { return Task.CompletedTask }
+            if let existing = stopping { return existing }
+            let pending = source.CancelAsync()
+            stopping = pending
+            return pending
+        }
+    }
+
+    internal func Request() {
+        lock gate {
+            if !disposed && stopping == nil { stopping = source.CancelAsync() }
+        }
+    }
+
+    public func Dispose() {
+        var pending Task?
+        lock gate {
+            if disposed { return }
+            disposed = true
+            pending = stopping
+        }
+        // A cancellation callback may be waiting for the very attempt being retired.
+        if pending == nil || pending.IsCompleted {
+            DisposeSource(pending)
+        } else {
+            pending.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> DisposeSource(pending))
+        }
+    }
+
+    private func DisposeSource(pending Task?) {
+        let _ = pending?.Exception
+        source.Dispose()
+    }
+}

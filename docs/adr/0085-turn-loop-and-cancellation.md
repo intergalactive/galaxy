@@ -1,0 +1,54 @@
+# ADR-0085: Turn Loop and Cancellation
+
+- **Status:** Accepted
+- **Date:** 2026-12-22
+
+## Context
+
+The [loop contracts](0079-turn-loop-contracts.md) and
+[provider dispatcher](0080-provider-dispatch-and-attempts.md) describe
+attempts separately from runs. Cancelling an attempt task would let the run
+finish before the attempt finished recording its effects.
+
+## Decision
+
+- Use a channel-backed, single-reader drain. It calls one run at a time
+  and returns typed results. An aborted run stops the drain without
+  consuming the next item; admission, clearing, and idle coordination are
+  separate concerns.
+- Rotate the main cancellation source per run. Setup and lifecycle work
+  have separate sources. Abort targets the main source if present, or
+  setup otherwise; callers may preserve lifecycle work.
+- The main source signals an HTTP registration, not the attempt task.
+  Each attempt combines that registration with its own interrupt source.
+  A transport-only interruption can continue the run. A main abort reports
+  S05-006; when both sources fired, prefer the main source. The transport
+  does not decide which source fired. Check for main cancellation again
+  before every dispatch; once started, await the attempt and its completion
+  work without cancelling either wait.
+- A run starts at turn zero, or at the supplied previous turn count plus
+  one. Emit a durable start and exactly one durable end per started turn;
+  report failure before the end and settle after it. Carry continuation
+  state between turns. There is no main-loop iteration cap. This slice
+  retains retry outcomes but never delays or retries them.
+- Declare turn payloads in the public schema event map. This adds typed
+  public events without rewriting existing stable record branches.
+  Use the shared event core and the same public projection as other
+  conversation events.
+
+## Alternatives Considered
+
+Passing the main token through the full attempt could interrupt durable
+work. Reusing the interrupt token could cancel the next attempt. Assigning
+turn IDs per HTTP request would give retries new turn boundaries.
+
+## Consequences
+
+The provider client opens a dispatcher-owned attempt and gives its response
+to a provider-specific stream reader. Wire decoding, retry decisions,
+tool execution, and run-finalization policy can extend those seams without
+changing the turn boundaries. Tests share provider-neutral scripts and the
+existing manual clock.
+
+Cancellation precedence and failure classification before dispatch are
+tracked in [#305](https://github.com/intergalactive/galaxy/issues/305).

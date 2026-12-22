@@ -175,6 +175,11 @@ public class EventEmissionTests {
         let idle = await core.EmitSessionIdleAsync(nil, nil, CancellationToken.None)
         Assert.Same(idle, await second.WaitAsync(timeout))
         Assert.Same(idle, await late.WaitAsync(timeout))
+        let cancelled = CancellationToken(true)
+        let cancellation = Assert.Throws[OperationCanceledException](() -> {
+            let _ = core.WaitForMessageAsync("second", cancelled)
+        })
+        Assert.Equal(cancelled, cancellation.CancellationToken)
         Assert.Same(idle, await core.WaitForMessageAsync("second", CancellationToken.None).WaitAsync(timeout))
 
         core.AcceptMessage("third")
@@ -205,8 +210,6 @@ public class EventEmissionTests {
     public async func RedactionPrecedesAllEventObservation() Task {
         let filter = RedactionFilter(TimeProvider.System)
         using let secret = filter.Register("error-canary-secret")
-        using let keyMatch = filter.Register("message")
-        using let numberMatch = filter.Register("403")
         using let core = CreateCore(filter)
         using let broadcast = core.SubscribeBroadcast()
         using let published = core.SubscribeRecorded()
@@ -222,14 +225,23 @@ public class EventEmissionTests {
         for copy in []RecordedSessionEvent{record, Assert.Single(core.Tail(10)), Assert.Single(observed), broadcastRecord,
             publishedRecord, typedRecord} {
             Assert.Equal("failed: ******", copy.Snapshot().Data.GetProperty("message").GetString())
-            Assert.Equal(403, copy.Snapshot().Data.GetProperty("statusCode").GetInt32())
         }
+        using let keyMatch = filter.Register("message")
+        using let numberMatch = filter.Register("403")
+        await Assert.ThrowsAsync[EventEmissionException](() -> EmitAsync(core, "session.error",
+            "{\"errorType\":\"model_output\",\"message\":\"failed\"}"))
+        await Assert.ThrowsAsync[EventEmissionException](() -> EmitAsync(core, "test.numeric",
+            "{\"values\":[1403]}"))
         using let invalidMode = filter.Register("interactive")
         await Assert.ThrowsAsync[EventEmissionException](async () -> {
             let _ = await core.EmitAsync(key.Id, EventEmission("test.trigger", JsonElement.Parse("{}")),
                 CancellationToken.None, EventEmission("session.run_settled", JsonElement.Parse("{\"mode\":\"interactive\"}")))
         })
         Assert.Same(record, Assert.Single(core.Tail(10)))
+        Assert.Same(record, Assert.Single(observed))
+        Assert.False(broadcast.TryRead(out let rejectedBroadcast))
+        Assert.False(published.Reader.TryRead(out let rejectedPublication))
+        Assert.False(typed.Reader.TryRead(out let rejectedTyped))
     }
 
     private func CreateCore(filter RedactionFilter? = nil) SessionEventCore {

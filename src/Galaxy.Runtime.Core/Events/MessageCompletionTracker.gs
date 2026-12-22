@@ -33,6 +33,7 @@ internal class MessageCompletionTracker : IDisposable {
 
     internal func WaitAsync(messageId string, token CancellationToken) Task[RecordedSessionEvent] {
         ArgumentException.ThrowIfNullOrEmpty(messageId)
+        token.ThrowIfCancellationRequested()
         let result = Find(messageId)
         return result.WaitAsync(token)
     }

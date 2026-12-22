@@ -76,11 +76,20 @@ internal class JsonRedactor {
 
     private func Write(writer Utf8JsonWriter, element JsonElement, depth int32, budget MatchBudget?, path string?,
                        proxyValue bool = false) {
+        // JSON nested inside a string stays on the string-value redaction path.
+        let rejectStructuralMatches = preserveStructure && depth == 0
         switch element.ValueKind {
             case JsonValueKind.Object {
                 writer.WriteStartObject()
                 for field in element.EnumerateObject() {
-                    if logFields && !preserveStructure {
+                    if rejectStructuralMatches {
+                        let name = field.Name
+                        let encoded = JsonEncodedText.Encode(name)
+                        RequireSafeStructuralText(name)
+                        let serialized = encoded.ToString()
+                        if serialized != name { RequireSafeStructuralText(serialized) }
+                        writer.WritePropertyName(encoded)
+                    } else if logFields && !preserveStructure {
                         let name = SafeName(field.Name, budget ?? MatchBudget())
                         writer.WritePropertyName(name)
                     } else {
@@ -127,6 +136,7 @@ internal class JsonRedactor {
                 }
             }
             case JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null {
+                if rejectStructuralMatches { RequireSafeStructuralText(element.GetRawText()) }
                 if logFields && !preserveStructure && index.HasMatch(element.GetRawText()) {
                     writer.WriteStringValue(RedactionFilter.Marker)
                 } else {
@@ -134,6 +144,12 @@ internal class JsonRedactor {
                 }
             }
             default { element.WriteTo(writer) }
+        }
+    }
+
+    private func RequireSafeStructuralText(text string) {
+        if index.ScanRegistered(text) {
+            throw JsonException("A registered secret cannot be redacted without changing the JSON structure.")
         }
     }
 

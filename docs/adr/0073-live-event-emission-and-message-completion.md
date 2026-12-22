@@ -11,10 +11,11 @@ retain safe payloads, and correlate request completion with session events.
 ## Decision
 
 - Under the session write lock, prepare and validate the trigger and any
-  receipt before admitting either. Redaction changes string values only,
-  never keys or non-string values; validate the retained payload again before
-  recording it. Root session idle has a durable settle receipt immediately
-  after it. Derive parents from the last public durable event and reject
+  receipt before admitting either. Redaction changes string values only.
+  Reject the batch if a key or non-string scalar contains a registered
+  secret, and validate the retained payload again before recording it.
+  Root session idle has a durable settle receipt immediately after it.
+  Derive parents from the last public durable event and reject
   conflicting explicit parents. Retries of retained IDs must agree with the
   original parent if one is supplied. Keep durable IDs for the lifetime of
   the core. Ephemeral deduplication ends when the record has both left the
@@ -37,9 +38,10 @@ retain safe payloads, and correlate request completion with session events.
   by non-autopilot session idle, or a directly correlated autopilot stop.
   A correlated error fails only its request, even before start evidence;
   an uncorrelated error fails all pending requests in that session. Waiters
-  attach to the same state before or after completion; cancelling a wait
-  does not cancel the request. Retain the newest 128 completions per
-  session, evicting the oldest first. Unknown or evicted IDs cannot be waited on.
+  attach to the same state before or after completion. Check cancellation
+  before looking up that state; cancelling a wait does not cancel the
+  request. Retain the newest 128 completions per session, evicting the
+  oldest first. Unknown or evicted IDs cannot be waited on.
 - Keep notice categories open. Reasoning, cancellation, policy blocks, and
   explicit persistence notices are ephemeral. Terminal errors are durable.
   Informational events accept the same optional request ID as warnings and

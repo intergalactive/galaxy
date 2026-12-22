@@ -1,7 +1,7 @@
 # ADR-0081: PR publish matrix and CI time budget
 
-**Status:** Accepted  
-**Date:** 2026-12-22
+- **Status:** Accepted
+- **Date:** 2026-12-22
 
 ## Context
 
@@ -46,7 +46,7 @@ exercise compiled NativeAOT outputs.
   test, required probe, publish, verification or upload fails its native
   leg; no new job or successful skip can mask that failure.
 - Preserve full publish coverage on main and other non-PR product runs.
-  Leave the release-tag path and release build policy unchanged.
+  Leave the existing schema-only release-tag validation unchanged.
 - Keep the existing 30-minute job limits and the 55-minute Intel macOS
   stopgap while collecting post-change samples. These are ceilings, not
   targets; compare job durations from start to completion (excluding queue
@@ -54,6 +54,18 @@ exercise compiled NativeAOT outputs.
   publish-bearing PR runs with other publish-bearing PRs, and keep aborted
   attempts separate from successful baselines. Revisit the Intel ceiling
   once the observed upper tail supports lowering it.
+
+## First measurement
+
+The [first PR run][first-pr-run] passed all eight native legs and `gate`.
+Compared with the median of the three publish-bearing baselines cited in
+the [PR description][ci-pr], the longest native leg fell from 36:39 to 26:56
+and total native runner time fell from 175:26 to 148:08. Linux arm64 and
+macOS arm64 were 40 and 49 seconds slower than their own baseline medians,
+respectively, but both were within the baseline ranges. The Linux arm64
+test-time increase was mainly outside the Base suite; macOS arm64 spent
+less time in Base tests. This is one sample from before the main rewrite,
+not a reason to lower the time limits yet.
 
 ## Alternatives considered
 
@@ -76,3 +88,5 @@ representative RID; main still provides all eight.
 [intel-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51013478851/job/157495714007
 [musl-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51063135505/job/157664445493
 [pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51061266978
+[first-pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51077234891
+[ci-pr]: https://github.com/intergalactive/galaxy/pull/297

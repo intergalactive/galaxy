@@ -1,1 +1,1 @@
-{"id":"evt-001","timestamp":"2026-12-17T00:00:00Z","parentId":null,"type":"session.start","data":{"sessionId":"sess-01","version":1,"producer":"galaxy-cli","copilotVersion":"1.2.3","startTime":"2026-12-17T00:00:00Z","selectedModel":"gpt-5.3-codex"}}
+{"id":"evt-001","timestamp":"2026-12-17T00:00:00Z","parentId":null,"type":"session.start","data":{"sessionId":"sess-01","version":1,"producer":"galaxy-cli","copilotVersion":"1.2.3","startTime":"2026-12-17T00:00:00Z","selectedModel":"gpt-5.4"}}

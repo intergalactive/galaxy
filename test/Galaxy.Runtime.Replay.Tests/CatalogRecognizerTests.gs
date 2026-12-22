@@ -316,7 +316,7 @@ public class CatalogRecognizerTests {
             StringSlot("n", "1")
         })
         let completedHeader = InterfaceStrings.Format(StringKeys.SX_045, 6, []StringSlot{
-            StringSlot("status_text", "agent_id: ext-2, agent_type: explore, status: completed, description: $description, elapsed: 3s, total_turns: 1, model: gpt-5.3-codex, duration: 3s")
+            StringSlot("status_text", "agent_id: ext-2, agent_type: explore, status: completed, description: $description, elapsed: 3s, total_turns: 1, model: gpt-5.4, duration: 3s")
         })
 
         let idleAlpha = "{\"messages\":[" +

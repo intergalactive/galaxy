@@ -26,8 +26,9 @@ provider or wire protocol is unavailable.
   diagnostics print only the header name and a redaction marker. The
   existing provider HTTP client applies the configured headers and credentials
   only to the configured origin.
-- Validate configured headers before admitting a session, using the same
-  rules as the transport. Header errors identify the field, not its value.
+- Validate configured headers and the selected static credential header before
+  admitting a session, using the same rules as the transport. Header errors
+  identify the field, not its value.
 - A static bearer token supersedes the API key and makes `apiKeyCommand`
   irrelevant. Without a token, setting that command fails instead of falling
   back to a static key. Other unavailable mechanisms also fail without

@@ -213,6 +213,10 @@ internal sealed class ProviderConfiguration : IDisposable {
                              else { FetchHeader("Authorization", "Bearer " + apiKey) }
             }
             if let current = credential {
+                if let error = EngineFetch.HeaderValidationError(origin, current.Name, current.Value, ref hostSeen) {
+                    let field = if token != nil { "bearerToken" } else { "apiKey" }
+                    throw ProviderHttpConfigurationException("Invalid $field: $error")
+                }
                 for header in configured {
                     if string.Equals(header.Name, current.Name, StringComparison.OrdinalIgnoreCase) {
                         warn("Provider headers duplicate credential header \"${current.Name}\"; the credential takes precedence.")

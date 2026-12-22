@@ -49,9 +49,11 @@ public class ProviderConfigurationTests {
     @InlineData("{\"maxOutputTokens\":1.5}", "maxOutputTokens")
     @InlineData("{\"headers\":{\"X-Test\":null}}", "headers[\"X-Test\"]: HTTP header value must not be null")
     @InlineData("{\"headers\":{\"Connection\":\"keep-alive\"}}", "headers[\"Connection\"]: HTTP header is reserved")
+    @InlineData("{\"apiKey\":\"key\\ncanary\"}", "apiKey: Invalid HTTP header value.")
     public func InvalidOrUnavailableSettingsNameTheField(json string, field string) {
         let error = Assert.Throws[ProviderHttpConfigurationException](() -> Read(json).Dispose())
         Assert.Contains(field, error.Message)
+        Assert.DoesNotContain("canary", error.Message)
     }
 
     @Theory

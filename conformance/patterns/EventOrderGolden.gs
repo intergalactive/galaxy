@@ -179,8 +179,24 @@ public shared class EventOrderGolden {
                         field.WriteTo(writer)
                     }
                 }
+                case "usage": {
+                    if tag.ValueEquals("session.usage_record") && field.Value.ValueKind == JsonValueKind.Object {
+                        writer.WritePropertyName("usage")
+                        WriteUsageRecord(writer, field.Value)
+                    } else {
+                        field.WriteTo(writer)
+                    }
+                }
                 default: field.WriteTo(writer)
             }
+        }
+        writer.WriteEndObject()
+    }
+
+    private func WriteUsageRecord(writer Utf8JsonWriter, usage JsonElement) {
+        writer.WriteStartObject()
+        for field in usage.EnumerateObject() {
+            if !field.NameEquals("apiCallId") && !field.NameEquals("providerCallId") { field.WriteTo(writer) }
         }
         writer.WriteEndObject()
     }

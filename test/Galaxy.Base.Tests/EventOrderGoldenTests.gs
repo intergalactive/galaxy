@@ -15,11 +15,14 @@ public class EventOrderGoldenTests {
         Assert.Throws[InvalidDataException](() -> EventOrderGolden.Matches("changed content", expected,
             Events("[{\"type\":\"assistant.message\",\"data\":{\"content\":\"goodbye\"}}]")))
 
-        let calls = "[{\"type\":\"assistant.message\",\"data\":{\"apiCallId\":\"api-1\",\"toolRequests\":[{\"toolCallId\":\"tool-1\",\"arguments\":{\"toolCallId\":\"argument-tool\",\"apiCallId\":\"argument-api\"}}]}}]"
-        let newCalls = calls.Replace("api-1", "api-2").Replace("tool-1", "tool-2")
+        let calls = "[{\"type\":\"assistant.message\",\"data\":{\"apiCallId\":\"api-1\",\"toolRequests\":[{\"toolCallId\":\"tool-1\",\"arguments\":{\"toolCallId\":\"argument-tool\",\"apiCallId\":\"argument-api\"}}]}}," +
+            "{\"type\":\"session.usage_record\",\"data\":{\"usage\":{\"apiCallId\":\"api-1\",\"providerCallId\":\"provider-1\",\"inputTokens\":10}}}]"
+        let newCalls = calls.Replace("api-1", "api-2").Replace("tool-1", "tool-2").Replace("provider-1", "provider-2")
         EventOrderGolden.Matches("call ids", JsonElement.Parse(calls), Events(newCalls))
         Assert.Throws[InvalidDataException](() -> EventOrderGolden.Matches("changed tool arguments",
             JsonElement.Parse(calls), Events(newCalls.Replace("argument-tool", "different-argument"))))
+        Assert.Throws[InvalidDataException](() -> EventOrderGolden.Matches("changed token count",
+            JsonElement.Parse(calls), Events(newCalls.Replace("\"inputTokens\":10", "\"inputTokens\":11"))))
     }
 
     @Fact

@@ -12,8 +12,9 @@ egress path or a separate pool lifecycle.
 ## Decision
 
 - Use the engine fetch stack from [ADR-0067](0067-engine-network-admission-and-fetch.md).
-  Each turn snapshots the effective proxy environment. The SHA-256 identity
-  covers the effective HTTP proxy, HTTPS proxy and bypass variables and the
+  Each standalone turn reads one process environment snapshot and uses its
+  effective proxy settings for both routing and the networking identity.
+  The SHA-256 identity covers the HTTP proxy, HTTPS proxy and bypass variables and the
   engine's loaded trust-bundle fingerprint, including whether the bundle
   replaces platform trust. The identity partitions the engine's existing
   lazy, bounded pool. Clients keep the 4-second pool idle and 10-second

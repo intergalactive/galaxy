@@ -45,7 +45,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     private let proxyMode ProxyMode
     private let proxyEnvironment FetchProxyEnvironment
     private let readEnvironment Func[string, string?]
-    private let readProviderProxy Func[string, string?]
+    private let captureProviderProxy Func[FetchProxyEnvironment]
     private let trust FetchTrustRoots
     private let proxyResolver Func[FetchProxyContext, CancellationToken, ValueTask[FetchProxyRoute?]]?
     private let dialer FetchDialer
@@ -62,13 +62,13 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                   resolve Func[string, CancellationToken, Task[[]IPAddress]]? = nil,
                   dial Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]]? = nil,
                   proxyResolver Func[FetchProxyContext, CancellationToken, ValueTask[FetchProxyRoute?]]? = nil,
-                  readProviderProxy Func[string, string?]? = nil) {
+                  captureProviderProxy Func[FetchProxyEnvironment]? = nil) {
         Admission = NetworkAdmission(launch)
         this.clock = clock
         proxyMode = launch.ProxyMode
         proxyEnvironment = FetchProxyEnvironment.Capture(read)
         readEnvironment = read
-        this.readProviderProxy = readProviderProxy ?? read
+        this.captureProviderProxy = captureProviderProxy ?? (() -> FetchProxyEnvironment.Capture(read))
         this.proxyResolver = proxyResolver
         shutdown = stopping.Token
         trust = FetchTrustRoots(read, warn)
@@ -116,7 +116,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     internal func CancelAsync(requestId int64) Task -> pending.CancelAsync(requestId)
 
     internal func CreateProviderClient() ProviderHttpClient ->
-        ProviderHttpClient(this, FetchProxyEnvironment.Capture(readProviderProxy), trust.Fingerprint, readEnvironment)
+        ProviderHttpClient(this, captureProviderProxy(), trust.Fingerprint, readEnvironment)
 
     internal async func SendAsync(request FetchRequest, cancellation CancellationToken) Task[FetchResponse] {
         using let response = await OpenAsync(request, cancellation).ConfigureAwait(false)

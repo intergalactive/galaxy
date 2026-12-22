@@ -7,10 +7,19 @@ import System.Text.Json
 
 internal class ProviderRequestJson {
     shared {
-        internal func Serialize(body JsonElement) []uint8 {
+        internal func Serialize(body JsonElement, stream bool? = nil) []uint8 {
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer)
-            Write(writer, body)
+            if let streaming = stream {
+                writer.WriteStartObject()
+                for property in body.EnumerateObject() {
+                    if property.NameEquals("stream") { continue }
+                    writer.WritePropertyName(property.Name)
+                    Write(writer, property.Value)
+                }
+                writer.WriteBoolean("stream", streaming)
+                writer.WriteEndObject()
+            } else { Write(writer, body) }
             writer.Flush()
             return buffer.WrittenSpan.ToArray()
         }

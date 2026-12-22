@@ -25,6 +25,7 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
                 DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli
             } else { DecompressionMethods.None }
         }
+        if key.NetworkingId != nil { handler.ActivityHeadersPropagator = nil }
         try {
             if let route = key.Proxy {
                 let url = Uri(route)

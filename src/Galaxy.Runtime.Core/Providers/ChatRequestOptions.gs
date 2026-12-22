@@ -1,25 +1,111 @@
 package Galaxy.Runtime.Core.Providers
 
+import System
 import System.Buffers
+import System.Collections.Generic
 import System.Text.Json
 
 internal class ChatRequestOptions {
     shared {
-        internal func ApplyOutputLimit(canonicalRequest JsonElement, maxOutputTokens float64?) JsonElement {
+        internal func Prepare(canonicalRequest JsonElement, chat bool, maxOutputTokens float64?,
+                              allowedTools IReadOnlySet[string]?) JsonElement {
+            if !chat && allowedTools == nil { return canonicalRequest }
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer)
+            let tools = List[JsonElement]()
+            let filter = allowedTools != nil && canonicalRequest.TryGetProperty("tools", out let definitions) &&
+                definitions.ValueKind == JsonValueKind.Array
+            if filter && allowedTools != nil {
+                for tool in definitions.EnumerateArray() {
+                    if let name = ToolName(tool) {
+                        if allowedTools.Contains(name) { tools.Add(tool) }
+                    }
+                }
+            }
             writer.WriteStartObject()
             for property in canonicalRequest.EnumerateObject() {
-                if property.NameEquals("max_tokens") { continue }
+                if chat && property.NameEquals("max_tokens") { continue }
+                if filter && property.NameEquals("tools") {
+                    if tools.Count != 0 {
+                        writer.WriteStartArray("tools")
+                        for tool in tools { ProviderRequestJson.Write(writer, tool) }
+                        writer.WriteEndArray()
+                    }
+                    continue
+                }
+                if filter && property.NameEquals("tool_choice") {
+                    let name = ToolName(property.Value)
+                    if tools.Count == 0 || (name != nil && allowedTools?.Contains(name) != true) { continue }
+                }
                 writer.WritePropertyName(property.Name)
                 ProviderRequestJson.Write(writer, property.Value)
             }
-            if let limit = maxOutputTokens {
-                if limit > 0.0 { writer.WriteNumber("max_tokens", limit) }
+            if chat {
+                if let limit = maxOutputTokens {
+                    if limit > 0.0 { writer.WriteNumber("max_tokens", limit) }
+                }
             }
             writer.WriteEndObject()
             writer.Flush()
             return JsonElement.Parse(buffer.WrittenSpan)
+        }
+
+        private func IsOSeries(model string) bool {
+            if model.Length < 2 || model[0] != 'o' { return false }
+            var i = 1
+            while i < model.Length && model[i] >= '0' && model[i] <= '9' { i++ }
+            return i > 1 && (i == model.Length || model[i] == '-')
+        }
+
+        internal func FinalizeWireBody(wire JsonElement, behaviorId string) JsonElement {
+            let buffer = ArrayBufferWriter[uint8]()
+            using let writer = Utf8JsonWriter(buffer)
+            let oSeries = IsOSeries(behaviorId)
+            let explicitLimit = wire.TryGetProperty("max_completion_tokens", out _)
+            writer.WriteStartObject()
+            for property in wire.EnumerateObject() {
+                if oSeries && property.NameEquals("temperature") && property.Value.ValueKind == JsonValueKind.Number &&
+                    property.Value.TryGetDouble(out let temperature) && temperature == 1.0 { continue }
+                if oSeries && property.NameEquals("max_tokens") {
+                    if !explicitLimit {
+                        writer.WritePropertyName("max_completion_tokens")
+                        ProviderRequestJson.Write(writer, property.Value)
+                    }
+                } else if property.NameEquals("messages") && property.Value.ValueKind == JsonValueKind.Array {
+                    writer.WriteStartArray("messages")
+                    for message in property.Value.EnumerateArray() { WriteMessage(writer, message) }
+                    writer.WriteEndArray()
+                } else { property.WriteTo(writer) }
+            }
+            writer.WriteEndObject()
+            writer.Flush()
+            return JsonElement.Parse(buffer.WrittenSpan)
+        }
+
+        private func WriteMessage(writer Utf8JsonWriter, message JsonElement) {
+            if message.ValueKind != JsonValueKind.Object || !message.TryGetProperty("role", out let role) ||
+                role.ValueKind != JsonValueKind.String || !role.ValueEquals("assistant") ||
+                (message.TryGetProperty("content", out let content) && content.ValueKind != JsonValueKind.Null) ||
+                (message.TryGetProperty("tool_calls", out let calls) && calls.ValueKind != JsonValueKind.Null &&
+                    (calls.ValueKind != JsonValueKind.Array || calls.GetArrayLength() != 0)) {
+                ProviderRequestJson.Write(writer, message)
+                return
+            }
+            writer.WriteStartObject()
+            for property in message.EnumerateObject() {
+                if !property.NameEquals("content") { property.WriteTo(writer) }
+            }
+            writer.WriteString("content", "")
+            writer.WriteEndObject()
+        }
+
+        private func ToolName(tool JsonElement) string? {
+            if tool.ValueKind != JsonValueKind.Object { return nil }
+            var shape = tool
+            if tool.TryGetProperty("function", out let function) { shape = function }
+            else if tool.TryGetProperty("custom", out let custom) { shape = custom }
+            return if shape.ValueKind == JsonValueKind.Object && shape.TryGetProperty("name", out let name) &&
+                name.ValueKind == JsonValueKind.String { name.GetString() } else { nil }
         }
     }
 }

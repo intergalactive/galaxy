@@ -6,6 +6,7 @@ import Galaxy.Base.Strings
 import Galaxy.Contracts
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
 import System.IO
@@ -147,14 +148,14 @@ public class ProviderConfigurationTests {
     }
 
     @Fact
-    public func CredentialOverridesCaseInsensitiveDuplicatesAndStaysOnOrigin() {
+    public func ApiKeyCanBeOverriddenCaseInsensitivelyAndStaysOnOrigin() {
         let warnings = List[string]()
         using let plan = Read("{\"apiKey\":\"key-canary\",\"headers\":{\"authorization\":\"configured\",\"X-Extra\":\"config\"}}", warnings.Add)
         Assert.Contains("credential header \"Authorization\"", Assert.Single(warnings))
         let headers = plan.BuildHeaders(Uri(plan.BaseUrl),
             []FetchHeader{FetchHeader("AUTHORIZATION", "per-request"), FetchHeader("x-extra", "request")})
         Assert.Equal(2, headers.Length)
-        Assert.Contains(headers, item -> item.Name == "Authorization" && item.Value == "Bearer key-canary")
+        Assert.Contains(headers, item -> item.Name == "AUTHORIZATION" && item.Value == "per-request")
         Assert.Contains(headers, item -> item.Name == "x-extra" && item.Value == "request")
         let _ = Assert.Throws[ProviderHttpConfigurationException](() -> {
             let _ = plan.BuildHeaders(Uri("https://elsewhere.test/"), Array.Empty[FetchHeader]())
@@ -182,7 +183,7 @@ public class ProviderConfigurationTests {
         headers.Add("X-Amz-Security-Token", headerSecrets[4])
         await using let session = engine.OpenSession(CancellationToken.None,
             provider: ProviderConfig{ApiKey: canary, BearerToken: token, ModelId: canary, Headers: headers})
-        let provider = Assert.IsType[ProviderConfiguration](session.Provider)
+        let provider = session.Providers.Resolve(ProviderKey("openai", ProviderKind.OpenAi)).Configuration
         let header = Assert.Single(provider.BuildHeaders(Uri(provider.BaseUrl), Array.Empty[FetchHeader]()),
             field -> field.Name == "Authorization")
         Assert.Equal("Authorization: <redacted>", header.ToString())

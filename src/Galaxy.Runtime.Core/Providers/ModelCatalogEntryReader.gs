@@ -1,0 +1,157 @@
+package Galaxy.Runtime.Core.Providers
+
+import System
+import System.Collections.Immutable
+import System.Text.Json
+
+internal shared class ModelCatalogEntryReader {
+    internal func ReadList(list JsonElement, providerType string? = nil, planUsage bool = false) ImmutableArray[ModelCatalogEntry] {
+        let entries = ImmutableArray.CreateBuilder[ModelCatalogEntry]()
+        if list.ValueKind == JsonValueKind.Array {
+            for value in list.EnumerateArray() {
+                if let entry = ReadObject[ModelCatalogEntry?](value, item -> ReadEntry(item, providerType, planUsage)) {
+                    entries.Add(entry)
+                }
+            }
+        }
+        return entries.ToImmutable()
+    }
+
+    private func ReadEntry(item JsonElement, providerType string?, planUsage bool) ModelCatalogEntry {
+        let id = StringField(item, "id")
+        let name = StringField(item, "name")
+        if string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(name) {
+            throw JsonException("A model entry requires an id and name.")
+        }
+        let providerId = StringField(item, "modelProviderId")
+        let nativeId = if providerId != nil && id.StartsWith(providerId + "/", StringComparison.Ordinal) {
+            id.Substring(providerId.Length + 1)
+        } else { id }
+        let row = ModelCatalog.BuiltIn.Find(nativeId, providerType)
+        let copilot = providerType == ProviderType.GitHubCopilot
+        let metadata = Field(item, "metadata")
+        return ModelCatalogEntry(id, name, StringField(item, "vendor"), BoolField(item, "preview"),
+            ReadCapabilities(Field(item, "capabilities"), ModelCatalogSynthesis.AdaptiveDefault(row)),
+            Strings(item, "supported_endpoints"), BoolField(item, "model_picker_enabled"),
+            if copilot { ReadObject[ModelCatalogProviderPolicy?](Field(item, "policy"), ReadPolicy) } else { nil },
+            if copilot { ReadObject[ModelCatalogBilling?](Field(item, "billing"), ReadBilling) } else { nil },
+            if copilot || planUsage { nil }
+            else { ReadObject[ModelCatalogPrices?](Field(item, "prices"), ReadPrices) },
+            if metadata.ValueKind == JsonValueKind.Object { metadata.Clone() } else { default(JsonElement) },
+            Choice(item, "tier", ModelTier.Small, ModelTier.Standard, ModelTier.Frontier), providerId,
+            Ordering(item), Strings(item, "supportedContextTiers"))
+    }
+
+    internal func ReadCapabilities(value JsonElement, adaptive AdaptiveThinking) ModelCatalogCapabilities? ->
+        ReadObject[ModelCatalogCapabilities?](value, item -> ModelCatalogCapabilities(
+            StringField(item, "family"),
+            ReadObject[ModelCatalogSupports?](Field(item, "supports"), field -> ReadSupports(field, adaptive)),
+            ReadObject[ModelCatalogLimits?](Field(item, "limits"), ReadLimits)))
+
+    private func ReadSupports(item JsonElement, adaptive AdaptiveThinking) ModelCatalogSupports {
+        let toolCalls = BoolField(item, "tool_calls") ?? BoolField(item, "toolCalls")
+        let declaration = Field(item, "adaptive_thinking")
+        if declaration.ValueKind == JsonValueKind.String {
+            let _ = Choice(item, "adaptive_thinking", "unsupported", "optional", "required", "adaptive_only")
+        } else if declaration.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null or
+                                                 JsonValueKind.True or JsonValueKind.False) {
+            throw JsonException("Invalid adaptive_thinking.")
+        }
+        return ModelCatalogSupports(BoolField(item, "streaming"), toolCalls, BoolField(item, "vision"),
+            AnthropicThinkingPolicy.Normalize(adaptive, declaration), Strings(item, "reasoning_effort"))
+    }
+
+    private func ReadLimits(item JsonElement) ModelCatalogLimits ->
+        ModelCatalogLimits(Count(item, "max_context_window_tokens"), Count(item, "max_prompt_tokens"),
+            Count(item, "max_output_tokens"), Count(item, "served_context_window_tokens"),
+            Choice(item, "servedWindowSource", "props", "ps", "show", "models"),
+            ReadObject[ModelCatalogVision?](Field(item, "vision"), ReadVision))
+
+    private func ReadVision(item JsonElement) ModelCatalogVision ->
+        ModelCatalogVision(Strings(item, "supported_media_types"), Count(item, "max_prompt_images"),
+            Count(item, "max_prompt_image_size"))
+
+    private func ReadPolicy(item JsonElement) ModelCatalogProviderPolicy ->
+        ModelCatalogProviderPolicy(Choice(item, "state", "enabled", "disabled"), StringField(item, "terms"))
+
+    private func ReadBilling(item JsonElement) ModelCatalogBilling ->
+        ModelCatalogBilling(NumberField(item, "multiplier"), Strings(item, "restricted_to"))
+
+    private func ReadPrices(item JsonElement) ModelCatalogPrices ->
+        ModelCatalogPrices(NumberField(item, "input") ?? throw JsonException("Missing input price."),
+            NumberField(item, "output") ?? throw JsonException("Missing output price."),
+            NumberField(item, "cacheRead"), NumberField(item, "cacheWrite"), NumberField(item, "cacheWrite1h"))
+
+    private func ReadObject[T](value JsonElement, parse Func[JsonElement, T]) T {
+        if value.ValueKind != JsonValueKind.Object { return default(T) }
+        try { return parse(value) }
+        catch (JsonException) { return default(T) }
+    }
+
+    private func Field(item JsonElement, name string) JsonElement ->
+        if item.TryGetProperty(name, out let value) { value } else { default(JsonElement) }
+
+    private func StringField(item JsonElement, name string) string? {
+        let value = Field(item, name)
+        return switch value.ValueKind {
+            case JsonValueKind.String: value.GetString()
+            case JsonValueKind.Undefined or JsonValueKind.Null: nil
+            default: throw JsonException("Invalid $name.")
+        }
+    }
+
+    private func Choice(item JsonElement, name string, allowed ...string) string? {
+        let value = StringField(item, name)
+        if value == nil { return nil }
+        for choice in allowed {
+            if value == choice { return value }
+        }
+        throw JsonException("Invalid $name.")
+    }
+
+    private func BoolField(item JsonElement, name string) bool? -> switch Field(item, name).ValueKind {
+        case JsonValueKind.True: true
+        case JsonValueKind.False: false
+        case JsonValueKind.Undefined or JsonValueKind.Null: nil
+        default: throw JsonException("Invalid $name.")
+    }
+
+    private func NumberField(item JsonElement, name string) float64? {
+        let value = Field(item, name)
+        if value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null { return nil }
+        if value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out let number) &&
+            double.IsFinite(number) && number >= 0.0 { return number }
+        throw JsonException("Invalid $name.")
+    }
+
+    private func Count(item JsonElement, name string) int64? {
+        let value = Field(item, name)
+        if value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null { return nil }
+        if value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out let number) &&
+            number >= 0m && number <= uint32.MaxValue && number == decimal.Truncate(number) { return int64(number) }
+        throw JsonException("Invalid $name.")
+    }
+
+    private func Ordering(item JsonElement) int32? {
+        let value = Field(item, "modelProviderOrdering")
+        if value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null { return nil }
+        if value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out let order) { return order }
+        throw JsonException("Invalid modelProviderOrdering.")
+    }
+
+    private func Strings(item JsonElement, name string) ImmutableArray[string] {
+        let value = Field(item, name)
+        if value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null {
+            return default(ImmutableArray[string])
+        }
+        if value.ValueKind == JsonValueKind.Array {
+            let values = ImmutableArray.CreateBuilder[string]()
+            for member in value.EnumerateArray() {
+                if member.ValueKind != JsonValueKind.String { throw JsonException("Invalid $name.") }
+                values.Add(member.GetString()!!)
+            }
+            return values.ToImmutable()
+        }
+        throw JsonException("Invalid $name.")
+    }
+}

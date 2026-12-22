@@ -1,13 +1,15 @@
 package Galaxy.Runtime.Core.Providers
 
 import System
+import System.Collections.Generic
 import System.Collections.Immutable
 import System.Globalization
 import System.IO
+import System.Linq
 
 internal enum CatalogVendor { Unknown, Anthropic, OpenAI, Google, XAi, MoonshotAi }
 internal enum CatalogList { Supported, Recommended, New, Hidden, SubagentOnly, Excluded, NotAutomaticDefault }
-internal enum CatalogLifecycleStatus { Retired, Deprecated, LimitedAvailability }
+internal enum CatalogLifecycleStatus { Active, Deprecated, Retired }
 internal enum CatalogEffort { None, Minimal, Low, Medium, High, XHigh, Max }
 internal enum CatalogEffortKind { Levels, None, Fixed, Vendor }
 
@@ -15,7 +17,7 @@ internal data class CatalogEffortSet(Code string, Kind CatalogEffortKind, Levels
 internal data class CatalogLimits(Prompt int32?, Context int32?, Output int32?) {
     internal prop HasLimits bool -> Prompt != nil || Context != nil || Output != nil
 }
-internal data class CatalogLifecycle(Status CatalogLifecycleStatus, Date DateOnly?, EndDate DateOnly?, RedirectTo string?)
+internal data class CatalogLifecycle(Status CatalogLifecycleStatus, Date DateOnly?)
 internal data class CatalogVendorRule(Prefix string, Vendor CatalogVendor, Ceiling CatalogEffortSet)
 internal data class CatalogRow(
     Id string, Line CatalogVendor, Limits CatalogLimits, ResponsesPreference bool?,
@@ -70,11 +72,23 @@ internal sealed class ModelCatalog {
     internal func FindExact(id string) CatalogRow? ->
         if Rows.TryGetValue(id, out let row) { row } else { nil }
 
+    internal func ValidateOverlayVersions(overlayIds IEnumerable[string]) ->
+        ModelCatalogLookup.ValidateVersions(Rows.Keys.Concat(overlayIds))
+
     internal func FindExactOrAlias(id string) CatalogRow? ->
         FindExact(id) ?? FindLegacyAlias(id)
 
+    internal func InferVendor(id string) CatalogVendor {
+        for rule in VendorRules {
+            if id.StartsWith(rule.Prefix, StringComparison.Ordinal) { return rule.Vendor }
+        }
+        return CatalogVendor.Unknown
+    }
+
     private func FindLegacyAlias(id string) CatalogRow? ->
-        if aliases.TryGetValue(id, out let target) { Rows[target] } else { nil }
+        if aliases.TryGetValue(id, out let target) && ModelCatalogLookup.PreservesClaudeFast(id, target) {
+            Rows[target]
+        } else { nil }
 
     internal func Find(id string, providerType string? = nil) CatalogRow? {
         let (row, _) = FindMatch(id, providerType)
@@ -82,7 +96,7 @@ internal sealed class ModelCatalog {
     }
 
     private func FindMatch(id string, providerType string?) (CatalogRow?, MatchKind) ->
-        FindBehaviorMatch(if providerType == ProviderType.OpenRouter { GatewayBehaviorId(id) } else { id }, providerType)
+        FindBehaviorMatch(ProviderBehaviorId(id, providerType), providerType)
 
     internal func FindBehaviorMatch(behaviorId string, providerType string? = nil) (CatalogRow?, MatchKind) {
         let gateway = providerType == ProviderType.OpenRouter
@@ -164,6 +178,38 @@ internal sealed class ModelCatalog {
         let withoutVariant = if variant < 0 { id } else { id.Substring(0, variant) }
         return withoutVariant.Substring(withoutVariant.IndexOf('/') + 1)
     }
+
+    internal func ProviderBehaviorId(id string, providerType string?) string -> switch providerType {
+        case ProviderType.OpenRouter: GatewayBehaviorId(id)
+        case ProviderType.AnthropicVertex: id.Replace('@', '-')
+        case ProviderType.AnthropicBedrock: BedrockBehaviorId(id)
+        default: id
+    }
+
+    private func BedrockBehaviorId(id string) string {
+        let firstDot = id.IndexOf('.')
+        let start = if id.StartsWith("anthropic.", StringComparison.Ordinal) { 0 }
+                    else if firstDot > 0 && id.AsSpan(firstDot + 1).StartsWith("anthropic.", StringComparison.Ordinal) {
+                        firstDot + 1
+                    } else { return id }
+        let model = id.Substring(start + "anthropic.".Length)
+        let version = model.LastIndexOf("-v", StringComparison.Ordinal)
+        if version <= 0 { return model }
+        let suffix = model.AsSpan(version + 2)
+        let colon = suffix.IndexOf(':')
+        let revision = if colon < 0 { suffix } else { suffix.Slice(0, colon) }
+        return if Digits(revision) && (colon < 0 || Digits(suffix.Slice(colon + 1))) {
+            model.Substring(0, version)
+        } else { model }
+    }
+
+    private func Digits(value ReadOnlySpan[char]) bool {
+        if value.IsEmpty { return false }
+        for ch in value {
+            if ch < '0' || ch > '9' { return false }
+        }
+        return true
+    }
 }
 
 internal shared class ModelCatalogRules {
@@ -188,7 +234,7 @@ internal shared class ModelCatalogRules {
     }
 
     internal func Limits(id string, line CatalogVendor, prompt int32?, context int32?, output int32?) CatalogLimits {
-        if line != CatalogVendor.Unknown &&
+        if line is (CatalogVendor.Anthropic or CatalogVendor.OpenAI or CatalogVendor.Google) &&
             id is not ("gpt-oss-20b" or "gpt-oss-120b") {
             if prompt != nil { throw InvalidDataException("Unexpected prompt override for $id.") }
             if let window = context, let cap = output {

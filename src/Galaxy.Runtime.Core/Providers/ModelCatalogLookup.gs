@@ -1,14 +1,17 @@
 package Galaxy.Runtime.Core.Providers
 
 import System
+import System.Collections.Generic
 import System.Collections.Immutable
 import System.Globalization
+import System.IO
 
 internal sealed class ModelCatalogLookup {
     private let versions ImmutableArray[VersionRow]
     private let claudes ImmutableArray[ClaudeRow]
 
     internal init(rows ImmutableDictionary[string, CatalogRow], excluded ImmutableArray[string]) {
+        ValidateVersions(rows.Keys)
         let versionRows = ImmutableArray.CreateBuilder[VersionRow]()
         let claudeRows = ImmutableArray.CreateBuilder[ClaudeRow]()
         for row in rows.Values {
@@ -36,7 +39,7 @@ internal sealed class ModelCatalogLookup {
             let minor = candidate.Minor ?? 0
             if candidate.Family == requested.Family && candidate.Variant == requested.Variant &&
                 candidate.Major == requested.Major && minor <= requestedMinor &&
-                (minor > bestMinor || (minor == bestMinor && string.CompareOrdinal(entry.Row.Id, best?.Id) < 0)) {
+                minor > bestMinor {
                 best = entry.Row
                 bestMinor = minor
             }
@@ -83,8 +86,26 @@ internal sealed class ModelCatalogLookup {
     private data class ClaudeRow(Row CatalogRow, Spelling ClaudeSpelling)
 
     shared {
+        internal func ValidateVersions(ids IEnumerable[string]) {
+            let versionIds = Dictionary[Version, string]()
+            for id in SortedSet[string](ids, StringComparer.Ordinal) {
+                if let version = ParseVersion(id) {
+                    let key = version with { Minor = version.Minor ?? 0 }
+                    if versionIds.TryGetValue(key, out let duplicate) {
+                        throw InvalidDataException("Duplicate model catalog version: $duplicate and $id.")
+                    }
+                    versionIds.Add(key, id)
+                }
+            }
+        }
+
         internal func ClaudeVersion(id string) ClaudeIdentity? ->
             if let version = ParseVersion(id) { ParseClaude(version)?.Identity } else { nil }
+
+        internal func PreservesClaudeFast(id string, target string) bool ->
+            !id.StartsWith("claude-", StringComparison.Ordinal) ||
+            !id.EndsWith("-fast", StringComparison.Ordinal) ||
+            ClaudeVersion(target)?.Fast == true
 
         private func ParseVersion(id string) Version? {
             var start = 0
@@ -92,7 +113,7 @@ internal sealed class ModelCatalogLookup {
                 let dash = id.IndexOf('-', start)
                 let end = if dash < 0 { id.Length } else { dash }
                 if end > start && IsDigit(id[start]) {
-                    if start < 2 { return nil }
+                    if start < 2 || start == 7 && id.StartsWith("claude-", StringComparison.Ordinal) { return nil }
                     let segment = id.AsSpan(start, end - start)
                     let dot = segment.IndexOf('.')
                     let major = Component(if dot < 0 { segment } else { segment.Slice(0, dot) })

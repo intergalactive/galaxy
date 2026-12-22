@@ -3,20 +3,26 @@ package Galaxy.Base.Tests
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Core.Providers
 import System.Buffers
+import System.Collections.Generic
 import System.Text
 import System.Text.Json
 import Xunit
 
 public class ToolWirePolicyTests {
     @Theory
-    @InlineData(0, "call_0", "call_1")
-    @InlineData(1, "functions.read:0", "functions.read:1")
-    @InlineData(2, "read:0", "read:1")
-    public func RemapsReusedIdsAndTheirResultsDeterministically(style int32, first string, second string) {
+    @InlineData(0, "call_0", "call_1", nil)
+    @InlineData(1, "functions.read:0", "functions.read:1", nil)
+    @InlineData(2, "read:0", "read:1", nil)
+    @InlineData(0, "call_1", "call_2", "call_0")
+    @InlineData(1, "functions.read:1", "functions.read:2", "functions.read:0")
+    @InlineData(2, "read:1", "read:2", "read:0")
+    public func RemapsReusedIdsAndTheirResultsDeterministically(style int32, first string, second string, orphanId string?) {
         let call = ToolCall("invalid/id", FunctionInput("read", "{}"))
         let message = CanonicalMessage(MessageRole.Assistant, ToolCalls: []ToolCall{call, call})
         let result = CanonicalMessage(MessageRole.Tool, TextContent("result"), ToolCallId: call.Id)
-        let history = []CanonicalMessage{message, result, result}
+        let history = if orphanId != nil {
+            []CanonicalMessage{message, result, result, CanonicalMessage(MessageRole.Tool, TextContent("orphan"), ToolCallId: orphanId)}
+        } else { []CanonicalMessage{message, result, result} }
         let mapped = ToolCallIds.Remap(history, ClientKind.Chat, ToolCallIdStyle(style))
         let again = ToolCallIds.Remap(history, ClientKind.Chat, ToolCallIdStyle(style))
         Assert.Equal(first, mapped[0].ToolCalls!![0].Id)
@@ -26,6 +32,20 @@ public class ToolWirePolicyTests {
         Assert.Equal(mapped[1].ToolCallId, again[1].ToolCallId)
         Assert.Equal(mapped[2].ToolCallId, again[2].ToolCallId)
         Assert.Equal(call.Id, history[1].ToolCallId)
+        if orphanId != nil { Assert.Equal(orphanId, mapped[3].ToolCallId) }
+    }
+
+    @Theory
+    @InlineData(1, "functions.", 28, 27)
+    @InlineData(2, "", 38, 37)
+    public func BudgetsForTheEntireIndexedId(style int32, prefix string, firstNameLength int32, lastNameLength int32) {
+        let call = ToolCall("raw", FunctionInput(System.String('x', 40), "{}"))
+        let calls = List[ToolCall]()
+        for i in 0 ... 11 { calls.Add(call) }
+        let message = CanonicalMessage(MessageRole.Assistant, ToolCalls: calls.AsReadOnly())
+        let mapped = ToolCallIds.Remap([]CanonicalMessage{message}, ClientKind.Chat, ToolCallIdStyle(style))[0].ToolCalls!!
+        Assert.Equal(prefix + System.String('x', firstNameLength) + ":0", mapped[0].Id)
+        Assert.Equal(prefix + System.String('x', lastNameLength) + ":10", mapped[10].Id)
     }
 
     @Fact

@@ -45,10 +45,10 @@ Tracked in [intergalactive/galaxy#271](https://github.com/intergalactive/galaxy/
 
 - Google and Google Vertex cannot exchange thought signatures unless
   cross-acceptance is established.
-- Ambiguous duplicate call IDs are matched first-in, first-out; unmatched
-  results are left for history repair. Standard IDs use at most 64 ASCII
-  letters, digits, underscores, or hyphens; indexed names replace other
-  characters and are limited to 40 characters.
+- Ambiguous duplicate call IDs are matched first-in, first-out. Unmatched
+  result IDs stay reserved for history repair. Standard IDs use at most 64
+  ASCII letters, digits, underscores, or hyphens; indexed IDs replace other
+  characters in the name and allow 40 characters including the prefix and index.
 - The provider keyword lists are explicit and deliberately bounded, not full
   schema validators. For conflicting descriptions of the same namespace,
   Responses keeps the first emitted definition's description.

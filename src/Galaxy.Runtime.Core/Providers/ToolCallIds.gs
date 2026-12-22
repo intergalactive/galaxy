@@ -16,14 +16,28 @@ internal class ToolCallIds {
         internal func Remap(history IReadOnlyList[CanonicalMessage], wire string,
                             style ToolCallIdStyle = ToolCallIdStyle.Standard) IReadOnlyList[CanonicalMessage] {
             let reserved = HashSet[string](StringComparer.Ordinal)
-            let programIds = HashSet[string](StringComparer.Ordinal)
+            let blocked = HashSet[string](StringComparer.Ordinal)
+            let outstanding = Dictionary[string, int32](StringComparer.Ordinal)
             for message in history {
                 if let calls = message.ToolCalls {
                     for call in calls {
-                        if call.Caller != nil { let _ = programIds.Add(call.Id) }
+                        if call.Caller != nil {
+                            let _ = blocked.Add(call.Id)
+                        } else {
+                            let _ = outstanding.TryGetValue(call.Id, out let count)
+                            outstanding[call.Id] = count + 1
+                        }
                         if style == ToolCallIdStyle.Standard && IsWireSafe(call.Id) {
                             let _ = reserved.Add(call.Id)
                         }
+                    }
+                }
+                if message.Role == MessageRole.Tool && message.ToolCallId != nil {
+                    let id = message.ToolCallId
+                    if outstanding.TryGetValue(id, out let count) && count > 0 {
+                        outstanding[id] = count - 1
+                    } else {
+                        let _ = blocked.Add(id)
                     }
                 }
             }
@@ -41,20 +55,21 @@ internal class ToolCallIds {
                         if call.Caller == nil {
                             if style != ToolCallIdStyle.Standard {
                                 let prefix = if style == ToolCallIdStyle.FunctionIndexed { "functions." } else { "" }
-                                let name = SafeName(call.Input.Name)
                                 for {
-                                    id = prefix + name + ":" + ordinal.ToString(CultureInfo.InvariantCulture)
+                                    let suffix = ":" + ordinal.ToString(CultureInfo.InvariantCulture)
+                                    let name = SafeName(call.Input.Name, 40 - prefix.Length - suffix.Length)
+                                    id = prefix + name + suffix
                                     ordinal++
-                                    if !programIds.Contains(id) { break }
+                                    if !blocked.Contains(id) { break }
                                 }
-                            } else if !IsWireSafe(id) || programIds.Contains(id) || used.Contains(id) {
+                            } else if !IsWireSafe(id) || blocked.Contains(id) || used.Contains(id) {
                                 let prefix = if wire == ClientKind.Anthropic { "toolu_" } else if call.Input is CustomInput {
                                     "custom_"
                                 } else { "call_" }
                                 for {
                                     id = prefix + generated.ToString(CultureInfo.InvariantCulture)
                                     generated++
-                                    if !reserved.Contains(id) && !programIds.Contains(id) { break }
+                                    if !reserved.Contains(id) && !blocked.Contains(id) { break }
                                 }
                             }
                             let _ = used.Add(id)
@@ -83,10 +98,10 @@ internal class ToolCallIds {
             return true
         }
 
-        private func SafeName(name string) string {
+        private func SafeName(name string, limit int32) string {
             let result = StringBuilder()
             for c in name {
-                if result.Length == 40 { break }
+                if result.Length == limit { break }
                 let _ = result.Append(if IsSafeChar(c) { c } else { '_' })
             }
             return if result.Length == 0 { "tool" } else { result.ToString() }

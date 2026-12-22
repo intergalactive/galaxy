@@ -1,0 +1,133 @@
+package Galaxy.Runtime.Core.Providers
+
+import System.Collections.Generic
+import System.Text
+import System.Text.Json
+
+internal class AssistantChunkCoalescer {
+    shared {
+        internal func Coalesce(messages IReadOnlyList[CanonicalMessage], clientKind string) IReadOnlyList[CanonicalMessage] {
+            if clientKind == ClientKind.Responses || clientKind == ClientKind.WebSocketResponses { return messages }
+            let result = List[CanonicalMessage](messages.Count)
+            var start = 0
+            while start < messages.Count {
+                let first = messages[start]
+                let key = first.CoalesceKey
+                var end = start + 1
+                var reasoningText = first.ReasoningText
+                var reasoning = first.ReasoningBlocks
+                var hosted = first.ServerTools
+                var phase = PhaseOrAbsent(first)
+                var status = first.ResponsesMessageStatus
+                // Ordered blocks describe the entire chunk's replay sequence.
+                if key != nil && first.ReasoningBlocks?.OrderedBlocks == nil && !(first.Content is SegmentedSystemContent) {
+                    while end < messages.Count {
+                        let next = messages[end]
+                        let nextPhase = PhaseOrAbsent(next)
+                        if next.Role != MessageRole.Assistant || key.ApiCallId != next.ApiCallId ||
+                           key.ProviderId != next.ProviderId || first.Name != next.Name || next.Content is SegmentedSystemContent ||
+                           IsSigned(next) || (hosted != nil && next.ServerTools != nil) ||
+                           Conflicts(reasoningText, next.ReasoningText) || Conflicts(phase, nextPhase) ||
+                           Conflicts(status, next.ResponsesMessageStatus) || EnvelopesConflict(reasoning, next.ReasoningBlocks) {
+                            break
+                        }
+                        reasoningText = reasoningText ?? next.ReasoningText
+                        reasoning = reasoning ?? next.ReasoningBlocks
+                        hosted = hosted ?? next.ServerTools
+                        phase = phase ?? nextPhase
+                        status = status ?? next.ResponsesMessageStatus
+                        end++
+                    }
+                }
+                result.Add(if end == start + 1 { first } else {
+                    MergeRun(messages, start, end, reasoningText, reasoning, hosted, phase, status)
+                })
+                start = end
+            }
+            return result.AsReadOnly()
+        }
+
+        private func MergeRun(messages IReadOnlyList[CanonicalMessage], start int32, end int32,
+                              reasoningText string?, reasoning ReasoningEnvelope?, hosted ServerToolsEnvelope?,
+                              phase string?, status string?) CanonicalMessage {
+            var contentText StringBuilder? = nil
+            var contentParts List[ContentPart]? = nil
+            var nullContent MessageContent? = nil
+            var calls List[JsonElement]? = nil
+            var refusal StringBuilder? = nil
+            for i in start ... end {
+                let message = messages[i]
+                if message.Content is TextContent text {
+                    if contentParts == nil {
+                        contentText = AppendText(contentText, text.Value)
+                    } else {
+                        contentParts.Add(TextPart(text.Value))
+                    }
+                } else if message.Content is PartsContent parts {
+                    if contentParts == nil && contentText != nil {
+                        // Only the leading plain-text run is joined before conversion to parts.
+                        contentParts = List[ContentPart](){TextPart(contentText.ToString())}
+                        contentText = nil
+                    }
+                    contentParts = AppendItems[ContentPart](contentParts, parts.Value)
+                } else if message.Content is NullContent {
+                    nullContent = message.Content
+                }
+                calls = AppendItems[JsonElement](calls, message.ToolCalls)
+                refusal = AppendText(refusal, message.Refusal)
+            }
+            return messages[start] with {
+                Content = if contentParts != nil {
+                    PartsContent(contentParts.AsReadOnly())
+                } else if contentText != nil {
+                    TextContent(contentText.ToString())
+                } else { nullContent },
+                ToolCalls = calls?.AsReadOnly(),
+                ReasoningText = reasoningText,
+                ReasoningBlocks = reasoning,
+                ServerTools = hosted,
+                Phase = phase,
+                ResponsesMessageStatus = status,
+                Refusal = refusal?.ToString()
+            }
+        }
+
+        // A signed payload can stay on the first chunk, but cannot move back from a later one.
+        private func IsSigned(message CanonicalMessage) bool ->
+            message.ReasoningOpaque != nil ||
+            (message.ReasoningBlocks != nil && (message.ReasoningBlocks.Provider != ReasoningFamily.OpenAiResponses ||
+                message.ReasoningBlocks.OrderedBlocks != nil))
+
+        private func PhaseOrAbsent(message CanonicalMessage) string? ->
+            if message.Phase == "" { nil } else { message.Phase }
+
+        private func Conflicts(first string?, next string?) bool ->
+            first != nil && next != nil && first != next
+
+        private func EnvelopesConflict(first ReasoningEnvelope?, next ReasoningEnvelope?) bool ->
+            first != nil && next != nil && !System.Object.ReferenceEquals(first, next) &&
+            (first.Provider != next.Provider || !SameBlocks(first.Blocks, next.Blocks) ||
+                !SameBlocks(first.OrderedBlocks, next.OrderedBlocks))
+
+        private func SameBlocks(first IReadOnlyList[JsonElement]?, next IReadOnlyList[JsonElement]?) bool {
+            if System.Object.ReferenceEquals(first, next) { return true }
+            if first == nil || next == nil || first.Count != next.Count { return false }
+            for i in 0 ... first.Count {
+                if !JsonElement.DeepEquals(first[i], next[i]) { return false }
+            }
+            return true
+        }
+
+        private func AppendText(buffer StringBuilder?, value string?) StringBuilder? {
+            if value == nil { return buffer }
+            return (buffer ?? StringBuilder()).Append(value)
+        }
+
+        private func AppendItems[T](buffer List[T]?, values IReadOnlyList[T]?) List[T]? {
+            if values == nil { return buffer }
+            let result = buffer ?? List[T](values.Count)
+            result.AddRange(values)
+            return result
+        }
+    }
+}

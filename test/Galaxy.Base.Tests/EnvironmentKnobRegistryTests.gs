@@ -48,6 +48,8 @@ public class EnvironmentKnobRegistryTests {
             ("CURL_CA_BUNDLE", EnvironmentKnobQualifier.StandardNetwork, "unset", nil),
             ("TMPDIR", EnvironmentKnobQualifier.None, "unset", nil),
             ("GALAXY_PROXY_KERBEROS_SPN", EnvironmentKnobQualifier.None, "unset", nil),
+            ("GALAXY_NATIVE_HTTP_TIMEOUT_MS", EnvironmentKnobQualifier.None, "600000", nil),
+            ("GALAXY_LLM_RESPONSE_MAX_BYTES", EnvironmentKnobQualifier.None, "134217728", nil),
             ("GALAXY_TEST_CLOCK", EnvironmentKnobQualifier.TestHook, "unset = system clock", nil)
         }
         Assert.Equal(expected.Length, EnvironmentKnobRegistry.Entries.Length)

@@ -23,8 +23,11 @@ internal sealed class FetchRequest(url Uri) {
     internal var Redirect FetchRedirect = FetchRedirect.Follow
     internal prop AllowCrossOriginBodyReplay bool
     internal prop TimeoutMs int32?
+    internal prop HeadersTimeoutOnly bool
+    internal prop NetworkingId string?
     internal var ReadTimeoutMs int32 = 700000
     internal prop BodyLimitBytes int64?
+    internal prop Decompress bool
     internal prop DisableConnectionReuse bool
     internal prop ProxyEnv FetchProxyEnvironment?
     internal prop ProxyPolicy ProxyMode?
@@ -41,6 +44,9 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     private let clock TimeProvider
     private let proxyMode ProxyMode
     private let proxyEnvironment FetchProxyEnvironment
+    private let readEnvironment Func[string, string?]
+    private let captureProviderProxy Func[FetchProxyEnvironment]
+    private let trust FetchTrustRoots
     private let proxyResolver Func[FetchProxyContext, CancellationToken, ValueTask[FetchProxyRoute?]]?
     private let dialer FetchDialer
     private let pool FetchClientPool
@@ -55,14 +61,18 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     internal init(launch LaunchConfiguration, clock TimeProvider, read Func[string, string?], warn Action[string],
                   resolve Func[string, CancellationToken, Task[[]IPAddress]]? = nil,
                   dial Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]]? = nil,
-                  proxyResolver Func[FetchProxyContext, CancellationToken, ValueTask[FetchProxyRoute?]]? = nil) {
+                  proxyResolver Func[FetchProxyContext, CancellationToken, ValueTask[FetchProxyRoute?]]? = nil,
+                  captureProviderProxy Func[FetchProxyEnvironment]? = nil) {
         Admission = NetworkAdmission(launch)
         this.clock = clock
         proxyMode = launch.ProxyMode
         proxyEnvironment = FetchProxyEnvironment.Capture(read)
+        readEnvironment = read
+        this.captureProviderProxy = captureProviderProxy ?? (() -> FetchProxyEnvironment.Capture(read))
         this.proxyResolver = proxyResolver
         shutdown = stopping.Token
-        dialer = FetchDialer(Admission, FetchTrustRoots(read, warn), resolve, dial, shutdown)
+        trust = FetchTrustRoots(read, warn)
+        dialer = FetchDialer(Admission, trust, resolve, dial, shutdown)
         pool = FetchClientPool(dialer.Build)
     }
 
@@ -105,6 +115,9 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
 
     internal func CancelAsync(requestId int64) Task -> pending.CancelAsync(requestId)
 
+    internal func CreateProviderClient() ProviderHttpClient ->
+        ProviderHttpClient(this, captureProviderProxy(), trust.Fingerprint, readEnvironment)
+
     internal async func SendAsync(request FetchRequest, cancellation CancellationToken) Task[FetchResponse] {
         using let response = await OpenAsync(request, cancellation).ConfigureAwait(false)
         using let buffer = MemoryStream()
@@ -137,13 +150,25 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
             var linked CancellationTokenSource
             lock gate {
                 shutdown.ThrowIfCancellationRequested()
-                linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, timer.Token,
+                linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation,
+                    if request.HeadersTimeoutOnly { CancellationToken.None } else { timer.Token },
                     registration?.Token ?? CancellationToken.None, shutdown)
             }
             lifetime = linked
-            let pending = SendHopsAsync(request, headers, linked.Token)
+            using let headerLifetime = if request.HeadersTimeoutOnly {
+                CancellationTokenSource.CreateLinkedTokenSource(linked.Token, timer.Token)
+            } else { nil }
+            let pending = SendHopsAsync(request, headers, headerLifetime?.Token ?? linked.Token)
             let response = await pending.ConfigureAwait(false)
-            response.SetLifetime(clock, timer, linked, cancellation, shutdown, registration, request.ReadTimeoutMs,
+            if headerLifetime?.IsCancellationRequested == true {
+                response.Dispose()
+                headerLifetime.Token.ThrowIfCancellationRequested()
+            }
+            if request.HeadersTimeoutOnly {
+                timer.Dispose()
+                deadline = nil
+            }
+            response.SetLifetime(clock, deadline, linked, cancellation, shutdown, registration, request.ReadTimeoutMs,
                 request.BodyLimitBytes, Untrack)
             transferred = true
             lock gate {
@@ -200,7 +225,8 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                     request.ProxyPolicy ?? proxyMode, request.Owner), proxyResolver, cancellation).ConfigureAwait(false)
             }
             if route != nil && pins.Length != 0 { throw HttpRequestException("Pinned HTTP targets require a direct connection.") }
-            let key = FetchClientKey(route?.AbsoluteUri, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(4), TimeSpan.FromMinutes(2))
+            let key = FetchClientKey(route?.AbsoluteUri, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(4),
+                TimeSpan.FromMinutes(2), request.NetworkingId, request.Decompress)
             let pending = SendHopAsync(key, target, method, body, headers, pins, crossedOrigin,
                 request.DisableConnectionReuse, cancellation)
             let response = await pending.ConfigureAwait(false)
@@ -285,7 +311,10 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                 let name = header.Name.ToLowerInvariant()
                 if crossedOrigin && name != "accept" && name != "accept-encoding" && name != "accept-language" { continue }
                 if name == "host" {
-                    if target.Scheme == "http" { message.Headers.Host = header.Value }
+                    if target.Scheme == "http" {
+                        try { message.Headers.Host = header.Value }
+                        catch (FormatException) { throw ArgumentException("Invalid HTTP Host header.") }
+                    }
                     continue
                 }
                 if !message.Headers.TryAddWithoutValidation(header.Name, header.Value) {

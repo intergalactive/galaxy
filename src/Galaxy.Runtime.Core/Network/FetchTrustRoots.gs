@@ -13,6 +13,7 @@ internal sealed class FetchTrustRoots {
     private let replaceSystem bool
     private let roots List[[]uint8] = List[[]uint8]()
     private let denied string
+    internal let Fingerprint string
 
     internal init(read Func[string, string?], warn Action[string], denied string = EmSignG3) {
         this.denied = denied
@@ -28,6 +29,13 @@ internal sealed class FetchTrustRoots {
         if directory != nil {
             for path in directory.Split(Path.PathSeparator) { LoadDirectory(path, paths, certificates, warn) }
         }
+        // The hashes are fixed-width hex, so concatenation has unambiguous boundaries.
+        using let hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256)
+        hash.AppendData([]uint8{if replaceSystem { 1 } else { 0 }})
+        let ordered = List[string](certificates)
+        ordered.Sort(StringComparer.Ordinal)
+        for fingerprint in ordered { hash.AppendData(Convert.FromHexString(fingerprint)) }
+        Fingerprint = Convert.ToHexString(hash.GetHashAndReset())
     }
 
     private func LoadDirectory(path string, paths HashSet[string], certificates HashSet[string], warn Action[string]) {

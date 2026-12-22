@@ -75,6 +75,9 @@ internal interface IEnvironmentKnobSource {
 }
 
 public class EnvironmentKnobRegistry {
+    internal const NativeHttpTimeoutName string = "GALAXY_NATIVE_HTTP_TIMEOUT_MS"
+    internal const LlmResponseMaxBytesName string = "GALAXY_LLM_RESPONSE_MAX_BYTES"
+
     shared {
         internal func NormalizeProxyUrl(value string) string {
             let proxy = value.Trim()
@@ -132,6 +135,12 @@ public class EnvironmentKnobRegistry {
         private let proxySpn EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             "GALAXY_PROXY_KERBEROS_SPN", "unset", "Explicit Kerberos service principal for the standalone proxy."
         )
+        private let nativeHttpTimeout EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            NativeHttpTimeoutName, "600000", "Provider HTTP response headers timeout in milliseconds."
+        )
+        private let llmResponseMaxBytes EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            LlmResponseMaxBytesName, "134217728", "Maximum provider response size in bytes."
+        )
         private let testClock EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             RuntimeClock.HookEnvironmentVariable, "unset = system clock",
             "Child clock hook endpoint; rejected when test hooks are not compiled in.", EnvironmentKnobQualifier.TestHook
@@ -140,7 +149,7 @@ public class EnvironmentKnobRegistry {
         public let Entries ImmutableArray[EnvironmentKnobDefinition] = ImmutableArray.CreateRange(
             []EnvironmentKnobDefinition{connectionToken, fileLogging, processLogFile, debug, agentDebug,
                 httpsProxy, httpProxy, noProxy, nodeExtraCerts, sslCertFile, sslCertDir, curlCertBundle,
-                tmpDir, proxySpn, testClock}
+                tmpDir, proxySpn, nativeHttpTimeout, llmResponseMaxBytes, testClock}
         )
         private let lookup Dictionary[string, EnvironmentKnobDefinition] = BuildLookup()
 
@@ -214,6 +223,10 @@ public class EnvironmentKnobRegistry {
     public func ReadHttpsProxy() string? -> ReadProxy(httpsProxy, "ReadHttpsProxy")
 
     public func ReadHttpProxy() string? -> ReadProxy(httpProxy, "ReadHttpProxy")
+
+    internal func ReadNativeHttpTimeout() string? -> ReadExact(nativeHttpTimeout.Name, "ReadNativeHttpTimeout")
+
+    internal func ReadLlmResponseMaxBytes() string? -> ReadExact(llmResponseMaxBytes.Name, "ReadLlmResponseMaxBytes")
 
     internal func ReadFetchEnvironment(name string) string? {
         if GetDefinition(name).Qualifier != EnvironmentKnobQualifier.StandardNetwork {

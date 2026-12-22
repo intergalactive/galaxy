@@ -1,0 +1,229 @@
+package Galaxy.Runtime.Core.Providers
+
+import System
+import System.Collections.Generic
+import System.Text.Json
+
+internal class CanonicalMessageJson {
+    shared {
+        internal func Read(value JsonElement) CanonicalMessage {
+            let role = ReadRequiredString(value, "role")
+            if !MessageRole.IsKnown(role) { throw JsonException("Unknown canonical message role.") }
+            if role == MessageRole.SdkToolUpdate {
+                return CanonicalMessage(role, ToolSetUpdate: ReadToolSetUpdate(value))
+            }
+            let content = ReadContent(value, role)
+            let toolCallId = ReadString(value, "tool_call_id")
+            if (role == MessageRole.System || role == MessageRole.User || role == MessageRole.Tool) &&
+               (content == nil || content is NullContent) {
+                throw JsonException("Canonical message content is required for this role.")
+            }
+            if role == MessageRole.Tool && toolCallId == nil {
+                throw JsonException("Canonical tool message requires tool_call_id.")
+            }
+            let reasoning = if let envelope = ReadObject(value, "reasoningBlocks") {
+                ReasoningEnvelope(ReadRequiredString(envelope, "provider"),
+                    ReadArray(envelope, "blocks") ?? throw JsonException("Reasoning envelope requires blocks."),
+                    ReadArray(envelope, "orderedBlocks"))
+            } else { nil }
+            let serverTools = if let envelope = ReadObject(value, "serverTools") {
+                let provider = ReadRequiredString(envelope, "provider")
+                if provider != ReasoningFamily.OpenAiResponses && provider != ReasoningFamily.AnthropicMessages {
+                    throw JsonException("Unknown hosted tool provider.")
+                }
+                ServerToolsEnvelope(provider, ReadRequiredString(envelope, "model"),
+                    ReadArray(envelope, "items"), ReadArray(envelope, "rawContentBlocks"))
+            } else { nil }
+            return CanonicalMessage(role, content, ReadString(value, "name"), ReadArray(value, "tool_calls"),
+                toolCallId, ReadString(value, "reasoning_text"), ReadString(value, "reasoning_opaque"),
+                reasoning, serverTools, ReadString(value, "apiCallId"), ReadString(value, "providerId"),
+                ReadString(value, "phase"), ReadString(value, "responses_message_status"), ReadString(value, "refusal"))
+        }
+
+        internal func Write(writer Utf8JsonWriter, message CanonicalMessage) {
+            writer.WriteStartObject()
+            writer.WriteString("role", message.Role)
+            if message.Role == MessageRole.SdkToolUpdate {
+                let update = message.ToolSetUpdate ?? throw JsonException("Canonical tool-set update requires additions and removals.")
+                WriteArray(writer, "additions", update.Additions)
+                writer.WriteStartArray("removals")
+                for name in update.Removals { writer.WriteStringValue(name) }
+                writer.WriteEndArray()
+                writer.WriteEndObject()
+                return
+            }
+            if let content = message.Content {
+                writer.WritePropertyName("content")
+                WriteContent(writer, content)
+            }
+            WriteString(writer, "name", message.Name)
+            WriteArray(writer, "tool_calls", message.ToolCalls)
+            WriteString(writer, "tool_call_id", message.ToolCallId)
+            WriteString(writer, "reasoning_text", message.ReasoningText)
+            WriteString(writer, "reasoning_opaque", message.ReasoningOpaque)
+            if let envelope = message.ReasoningBlocks {
+                writer.WriteStartObject("reasoningBlocks")
+                writer.WriteString("provider", envelope.Provider)
+                WriteArray(writer, "blocks", envelope.Blocks)
+                WriteArray(writer, "orderedBlocks", envelope.OrderedBlocks)
+                writer.WriteEndObject()
+            }
+            if let tools = message.ServerTools {
+                writer.WriteStartObject("serverTools")
+                writer.WriteString("provider", tools.Provider)
+                writer.WriteString("model", tools.Model)
+                WriteArray(writer, "items", tools.Items)
+                WriteArray(writer, "rawContentBlocks", tools.RawContentBlocks)
+                writer.WriteEndObject()
+            }
+            WriteString(writer, "apiCallId", message.ApiCallId)
+            WriteString(writer, "providerId", message.ProviderId)
+            if message.Phase != "" { WriteString(writer, "phase", message.Phase) }
+            WriteString(writer, "responses_message_status", message.ResponsesMessageStatus)
+            WriteString(writer, "refusal", message.Refusal)
+            writer.WriteEndObject()
+        }
+
+        private func ReadToolSetUpdate(value JsonElement) SdkToolSetUpdate {
+            let additions = ReadArray(value, "additions") ??
+                throw JsonException("Canonical tool-set update requires additions.")
+            for definition in additions {
+                if definition.ValueKind != JsonValueKind.Object {
+                    throw JsonException("A tool-set addition must be a tool definition object.")
+                }
+            }
+            if !value.TryGetProperty("removals", out let names) || names.ValueKind != JsonValueKind.Array {
+                throw JsonException("Canonical tool-set update requires a removals array.")
+            }
+            let removals = List[string](names.GetArrayLength())
+            for name in names.EnumerateArray() {
+                if name.ValueKind != JsonValueKind.String {
+                    throw JsonException("A tool-set removal must be a tool name.")
+                }
+                removals.Add(name.GetString()!!)
+            }
+            return SdkToolSetUpdate(additions, removals.AsReadOnly())
+        }
+
+        private func ReadContent(value JsonElement, role string) MessageContent? {
+            if !value.TryGetProperty("content", out let content) { return nil }
+            return switch content.ValueKind {
+                case JsonValueKind.Null: NullContent()
+                case JsonValueKind.String: TextContent(content.GetString()!!)
+                case JsonValueKind.Array: ReadParts(content)
+                case JsonValueKind.Object:
+                    if role == MessageRole.System { ReadSystemBlocks(content) } else { throw JsonException("Invalid canonical message content.") }
+                default: throw JsonException("Invalid canonical message content.")
+            }
+        }
+
+        private func ReadSystemBlocks(content JsonElement) SegmentedSystemContent {
+            let blocks = List[SystemBlock]()
+            let values = content.GetProperty("blocks")
+            for block in values.EnumerateArray() {
+                let _ = ReadRequiredString(block, "content")
+                blocks.Add(SystemBlock(block.Clone()))
+            }
+            return SegmentedSystemContent(blocks.AsReadOnly())
+        }
+
+        private func ReadParts(value JsonElement) PartsContent {
+            let parts = List[ContentPart]()
+            for part in value.EnumerateArray() {
+                parts.Add(switch ReadRequiredString(part, "type") {
+                    case "text": TextPart(ReadRequiredString(part, "text"))
+                    case "image_url": ReadImage(part.GetProperty("image_url"))
+                    case "file": ReadFile(part.GetProperty("file"))
+                    case "tool_reference": ToolReferencePart(ReadRequiredString(part, "tool_name"))
+                    default: throw JsonException("Unknown canonical content part.")
+                })
+            }
+            return PartsContent(parts.AsReadOnly())
+        }
+
+        private func ReadImage(value JsonElement) ImagePart ->
+            ImagePart(ReadRequiredString(value, "url"), ReadString(value, "detail"))
+
+        private func ReadFile(value JsonElement) FilePart ->
+            FilePart(ReadRequiredString(value, "filename"), ReadRequiredString(value, "file_data"))
+
+        private func WriteContent(writer Utf8JsonWriter, content MessageContent) {
+            switch content {
+                case _ is NullContent: writer.WriteNullValue()
+                case text is TextContent: writer.WriteStringValue(text.Value)
+                case parts is PartsContent: {
+                    writer.WriteStartArray()
+                    for part in parts.Value { WritePart(writer, part) }
+                    writer.WriteEndArray()
+                }
+                case system is SegmentedSystemContent: {
+                    writer.WriteStartObject()
+                    writer.WriteStartArray("blocks")
+                    for block in system.Blocks { block.Raw.WriteTo(writer) }
+                    writer.WriteEndArray()
+                    writer.WriteEndObject()
+                }
+            }
+        }
+
+        private func WritePart(writer Utf8JsonWriter, part ContentPart) {
+            writer.WriteStartObject()
+            switch part {
+                case text is TextPart: {
+                    writer.WriteString("type", "text")
+                    writer.WriteString("text", text.Text)
+                }
+                case image is ImagePart: {
+                    writer.WriteString("type", "image_url")
+                    writer.WriteStartObject("image_url")
+                    writer.WriteString("url", image.Url)
+                    WriteString(writer, "detail", image.Detail)
+                    writer.WriteEndObject()
+                }
+                case file is FilePart: {
+                    writer.WriteString("type", "file")
+                    writer.WriteStartObject("file")
+                    writer.WriteString("filename", file.Filename)
+                    writer.WriteString("file_data", file.FileData)
+                    writer.WriteEndObject()
+                }
+                case tool is ToolReferencePart: {
+                    writer.WriteString("type", "tool_reference")
+                    writer.WriteString("tool_name", tool.ToolName)
+                }
+            }
+            writer.WriteEndObject()
+        }
+
+        private func ReadRequiredString(value JsonElement, key string) string ->
+            ReadString(value, key) ?? throw JsonException("Canonical JSON requires '${key}'.")
+
+        private func ReadString(value JsonElement, key string) string? ->
+            if value.TryGetProperty(key, out let field) { field.GetString() } else { nil }
+
+        private func ReadObject(value JsonElement, key string) JsonElement? {
+            if !value.TryGetProperty(key, out let field) || field.ValueKind == JsonValueKind.Null { return nil }
+            if field.ValueKind != JsonValueKind.Object { throw JsonException("Expected an object for '${key}'.") }
+            return field
+        }
+
+        private func ReadArray(value JsonElement, key string) IReadOnlyList[JsonElement]? {
+            if !value.TryGetProperty(key, out let field) || field.ValueKind == JsonValueKind.Null { return nil }
+            if field.ValueKind != JsonValueKind.Array { throw JsonException("Expected an array for '${key}'.") }
+            let items = List[JsonElement]()
+            for item in field.EnumerateArray() { items.Add(item.Clone()) }
+            return items.AsReadOnly()
+        }
+
+        private func WriteString(writer Utf8JsonWriter, key string, value string?) {
+            if value != nil { writer.WriteString(key, value) }
+        }
+
+        private func WriteArray(writer Utf8JsonWriter, key string, values IReadOnlyList[JsonElement]?) {
+            if values == nil { return }
+            writer.WriteStartArray(key)
+            for value in values { value.WriteTo(writer) }
+            writer.WriteEndArray()
+        }
+    }
+}

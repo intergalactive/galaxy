@@ -23,6 +23,8 @@ internal data class CatalogRow(
     CliDefault CatalogEffort?, Tier string?, Lifecycle CatalogLifecycle?, Aliases ImmutableArray[string])
 
 internal sealed class ModelCatalog {
+    private enum MatchKind { None, Exact, LegacyAlias, NearestVersion, ClaudeIdentity, OllamaTag }
+
     shared {
         internal let BuiltIn ModelCatalog = Load()
 
@@ -75,11 +77,24 @@ internal sealed class ModelCatalog {
         if aliases.TryGetValue(id, out let target) { Rows[target] } else { nil }
 
     internal func Find(id string, providerType string? = nil) CatalogRow? {
+        let (row, _) = FindMatch(id, providerType)
+        return row
+    }
+
+    private func FindMatch(id string, providerType string?) (CatalogRow?, MatchKind) {
         let gateway = providerType == ProviderType.OpenRouter
         let behaviorId = if gateway { GatewayBehaviorId(id) } else { id }
-        let row = FindExactOrAlias(behaviorId) ?? FindNearest(behaviorId) ?? lookup.FindClaudeAlias(behaviorId)
-        if row != nil || gateway { return row }
+        if let row = FindExact(behaviorId) { return (row, MatchKind.Exact) }
+        if let row = FindLegacyAlias(behaviorId) { return (row, MatchKind.LegacyAlias) }
+        if let row = FindNearest(behaviorId) { return (row, MatchKind.NearestVersion) }
+        if let row = lookup.FindClaudeAlias(behaviorId) { return (row, MatchKind.ClaudeIdentity) }
+        if !gateway {
+            if let row = FindOllamaTag(id) { return (row, MatchKind.OllamaTag) }
+        }
+        return (nil, MatchKind.None)
+    }
 
+    private func FindOllamaTag(id string) CatalogRow? {
         let colon = id.IndexOf(':')
         if colon <= 0 || colon == id.Length - 1 || id.IndexOf(':', colon + 1) >= 0 { return nil }
         let tag = id.Substring(colon + 1)
@@ -90,8 +105,8 @@ internal sealed class ModelCatalog {
     internal func FindNearest(id string) CatalogRow? -> lookup.FindNearest(id)
 
     internal func HasCataloguedLimits(id string, providerType string? = nil) bool {
-        let behaviorId = if providerType == ProviderType.OpenRouter { GatewayBehaviorId(id) } else { id }
-        return (FindExactOrAlias(behaviorId) ?? lookup.FindClaudeAlias(behaviorId))?.Limits.HasLimits == true
+        let (row, kind) = FindMatch(id, providerType)
+        return (kind is MatchKind.Exact or MatchKind.ClaudeIdentity) && row?.Limits.HasLimits == true
     }
 
     internal func FindRefusalFallback(id string, fallbackForRow Func[CatalogRow, string?]) string? {

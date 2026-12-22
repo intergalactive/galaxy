@@ -22,9 +22,10 @@ to the provider or treating inherited limits as provider-declared limits.
   inherit a newer minor. Keep an exact-only query for metadata that must not
   be inherited.
 - Use full lookup for endpoint preference and reasoning effort metadata.
-  To suppress the missing-limits warning, require a row with limits via an
-  exact lookup, an explicit legacy alias, or a Claude identity match. Nearest
-  versions and rewritten tags only supply fallback metadata.
+  To suppress the missing-limits warning, the winning step must be an exact
+  row or a Claude identity match, and that row must have limits. Legacy
+  aliases, nearest versions, and rewritten tags do not qualify, even if a
+  later step would have matched a Claude identity.
 - A Claude identity requires the same family, version, and fast flag. Dates
   must be valid calendar dates and cannot occur with `-fast`. For refusal
   fallback, honor an exact row; otherwise require all matching identity rows
@@ -39,10 +40,8 @@ to the provider or treating inherited limits as provider-declared limits.
   without a dashed minor, then ordinal ID order. Existing exact rows and
   explicit aliases still take precedence. Claude family names are one
   nonempty segment; older version-first spellings use explicit aliases.
-- Keep explicit legacy aliases eligible for the limits warning, as before:
-  they name a particular catalog row rather than inheriting another model's
-  limits. For refusal fallback, an explicit alias target must also agree with
-  any Claude identity matches.
+- For refusal fallback, an explicit alias target must also agree with any
+  Claude identity matches.
 
 ## Fast-variant example
 

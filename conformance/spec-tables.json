@@ -26,6 +26,7 @@
     "16 §11.11", "16 §11.12"
   ],
   "otherSections": [
+    "06-1-U006", "06-1-U065",
     "SX-006", "S02-013", "S02-018", "S16-007", "S16-024", "S16-025", "S16-026",
     "Wire session routing", "Wire request identity", "Wire cancellation", "Wire notification ordering",
     "Wire input recovery", "Wire admission", "Wire feature negotiation",

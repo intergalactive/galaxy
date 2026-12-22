@@ -34,7 +34,7 @@ internal class CanonicalMessageJson {
                 ServerToolsEnvelope(provider, ReadRequiredString(envelope, "model"),
                     ReadArray(envelope, "items"), ReadArray(envelope, "rawContentBlocks"))
             } else { nil }
-            return CanonicalMessage(role, content, ReadString(value, "name"), ReadArray(value, "tool_calls"),
+            return CanonicalMessage(role, content, ReadString(value, "name"), ReadToolCalls(value),
                 toolCallId, ReadString(value, "reasoning_text"), ReadString(value, "reasoning_opaque"),
                 reasoning, serverTools, ReadString(value, "apiCallId"), ReadString(value, "providerId"),
                 ReadString(value, "phase"), ReadString(value, "responses_message_status"), ReadString(value, "refusal"))
@@ -45,7 +45,9 @@ internal class CanonicalMessageJson {
             writer.WriteString("role", message.Role)
             if message.Role == MessageRole.SdkToolUpdate {
                 let update = message.ToolSetUpdate ?? throw JsonException("Canonical tool-set update requires additions and removals.")
-                WriteArray(writer, "additions", update.Additions)
+                writer.WriteStartArray("additions")
+                for definition in update.Additions { ToolRecords.WriteDefinition(writer, definition) }
+                writer.WriteEndArray()
                 writer.WriteStartArray("removals")
                 for name in update.Removals { writer.WriteStringValue(name) }
                 writer.WriteEndArray()
@@ -57,7 +59,11 @@ internal class CanonicalMessageJson {
                 WriteContent(writer, content)
             }
             WriteString(writer, "name", message.Name)
-            WriteArray(writer, "tool_calls", message.ToolCalls)
+            if let calls = message.ToolCalls {
+                writer.WriteStartArray("tool_calls")
+                for call in calls { ToolRecords.WriteCall(writer, call) }
+                writer.WriteEndArray()
+            }
             WriteString(writer, "tool_call_id", message.ToolCallId)
             WriteString(writer, "reasoning_text", message.ReasoningText)
             WriteString(writer, "reasoning_opaque", message.ReasoningOpaque)
@@ -84,14 +90,20 @@ internal class CanonicalMessageJson {
             writer.WriteEndObject()
         }
 
+        private func ReadToolCalls(value JsonElement) IReadOnlyList[ToolCall]? {
+            if !value.TryGetProperty("tool_calls", out let calls) || calls.ValueKind == JsonValueKind.Null { return nil }
+            if calls.ValueKind != JsonValueKind.Array { throw JsonException("Expected an array for 'tool_calls'.") }
+            let items = List[ToolCall](calls.GetArrayLength())
+            for call in calls.EnumerateArray() { items.Add(ToolRecords.ReadCall(call)) }
+            return items.AsReadOnly()
+        }
+
         private func ReadToolSetUpdate(value JsonElement) SdkToolSetUpdate {
-            let additions = ReadArray(value, "additions") ??
+            let additions = List[ToolDefinition]()
+            if !value.TryGetProperty("additions", out let definitions) || definitions.ValueKind != JsonValueKind.Array {
                 throw JsonException("Canonical tool-set update requires additions.")
-            for definition in additions {
-                if definition.ValueKind != JsonValueKind.Object {
-                    throw JsonException("A tool-set addition must be a tool definition object.")
-                }
             }
+            for definition in definitions.EnumerateArray() { additions.Add(ToolRecords.ReadDefinition(definition)) }
             if !value.TryGetProperty("removals", out let names) || names.ValueKind != JsonValueKind.Array {
                 throw JsonException("Canonical tool-set update requires a removals array.")
             }
@@ -102,7 +114,7 @@ internal class CanonicalMessageJson {
                 }
                 removals.Add(name.GetString()!!)
             }
-            return SdkToolSetUpdate(additions, removals.AsReadOnly())
+            return SdkToolSetUpdate(additions.AsReadOnly(), removals.AsReadOnly())
         }
 
         private func ReadContent(value JsonElement, role string) MessageContent? {

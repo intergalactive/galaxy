@@ -59,8 +59,8 @@ public class SessionEventUnionTests {
                 EnvelopeJson(
                     "session.resume",
                     "{\"resumeTime\":\"$Timestamp\",\"eventCount\":42,\"eventsFileSizeBytes\":8192,\"sessionWasActive\":true," +
-                    "\"continuePendingWork\":true,\"selectedModel\":\"gpt-5.3-codex\",\"providerId\":\"openai\"," +
-                    "\"reasoningEffort\":\"medium\",\"reasoningEffortModel\":\"gpt-5.3-codex\",\"reasoningEffortManaged\":false," +
+                    "\"continuePendingWork\":true,\"selectedModel\":\"gpt-5.4\",\"providerId\":\"openai\"," +
+                    "\"reasoningEffort\":\"medium\",\"reasoningEffortModel\":\"gpt-5.4\",\"reasoningEffortManaged\":false," +
                     "\"reasoningSummary\":\"concise\",\"verbosity\":\"low\",\"contextTier\":null,\"contextTierManaged\":true," +
                     "\"context\":{\"cwd\":\"/work\",\"gitRoot\":\"/work\",\"repository\":\"team/app\",\"hostType\":\"ado\"," +
                     "\"repositoryHost\":\"dev.azure.com\",\"branch\":\"feature\",\"headCommit\":\"111aaa\",\"baseCommit\":\"000bbb\",\"pendingGitContext\":true}," +
@@ -144,7 +144,7 @@ public class SessionEventUnionTests {
                 EnvelopeJson(
                     "session.info",
                     "{\"infoType\":\"model_retry\",\"message\":\"Retrying model call.\",\"url\":\"https://example.invalid/retry\"," +
-                    "\"tip\":\"Check connectivity.\",\"responsesReasoning\":{\"model\":\"gpt-5.3-codex\",\"initialEffort\":\"medium\",\"effort\":\"high\"}}",
+                    "\"tip\":\"Check connectivity.\",\"responsesReasoning\":{\"model\":\"gpt-5.4\",\"initialEffort\":\"medium\",\"effort\":\"high\"}}",
                     nil
                 )
             )
@@ -554,18 +554,18 @@ public class SessionEventUnionTests {
             .WithSessionStartTime(0)
             .WithCodeChanges(SessionShutdownCodeChangesBuilder().WithLinesAdded(0).WithLinesRemoved(0).WithFilesModified(List[string]()))
             .WithModelMetrics(Dictionary[string, ModelMetric]{
-                ["gpt-5"] = ModelMetricBuilder()
+                ["gpt-5.4"] = ModelMetricBuilder()
                     .WithRequests(ModelMetricRequestsBuilder().WithCount(0))
                     .WithUsage(ModelMetricUsageBuilder().WithInput(0).WithOutput(0).WithCacheRead(0).WithCacheWrite(0))
                     .Build()
             })
             .BuildData()
-        Assert.Equal(0L, builtFromNestedBuilder.ModelMetrics!!["gpt-5"].Requests!!.Count)
-        Assert.Equal(0L, builtFromNestedBuilder.ModelMetrics!!["gpt-5"].Usage!!.Input)
+        Assert.Equal(0L, builtFromNestedBuilder.ModelMetrics!!["gpt-5.4"].Requests!!.Count)
+        Assert.Equal(0L, builtFromNestedBuilder.ModelMetrics!!["gpt-5.4"].Usage!!.Input)
 
         // Omitting nested required fields inside ModelMetrics dictionary entries MUST fail!
         let badMetricMap = Dictionary[string, ModelMetric]{
-            ["gpt-5"] = ModelMetric{
+            ["gpt-5.4"] = ModelMetric{
                 Requests: ModelMetricRequests{Count: 1},
                 Usage: ModelMetricUsage{Input: 10, Output: 5, CacheRead: 0}
             }

@@ -8,7 +8,7 @@ import System.Text
 import System.Text.Json
 import System.Text.RegularExpressions
 
-internal enum SettingKind { String, Boolean, Integer, StringArray, BooleanMap }
+internal enum SettingKind { String, Boolean, Integer, StringArray, BooleanMap, RetryStatusArray }
 internal enum SettingAudience { Public, Experimental }
 
 internal sealed class SettingLeaf(path string, kind SettingKind, description string, defaultValue JsonElement? = nil,
@@ -39,6 +39,10 @@ internal sealed class SettingLeaf(path string, kind SettingKind, description str
                     (!AbsolutePath || IsAbsolutePathString(value)) { value } else { nil }
             }
             case SettingKind.Boolean: { return if IsSettingsBoolean(value) { value } else { nil } }
+            case SettingKind.RetryStatusArray: {
+                let (_, error) = RetryStatusRange.Parse(value)
+                return if error == nil { value } else { nil }
+            }
             case SettingKind.StringArray: {
                 if value.ValueKind != JsonValueKind.Array { return nil }
                 for item in value.EnumerateArray() {
@@ -201,6 +205,9 @@ internal sealed class SettingsMetadata {
 internal shared class SettingsRegistry {
     internal let Product SettingsMetadata = SettingsMetadata(ProductLeaves(), []SettingGroup{
         SettingGroup("memory", SettingsStrings.Description("memory"), booleanAlias: true),
+        SettingGroup("service", SettingsStrings.Description("service")),
+        SettingGroup("service.agent", SettingsStrings.Description("service.agent")),
+        SettingGroup("service.agent.retryPolicy", SettingsStrings.Description("service.agent.retryPolicy")),
         SettingGroup("telemetry", SettingsStrings.Description("telemetry")),
         SettingGroup("telemetry.capture", SettingsStrings.Description("telemetry.capture")),
         SettingGroup("telemetry.headersProvider", SettingsStrings.Description("telemetry.headersProvider"), closedObject: true)
@@ -221,6 +228,8 @@ internal shared class SettingsRegistry {
             SettingLeaf("telemetry.headersProvider.refreshIntervalMs", SettingKind.Integer,
                 SettingsStrings.Description("telemetry.headersProvider.refreshIntervalMs"), JsonElement.Parse("900000"),
                 clampMin: 60000, clampMax: 86400000),
+            SettingLeaf(RetryStatusRange.SettingPath, SettingKind.RetryStatusArray,
+                SettingsStrings.Description(RetryStatusRange.SettingPath), JsonElement.Parse("[]")),
             SettingLeaf("enabledFeatureFlags", SettingKind.BooleanMap, SettingsStrings.Description("enabledFeatureFlags"))
         }
         for key in []string{"identity", "prompts", "responses", "toolArguments", "toolOutput", "policyDetail"} {

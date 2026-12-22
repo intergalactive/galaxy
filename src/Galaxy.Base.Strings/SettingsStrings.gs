@@ -24,6 +24,10 @@ public shared class SettingsStrings {
         case "telemetry.headersProvider.args": "Arguments passed to the headers provider."
         case "telemetry.headersProvider.refreshIntervalMs": "Headers refresh interval in milliseconds."
         case "enabledFeatureFlags": "Boolean overrides keyed by feature flag name."
+        case "service": "Runtime service configuration."
+        case "service.agent": "Agent service configuration."
+        case "service.agent.retryPolicy": "Agent retry configuration."
+        case "service.agent.retryPolicy.errorCodesToRetry": "Extra retryable HTTP statuses or inclusive status ranges. Omit a range end to include all higher HTTP statuses."
         default: throw System.ArgumentOutOfRangeException(nameof(path))
     }
 }

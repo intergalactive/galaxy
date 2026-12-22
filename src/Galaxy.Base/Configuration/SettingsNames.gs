@@ -12,7 +12,7 @@ internal shared class SettingsNames {
             "effortKeywords.*", "decisions.consumers.*.mode", "decisions.consumers.*.provider",
             "decisions.consumers.*.shadowProviders", "decisions.consumers.*.threshold", "decisions.consumers.*.identity",
             "decisions.consumers.*.deadlineMs", "effortLevel", "contextTier", "service.agent.modelFamily",
-            "service.agent.retryPolicy.errorCodesToRetry", "service.agent.maxOutputTokens", "service.agent.temperature",
+            "service.agent.maxOutputTokens", "service.agent.temperature",
             "promptLayout", "planModel", "planEffortLevel", "planContextTier", "defaultMode", "defaultPermissionMode",
             "stayInAutopilot", "builtInAgents", "subagents.agents", "subagents.disabledSubagents",
             "subagents.maxConcurrency", "subagents.maxDepth", "subagents.contextManagementTools",

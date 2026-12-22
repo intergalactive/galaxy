@@ -83,7 +83,7 @@ public shared class PersistenceLayout {
     }
 
     public func OpenUserSettingsForWrite(launch LaunchConfiguration, clock TimeProvider) JsonFileStore ->
-        JsonFileStore(UserWritePath(launch, UserSettings), clock)
+        JsonFileStore(UserWritePath(launch, UserSettings), clock, false, settings: SettingsRegistry.Product.Root)
 
     public func OpenGlobalState(dataDirectory string, clock TimeProvider) JsonFileStore ->
         JsonFileStore(Path.Combine(dataDirectory, GlobalConfig), clock, true)

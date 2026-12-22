@@ -141,6 +141,10 @@ public class RedactionFilter {
         JsonElement.Parse(JsonRedactor(Snapshot(), nil, true).Redact(value),
             JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
 
+    public func RedactJsonValues(value JsonElement) JsonElement ->
+        JsonElement.Parse(JsonRedactor(Snapshot(), nil, logFields: true, preserveStructure: true).Redact(value),
+            JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+
     internal func HasRegisteredMatch(text string) bool -> Snapshot().ScanRegistered(text)
 
     public func CreateStream(writer TextWriter) StreamingRedactor {

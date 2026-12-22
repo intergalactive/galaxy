@@ -194,6 +194,20 @@ public class EventSubscriptionTests {
         EventOrderGolden.MatchesFile(path, actual)
     }
 
+    @Fact
+    public async func LifecycleIdleMatchesEventOrderGolden() Task {
+        using let core = CreateCore()
+        using let typed = core.SubscribeTyped()
+        let actual = await EventOrderGolden.CaptureAsync[RecordedSessionEvent](typed.Snapshot, typed.Reader, async () -> {
+            let _ = await core.EmitAssistantIdleAsync(false, CancellationToken.None)
+            let _ = await core.EmitSessionIdleAsync(false, "interactive", CancellationToken.None)
+            await core.DrainAsync().WaitAsync(timeout)
+        }, record -> JsonSerializer.SerializeToElement(record.Snapshot(), SessionEventsJsonContext.Default.SessionEventEnvelope))
+        let path = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Galaxy.Architecture.Tests", "Goldens", "lifecycle-idle.events.golden.json")
+        if EventOrderGolden.UpdateRequested() { EventOrderGolden.UpdateFile(path, actual) }
+        EventOrderGolden.MatchesFile(path, actual)
+    }
+
     private func CreateCore() SessionEventCore {
         let clock = TimeProvider.System
         return SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)

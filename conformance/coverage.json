@@ -1,4 +1,23 @@
 {
+  "03-U007": [
+    "EventEmissionTests.EphemeralityIsOverriddenByEmissionSite"
+  ],
+  "03-U011@P03": [
+    "EventSubscriptionTests.LifecycleIdleMatchesEventOrderGolden"
+  ],
+  "03-U047": [
+    "EventEmissionTests.ErrorsAreScopedAndIdleRequiresStartEvidence"
+  ],
+  "03-U049": [
+    "EventEmissionTests.PreprocessingKeepsPrivateControlsOutOfSnapshotsAndUsesSessionSelection",
+    "EventEmissionTests.ReceiptsFollowTheirTriggerWithoutChangingThePublicParent",
+    "EventEmissionTests.RedactionPrecedesAllEventObservation",
+    "EventSubscriptionTests.LifecycleIdleMatchesEventOrderGolden"
+  ],
+  "03-U086": [
+    "EventEmissionTests.DuplicateIdsPublishOnceAndUnknownCategoriesSurvive",
+    "EventEmissionTests.EnvelopeValidationKeepsRecordingAtomic"
+  ],
   "06-1-U003": [
     "xunit:Galaxy.Base.Tests.ProviderPlanningTests.ClaudeModelOnOpenAiUsesChatAndCreatesFreshTurnClients",
     "xunit:Galaxy.Base.Tests.ProviderPlanningTests.MissingConverterDoesNotFallBackToChat",
@@ -28,8 +47,37 @@
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsAreRedactedInLogsAndHostEvents",
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.StaticCredentialsUseOneProviderHeader"
   ],
+  "06-2-U024": [
+    "xunit:Galaxy.Base.Tests.ModelCatalogTests.EffortAndEndpointShorthandsMatchGolden"
+  ],
+  "06-2-U025": [
+    "xunit:Galaxy.Base.Tests.ModelCatalogTests.CatalogLookupKeepsMatchingModesDistinct",
+    "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.WarningsNameConfigurationFields"
+  ],
+  "06-2-U026": [
+    "xunit:Galaxy.Base.Tests.ModelCatalogTests.LegacyAliasesMatchGolden"
+  ],
+  "06-2-U027": [
+    "xunit:Galaxy.Base.Tests.ModelCatalogTests.CatalogLookupKeepsMatchingModesDistinct"
+  ],
+  "06-2-U028": [
+    "xunit:Galaxy.Base.Tests.ModelCatalogTests.CatalogLookupKeepsMatchingModesDistinct",
+    "xunit:Galaxy.Base.Tests.ModelCatalogTests.RefusalFallbackRequiresClaudeAliasRowsToAgree"
+  ],
+  "06-2-U031": [
+    "xunit:Galaxy.Base.Tests.ModelCatalogTests.LoaderRejectsDanglingReferences",
+    "xunit:Galaxy.Base.Tests.ModelCatalogTests.ResponsesPreferenceUsesMetadataBeforeGeneration",
+    "xunit:Galaxy.Base.Tests.ModelCatalogTests.RowsAndLifecycleMatchGolden"
+  ],
+  "06-2-U033": [
+    "xunit:Galaxy.Base.Tests.ModelCatalogTests.RankAndVisibilityOrderMatchesGolden"
+  ],
+  "06-2-U036": [
+    "xunit:Galaxy.Base.Tests.ModelCatalogTests.VendorRulesAndFallbacksMatchGolden"
+  ],
   "06-3-U003": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.InvalidOrUnavailableSettingsNameTheField",
+    "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.ResponsesWarningUsesCatalogOnlyForAnHonoredCompletionsBinding",
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.UnknownTypeUsesExactCatalogText",
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.WarningsNameConfigurationFields",
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.WebsocketConstraintsPrecedeAvailability"

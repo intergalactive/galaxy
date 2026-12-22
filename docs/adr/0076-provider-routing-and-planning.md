@@ -32,10 +32,10 @@ provider. Neither name tells us which API a provider endpoint serves.
 
 ## Conservative choices
 
-- Reject explicitly configured `messages` outside OpenRouter, even on providers
-  that otherwise warn and ignore the wire setting. For GitHub Copilot, ignore
-  the supplied transport before checking WebSocket constraints because this
-  provider does not use it to pick a transport.
+- Ignore a configured wire setting, with a warning, on providers that do not
+  use it to choose a route. On providers that honor the setting, accept
+  `messages` only for OpenRouter. For GitHub Copilot, also ignore the supplied
+  transport before checking WebSocket constraints.
 - Leave GitHub Copilot without a route until catalog-based endpoint selection
   is available. Claude Agent has no wire route. For managed local models, plan
   the default Chat endpoint; this does not enable managed server startup.

@@ -9,15 +9,17 @@ import System.Threading.Channels
 import System.Threading.Tasks
 
 internal class RecordedSessionEvent(key RegistryKey, ordinal int64, envelope SessionEventEnvelope,
-                                    ticket PublicationTicket) {
+                                    ticket PublicationTicket?, controls UserMessageControls? = nil) {
     internal let Key RegistryKey = key
     internal let Ordinal int64 = ordinal
     internal prop Id string -> envelope.Id
+    internal prop ParentId string? -> envelope.ParentId
     internal prop Type string -> envelope.Type
     internal prop AgentId string? -> envelope.AgentId
     internal prop Ephemeral bool -> envelope.Ephemeral == true
     internal func Snapshot() SessionEventEnvelope -> envelope.CopyForRecord(envelope.Type, envelope.Data)
-    internal let Publication Task = ticket.Completion.Task
+    internal let Publication Task = ticket?.Completion.Task ?? Task.CompletedTask
+    internal let Controls UserMessageControls? = controls
 }
 
 // Sinks only hand off work; they must not block or wait for clients.
@@ -42,26 +44,26 @@ internal class PublicationTicket(owner PublicationSequencer) : IDisposable {
     internal let Completion TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     internal var Drain TaskCompletionSource?
     internal var Ready bool
-    internal var Record RecordedSessionEvent?
+    internal var Records []RecordedSessionEvent = []RecordedSessionEvent{}
 
-    internal func Release(record RecordedSessionEvent) -> owner.Settle(this, record)
-    public func Dispose() -> owner.Settle(this, nil)
+    internal func Release(record RecordedSessionEvent) -> Release([]RecordedSessionEvent{record})
+    internal func Release(records []RecordedSessionEvent) -> owner.Settle(this, records)
+    public func Dispose() -> owner.Settle(this, []RecordedSessionEvent{})
 }
 
 internal class PublicationSequencer(
     clock TimeProvider, isRegistered Func[bool], publisher RecordedEventPublisher,
     queueWarning Action[int32]? = nil, reportFault Action[Exception]? = nil,
-    workerScope OwnedTaskScope? = nil) : IDisposable {
+    workerScope OwnedTaskScope? = nil,
+    followUp Func[RecordedSessionEvent, CancellationToken, Task]? = nil,
+    retire Action[[]RecordedSessionEvent]? = nil) : IDisposable {
     private const QueueWarningThreshold int32 = 1024
-    private const EphemeralIdLimit int32 = 4096
     private let gate object = Object()
     private let tasks OwnedTaskScope = workerScope ?? OwnedTaskScope(clock)
     private let wake Channel[bool] = Channel.CreateBounded[bool](1)
     private let pending Queue[PublicationTicket] = Queue[PublicationTicket]()
     private let subscribers EventFanout = EventFanout()
     private let durableIds HashSet[string] = HashSet[string](StringComparer.Ordinal)
-    private let ephemeralIds HashSet[string] = HashSet[string](StringComparer.Ordinal)
-    private let ephemeralOrder Queue[string] = Queue[string]()
     private var last PublicationTicket?
     private var worker OwnedTaskHandle?
     private var firstFailure Exception?
@@ -105,10 +107,10 @@ internal class PublicationSequencer(
         }
     }
 
-    internal func Settle(ticket PublicationTicket, record RecordedSessionEvent?) {
+    internal func Settle(ticket PublicationTicket, records []RecordedSessionEvent) {
         lock gate {
             if ticket.Ready { return }
-            ticket.Record = record
+            ticket.Records = records
             ticket.Ready = true
             // A full signal slot already guarantees a wake.
             if pending.Peek().Ready { let _ = wake.Writer.TryWrite(true) }
@@ -127,11 +129,11 @@ internal class PublicationSequencer(
     private async func RunAsync(token CancellationToken) Task {
         let reader = wake.Reader
         while await reader.WaitToReadAsync(token).ConfigureAwait(false) {
-            if reader.TryRead(out _) { Pump() }
+            if reader.TryRead(out _) { await PumpAsync(token).ConfigureAwait(false) }
         }
     }
 
-    private func Pump() {
+    private async func PumpAsync(token CancellationToken) Task {
         for {
             var next PublicationTicket
             lock gate {
@@ -139,20 +141,37 @@ internal class PublicationSequencer(
                 next = head
             }
             var failure Exception? = nil
-            try {
-                if let record = next.Record { Publish(record) }
-            } catch (error Exception) {
-                failure = error
-                Report(error)
-            } finally {
-                lock gate {
-                    let _ = pending.Dequeue()
-                    if pending.Count == 0 { last = nil }
-                    firstFailure ??= failure
-                    Finish(next.Completion, failure)
-                    if let drain = next.Drain { Finish(drain, firstFailure) }
+            for record in next.Records {
+                try { Publish(record) } catch (error Exception) {
+                    failure ??= error
+                    Report(error)
                 }
             }
+            if let follow = followUp {
+                for record in next.Records {
+                    let error = await FollowOneAsync(follow, record, token).ConfigureAwait(false)
+                    failure ??= error
+                }
+            }
+            lock gate {
+                let _ = pending.Dequeue()
+                if pending.Count == 0 { last = nil }
+                firstFailure ??= failure
+                Finish(next.Completion, failure)
+                if let drain = next.Drain { Finish(drain, firstFailure) }
+            }
+            retire?.Invoke(next.Records)
+        }
+    }
+
+    private async func FollowOneAsync(follow Func[RecordedSessionEvent, CancellationToken, Task],
+                                    record RecordedSessionEvent, token CancellationToken) Task[Exception?] {
+        try {
+            await follow(record, token).ConfigureAwait(false)
+            return nil
+        } catch (error Exception) {
+            Report(error)
+            return error
         }
     }
 
@@ -168,9 +187,11 @@ internal class PublicationSequencer(
 
     private func Publish(record RecordedSessionEvent) {
         if !isRegistered() { throw InvalidOperationException("Recorded event outlived its route.") }
-        if durableIds.Contains(record.Id) || ephemeralIds.Contains(record.Id) { return }
-        if !record.Ephemeral { Write(record) }
-        Claim(record)
+        if durableIds.Contains(record.Id) { return }
+        if !record.Ephemeral {
+            Write(record)
+            let _ = durableIds.Add(record.Id)
+        }
         let queued = publisher.Offer(record, subscribers, Report)
         if queueWarning == nil || queued < QueueWarningThreshold { return }
         let now = clock.GetTimestamp()
@@ -186,18 +207,6 @@ internal class PublicationSequencer(
             writerOpened = true
         }
         activeWriter?.Offer(record)
-    }
-
-    private func Claim(record RecordedSessionEvent) {
-        let id = record.Id
-        if String.IsNullOrEmpty(id) { return }
-        if record.Ephemeral {
-            let _ = ephemeralIds.Add(id)
-            if ephemeralOrder.Count == EphemeralIdLimit { let _ = ephemeralIds.Remove(ephemeralOrder.Dequeue()) }
-            ephemeralOrder.Enqueue(id)
-        } else {
-            let _ = durableIds.Add(id)
-        }
     }
 
     private func Report(error Exception) {

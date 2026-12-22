@@ -1095,6 +1095,11 @@ public partial class SessionInfoEventBuilder : SessionEventBuilder {
         return this
     }
 
+    public func WithOriginatingMessageId(value string?) SessionInfoEventBuilder {
+        data.OriginatingMessageId = value
+        return this
+    }
+
     public func WithUrl(value string?) SessionInfoEventBuilder {
         data.Url = value
         return this

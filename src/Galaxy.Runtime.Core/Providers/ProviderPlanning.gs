@@ -48,7 +48,7 @@ internal class ProviderPlanning {
                 default: throw ProviderHttpConfigurationException("Invalid provider type.")
             }
             let anthropic = IsAnthropic(kind)
-            let ignoreWire = anthropic || kind is (ProviderKind.Google or ProviderKind.GoogleVertex or ProviderKind.GitHubCopilot)
+            let ignoreWire = IgnoresWireApi(kind)
             let ignoreTransport = kind == ProviderKind.GitHubCopilot
             let wire = wireApi ?? "completions"
             let actualTransport = if ignoreTransport { "http" } else { transport ?? "http" }
@@ -62,8 +62,8 @@ internal class ProviderPlanning {
             } else if actualTransport != "http" {
                 throw ProviderHttpConfigurationException("Invalid transport: must be http or websockets.")
             }
-            if (wire == "messages" && kind != ProviderKind.OpenRouter) ||
-                (!ignoreWire && wire is not ("completions" or "responses" or "messages")) {
+            if !ignoreWire && (wire is not ("completions" or "responses" or "messages") ||
+                (wire == "messages" && kind != ProviderKind.OpenRouter)) {
                 throw ProviderHttpConfigurationException("Invalid wireApi: messages is only supported on openrouter; use completions or responses.")
             }
             if ignoreWire && wireApi != nil { warn("Provider type \"$actualType\" ignores wireApi.") }
@@ -102,6 +102,9 @@ internal class ProviderPlanning {
 
         internal func OutputTokenLimit(limit float64?) float64? ->
             if limit != nil && float64.IsFinite(limit) && limit >= 0.0 { limit } else { nil }
+
+        internal func IgnoresWireApi(kind ProviderKind) bool ->
+            IsAnthropic(kind) || kind is (ProviderKind.Google or ProviderKind.GoogleVertex or ProviderKind.GitHubCopilot)
 
         private func IsAnthropic(kind ProviderKind) bool ->
             kind is (ProviderKind.Anthropic or ProviderKind.AnthropicBedrock or ProviderKind.AnthropicVertex)

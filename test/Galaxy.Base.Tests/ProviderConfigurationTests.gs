@@ -118,8 +118,35 @@ public class ProviderConfigurationTests {
         Assert.Contains("200,000", warning)
         Assert.Contains("providers help", warning)
         warnings.Clear()
+        using let metadataOnly = Read("{\"modelId\":\"claude-opus-4.6-fast\"}", warnings.Add)
+        Assert.Contains("without explicit token limits", Assert.Single(warnings))
+        warnings.Clear()
         using let explicit = Read("{\"modelId\":\"uncatalogued-model\",\"maxPromptTokens\":1000}", warnings.Add)
         Assert.Empty(warnings)
+        using let alias = Read("{\"modelId\":\"gpt-4o-2024-08-06\"}", warnings.Add)
+        Assert.Contains("without explicit token limits", Assert.Single(warnings))
+        warnings.Clear()
+        using let nearestClaude = Read("{\"modelId\":\"claude-opus-4.1\"}", warnings.Add)
+        Assert.Contains("without explicit token limits", Assert.Single(warnings))
+        warnings.Clear()
+        using let claudeAlias = Read("{\"modelId\":\"claude-sonnet-5-5\"}", warnings.Add)
+        Assert.Empty(warnings)
+        using let ollama = Read("{\"modelId\":\"gpt-oss:20b\",\"serverKind\":\"ollama\"}", warnings.Add)
+        Assert.Contains("without explicit token limits", Assert.Single(warnings))
+    }
+
+    @Theory
+    @InlineData("openrouter", "completions", "openai/gpt-5.5:nitro", true)
+    @InlineData("openrouter", "responses", "openai/gpt-5.5:nitro", false)
+    @InlineData("google", "messages", "gpt-5.5", false)
+    public func ResponsesWarningUsesCatalogOnlyForAnHonoredCompletionsBinding(type string, wire string,
+                                                                              model string, expected bool) {
+        let warnings = List[string]()
+        let error = Assert.Throws[ProviderHttpConfigurationException](() ->
+            Read("{\"type\":\"$type\",\"wireApi\":\"$wire\",\"modelId\":\"$model\"}", warnings.Add).Dispose())
+        Assert.Contains("field \"type\"", error.Message)
+        let message = InterfaceStrings.Format("SX-018", 4, []StringSlot{StringSlot("model", model)})
+        Assert.Equal(expected, warnings.Contains(message))
     }
 
     @Fact

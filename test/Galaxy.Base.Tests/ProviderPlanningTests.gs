@@ -58,15 +58,15 @@ public class ProviderPlanningTests {
     }
 
     @Theory
-    @InlineData("anthropic", nil, "messages")
-    @InlineData("anthropic-bedrock", nil, "messages")
-    @InlineData("anthropic-vertex", nil, "messages")
-    @InlineData("google", nil, "completions")
-    @InlineData("google-vertex", nil, "completions")
-    @InlineData("github-copilot", "websockets", "completions")
-    public func IgnoredFieldsWarnAndDoNotAffectTheBinding(type string, transport string?, effectiveWire string) {
+    @InlineData("anthropic", "messages", nil, "messages")
+    @InlineData("anthropic-bedrock", "responses", nil, "messages")
+    @InlineData("anthropic-vertex", "responses", nil, "messages")
+    @InlineData("google", "messages", nil, "completions")
+    @InlineData("google-vertex", "responses", nil, "completions")
+    @InlineData("github-copilot", "responses", "websockets", "completions")
+    public func IgnoredFieldsWarnAndDoNotAffectTheBinding(type string, wire string, transport string?, effectiveWire string) {
         let warnings = List[string]()
-        let binding = ProviderPlanning.Bind(type, "responses", transport, warnings.Add)
+        let binding = ProviderPlanning.Bind(type, wire, transport, warnings.Add)
         Assert.Equal(effectiveWire, binding.WireApi)
         Assert.Equal("http", binding.Transport)
         Assert.Equal(if transport == nil { 1 } else { 2 }, warnings.Count)
@@ -75,12 +75,11 @@ public class ProviderPlanningTests {
     }
 
     @Theory
-    @InlineData("openai", "messages")
-    @InlineData("anthropic", "messages")
-    @InlineData("google", "messages")
-    public func ExplicitMessagesIsReservedForOpenRouter(type string, wire string) {
+    @InlineData("openai")
+    @InlineData("azure")
+    public func ExplicitMessagesIsReservedForOpenRouter(type string) {
         let error = Assert.Throws[ProviderHttpConfigurationException](() -> {
-            let _ = ProviderPlanning.Bind(type, wire, nil, _ -> {})
+            let _ = ProviderPlanning.Bind(type, "messages", nil, _ -> {})
         })
         Assert.Contains("messages is only supported on openrouter", error.Message)
     }

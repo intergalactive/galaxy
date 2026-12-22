@@ -27,6 +27,7 @@ public class EventEnvelopeWriter {
     }
 
     private const LinkLimit int32 = 1024
+    private const TimestampFormat string = "yyyy-MM-dd'T'HH:mm:ss.fff'Z'"
     private let clock TimeProvider
     private var latest EventParentLink? = nil
     private var omissionCount int32 = 0
@@ -44,8 +45,37 @@ public class EventEnvelopeWriter {
     public func Create(tag string, data JsonElement, id string?, ephemeral bool?) SessionEventEnvelope ->
         Emit(tag, data, id, ephemeral, nil)
 
-    internal func CreateLive(tag string, data JsonElement, ephemeral bool?, agentId string?) SessionEventEnvelope ->
-        Emit(tag, data, nil, ephemeral, if String.IsNullOrEmpty(agentId) { nil } else { agentId })
+    internal func PrepareLive(emission EventEmission) SessionEventEnvelope {
+        let envelope = BuildEnvelope(emission.Type, emission.Data, emission.Id, emission.Ephemeral,
+            if String.IsNullOrEmpty(emission.AgentId) { nil } else { emission.AgentId })
+        if let timestamp = emission.Timestamp {
+            if !DateTime.TryParseExact(timestamp, TimestampFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out let parsed) ||
+               parsed.ToString(TimestampFormat, CultureInfo.InvariantCulture) != timestamp {
+                throw EventEmissionException("Invalid event timestamp.")
+            }
+            envelope.Timestamp = timestamp
+        }
+        if let parent = emission.ParentId {
+            if !EventEnvelopeReader.IsUuid(parent) { throw EventEmissionException("Invalid event parentId.") }
+        }
+        return envelope
+    }
+
+    internal func RequireLiveParent(emission EventEmission, expected string?) {
+        if (emission.HasParent || emission.ParentId != nil) && emission.ParentId != expected {
+            throw EventEmissionException("Event parentId does not match the public durable chain.")
+        }
+    }
+
+    internal func AdmitLive(envelope SessionEventEnvelope) {
+        envelope.ParentId = latest?.Id
+        Admit(envelope)
+    }
+
+    internal func LiveParent() string? -> latest?.Id
+
+    internal func CanParent(envelope SessionEventEnvelope) bool ->
+        envelope.Ephemeral != true && !SessionEventPersistence.IsInternal(envelope.Type)
 
     public func CreateEvent(builder SessionEventBuilder) SessionEvent -> CreateEvent(builder, nil, nil)
 
@@ -80,7 +110,7 @@ public class EventEnvelopeWriter {
         }
         return SessionEventEnvelope{
             Type: tag, Data: data.Clone(), Ephemeral: if NeverPersist(tag) { true } else { ephemeral }, AgentId: agentId,
-            Id: eventId, Timestamp: clock.GetUtcNow().UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
+            Id: eventId, Timestamp: clock.GetUtcNow().UtcDateTime.ToString(TimestampFormat, CultureInfo.InvariantCulture),
             ParentId: latest?.Id
         }
     }
@@ -89,7 +119,7 @@ public class EventEnvelopeWriter {
         let occurrence = EventOccurrence(envelope, latest)
         emissions.Add(envelope, occurrence)
         envelope.persistenceOrigin = envelope
-        if envelope.Ephemeral != true && !SessionEventPersistence.IsInternal(envelope.Type) {
+        if CanParent(envelope) {
             latest = occurrence.Link
         }
     }

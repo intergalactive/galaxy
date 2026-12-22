@@ -490,6 +490,7 @@
       "properties": {
         "infoType": { "$ref": "#/definitions/SessionInfoType" },
         "message": { "type": "string" },
+        "originatingMessageId": { "type": "string" },
         "url": { "type": "string" },
         "tip": { "type": "string" },
         "responsesReasoning": { "$ref": "#/definitions/ResponsesReasoning" }

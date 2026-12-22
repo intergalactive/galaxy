@@ -19,9 +19,9 @@ provider. Neither name tells us which API a provider endpoint serves.
   the alias itself. Retain only finite, non-negative output limits on the turn,
   including zero. Pass that limit to the converter; the Chat request writer
   emits `max_tokens` only for a positive value. Other wires own their own rules,
-  including any adjustments needed for thinking budgets. The turn serializes
-  the converter's output without rewriting it. This does not change validation
-  of configured provider limits.
+  including any adjustments needed for thinking budgets. Final serialization
+  normalizes whole numbers without changing the converter's fields or values.
+  This does not change validation of configured provider limits.
 - Require a canonical request/response converter pair before creating a turn
   client. Create a fresh client for each turn using engine-owned networking;
   keep static credentials in the session configuration.

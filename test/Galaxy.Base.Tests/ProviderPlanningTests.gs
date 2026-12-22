@@ -116,7 +116,8 @@ public class ProviderPlanningTests {
         let wire = "{ \"max_tokens\": 128, \"temperature\": 1.0 }"
         let turn = fetch.CreateProviderTurn(config, "provider/fixture", "fixture", "fixture", 42.0,
             _ -> TestWireConverter(wire))
-        Assert.Equal(wire, Encoding.UTF8.GetString(turn.SerializeRequest(JsonElement.Parse("{}"))))
+        Assert.Equal("{\"max_tokens\":128,\"temperature\":1}",
+            Encoding.UTF8.GetString(turn.SerializeRequest(JsonElement.Parse("{}"))))
     }
 
     @Fact

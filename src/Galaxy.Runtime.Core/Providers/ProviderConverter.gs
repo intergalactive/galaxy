@@ -2,7 +2,6 @@ package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Runtime.Core
 import System.Collections.Generic
-import System.Text
 import System.Text.Json
 
 // The reducer owns streaming; the converter receives its final wire response.
@@ -19,7 +18,7 @@ internal data class ProviderTurn(Route ProviderRoute, Model ModelIdentity, MaxOu
             ChatRequestOptions.ApplyOutputLimit(canonicalRequest, MaxOutputTokens)
         } else { canonicalRequest }
         let wire = Converter.ToWireRequest(request, MaxOutputTokens)
-        return Encoding.UTF8.GetBytes(wire.GetRawText())
+        return ProviderRequestJson.Serialize(wire)
     }
 }
 

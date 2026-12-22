@@ -18,21 +18,8 @@ internal sealed class ProviderInstance(id string, config ProviderConfiguration) 
                                  wire []FetchHeader, requestId string) []FetchHeader ->
         config.BuildHeaders(target, extras, defaults, wire, requestId)
 
-    internal func AvailableModels() ImmutableArray[CatalogRow] {
-        let vendor = switch Key.Kind {
-            case ProviderKind.OpenAi when config.BaseUrl == ProviderConfiguration.OpenAiBaseUrl: CatalogVendor.OpenAI
-            case ProviderKind.Anthropic when config.BaseUrl == ProviderConfiguration.AnthropicBaseUrl: CatalogVendor.Anthropic
-            default: CatalogVendor.Unknown
-        }
-        let rows = ImmutableArray.CreateBuilder[CatalogRow]()
-        if vendor == CatalogVendor.Unknown { return rows.ToImmutable() }
-        let catalog = ModelCatalog.BuiltIn
-        for id in catalog.Lists[CatalogList.Supported] {
-            let row = catalog.Rows[id]
-            if row.Line == vendor { rows.Add(row) }
-        }
-        return rows.ToImmutable()
-    }
+    internal func AvailableModels() ImmutableArray[string] ->
+        if let model = config.DeclaredModelId { ImmutableArray.Create(model) } else { ImmutableArray[string].Empty }
 }
 
 internal sealed class ProviderRegistry : IDisposable {

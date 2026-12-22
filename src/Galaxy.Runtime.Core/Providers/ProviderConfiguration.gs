@@ -20,39 +20,42 @@ internal sealed class ProviderConfiguration : IDisposable {
     internal let BaseUrl string
     internal let Origin ProviderOrigin
     internal let ModelProvider string
-    private let providerModelId string?
+    internal let DeclaredModelId string?
     private let wireModel string?
     private let origin Uri
     internal let HostedVendor CatalogVendor
     private let configuredHeaders []FetchHeader
     private let credential FetchHeader?
-    private let hasBearerToken bool
+    private let credentialHeader string
     private let registration CredentialRegistration
     private let modelFamily string?
     private let policyFlags SessionFeatureFlags?
+    private let warnRequest Action[string]
     private var disposed int32
 
     private init(config ProviderConfig, binding ProviderBinding, baseUrl string, origin Uri,
-                 configuredHeaders []FetchHeader, credential FetchHeader?, hasBearerToken bool,
-                 registration CredentialRegistration, modelFamily string?, policyFlags SessionFeatureFlags?) {
+                 configuredHeaders []FetchHeader, credential FetchHeader?, credentialHeader string,
+                 registration CredentialRegistration, warnRequest Action[string],
+                 modelFamily string?, policyFlags SessionFeatureFlags?) {
         Binding = binding
         BaseUrl = baseUrl
         Origin = ProviderOrigin.Classify(binding.Kind, origin, config.ServerKind?.Value)
         HostedVendor = ModelCatalogRules.HostedVendor(binding.Type, origin)
         ModelProvider = config.ModelProvider?.Value ?? binding.Type
-        providerModelId = config.ModelId
+        DeclaredModelId = config.ModelId
         wireModel = config.WireModel
         this.origin = origin
         this.credential = credential
-        this.hasBearerToken = hasBearerToken
+        this.credentialHeader = credentialHeader
         this.configuredHeaders = configuredHeaders
         this.registration = registration
         this.modelFamily = modelFamily
         this.policyFlags = policyFlags
+        this.warnRequest = warnRequest
     }
 
     internal func PlanModel(selectionId string, behaviorId string, sessionModelId string) ModelIdentity ->
-        ModelIdentity(selectionId, behaviorId, ProviderPlanning.WireModel(sessionModelId, providerModelId, wireModel))
+        ModelIdentity(selectionId, behaviorId, ProviderPlanning.WireModel(sessionModelId, DeclaredModelId, wireModel))
 
     internal func ResolvePolicy(behaviorId string, toolConfigOverrides ImmutableDictionary[string, JsonElement]?) ResolvedModelPolicy ->
         ModelPolicyCatalog.BuiltIn.Resolve(behaviorId, Type, HostedVendor, modelFamily, flags: policyFlags?.Snapshot(),
@@ -75,12 +78,13 @@ internal sealed class ProviderConfiguration : IDisposable {
         if defaults != nil { ProviderHeaders.Apply(headers, defaults) }
         if let active = credential { headers[active.Name] = active }
         if wire != nil { ProviderHeaders.Apply(headers, wire) }
-        let attemptId = if requestId == nil { nil } else { FetchHeader("X-Request-Id", requestId) }
-        if attemptId != nil { headers[attemptId.Name] = attemptId }
+        if requestId != nil { headers["X-Request-Id"] = FetchHeader("X-Request-Id", requestId) }
         ProviderHeaders.Apply(headers, configuredHeaders)
-        ProviderHeaders.Apply(headers, extras)
-        if hasBearerToken && credential != nil { headers[credential.Name] = credential }
-        if attemptId != nil { headers[attemptId.Name] = attemptId }
+        for header in extras {
+            if let name = ProviderHeaders.RuntimeOwnedName(header.Name, credentialHeader) {
+                warnRequest("Provider request header \"$name\" conflicts with a runtime-owned header and was dropped.")
+            } else if !ProviderHeaders.IsForbidden(header.Name) { headers[header.Name] = header }
+        }
         var hostSeen = false
         for header in headers.Values {
             if let error = EngineFetch.HeaderValidationError(target, header.Name, header.Value, ref hostSeen) {
@@ -160,7 +164,8 @@ internal sealed class ProviderConfiguration : IDisposable {
         }
 
         internal func Validate(config ProviderConfig, redaction RedactionFilter, warn Action[string],
-                               modelFamily string? = nil, flags SessionFeatureFlags? = nil) ProviderConfiguration {
+                               warnRequest Action[string]? = nil, modelFamily string? = nil,
+                               flags SessionFeatureFlags? = nil) ProviderConfiguration {
             let apiKey = NonEmpty(config.ApiKey)
             let token = NonEmpty(config.BearerToken)
             let headers = config.Headers?.ToArray() ?? Array.Empty[KeyValuePair[string, string]]()
@@ -169,7 +174,8 @@ internal sealed class ProviderConfiguration : IDisposable {
                 registration.Register(apiKey)
                 registration.Register(token)
                 for entry in headers { registration.RegisterHeader(entry.Key, entry.Value) }
-                return ValidateCore(config, redaction, warn, apiKey, token, headers, registration, modelFamily, flags)
+                return ValidateCore(config, redaction, warn, apiKey, token, headers, registration, warnRequest ?? warn,
+                    modelFamily, flags)
             } catch (Exception) {
                 registration.Dispose()
                 rethrow
@@ -178,11 +184,11 @@ internal sealed class ProviderConfiguration : IDisposable {
 
         private func ValidateCore(config ProviderConfig, redaction RedactionFilter, warn Action[string],
                                   apiKey string?, token string?, headers []KeyValuePair[string, string],
-                                  registration CredentialRegistration, modelFamily string?,
+                                  registration CredentialRegistration, warnRequest Action[string], modelFamily string?,
                                   flags SessionFeatureFlags?) ProviderConfiguration {
             let type = config.Type?.Value ?? "openai"
             if type is not ("openai" or "azure" or "anthropic" or "google" or "google-vertex" or
-                           "openrouter" or "anthropic-bedrock" or "anthropic-vertex") {
+                           "openrouter" or "anthropic-bedrock" or "anthropic-vertex" or "local_model") {
                 let safeType = redaction.RedactLogText(type)
                 throw ProviderHttpConfigurationException(InterfaceStrings.Format("SX-018", []StringSlot{StringSlot("type", safeType)}))
             }
@@ -210,7 +216,8 @@ internal sealed class ProviderConfiguration : IDisposable {
             if let model = config.ModelId {
                 let safeModel = redaction.RedactLogText(model)
                 let catalog = ModelCatalog.BuiltIn
-                if !ProviderPlanning.IgnoresWireApi(binding.Kind) && binding.WireApi == "completions" &&
+                if binding.Kind != ProviderKind.LocalModel && !ProviderPlanning.IgnoresWireApi(binding.Kind) &&
+                    binding.WireApi == "completions" &&
                     catalog.PrefersResponses(model, type) {
                     warn(InterfaceStrings.Format("SX-018", 4, []StringSlot{StringSlot("model", safeModel)}))
                 }
@@ -239,31 +246,31 @@ internal sealed class ProviderConfiguration : IDisposable {
 
             let baseUrl = NormalizeBaseUrl(config.BaseUrl ?? (if type == "openai" { OpenAiBaseUrl } else { AnthropicBaseUrl }))
             let origin = Uri(baseUrl)
-            let configured = [headers.Length]FetchHeader
+            let dispatch = ProviderDispatcher.Require(binding, ProviderPlanning.Route(binding).ClientKind)
+            let credential = dispatch.Credential(apiKey, token)
+            let credentialHeader = credential?.Name ?? dispatch.ApiKeyHeader
+            let configured = List[FetchHeader]()
+            let conflicts = HashSet[string](StringComparer.Ordinal)
             var hostSeen = false
-            for i, entry in headers {
+            for entry in headers {
+                if let name = ProviderHeaders.RuntimeOwnedName(entry.Key, credentialHeader) {
+                    if conflicts.Add(name) { warn("Provider headers conflict with runtime-owned header \"$name\"; configured value ignored.") }
+                    continue
+                }
                 if let error = EngineFetch.HeaderValidationError(origin, entry.Key, entry.Value, ref hostSeen) {
                     let name = JsonEncodedText.Encode(redaction.RedactLogText(entry.Key)).ToString()
                     throw ProviderHttpConfigurationException("Invalid headers[\"$name\"]: $error")
                 }
-                configured[i] = FetchHeader(entry.Key, entry.Value)
+                configured.Add(FetchHeader(entry.Key, entry.Value))
             }
-            let dispatch = ProviderDispatcher.Require(binding, ProviderPlanning.Route(binding).ClientKind)
-            let credential = dispatch.Credential(apiKey, token)
             if let current = credential {
                 if let error = EngineFetch.HeaderValidationError(origin, current.Name, current.Value, ref hostSeen) {
                     let field = if token != nil { "bearerToken" } else { "apiKey" }
                     throw ProviderHttpConfigurationException("Invalid $field: $error")
                 }
-                for header in configured {
-                    if string.Equals(header.Name, current.Name, StringComparison.OrdinalIgnoreCase) {
-                        warn("Provider headers duplicate credential header \"${current.Name}\".")
-                        break
-                    }
-                }
             }
             return ProviderConfiguration(config, binding, baseUrl,
-                origin, configured, credential, token != nil, registration, modelFamily, flags)
+                origin, configured.ToArray(), credential, credentialHeader, registration, warnRequest, modelFamily, flags)
         }
 
         private func NormalizeBaseUrl(value string) string {
@@ -274,7 +281,10 @@ internal sealed class ProviderConfiguration : IDisposable {
             if uri.HostNameType == UriHostNameType.IPv6 && uri.DnsSafeHost.Contains('%') {
                 throw ProviderHttpConfigurationException("baseUrl does not support IPv6 scope IDs.")
             }
-            return uri.GetLeftPart(UriPartial.Path).TrimEnd('/') + uri.Query + uri.Fragment
+            if uri.Fragment.Length != 0 {
+                throw ProviderHttpConfigurationException("baseUrl does not support fragments.")
+            }
+            return uri.GetLeftPart(UriPartial.Path).TrimEnd('/') + uri.Query
         }
 
         private func NonEmpty(value string?) string? -> if string.IsNullOrWhiteSpace(value) { nil } else { value }

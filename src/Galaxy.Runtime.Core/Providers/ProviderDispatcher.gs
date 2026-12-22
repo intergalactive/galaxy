@@ -65,6 +65,18 @@ internal data class ProviderUserAgent(Version string, ClientName string?, Platfo
 
 internal class ProviderHeaders {
     shared {
+        internal func RuntimeOwnedName(name string, credentialHeader string) string? ->
+            if string.Equals(name, credentialHeader, StringComparison.OrdinalIgnoreCase) { credentialHeader }
+            else {
+                switch name.ToLowerInvariant() {
+                    case "x-request-id": "X-Request-Id"
+                    case "accept": "Accept"
+                    case "content-type": "Content-Type"
+                    case "content-length": "Content-Length"
+                    default: nil
+                }
+            }
+
         internal func IsForbidden(name string) bool ->
             name.StartsWith("X-Stainless-", StringComparison.OrdinalIgnoreCase) ||
             name.ToLowerInvariant() is ("x-goog-api-client" or "editor-version" or "editor-plugin-version" or

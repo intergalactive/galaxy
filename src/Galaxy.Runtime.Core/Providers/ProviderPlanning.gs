@@ -66,9 +66,10 @@ internal class ProviderPlanning {
                 (wire == "messages" && kind != ProviderKind.OpenRouter)) {
                 throw ProviderHttpConfigurationException("Invalid wireApi: messages is only supported on openrouter; use completions or responses.")
             }
-            if ignoreWire && wireApi != nil { warn("Provider type \"$actualType\" ignores wireApi.") }
+            let ignoreLocalResponses = kind == ProviderKind.LocalModel && wire == "responses"
+            if (ignoreWire && wireApi != nil) || ignoreLocalResponses { warn("Provider type \"$actualType\" ignores wireApi.") }
             if ignoreTransport && transport != nil { warn("Provider type \"$actualType\" ignores transport.") }
-            let effectiveWire = if anthropic { "messages" } else if ignoreWire { "completions" } else { wire }
+            let effectiveWire = if anthropic { "messages" } else if ignoreWire || ignoreLocalResponses { "completions" } else { wire }
             return ProviderBinding(actualType, kind, effectiveWire, actualTransport)
         }
 

@@ -13,28 +13,34 @@ import Xunit
 
 public class ProviderPlanningTests {
     @Theory
-    @InlineData(nil, nil, nil, "OpenAi", "chat", "/chat/completions")
-    @InlineData("openai", "completions", "http", "OpenAi", "chat", "/chat/completions")
-    @InlineData("openai", "responses", "http", "OpenAi", "responses", "/responses")
-    @InlineData("openai", "responses", "websockets", "OpenAi", "websocket_responses", "/responses")
-    @InlineData("azure", nil, "http", "AzureOpenAi", "chat", "/chat/completions")
-    @InlineData("azure", "responses", "http", "AzureOpenAi", "responses", "/responses")
-    @InlineData("anthropic", nil, "http", "Anthropic", "anthropic", "/v1/messages")
-    @InlineData("anthropic", "responses", nil, "Anthropic", "anthropic", "/v1/messages")
-    @InlineData("anthropic-bedrock", "completions", "http", "AnthropicBedrock", "anthropic", "/v1/messages")
-    @InlineData("anthropic-vertex", "responses", "http", "AnthropicVertex", "anthropic", "/publishers/anthropic/models/{model}:streamRawPredict")
-    @InlineData("google", nil, "http", "Google", "interactions", "/interactions")
-    @InlineData("google-vertex", "responses", "http", "GoogleVertex", "interactions", "/interactions")
-    @InlineData("openrouter", nil, "http", "OpenRouter", "chat", "/chat/completions")
-    @InlineData("openrouter", "responses", "http", "OpenRouter", "responses", "/responses")
-    @InlineData("openrouter", "messages", "http", "OpenRouter", "anthropic", "/messages")
-    @InlineData("local_model", "responses", "http", "LocalModel", "chat", "/chat/completions")
-    @InlineData("claude-agent", nil, nil, "ClaudeAgent", nil, nil)
-    @InlineData("github-copilot", nil, nil, "GitHubCopilot", nil, nil)
+    @InlineData(nil, nil, nil, "OpenAi", "chat", "/chat/completions", nil)
+    @InlineData("openai", "completions", "http", "OpenAi", "chat", "/chat/completions", nil)
+    @InlineData("openai", "responses", "http", "OpenAi", "responses", "/responses", nil)
+    @InlineData("openai", "responses", "websockets", "OpenAi", "websocket_responses", "/responses", nil)
+    @InlineData("openai", "responses", "websockets", "OpenAi", "responses", "/responses", "gpt-5-mini")
+    @InlineData("openai", "responses", "websockets", "OpenAi", "websocket_responses", "/responses", "gpt-6.1-sol")
+    @InlineData("azure", nil, "http", "AzureOpenAi", "chat", "/chat/completions", nil)
+    @InlineData("azure", "responses", "http", "AzureOpenAi", "responses", "/responses", nil)
+    @InlineData("anthropic", nil, "http", "Anthropic", "anthropic", "/v1/messages", nil)
+    @InlineData("anthropic", "responses", nil, "Anthropic", "anthropic", "/v1/messages", nil)
+    @InlineData("anthropic-bedrock", "completions", "http", "AnthropicBedrock", "anthropic", "/v1/messages", nil)
+    @InlineData("anthropic-vertex", "responses", "http", "AnthropicVertex", "anthropic", "/publishers/anthropic/models/{model}:streamRawPredict", nil)
+    @InlineData("google", nil, "http", "Google", "interactions", "/interactions", nil)
+    @InlineData("google-vertex", "responses", "http", "GoogleVertex", "interactions", "/interactions", nil)
+    @InlineData("openrouter", nil, "http", "OpenRouter", "chat", "/chat/completions", nil)
+    @InlineData("openrouter", "responses", "http", "OpenRouter", "responses", "/responses", nil)
+    @InlineData("openrouter", "messages", "http", "OpenRouter", "anthropic", "/messages", nil)
+    @InlineData("local_model", "responses", "http", "LocalModel", "chat", "/chat/completions", nil)
+    @InlineData("claude-agent", nil, nil, "ClaudeAgent", nil, nil, nil)
+    @InlineData("github-copilot", nil, nil, "GitHubCopilot", nil, nil, nil)
     public func BindingSelectsClientAndEndpoint(type string?, wire string?, transport string?, kind string,
-                                               client string?, path string?) {
+                                               client string?, path string?, modelSlot string?) {
         let binding = ProviderPlanning.Bind(type, wire, transport, _ -> {})
-        let route = ProviderPlanning.Route(binding)
+        let capabilities = if let id = modelSlot {
+            let policy = ModelPolicyCatalog.BuiltIn.Build(id)
+            ModelClientCapabilities.Derive(id, ConfigurationSlot(ConfigurationSlotKind.ModelEntry, id), nil, policy, policy)
+        } else { nil }
+        let route = ProviderPlanning.Route(binding, capabilities)
         Assert.Equal(kind, binding.Kind.ToString())
         Assert.Equal(client, route.ClientKind)
         Assert.Equal(path, route.EndpointPath)
@@ -64,6 +70,7 @@ public class ProviderPlanningTests {
     @InlineData("google", "messages", nil, "completions")
     @InlineData("google-vertex", "responses", nil, "completions")
     @InlineData("github-copilot", "responses", "websockets", "completions")
+    @InlineData("local_model", "responses", nil, "completions")
     public func IgnoredFieldsWarnAndDoNotAffectTheBinding(type string, wire string, transport string?, effectiveWire string) {
         let warnings = List[string]()
         let binding = ProviderPlanning.Bind(type, wire, transport, warnings.Add)
@@ -77,6 +84,7 @@ public class ProviderPlanningTests {
     @Theory
     @InlineData("openai")
     @InlineData("azure")
+    @InlineData("local_model")
     public func ExplicitMessagesIsReservedForOpenRouter(type string) {
         let error = Assert.Throws[ProviderHttpConfigurationException](() -> {
             let _ = ProviderPlanning.Bind(type, "messages", nil, _ -> {})

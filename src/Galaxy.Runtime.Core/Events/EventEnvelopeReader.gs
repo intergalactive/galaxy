@@ -82,6 +82,14 @@ public class EventEnvelopeReader {
             "(?:\\.[0-9]+)?(?:Z|[+-](?:[01][0-9]|2[0-3]):?[0-5][0-9])\\z",
             RegexOptions.CultureInvariant
         )
+
+        internal func IsTimestamp(value string) bool ->
+            timestamp.IsMatch(value) &&
+            DateOnly.TryParseExact(value.Substring(0, 10), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)
+
+        internal func IsUuid(value string) bool ->
+            value.Length == 36 && Guid.TryParseExact(value, "D", out let uuid) &&
+            string.Equals(value, uuid.ToString("D"), StringComparison.OrdinalIgnoreCase)
     }
 
     public func Read(record JsonElement, position int64) EnvelopeReadResult {
@@ -145,8 +153,7 @@ public class EventEnvelopeReader {
         let id = StringField(record, "id")
         if !IsUuid(id) { return (nil, "Expected a hyphenated UUID in id.") }
         let time = StringField(record, "timestamp")
-        if !EventEnvelopeReader.timestamp.IsMatch(time) ||
-           !DateOnly.TryParseExact(time.Substring(0, 10), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _) {
+        if !IsTimestamp(time) {
             return (nil, "Expected a calendar-valid timestamp with offset.")
         }
         if !record.TryGetProperty("parentId", out let parent) || (parent.ValueKind != JsonValueKind.Null &&
@@ -180,10 +187,6 @@ public class EventEnvelopeReader {
         if record.TryGetProperty(key, out let value) && value.ValueKind == JsonValueKind.String { return value.GetString()!! }
         return ""
     }
-
-    private func IsUuid(value string) bool ->
-        value.Length == 36 && Guid.TryParseExact(value, "D", out let uuid) &&
-        string.Equals(value, uuid.ToString("D"), StringComparison.OrdinalIgnoreCase)
 
     private func OptionalFlag(record JsonElement, key string, out flag bool?) bool {
         flag = nil

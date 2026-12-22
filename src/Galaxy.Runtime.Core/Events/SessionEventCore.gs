@@ -1,6 +1,8 @@
 package Galaxy.Runtime.Core.Events
 
 import Galaxy.Base.Concurrency
+import Galaxy.Base.Redaction
+import Galaxy.Contracts
 import System
 import System.Collections.Generic
 import System.Globalization
@@ -10,13 +12,24 @@ import System.Threading
 import System.Threading.Tasks
 
 internal class SessionEventCore : IDisposable {
+    private data class Prepared(Input EventEmission, Envelope SessionEventEnvelope, Controls UserMessageControls?)
     private let key RegistryKey
     private let writeLock RecursiveReadWriteLock
     private let publicationLock object = Object()
     private let stateLock object = Object()
     private let envelopes EventEnvelopeWriter
+    private let clock TimeProvider
+    private let redaction RedactionFilter?
+    private let completion MessageCompletionTracker = MessageCompletionTracker()
+    private let selection Func[EventModelSelection?]?
+    private let stamp Func[EventEmission, JsonElement]?
+    private let applyProjection Action[RecordedSessionEvent]?
     private let durable List[RecordedSessionEvent] = List[RecordedSessionEvent]()
     private let positions Dictionary[string, int32] = Dictionary[string, int32](StringComparer.Ordinal)
+    private let ephemeralById Dictionary[string, RecordedSessionEvent] =
+        Dictionary[string, RecordedSessionEvent](StringComparer.Ordinal)
+    private let ephemeralEvents Queue[RecordedSessionEvent] = Queue[RecordedSessionEvent]()
+    private var evictedThrough int64
     private let broadcast BroadcastEventFanout = BroadcastEventFanout()
     private let listeners List[Action[RecordedSessionEvent]] = List[Action[RecordedSessionEvent]]()
     private let trackCompletion Action[RecordedSessionEvent]?
@@ -28,67 +41,275 @@ internal class SessionEventCore : IDisposable {
     private var handlerNumber int64
     private var closed bool
     private var hostDeliveryStarted int32
+    private var modifiedAt DateTimeOffset
+    private var lastSteeringMessageId string?
 
     internal init(key RegistryKey, writeLock RecursiveReadWriteLock, clock TimeProvider, isCurrent Func[bool],
                   publisher RecordedEventPublisher? = nil,
                   trackCompletion Action[RecordedSessionEvent]? = nil,
                   queueWarning Action[int32]? = nil, reportFault Action[Exception]? = nil,
                   admit Func[AdmissionLease?]? = nil, isRegistered Func[bool]? = nil,
-                  workerScope OwnedTaskScope? = nil) {
+                  workerScope OwnedTaskScope? = nil, redaction RedactionFilter? = nil,
+                  selection Func[EventModelSelection?]? = nil, stamp Func[EventEmission, JsonElement]? = nil,
+                  followUp Func[RecordedSessionEvent, CancellationToken, Task]? = nil,
+                  applyProjection Action[RecordedSessionEvent]? = nil) {
         this.key = key
         this.writeLock = writeLock
         this.isCurrent = isCurrent
         this.admit = admit
         this.trackCompletion = trackCompletion
         this.reportFault = reportFault
+        this.clock = clock
+        this.redaction = redaction
+        this.selection = selection
+        this.stamp = stamp
+        this.applyProjection = applyProjection
+        modifiedAt = clock.GetUtcNow()
         envelopes = EventEnvelopeWriter(clock)
         sequencer = PublicationSequencer(clock, isRegistered ?? isCurrent, publisher ?? RecordedEventPublisher(),
-            queueWarning, reportFault, workerScope)
+            queueWarning, reportFault, workerScope, followUp, RetireEvicted)
     }
 
-    internal async func EmitAsync(sessionId string, type string, payload JsonElement, ephemeral bool?, agentId string?,
-                                  token CancellationToken) Task[RecordedSessionEvent] {
+    internal func EmitAsync(sessionId string, type string, payload JsonElement, ephemeral bool?, agentId string?,
+                            token CancellationToken) Task[RecordedSessionEvent] ->
+        EmitAsync(sessionId, EventEmission(type, payload, ephemeral, agentId), token)
+
+    internal async func EmitAsync(sessionId string, emission EventEmission, token CancellationToken,
+                                  receipt EventEmission? = nil) Task[RecordedSessionEvent] {
         RejectListenerReentry()
-        if sessionId != key.Id { throw ArgumentException("Event session id does not match its owner.", nameof(sessionId)) }
+        if sessionId != key.Id { throw EventEmissionException("Event session id does not match its owner.") }
         using let admission = if admit == nil { nil } else { admit() ?? throw ObjectDisposedException(nameof(SessionEventCore)) }
         using let owner = LockOwnerScope.Enter()
         let write = await writeLock.AcquireWriteAsync("record session event", token).ConfigureAwait(false)
         var reservation PublicationTicket? = nil
         try {
-            let record = RecordAndRelease(write, type, payload, ephemeral, agentId, token, ref reservation)
-            // From here on, only the ticket owns publication. The caller's token
-            // no longer participates, even if a listener cancelled it.
-            reservation!!.Release(record)
+            let (record, batch) = RecordAndRelease(write, emission, receipt, token, ref reservation)
+            reservation?.Release(batch)
             return record
         } finally {
             reservation?.Dispose()
         }
     }
 
-    private func RecordAndRelease(write WriteLockGuard, type string, payload JsonElement, ephemeral bool?,
-                                  agentId string?, token CancellationToken,
-                                  ref reservation PublicationTicket?) RecordedSessionEvent {
+    private func RecordAndRelease(write WriteLockGuard, emission EventEmission, receipt EventEmission?,
+                                  token CancellationToken, ref reservation PublicationTicket?)
+                                  (RecordedSessionEvent, []RecordedSessionEvent) {
         using let held = write
         token.ThrowIfCancellationRequested()
         lock publicationLock {
             if closed { throw ObjectDisposedException(nameof(SessionEventCore)) }
-            if ordinal == int64.MaxValue { throw OverflowException("Session event sequence exhausted.") }
+            let trigger = Prepare(emission)
+            let envelope = trigger.Envelope
+            let existing = FindRecorded(envelope.Id)
+            let parent = envelopes.LiveParent()
+            envelopes.RequireLiveParent(trigger.Input, if existing == nil { parent } else { existing.ParentId })
+            let next = if trigger.Input.Type == "session.idle" && envelope.AgentId == nil {
+                Prepare(SettleFor(trigger.Input.Data))
+            } else if receipt != nil { Prepare(receipt) } else { nil }
+            var recordReceipt = false
+            if next != nil {
+                let prior = FindRecorded(next.Envelope.Id)
+                let nextParent = if existing == nil && envelopes.CanParent(envelope) { envelope.Id } else { parent }
+                envelopes.RequireLiveParent(next.Input, if prior != nil { prior.ParentId } else { nextParent })
+                recordReceipt = prior == nil && next.Envelope.Id != envelope.Id
+            }
+            let count = if recordReceipt { 2L } else { 1L }
+            modifiedAt = clock.GetUtcNow()
+            if existing != nil {
+                return (existing, []RecordedSessionEvent{})
+            }
+            if ordinal > int64.MaxValue - count { throw OverflowException("Session event sequence exhausted.") }
             let ticket = sequencer.Reserve()
             reservation = ticket
-            let envelope = envelopes.CreateLive(type, payload, ephemeral, agentId)
-            let record = RecordedSessionEvent(key, ordinal + 1L, envelope, ticket)
-            lock stateLock {
-                if !record.Ephemeral {
-                    let _ = positions.TryAdd(record.Id, durable.Count)
-                    durable.Add(record)
-                }
-                ordinal = record.Ordinal
+            let records = List[RecordedSessionEvent]()
+            let record = Record(trigger, ticket)
+            records.Add(record)
+            if next != nil && recordReceipt {
+                records.Add(Record(next, ticket))
             }
-            Notify(trackCompletion, record)
-            for listener in listeners { Notify(listener, record) }
-            broadcast.Offer(record)
-            return record
+            return (record, records.ToArray())
         }
+    }
+
+    private func Record(prepared Prepared, ticket PublicationTicket) RecordedSessionEvent {
+        let input = prepared.Input
+        let envelope = prepared.Envelope
+        if envelope.AgentId == nil && input.Type == "user.message" {
+            let messageId = EventEmissionFields.Text(input.Data, "messageId")
+            if !String.IsNullOrEmpty(messageId) { completion.Accept(messageId) }
+        }
+        envelopes.AdmitLive(envelope)
+        let record = RecordedSessionEvent(key, ordinal + 1L, envelope, ticket, prepared.Controls)
+        lock stateLock {
+            if record.Ephemeral {
+                if ephemeralEvents.Count == EventCoreLimits.BroadcastCapacity {
+                    let evicted = ephemeralEvents.Dequeue()
+                    evictedThrough = evicted.Ordinal
+                    if evicted.Publication.IsCompleted { let _ = ephemeralById.Remove(evicted.Id) }
+                }
+                ephemeralEvents.Enqueue(record)
+                ephemeralById.Add(record.Id, record)
+            } else {
+                positions.Add(record.Id, durable.Count)
+                durable.Add(record)
+            }
+            ordinal = record.Ordinal
+        }
+        if envelope.AgentId == nil && input.Type == "user.message" &&
+            EventEmissionFields.Text(input.Data, "delivery") == "steering" {
+            lastSteeringMessageId = EventEmissionFields.Text(input.Data, "messageId")
+        }
+        completion.Observe(record, input.Data)
+        Notify(trackCompletion, record)
+        for listener in listeners { Notify(listener, record) }
+        broadcast.Offer(record)
+        Notify(applyProjection, record)
+        return record
+    }
+
+    private func FindRecorded(id string) RecordedSessionEvent? {
+        lock stateLock {
+            if positions.TryGetValue(id, out let position) { return durable[position] }
+            if !ephemeralById.TryGetValue(id, out let record) { return nil }
+            if record.Ordinal > evictedThrough || !record.Publication.IsCompleted { return record }
+            let _ = ephemeralById.Remove(id)
+            return nil
+        }
+    }
+
+    private func RetireEvicted(records []RecordedSessionEvent) {
+        lock stateLock {
+            for record in records {
+                if record.Ephemeral && record.Ordinal <= evictedThrough &&
+                    ephemeralById.TryGetValue(record.Id, out let indexed) && Object.ReferenceEquals(record, indexed) {
+                    let _ = ephemeralById.Remove(record.Id)
+                }
+            }
+        }
+    }
+
+    private func Prepare(emission EventEmission) Prepared {
+        if String.IsNullOrEmpty(emission.Type) || emission.Data.ValueKind != JsonValueKind.Object {
+            throw EventEmissionException("Expected a non-empty event type and object data.")
+        }
+        try {
+            if SessionEventRecordValidator.IsKnownType(emission.Type) && ContractValidation.HasDuplicateMembers(emission.Data) {
+                throw EventEmissionException("Duplicate object member in event payload.")
+            }
+            let (processed, controls) = Preprocess(emission)
+            let input = processed with { Data = stamp?.Invoke(processed) ?? processed.Data }
+            if input.Data.ValueKind != JsonValueKind.Object { throw EventEmissionException("Expected an object in event data.") }
+            let ephemeral = EventEmissionFields.Ephemeral(input.Type, input.Data, input.Ephemeral)
+            let envelope = envelopes.PrepareLive(input with { Ephemeral = ephemeral })
+            if redaction != nil {
+                envelope.Data = redaction.RedactJsonValues(envelope.Data)
+                ContractValidation.RequireWriterPayload(input.Type, envelope.Data, "data")
+            }
+            return Prepared(input, envelope, controls)
+        } catch (error ArgumentException) {
+            if error is EventEmissionException { rethrow }
+            throw EventEmissionException("Invalid event envelope or data.", error)
+        } catch (error JsonException) {
+            throw EventEmissionException("Invalid event data.", error)
+        }
+    }
+
+    private func SettleFor(idle JsonElement) EventEmission {
+        let builder = SessionRunSettledEventBuilder()
+        if idle.TryGetProperty("aborted", out let aborted) && aborted.ValueKind != JsonValueKind.Null {
+            let _ = builder.WithAborted(aborted.GetBoolean())
+        }
+        let _ = builder.WithMode(EventEmissionFields.Text(idle, "mode"))
+        return EventEmission(builder.EventType, builder.BuildRawData(), false)
+    }
+
+    internal func EmitAssistantIdleAsync(aborted bool?, token CancellationToken) Task[RecordedSessionEvent] ->
+        EmitBuilderAsync(AssistantIdleEventBuilder().WithAborted(aborted), token)
+
+    internal func EmitSessionIdleAsync(aborted bool?, mode string?, token CancellationToken) Task[RecordedSessionEvent] ->
+        EmitBuilderAsync(SessionIdleEventBuilder().WithAborted(aborted).WithMode(mode), token)
+
+    internal func EmitRunSettledAsync(aborted bool?, mode string?, cut bool?, token CancellationToken) Task[RecordedSessionEvent] ->
+        EmitBuilderAsync(SessionRunSettledEventBuilder().WithAborted(aborted).WithMode(mode).WithCut(cut), token)
+
+    internal func EmitErrorAsync(errorType string, message string, origin string?, token CancellationToken) Task[RecordedSessionEvent] ->
+        EmitBuilderAsync(SessionErrorEventBuilder(SessionErrorType(errorType), message).WithOriginatingMessageId(origin), token)
+
+    internal func EmitWarningAsync(warningType string, message string, origin string?, token CancellationToken) Task[RecordedSessionEvent] ->
+        EmitBuilderAsync(SessionWarningEventBuilder(SessionWarningType(warningType), message).WithOriginatingMessageId(origin), token)
+
+    internal func EmitInfoAsync(infoType string, message string, origin string?, token CancellationToken) Task[RecordedSessionEvent] ->
+        EmitBuilderAsync(SessionInfoEventBuilder(SessionInfoType(infoType), message).WithOriginatingMessageId(origin), token)
+
+    private func EmitBuilderAsync(builder SessionEventBuilder, token CancellationToken) Task[RecordedSessionEvent] ->
+        EmitAsync(key.Id, EventEmission(builder.EventType, builder.BuildRawData(), if builder.IsAlwaysEphemeral { true } else { nil }), token)
+
+    private func Preprocess(emission EventEmission) (EventEmission, UserMessageControls?) {
+        let user = emission.Type == "user.message"
+        let rootLifecycle = String.IsNullOrEmpty(emission.AgentId) &&
+            emission.Type is "session.start" or "session.resume" or "session.model_change"
+        if !user && !rootLifecycle { return (emission, nil) }
+        let model = if rootLifecycle { selection?.Invoke() } else { nil }
+        if emission.Type == "session.model_change" && rootLifecycle && model?.Model == nil {
+            throw EventEmissionException("Root model changes require authoritative session selection.")
+        }
+        let fields = Dictionary[string, JsonElement](StringComparer.Ordinal)
+        for property in emission.Data.EnumerateObject() { fields[property.Name] = property.Value }
+        var controls UserMessageControls? = nil
+        if user {
+            let origin = EventEmissionFields.Text(emission.Data, EventEmissionFields.OriginatingMessageId)
+            let hadCount = fields.Remove(EventEmissionFields.ContinuationCount, out let count)
+            let hadLease = fields.Remove(EventEmissionFields.ContinuationLease, out let lease)
+            let hadOrigin = fields.Remove(EventEmissionFields.OriginatingMessageId)
+            if hadCount || hadLease || hadOrigin {
+                controls = UserMessageControls(if hadCount { count.Clone() } else { default(JsonElement) },
+                    if hadLease { lease.Clone() } else { default(JsonElement) }, origin)
+            }
+        }
+        if rootLifecycle {
+            for name in []string{"selectedModel", "newModel", "previousModel", "providerId", "previousProviderId",
+                "reasoningEffort", "previousReasoningEffort", "reasoningEffortModel", "reasoningEffortManaged",
+                "reasoningSummary", "previousReasoningSummary", "verbosity", "previousVerbosity",
+                "contextTier", "contextTierManaged", "sessionWasActive"} {
+                let _ = fields.Remove(name)
+            }
+        }
+        if model != nil {
+            Set(fields, if emission.Type == "session.model_change" { "newModel" } else { "selectedModel" }, model.Model)
+            Set(fields, "providerId", model.ProviderId)
+            Set(fields, "reasoningEffortModel", model.ReasoningEffortModel)
+            Set(fields, "reasoningEffortManaged", model.ReasoningEffortManaged)
+            Set(fields, "contextTierManaged", model.ContextTierManaged)
+            Set(fields, "sessionWasActive", model.SessionWasActive)
+        }
+        return (emission with { Data = EventEmissionFields.Payload(fields) }, controls)
+    }
+
+    private func Set(fields Dictionary[string, JsonElement], name string, value string?) {
+        if value == nil { let _ = fields.Remove(name) } else { fields[name] = EventEmissionFields.StringValue(value) }
+    }
+
+    private func Set(fields Dictionary[string, JsonElement], name string, value bool?) {
+        if value == nil { let _ = fields.Remove(name) }
+        else { fields[name] = JsonElement.Parse(if value.Value { "true" } else { "false" }) }
+    }
+
+    internal func WaitForMessageAsync(messageId string, token CancellationToken) Task[RecordedSessionEvent] ->
+        completion.WaitAsync(messageId, token)
+
+    // Send admission registers the minted ID before exposing work to the queue.
+    internal func AcceptMessage(messageId string) -> completion.Accept(messageId)
+
+    internal func ModifiedAt() DateTimeOffset {
+        lock publicationLock { return modifiedAt }
+    }
+
+    internal func LastSteeringMessageId() string? {
+        lock publicationLock { return lastSteeringMessageId }
+    }
+
+    internal func TailEphemeral() []RecordedSessionEvent {
+        lock stateLock { return ephemeralEvents.ToArray() }
     }
 
     internal func Read(after string?, limit int32) []RecordedSessionEvent {
@@ -176,6 +397,7 @@ internal class SessionEventCore : IDisposable {
         RejectListenerReentry()
         lock publicationLock {
             closed = true
+            completion.Dispose()
             listeners.Clear()
             broadcast.Close()
             sequencer.Dispose()

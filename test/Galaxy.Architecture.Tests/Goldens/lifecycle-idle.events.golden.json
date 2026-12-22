@@ -1,0 +1,26 @@
+[
+  {
+    "type": "assistant.idle",
+    "data": { "aborted": false },
+    "ephemeral": true,
+    "id": "__id__",
+    "timestamp": "__id__",
+    "parentId": null
+  },
+  {
+    "type": "session.idle",
+    "data": { "aborted": false, "mode": "interactive" },
+    "ephemeral": true,
+    "id": "__id__",
+    "timestamp": "__id__",
+    "parentId": null
+  },
+  {
+    "type": "session.run_settled",
+    "data": { "aborted": false, "mode": "interactive" },
+    "ephemeral": false,
+    "id": "__id__",
+    "timestamp": "__id__",
+    "parentId": null
+  }
+]

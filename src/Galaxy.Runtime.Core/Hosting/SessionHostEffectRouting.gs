@@ -45,6 +45,7 @@ internal sealed class SessionHostEffectRouting {
         private func Build() SessionHostEffectRouting {
             let entries = Dictionary[string, SessionHostEffectRoute](StringComparer.Ordinal)
             AddFallThrough(entries, SessionHostEffectDomain.Lifecycle, LifecycleEffects.Names)
+            entries.Add("emit_event", EmitEventEffect())
             AddFallThrough(entries, SessionHostEffectDomain.SessionFs, SessionFsEffects.Names)
             AddFallThrough(entries, SessionHostEffectDomain.Mcp, McpEffects.Names)
             AddFallThrough(entries, SessionHostEffectDomain.Model, ModelEffects.Names)

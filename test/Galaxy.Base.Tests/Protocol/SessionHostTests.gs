@@ -28,7 +28,7 @@ public class SessionHostTests {
         using let session = engine.OpenSession(CancellationToken.None)
 
         CheckDomain(routes, SessionHostEffectDomain.Lifecycle,
-            "emit_event exit_plan_mode has_active_background_work managed_plugin_admission managed_plugin_retry permission_request_handler prepare_native_shutdown redeem_permission_recommendation schedule_resolve_command session_management_create session_management_close start_subagent")
+            "exit_plan_mode has_active_background_work managed_plugin_admission managed_plugin_retry permission_request_handler prepare_native_shutdown redeem_permission_recommendation schedule_resolve_command session_management_create session_management_close start_subagent")
         CheckDomain(routes, SessionHostEffectDomain.SessionFs,
             "history_list_rewind_points history_preview_rewind history_rewind session_fs_call workspace_session_diff")
         CheckDomain(routes, SessionHostEffectDomain.Mcp,
@@ -42,9 +42,29 @@ public class SessionHostTests {
         Assert.Equal(50, routes.Count)
         Assert.Null(routes.Find("execution_target"))
         Assert.Null(routes.Find("EMIT_EVENT"))
-        let error = await AssertFallThrough(() -> session.InvokeHostEffectAsync("emit_event", JsonElement.Parse("null"), CancellationToken.None))
+        Assert.Equal(SessionHostEffectDomain.Lifecycle, Assert.IsAssignableFrom[NativeEffect](routes.Find("emit_event")).Domain)
+        let error = await AssertFallThrough(() -> session.InvokeHostEffectAsync("exit_plan_mode", JsonElement.Parse("null"), CancellationToken.None))
         Assert.Equal(InterfaceStrings.Format("S02-022"), error.Message)
         await AssertFallThrough(() -> session.InvokeHostEffectAsync("unknown", JsonElement.Parse("1"), CancellationToken.None))
+    }
+
+    @Fact
+    public async func HostEmitRepairsLoneSurrogatesAndForwardingJoinsTheOriginalPublication() Task {
+        let process = RuntimeHost.Process
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "bridge")
+        let route = session.Route!!
+        using let subscription = route.Events.SubscribeRecorded()
+        let args = JsonElement.Parse("{\"sessionId\":\"bridge\",\"eventType\":\"session.info\",\"data\":{\"infoType\":\"test\",\"message\":\"\\uD800\\uD83D\\uDE00\\\\uDC00\"}}")
+        await AssertFallThrough(() -> session.InvokeHostEffectAsync("emit_event", args, CancellationToken.None, "extension"))
+        Assert.Empty(route.Events.Tail(1))
+        let _ = await session.InvokeHostEffectAsync("emit_event", args, CancellationToken.None)
+        let record = Assert.Single(route.Events.Tail(1))
+        let _ = await session.InvokeHostEffectAsync("emit_event", args, CancellationToken.None, recordedEvent: record)
+        await engine.Routes.DrainEventsAsync(route.Key).WaitAsync(watchdog)
+        Assert.Same(record, await subscription.Reader.ReadAsync().AsTask().WaitAsync(watchdog))
+        Assert.False(subscription.Reader.TryRead(out _))
+        Assert.Equal("�😀\\uDC00", record.Snapshot().Data.GetProperty("message").GetString())
     }
 
     @Fact

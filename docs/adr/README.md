@@ -86,6 +86,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0065](0065-session-routing-and-lock-ownership.md) | Session Routing and Lock Ownership | Accepted | 2026-12-20 |
 | [0066](0066-canonical-provider-conversation.md) | Canonical provider conversation and replay boundaries | Accepted | 2026-12-20 |
 | [0067](0067-engine-network-admission-and-fetch.md) | Engine network admission and shared fetch | Accepted | 2026-12-20 |
+| [0068](0068-session-event-recording-and-publication.md) | Session Event Recording and Publication | Accepted | 2026-12-20 |
 
 ## Template
 

@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
 import Galaxy.Base.Protocol
+import Galaxy.Runtime.Core.Events
 import System
 import System.Runtime.ExceptionServices
 import System.Text.Json
@@ -77,9 +78,10 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     }
 
     internal func InvokeHostEffectAsync(effect string, args JsonElement, token CancellationToken,
-                                        callerExtensionId string? = nil) Task[CallbackReply] ->
+                                        callerExtensionId string? = nil,
+                                        recordedEvent RecordedSessionEvent? = nil) Task[CallbackReply] ->
         Engine.InvokeWorkAsync[CallbackReply](() -> Engine.Process.SessionHost.InvokeAsync(this,
-            SessionHostEffectRequest(PublicId, effect, args, callerExtensionId), token))
+            SessionHostEffectRequest(PublicId, effect, args, callerExtensionId, recordedEvent), token))
 
     internal func TouchActivityLocked() {
         Volatile.Write(ref lastActivity, Engine.Clock.GetTimestamp())
@@ -109,6 +111,9 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     }
 
     public func DisposeAsync() ValueTask -> DisposeAsync(TimeProvider.System)
+
+    // Completes only after admitted work and publication have drained and the route is removed.
+    internal prop CloseCompletion Task -> disposal
 
     internal func DisposeAsync(clock TimeProvider) ValueTask -> DisposeAsync(TimeSpan.FromSeconds(30), clock)
 
@@ -234,8 +239,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
 
     private func BeginClose(trackClose Action[Task]? = nil) {
         trackClose?.Invoke(disposal)
-        if Interlocked.Exchange(ref closing, 1) != 0 {
-            return
+        lock Engine.SessionGate {
+            if Interlocked.Exchange(ref closing, 1) != 0 { return }
         }
         let _ = registration.Unregister()
         let completion = Tasks.RequestDisposal()
@@ -253,6 +258,10 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private async func FinishCloseAsync(route SessionRoute, completion Task) Task {
         await completion.ConfigureAwait(false)
         await route.Lifetime.RetireWhenIdleAsync(CancellationToken.None).ConfigureAwait(false)
-        Engine.Routes.CompleteDisposal(route.Key)
+        try {
+            await route.Events.DrainAsync().ConfigureAwait(false)
+        } finally {
+            Engine.Routes.CompleteDisposal(route.Key)
+        }
     }
 }

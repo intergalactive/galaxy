@@ -65,8 +65,17 @@ public class FetchTests {
         Assert.NotEqual(live.Id, independent.Id)
         connection.Dispose()
         await connection.CloseCompletion
+        using let reusedPending = provider.Reserve("late", other)
+        using let reusedLive = provider.Reserve("live", other)
         Assert.True(reserved.Token.IsCancellationRequested)
         Assert.False(independent.Token.IsCancellationRequested)
+        let before = written.Length
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() ->
+            provider.OpenAsync(url, HttpMethod.Get, []FetchHeader{}, nil, CancellationToken.None, reserved))
+        Assert.Equal(before, written.Length)
+        await fetch.CancelAsync(reserved.Id)
+        Assert.False(reusedPending.Token.IsCancellationRequested)
+        Assert.False(reusedLive.Token.IsCancellationRequested)
         let failure = await Assert.ThrowsAnyAsync[OperationCanceledException](() ->
             response.ReadAsync(([1]uint8).AsMemory(), CancellationToken.None).AsTask())
         Assert.Equal("Request was aborted.", failure.Message)
@@ -76,6 +85,7 @@ public class FetchTests {
     @InlineData(200, "Application/Json; charset=utf-8", "{\"ok\":true}", "{\"ok\":true}", nil)
     @InlineData(429, "application/json", "{\"error\":{\"message\":\"busy\"}}", nil, "rate_limit")
     @InlineData(200, "text/event-stream", "data: {\"error\":{\"message\":\"late\"}}\n\n", nil, "api_error")
+    @InlineData(200, "text/event-stream", " {\n  \"error\": {\"message\":\"late\"}\n}", nil, "api_error")
     public async func ProviderSeparatesBufferedCompletionAndWireErrors(status int32, contentType string, body string,
                                                                        completion string?, category string?) Task {
         using let written = MemoryStream()

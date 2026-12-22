@@ -17,6 +17,11 @@ without duplicating HTTP behavior.
   successful JSON response to buffered completion and a non-success response
   to the existing bounded body reader. Reducers decide whether a stream has
   enough semantic evidence to finalize and pass that evidence to the parser.
+- Limit each UTF-8 SSE line to 1 MiB and each accumulated event payload to
+  4 MiB including join newlines. The event limit also bounds multiline
+  unframed diagnostics. These parser limits are separate from the HTTP
+  response-wide limit and report line versus event overflow. See
+  [#323](https://github.com/intergalactive/galaxy/issues/323).
 - Carry an explicit TLS close signal. `HttpClient` cannot vouch for TLS
   shutdown, so its signal remains unknown and Responses needs a terminal
   event when otherwise depending on EOF for finalization. See
@@ -29,7 +34,8 @@ without duplicating HTTP behavior.
   before capping. A server hint prefers milliseconds over seconds or an
   HTTP date; optional jitter adds up to 20%. Do not retry on a hint beyond
   the cap or a delay outside the remaining budget. A zero-delay rate limit
-  has a one-second minimum.
+  has a one-second minimum. Reject hints beyond the timer's range, even if
+  the configured cap and budget would allow them.
 - Assign numeric transport IDs independently of provider-visible request
   IDs. Hosts reserve an ID and optional cancellation alias before dispatch.
   Keep the registration through body consumption. Explicit cancellation

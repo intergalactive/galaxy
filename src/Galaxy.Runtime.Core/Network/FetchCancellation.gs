@@ -25,6 +25,7 @@ internal sealed class FetchCancellation {
             let registration = Registration(this, key, cancellationId, ownerToken, run)
             requests.Add(key, registration)
             if cancellationId != nil { aliases.Add(cancellationId, registration) }
+            registration.TrackCancellation()
             return registration
         }
     }
@@ -41,9 +42,10 @@ internal sealed class FetchCancellation {
         return request?.CancelAsync() ?? Task.CompletedTask
     }
 
-    private func Remove(id int64, cancellationId string?) {
+    private func Remove(registration Registration, cancellationId string?) {
         lock gate {
-            let _ = requests.Remove(id)
+            if !requests.TryGetValue(registration.Id, out let current) || current != registration { return }
+            let _ = requests.Remove(registration.Id)
             if cancellationId != nil { let _ = aliases.Remove(cancellationId) }
         }
     }
@@ -55,6 +57,7 @@ internal sealed class FetchCancellation {
         private let gate object = Object()
         private let source CancellationTokenSource
         private let run CancellationTokenSource?
+        private var retirement CancellationTokenRegistration
         private var cancelling Task? = nil
         private var released bool = false
         private var dispatched int32
@@ -74,6 +77,10 @@ internal sealed class FetchCancellation {
                 throw InvalidOperationException("The HTTP request registration cannot be dispatched.")
             }
             lock gate { ObjectDisposedException.ThrowIf(released, this) }
+        }
+
+        internal func TrackCancellation() {
+            retirement = Token.UnsafeRegister(_ -> owner.Remove(this, alias), nil)
         }
 
         internal func CancelAsync() Task {
@@ -101,7 +108,8 @@ internal sealed class FetchCancellation {
             lock gate {
                 if released { return }
                 released = true
-                owner.Remove(Id, alias)
+                let _ = retirement.Unregister()
+                owner.Remove(this, alias)
                 if cancelling == nil { source.Dispose() }
             }
         }

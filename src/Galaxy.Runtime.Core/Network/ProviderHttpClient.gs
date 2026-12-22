@@ -178,8 +178,11 @@ internal sealed class ProviderHttpResponse : IDisposable {
             let sanitized = HttpIOException(error.HttpRequestError, failure.Message, nil)
             sanitized.Data[typeof(TransportFailure)] = failure
             throw sanitized
-        } catch (IOException) {
-            throw IOException("Provider HTTP body read failed.")
+        } catch (error IOException) {
+            let failure = ProviderHttpClient.ClassifyHttp(error, HttpRequestError.Unknown, "Provider HTTP body read failed.")
+            let sanitized = IOException(failure.Message)
+            sanitized.Data[typeof(TransportFailure)] = failure
+            throw sanitized
         } catch (error OperationCanceledException) {
             throw OperationCanceledException(TransportFailure.Classify("", cancelled: true).Message, error.CancellationToken)
         } catch (TimeoutException) {
@@ -198,15 +201,32 @@ internal sealed class ProviderHttpResponse : IDisposable {
         return DecodeErrorBody(body.GetBuffer(), int32(body.Length))
     }
 
+    internal async func ReadWireErrorAsync(cancellation CancellationToken) Task[WireError] {
+        var body string? = nil
+        try {
+            let pending = ReadErrorBodyAsync(cancellation)
+            body = await pending.ConfigureAwait(false)
+        } catch (IOException) { }
+          catch (HttpRequestException) { }
+          catch (TimeoutException) { }
+          catch (ProviderHttpConfigurationException) { }
+        cancellation.ThrowIfCancellationRequested()
+        return WireError(Status, Headers, body)
+    }
+
     internal async func ReadWireAsync(parser SseParser, onEvent Func[SseEvent, ValueTask],
                                       cancellation CancellationToken) Task[ProviderWireRead] {
         let successful = Status >= 200 && Status < 300
         let contentType = if Headers.TryGetValue("content-type", out let field) { field[0] } else { nil }
-        if !successful || ResponseMetadata.IsBufferedCompletion(Status, contentType) {
+        if !successful {
+            let pending = ReadWireErrorAsync(cancellation)
+            let error = await pending.ConfigureAwait(false)
+            return ProviderWireRead(nil, error, SseCloseNotify.Unknown)
+        }
+        if ResponseMetadata.IsBufferedCompletion(Status, contentType) {
             let pending = ReadErrorBodyAsync(cancellation)
             let body = await pending.ConfigureAwait(false)
-            return if successful { ProviderWireRead(body, nil, SseCloseNotify.Unknown) }
-                else { ProviderWireRead(nil, WireError(Status, Headers, body), SseCloseNotify.Unknown) }
+            return ProviderWireRead(body, nil, SseCloseNotify.Unknown)
         }
         let bytes = [8192]uint8
         while !parser.IsStopped {

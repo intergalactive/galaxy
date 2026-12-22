@@ -35,9 +35,8 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             let pendingResponse = attempt.OpenAsync(httpToken)
             using let response = await pendingResponse.ConfigureAwait(false)
             if response.Status < 200 || response.Status >= 300 {
-                let pendingBody = response.ReadErrorBodyAsync(httpToken)
-                let body = await pendingBody.ConfigureAwait(false)
-                let error = WireError(response.Status, response.Headers, body)
+                let pendingError = response.ReadWireErrorAsync(httpToken)
+                let error = await pendingError.ConfigureAwait(false)
                 let status = response.Status.ToString(CultureInfo.InvariantCulture)
                 let payload = JsonElement.Parse("{\"status\":$status}")
                 return ModelAttemptResult(AttemptOutcome.ApiError(error.Category, payload, nil, nil, false, false, false,
@@ -47,6 +46,8 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             let result = await pendingResult.ConfigureAwait(false)
             return result
         } catch (error ProviderHttpConfigurationException) {
+            return Failure(context, TransportFailure.Classify(error.Message, configuration: true))
+        } catch (error SseLimitException) {
             return Failure(context, TransportFailure.Classify(error.Message, configuration: true))
         } catch (error HttpRequestException) {
             return NetworkFailure(context, error, "Provider HTTP request failed.")

@@ -30,6 +30,10 @@ public class WireTransportTests {
 
     @Theory
     @InlineData("{\"error\":{\"message\":\"failed\"}}")
+    @InlineData(" \t{\"error\":{\"message\":\"failed\"}}")
+    @InlineData(" \t{\"error\":{\"message\":\"failed\"}}\r\n")
+    @InlineData(" {\n  \"error\": {\"message\": \"escaped \\\" } [\"}\n}\n")
+    @InlineData("{\n  \"error\": {\"message\": \"failed\"}\n}")
     @InlineData("data: {\"error\":{\"message\":\"failed\"},\"choices\":[{\"finish_reason\":\"error\"}]}\n\n")
     public func MidStreamErrorEndsTheStream(frame string) {
         using let parser = SseParser()
@@ -37,6 +41,25 @@ public class WireTransportTests {
         let error = if events.Count == 0 { parser.EndInput()!! } else { Assert.Single(events) }
         Assert.Equal(SseEventKind.ApiError, error.Kind)
         Assert.True(parser.IsStopped)
+    }
+
+    @Theory
+    @InlineData("xxxxxxxxx", 8, 24, SseLimit.Line)
+    @InlineData("data: é\ndata: é\n", 9, 4, SseLimit.Event)
+    @InlineData("{\n  \"error\":\n  {}\n}", 16, 12, SseLimit.Event)
+    public func LimitsRejectBeforeUnterminatedBuffersGrow(input string, lineBytes int32, eventBytes int32, limit SseLimit) {
+        using let parser = SseParser(lineBytes, eventBytes)
+        let bytes = Encoding.UTF8.GetBytes(input)
+        let failure = Assert.Throws[SseLimitException](() -> { let _ = parser.Push(bytes) })
+        Assert.Equal(limit, failure.Limit)
+        Assert.True(parser.IsStopped)
+    }
+
+    @Fact
+    public func ExactLimitsAcceptUtf8PayloadWithoutTrimmingSseFields() {
+        using let parser = SseParser(8, 5)
+        let result = parser.Push(Encoding.UTF8.GetBytes(" data:x\ndata: é\ndata: é\n\n"))
+        Assert.Equal("é\né", Assert.Single(result).Data)
     }
 
     @Theory
@@ -140,6 +163,18 @@ public class WireTransportTests {
         Assert.Equal[TimeSpan?](cap, RetryDelay.RetryAfter(nil, "4", 503, clock, cap, cap, 1))
         Assert.Null(RetryDelay.RetryAfter(nil, "5", 503, clock, cap, TimeSpan.FromSeconds(6)))
         Assert.Null(RetryDelay.RetryAfter(nil, date, 503, clock, cap, TimeSpan.FromSeconds(2)))
+    }
+
+    @Theory
+    @InlineData("4294967.294", 0.0, true)
+    @InlineData("4294967.295", 0.0, false)
+    @InlineData("4320000", 0.0, false)
+    @InlineData("4000000", 1.0, false)
+    public func RetryAfterHonorsSchedulerRange(seconds string, sample float64, accepted bool) {
+        let clock = ManualTimeProvider()
+        let cap = TimeSpan.FromDays(60)
+        let delay = RetryDelay.RetryAfter(nil, seconds, 503, clock, cap, cap, sample)
+        Assert.Equal(accepted, delay.HasValue)
     }
 
     @Theory

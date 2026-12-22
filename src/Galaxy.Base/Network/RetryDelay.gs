@@ -8,12 +8,14 @@ import System.Threading.Tasks
 
 public shared class RetryDelay {
     public const MinimumZeroRateLimitSeconds int32 = 1
+    private let schedulerMaximum TimeSpan = TimeSpan.FromMilliseconds(uint32.MaxValue - 1U)
 
     public func Exponential(attempt int32, initial TimeSpan, cap TimeSpan, sample float64) TimeSpan {
         if attempt < 0 || initial < TimeSpan.Zero || cap < TimeSpan.Zero { throw ArgumentOutOfRangeException() }
         CheckSample(sample)
         if initial == TimeSpan.Zero { return TimeSpan.Zero }
-        return Capped(initial.Ticks * Math.Pow(2, attempt) * (8 + 4 * sample) / 10, cap)
+        let safeCap = if cap < schedulerMaximum { cap } else { schedulerMaximum }
+        return Capped(initial.Ticks * Math.Pow(2, attempt) * (8 + 4 * sample) / 10, safeCap)
     }
 
     public func SleepAsync(delay TimeSpan, clock TimeProvider, token CancellationToken) Task ->
@@ -32,9 +34,9 @@ public shared class RetryDelay {
             ticks = Math.Max(0, (condition.Date.Value - clock.GetUtcNow()).Ticks)
         } else { return nil }
         if ticks == 0 && status == 429 { ticks = MinimumZeroRateLimitSeconds * TimeSpan.TicksPerSecond }
-        if ticks > maximum.Ticks || ticks > budget.Ticks { return nil }
+        if ticks > maximum.Ticks || ticks > budget.Ticks || ticks > schedulerMaximum.Ticks { return nil }
         let delay = Capped(ticks * (1 + 0.2 * sample), maximum)
-        return if delay > budget { nil } else { delay }
+        return if delay > budget || delay > schedulerMaximum { nil } else { delay }
     }
 
     private func Number(text string?, out value float64) bool ->

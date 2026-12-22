@@ -18,8 +18,8 @@ public class EventEnvelopeTests {
         let expected = []string{
             "abort", "assistant.message", "assistant.reasoning", "assistant.turn_end", "assistant.turn_start",
             "hook.end", "hook.start", "session.binary_asset", "session.compaction_complete", "session.compaction_start",
-            "session.context_cleared", "session.error", "session.info", "session.model_change", "session.truncation",
-            "session.warning", "skill.context_delivered", "skill.context_delivered_ref", "skill.invoked",
+            "session.context_cleared", "session.error", "session.info", "session.model_change", "session.permission_recovery",
+            "session.truncation", "session.warning", "skill.context_delivered", "skill.context_delivered_ref", "skill.invoked",
             "skill.invoked_ref", "subagent.completed", "subagent.configured", "subagent.deselected", "subagent.failed",
             "subagent.selected", "subagent.started", "system.message", "tool.execution_complete",
             "tool.execution_start", "user.message"

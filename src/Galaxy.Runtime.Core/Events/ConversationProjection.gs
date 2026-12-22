@@ -70,7 +70,8 @@ internal class ConversationReducer {
             return state
         }
 
-        internal func Apply(state ConversationProjection, envelope SessionEventEnvelope) ConversationProjection {
+        internal func Apply(state ConversationProjection, envelope SessionEventEnvelope,
+                            rejectRenderedAttachments bool = false) ConversationProjection {
             if envelope.Ephemeral == true { return state }
             let data = envelope.Data
             if envelope.Type == "session.binary_asset" {
@@ -99,7 +100,7 @@ internal class ConversationReducer {
                     ProjectionField.Text(data, "reasoningEffort"), ProjectionField.Text(data, "reasoningEffortModel"),
                     ProjectionField.Flag(data, "reasoningEffortManaged"), ProjectionField.Text(data, "reasoningSummary"),
                     ProjectionField.Get(data, "contextTier"), ProjectionField.Flag(data, "contextTierManaged")) }
-                case "user.message": User(state, data)
+                case "user.message": User(state, data, rejectRenderedAttachments)
                 case "system.message": SystemContext(state, data)
                 case "assistant.turn_start":
                     if let id = ProjectionField.Text(data, "turnId") { state with { TurnOutput = ConversationTurnOutput(id) } }
@@ -111,7 +112,7 @@ internal class ConversationReducer {
             }
         }
 
-        private func User(state ConversationProjection, data JsonElement) ConversationProjection {
+        private func User(state ConversationProjection, data JsonElement, rejectRenderedAttachments bool) ConversationProjection {
             guard let display = ProjectionField.Text(data, "content") else { return state }
             let text = ProjectionField.Text(data, "transformedContent") ?? display
             let source = ProjectionField.Text(data, "source") ?? ""
@@ -126,7 +127,7 @@ internal class ConversationReducer {
                 ResponsesReasoningBaseline(model, ProjectionField.Text(reasoning, "initialEffort") ?? "",
                     ProjectionField.Text(reasoning, "effort") ?? "")
             } else { nil }
-            let message = CanonicalMessage(MessageRole.User, ConversationAttachments.Compose(state.BinaryAssets, data, text),
+            let message = CanonicalMessage(MessageRole.User, ConversationAttachments.Compose(state.BinaryAssets, data, text, rejectRenderedAttachments),
                 ResponsesReasoning: baseline, Source: attribution)
             let entry = OriginalUserMessage(display, ProjectionField.Text(data, "messageId"), if source == "" { nil } else { source })
             let original = !string.IsNullOrWhiteSpace(display) && (IsHumanSource(source) ||

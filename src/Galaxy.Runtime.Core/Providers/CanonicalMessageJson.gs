@@ -23,7 +23,7 @@ internal class CanonicalMessageJson {
             }
             let reasoning = if let envelope = ReadObject(value, "reasoningBlocks") {
                 ReasoningEnvelope(ReadRequiredString(envelope, "provider"),
-                    ReadArray(envelope, "blocks") ?? throw JsonException("Reasoning envelope requires blocks."),
+                    ReadArray(envelope, "blocks") ?? Array.Empty[JsonElement](),
                     ReadArray(envelope, "orderedBlocks"), envelope.Clone())
             } else { nil }
             let serverTools = if let envelope = ReadObject(value, "serverTools") {

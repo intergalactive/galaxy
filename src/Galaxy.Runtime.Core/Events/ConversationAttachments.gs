@@ -16,22 +16,8 @@ internal class ConversationAttachments {
             "github_snippets", "", "session_references"
         }
 
-        internal func RequireUnrenderedPrompt(tag string, data JsonElement) {
-            if tag != "user.message" { return }
-            let prompt = ProjectionField.Text(data, "transformedContent")
-            if prompt == nil { return }
-            let start = prompt.IndexOf("<tagged_files>", StringComparison.Ordinal)
-            if start < 0 || prompt.IndexOf("</tagged_files>", start + "<tagged_files>".Length, StringComparison.Ordinal) < 0 { return }
-            let attachments = ProjectionField.Member(data, "attachments")
-            if attachments.ValueKind != JsonValueKind.Array { return }
-            for attachment in attachments.EnumerateArray() {
-                if (Field(attachment, "type") is "file" or "directory") && Field(attachment, "taggedFilesEntry") != "" {
-                    throw EventEmissionException("transformedContent must not contain a tagged-files block when attachments hold frozen lines.")
-                }
-            }
-        }
-
-        internal func Compose(assets IReadOnlyDictionary[string, JsonElement], data JsonElement, prompt string) MessageContent {
+        internal func Compose(assets IReadOnlyDictionary[string, JsonElement], data JsonElement, prompt string,
+                              rejectRenderedAttachments bool) MessageContent {
             let attachments = ProjectionField.Items(data, "attachments")
             if attachments.Count == 0 { return TextContent(prompt) }
             let fallbacks = StringSet(data, "nativeDocumentPathFallbackPaths")
@@ -85,12 +71,34 @@ internal class ConversationAttachments {
                 let tag = Tags[i]
                 blocks.Add(if tag == "" { body } else { "<$tag>\n$body\n</$tag>" })
             }
-            let text = if blocks.Count == 0 { prompt } else {
-                prompt + (if prompt == "" { "\n\n" } else { "\n\n\n\n" }) + string.Join("\n\n", blocks)
+            let rendered = string.Join("\n\n", blocks)
+            let baseText = if lines[0].Count > 0 {
+                UnrenderedPrompt(prompt, rendered, blocks[0], rejectRenderedAttachments)
+            } else { prompt }
+            let text = if blocks.Count == 0 { baseText } else {
+                baseText + (if baseText == "" { "\n\n" } else { "\n\n\n\n" }) + rendered
             }
             if parts.Count == 0 { return TextContent(text) }
             parts.Insert(0, TextPart(text))
             return PartsContent(parts.ToImmutable())
+        }
+
+        private func UnrenderedPrompt(prompt string, rendered string, tagged string, rejectRenderedAttachments bool) string {
+            // Match only the block derived from these attachments, as a standalone suffix.
+            let start = RenderedSuffix(prompt, rendered) ?? RenderedSuffix(prompt, tagged)
+            if start == nil { return prompt }
+            if rejectRenderedAttachments {
+                throw EventEmissionException("Effective prompt must not already end with its rendered tagged-files block.")
+            }
+            let prefix = prompt.Substring(0, start)
+            if prefix.EndsWith("\n\n\n\n", StringComparison.Ordinal) { return prefix.Substring(0, prefix.Length - 4) }
+            return prefix.TrimEnd('\r', '\n')
+        }
+
+        private func RenderedSuffix(prompt string, block string) int32? {
+            if !prompt.EndsWith(block, StringComparison.Ordinal) { return nil }
+            let start = prompt.Length - block.Length
+            return if start == 0 || prompt[start - 1] == '\n' { start } else { nil }
         }
 
         private func AddGithub(lines List[List[string]], attachment JsonElement) {

@@ -170,7 +170,7 @@ internal class SessionEventCore : IDisposable {
     }
 
     private func Project(state ConversationProjection, prepared Prepared) ConversationProjection {
-        try { return ConversationReducer.Apply(state, prepared.Envelope) }
+        try { return ConversationReducer.Apply(state, prepared.Envelope, rejectRenderedAttachments: true) }
         catch (error JsonException) { throw EventEmissionException("Cannot project event data.", error) }
         catch (error InvalidOperationException) { throw EventEmissionException("Cannot project event data.", error) }
     }

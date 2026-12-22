@@ -18,7 +18,7 @@ public class EventEnvelopeWriter {
             "system.message", "user.message", "assistant.message", "tool.execution_start",
             "tool.execution_complete", "skill.invoked", "skill.invoked_ref",
             "skill.context_delivered", "skill.context_delivered_ref", "hook.start", "hook.end",
-            "session.binary_asset", "subagent.selected", "subagent.deselected", "subagent.started",
+            "session.binary_asset", "session.permission_recovery", "subagent.selected", "subagent.deselected", "subagent.started",
             "subagent.configured", "subagent.completed", "subagent.failed", "session.info",
             "session.warning", "session.error", "assistant.reasoning", "session.model_change",
             "session.truncation", "assistant.turn_start", "assistant.turn_end",
@@ -103,7 +103,6 @@ public class EventEnvelopeWriter {
 
     private func BuildEnvelope(tag string, data JsonElement, id string?, ephemeral bool?, agentId string?) SessionEventEnvelope {
         ContractValidation.RequireWriterPayload(tag, data, "data")
-        ConversationAttachments.RequireUnrenderedPrompt(tag, data)
         let eventId = id ?? Guid.NewGuid().ToString("D")
         if id != nil && (!Guid.TryParseExact(eventId, "D", out let uuid) || uuid.ToString("D") != eventId ||
                          eventId[14] != '4' || !"89ab".Contains(eventId[19])) {
@@ -135,7 +134,6 @@ public class EventEnvelopeWriter {
         if occurrence == nil { return event }
         // Both admitted originals and copies expose mutable properties.
         ContractValidation.RequireWriterPayload(event.Type, event.Data, "event")
-        ConversationAttachments.RequireUnrenderedPrompt(event.Type, event.Data)
         let parent = occurrence.Parent?.Id
         if event.Type == "system.message" {
             let digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(event.Data.GetRawText())))

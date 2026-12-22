@@ -22,18 +22,21 @@ belong to the same event, but serve different readers.
   records are not exposed through public classification. System/developer
   slots, original instructions, and human approval evidence are separate from
   chat. Child events cannot change root chat; asset and permission-recovery
-  observations may update shared state.
+  observations may update shared state and retain their durability across a
+  child-to-root bridge.
 - Writers put only prompt text in `transformedContent`. They persist each
   rendered tagged-file line on its attachment and record native document
-  negotiation separately. Writers reject a pre-rendered tagged-files block
-  alongside frozen lines. The reducer appends attachment blocks once and
-  never reads a path. When no frozen information exists, only a recorded
-  path is available as fallback.
+  negotiation separately. Live projection rejects an exact, standalone
+  attachment suffix derived from the effective prompt's structured
+  attachments; replay replaces that suffix with its own rendered block.
+  Inline markup remains prompt text. The reducer never reads a path. When
+  no frozen information exists, only a recorded path is available as fallback.
 - Persist arguments as JSON values for function calls and strings for custom
   calls. Interrupted replies never project tool calls; their trailing
   whitespace is distinct from the main text. Keep provider reasoning
   envelopes intact in canonical history, not in public model-independent
-  fields.
+  fields. An envelope without `blocks` has an empty parsed block list,
+  while its original representation remains unchanged.
 
 ## Alternatives and consequences
 

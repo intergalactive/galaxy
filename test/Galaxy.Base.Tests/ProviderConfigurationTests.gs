@@ -149,6 +149,7 @@ public class ProviderConfigurationTests {
             "configured-api-key-canary", "configured-google-key-canary", "configured-aws-token-canary"}
         let headers = Dictionary[string, string]()
         headers.Add("aUtHoRiZaTiOn", "Bearer " + headerSecrets[0])
+        headers.Add("Authorization", " ")
         headers.Add("X-Api-Key", headerSecrets[1])
         headers.Add("API-Key", headerSecrets[2])
         headers.Add("X-Goog-Api-Key", headerSecrets[3])
@@ -174,8 +175,10 @@ public class ProviderConfigurationTests {
         Assert.DoesNotContain(canary, payload)
         Assert.DoesNotContain(token, payload)
         Assert.Contains("echo: ****** ****** ****** ****** ****** ****** ******", payload)
+        logger.Write(RuntimeLogLevel.Info, "provider", "ordinary log text keeps its spaces")
         await logger.StopStderrAsync().WaitAsync(TimeSpan.FromSeconds(15))
         let stderrText = stderr.ToString()
+        Assert.Contains("ordinary log text keeps its spaces", stderrText)
         Assert.DoesNotContain(canary, stderrText)
         Assert.DoesNotContain(token, stderrText)
         for secret in headerSecrets {

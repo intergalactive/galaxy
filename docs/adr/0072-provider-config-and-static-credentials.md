@@ -44,6 +44,8 @@ provider or wire protocol is unavailable.
 - Treat whitespace-only static credential values as missing. A partial set of
   explicit limits suppresses the unknown-model warning; each supplied limit
   is still checked independently as a positive signed 64-bit integer.
+- Do not register blank credential values for redaction, including values
+  supplied through authentication headers.
 - Reject enabled thread mode, slot affinity, and request caps until their
   behavior can be enforced. The schema can describe them before then.
 

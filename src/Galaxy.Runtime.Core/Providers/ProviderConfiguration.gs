@@ -52,7 +52,7 @@ internal sealed class ProviderConfiguration : IDisposable {
         private let leases List[IDisposable] = List[IDisposable]()
 
         internal func Register(value string?) {
-            if !string.IsNullOrEmpty(value) { leases.Add(redaction.Register(value)) }
+            if !string.IsNullOrWhiteSpace(value) { leases.Add(redaction.Register(value)) }
         }
 
         internal func RegisterHeader(name string, value string?) {

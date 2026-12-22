@@ -145,6 +145,7 @@ public class EventLintTests {
         using let fixture = SchemaFixture()
         let file = Path.Combine(fixture.Dir, "session-events.schema.json")
         let root = JsonNode.Parse(File.ReadAllText(file))!!
+        let _ = root.AsObject().Remove("events")
         let definitions = root["definitions"]!!
         root["$$ref"] = JsonValue.Create("#/definitions/OpaqueRoot")
         definitions["OpaqueRoot"] = JsonNode.Parse("{\"x-raw-json\":true," +

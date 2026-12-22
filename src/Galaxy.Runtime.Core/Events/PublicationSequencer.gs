@@ -13,6 +13,8 @@ internal class RecordedSessionEvent(key RegistryKey, ordinal int64, envelope Ses
     internal let Key RegistryKey = key
     internal let Ordinal int64 = ordinal
     internal prop Id string -> envelope.Id
+    internal prop Type string -> envelope.Type
+    internal prop AgentId string? -> envelope.AgentId
     internal prop Ephemeral bool -> envelope.Ephemeral == true
     internal func Snapshot() SessionEventEnvelope -> envelope.CopyForRecord(envelope.Type, envelope.Data)
     internal let Publication Task = ticket.Completion.Task
@@ -50,7 +52,6 @@ internal class PublicationSequencer(
     clock TimeProvider, isRegistered Func[bool], publisher RecordedEventPublisher,
     queueWarning Action[int32]? = nil, reportFault Action[Exception]? = nil,
     workerScope OwnedTaskScope? = nil) : IDisposable {
-    internal const PendingLimit int32 = 4096
     private const QueueWarningThreshold int32 = 1024
     private const EphemeralIdLimit int32 = 4096
     private let gate object = Object()
@@ -69,13 +70,16 @@ internal class PublicationSequencer(
     private var activeWriter IDurableEventWriter?
     private var writerOpened bool
 
-    internal func Subscribe() EventSubscription -> subscribers.Subscribe()
+    internal func Subscribe(after int64 = 0, filter EventFilter? = nil) EventSubscription ->
+        subscribers.Subscribe(after, filter)
 
     internal func Reserve() PublicationTicket {
         let ticket = PublicationTicket(this)
         lock gate {
             if closed { throw ObjectDisposedException(nameof(PublicationSequencer)) }
-            if pending.Count >= PendingLimit { throw InvalidOperationException("Event publication reservation limit reached.") }
+            if pending.Count >= EventCoreLimits.PendingPublications {
+                throw InvalidOperationException("Event publication reservation limit reached.")
+            }
             if worker == nil { worker = StartWorker() }
             pending.Enqueue(ticket)
             last = ticket

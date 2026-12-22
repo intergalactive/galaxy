@@ -125,10 +125,12 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         ProviderHttpClient(this, captureProviderProxy(), trust.Fingerprint, readEnvironment)
 
     internal func CreateProviderTurn(config ProviderConfiguration, selectionId string, behaviorId string,
-                                    sessionModelId string, createConverter Func[string, IProviderConverter?]) ProviderTurn {
+                                    sessionModelId string, maxOutputTokens float64?,
+                                    createConverter Func[string, IProviderConverter?]) ProviderTurn {
         let route = ProviderPlanning.Route(config.Binding)
         let converter = route.RequireConverter(createConverter)
-        return ProviderTurn(route, config.PlanModel(selectionId, behaviorId, sessionModelId), converter, CreateProviderClient())
+        return ProviderTurn(route, config.PlanModel(selectionId, behaviorId, sessionModelId),
+            ProviderPlanning.OutputTokenLimit(maxOutputTokens), converter, CreateProviderClient())
     }
 
     internal async func SendAsync(request FetchRequest, cancellation CancellationToken) Task[FetchResponse] {

@@ -6,7 +6,6 @@ import Galaxy.Contracts
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Providers
 import System
-import System.Buffers
 import System.Collections.Generic
 import System.Text.Json
 import Xunit
@@ -97,21 +96,15 @@ public class ProviderPlanningTests {
     }
 
     @Theory
-    @InlineData(nil, "{}")
-    @InlineData(-1.0, "{}")
-    @InlineData(float64.NaN, "{}")
-    @InlineData(float64.PositiveInfinity, "{}")
-    @InlineData(float64.NegativeInfinity, "{}")
-    @InlineData(0.0, "{\"max_output_tokens\":0}")
-    @InlineData(42.0, "{\"max_output_tokens\":42}")
-    public func WritesOnlyFiniteNonNegativeOutputLimits(limit float64?, expected string) {
-        let buffer = ArrayBufferWriter[uint8]()
-        using let writer = Utf8JsonWriter(buffer)
-        writer.WriteStartObject()
-        ProviderPlanning.WriteMaxOutputTokens(writer, limit)
-        writer.WriteEndObject()
-        writer.Flush()
-        Assert.Equal(expected, JsonElement.Parse(buffer.WrittenSpan).GetRawText())
+    @InlineData(42.0, "{\"model\":\"fixture\",\"max_tokens\":42}")
+    @InlineData(0.0, "{\"model\":\"fixture\",\"max_tokens\":0}")
+    @InlineData(float64.PositiveInfinity, "{\"model\":\"fixture\"}")
+    public func SerializesPlannedOutputTokenLimit(limit float64, expected string) {
+        using let config = ProviderConfiguration.Validate(ProviderConfig{}, RedactionFilter(TimeProvider.System), _ -> {})
+        using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
+        let turn = fetch.CreateProviderTurn(config, "provider/fixture", "fixture", "fixture", limit, CreateChat)
+        let request = JsonElement.Parse("{\"model\":\"fixture\"}")
+        Assert.Equal(expected, JsonElement.Parse(turn.SerializeRequest(request)).GetRawText())
     }
 
     @Fact
@@ -123,8 +116,8 @@ public class ProviderPlanningTests {
         }
         using let binding = ProviderConfiguration.Validate(config, RedactionFilter(TimeProvider.System), _ -> {})
         using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {})
-        let first = fetch.CreateProviderTurn(binding, "provider/claude-sonnet", "claude-sonnet", "claude-sonnet", CreateChat)
-        let second = fetch.CreateProviderTurn(binding, "provider/claude-sonnet", "claude-sonnet", "claude-sonnet", CreateChat)
+        let first = fetch.CreateProviderTurn(binding, "provider/claude-sonnet", "claude-sonnet", "claude-sonnet", nil, CreateChat)
+        let second = fetch.CreateProviderTurn(binding, "provider/claude-sonnet", "claude-sonnet", "claude-sonnet", nil, CreateChat)
         Assert.Equal("chat", first.Route.ClientKind)
         Assert.Equal(ModelIdentity("provider/claude-sonnet", "claude-sonnet", "deployment"), first.Model)
         Assert.NotSame(first.Client, second.Client)

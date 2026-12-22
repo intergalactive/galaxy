@@ -16,8 +16,10 @@ provider. Neither name tells us which API a provider endpoint serves.
   wire API if the selected one lacks a converter.
 - Keep the selection, behavior, and wire model IDs separate. Use the provider's
   wire alias only when the session model exactly matches the provider model or
-  the alias itself. Emit `max_output_tokens` only for finite, non-negative turn
-  values. This does not change validation of configured provider limits.
+  the alias itself. Retain only finite, non-negative output limits on the turn,
+  including zero. Serialize the retained value as `max_tokens` on Chat and
+  Anthropic and `max_output_tokens` on Responses. This does not change validation
+  of configured provider limits.
 - Require a canonical request/response converter pair before creating a turn
   client. Create a fresh client for each turn using engine-owned networking;
   keep static credentials in the session configuration.

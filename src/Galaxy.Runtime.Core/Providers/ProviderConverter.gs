@@ -5,14 +5,17 @@ import System.Collections.Generic
 import System.Text.Json
 
 // The reducer owns streaming; the converter receives its final wire response.
-// Converters share the tool, replay, and argument policies. Serialize the final body with ProviderRequestJson.
+// Converters share the tool, replay, and argument policies.
 internal interface IProviderConverter {
     func ToWireRequest(canonicalRequest JsonElement) JsonElement;
     func FromWireResponse(wireResponse JsonElement) CanonicalCompletion;
 }
 
-internal data class ProviderTurn(Route ProviderRoute, Model ModelIdentity, Converter IProviderConverter,
-                                 Client ProviderHttpClient)
+internal data class ProviderTurn(Route ProviderRoute, Model ModelIdentity, MaxOutputTokens float64?,
+                                 Converter IProviderConverter, Client ProviderHttpClient) {
+    internal func SerializeRequest(canonicalRequest JsonElement) []uint8 ->
+        ProviderRequestJson.SerializeTurn(Converter.ToWireRequest(canonicalRequest), Route.ClientKind, MaxOutputTokens)
+}
 
 internal data class CompletionChoice(Index int32, Message CanonicalMessage, FinishReason string?)
 

@@ -4,7 +4,6 @@ import Galaxy.Runtime.Core
 import System
 import System.Collections.Frozen
 import System.Collections.Generic
-import System.Text.Json
 
 internal enum ProviderKind {
     OpenAi, AzureOpenAi, Anthropic, Google, GoogleVertex, OpenRouter, GitHubCopilot,
@@ -101,11 +100,8 @@ internal class ProviderPlanning {
                 wireModel
             } else { sessionModelId }
 
-        internal func WriteMaxOutputTokens(writer Utf8JsonWriter, limit float64?) {
-            if let value = limit {
-                if float64.IsFinite(value) && value >= 0.0 { writer.WriteNumber("max_output_tokens", value) }
-            }
-        }
+        internal func OutputTokenLimit(limit float64?) float64? ->
+            if limit != nil && float64.IsFinite(limit) && limit >= 0.0 { limit } else { nil }
 
         private func IsAnthropic(kind ProviderKind) bool ->
             kind is (ProviderKind.Anthropic or ProviderKind.AnthropicBedrock or ProviderKind.AnthropicVertex)

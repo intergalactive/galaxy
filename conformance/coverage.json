@@ -207,6 +207,10 @@
     "xunit:Galaxy.Base.Tests.EnvironmentKnobRegistryTests.CatalogPinsOperationalKnobsAndKeepsTheExistingTestHookSeparate",
     "xunit:Galaxy.Base.Tests.ProviderContextTests.ProviderVariablesAreNotReadOrUsed"
   ],
+  "08b-U001": [
+    "xunit:Galaxy.Runtime.Replay.Tests.PromptContractTests.AppliesInclusiveWordCountBounds",
+    "xunit:Galaxy.Runtime.Replay.Tests.PromptContractTests.NamesTheMissingDirective"
+  ],
   "13-U022": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsStayOutOfLogsEventsAndSettings",
     "xunit:Galaxy.Base.Tests.ProviderContextTests.ProviderVariablesAreNotReadOrUsed"
@@ -304,6 +308,13 @@
   "16 §9.1": [],
   "16 §9.2": [],
   "16 §9.3": [],
+  "18-U004": [
+    "xunit:Galaxy.Conformance.Tests.RequestGoldenCommandTests.UpdateRequiresALocalCommandAndPreservesCaptureBytes",
+    "xunit:Galaxy.Runtime.Replay.Tests.RequestGoldenTests.IgnoresDatetimeOnlyInNormalizedMode",
+    "xunit:Galaxy.Runtime.Replay.Tests.RequestGoldenTests.NormalizedModeUsesEachCapturesCheckoutRoot",
+    "xunit:Galaxy.Runtime.Replay.Tests.RequestGoldenTests.RawModeReportsMissingTrailingBytes",
+    "xunit:Galaxy.Runtime.Replay.Tests.RequestGoldenTests.ReportsChangedUserTextWithItsJsonPath"
+  ],
   "S02-013": [
     "handshake-002"
   ],

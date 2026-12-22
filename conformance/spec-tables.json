@@ -118,6 +118,10 @@
     "06-1-U088": [
       "xunit:Galaxy.Architecture.Tests.FetchTests.ProviderHandlerDoesNotPropagateActivityHeaders",
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.RequestHeadersMatchGolden"
+    ],
+    "08b-U001": [
+      "xunit:Galaxy.Runtime.Replay.Tests.PromptContractTests.AppliesInclusiveWordCountBounds",
+      "xunit:Galaxy.Runtime.Replay.Tests.PromptContractTests.NamesTheMissingDirective"
     ]
   }
 }

@@ -6,6 +6,7 @@
 *.targets text eol=lf
 *.slnx text eol=lf
 *.json text eol=lf
+*.request.golden.json -text
 *.md text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf

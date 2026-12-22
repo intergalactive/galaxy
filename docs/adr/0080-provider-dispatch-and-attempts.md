@@ -49,9 +49,28 @@ and distinct request identity even when a turn retries.
   `Accept: application/json`. Check the token limit using the same numeric
   normalization as request serialization.
 
+## Decision update — 2026-12-22
+
+- The credential header, `X-Request-Id`, `Accept`, `Content-Type`, and
+  `Content-Length` are runtime-owned. Ignore configured conflicts with a
+  warning, and drop conflicting request extras with a warning. Names compare
+  case-insensitively. Other configured headers replace same-named wire headers,
+  and request extras replace configured headers.
+- `Accept` is `text/event-stream` for generation and `application/json` only
+  for Messages cache keep-alives. Every attempt has its own `X-Request-Id`.
+  The dispatcher does not infer a Messages beta from the body or send a default;
+  builders supply any betas explicitly.
+- Static catalog entries describe models but do not make them available, even
+  on standard vendor endpoints. The registry lists only declared models until
+  discovery is implemented. An explicitly named model remains usable without
+  listing. Do not probe a host beyond discovery; only defined provider-specific
+  fallback lists can substitute for discovery.
+
+Decided in [#295](https://github.com/intergalactive/galaxy/issues/295) and
+[#298](https://github.com/intergalactive/galaxy/issues/298).
+
 ## Consequences
 
 Converters and the turn loop can use this dispatch seam without changing
 provider admission. Account discovery, other transports, and turn-loop retry
-policy remain separate. Header precedence, catalog availability and beta
-ownership follow-up: [#295](https://github.com/intergalactive/galaxy/issues/295).
+policy remain separate.

@@ -43,6 +43,19 @@ provider. Neither name tells us which API a provider endpoint serves.
   it or resolve regional, Azure deployment, or other provider-specific URLs
   here.
 
+## Decision update — 2026-12-22
+
+- Only OpenRouter honors `wireApi: messages`. OpenAI, Azure and `local_model`
+  reject it; Anthropic and Google provider types still ignore any explicit
+  `wireApi` with a warning.
+- `local_model` always plans Chat Completions. An explicit `responses` value
+  is ignored with a warning. Local model dispatch remains unavailable.
+- GitHub Copilot remains unresolved and is refused by dispatch. Anthropic
+  Vertex endpoint reporting keeps the unexpanded `:streamRawPredict` template;
+  `:rawPredict` is reserved for internal non-streaming calls.
+
+Decided in [#285](https://github.com/intergalactive/galaxy/issues/285).
+
 ## Consequences
 
 Planning can describe routes that are not enabled. Existing session admission

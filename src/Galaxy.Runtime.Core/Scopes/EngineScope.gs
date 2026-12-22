@@ -266,7 +266,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         let warnings = if provider == nil { nil } else { List[string]() }
         try {
             if provider != nil && warnings != nil {
-                plan = ProviderConfiguration.Validate(provider, Process.Redaction, warnings.Add)
+                plan = ProviderConfiguration.Validate(provider, Process.Redaction, warnings.Add,
+                    SessionProviderWarnings(this, id).Write)
             }
             let loop = TurnLoopConfig.Resolve(resolved, sessionOptions, plan?.WireApi)
             let session = PublishSession(caller, owner, mirroredState, localContext, id, native, disposeResource, routeMetadata,
@@ -283,13 +284,19 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     private func WriteProviderWarnings(warnings List[string]?, sessionId string?) {
         if warnings == nil || warnings.Count == 0 { return }
+        for warning in warnings { WriteProviderWarning(warning, sessionId) }
+    }
+
+    private func WriteProviderWarning(warning string, sessionId string?) {
         let fields = if sessionId == nil { default(JsonElement) } else {
             let encoded = JsonEncodedText.Encode(sessionId).ToString()
             JsonElement.Parse("{\"session_id\":\"$encoded\"}")
         }
-        for warning in warnings {
-            Process.Logging.Write(RuntimeLogLevel.Warn, "provider", warning, fields, engine: this)
-        }
+        Process.Logging.Write(RuntimeLogLevel.Warn, "provider", warning, fields, engine: this)
+    }
+
+    private sealed class SessionProviderWarnings(engine EngineScope, sessionId string) {
+        internal func Write(warning string) { engine.WriteProviderWarning(warning, sessionId) }
     }
 
     private func PublishSession(caller CancellationToken, owner ConnectionScope?, mirroredState JsonElement,

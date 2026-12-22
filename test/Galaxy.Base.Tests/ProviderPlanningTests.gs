@@ -64,6 +64,7 @@ public class ProviderPlanningTests {
     @InlineData("google", "messages", nil, "completions")
     @InlineData("google-vertex", "responses", nil, "completions")
     @InlineData("github-copilot", "responses", "websockets", "completions")
+    @InlineData("local_model", "responses", nil, "completions")
     public func IgnoredFieldsWarnAndDoNotAffectTheBinding(type string, wire string, transport string?, effectiveWire string) {
         let warnings = List[string]()
         let binding = ProviderPlanning.Bind(type, wire, transport, warnings.Add)
@@ -77,6 +78,7 @@ public class ProviderPlanningTests {
     @Theory
     @InlineData("openai")
     @InlineData("azure")
+    @InlineData("local_model")
     public func ExplicitMessagesIsReservedForOpenRouter(type string) {
         let error = Assert.Throws[ProviderHttpConfigurationException](() -> {
             let _ = ProviderPlanning.Bind(type, "messages", nil, _ -> {})

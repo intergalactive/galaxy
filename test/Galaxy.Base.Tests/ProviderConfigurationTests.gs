@@ -19,7 +19,6 @@ public class ProviderConfigurationTests {
     private let filter RedactionFilter = RedactionFilter(TimeProvider.System)
 
     @Theory
-    @InlineData("local_model")
     @InlineData("github-copilot")
     @InlineData("claude-agent")
     public func UnknownTypeUsesExactCatalogText(type string) {
@@ -39,15 +38,21 @@ public class ProviderConfigurationTests {
 
     @Theory
     @InlineData("{\"wireApi\":\"messages\"}", "wireApi")
+    @InlineData("{\"type\":\"local_model\",\"wireApi\":\"messages\"}", "wireApi")
     @InlineData("{\"wireApi\":\"responses\"}", "wireApi")
     @InlineData("{\"transport\":\"websockets\",\"wireApi\":\"responses\"}", "transport")
     @InlineData("{\"type\":\"azure\"}", "type")
+    @InlineData("{\"type\":\"local_model\"}", "type")
     @InlineData("{\"hasBearerTokenProvider\":true,\"bearerToken\":\"static-canary\"}", "hasBearerTokenProvider")
     @InlineData("{\"apiKeyCommand\":\"unused\"}", "apiKeyCommand")
     @InlineData("{\"modelProvider\":\"acme\"}", "modelProvider")
     @InlineData("{\"maxPromptTokens\":0}", "maxPromptTokens")
     @InlineData("{\"maxContextWindowTokens\":-1}", "maxContextWindowTokens")
     @InlineData("{\"maxOutputTokens\":1.5}", "maxOutputTokens")
+    @InlineData("{\"maxOutputTokens\":9223372036854775808}", "maxOutputTokens")
+    @InlineData("{\"messageThreads\":true}", "messageThreads")
+    @InlineData("{\"slotAffinity\":true}", "slotAffinity")
+    @InlineData("{\"maxConcurrentRequests\":1}", "maxConcurrentRequests")
     @InlineData("{\"headers\":{\"X-Test\":null}}", "headers[\"X-Test\"]: HTTP header value must not be null")
     @InlineData("{\"headers\":{\"Connection\":\"keep-alive\"}}", "headers[\"Connection\"]: HTTP header is reserved")
     @InlineData("{\"apiKey\":\"key\\ncanary\"}", "apiKey: Invalid HTTP header value.")
@@ -65,6 +70,9 @@ public class ProviderConfigurationTests {
     @InlineData("{\"baseUrl\":\"http://[::1]:8080/v1/\"}", "http://[::1]:8080/v1")
     @InlineData("{\"baseUrl\":\"http://[fe80::1%2]:8080/v1/\"}", nil)
     @InlineData("{\"baseUrl\":\"https://provider.test/v1/?q=/\"}", "https://provider.test/v1?q=/")
+    @InlineData("{\"baseUrl\":\"https://provider.test/v1/?q=%23\"}", "https://provider.test/v1?q=%23")
+    @InlineData("{\"baseUrl\":\"https://provider.test/v1/?q=1#secret\"}", nil)
+    @InlineData("{\"baseUrl\":\"https://provider.test/v1/#\"}", nil)
     @InlineData("{\"baseUrl\":\"ftp://provider.test/v1\"}", nil)
     @InlineData("{\"baseUrl\":\"https:///v1\"}", nil)
     @InlineData("{\"baseUrl\":\"/v1\"}", nil)
@@ -87,6 +95,8 @@ public class ProviderConfigurationTests {
     @InlineData("{\"bearerToken\":\"token-canary\",\"apiKey\":\"key-canary\",\"apiKeyCommand\":\"ignored\"}", "Authorization", "Bearer token-canary")
     @InlineData("{\"type\":\"anthropic\",\"bearerToken\":\"token-canary\",\"apiKey\":\"key-canary\"}", "Authorization", "Bearer token-canary")
     @InlineData("{\"baseUrl\":\"http://localhost:9000/v1\"}", nil, nil)
+    @InlineData("{\"apiKey\":\"\",\"bearerToken\":\" \\t \"}", nil, nil)
+    @InlineData("{\"apiKey\":\" \\t \",\"bearerToken\":\"\"}", nil, nil)
     public func StaticCredentialsUseOneProviderHeader(json string, name string?, value string?) {
         using let plan = Read(json)
         let headers = plan.BuildHeaders(Uri(plan.BaseUrl), Array.Empty[FetchHeader]())
@@ -119,8 +129,10 @@ public class ProviderConfigurationTests {
         Assert.Contains("200,000", warning)
         Assert.Contains("providers help", warning)
         warnings.Clear()
-        using let explicit = Read("{\"modelId\":\"uncatalogued-model\",\"maxPromptTokens\":1000}", warnings.Add)
-        Assert.Empty(warnings)
+        for field in []string{"maxPromptTokens", "maxContextWindowTokens", "maxOutputTokens"} {
+            using let explicit = Read("{\"modelId\":\"uncatalogued-model\",\"$field\":9223372036854775807}", warnings.Add)
+            Assert.Empty(warnings)
+        }
         using let alias = Read("{\"modelId\":\"claude-haiku-4-5-20251001\"}", warnings.Add)
         Assert.Contains("without explicit token limits", Assert.Single(warnings))
         warnings.Clear()
@@ -137,6 +149,7 @@ public class ProviderConfigurationTests {
     @InlineData("openrouter", "completions", "openai/gpt-5.5:nitro", true)
     @InlineData("openrouter", "responses", "openai/gpt-5.5:nitro", false)
     @InlineData("google", "messages", "gpt-5.5", false)
+    @InlineData("local_model", "responses", "gpt-5.5", false)
     public func ResponsesWarningUsesCatalogOnlyForAnHonoredCompletionsBinding(type string, wire string,
                                                                               model string, expected bool) {
         let warnings = List[string]()
@@ -145,17 +158,21 @@ public class ProviderConfigurationTests {
         Assert.Contains("field \"type\"", error.Message)
         let message = InterfaceStrings.Format("SX-018", 4, []StringSlot{StringSlot("model", model)})
         Assert.Equal(expected, warnings.Contains(message))
+        if type is "google" or "local_model" { Assert.Contains("Provider type \"$type\" ignores wireApi.", warnings) }
     }
 
     @Fact
-    public func ApiKeyCanBeOverriddenCaseInsensitivelyAndStaysOnOrigin() {
+    public func ApiKeyCannotBeOverriddenCaseInsensitivelyAndStaysOnOrigin() {
         let warnings = List[string]()
         using let plan = Read("{\"apiKey\":\"key-canary\",\"headers\":{\"authorization\":\"configured\",\"X-Extra\":\"config\"}}", warnings.Add)
-        Assert.Contains("credential header \"Authorization\"", Assert.Single(warnings))
+        Assert.Contains("runtime-owned header \"Authorization\"", Assert.Single(warnings))
+        warnings.Clear()
         let headers = plan.BuildHeaders(Uri(plan.BaseUrl),
             []FetchHeader{FetchHeader("AUTHORIZATION", "per-request"), FetchHeader("x-extra", "request")})
+        Assert.Equal("Provider request header \"Authorization\" conflicts with a runtime-owned header and was dropped.",
+            Assert.Single(warnings))
         Assert.Equal(2, headers.Length)
-        Assert.Contains(headers, item -> item.Name == "AUTHORIZATION" && item.Value == "per-request")
+        Assert.Contains(headers, item -> item.Name == "Authorization" && item.Value == "Bearer key-canary")
         Assert.Contains(headers, item -> item.Name == "x-extra" && item.Value == "request")
         let _ = Assert.Throws[ProviderHttpConfigurationException](() -> {
             let _ = plan.BuildHeaders(Uri("https://elsewhere.test/"), Array.Empty[FetchHeader]())
@@ -192,7 +209,7 @@ public class ProviderConfigurationTests {
         Assert.DoesNotContain(canary, warning.Payload.GetRawText())
         Assert.Contains("Unknown model", warning.Payload.GetProperty("message").GetString())
         Assert.True(engine.HostEvents.LogRecords!!.TryRead(out let conflict))
-        Assert.Contains("duplicate credential header", conflict.Payload.GetProperty("message").GetString())
+        Assert.Contains("conflict with runtime-owned header \"Authorization\"", conflict.Payload.GetProperty("message").GetString())
         let id = JsonEncodedText.Encode(session.PublicId).ToString()
         let configuredSecrets = string.Join(" ", headerSecrets)
         logger.Write(RuntimeLogLevel.Warn, "provider", "echo: $canary $token $configuredSecrets",

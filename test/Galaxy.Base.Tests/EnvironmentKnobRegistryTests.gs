@@ -50,6 +50,14 @@ public class EnvironmentKnobRegistryTests {
             ("GALAXY_PROXY_KERBEROS_SPN", EnvironmentKnobQualifier.None, "unset", nil),
             ("GALAXY_NATIVE_HTTP_TIMEOUT_MS", EnvironmentKnobQualifier.None, "600000", nil),
             ("GALAXY_LLM_RESPONSE_MAX_BYTES", EnvironmentKnobQualifier.None, "134217728", nil),
+            ("LLAMACPP_SERVER_PATH", EnvironmentKnobQualifier.None, "unset", nil),
+            ("GALAXY_DISABLE_WEBSOCKET_RESPONSES", EnvironmentKnobQualifier.None, "false", nil),
+            ("GALAXY_BACKGROUND_COMPACTION_THRESHOLD", EnvironmentKnobQualifier.None, "0.8", nil),
+            ("GALAXY_BUFFER_EXHAUSTION_THRESHOLD", EnvironmentKnobQualifier.None, "0.95", nil),
+            ("ANTHROPIC_ADAPTIVE_PROMPT_CACHE_TTL", EnvironmentKnobQualifier.None, "full", nil),
+            ("GALAXY_WEBSOCKET_MAX_CONNECTION_AGE_SECS", EnvironmentKnobQualifier.None, "3300", nil),
+            ("GALAXY_DISABLE_WEBSOCKET_HTTP_FALLBACK", EnvironmentKnobQualifier.None, "false", nil),
+            ("GALAXY_DISABLE_RESPONSES_REPLAY_SANITATION", EnvironmentKnobQualifier.None, "false", nil),
             ("GALAXY_TEST_CLOCK", EnvironmentKnobQualifier.TestHook, "unset = system clock", nil)
         }
         Assert.Equal(expected.Length, EnvironmentKnobRegistry.Entries.Length)

@@ -141,6 +141,30 @@ public class EnvironmentKnobRegistry {
         private let llmResponseMaxBytes EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             LlmResponseMaxBytesName, "134217728", "Maximum provider response size in bytes."
         )
+        private let localServerPath EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "LLAMACPP_SERVER_PATH", "unset", "Path to the managed llama-server binary."
+        )
+        private let disableWebSocketResponses EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "GALAXY_DISABLE_WEBSOCKET_RESPONSES", "false", "Force HTTP when a provider selects WebSocket Responses."
+        )
+        private let backgroundCompactionThreshold EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "GALAXY_BACKGROUND_COMPACTION_THRESHOLD", "0.8", "Background compaction threshold."
+        )
+        private let bufferExhaustionThreshold EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "GALAXY_BUFFER_EXHAUSTION_THRESHOLD", "0.95", "Buffer exhaustion threshold."
+        )
+        private let adaptivePromptCacheTtl EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "ANTHROPIC_ADAPTIVE_PROMPT_CACHE_TTL", "full", "Adaptive prompt cache TTL level."
+        )
+        private let webSocketMaxConnectionAge EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "GALAXY_WEBSOCKET_MAX_CONNECTION_AGE_SECS", "3300", "Maximum WebSocket connection age in seconds."
+        )
+        private let disableWebSocketHttpFallback EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "GALAXY_DISABLE_WEBSOCKET_HTTP_FALLBACK", "false", "Disable same-dispatch HTTP fallback."
+        )
+        private let disableResponsesReplaySanitation EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            "GALAXY_DISABLE_RESPONSES_REPLAY_SANITATION", "false", "Disable Responses replay sanitation."
+        )
         private let testClock EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             RuntimeClock.HookEnvironmentVariable, "unset = system clock",
             "Child clock hook endpoint; rejected when test hooks are not compiled in.", EnvironmentKnobQualifier.TestHook
@@ -149,7 +173,9 @@ public class EnvironmentKnobRegistry {
         public let Entries ImmutableArray[EnvironmentKnobDefinition] = ImmutableArray.CreateRange(
             []EnvironmentKnobDefinition{connectionToken, fileLogging, processLogFile, debug, agentDebug,
                 httpsProxy, httpProxy, noProxy, nodeExtraCerts, sslCertFile, sslCertDir, curlCertBundle,
-                tmpDir, proxySpn, nativeHttpTimeout, llmResponseMaxBytes, testClock}
+                tmpDir, proxySpn, nativeHttpTimeout, llmResponseMaxBytes, localServerPath, disableWebSocketResponses,
+                backgroundCompactionThreshold, bufferExhaustionThreshold, adaptivePromptCacheTtl, webSocketMaxConnectionAge,
+                disableWebSocketHttpFallback, disableResponsesReplaySanitation, testClock}
         )
         private let lookup Dictionary[string, EnvironmentKnobDefinition] = BuildLookup()
 

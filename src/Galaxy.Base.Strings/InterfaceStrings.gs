@@ -249,6 +249,7 @@ public shared class InterfaceStrings {
             "Agent <label>. <status_text>"
         }, "", []SlotBinding{SlotBinding("label", "label"), SlotBinding("n", "n"),
             SlotBinding("status_text", "status_text"), SlotBinding("timeout", "timeout")}),
+        StringEntry.Literal("SX-017", "Providers require an explicit model."),
         StringEntry("SX-018", []string{
             "Invalid provider type: \"<type>\". Must be one of: openai, azure, anthropic, google, google-vertex, openrouter, anthropic-bedrock, anthropic-vertex",
             "Invalid <name>: must be a positive integer.",

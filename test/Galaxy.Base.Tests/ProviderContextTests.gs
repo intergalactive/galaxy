@@ -1,0 +1,152 @@
+package Galaxy.Base.Tests
+
+import Galaxy.Base.Configuration
+import Galaxy.Base.Strings
+import Galaxy.Runtime
+import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Providers
+import Galaxy.Testing.Common
+import System
+import System.IO
+import System.Text.Json
+import System.Threading
+import Xunit
+
+public class ProviderContextTests {
+    private let key ProviderKey = ProviderKey("openai", ProviderKind.OpenAi)
+
+    @Theory
+    @InlineData("{\"provider\":{}}")
+    @InlineData("{\"provider\":{\"modelId\":\"not-a-session-model\"}}")
+    @InlineData("{\"provider\":{},\"model\":null}")
+    @InlineData("{\"provider\":{},\"model\":\"  \"}")
+    public func SingleProviderRequiresAnExplicitModel(body string) {
+        let expected = InterfaceStrings.Format("SX-017")
+        Assert.Equal("Providers require an explicit model.", expected)
+        AssertRejected(body, expected, exact: true)
+    }
+
+    @Theory
+    @InlineData("{\"providers\":[]}", "providers")
+    @InlineData("{\"models\":[]}", "models")
+    @InlineData("{\"provider\":{},\"model\":\"explicit\",\"providers\":null}", "providers")
+    @InlineData("{\"provider\":{},\"model\":\"explicit\",\"models\":null}", "models")
+    @InlineData("{\"provider\":null,\"model\":\"explicit\"}", "provider")
+    @InlineData("{\"provider\":{},\"model\":4}", "model")
+    @InlineData("{\"provider\":{\"type\":\"local_model\"},\"model\":\"explicit\"}", "Invalid provider type")
+    public func UnsupportedOrMalformedOptionsNameTheField(body string, field string) {
+        AssertRejected(body, field)
+    }
+
+    @Fact
+    public func SingleProviderIsExclusiveAndNotRecoveredFromPreviousSessionsOrConfigSources() {
+        using let directory = TestTempDirectory()
+        File.WriteAllText(directory.ChildPath("providers.json"), "not-json")
+        File.WriteAllText(directory.ChildPath("settings.json"), "{\"model\":\"settings-model\"}")
+        using let engine = Process().OpenEngine(LaunchConfiguration(configSources: []string{directory.Path}))
+        let options = JsonElement.Parse("{\"provider\":{\"modelId\":\"behavior\"},\"model\":\"explicit\"}")
+        using let configured = engine.OpenSession(CancellationToken.None, sessionOptions: options)
+        let selected = configured.Providers.Resolve(key)
+        Assert.Equal("explicit", selected.SessionModel)
+        Assert.Equal("behavior", selected.Configuration.DeclaredModelId)
+        Assert.Equal("settings-model", configured.Settings.Get("model")!!.GetString())
+        using let unconfigured = engine.OpenSession(CancellationToken.None, sessionOptions: JsonElement.Parse("{\"model\":\"explicit\"}"))
+        AssertNoProvider(unconfigured)
+    }
+
+    @Theory
+    @InlineData("GALAXY_MODEL")
+    @InlineData("GALAXY_PROVIDERS_CONFIG")
+    @InlineData("GALAXY_PROVIDER_BASE_URL")
+    @InlineData("GALAXY_PROVIDER_TYPE")
+    @InlineData("GALAXY_PROVIDER_API_KEY")
+    @InlineData("GALAXY_PROVIDER_API_KEY_COMMAND")
+    @InlineData("GALAXY_PROVIDER_BEARER_TOKEN")
+    @InlineData("GALAXY_PROVIDER_WIRE_API")
+    @InlineData("GALAXY_PROVIDER_TRANSPORT")
+    @InlineData("GALAXY_PROVIDER_AZURE_API_VERSION")
+    @InlineData("GALAXY_PROVIDER_MODEL_ID")
+    @InlineData("GALAXY_PROVIDER_WIRE_MODEL")
+    @InlineData("GALAXY_PROVIDER_MAX_PROMPT_TOKENS")
+    @InlineData("GALAXY_PROVIDER_MAX_CONTEXT_WINDOW_TOKENS")
+    @InlineData("GALAXY_PROVIDER_MAX_OUTPUT_TOKENS")
+    @InlineData("GALAXY_PROVIDER_VISION")
+    @InlineData("GALAXY_PROVIDER_HEADERS")
+    @InlineData("ANTHROPIC_API_KEY")
+    @InlineData("OPENAI_API_KEY")
+    @InlineData("OPENAI_BASE_URL")
+    @InlineData("AZURE_OPENAI_API_KEY")
+    @InlineData("AZURE_OPENAI_API_ENDPOINT")
+    @InlineData("OPENROUTER_API_KEY")
+    @InlineData("GEMINI_API_KEY")
+    @InlineData("GOOGLE_API_KEY")
+    @InlineData("GOOGLE_APPLICATION_CREDENTIALS")
+    @InlineData("GOOGLE_CLOUD_PROJECT")
+    @InlineData("GOOGLE_CLOUD_LOCATION")
+    @InlineData("AWS_BEARER_TOKEN_BEDROCK")
+    @InlineData("AWS_REGION")
+    @InlineData("AWS_DEFAULT_REGION")
+    @InlineData("COPILOT_GITHUB_TOKEN")
+    @InlineData("GITHUB_TOKEN")
+    @InlineData("GH_TOKEN")
+    @InlineData("IDENTITY_ENDPOINT")
+    @InlineData("IDENTITY_HEADER")
+    public func ProviderVariablesAreNotReadOrUsed(name string) {
+        let source = ProbeEnvironment(name)
+        let knobs = EnvironmentKnobRegistry(source, TimeProvider.System)
+        using let engine = Process().OpenEngine(LaunchConfiguration(), knobs: knobs)
+        using let unconfigured = engine.OpenSession(CancellationToken.None)
+        AssertNoProvider(unconfigured)
+        using let configured = engine.OpenSession(CancellationToken.None,
+            sessionOptions: JsonElement.Parse("{\"provider\":{},\"model\":\"explicit\"}"))
+        let provider = configured.Providers.Resolve(key).Configuration
+        Assert.Equal(ProviderConfiguration.OpenAiBaseUrl, provider.BaseUrl)
+        Assert.Empty(provider.BuildHeaders(Uri(provider.BaseUrl), Array.Empty[FetchHeader]()))
+        Assert.False(source.WasRead)
+        Assert.False(EnvironmentKnobRegistry.IsRegistered(name))
+    }
+
+    @Fact
+    public func ManagedIdentityOptInIsUnavailableWithoutReadingIdentityEnvironment() {
+        let endpoint = ProbeEnvironment("IDENTITY_ENDPOINT")
+        let header = ProbeEnvironment("IDENTITY_HEADER")
+        for source in []ProbeEnvironment{endpoint, header} {
+            let knobs = EnvironmentKnobRegistry(source, TimeProvider.System)
+            using let engine = Process().OpenEngine(LaunchConfiguration(), knobs: knobs)
+            let options = JsonElement.Parse("{\"provider\":{\"type\":\"azure\",\"azure\":{\"managedIdentity\":true}}," +
+                "\"model\":\"explicit\"}")
+            let failure = Assert.Throws[StructuredRequestException](() -> engine.OpenSession(CancellationToken.None, sessionOptions: options))
+            Assert.Equal(-32602, failure.Error.Code)
+            Assert.Contains("requires functionality that is not available", failure.Error.Message)
+            Assert.False(source.WasRead)
+        }
+    }
+
+    private func AssertRejected(body string, message string, exact bool = false) {
+        using let engine = Process().OpenEngine(LaunchConfiguration())
+        let options = JsonElement.Parse(body)
+        let failure = Assert.Throws[StructuredRequestException](() ->
+            engine.OpenSession(CancellationToken.None, publicId: "not-published", sessionOptions: options))
+        Assert.Equal(-32602, failure.Error.Code)
+        if exact { Assert.Equal(message, failure.Error.Message) } else { Assert.Contains(message, failure.Error.Message) }
+        Assert.Null(engine.FindSession("not-published"))
+    }
+
+    private func AssertNoProvider(session SessionScope) {
+        let _ = Assert.Throws[ProviderHttpConfigurationException](() -> session.Providers.Resolve(key))
+    }
+
+    private func Process() ProcessScope -> ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+
+    private sealed class ProbeEnvironment(name string) : IEnvironmentKnobSource {
+        internal var WasRead bool
+
+        public func Read(key string) string? {
+            if !string.Equals(key, name, StringComparison.OrdinalIgnoreCase) { return nil }
+            WasRead = true
+            return "ambient-provider-canary"
+        }
+
+        public func TakeConnectionToken() string? -> nil
+    }
+}

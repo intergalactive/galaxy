@@ -132,7 +132,7 @@ internal sealed class ProviderConfiguration : IDisposable {
             return Validate(config, redaction, warn)
         }
 
-        private func Decode(raw JsonElement) ProviderConfig {
+        internal func Decode(raw JsonElement) ProviderConfig {
             if raw.ValueKind != JsonValueKind.Object {
                 throw ProviderHttpConfigurationException("provider must be an object.")
             }
@@ -150,7 +150,7 @@ internal sealed class ProviderConfiguration : IDisposable {
         }
 
         internal func Validate(config ProviderConfig, redaction RedactionFilter, warn Action[string],
-                               warnRequest Action[string]? = nil) ProviderConfiguration {
+                               warnRequest Action[string]? = nil, singleProvider bool = false) ProviderConfiguration {
             let apiKey = NonEmpty(config.ApiKey)
             let token = NonEmpty(config.BearerToken)
             let headers = config.Headers?.ToArray() ?? Array.Empty[KeyValuePair[string, string]]()
@@ -159,7 +159,7 @@ internal sealed class ProviderConfiguration : IDisposable {
                 registration.Register(apiKey)
                 registration.Register(token)
                 for entry in headers { registration.RegisterHeader(entry.Key, entry.Value) }
-                return ValidateCore(config, redaction, warn, apiKey, token, headers, registration, warnRequest ?? warn)
+                return ValidateCore(config, redaction, warn, apiKey, token, headers, registration, warnRequest ?? warn, singleProvider)
             } catch (Exception) {
                 registration.Dispose()
                 rethrow
@@ -168,10 +168,11 @@ internal sealed class ProviderConfiguration : IDisposable {
 
         private func ValidateCore(config ProviderConfig, redaction RedactionFilter, warn Action[string],
                                   apiKey string?, token string?, headers []KeyValuePair[string, string],
-                                  registration CredentialRegistration, warnRequest Action[string]) ProviderConfiguration {
+                                  registration CredentialRegistration, warnRequest Action[string], singleProvider bool) ProviderConfiguration {
             let type = config.Type?.Value ?? "openai"
-            if type is not ("openai" or "azure" or "anthropic" or "google" or "google-vertex" or
-                           "openrouter" or "anthropic-bedrock" or "anthropic-vertex" or "local_model") {
+            if (singleProvider && type == "local_model") ||
+                type is not ("openai" or "azure" or "anthropic" or "google" or "google-vertex" or
+                            "openrouter" or "anthropic-bedrock" or "anthropic-vertex" or "local_model") {
                 let safeType = redaction.RedactLogText(type)
                 throw ProviderHttpConfigurationException(InterfaceStrings.Format("SX-018", []StringSlot{StringSlot("type", safeType)}))
             }

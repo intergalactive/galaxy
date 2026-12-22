@@ -100,6 +100,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0080](0080-provider-dispatch-and-attempts.md) | Provider dispatch and HTTP attempts | Accepted | 2026-12-22 |
 | [0081](0081-ci-publish-matrix-and-time-budget.md) | PR publish matrix and CI time budget | Accepted | 2026-12-22 |
 | [0083](0083-externalize-session-events-at-public-boundaries.md) | Externalize session events at public boundaries | Accepted | 2026-12-22 |
+| [0084](0084-explicit-session-provider-context.md) | Explicit session provider context | Accepted | 2026-12-22 |
 
 ## Template
 

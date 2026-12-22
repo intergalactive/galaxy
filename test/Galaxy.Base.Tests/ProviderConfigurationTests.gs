@@ -6,6 +6,7 @@ import Galaxy.Base.Strings
 import Galaxy.Contracts
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
@@ -180,7 +181,7 @@ public class ProviderConfigurationTests {
     }
 
     @Fact
-    public async func SessionCredentialsAreRedactedInLogsAndHostEvents() Task {
+    public async func SessionCredentialsStayOutOfLogsEventsAndSettings() Task {
         let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
         let logger = process.Logging
         using let stderr = StringWriter()
@@ -198,8 +199,11 @@ public class ProviderConfigurationTests {
         headers.Add("API-Key", headerSecrets[2])
         headers.Add("X-Goog-Api-Key", headerSecrets[3])
         headers.Add("X-Amz-Security-Token", headerSecrets[4])
-        await using let session = engine.OpenSession(CancellationToken.None,
-            provider: ProviderConfig{ApiKey: canary, BearerToken: token, ModelId: canary, Headers: headers})
+        let configuredProvider = JsonSerializer.Serialize(ProviderConfig{
+            ApiKey: canary, BearerToken: token, ModelId: canary, Headers: headers
+        }, RpcJsonContext.Default.ProviderConfig)
+        let options = JsonElement.Parse("{\"model\":\"canary-model\",\"provider\":$configuredProvider}")
+        await using let session = engine.OpenSession(CancellationToken.None, settingsOptions: options, sessionOptions: options)
         let provider = session.Providers.Resolve(ProviderKey("openai", ProviderKind.OpenAi)).Configuration
         let header = Assert.Single(provider.BuildHeaders(Uri(provider.BaseUrl), Array.Empty[FetchHeader]()),
             field -> field.Name == "Authorization")
@@ -212,6 +216,21 @@ public class ProviderConfigurationTests {
         Assert.Contains("conflict with runtime-owned header \"Authorization\"", conflict.Payload.GetProperty("message").GetString())
         let id = JsonEncodedText.Encode(session.PublicId).ToString()
         let configuredSecrets = string.Join(" ", headerSecrets)
+        let allSecrets = "$canary $token $configuredSecrets"
+        using let events = SessionEventCore(session.Route!!.Key, session.StateLock, engine.Clock, () -> true,
+            redaction: process.Redaction)
+        let data = JsonElement.Parse("{\"errorType\":\"model_output\",\"message\":\"echo: $allSecrets\"}")
+        let emitted = await events.EmitAsync(session.PublicId, EventEmission("session.error", data), CancellationToken.None)
+        let durable = Assert.Single(events.Tail(10))
+        Assert.Equal("echo: ****** ****** ****** ****** ****** ****** ******", durable.Snapshot().Data.GetProperty("message").GetString())
+        let eventData = emitted.Snapshot().Data.GetRawText()
+        let settings = JsonSerializer.Serialize(session.Settings.Values)
+        Assert.Equal("canary-model", session.Settings.Get("model")!!.GetString())
+        Assert.DoesNotContain("\"provider\":", settings, StringComparison.Ordinal)
+        for secret in []string{canary, token} {
+            Assert.DoesNotContain(secret, eventData)
+            Assert.DoesNotContain(secret, settings)
+        }
         logger.Write(RuntimeLogLevel.Warn, "provider", "echo: $canary $token $configuredSecrets",
             JsonElement.Parse("{\"session_id\":\"$id\",\"detail\":\"$configuredSecrets\"}"), engine)
         Assert.True(engine.HostEvents.LogRecords!!.TryRead(out let record))
@@ -228,6 +247,8 @@ public class ProviderConfigurationTests {
         for secret in headerSecrets {
             Assert.DoesNotContain(secret, payload)
             Assert.DoesNotContain(secret, stderrText)
+            Assert.DoesNotContain(secret, eventData)
+            Assert.DoesNotContain(secret, settings)
         }
         Assert.Contains("echo: ****** ****** ****** ****** ****** ****** ******", stderrText)
     }

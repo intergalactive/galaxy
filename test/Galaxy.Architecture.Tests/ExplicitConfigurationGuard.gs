@@ -119,8 +119,7 @@ internal shared class ExplicitConfigurationGuard {
             return switch target.MethodName {
                 case "GetEnvironmentVariable":
                     !(directKnobCall && target.Signature == "(String):String" &&
-                      (origin == "Read(String):String" || origin == "TakeConnectionToken():String" ||
-                       origin == "TriggerRedactionRefresh():Void"))
+                      (origin == "Read(String):String" || origin == "TakeConnectionToken():String"))
                 case "SetEnvironmentVariable":
                     !(directKnobCall && target.Signature == "(String, String):Void" &&
                       (origin == "TakeConnectionToken():String" || origin == "WriteStartupVariable(String, String):Void"))
@@ -151,7 +150,6 @@ internal shared class ExplicitConfigurationGuard {
                 case "LinuxGetEnv" or "MacGetEnv": !tokenAccess
                 case "LinuxUnsetEnv" or "MacUnsetEnv": !(tokenAccess || startupWrite)
                 case "LinuxSetEnv" or "MacSetEnv": !startupWrite
-                case "TryRegisterRedactionSink": true
                 default: false
             }
         }

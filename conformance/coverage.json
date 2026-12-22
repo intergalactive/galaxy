@@ -1,4 +1,8 @@
 {
+  "02-U041": [
+    "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsStayOutOfLogsEventsAndSettings",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.SessionsOwnTheirCredentialsAndTurnsReleaseClients"
+  ],
   "03-U007": [
     "EventEmissionTests.EphemeralityIsOverriddenByEmissionSite"
   ],
@@ -150,12 +154,26 @@
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.ExactRowsMatchPolicySnapshots",
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.ResolvedProfilesAndToolVariantsMatchGolden"
   ],
+  "06-3-U002": [
+    "xunit:Galaxy.Base.Tests.ProviderContextTests.SingleProviderIsExclusiveAndNotRecoveredFromPreviousSessionsOrConfigSources",
+    "xunit:Galaxy.Base.Tests.ProviderContextTests.SingleProviderRequiresAnExplicitModel",
+    "xunit:Galaxy.Base.Tests.ProviderContextTests.UnsupportedOrMalformedOptionsNameTheField"
+  ],
   "06-3-U003": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.InvalidOrUnavailableSettingsNameTheField",
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.ResponsesWarningUsesCatalogOnlyForAnHonoredCompletionsBinding",
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.UnknownTypeUsesExactCatalogText",
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.WarningsNameConfigurationFields",
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.WebsocketConstraintsPrecedeAvailability"
+  ],
+  "06-4-U025": [
+    "xunit:Galaxy.Base.Tests.EnvironmentKnobRegistryTests.CatalogPinsOperationalKnobsAndKeepsTheExistingTestHookSeparate",
+    "xunit:Galaxy.Base.Tests.ProviderContextTests.ProviderVariablesAreNotReadOrUsed"
+  ],
+  "13-U022": [
+    "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsStayOutOfLogsEventsAndSettings",
+    "xunit:Galaxy.Base.Tests.ProviderContextTests.ManagedIdentityOptInIsUnavailableWithoutReadingIdentityEnvironment",
+    "xunit:Galaxy.Base.Tests.ProviderContextTests.ProviderVariablesAreNotReadOrUsed"
   ],
   "16 §1": [],
   "16 §10": [],

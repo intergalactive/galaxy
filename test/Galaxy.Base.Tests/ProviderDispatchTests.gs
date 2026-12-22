@@ -117,10 +117,11 @@ public class ProviderDispatchTests {
         let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
         Assert.True(process.Logging.TryRegisterHostSink())
         await using let engine = process.OpenEngine(LaunchConfiguration(), captureHostLogs: true)
-        await using let first = engine.OpenSession(CancellationToken.None, provider: ProviderConfig{ApiKey: "first"})
+        await using let first = engine.OpenSession(CancellationToken.None,
+            sessionOptions: JsonElement.Parse("{\"model\":\"gpt-6.1-sol\",\"provider\":{\"apiKey\":\"first\"}}"))
         await using let second = engine.OpenSession(CancellationToken.None,
-            provider: ProviderConfig{ApiKey: "second", BaseUrl: "https://custom.invalid", ModelId: "declared-model",
-                MaxPromptTokens: 1})
+            sessionOptions: JsonElement.Parse("{\"model\":\"gpt-6.1-sol\",\"provider\":{\"apiKey\":\"second\"," +
+                "\"baseUrl\":\"https://custom.invalid\",\"modelId\":\"declared-model\",\"maxPromptTokens\":1}}"))
         let wrongKind = ProviderKey(key.Id, ProviderKind.Anthropic)
         let _ = Assert.Throws[ProviderHttpConfigurationException](() -> {
             using let ignored = Turn(fetch, first.Providers, wrongKind, fixtureAgent)

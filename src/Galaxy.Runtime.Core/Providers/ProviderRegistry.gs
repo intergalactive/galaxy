@@ -8,9 +8,10 @@ import System.Threading
 
 internal data class ProviderKey(Id string, Kind ProviderKind)
 
-internal sealed class ProviderInstance(id string, config ProviderConfiguration) {
+internal sealed class ProviderInstance(id string, config ProviderConfiguration, sessionModel string? = nil) {
     internal let Key ProviderKey = ProviderKey(id, config.Binding.Kind)
     internal let Configuration ProviderConfiguration = config
+    internal let SessionModel string? = sessionModel
 
     internal func ResolveBaseUrl() Uri -> Uri(config.BaseUrl)
 

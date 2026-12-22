@@ -1,16 +1,10 @@
 package Galaxy.Base.Configuration
 
-import Galaxy.Base.Concurrency
 import System
 import System.Runtime.InteropServices
 
-internal interface IRedactionEnvironmentSink {
-    func RegisterSecretValue(value string);
-}
-
 internal shared class OperationalKnobEnvironment {
     internal const ConnectionTokenName string = "GALAXY_CONNECTION_TOKEN"
-    private let redactionSink SetOnce[IRedactionEnvironmentSink] = SetOnce[IRedactionEnvironmentSink]()
 
     @DllImport("libc", EntryPoint: "getenv", CharSet: CharSet.Ansi, ExactSpelling: true)
     private func LinuxGetEnv(name string) nint;
@@ -65,29 +59,5 @@ internal shared class OperationalKnobEnvironment {
             Environment.SetEnvironmentVariable(name, nil)
         }
         return nativeToken ?? managedToken
-    }
-
-    internal func TryRegisterRedactionSink(sink IRedactionEnvironmentSink) bool {
-        ArgumentNullException.ThrowIfNull(sink)
-        return redactionSink.TrySet(sink)
-    }
-
-    internal func TriggerRedactionRefresh() {
-        if !redactionSink.TryGet(out let sink) {
-            return
-        }
-        for name in []string{
-            "GALAXY_PROVIDER_API_KEY", "GALAXY_PROVIDER_API_KEY_COMMAND", "GALAXY_PROVIDER_BEARER_TOKEN",
-            "GALAXY_PROVIDER_HEADERS", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL",
-            "AZURE_OPENAI_API_KEY", "AZURE_OPENAI_API_ENDPOINT", "AZURE_OPENAI_KEY_VAULT_URI",
-            "AZURE_OPENAI_KEY_VAULT_SECRET_NAME", "GITHUB_TOKEN", "GH_TOKEN", "GITHUB_PERSONAL_ACCESS_TOKEN",
-            "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"
-        } {
-            if let value = Environment.GetEnvironmentVariable(name) {
-                if value.Length != 0 {
-                    sink.RegisterSecretValue(value)
-                }
-            }
-        }
     }
 }

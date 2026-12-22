@@ -243,8 +243,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                               includeClaudeSettings bool = true, clientManagedSettings JsonElement? = nil,
                               enforceManagedModelDefaults bool = false, settingsOptions JsonElement? = nil,
                               allowNativeAlias bool = false, routeMetadata SessionRouteMetadata? = nil,
-                              provider ProviderConfig? = nil, sessionOptions JsonElement? = nil) SessionScope {
+                              sessionOptions JsonElement? = nil) SessionScope {
         caller.ThrowIfCancellationRequested()
+        let provider = SessionProviderOptions.Read(sessionOptions)
         let id = publicId ?? nativeId ?? SessionId.Mint()
         let native = nativeId ?? id
         if !SessionId.IsValid(id) { throw ArgumentException("Invalid session id.", "publicId") }
@@ -258,7 +259,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         let resolved = if !enableConfigDiscovery && clientManagedSettings == nil && !enforceManagedModelDefaults && settingsOptions == nil {
             RuntimeSettings
         } else {
-            settingsResolution.Resolve(repo, settingsOptions, clientManagedSettings, enforceManagedModelDefaults)
+            let safeOptions = if let options = settingsOptions { SessionPreparation.WithoutMember(options, "provider") } else { nil }
+            settingsResolution.Resolve(repo, safeOptions, clientManagedSettings, enforceManagedModelDefaults)
         }
         let flags = FeatureFlagResolver.ResolveSession(ProviderGates, isExperimentalMode, hostBase,
             FeatureFlagResolver.CombineSettings(resolved, settings), overrides)
@@ -266,12 +268,16 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         let warnings = if provider == nil { nil } else { List[string]() }
         try {
             if provider != nil && warnings != nil {
-                plan = ProviderConfiguration.Validate(provider, Process.Redaction, warnings.Add,
-                    SessionProviderWarnings(this, id).Write)
+                try {
+                    plan = ProviderConfiguration.Validate(provider.Config, Process.Redaction, warnings.Add,
+                        SessionProviderWarnings(this, id).Write, singleProvider: true)
+                } catch (error ProviderHttpConfigurationException) {
+                    throw SessionProviderOptions.Invalid(error.Message)
+                }
             }
             let loop = TurnLoopConfig.Resolve(resolved, sessionOptions, plan?.WireApi)
             let session = PublishSession(caller, owner, mirroredState, localContext, id, native, disposeResource, routeMetadata,
-                flags, resolved, repo, loop, ref plan)
+                flags, resolved, repo, loop, provider?.Model, ref plan)
             WriteProviderWarnings(warnings, session.PublicId)
             return session
         } catch (Exception) {
@@ -304,7 +310,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                                 disposeResource Func[SessionShutdownKind, CancellationToken, Task]?,
                                 routeMetadata SessionRouteMetadata?, flags SessionFeatureFlags,
                                 resolved SettingsSnapshot, repo RepositorySettings, loop TurnLoopConfig,
-                                ref plan ProviderConfiguration?) SessionScope {
+                                providerModel string?, ref plan ProviderConfiguration?) SessionScope {
         let startedAt = Clock.GetUtcNow()
         lock SessionGate {
             if closed {
@@ -319,7 +325,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             owner?.RequireRegistrationOpenLocked()
             let connection = if owner?.IsDirect == true { nil } else { owner }
             Routes.RequireAvailable(id, native)
-            let session = SessionScope(this, flags, caller, mirroredState, localContext, id, native, disposeResource, resolved, repo, loop, plan)
+            let session = SessionScope(this, flags, caller, mirroredState, localContext, id, native, disposeResource,
+                resolved, repo, loop, plan, providerModel)
             session.Route = Routes.Insert(session, startedAt, routeMetadata ?? SessionRouteMetadata())
             plan = nil
             if !IsSessionLiveLocked(session) || caller.IsCancellationRequested {

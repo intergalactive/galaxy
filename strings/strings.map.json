@@ -659,6 +659,12 @@
     "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
     "testMethod": "ReadAgentStatusCatalogTextsAndRecognizerPreserveResponseBodies"
   },
+  "SX-017": {
+    "sliceId": "P03.29",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderContextTests",
+    "testMethod": "SingleProviderRequiresAnExplicitModel"
+  },
   "SX-018": {
     "sliceId": "P03.26",
     "testAssembly": "Galaxy.Base.Tests",

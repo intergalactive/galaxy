@@ -11,7 +11,7 @@ internal shared class HostEventEmitBridge {
     internal func EmitAsync(core SessionEventCore, raw ReadOnlyMemory[uint8],
                             token CancellationToken) Task[RecordedSessionEvent] {
         using let document = JsonDocument.Parse(JsonSurrogateRepair.Repair(raw),
-            JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+            JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
         let value = document.RootElement
         let sessionId = RequiredString(value, "sessionId")
         let eventType = RequiredString(value, "eventType")

@@ -1,0 +1,23 @@
+[
+  {
+    "type": "session.info",
+    "data": {
+      "infoType": "test",
+      "message": "recording"
+    },
+    "id": "__id__",
+    "timestamp": "__id__",
+    "parentId": null
+  },
+  {
+    "type": "session.info",
+    "data": {
+      "infoType": "test",
+      "message": "publication"
+    },
+    "ephemeral": true,
+    "id": "__id__",
+    "timestamp": "__id__",
+    "parentId": "__id__"
+  }
+]

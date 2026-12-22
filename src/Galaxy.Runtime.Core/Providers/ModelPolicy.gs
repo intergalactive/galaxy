@@ -5,7 +5,6 @@ import System
 import System.Collections.Generic
 import System.Collections.Immutable
 import System.IO
-import System.Linq
 import System.Text.Json
 
 internal enum ModelPolicySlot { No, Public, Internal }
@@ -27,9 +26,13 @@ internal data class ModelPolicy(
     internal prop RefusalFallbackModel string? ->
         if ClientOptions.TryGetValue("refusalFallbackModel", out let value) { value.GetString() } else { nil }
 
-    internal func WithoutNullClientOptions() ModelPolicy ->
-        this with { ClientOptions = ClientOptions.RemoveRange(
-            ClientOptions.Where(pair -> pair.Value.ValueKind == JsonValueKind.Null).Select(pair -> pair.Key)) }
+    internal func WithoutNullClientOptions() ModelPolicy {
+        var options = ClientOptions
+        for key, value in ClientOptions {
+            if value.ValueKind == JsonValueKind.Null { options = options.Remove(key) }
+        }
+        return this with { ClientOptions = options }
+    }
 }
 
 internal data class ModelToolVariant(EditingToolsStyle string, GrepToolName string)
@@ -123,7 +126,7 @@ internal sealed class ModelPolicyCatalog(
         } else if flags?.IsEnabled(RefusalFallbackFlag) != true {
             let fallback = if let known = exactRow { known.RefusalFallbackOff }
                            else if nearest != nil && found?.Id == nearest.Id { row?.RefusalFallbackOff }
-                           else { catalog.FindRefusalFallback(id, entry -> PolicyFor(entry)?.RefusalFallbackOff) }
+                           else { catalog.FindRefusalFallback(id, RefusalFallbackFor) }
             if let value = fallback {
                 policy = policy with { ClientOptions = policy.ClientOptions.SetItem("refusalFallbackModel", JsonString(value)) }
             }
@@ -146,6 +149,8 @@ internal sealed class ModelPolicyCatalog(
     private func ExactRow(id string) ModelPolicyRow? -> Rows.GetValueOrDefault(id)
 
     private func PolicyFor(row CatalogRow?) ModelPolicyRow? -> if let known = row { ExactRow(known.Id) } else { nil }
+
+    private func RefusalFallbackFor(row CatalogRow) string? -> PolicyFor(row)?.RefusalFallbackOff
 
     private func OutputOverride(key string, matched CatalogRow?) int32? {
         if matched?.Line == CatalogVendor.Anthropic && PolicyFor(matched)?.LegacyProfile != nil {

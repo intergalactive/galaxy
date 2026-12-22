@@ -121,7 +121,7 @@ public shared class SettingsArtifacts {
 
     private func WriteLeaf(writer Utf8JsonWriter, leaf SettingLeaf) {
         writer.WriteString("type", switch leaf.Kind {
-            case SettingKind.StringArray: "array"
+            case SettingKind.StringArray, SettingKind.RetryStatusArray: "array"
             case SettingKind.BooleanMap: "object"
             default: KindName(leaf.Kind)
         })
@@ -130,6 +130,22 @@ public shared class SettingsArtifacts {
         if leaf.Kind == SettingKind.StringArray {
             writer.WriteStartObject("items")
             writer.WriteString("type", "string")
+            writer.WriteEndObject()
+        } else if leaf.Kind == SettingKind.RetryStatusArray {
+            writer.WriteStartObject("items")
+            writer.WriteStartArray("oneOf")
+            writer.WriteStartObject()
+            WriteHttpStatus(writer)
+            writer.WriteEndObject()
+            writer.WriteStartObject()
+            writer.WriteString("type", "array")
+            writer.WriteNumber("minItems", 1)
+            writer.WriteNumber("maxItems", 2)
+            writer.WriteStartObject("items")
+            WriteHttpStatus(writer)
+            writer.WriteEndObject()
+            writer.WriteEndObject()
+            writer.WriteEndArray()
             writer.WriteEndObject()
         } else if leaf.Kind == SettingKind.BooleanMap {
             writer.WriteStartObject("additionalProperties")
@@ -159,8 +175,15 @@ public shared class SettingsArtifacts {
         case SettingKind.Boolean: "boolean"
         case SettingKind.Integer: "integer"
         case SettingKind.StringArray: "stringArray"
+        case SettingKind.RetryStatusArray: "retryStatusArray"
         case SettingKind.BooleanMap: "booleanMap"
         default: throw InvalidOperationException()
+    }
+
+    private func WriteHttpStatus(writer Utf8JsonWriter) {
+        writer.WriteString("type", "integer")
+        writer.WriteNumber("minimum", RetryStatusRange.Minimum)
+        writer.WriteNumber("maximum", RetryStatusRange.Maximum)
     }
 
     private func WriteOptions(writer Utf8JsonWriter, name string, options []string) {

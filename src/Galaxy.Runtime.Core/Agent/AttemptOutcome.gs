@@ -1,0 +1,97 @@
+package Galaxy.Runtime.Core
+
+import System
+import System.Collections.Immutable
+import System.Text.Json
+
+internal sealed class AttemptOutcome {
+    internal let ResultClass string?
+
+    private init(resultClass string?) { ResultClass = resultClass }
+
+    internal class ResponseEmitted(resultClass string?) : AttemptOutcome(resultClass) {}
+    internal class RequestBlocked(resultClass string?) : AttemptOutcome(resultClass) {}
+    internal class ContinuationAdded(resultClass string?) : AttemptOutcome(resultClass) {}
+
+    internal class ToolCallsReady(resultClass string?, callIds ImmutableArray[string], assistantMessageStart int32)
+        : AttemptOutcome(resultClass) {
+        internal let CallIds ImmutableArray[string] = callIds
+        internal let AssistantMessageStart int32 = assistantMessageStart
+    }
+
+    internal class SteeringInterrupted(resultClass string?, replyText string?) : AttemptOutcome(resultClass) {
+        internal let ReplyText string? = replyText
+    }
+
+    internal class UserAbort(resultClass string?, errorText string?) : AttemptOutcome(resultClass) {
+        internal let ErrorText string? = errorText
+    }
+
+    internal class ApiError(resultClass string?, payload JsonElement, processorRetryAfterSeconds float64?,
+                            processorRetryReason string?, credentialRefreshed bool, requestChangedByProcessor bool,
+                            binariesRemoved bool, lastRequestId string?, message string) : AttemptOutcome(resultClass) {
+        internal let Payload JsonElement = payload
+        internal let ProcessorRetryAfterSeconds float64? = processorRetryAfterSeconds
+        internal let ProcessorRetryReason string? = processorRetryReason
+        internal let CredentialRefreshed bool = credentialRefreshed
+        internal let RequestChangedByProcessor bool = requestChangedByProcessor
+        internal let BinariesRemoved bool = binariesRemoved
+        internal let LastRequestId string? = lastRequestId
+        internal let Message string = message
+    }
+
+    internal class NonApiRetry(resultClass string?, delaySeconds float64, reason string, lastErrorMessage string)
+        : AttemptOutcome(resultClass) {
+        internal let DelaySeconds float64 = delaySeconds
+        internal let Reason string = reason
+        internal let LastErrorMessage string = lastErrorMessage
+    }
+
+    internal class NonRetryableError(resultClass string?, message string) : AttemptOutcome(resultClass) {
+        internal let Message string = message
+    }
+}
+
+internal data struct TurnResultFlags(ResponseEmitted bool, UserHalted bool)
+
+internal sealed class FailedRun {
+    internal let LastAttempt AttemptOutcome
+
+    private init(lastAttempt AttemptOutcome) { LastAttempt = lastAttempt }
+
+    internal class AbortedRun(abort AttemptOutcome.UserAbort) : FailedRun(abort) {}
+    internal class RawApiFailure(error AttemptOutcome.ApiError) : FailedRun(error) {}
+    internal class InternalRunError(error AttemptOutcome.NonRetryableError) : FailedRun(error) {}
+
+    internal class RetriesExhausted(lastAttempt AttemptOutcome, retryCount uint32, totalWait TimeSpan,
+                                    lastApiError JsonElement?, lastRequestId string?, lastMessage string,
+                                    messageOverride string?) : FailedRun(lastAttempt) {
+        internal let RetryCount uint32 = retryCount
+        internal let TotalWait TimeSpan = totalWait
+        internal let LastApiError JsonElement? = lastApiError
+        internal let LastRequestId string? = lastRequestId
+        internal let LastMessage string = lastMessage
+        internal let MessageOverride string? = messageOverride
+    }
+}
+
+internal shared class AttemptResults {
+    internal func TurnFlags(outcome AttemptOutcome) TurnResultFlags ->
+        TurnResultFlags(outcome is AttemptOutcome.ResponseEmitted, outcome is AttemptOutcome.RequestBlocked)
+
+    internal func Failure(outcome AttemptOutcome) FailedRun? -> switch outcome {
+        case abort is AttemptOutcome.UserAbort: FailedRun.AbortedRun(abort)
+        case error is AttemptOutcome.ApiError: FailedRun.RawApiFailure(error)
+        case error is AttemptOutcome.NonRetryableError: FailedRun.InternalRunError(error)
+        default: nil
+    }
+
+    internal func Exhaust(outcome AttemptOutcome, retryCount uint32, totalWait TimeSpan, messageOverride string? = nil) FailedRun ->
+        switch outcome {
+            case api is AttemptOutcome.ApiError:
+                FailedRun.RetriesExhausted(api, retryCount, totalWait, api.Payload, api.LastRequestId, api.Message, messageOverride)
+            case other is AttemptOutcome.NonApiRetry:
+                FailedRun.RetriesExhausted(other, retryCount, totalWait, nil, nil, other.LastErrorMessage, messageOverride)
+            default: throw ArgumentException("Only a retry outcome can exhaust the retry budget.", nameof(outcome))
+        }
+}

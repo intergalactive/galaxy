@@ -123,7 +123,7 @@ public class RuleCoverageAndGoldenTests {
             RuleGoldenCase(
                 "S1.03",
                 "model field ignored for matching",
-                "{\"model\":\"gpt-5.3-codex\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}",
+                "{\"model\":\"gpt-5.4\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}",
                 "{\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}"
             ),
             RuleGoldenCase(

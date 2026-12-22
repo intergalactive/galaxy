@@ -13,15 +13,15 @@ internal shared class PersistenceJson {
     internal func ParseJsonc(payload ReadOnlyMemory[uint8]) JsonDocument ->
         JsonDocument.Parse(payload, JsonDocumentOptions{CommentHandling: JsonCommentHandling.Skip, AllowTrailingCommas: true})
 
-    internal func Encode(values OrderedDictionary[string, JsonElement]) []uint8 {
+    internal func Encode(values OrderedDictionary[string, JsonElement], settings SettingsNode? = nil) []uint8 {
         let output = StringBuilder()
-        WriteObject(output, values, 0)
+        WriteObject(output, values, 0, settings, false)
         let _ = output.Append('\n')
         return Encoding.UTF8.GetBytes(output.ToString())
     }
 
-    internal func EncodeElement(values OrderedDictionary[string, JsonElement]) JsonElement ->
-        JsonElement.Parse(Encode(values))
+    internal func EncodeElement(values OrderedDictionary[string, JsonElement], settings SettingsNode? = nil) JsonElement ->
+        JsonElement.Parse(Encode(values, settings))
 
     internal func IsTriviaOnly(input ReadOnlySpan[uint8]) bool {
         var index = 0
@@ -51,7 +51,8 @@ internal shared class PersistenceJson {
         return result
     }
 
-    private func WriteObject(output StringBuilder, values OrderedDictionary[string, JsonElement], depth int32) {
+    private func WriteObject(output StringBuilder, values OrderedDictionary[string, JsonElement], depth int32,
+                             settings SettingsNode?, preserveNumbers bool) {
         let _ = output.Append('{')
         var indices SortedDictionary[uint32, KeyValuePair[string, JsonElement]]? = nil
         for member in values {
@@ -63,13 +64,13 @@ internal shared class PersistenceJson {
         var first = true
         if indices != nil {
             for member in indices.Values {
-                WriteMember(output, member, depth, first)
+                WriteMember(output, member, depth, first, settings?.Find(member.Key), preserveNumbers)
                 first = false
             }
         }
         for member in values {
             if indices != nil && IsIndex(member.Key, out let _) { continue }
-            WriteMember(output, member, depth, first)
+            WriteMember(output, member, depth, first, settings?.Find(member.Key), preserveNumbers)
             first = false
         }
         if !first { Indent(output, depth, false) }
@@ -83,30 +84,35 @@ internal shared class PersistenceJson {
             uint32.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out index) && index != UInt32.MaxValue
     }
 
-    private func WriteMember(output StringBuilder, member KeyValuePair[string, JsonElement], depth int32, first bool) {
+    private func WriteMember(output StringBuilder, member KeyValuePair[string, JsonElement], depth int32, first bool,
+                             settings SettingsNode?, preserveNumbers bool) {
         Indent(output, depth + 1, !first)
         Quote(output, member.Key)
         let _ = output.Append(": ")
-        WriteValue(output, member.Value, depth + 1)
+        WriteValue(output, member.Value, depth + 1, settings,
+            preserveNumbers || settings?.Leaf?.Kind == SettingKind.RetryStatusArray)
     }
 
-    private func WriteValue(output StringBuilder, value JsonElement, depth int32) {
+    private func WriteValue(output StringBuilder, value JsonElement, depth int32, settings SettingsNode?, preserveNumbers bool) {
         if depth > 64 { throw JsonException("The persisted object exceeds the JSON depth limit.") }
         switch value.ValueKind {
-            case JsonValueKind.Object: WriteObject(output, CopyObject(value), depth)
+            case JsonValueKind.Object: WriteObject(output, CopyObject(value), depth, settings, preserveNumbers)
             case JsonValueKind.Array: {
                 let _ = output.Append('[')
                 var first = true
                 for item in value.EnumerateArray() {
                     Indent(output, depth + 1, !first)
-                    WriteValue(output, item, depth + 1)
+                    WriteValue(output, item, depth + 1, nil, preserveNumbers)
                     first = false
                 }
                 if !first { Indent(output, depth, false) }
                 let _ = output.Append(']')
             }
             case JsonValueKind.String: Quote(output, DecodeString(value))
-            case JsonValueKind.Number: WriteNumber(output, value.GetDouble())
+            case JsonValueKind.Number: {
+                if preserveNumbers { let _ = output.Append(value.GetRawText()) }
+                else { WriteNumber(output, value.GetDouble()) }
+            }
             case JsonValueKind.Null: { let _ = output.Append("null") }
             case JsonValueKind.True: { let _ = output.Append("true") }
             case JsonValueKind.False: { let _ = output.Append("false") }

@@ -62,12 +62,12 @@
       "type": "string"
     },
     "service": {
-      "description": "Service settings.",
+      "description": "Runtime service configuration.",
       "default": null,
       "type": "object",
       "properties": {
         "agent": {
-          "description": "Agent service settings.",
+          "description": "Agent service configuration.",
           "default": null,
           "type": "object",
           "properties": {
@@ -75,11 +75,51 @@
               "description": "Fallback model-policy slot key, used after the behavior model ID.",
               "default": null,
               "type": "string"
+            },
+            "retryPolicy": {
+              "description": "Agent retry configuration.",
+              "default": null,
+              "type": "object",
+              "properties": {
+                "errorCodesToRetry": {
+                  "description": "Extra retryable HTTP statuses or inclusive status ranges. Omit a range end to include all higher HTTP statuses.",
+                  "default": [],
+                  "type": "array",
+                  "items": {
+                    "oneOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 100,
+                        "maximum": 599
+                      },
+                      {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 2,
+                        "items": {
+                          "type": "integer",
+                          "minimum": 100,
+                          "maximum": 599
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              "patternProperties": {
+                "^[eE][rR][rR][oO][rR][-_]?[cC][oO][dD][eE][sS][-_]?[tT][oO][-_]?[rR][eE][tT][rR][yY](?![\\s\\S])": {
+                  "$ref": "#/properties/service/properties/agent/properties/retryPolicy/properties/errorCodesToRetry"
+                }
+              },
+              "additionalProperties": true
             }
           },
           "patternProperties": {
             "^[mM][oO][dD][eE][lL][-_]?[fF][aA][mM][iI][lL][yY](?![\\s\\S])": {
               "$ref": "#/properties/service/properties/agent/properties/modelFamily"
+            },
+            "^[rR][eE][tT][rR][yY][-_]?[pP][oO][lL][iI][cC][yY](?![\\s\\S])": {
+              "$ref": "#/properties/service/properties/agent/properties/retryPolicy"
             }
           },
           "additionalProperties": true

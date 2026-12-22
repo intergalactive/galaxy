@@ -30,6 +30,22 @@
     "EventEmissionTests.DuplicateIdsPublishOnceAndUnknownCategoriesSurvive",
     "EventEmissionTests.EnvelopeValidationKeepsRecordingAtomic"
   ],
+  "05a-U007": [
+    "xunit:Galaxy.Base.Tests.LaunchAndFeatureFlagTests.BlankCliRetryStatusesLeaveTheSettingInEffect",
+    "xunit:Galaxy.Base.Tests.LaunchAndFeatureFlagTests.RuntimeDoesNotReadTheCliRetryStatusesVariable",
+    "xunit:Galaxy.Base.Tests.TurnLoopContractTests.InvalidOptionsReportInvalidParamsAndDoNotPublish",
+    "xunit:Galaxy.Base.Tests.TurnLoopContractTests.InvalidSettingsReportTheKeyInsteadOfPartiallyApplyingIt",
+    "xunit:Galaxy.Base.Tests.TurnLoopContractTests.SessionOptionReplacesRetrySetting"
+  ],
+  "05a-U008": [
+    "xunit:Galaxy.Base.Tests.TurnLoopContractTests.FailureKindsKeepTheirExactAttemptOutcome"
+  ],
+  "05a-U010": [
+    "xunit:Galaxy.Base.Tests.TurnLoopContractTests.ContinuationStateSurvivesATurnBoundary"
+  ],
+  "05b-U033": [
+    "xunit:Galaxy.Base.Tests.TurnLoopContractTests.KnobDefaultsAndRecoveryCredit"
+  ],
   "06-1-U003": [
     "xunit:Galaxy.Base.Tests.ProviderPlanningTests.ClaudeModelOnOpenAiUsesChatAndCreatesFreshTurnClients",
     "xunit:Galaxy.Base.Tests.ProviderPlanningTests.MissingConverterDoesNotFallBackToChat",

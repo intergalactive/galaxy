@@ -65,6 +65,15 @@
     "default": null
   },
   {
+    "path": "service.agent.retryPolicy.errorCodesToRetry",
+    "kind": "retryStatusArray",
+    "description": "Extra retryable HTTP statuses or inclusive status ranges. Omit a range end to include all higher HTTP statuses.",
+    "audience": "public",
+    "options": [],
+    "managedOnly": false,
+    "default": []
+  },
+  {
     "path": "telemetry.capture.identity",
     "kind": "boolean",
     "description": "Capture identity information.",

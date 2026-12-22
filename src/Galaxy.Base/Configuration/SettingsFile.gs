@@ -48,7 +48,7 @@ public sealed class SettingsFile {
 
     internal init(path string, clock TimeProvider, metadata SettingsMetadata, repository bool = false) {
         this.path = Path.GetFullPath(path)
-        store = JsonFileStore(this.path, clock)
+        store = JsonFileStore(this.path, clock, false, settings: metadata.Root)
         this.metadata = metadata
         this.repository = repository
     }

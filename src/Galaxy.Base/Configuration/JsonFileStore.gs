@@ -61,19 +61,22 @@ public sealed class JsonFileStore {
     private let clock TimeProvider
     private let global bool
     private let afterRead Action?
+    private let settings SettingsNode?
 
     public init(path string, clock TimeProvider) {
         this.path = path
         this.clock = clock
         global = false
         afterRead = nil
+        settings = nil
     }
 
-    internal init(path string, clock TimeProvider, global bool, afterRead Action? = nil) {
+    internal init(path string, clock TimeProvider, global bool, afterRead Action? = nil, settings SettingsNode? = nil) {
         this.path = path
         this.clock = clock
         this.global = global
         this.afterRead = afterRead
+        this.settings = settings
     }
 
     public async func ReadAsync(cancellationToken CancellationToken) Task[JsonFileSnapshot] {
@@ -110,7 +113,7 @@ public sealed class JsonFileStore {
             let nested = if values.TryGetValue(name, out let old) { PersistenceJson.CopyObject(old) }
                 else { OrderedDictionary[string, JsonElement](StringComparer.Ordinal) }
             Set(nested, entry, value)
-            values[name] = PersistenceJson.EncodeElement(nested)
+            values[name] = PersistenceJson.EncodeElement(nested, settings?.Find(name))
             return []string{name}
         }, cancellationToken)
     }
@@ -167,7 +170,7 @@ public sealed class JsonFileStore {
                 values[entry.Key] = normalized.Value
             }
         }
-        let bytes = ReadOnlyMemory[uint8](PersistenceJson.Encode(values))
+        let bytes = ReadOnlyMemory[uint8](PersistenceJson.Encode(values, settings))
         let revisions = Dictionary[string, int64](current.Revisions, StringComparer.Ordinal)
         let revision = state.Revision + 1L
         for key in touched { revisions[key] = revision }

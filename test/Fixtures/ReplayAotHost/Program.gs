@@ -22,7 +22,7 @@ func Main() {
         StringSlot("agent type", "explore")
     })).ToJsonString()
     let request = "{" +
-        "\"model\":\"gpt-5.3-codex\"," +
+        "\"model\":\"gpt-5.4\"," +
         "\"stream\":true," +
         "\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"strict\":true,\"name\":\"out\",\"schema\":{\"type\":\"object\"}}}," +
         "\"messages\":[" +

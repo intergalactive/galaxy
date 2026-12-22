@@ -47,14 +47,13 @@ internal class ToolSchemas {
                     if value.TryGetProperty("$$anchor", out let anchor) && anchor.ValueKind == JsonValueKind.String {
                         let _ = anchors.Add(SchemaFragment(currentResource, anchor.GetString()!!))
                     }
-                    if value.TryGetProperty("$$dynamicAnchor", out let dynamicAnchor) &&
-                       dynamicAnchor.ValueKind == JsonValueKind.String {
-                        let _ = anchors.Add(SchemaFragment(currentResource, dynamicAnchor.GetString()!!))
-                    }
                     writer.WriteStartObject()
                     for property in value.EnumerateObject() {
                         let name = property.Name
                         let child = property.Value
+                        if name == "$$dynamicRef" || name == "$$dynamicAnchor" {
+                            throw JsonException("Tool schema keyword '$name' is not supported.")
+                        }
                         if IsUnsupported(name, anthropic) { continue }
                         writer.WritePropertyName(name)
                         switch name {
@@ -76,7 +75,7 @@ internal class ToolSchemas {
                                 writer.WriteEndObject()
                             }
                             case "items" or "prefixItems" or "additionalItems" or "additionalProperties" or
-                                 "unevaluatedItems" or "unevaluatedProperties" or "contains" or "propertyNames" or
+                                 "unevaluatedItems" or "unevaluatedProperties" or "contains" or "propertyNames" or "contentSchema" or
                                  "allOf" or "anyOf" or "oneOf" or "not" or "if" or "then" or "else":
                                 WriteSchema(writer, child, anthropic, path + "/" + name, currentResource, references, anchors)
                             default: child.WriteTo(writer)

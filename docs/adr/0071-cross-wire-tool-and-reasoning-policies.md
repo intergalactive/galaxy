@@ -28,6 +28,7 @@ output limit must never cause a tool to run with partial input.
   definitions and references. Reject a definition locally if a fragment-only
   `$ref` has no target after sanitization rather than weakening the schema
   to make it sendable. References to other documents are not resolved here.
+  Traverse `contentSchema`; reject `$dynamicRef` and `$dynamicAnchor` locally.
   Sending a sanitized schema does not establish what input a tool will accept.
 - Select native reasoning from the original message only when its envelope
   matches the destination. Coalescing cannot move signed or ordered reasoning

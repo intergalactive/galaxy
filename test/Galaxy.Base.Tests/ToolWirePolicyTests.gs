@@ -72,6 +72,25 @@ public class ToolWirePolicyTests {
     }
 
     @Fact
+    public func ResolvesAnchorsInsideContentSchemas() {
+        let json = "{\"properties\":{\"payload\":{\"type\":\"string\",\"contentSchema\":{\"$$anchor\":\"payload\",\"type\":\"object\"}}," +
+            "\"item\":{\"$$ref\":\"#payload\"}}}"
+        let schema = JsonElement.Parse(json)
+        Assert.Equal(json, ToolSchemas.OpenAi(schema).GetRawText())
+        Assert.Equal(json, ToolSchemas.Anthropic(schema).GetRawText())
+    }
+
+    @Theory
+    @InlineData("$$dynamicRef", "#payload")
+    @InlineData("$$dynamicAnchor", "payload")
+    public func RejectsDynamicSchemaKeywords(keyword string, value string) {
+        let schema = JsonElement.Parse("{\"properties\":{\"item\":{\"$keyword\":\"$value\"}}}")
+        let expected = "Tool schema keyword '$keyword' is not supported."
+        Assert.Equal(expected, Assert.Throws[JsonException](() -> ToolSchemas.OpenAi(schema)).Message)
+        Assert.Equal(expected, Assert.Throws[JsonException](() -> ToolSchemas.Anthropic(schema)).Message)
+    }
+
+    @Fact
     public func ProjectsToolMarkersForTheirWire() {
         let message = CanonicalMessageJson.Read(JsonElement.Parse("{\"role\":\"sdk_tool_update\",\"additions\":[" +
             "{\"type\":\"function\",\"function\":{\"name\":\"read\",\"parameters\":{\"type\":\"object\"}}," +

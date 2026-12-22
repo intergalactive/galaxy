@@ -28,7 +28,6 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let LocalContext LocalSessionContext?
     internal var Route SessionRoute? = nil
     internal let StateLock RecursiveReadWriteLock
-    internal var EventSelection EventModelSelection? = nil
     internal let ManagedSettingsMutex OrderedMutex
     internal let PublicId string
     internal let NativeId string

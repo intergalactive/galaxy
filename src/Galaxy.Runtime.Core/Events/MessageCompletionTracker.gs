@@ -9,40 +9,53 @@ import System.Threading.Tasks
 internal class MessageCompletionException(message string) : Exception(message) {}
 
 internal class MessageCompletionTracker : IDisposable {
-    private class Waiter(id string) {
-        internal let Id string = id
+    private const CompletedCapacity int32 = 128
+
+    private class Request {
         internal let Completion TaskCompletionSource[RecordedSessionEvent] =
             TaskCompletionSource[RecordedSessionEvent](TaskCreationOptions.RunContinuationsAsynchronously)
         internal var Started bool
+        internal var Finished bool
     }
 
     private let gate object = Object()
-    private let pending List[Waiter] = List[Waiter]()
+    private let requests Dictionary[string, Request] = Dictionary[string, Request](StringComparer.Ordinal)
+    private let completed Queue[string] = Queue[string]()
     private var closed bool
+
+    internal func Accept(messageId string) {
+        ArgumentException.ThrowIfNullOrEmpty(messageId)
+        lock gate {
+            if closed { throw ObjectDisposedException(nameof(MessageCompletionTracker)) }
+            let _ = GetOrAccept(messageId)
+        }
+    }
 
     internal func WaitAsync(messageId string, token CancellationToken) Task[RecordedSessionEvent] {
         ArgumentException.ThrowIfNullOrEmpty(messageId)
-        token.ThrowIfCancellationRequested()
-        let waiter = Waiter(messageId)
-        lock gate {
-            if closed { throw ObjectDisposedException(nameof(MessageCompletionTracker)) }
-            pending.Add(waiter)
-        }
-        return AwaitRemovalAsync(waiter, waiter.Completion.Task.WaitAsync(token))
+        let result = Find(messageId)
+        return result.WaitAsync(token)
     }
 
-    private async func AwaitRemovalAsync(waiter Waiter, result Task[RecordedSessionEvent]) Task[RecordedSessionEvent] {
-        try {
-            return await result.ConfigureAwait(false)
-        } finally {
-            lock gate { let _ = pending.Remove(waiter) }
+    private func Find(messageId string) Task[RecordedSessionEvent] {
+        lock gate {
+            if closed { throw ObjectDisposedException(nameof(MessageCompletionTracker)) }
+            if !requests.TryGetValue(messageId, out let request) { throw KeyNotFoundException("No retained message completion.") }
+            return request.Completion.Task
         }
+    }
+
+    private func GetOrAccept(id string) Request {
+        if requests.TryGetValue(id, out let request) { return request }
+        let accepted = Request()
+        requests.Add(id, accepted)
+        return accepted
     }
 
     internal func Observe(record RecordedSessionEvent, data JsonElement) {
         if record.AgentId != nil { return }
         lock gate {
-            if pending.Count == 0 { return }
+            if closed { return }
             let origin = EventEmissionFields.Text(data, "originatingMessageId")
             let request = if record.Type == "session.autopilot_stopped" {
                 EventEmissionFields.Text(data, "requestId")
@@ -52,28 +65,34 @@ internal class MessageCompletionTracker : IDisposable {
                     (record.Type == "session.warning" && EventEmissionFields.Text(data, "warningType") == "policy_blocked") {
                     origin
                 } else { nil }
+            if startId != nil && requests.TryGetValue(startId, out let started) { started.Started = true }
             let idle = record.Type == "session.idle" && EventEmissionFields.Text(data, "mode") != "autopilot"
-            for var index = pending.Count - 1; index >= 0; index-- {
-                let waiter = pending[index]
-                if startId == waiter.Id { waiter.Started = true }
-                if record.Type == "session.error" && (origin == nil || origin == waiter.Id) {
-                    pending.RemoveAt(index)
-                    waiter.Completion.SetException(MessageCompletionException(
+            if !idle && record.Type != "session.error" && request == nil { return }
+            for entry in requests {
+                let id = entry.Key
+                let outcome = entry.Value.Completion
+                if entry.Value.Finished { continue }
+                if record.Type == "session.error" && (origin == nil || origin == id) {
+                    outcome.SetException(MessageCompletionException(
                         EventEmissionFields.Text(record.Snapshot().Data, "message") ?? "Session request failed."))
-                } else if (idle && waiter.Started && (origin == nil || origin == waiter.Id)) ||
-                    (record.Type == "session.autopilot_stopped" && request == waiter.Id) {
-                    pending.RemoveAt(index)
-                    waiter.Completion.SetResult(record)
-                }
+                    // Acceptance does not imply a waiter will attach.
+                    let _ = outcome.Task.Exception
+                } else if (idle && entry.Value.Started && (origin == nil || origin == id)) || request == id {
+                    outcome.SetResult(record)
+                } else { continue }
+                entry.Value.Finished = true
+                completed.Enqueue(id)
             }
+            while completed.Count > CompletedCapacity { let _ = requests.Remove(completed.Dequeue()) }
         }
     }
 
     public func Dispose() {
         lock gate {
             closed = true
-            for waiter in pending { waiter.Completion.SetCanceled() }
-            pending.Clear()
+            for request in requests.Values { let _ = request.Completion.TrySetCanceled() }
+            requests.Clear()
+            completed.Clear()
         }
     }
 }

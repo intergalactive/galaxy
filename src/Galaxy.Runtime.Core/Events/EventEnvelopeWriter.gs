@@ -57,10 +57,21 @@ public class EventEnvelopeWriter {
         return envelope
     }
 
-    internal func AdmitLive(envelope SessionEventEnvelope, emission EventEmission) {
-        envelope.ParentId = if emission.HasParent { emission.ParentId } else { latest?.Id }
+    internal func RequireLiveParent(emission EventEmission, expected string?) {
+        if (emission.HasParent || emission.ParentId != nil) && emission.ParentId != expected {
+            throw EventEmissionException("Event parentId does not match the public durable chain.")
+        }
+    }
+
+    internal func AdmitLive(envelope SessionEventEnvelope) {
+        envelope.ParentId = latest?.Id
         Admit(envelope)
     }
+
+    internal func LiveParent() string? -> latest?.Id
+
+    internal func CanParent(envelope SessionEventEnvelope) bool ->
+        envelope.Ephemeral != true && !SessionEventPersistence.IsInternal(envelope.Type)
 
     public func CreateEvent(builder SessionEventBuilder) SessionEvent -> CreateEvent(builder, nil, nil)
 
@@ -101,13 +112,10 @@ public class EventEnvelopeWriter {
     }
 
     private func Admit(envelope SessionEventEnvelope) {
-        let parentId = envelope.ParentId
-        let parent = if parentId == latest?.Id { latest }
-            else if parentId == nil { nil } else { EventParentLink(parentId) }
-        let occurrence = EventOccurrence(envelope, parent)
+        let occurrence = EventOccurrence(envelope, latest)
         emissions.Add(envelope, occurrence)
         envelope.persistenceOrigin = envelope
-        if envelope.Ephemeral != true && !SessionEventPersistence.IsInternal(envelope.Type) {
+        if CanParent(envelope) {
             latest = occurrence.Link
         }
     }

@@ -31,11 +31,14 @@ internal class JsonRedactor {
     private const JsonDepthLimit int32 = 64
     private let index MatcherSnapshot
     private let logFields bool
+    private let preserveStructure bool
     private let binaryPaths HashSet[string] = HashSet[string](StringComparer.Ordinal)
 
-    internal init(index MatcherSnapshot, paths IEnumerable[string]?, logFields bool = false) {
+    internal init(index MatcherSnapshot, paths IEnumerable[string]?, logFields bool = false,
+                  preserveStructure bool = false) {
         this.index = index
         this.logFields = logFields
+        this.preserveStructure = preserveStructure
         if let pointers = paths {
             for path in pointers {
                 if !path.StartsWith("/", StringComparison.Ordinal) {
@@ -77,7 +80,7 @@ internal class JsonRedactor {
             case JsonValueKind.Object {
                 writer.WriteStartObject()
                 for field in element.EnumerateObject() {
-                    if logFields {
+                    if logFields && !preserveStructure {
                         let name = SafeName(field.Name, budget ?? MatchBudget())
                         writer.WritePropertyName(name)
                     } else {
@@ -124,7 +127,7 @@ internal class JsonRedactor {
                 }
             }
             case JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null {
-                if logFields && index.HasMatch(element.GetRawText()) {
+                if logFields && !preserveStructure && index.HasMatch(element.GetRawText()) {
                     writer.WriteStringValue(RedactionFilter.Marker)
                 } else {
                     element.WriteTo(writer)

@@ -13,6 +13,7 @@ internal class RecordedSessionEvent(key RegistryKey, ordinal int64, envelope Ses
     internal let Key RegistryKey = key
     internal let Ordinal int64 = ordinal
     internal prop Id string -> envelope.Id
+    internal prop ParentId string? -> envelope.ParentId
     internal prop Type string -> envelope.Type
     internal prop AgentId string? -> envelope.AgentId
     internal prop Ephemeral bool -> envelope.Ephemeral == true
@@ -54,17 +55,15 @@ internal class PublicationSequencer(
     clock TimeProvider, isRegistered Func[bool], publisher RecordedEventPublisher,
     queueWarning Action[int32]? = nil, reportFault Action[Exception]? = nil,
     workerScope OwnedTaskScope? = nil,
-    followUp Func[RecordedSessionEvent, CancellationToken, Task]? = nil) : IDisposable {
+    followUp Func[RecordedSessionEvent, CancellationToken, Task]? = nil,
+    retire Action[[]RecordedSessionEvent]? = nil) : IDisposable {
     private const QueueWarningThreshold int32 = 1024
-    private const EphemeralIdLimit int32 = 4096
     private let gate object = Object()
     private let tasks OwnedTaskScope = workerScope ?? OwnedTaskScope(clock)
     private let wake Channel[bool] = Channel.CreateBounded[bool](1)
     private let pending Queue[PublicationTicket] = Queue[PublicationTicket]()
     private let subscribers EventFanout = EventFanout()
     private let durableIds HashSet[string] = HashSet[string](StringComparer.Ordinal)
-    private let ephemeralIds HashSet[string] = HashSet[string](StringComparer.Ordinal)
-    private let ephemeralOrder Queue[string] = Queue[string]()
     private var last PublicationTicket?
     private var worker OwnedTaskHandle?
     private var firstFailure Exception?
@@ -161,6 +160,7 @@ internal class PublicationSequencer(
                 Finish(next.Completion, failure)
                 if let drain = next.Drain { Finish(drain, firstFailure) }
             }
+            retire?.Invoke(next.Records)
         }
     }
 
@@ -187,9 +187,11 @@ internal class PublicationSequencer(
 
     private func Publish(record RecordedSessionEvent) {
         if !isRegistered() { throw InvalidOperationException("Recorded event outlived its route.") }
-        if durableIds.Contains(record.Id) || ephemeralIds.Contains(record.Id) { return }
-        if !record.Ephemeral { Write(record) }
-        Claim(record)
+        if durableIds.Contains(record.Id) { return }
+        if !record.Ephemeral {
+            Write(record)
+            let _ = durableIds.Add(record.Id)
+        }
         let queued = publisher.Offer(record, subscribers, Report)
         if queueWarning == nil || queued < QueueWarningThreshold { return }
         let now = clock.GetTimestamp()
@@ -205,18 +207,6 @@ internal class PublicationSequencer(
             writerOpened = true
         }
         activeWriter?.Offer(record)
-    }
-
-    private func Claim(record RecordedSessionEvent) {
-        let id = record.Id
-        if String.IsNullOrEmpty(id) { return }
-        if record.Ephemeral {
-            let _ = ephemeralIds.Add(id)
-            if ephemeralOrder.Count == EphemeralIdLimit { let _ = ephemeralIds.Remove(ephemeralOrder.Dequeue()) }
-            ephemeralOrder.Enqueue(id)
-        } else {
-            let _ = durableIds.Add(id)
-        }
     }
 
     private func Report(error Exception) {

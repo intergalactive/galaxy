@@ -16,25 +16,33 @@ public class EventEmissionTests {
     private let timeout TimeSpan = TimeSpan.FromSeconds(10)
 
     @Theory
-    @InlineData("[]")
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"\",\"data\":{}}")
-    @InlineData("{\"sessionId\":\"emission\",\"type\":42,\"data\":{}}")
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":[]}")
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"id\":false}")
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"timestamp\":42}")
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"ephemeral\":\"yes\"}")
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"parentId\":[]}")
-    public async func InvalidEnvelopeRecordsNothing(json string) Task {
+    @InlineData("[]", false)
+    @InlineData("{\"sessionId\":\"emission\",\"type\":\"\",\"data\":{}}", false)
+    @InlineData("{\"sessionId\":\"emission\",\"type\":42,\"data\":{}}", false)
+    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":[]}", false)
+    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"id\":false}", false)
+    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"timestamp\":42}", false)
+    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"ephemeral\":\"yes\"}", false)
+    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"parentId\":[]}", false)
+    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"parentId\":null}", true)
+    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"parentId\":\"bc623624-f568-4f2f-8011-b186c8c5201e\"}", true)
+    public async func InvalidEnvelopeRecordsNothing(json string, seeded bool) Task {
         using let core = CreateCore()
+        if seeded {
+            let _ = await EmitAsync(core, "test.root", "{}")
+            let _ = await core.EmitAsync(key.Id, EventEmission("test.ephemeral", JsonElement.Parse("{}"), true,
+                Id: "bc623624-f568-4f2f-8011-b186c8c5201e"), CancellationToken.None)
+        }
         using let broadcasts = core.SubscribeBroadcast()
         await Assert.ThrowsAsync[EventEmissionException](async () -> {
             let _ = await HostEventEmitBridge.EmitAsync(core, JsonElement.Parse(json), CancellationToken.None)
         })
-        Assert.Empty(core.Tail(10))
-        Assert.Empty(core.TailEphemeral())
+        let expected = if seeded { 1 } else { 0 }
+        Assert.Equal(expected, core.Tail(10).Length)
+        Assert.Equal(expected, core.TailEphemeral().Length)
         Assert.False(broadcasts.TryRead(out _))
         let first = await EmitAsync(core, "test.valid", "{}")
-        Assert.Equal(1L, first.Ordinal)
+        Assert.Equal(if seeded { 3L } else { 1L }, first.Ordinal)
     }
 
     @Fact
@@ -54,6 +62,12 @@ public class EventEmissionTests {
         Assert.Equal("session.run_started", receipt.Type)
         Assert.Equal(trigger.Ordinal + 1L, receipt.Ordinal)
         Assert.Equal(root.Id, receipt.Snapshot().ParentId)
+        await Assert.ThrowsAsync[EventEmissionException](async () -> {
+            let _ = await core.EmitAsync(key.Id, EventEmission("test.durable", JsonElement.Parse("{}")),
+                CancellationToken.None, EventEmission("session.run_started", receipt.Snapshot().Data,
+                    ParentId: next.Id, HasParent: true))
+        })
+        Assert.Same(next, Assert.Single(core.Tail(1)))
     }
 
     @Fact
@@ -82,6 +96,22 @@ public class EventEmissionTests {
         Assert.True(marked.Snapshot().Data.GetProperty("stamped").GetBoolean())
     }
 
+    @Theory
+    @InlineData("__galaxyNonObjectiveContinuationCount", "2")
+    @InlineData("__galaxyContinuationLease", "\"lease\"")
+    @InlineData("__galaxyOriginatingMessageId", "\"origin\"")
+    public async func EachPrivateControlCanAppearAlone(field string, value string) Task {
+        using let core = CreateCore()
+        let record = await EmitAsync(core, "user.message", "{\"" + field + "\":" + value + "}")
+        Assert.False(record.Snapshot().Data.TryGetProperty(field, out _))
+        let controls = record.Controls!!
+        Assert.Equal(if field == "__galaxyNonObjectiveContinuationCount" { 2 } else { 0 },
+            if controls.ContinuationCount.ValueKind == JsonValueKind.Undefined { 0 } else { controls.ContinuationCount.GetInt32() })
+        Assert.Equal(if field == "__galaxyContinuationLease" { "lease" } else { nil },
+            if controls.ContinuationLease.ValueKind == JsonValueKind.Undefined { nil } else { controls.ContinuationLease.GetString() })
+        Assert.Equal(if field == "__galaxyOriginatingMessageId" { "origin" } else { nil }, controls.OriginatingMessageId)
+    }
+
     @Fact
     public async func DuplicateIdsPublishOnceAndUnknownCategoriesSurvive() Task {
         using let core = CreateCore()
@@ -102,8 +132,34 @@ public class EventEmissionTests {
     }
 
     @Fact
+    public async func EphemeralIdsExpireOnlyAfterEvictionAndPublication() Task {
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let clock = TimeProvider.System
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true,
+            followUp: (_, token) -> release.Task.WaitAsync(token))
+        let emission = EventEmission("test.ephemeral", JsonElement.Parse("{}"), true,
+            Id: "bc623624-f568-4f2f-8011-b186c8c5201e")
+        try {
+            let first = await core.EmitAsync(key.Id, emission, CancellationToken.None)
+            for _ in 0 ... EventCoreLimits.BroadcastCapacity { let _ = await EmitAsync(core, "test.fill", "{}", true) }
+            Assert.DoesNotContain(first, core.TailEphemeral())
+            Assert.Same(first, await core.EmitAsync(key.Id, emission, CancellationToken.None))
+            let _ = release.TrySetResult()
+            await core.DrainAsync().WaitAsync(timeout)
+            using let published = core.SubscribeRecorded()
+            let reused = await core.EmitAsync(key.Id, emission, CancellationToken.None)
+            Assert.True(reused.Ordinal > first.Ordinal)
+            Assert.Same(reused, await published.Reader.ReadAsync().AsTask().WaitAsync(timeout))
+        } finally {
+            let _ = release.TrySetResult()
+        }
+    }
+
+    @Fact
     public async func ErrorsAreScopedAndIdleRequiresStartEvidence() Task {
         using let core = CreateCore()
+        core.AcceptMessage("first")
+        core.AcceptMessage("second")
         let first = core.WaitForMessageAsync("first", CancellationToken.None)
         let second = core.WaitForMessageAsync("second", CancellationToken.None)
         let _ = await EmitAsync(core, "user.message", "{\"messageId\":\"first\"}")
@@ -113,11 +169,16 @@ public class EventEmissionTests {
         let _ = await core.EmitSessionIdleAsync(nil, nil, CancellationToken.None)
         Assert.False(second.IsCompleted)
         let _ = await EmitAsync(core, "assistant.message", "{\"originatingMessageId\":\"second\"}")
+        let late = core.WaitForMessageAsync("second", CancellationToken.None)
         let _ = await core.EmitSessionIdleAsync(nil, "autopilot", CancellationToken.None)
         Assert.False(second.IsCompleted)
         let idle = await core.EmitSessionIdleAsync(nil, nil, CancellationToken.None)
         Assert.Same(idle, await second.WaitAsync(timeout))
+        Assert.Same(idle, await late.WaitAsync(timeout))
+        Assert.Same(idle, await core.WaitForMessageAsync("second", CancellationToken.None).WaitAsync(timeout))
 
+        core.AcceptMessage("third")
+        core.AcceptMessage("fourth")
         let third = core.WaitForMessageAsync("third", CancellationToken.None)
         let fourth = core.WaitForMessageAsync("fourth", CancellationToken.None)
         let _ = await core.EmitErrorAsync("offline", "session failed", nil, CancellationToken.None)
@@ -144,13 +205,16 @@ public class EventEmissionTests {
     public async func RedactionPrecedesAllEventObservation() Task {
         let filter = RedactionFilter(TimeProvider.System)
         using let secret = filter.Register("error-canary-secret")
+        using let keyMatch = filter.Register("message")
+        using let numberMatch = filter.Register("403")
         using let core = CreateCore(filter)
         using let broadcast = core.SubscribeBroadcast()
         using let published = core.SubscribeRecorded()
         using let typed = core.SubscribeTyped()
         let observed = List[RecordedSessionEvent]()
         using let listener = core.Listen(record -> observed.Add(record))
-        let record = await core.EmitErrorAsync("model_output", "failed: error-canary-secret", "origin", CancellationToken.None)
+        let record = await EmitAsync(core, "session.error",
+            "{\"errorType\":\"model_output\",\"message\":\"failed: error-canary-secret\",\"originatingMessageId\":\"origin\",\"statusCode\":403}")
         await core.DrainAsync().WaitAsync(timeout)
         Assert.True(broadcast.TryRead(out let broadcastRecord))
         let publishedRecord = await published.Reader.ReadAsync().AsTask().WaitAsync(timeout)
@@ -158,7 +222,14 @@ public class EventEmissionTests {
         for copy in []RecordedSessionEvent{record, Assert.Single(core.Tail(10)), Assert.Single(observed), broadcastRecord,
             publishedRecord, typedRecord} {
             Assert.Equal("failed: ******", copy.Snapshot().Data.GetProperty("message").GetString())
+            Assert.Equal(403, copy.Snapshot().Data.GetProperty("statusCode").GetInt32())
         }
+        using let invalidMode = filter.Register("interactive")
+        await Assert.ThrowsAsync[EventEmissionException](async () -> {
+            let _ = await core.EmitAsync(key.Id, EventEmission("test.trigger", JsonElement.Parse("{}")),
+                CancellationToken.None, EventEmission("session.run_settled", JsonElement.Parse("{\"mode\":\"interactive\"}")))
+        })
+        Assert.Same(record, Assert.Single(core.Tail(10)))
     }
 
     private func CreateCore(filter RedactionFilter? = nil) SessionEventCore {

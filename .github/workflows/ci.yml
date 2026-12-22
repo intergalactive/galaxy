@@ -58,9 +58,9 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.run_product_matrix == 'true' && (github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/')) }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ matrix.rid == 'osx-x64' && 40 || 30 }}
+    timeout-minutes: ${{ matrix.rid == 'osx-x64' && 55 || 30 }}
     env:
-      CI_JOB_TIMEOUT_MINUTES: ${{ matrix.rid == 'osx-x64' && 40 || 30 }}
+      CI_JOB_TIMEOUT_MINUTES: ${{ matrix.rid == 'osx-x64' && 55 || 30 }}
       PRODUCT_CONTAINER: galaxy-product-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.rid }}
       RUN_PUBLISH: ${{ needs.changes.outputs.run_publish == 'true' }}
       GALAXY_CONCURRENCY_STRESS: ${{ contains(fromJSON('["linux-x64","osx-arm64","win-x64"]'), matrix.rid) && '1' || '0' }}

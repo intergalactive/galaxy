@@ -3,8 +3,9 @@ package Galaxy.Runtime.Core
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Core.Events
 import System
-import System.Buffers
 import System.Collections.Generic
+import System.IO
+import System.Text
 import System.Text.Json
 import System.Threading.Tasks
 
@@ -77,19 +78,33 @@ internal sealed class PendingRequestStore : IDisposable {
         if payload.ValueKind != JsonValueKind.Object {
             throw ArgumentException("A request payload must be an object.", nameof(payload))
         }
-        let buffer = ArrayBufferWriter[uint8]()
-        using let writer = Utf8JsonWriter(buffer)
-        writer.WriteStartObject()
-        writer.WriteString("requestId", id)
-        if toolCallId != nil { writer.WriteString("toolCallId", toolCallId) }
-        for field in payload.EnumerateObject() {
-            if field.NameEquals("requestId") || field.NameEquals("toolCallId") { continue }
-            writer.WritePropertyName(field.Name)
-            writer.WriteRawValue(field.Value.GetRawText(), skipInputValidation: true)
+        using let output = MemoryStream()
+        {
+            using let writer = Utf8JsonWriter(output)
+            writer.WriteStartObject()
+            writer.WriteString("requestId", id)
+            if toolCallId != nil { writer.WriteString("toolCallId", toolCallId) }
         }
-        writer.WriteEndObject()
-        writer.Flush()
-        return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
+        let input = Encoding.UTF8.GetBytes(payload.GetRawText())
+        var reader = Utf8JsonReader(input, JsonReaderOptions{MaxDepth: EventCoreLimits.RecordNesting})
+        let _ = reader.Read()
+        while reader.Read() && reader.TokenType == JsonTokenType.PropertyName {
+            let start = int32(reader.TokenStartIndex)
+            var reserved = false
+            try {
+                reserved = reader.ValueTextEquals("requestId") || reader.ValueTextEquals("toolCallId")
+            } catch (InvalidOperationException) {
+                // An undecodable name cannot match a reserved member.
+            }
+            let _ = reader.Read()
+            reader.Skip()
+            if !reserved {
+                output.WriteByte(uint8(','))
+                output.Write(input, start, int32(reader.BytesConsumed) - start)
+            }
+        }
+        output.WriteByte(uint8('}'))
+        return JsonElement.Parse(output.ToArray(), JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
     }
 
     internal func ListPending(kind string) IReadOnlyList[PendingRequestInfo] {

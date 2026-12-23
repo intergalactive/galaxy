@@ -74,6 +74,18 @@ public class PendingRequestStoreTests {
     }
 
     @Fact
+    public func RequestEventPreservesUndecodableMemberAndReplacesEscapedReservedNames() {
+        let member = "\"\\uD800\" : {\"number\":1e+2}"
+        let raw = "{\"request\\u0049d\":\"spoof\",\"toolCall\\u0049d\":\"spoof\"," + member + "}"
+        using let store = PendingRequestStore()
+        let request = store.Open(External, "tool-call", JsonElement.Parse(raw))
+
+        let expected = "{\"requestId\":\"" + request.Plan.RequestId.ToString() + "\",\"toolCallId\":\"tool-call\"," + member + "}"
+        Assert.Equal(expected, request.Plan.Event.Data.GetRawText())
+        Assert.Equal(expected, Assert.Single(store.ListPending(External)).Payload.GetRawText())
+    }
+
+    @Fact
     public async func ExplicitNullSettlesButMissingResultDoesNot() Task {
         using let store = PendingRequestStore()
         let request = store.Open(External, "tool-call", payload)
@@ -112,7 +124,7 @@ public class PendingRequestStoreTests {
         let process = ProcessScope(HostScopeFixture.CreateRegistry())
         await using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
         let scheduler = CloseScheduler()
-        let session = engine.OpenSession(CancellationToken.None, suppressStart: true, closeScheduler: scheduler)
+        let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
         let route = session.Route!!
         let request = session.PendingRequests.Open(External, "tool-call", payload)
         let waiting = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -128,7 +140,7 @@ public class PendingRequestStoreTests {
         })
         try {
             await waiting.Task.WaitAsync(TestLiveness.Watchdog)
-            let close = session.DisposeAsync(clock).AsTask()
+            let close = session.DisposeAsync(TimeSpan.FromSeconds(30), clock, closeScheduler: scheduler).AsTask()
             let settled = await observed.Task.WaitAsync(TestLiveness.Watchdog)
             Assert.Equal("Session closed", settled.CancellationReason)
             let started = Assert.IsAssignableFrom[Task[Task]](scheduler.RunNext())

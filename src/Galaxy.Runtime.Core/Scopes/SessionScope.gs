@@ -39,7 +39,6 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private var lastActivity int64
     private let registration CancellationTokenRegistration
     private let disposeResource Func[SessionShutdownKind, CancellationToken, Task]?
-    private let closeScheduler TaskScheduler
     private let requests AdmissionGate = AdmissionGate()
     private var settlements AdmissionGate = AdmissionGate()
     private var resourceReleased bool
@@ -53,7 +52,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
                   mirroredState JsonElement, localContext LocalSessionContext?, publicId string, nativeId string,
                   disposeResource Func[SessionShutdownKind, CancellationToken, Task]?,
                   settings SettingsSnapshot, repository RepositorySettings, turnLoop TurnLoopConfig,
-                  provider ProviderConfiguration?, providerModel string?, closeScheduler TaskScheduler?) {
+                  provider ProviderConfiguration?, providerModel string?) {
         Engine = engine
         FeatureFlags = featureFlags
         Settings = settings
@@ -70,7 +69,6 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         ManagedSettingsMutex = OrderedMutex.CreateManagedSettingsCommitGate(engine.Clock)
         disposal = drained.Task.Unwrap()
         this.disposeResource = disposeResource
-        this.closeScheduler = closeScheduler ?? TaskScheduler.Default
         lastActivity = engine.Clock.GetTimestamp()
         Tasks = engine.CreateOwnedTaskScope()
         CallerCancellation = caller
@@ -250,14 +248,14 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         }
     }
 
-    internal async func DisposeAsync(budget TimeSpan, clock TimeProvider) ValueTask {
+    internal async func DisposeAsync(budget TimeSpan, clock TimeProvider, closeScheduler TaskScheduler? = nil) ValueTask {
         ArgumentNullException.ThrowIfNull(clock)
         if budget < TimeSpan.Zero {
             throw ArgumentOutOfRangeException("budget")
         }
         Tasks.ThrowIfReentrantShutdown()
         Route!!.TurnDriver.ThrowIfReentrantClose()
-        BeginClose()
+        BeginClose(closeScheduler: closeScheduler)
         let report = await BoundedTeardown.DrainAsync(
             "session tasks", budget, clock, disposal
         ).ConfigureAwait(false)
@@ -269,12 +267,12 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         }
     }
 
-    private func BeginClose(trackClose Action[Task]? = nil) {
+    private func BeginClose(trackClose Action[Task]? = nil, closeScheduler TaskScheduler? = nil) {
         trackClose?.Invoke(disposal)
         lock Engine.SessionGate {
             if !TryClaimCloseLocked() { return }
         }
-        StartClose()
+        StartClose(closeScheduler)
     }
 
     private func TryClaimCloseLocked() bool {
@@ -283,7 +281,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         return true
     }
 
-    private func StartClose() {
+    private func StartClose(closeScheduler TaskScheduler? = nil) {
         let _ = registration.Unregister()
         PendingRequests.Dispose()
         TurnCancellation.Dispose()
@@ -297,7 +295,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             using let independent = LockOwnerScope.ResetForIndependentWork()
             // A synchronous rollback may be blocking the caller's synchronization context.
             drained.SetResult(Task.Factory.StartNew[Task](() -> FinishCloseAsync(Route, completion),
-                CancellationToken.None, TaskCreationOptions.DenyChildAttach, closeScheduler).Unwrap())
+                CancellationToken.None, TaskCreationOptions.DenyChildAttach, closeScheduler ?? TaskScheduler.Default).Unwrap())
         }
     }
 

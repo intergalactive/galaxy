@@ -22,6 +22,8 @@ loss.
   completion event from the response, which includes the original request ID.
   Listing takes a per-kind snapshot in insertion order. A linked list and an
   ID index allow constant-time removal and linear bulk cancellation.
+- Request event construction copies non-reserved JSON members verbatim, even
+  when a member name cannot be decoded. Store-generated IDs take precedence.
 - Validation and answer normalization run outside the store lock. Under the lock, removal and completion
   are one settlement step shared by answers, cancellation and drain.
   Continuations are asynchronous. Invalid answers leave the request pending;

@@ -6,7 +6,8 @@ import System.Text
 
 // Forward-only epsilon transitions and consuming loops avoid recursive matching and backtracking.
 internal class GlobProgram {
-    private enum Op { Literal, Any, Set, Star, DeepStar, Directories, OptionalDirectories, Fork, Jump }
+    private enum Op { Literal, Any, Set, Star, DeepStar, RecursiveStar, Directories, Fork, Jump }
+    private enum Position { MidSegment, SegmentStart, AwaitingSlash }
     private data class Step(Kind Op, Value char = '\0', Target int32 = 0, Characters CharacterSet? = nil)
     private class Branch(start int32) {
         internal var Fork int32 = start
@@ -17,8 +18,8 @@ internal class GlobProgram {
         private let seen HashSet[int32] = HashSet[int32]()
         internal let States List[int32] = List[int32]()
 
-        internal func Add(index int32, boundary bool) {
-            let state = index * 2 + (boundary ? 1 : 0)
+        internal func Add(index int32, position Position) {
+            let state = index * 3 + int32(position)
             if seen.Add(state) { States.Add(state) }
         }
 
@@ -64,7 +65,7 @@ internal class GlobProgram {
         var current = Frontier()
         var next = Frontier()
         var remaining = workBudget
-        current.Add(0, true)
+        current.Add(0, Position.SegmentStart)
         for var offset = 0; offset <= path.Length; offset++ {
             let hasChar = offset < path.Length
             let raw = hasChar ? path[offset] : '\0'
@@ -73,40 +74,52 @@ internal class GlobProgram {
                 if remaining <= 0 { return nil }
                 remaining--
                 let state = current.States[slot]
-                let index = state / 2
-                let boundary = state % 2 != 0
+                let index = state / 3
+                let position = Position(state % 3)
                 if index == end {
-                    if !hasChar { return true }
+                    if !hasChar && position != Position.AwaitingSlash { return true }
                     continue
                 }
                 let step = steps[index]
+                if position == Position.AwaitingSlash {
+                    // A zero-directory recursive star can skip the next slash token,
+                    // but only along branches where nothing intervenes.
+                    if step.Kind == Op.Fork {
+                        current.Add(step.Target, position)
+                        current.Add(index + 1, position)
+                    } else if step.Kind == Op.Jump {
+                        current.Add(step.Target, position)
+                    } else if step.Kind == Op.Literal && step.Value == '/' {
+                        current.Add(index + 1, Position.SegmentStart)
+                    }
+                    continue
+                }
                 switch step.Kind {
                     case Op.Fork {
-                        current.Add(step.Target, boundary)
-                        current.Add(index + 1, boundary)
+                        current.Add(step.Target, position)
+                        current.Add(index + 1, position)
                     }
-                    case Op.Jump { current.Add(step.Target, boundary) }
-                    case Op.OptionalDirectories {
-                        // The boundary belongs to this branch's previous token, not to the
-                        // character before the stars in the source or the matched text.
-                        if boundary { current.Add(index + 2, true) }
-                        current.Add(index + 1, false)
-                    }
-                    case Op.Star, Op.DeepStar {
-                        current.Add(index + 1, false)
-                        if hasChar && (step.Kind == Op.DeepStar || ch != '/') {
-                            next.Add(index, false)
+                    case Op.Jump { current.Add(step.Target, position) }
+                    case Op.Star, Op.DeepStar, Op.RecursiveStar {
+                        current.Add(index + 1, Position.MidSegment)
+                        if step.Kind == Op.RecursiveStar && position == Position.SegmentStart {
+                            current.Add(index + 1, Position.AwaitingSlash)
+                        }
+                        if hasChar && (step.Kind != Op.Star || ch != '/') {
+                            next.Add(index, Position.MidSegment)
                         }
                     }
                     case Op.Directories {
                         if hasChar {
-                            next.Add(index, false)
-                            if ch == '/' { next.Add(index + 1, true) }
+                            next.Add(index, Position.MidSegment)
+                            if ch == '/' { next.Add(index + 1, Position.SegmentStart) }
                         }
                     }
                     default {
                         if hasChar && Consumes(step, ch) {
-                            next.Add(index + 1, step.Kind == Op.Literal && step.Value == '/')
+                            let after = step.Kind == Op.Literal && step.Value == '/' ?
+                                Position.SegmentStart : Position.MidSegment
+                            next.Add(index + 1, after)
                         }
                     }
                 }
@@ -121,23 +134,26 @@ internal class GlobProgram {
     }
 
     private func MinimumWidth(code []Step) int32 {
-        let widths = [code.Length + 1](int32, int32)
+        let unreachable = Int32.MaxValue / 2
+        let widths = [code.Length + 1](int32, int32, int32)
+        widths[code.Length] = (0, 0, unreachable)
         // The loop edges can only add characters, so shortest paths use forward edges.
         for var index = code.Length - 1; index >= 0; index-- {
             let step = code[index]
-            let (atBoundary, midSegment) = widths[index + 1]
+            let (midSegment, atBoundary, awaitingSlash) = widths[index + 1]
             widths[index] = switch step.Kind {
-                case Op.Fork: (Math.Min(atBoundary, widths[step.Target].Item1),
-                               Math.Min(midSegment, widths[step.Target].Item2))
+                case Op.Fork: (Math.Min(midSegment, widths[step.Target].Item1),
+                               Math.Min(atBoundary, widths[step.Target].Item2),
+                               Math.Min(awaitingSlash, widths[step.Target].Item3))
                 case Op.Jump: widths[step.Target]
-                case Op.OptionalDirectories: (Math.Min(widths[index + 2].Item1, midSegment), midSegment)
-                case Op.Star, Op.DeepStar: (midSegment, midSegment)
-                case Op.Directories: (1 + atBoundary, 1 + atBoundary)
+                case Op.RecursiveStar: (midSegment, Math.Min(midSegment, awaitingSlash), unreachable)
+                case Op.Star, Op.DeepStar: (midSegment, midSegment, unreachable)
+                case Op.Directories: (1 + atBoundary, 1 + atBoundary, unreachable)
                 default: step.Kind == Op.Literal && step.Value == '/' ?
-                    (1 + atBoundary, 1 + atBoundary) : (1 + midSegment, 1 + midSegment)
+                    (1 + atBoundary, 1 + atBoundary, atBoundary) : (1 + midSegment, 1 + midSegment, unreachable)
             }
         }
-        return widths[0].Item1
+        return widths[0].Item2
     }
 
     private func Consumes(step Step, ch char) bool {
@@ -163,14 +179,18 @@ internal class GlobProgram {
                     case '*' {
                         let start = index - 1
                         while index < pattern.Length && pattern[index] == '*' { index++ }
+                        if !git {
+                            code.Add(Step(index - start >= 2 ? Op.RecursiveStar : Op.Star))
+                            continue
+                        }
                         let left = start == 0 || pattern[start - 1] == '/'
                         let slash = index < pattern.Length && pattern[index] == '/'
                         let right = index == pattern.Length || slash ||
                             (index + 1 < pattern.Length && pattern[index] == '\\' && pattern[index + 1] == '/')
-                        let deep = index - start >= 2 && (!git || (left && right))
+                        let deep = index - start >= 2 && left && right
                         if deep && slash {
                             index++
-                            code.Add(git ? Step(Op.Fork, Target: code.Count + 2) : Step(Op.OptionalDirectories))
+                            code.Add(Step(Op.Fork, Target: code.Count + 2))
                             code.Add(Step(Op.Directories))
                         } else {
                             code.Add(Step(deep ? Op.DeepStar : Op.Star))

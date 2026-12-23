@@ -15,18 +15,20 @@ relative to the directory that declares them.
   repository-relative paths. `IsMatch` tests the full path and basename before
   applying leading `!` parity. Canonical paths and ignore-file scope keys
   retain literal backslashes. Callers handling Windows spellings explicitly
-  opt into separator conversion with `windowsSeparators`, or normalize a
-  scope key with `GlobPath.Normalize` before passing it. Pattern backslashes
+  opt into query-path conversion with `windowsSeparators`. Ignore-file scope
+  keys must already be normalized; use `GlobPath.Normalize` with
+  `windowsSeparators: true` for Windows scope spellings. Pattern backslashes
   still escape the next character.
 - Both dialects compile to the same forward-transition matcher without recursive
   backtracking. Compilation computes a minimum width, and matching visits only
   reachable states. A branching match may visit at most one million states per
-  path or basename attempt. An exhausted attempt is undecided, not an ordinary
-  non-match: negation cannot turn it into a match, and Git ignore leaves the
-  path visible rather than falling through to a lower-priority rule. Malformed
-  patterns never match, even when negated. Compilation reports a warning once
-  per malformed pattern via a caller-provided sink or `Trace.TraceWarning`;
-  matching never warns.
+  path or basename attempt. No matching budget error is specified. The
+  boolean APIs throw `GlobMatchBudgetExceededException` when they cannot
+  decide, so negation, ancestor checks, and lower-priority rules cannot hide
+  exhaustion. A definite basename match can still settle a glob whose full
+  path attempt ran out of work. Malformed patterns never match, even when
+  negated. Compilation reports a warning once per malformed pattern via a
+  caller-provided sink or `Trace.TraceWarning`; matching never warns.
 - `GitIgnoreMatcher` consumes `info/exclude` and `.gitignore` contents as a
   snapshot. It applies the last matching line from the highest-precedence
   applicable file: the deepest `.gitignore` first and `info/exclude` last.
@@ -38,9 +40,11 @@ relative to the directory that declares them.
   brace groups, or the order of the negation and `./` prefixes
   ([#354](https://github.com/intergalactive/galaxy/issues/354)). Until clarified,
   two or more stars can cross separators; a segment-leading `**/` may match zero
-  directories. Segment boundaries follow parsed tokens on each brace branch;
-  an escaped comma is literal. Brace groups require a comma, and a single `./`
-  can appear on either side of the leading `!` run.
+  directories. Both the preceding segment boundary and the following slash
+  follow parsed tokens through brace branches, without expanding alternatives;
+  for example, `{**,src}/foo` matches `foo`. An escaped comma is literal.
+  Brace groups require a comma, and a single `./` can appear on either side of
+  the leading `!` run.
 
 ## Alternatives considered
 

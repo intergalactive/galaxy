@@ -3,6 +3,10 @@ package Galaxy.Base.IO
 import System
 import System.Diagnostics
 
+public class GlobMatchBudgetExceededException : InvalidOperationException {
+    public init() : base("The glob match exceeded its work budget.") {}
+}
+
 // Only paths explicitly identified as Windows spellings use backslash as a separator.
 public shared class GlobPath {
     public func Normalize(path string, windowsSeparators bool = false) string {
@@ -22,6 +26,7 @@ public class GlobPattern {
     }
 
     // A negated pattern inverts the combined path/basename result, but never an invalid pattern.
+    // Throws GlobMatchBudgetExceededException if the combined result cannot be decided.
     public func IsMatch(path string, windowsSeparators bool = false) bool {
         if let compiled = program {
             let normalized = GlobPath.Normalize(path, windowsSeparators)
@@ -30,7 +35,8 @@ public class GlobPattern {
             let slash = normalized.LastIndexOf('/')
             let basename = slash < 0 ? false : compiled.Matches(normalized.AsSpan(slash + 1))
             if basename == true { return !IsNegated }
-            return full == false && basename == false && IsNegated
+            if full == nil || basename == nil { throw GlobMatchBudgetExceededException() }
+            return IsNegated
         }
         return false
     }

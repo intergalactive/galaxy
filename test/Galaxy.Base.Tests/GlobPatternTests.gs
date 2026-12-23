@@ -30,6 +30,11 @@ public class GlobPatternTests {
             ("{src/,lib/}**/*.ts", "lib/nested/main.ts", true),
             ("{src/,pre}**/foo", "src/foo", true),
             ("{src/,pre}**/foo", "prefoo", false),
+            ("{**,src}/foo", "foo", true),
+            ("{**,src}/foo", "src/foo", true),
+            ("{**,src}/foo", "a/b/foo", true),
+            ("{**,src}{/foo,bar}", "foo", true),
+            ("{**,src}{/foo,bar}", "xfoo", false),
             ("{pre\\,**/foo,other}", "pre,foo", false),
             ("{pre\\,**/foo,other}", "pre,/foo", true),
             ("pre**post", "pre/a/post", true),
@@ -77,6 +82,22 @@ public class GlobPatternTests {
         let ambiguous = GlobProgram.Compile("src/**/{a*,b*}/end", false)!!
         Assert.Null(ambiguous.Matches("src/dir/a1/end".AsSpan(), workBudget: 8))
         Assert.True(ambiguous.Matches("src/dir/a1/end".AsSpan()) == true)
+    }
+
+    @Fact
+    public func BudgetFailureSurvivesNegationAndIgnoredAncestors() {
+        let body = StringBuilder()
+        for _ in 0 ... 1024 { let _ = body.Append("*a") }
+        let _ = body.Append('b')
+        let pattern = body.ToString()
+        let ancestor = String.Empty.PadLeft(2048, 'a')
+        let negated = GlobPattern.Compile("!$pattern")
+        Assert.True(negated.IsMatch("short"))
+        Assert.Throws[GlobMatchBudgetExceededException](() -> { let _ = negated.IsMatch(ancestor) })
+
+        let matcher = GitIgnoreMatcher([]GitIgnoreFile{GitIgnoreFile("", "/a*\n!$pattern\n")})
+        Assert.True(matcher.IsIgnored("a/child"))
+        Assert.Throws[GlobMatchBudgetExceededException](() -> { let _ = matcher.IsIgnored("$ancestor/child") })
     }
 
     @SkippableFact

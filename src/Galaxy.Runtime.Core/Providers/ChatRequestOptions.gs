@@ -29,7 +29,7 @@ internal class ChatRequestOptions {
                 if filter && property.NameEquals("tools") {
                     if tools.Count != 0 {
                         writer.WriteStartArray("tools")
-                        for tool in tools { ProviderRequestJson.Write(writer, tool) }
+                        for tool in tools { writer.WriteRawValue(tool.GetRawText(), skipInputValidation: true) }
                         writer.WriteEndArray()
                     }
                     continue
@@ -40,7 +40,8 @@ internal class ChatRequestOptions {
                 }
                 if chat && filter && tools.Count == 0 && property.NameEquals("parallel_tool_calls") { continue }
                 writer.WritePropertyName(property.Name)
-                ProviderRequestJson.Write(writer, property.Value)
+                if property.NameEquals("tools") { writer.WriteRawValue(property.Value.GetRawText(), skipInputValidation: true) }
+                else { ProviderRequestJson.Write(writer, property.Value) }
             }
             if chat {
                 if let limit = maxOutputTokens {
@@ -71,8 +72,7 @@ internal class ChatRequestOptions {
                     (property.Value.ValueKind == JsonValueKind.String && property.Value.ValueEquals("none")))) ||
                     (thinkingOffServer == "ollama" && property.NameEquals("think")) ||
                     (thinkingOffServer == "llama-server" && property.NameEquals("chat_template_kwargs")) { continue }
-                if oSeries && property.NameEquals("temperature") && property.Value.ValueKind == JsonValueKind.Number &&
-                    property.Value.TryGetDouble(out let temperature) && temperature == 1.0 { continue }
+                if oSeries && property.NameEquals("temperature") && ProviderRequestJson.IsOneNumber(property.Value) { continue }
                 if oSeries && property.NameEquals("max_tokens") {
                     if !explicitLimit {
                         writer.WritePropertyName("max_completion_tokens")
@@ -82,6 +82,9 @@ internal class ChatRequestOptions {
                     writer.WriteStartArray("messages")
                     for message in property.Value.EnumerateArray() { WriteMessage(writer, message) }
                     writer.WriteEndArray()
+                } else if property.NameEquals("tools") {
+                    writer.WritePropertyName("tools")
+                    writer.WriteRawValue(property.Value.GetRawText(), skipInputValidation: true)
                 } else { property.WriteTo(writer) }
             }
             if thinkingOffServer == "ollama" { writer.WriteBoolean("think", false) }

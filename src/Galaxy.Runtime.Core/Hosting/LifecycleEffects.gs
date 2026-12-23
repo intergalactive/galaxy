@@ -16,30 +16,34 @@ internal shared class LifecycleEffects {
     internal class EmitEventEffect() : NativeEffect(SessionHostEffectDomain.Lifecycle) {
         internal override async func InvokeAsync(session SessionScope, request SessionHostEffectRequest,
                                                  token CancellationToken) Task[CallbackReply] {
-            // Extensions have a separate, restricted custom-notification endpoint.
-            if request.CallerExtensionId != nil { throw SessionHost.FallThrough() }
-            let route = session.Route!!
+            let route = session.Route ?? throw StructuredRequestException(
+                SessionPreparation.UnknownSession(request.Effect, request.SessionId))
+            let fromExtension = request.CallerExtensionId != nil
             if let record = request.RecordedEvent {
+                if fromExtension {
+                    throw StructuredRequestException(RequestErrorEnvelope(RequestErrorCode.InvalidParams,
+                        "Extensions cannot forward recorded events.", nil))
+                }
                 if record.Key.Generation != route.Key.Generation || record.Key.Id != route.Key.Id {
                     throw OutboundCallback.ClosedError()
                 }
                 await session.Engine.Routes.ForwardRecordedAsync(record).ConfigureAwait(false)
-            } else {
-                await EmitCheckedAsync(route.Events, request.Params, token).ConfigureAwait(false)
+                return Reply(record)
             }
-            return CallbackResult(JsonElement.Parse("null"))
+            return await EmitCheckedAsync(route.Events, request.Params, token, fromExtension).ConfigureAwait(false)
         }
 
-        private async func EmitCheckedAsync(core SessionEventCore, data JsonElement, token CancellationToken) Task {
+        private async func EmitCheckedAsync(core SessionEventCore, data JsonElement, token CancellationToken,
+                                            fromExtension bool) Task[CallbackReply] {
             try {
-                await EmitAsync(core, data, token).ConfigureAwait(false)
+                let record = await HostEventEmitBridge.EmitAsync(core, data, token, fromExtension).ConfigureAwait(false)
+                return Reply(record)
             } catch (error EventEmissionException) {
                 throw StructuredRequestException(RequestErrorEnvelope(RequestErrorCode.InvalidParams, error.Message, nil))
             }
         }
 
-        private async func EmitAsync(core SessionEventCore, data JsonElement, token CancellationToken) Task {
-            let _ = await HostEventEmitBridge.EmitAsync(core, data, token).ConfigureAwait(false)
-        }
+        private func Reply(record RecordedSessionEvent) CallbackReply ->
+            CallbackResult(JsonElement.Parse("{\"id\":\"${record.Id}\"}"))
     }
 }

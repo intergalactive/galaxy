@@ -38,7 +38,7 @@ internal class ProviderToolDefinitions {
                         writer.WriteStartObject()
                         writer.WriteString("type", "namespace")
                         writer.WriteString("name", toolNamespace.Name)
-                        writer.WriteString("description", toolNamespace.Description)
+                        writer.WriteString("description", NamespaceDescription(toolNamespace.Name, group))
                         writer.WriteStartArray("tools")
                         for item in group { WriteDefinition(writer, item, wire) }
                         writer.WriteEndArray()
@@ -55,6 +55,13 @@ internal class ProviderToolDefinitions {
                 writer.WriteEndObject()
             }
             writer.WriteEndArray()
+        }
+
+        private func NamespaceDescription(name string, group IReadOnlyList[ToolDefinition]) string {
+            for definition in group {
+                if let description = definition.Namespace?.Description { return description }
+            }
+            return "Tools in the \"$name\" namespace."
         }
 
         private func WriteDefinition(writer Utf8JsonWriter, definition ToolDefinition, wire string) {

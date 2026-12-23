@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core.Providers
 
+import System.Buffers
 import System.Text.Json
 import System.Text.Json.Nodes
 
@@ -24,15 +25,26 @@ internal shared class ResponsesRequestOptions {
             if verbosity != nil { text["verbosity"] = JsonValue.Create(verbosity) }
             body["text"] = text
         }
-        if search {
-            let tools = body["tools"] as JsonArray ?? JsonArray()
-            var found = false
-            for item in tools {
-                if item is JsonObject && item["type"]?.ToJsonString() == "\"web_search\"" { found = true }
+        let tools JsonElement? = if wire.TryGetProperty("tools", out let existing) { existing } else { nil }
+        return ProviderRequestJson.FinishOptions(body, if search { WithHostedSearch(tools) } else { tools })
+    }
+
+    private func WithHostedSearch(tools JsonElement?) JsonElement {
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartArray()
+        if let existing = tools {
+            if existing.ValueKind == JsonValueKind.Array {
+                for item in existing.EnumerateArray() {
+                    if item.ValueKind == JsonValueKind.Object && item.TryGetProperty("type", out let typeValue) &&
+                        typeValue.ValueKind == JsonValueKind.String && typeValue.ValueEquals("web_search") { return existing }
+                    writer.WriteRawValue(item.GetRawText(), skipInputValidation: true)
+                }
             }
-            if !found { tools.Add(JsonNode.Parse("{\"type\":\"web_search\"}")) }
-            if body["tools"] is not JsonArray { body["tools"] = tools }
         }
-        return JsonElement.Parse(body.ToJsonString())
+        writer.WriteRawValue("{\"type\":\"web_search\"}", skipInputValidation: true)
+        writer.WriteEndArray()
+        writer.Flush()
+        return JsonElement.Parse(buffer.WrittenSpan)
     }
 }

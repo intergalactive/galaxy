@@ -31,19 +31,27 @@ public class ToolVocabularyTests {
         Assert.False(entry.Value.TryGetProperty("runtimeManagedDefer", out let _))
     }
 
-    @Fact
-    public func OnlyTrustedRuntimeEntriesPreserveRuntimeDeferral() {
+    @Theory
+    @InlineData("metadata",
+        "{\"runtimeManagedDefer\":true,\"RuntimeManagedDefer\":false,\"keep\":[{\"RUNTIMEMANAGEDDEFER\":true,\"value\":1}]}",
+        "{\"keep\":[{\"value\":1}]}")
+    @InlineData("namespace", "{\"name\":\"client\",\"description\":\"Client tools\",\"RuntimeManagedDefer\":true}",
+        "{\"name\":\"client\",\"description\":\"Client tools\"}")
+    public func ClientProjectionStripsNestedRuntimeDeferralExceptInSchemas(field string, input string, expected string) {
         using let json = JsonDocument.Parse(
             "{\"name\":\"sample\",\"source\":\"external\",\"runtimeManagedDefer\":true,\"RuntimeManagedDefer\":false," +
-            "\"metadata\":{\"runtimeManagedDefer\":true,\"RuntimeManagedDefer\":false,\"keep\":[{\"RUNTIMEMANAGEDDEFER\":true,\"value\":1}]}," +
+            "\"$field\":$input," +
             "\"parameters\":{\"properties\":{\"runtimeManagedDefer\":{\"type\":\"boolean\"}},\"type\":\"object\"}}")
         let client = ToolMetadata.FromExternal(json.RootElement).Value
         Assert.False(client.TryGetProperty("runtimeManagedDefer", out let _lower))
         Assert.False(client.TryGetProperty("RuntimeManagedDefer", out let _upper))
-        Assert.Equal("{\"keep\":[{\"value\":1}]}", client.GetProperty("metadata").GetRawText())
+        Assert.Equal(expected, client.GetProperty(field).GetRawText())
         Assert.Equal("boolean", client.GetProperty("input_schema").GetProperty("properties")
             .GetProperty("runtimeManagedDefer").GetProperty("type").GetString())
+    }
 
+    @Fact
+    public func TrustedRuntimeRehydrationPreservesRuntimeDeferral() {
         using let stored = JsonDocument.Parse("{\"name\":\"sample\",\"source\":\"external\",\"runtimeManagedDefer\":true}")
         let runtime = ToolMetadata.RehydrateTrustedRuntime(stored.RootElement)
         Assert.Equal(ToolSource.External, runtime.Source)

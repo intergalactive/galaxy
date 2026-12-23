@@ -74,34 +74,31 @@ public shared class ToolMetadata {
         }
         // Only client-owned fields are projected; runtime deferral state is never trusted.
         for field in []string{"title", "description", "isTerminal", "idempotent", "defer", "namespace",
-                              "skipPermission", "overridesBuiltInTool", "hasHandler"} {
-            if definition.TryGetProperty(field, out let value) {
+                              "skipPermission", "overridesBuiltInTool", "hasHandler", "metadata"} {
+            if definition.TryGetProperty(field, out let value) &&
+                (field != "metadata" || value.ValueKind == JsonValueKind.Object) {
                 writer.WritePropertyName(field)
-                value.WriteTo(writer)
+                WriteClientValue(writer, value)
             }
-        }
-        if definition.TryGetProperty("metadata", out let metadata) && metadata.ValueKind == JsonValueKind.Object {
-            writer.WritePropertyName("metadata")
-            WriteClientMetadata(writer, metadata)
         }
         return Complete(writer, buffer, name, ToolSource.External)
     }
 
-    private func WriteClientMetadata(writer Utf8JsonWriter, value JsonElement) {
+    private func WriteClientValue(writer Utf8JsonWriter, value JsonElement) {
         switch value.ValueKind {
             case JsonValueKind.Object: {
                 writer.WriteStartObject()
                 for field in value.EnumerateObject() {
                     if !string.Equals(field.Name, "runtimeManagedDefer", StringComparison.OrdinalIgnoreCase) {
                         writer.WritePropertyName(field.Name)
-                        WriteClientMetadata(writer, field.Value)
+                        WriteClientValue(writer, field.Value)
                     }
                 }
                 writer.WriteEndObject()
             }
             case JsonValueKind.Array: {
                 writer.WriteStartArray()
-                for item in value.EnumerateArray() { WriteClientMetadata(writer, item) }
+                for item in value.EnumerateArray() { WriteClientValue(writer, item) }
                 writer.WriteEndArray()
             }
             default: value.WriteTo(writer)

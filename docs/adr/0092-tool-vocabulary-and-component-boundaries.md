@@ -18,7 +18,7 @@ leaf. The initial leaf depends only on the interface string catalog.
 | Component | Boundary |
 | --- | --- |
 | Built-in catalog and policy | Descriptors declare tools; policy selects eligible descriptors and variants from explicit session facts. |
-| External and MCP metadata | Source adapters project definitions to session entries. External projection defaults an absent or null parameters schema to an empty object schema, rejects non-objects, and removes runtime deferral state from client metadata. Trusted rehydration stays internal to the runtime leaf. |
+| External and MCP metadata | Source adapters project definitions to session entries. External projection defaults an absent or null parameters schema to an empty object schema, rejects non-objects, and recursively strips runtime deferral state from projected client fields outside the schema. Trusted rehydration stays internal to the runtime leaf. |
 | Session planning and tool search | Compose, filter and plan deferral from explicit inputs. Search execution is separate from the pure planning step. |
 | Phase sequencer and session invoker | The sequencer coordinates call occurrences and results. The invoker is the effect boundary for gates, hooks, dispatch, and output processing. |
 | File, shell, search, and large-output drivers | Own effectful operations behind the invoker. The verifier consumes committed edits. |

@@ -84,7 +84,7 @@ public class BenchmarkReport {
         if let cases = hotPath {
             writer.WriteStartObject("hotPath")
             for item in cases {
-                WriteMetric(writer, item.Key, "ms", item.Value)
+                WriteMetric(writer, item.Key, item.Key == DiffWorkload.AllocatedId ? "bytes" : "ms", item.Value)
             }
             writer.WriteEndObject()
         }

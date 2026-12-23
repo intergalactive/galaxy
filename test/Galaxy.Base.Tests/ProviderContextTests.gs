@@ -103,6 +103,7 @@ public class ProviderContextTests {
         try {
             Environment.SetEnvironmentVariable(name, "ambient-provider-canary")
             for standalone in []bool{false, true} {
+                EnvironmentKnobRegistry.Process.ResetAudit()
                 let before = EnvironmentKnobRegistry.Process.SnapshotReads()
                 let process = Process()
                 let id = if standalone {

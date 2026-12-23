@@ -3,6 +3,7 @@ package Galaxy.Runtime.Host
 import Galaxy.Base
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
+import Galaxy.Base.Processes
 import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
 import Galaxy.Contracts
@@ -169,6 +170,9 @@ internal shared class WrapperCommand {
         var connectionToken string?
         try { connectionToken = knobs.TakeConnectionToken() }
         catch (Exception) { return Report(WrapperDiagnostic("S01-008"), stderr) }
+        let (supervisor, supervisorArgs) = SupervisorCommand()
+        // Unix sockets have a short path limit; the later private TMPDIR can be much longer.
+        let pipeDirectory = if OperatingSystem.IsWindows() { nil } else { Path.GetFullPath(Path.GetTempPath()) }
         if let directory = plan.WorkingDirectory {
             try { Directory.SetCurrentDirectory(directory) }
             catch (error Exception) { return Report(WrapperDiagnostic.WorkingDirectoryFailure(directory, error.Message), stderr) }
@@ -183,7 +187,9 @@ internal shared class WrapperCommand {
             return Report(WrapperStartupEnvironment.Diagnostic(settingsFailure.Value), stderr)
         }
         using let startupTemp = temp!!
-        let runtime = StandaloneRuntime(RuntimeHost.Process, clock.Clock, stderr ?? Console.Error, connectionToken)
+        let supervisorLaunch = if supervisor == nil { nil } else { ContainmentLaunch(supervisor, supervisorArgs) }
+        let runtime = StandaloneRuntime(RuntimeHost.Process, clock.Clock, stderr ?? Console.Error, connectionToken,
+                                        ExecutionLaunchers(supervisorLaunch, unixPipeDirectory: pipeDirectory))
         connectionToken = nil
         let serverId = WrapperProbe.StartHost(runtime, Encoding.UTF8.GetBytes(plan.ArgvJson), knobs.ReadRuntimeProcessFileLogging())
         if serverId == 0U { return Report(WrapperDiagnostic("S01-008"), stderr) }
@@ -202,4 +208,12 @@ internal shared class WrapperCommand {
     }
 
     private func Report(diagnostic WrapperDiagnostic, stderr TextWriter?) int32 -> diagnostic.ReportTo(stderr)
+
+    private func SupervisorCommand() (string?, []string) {
+        guard let executable = Environment.ProcessPath else { return (nil, Array.Empty[string]()) }
+        let arguments = if Path.GetFileNameWithoutExtension(executable).Equals("dotnet", StringComparison.OrdinalIgnoreCase) {
+            []string{Path.GetFullPath(Environment.GetCommandLineArgs()[0])}
+        } else { Array.Empty[string]() }
+        return (executable, arguments)
+    }
 }

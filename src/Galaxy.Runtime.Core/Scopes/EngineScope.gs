@@ -1,13 +1,16 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Base
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
 import Galaxy.Base.Ids
 import Galaxy.Base.Protocol
 import Galaxy.Contracts
+import Galaxy.Runtime.Core.Events
 import System
 import System.Collections.Generic
 import System.Collections.Immutable
+import System.Globalization
 import System.IO
 import System.Linq
 import System.Runtime.ExceptionServices
@@ -38,6 +41,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let Router NativeRouter
     internal let Requests RequestPipeline
     internal let Shutdown ServerShutdown
+    internal let Execution ExecutionRouter
     internal let Queries ServerQueries?
     internal let Token ConnectionToken?
     private var requestShutdown int32 = 0
@@ -126,9 +130,10 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                   environment EnvironmentSnapshot?, runtimeInstanceId Guid, completeHostLaunch bool,
                   settingsResolution SettingsResolution, runtimeSettings SettingsSnapshot,
                   policySources ImmutableArray[(string?, string)], connectionToken ConnectionToken?, fetch EngineFetch,
-                  thinkingDisplayUpdates bool?) {
+                  thinkingDisplayUpdates bool?, executionLaunchers ExecutionLaunchers?) {
         Process = process
         Fetch = fetch
+        Execution = ExecutionRouter(process.FeatureHooks, executionLaunchers ?? ExecutionLaunchers())
         this.completeHostLaunch = completeHostLaunch
         if !completeHostLaunch { SetLaunchConfiguration(launch) }
         RuntimeInstanceId = runtimeInstanceId
@@ -246,7 +251,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                               includeClaudeSettings bool = true, clientManagedSettings JsonElement? = nil,
                               enforceManagedModelDefaults bool = false, settingsOptions JsonElement? = nil,
                               allowNativeAlias bool = false, routeMetadata SessionRouteMetadata? = nil,
-                              sessionOptions JsonElement? = nil) SessionScope {
+                              sessionOptions JsonElement? = nil, suppressStart bool = false) SessionScope {
         caller.ThrowIfCancellationRequested()
         let provider = SessionProviderOptions.Read(sessionOptions)
         let id = publicId ?? nativeId ?? SessionId.Mint()
@@ -280,8 +285,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                 }
             }
             let loop = TurnLoopConfig.Resolve(resolved, sessionOptions, plan?.WireApi)
+            let creatingClientName = if let options = sessionOptions { EventEmissionFields.Text(options, "clientName") } else { nil }
             let session = PublishSession(caller, owner, mirroredState, localContext, id, native, disposeResource, routeMetadata,
-                flags, resolved, repo, loop, provider?.Model, ref plan)
+                flags, resolved, repo, loop, provider?.Model, cwd, creatingClientName, suppressStart, ref plan)
             WriteProviderWarnings(warnings, session.PublicId)
             return session
         } catch (Exception) {
@@ -314,43 +320,68 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                                 disposeResource Func[SessionShutdownKind, CancellationToken, Task]?,
                                 routeMetadata SessionRouteMetadata?, flags SessionFeatureFlags,
                                 resolved SettingsSnapshot, repo RepositorySettings, loop TurnLoopConfig,
-                                providerModel string?, ref plan ProviderConfiguration?) SessionScope {
+                                providerModel string?, cwd string?, creatingClientName string?, suppressStart bool,
+                                ref plan ProviderConfiguration?) SessionScope {
         let startedAt = Clock.GetUtcNow()
-        lock SessionGate {
-            if closed {
-                throw ObjectDisposedException("EngineScope")
-            }
-            if ShutdownPhase != RequestShutdownPhase.Running {
-                throw StructuredRequestException(RequestAdmission.ShuttingDown())
-            }
-            if owner != nil && !object.ReferenceEquals(owner.Engine, this) {
-                throw ArgumentException("Connection belongs to another engine.", "owner")
-            }
-            owner?.RequireRegistrationOpenLocked()
-            let connection = if owner?.IsDirect == true { nil } else { owner }
-            Routes.RequireAvailable(id, native)
-            let session = SessionScope(this, flags, caller, mirroredState, localContext, id, native, disposeResource,
-                resolved, repo, loop, plan, providerModel)
-            session.Route = Routes.Insert(session, startedAt, routeMetadata ?? SessionRouteMetadata())
-            plan = nil
-            if !IsSessionLiveLocked(session) || caller.IsCancellationRequested {
-                session.AbortUnpublished()
-                caller.ThrowIfCancellationRequested()
-                throw ObjectDisposedException("SessionScope")
-            }
-            using let admission = Routes.TryAdmit(session.Route!!.Key)!!
-            if connection != nil {
-                let _ = connection.AddAttachmentLocked(session, false)
-            }
-            try {
-                using let work = EnterWork()
-                Process.SessionHost.SessionRouteRegistered(session)
-            } catch (Exception) {
-                session.Dispose()
-                rethrow
-            }
-            return session
+        using let work = EnterWork()
+        using let lockOwner = LockOwnerScope.Enter()
+        using let pin = Routes.Lifecycle.PinSession(id)
+        if pin.Locks.Lifecycle.IsWriteLockHeldByCurrentFlow {
+            throw InvalidOperationException("Cannot construct a session inside its lifecycle operation.")
         }
+        using let lifecycle = pin.Locks.Lifecycle.TryAcquireWrite("construct session") ??
+            throw InvalidOperationException("The session id already has a lifecycle operation.")
+        var session SessionScope? = nil
+        try {
+            {
+                var preparation AdmissionLease
+                lock SessionGate {
+                    RequireSessionConstructionLocked(owner, caller)
+                    Routes.RequireAvailable(id, native)
+                    session = SessionScope(this, flags, caller, mirroredState, localContext, id, native, disposeResource,
+                        resolved, repo, loop, plan, providerModel)
+                    plan = nil
+                    let route = Routes.Reserve(session, startedAt, routeMetadata ?? SessionRouteMetadata(), cwd, providerModel,
+                        creatingClientName)
+                    session.Route = route
+                    preparation = route.Lifetime.TryAdmit()!!
+                }
+                // This lease protects host setup from teardown without making the route admissible.
+                using let preparing = preparation
+                Process.SessionHost.PrepareSessionRoute(session!!)
+            }
+            let staged = session!!
+            lock SessionGate {
+                RequireSessionConstructionLocked(owner, caller)
+                if staged.IsClosing || staged.Tasks.IsShuttingDown { throw ObjectDisposedException("SessionScope") }
+                let route = staged.Route!!
+                if owner != nil && !owner.IsDirect {
+                    let _ = owner.AddAttachmentLocked(staged, false, constructing: true)
+                }
+                let start = if suppressStart { nil } else {
+                    SessionStartEventBuilder(id, 1, "galaxy", BuildIdentity.Version,
+                        startedAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture))
+                }
+                Routes.Activate(route.Key, start, caller)
+            }
+            return staged
+        } catch (error Exception) {
+            try { session?.AbortUnpublished(lifecycle) }
+            catch (cleanup Exception) { throw AggregateException("Session construction and rollback failed.", error, cleanup) }
+            rethrow
+        }
+    }
+
+    private func RequireSessionConstructionLocked(owner ConnectionScope?, caller CancellationToken) {
+        caller.ThrowIfCancellationRequested()
+        if closed { throw ObjectDisposedException("EngineScope") }
+        if ShutdownPhase != RequestShutdownPhase.Running {
+            throw StructuredRequestException(RequestAdmission.ShuttingDown())
+        }
+        if owner != nil && !object.ReferenceEquals(owner.Engine, this) {
+            throw ArgumentException("Connection belongs to another engine.", "owner")
+        }
+        owner?.RequireRegistrationOpenLocked()
     }
 
     internal func FindSession(publicId string) SessionScope? {
@@ -420,7 +451,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             closed = true
             directConnection = direct
             direct = nil
-            closing = Routes.SnapshotScopes()
+            closing = Routes.SnapshotScopes(includeConstructing: true)
             connections = Connections.Snapshot()
         }
         rejectionClose.SetResult(Requests.Stop())
@@ -552,11 +583,12 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                                                        draining Task) Task[ExceptionDispatchInfo?] {
         let drainFailure = CaptureCloseFailureAsync(draining)
         let failure = await CaptureCloseFailureAsync(finalizing).ConfigureAwait(false)
+        let executionFailure = await CaptureCloseFailureAsync(Execution.CloseAsync().WaitAsync(Limits.ServerShutdownTimeout, Clock)).ConfigureAwait(false)
         let fetchFailure = await CaptureCloseFailureAsync(Fetch.DisposeAsync().AsTask()).ConfigureAwait(false)
-        if !flushHostEvents { return failure ?? fetchFailure }
+        if !flushHostEvents { return failure ?? executionFailure ?? fetchFailure }
         let flushFailure = await CaptureCloseFailureAsync(ReleaseHostEventsAsync(StartHostEventsFlush())).ConfigureAwait(false)
         let publicationFailure = await drainFailure.ConfigureAwait(false)
-        return failure ?? fetchFailure ?? flushFailure ?? publicationFailure
+        return failure ?? executionFailure ?? fetchFailure ?? flushFailure ?? publicationFailure
     }
 
     private func StartHostEventsFlush() Task {

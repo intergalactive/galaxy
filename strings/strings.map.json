@@ -677,6 +677,54 @@
     "testType": "Galaxy.Base.Tests.ProviderConfigurationTests",
     "testMethod": "UnknownTypeUsesExactCatalogText"
   },
+  "SX-021": {
+    "sliceId": "P03.121",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ToolVocabularyTests",
+    "testMethod": "ToolCatalogUsesExactTextsAndNamesTheirOwners"
+  },
+  "SX-022": {
+    "sliceId": "P03.121",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ToolVocabularyTests",
+    "testMethod": "ToolCatalogUsesExactTextsAndNamesTheirOwners"
+  },
+  "SX-023": {
+    "sliceId": "P03.88",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ToolVocabularyTests",
+    "testMethod": "ToolCatalogUsesExactTextsAndNamesTheirOwners"
+  },
+  "SX-025": {
+    "sliceId": "P03.77",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ToolVocabularyTests",
+    "testMethod": "ToolCatalogUsesExactTextsAndNamesTheirOwners"
+  },
+  "SX-027": {
+    "sliceId": "P03.74",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ToolVocabularyTests",
+    "testMethod": "UnresolvableNameFailsWithoutDispatching"
+  },
+  "SX-028": {
+    "sliceId": "P03.83",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ToolVocabularyTests",
+    "testMethod": "ToolCatalogUsesExactTextsAndNamesTheirOwners"
+  },
+  "SX-029": {
+    "sliceId": "P03.115",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ToolVocabularyTests",
+    "testMethod": "ToolCatalogUsesExactTextsAndNamesTheirOwners"
+  },
+  "SX-060": {
+    "sliceId": "P03.83",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ToolVocabularyTests",
+    "testMethod": "ToolCatalogUsesExactTextsAndNamesTheirOwners"
+  },
   "SX-076": {
     "sliceId": "P03.01",
     "testAssembly": "Galaxy.Architecture.Tests",

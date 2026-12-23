@@ -68,12 +68,18 @@ public class ProviderContextTests {
             builtIn.VendorRules, ImmutableDictionary[string, string].Empty)
         let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry(), nil, catalog)
         using let engine = process.OpenEngine(LaunchConfiguration())
-        let options = JsonElement.Parse("{\"provider\":{},\"model\":\"claude-sonnet-5-5\"}")
-        let failure = Assert.Throws[StructuredRequestException](() ->
-            engine.OpenSession(CancellationToken.None, publicId: "not-published", sessionOptions: options))
-        Assert.Equal(-32602, failure.Error.Code)
-        Assert.Contains("subagents", failure.Error.Message)
-        Assert.Null(engine.FindSession("not-published"))
+        let provider = "{\"provider\":{\"modelId\":\"claude-sonnet-5.5\",\"wireModel\":\"custom-wire-id\"},\"model\":"
+        for id in []string{"claude-sonnet-5-5", "custom-wire-id"} {
+            let options = JsonElement.Parse(provider + "\"$id\"}")
+            let failure = Assert.Throws[StructuredRequestException](() ->
+                engine.OpenSession(CancellationToken.None, publicId: "not-published", sessionOptions: options))
+            Assert.Equal(-32602, failure.Error.Code)
+            Assert.Contains("subagents", failure.Error.Message)
+            Assert.Null(engine.FindSession("not-published"))
+        }
+        using let unrelated = engine.OpenSession(CancellationToken.None,
+            sessionOptions: JsonElement.Parse(provider + "\"claude-fable-5\"}"))
+        Assert.Equal("claude-fable-5", unrelated.Providers.Resolve(key).SessionModel)
 
         let config = ProviderConfiguration.Read(JsonElement.Parse("{}"), process.Redaction, _ -> {})
         using let registry = ProviderRegistry([]ProviderInstance{

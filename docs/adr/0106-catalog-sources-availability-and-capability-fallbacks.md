@@ -14,8 +14,8 @@ model or that the runtime can contact it.
 
 - Keep configured rows in provider order, with their provider ID and ordering.
   Look up static metadata by behavior ID, preserving the selection and native
-  wire IDs. A declared value wins over the static row, including an explicit
-  empty reasoning effort list.
+  wire IDs. A declared value wins over the static row. An empty reasoning
+  effort list, like an absent one, leaves the model's efforts unknown.
 - Keep visible rows for providers refused by offline admission and mark them
   unavailable with `offline`. Use the same URL gate as fetch, including
   loopback and port-specific exceptions. No network probe is made to build
@@ -24,7 +24,8 @@ model or that the runtime can contact it.
 - Omit excluded and subagent-only rows from user lists. Hidden rows need
   `includeHidden` but remain callable by name. Reject a subagent-only model in
   `session.create` before publishing a route, including when its alias was
-  supplied.
+  supplied. A provider's configured behavior ID applies to this check only
+  when the selection resolves to that configured model.
 - Use the static row for endpoints and missing capabilities. When no row
   specifies efforts, use the matching vendor ceiling only where the provider
   qualifies for it, never on a local endpoint. A request-policy slot override

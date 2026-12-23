@@ -86,7 +86,7 @@ public class ModelCatalogEntryTests {
         let redaction = RedactionFilter(TimeProvider.System)
         let claude = ProviderConfiguration.Validate(ProviderConfig{
             Type: ProviderConfigType("anthropic"), ModelId: "claude-sonnet-5-5",
-            ModelCapabilities: JsonElement.Parse("{\"limits\":{\"max_output_tokens\":97}}")
+            ModelCapabilities: JsonElement.Parse("{\"limits\":{\"max_output_tokens\":97},\"supports\":{\"reasoning_effort\":[]}}")
         }, redaction, _ -> {})
         let openai = ProviderConfiguration.Validate(ProviderConfig{
             ModelId: "chat-latest"
@@ -102,6 +102,7 @@ public class ModelCatalogEntryTests {
         Assert.Equal("claude-sonnet-5-5", sonnet.Identity.WireModel)
         Assert.Equal(872000L, sonnet.PromptLimit)
         Assert.Equal(97L, sonnet.Entry.Capabilities!!.Limits!!.MaxOutputTokens)
+        Assert.Contains("high", sonnet.Entry.Capabilities!!.Supports!!.ReasoningEffort)
         Assert.Equal([]string{ProviderEndpoint.ChatCompletions, ProviderEndpoint.Responses}, models[1].Entry.SupportedEndpoints.AsEnumerable())
         Assert.Null(registry.ResolveModel("claude-sonnet-5"))
     }
@@ -123,10 +124,8 @@ public class ModelCatalogEntryTests {
         Assert.Equal(128000L, model.PromptLimit)
         Assert.Null(caps.Limits!!.MaxPromptTokens)
         Assert.False(caps.Supports!!.Vision)
-        if hosted && !declareEmpty {
+        if hosted {
             Assert.Equal([]string{"low", "medium", "high", "xhigh", "max"}, caps.Supports!!.ReasoningEffort.AsEnumerable())
-        } else if declareEmpty {
-            Assert.Empty(caps.Supports!!.ReasoningEffort)
         } else { Assert.True(caps.Supports!!.ReasoningEffort.IsDefaultOrEmpty) }
     }
 

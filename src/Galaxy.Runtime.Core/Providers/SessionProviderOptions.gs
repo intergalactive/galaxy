@@ -43,9 +43,7 @@ internal data class SessionProviderOptions(Config ProviderConfig, Model string) 
             let model = provider?.Model ?? ExplicitModel(options)
             if model == nil { return }
             let type = plan?.Type
-            let behavior = if type != nil {
-                catalog.ConfiguredBehaviorId(model, plan?.DeclaredModelId, type)
-            } else { model }
+            let behavior = plan?.ConfiguredSelectionBehaviorId(model, catalog) ?? catalog.ProviderBehaviorId(model, type)
             let (row, _) = catalog.FindBehaviorMatch(behavior, type)
             if catalog.InList(CatalogList.SubagentOnly, behavior, row) ||
                 (model != behavior && catalog.IsSubagentOnly(model, type)) {

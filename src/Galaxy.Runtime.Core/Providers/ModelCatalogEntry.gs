@@ -101,7 +101,7 @@ internal shared class ModelCatalogSynthesis {
             declaredSupports?.ToolCalls ?? ReadBool(supports, "tool_calls"),
             declaredSupports?.Vision ?? ReadBool(supports, "vision") ?? false,
             declaredSupports?.AdaptiveThinking ?? adaptive,
-            if efforts.IsDefault { ReasoningPolicy.Names(fallbackEfforts) } else { efforts })
+            if efforts.IsDefaultOrEmpty { ReasoningPolicy.Names(fallbackEfforts) } else { efforts })
         let vendor = row?.Line ?? CatalogVendor.Unknown
         let subagentOnly = catalog.InList(CatalogList.SubagentOnly, model.BehaviorId, row) ||
             (nativeId != model.BehaviorId && catalog.IsSubagentOnly(nativeId, providerType))

@@ -26,7 +26,7 @@ public class ProviderDispatchTests {
     public func OfflineCatalogKeepsDeniedRowsWithoutHttp() {
         using let directory = TestTempDirectory()
         let (launch, error, _) = LaunchArguments.Parse([]string{
-            "--data-dir", directory.Path, "--offline", "--offline-allow-host=allowed.example:8443"
+            "--data-dir", WrapperArgumentTests.PrivateDataDirectory(directory), "--offline", "--offline-allow-host=allowed.example:8443"
         })
         Assert.Null(error)
         let handler = CaptureHandler()

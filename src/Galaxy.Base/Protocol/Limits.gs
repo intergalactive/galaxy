@@ -1,5 +1,6 @@
 package Galaxy.Base.Protocol
 
+import Galaxy.Shared
 import System
 
 public shared class Limits {
@@ -15,7 +16,7 @@ public shared class Limits {
     public const MaxNdjsonLineBytes int32 = 256 * 1024 * 1024
     public const MaxContentLengthBodyBytes int32 = 256 * 1024 * 1024
     public const MaxWebSocketMessageBytes int32 = 256 * 1024 * 1024
-    public const MaxJsonNestingDepth int32 = 1_000
+    public const MaxJsonNestingDepth int32 = JsonNesting.RuntimeLimit
     public const MaxRawRequestIdBytes int32 = 4_096
     public const MaxRetainedRequestBytesPerConnection int32 = 256 * 1024 * 1024
     public const RetainedRequestOverheadBytes int32 = 4 * 1024

@@ -26,7 +26,8 @@ typedef struct {
 } regex_context;
 
 typedef union {
-    max_align_t alignment;
+    long double scalar_alignment;
+    void *pointer_alignment;
     size_t size;
 } allocation;
 
@@ -80,7 +81,7 @@ GALAXY_EXPORT int galaxy_regex_compile(const uint16_t *pattern, int length, int 
     if (length < 0 || length > MAX_PATTERN_UNITS)
         return 2;
 
-    char *utf8 = malloc((size_t)length * 3 + 1);
+    char *utf8 = calloc((size_t)length * 3 + 8, 1);
     if (!utf8)
         return 2;
     bool unicode = (flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS)) != 0;
@@ -103,7 +104,8 @@ GALAXY_EXPORT int galaxy_regex_compile(const uint16_t *pattern, int length, int 
     if (*data)
         return 0;
     if (ctx.limit_hit || !strcmp(error, "too many captures") ||
-        !strcmp(error, "too many named groups") || !strcmp(error, "too many imbricated quantifiers"))
+        !strcmp(error, "group name exceeds resource limit") ||
+        !strcmp(error, "too many imbricated quantifiers"))
         return 2;
     return 1;
 }

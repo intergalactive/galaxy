@@ -7,6 +7,12 @@
                       ('$(PublishAot)' == 'true' and '$(OutputType)' == 'Exe' and
                        ('$(_GalaxyIsProductProject)' == 'true' or '$(GalaxyLinkEcmaRegex)' == 'true')))" />
 
+  <Target Name="ValidateGalaxyNativePublishRid" BeforeTargets="PrepareForBuild;PrepareForPublish"
+          Condition="('$(GalaxyNativeEntryPoint)' == 'true' or '$(GalaxyLinkEcmaRegex)' == 'true') and
+                     '$(RuntimeIdentifier)' != '' and '$(RuntimeIdentifier)' != '$(NETCoreSdkRuntimeIdentifier)'">
+    <Error Text="Cannot publish $(MSBuildProjectName) for $(RuntimeIdentifier) from $(NETCoreSdkRuntimeIdentifier): the ECMAScript regex engine requires a native runner." />
+  </Target>
+
   <!-- NuGet records RIDs per project, not per framework. Scope the RID restore
        graph to the entry point's framework without changing build references. -->
   <Target Name="_GalaxyScopeNativeEntryPointRidRestore"

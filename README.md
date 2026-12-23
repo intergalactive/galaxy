@@ -56,8 +56,8 @@ dotnet test Galaxy.slnx
 ```
 
 Building the runtime on its target platform requires a C compiler (`cc` on
-Unix or Visual Studio C++ Build Tools on Windows). The build downloads and
-verifies a pinned QuickJS-NG source archive to compile the regex engine.
+Unix or Visual Studio C++ Build Tools on Windows). The build compiles a
+vendored subset of QuickJS-NG for the regex engine; it does not fetch native sources.
 The architecture suite builds a fully trimmed NativeAOT probe, so the full
 test run also needs the [NativeAOT prerequisites](https://learn.microsoft.com/dotnet/core/deploying/native-aot/#prerequisites).
 For the layer rules, Core API review process, and registration contract, see

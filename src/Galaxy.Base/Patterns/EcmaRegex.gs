@@ -1,7 +1,6 @@
 package Galaxy.Base.Patterns
 
 import System
-import System.Diagnostics
 import System.Runtime.CompilerServices
 import System.Runtime.InteropServices
 import System.Threading
@@ -84,30 +83,19 @@ public sealed class EcmaRegex {
     // This is a stateless test on each input. A sticky expression starts at index zero;
     // global and indices flags do not change the result of a single boolean test.
     // The i flag or caseSensitive=false enables case folding.
-    public async func MatchAsync(input string, budget TimeSpan,
-                                 cancellationToken CancellationToken = default(CancellationToken)) Task[EcmaMatchOutcome] {
+    public func MatchAsync(input string, budget TimeSpan,
+                           cancellationToken CancellationToken = default(CancellationToken)) Task[EcmaMatchOutcome] ->
+        MatchAsync(input, budget, cancellationToken, TimeProvider.System)
+
+    internal async func MatchAsync(input string, budget TimeSpan, cancellationToken CancellationToken,
+                                   clock TimeProvider) Task[EcmaMatchOutcome] {
         ArgumentNullException.ThrowIfNull(input)
-        if budget > TimeSpan.FromMilliseconds(4294967294L) {
-            throw ArgumentOutOfRangeException(nameof(budget))
-        }
-        let work = MatchWork(Stopwatch.GetTimestamp(), budget, cancellationToken)
+        let work = MatchWork(clock, clock.GetTimestamp(), budget, cancellationToken)
         let before = work.StopReason()
         if before != EcmaMatchOutcome.NoMatch { return before }
 
         let completion = TaskCompletionSource[EcmaMatchOutcome](TaskCreationOptions.RunContinuationsAsynchronously)
-        using let cancel = cancellationToken.UnsafeRegister((_ object?) -> {
-            let _ = completion.TrySetResult(EcmaMatchOutcome.Cancelled)
-        }, nil)
-        // A single native opcode can overrun before the next poll. The
-        // deadline and worker compete to complete the same caller-owned task.
-        let remaining = budget - Stopwatch.GetElapsedTime(work.Started)
-        let due = TimeSpan.FromMilliseconds(Math.Max(0, Math.Ceiling(remaining.TotalMilliseconds)))
-        using let timer = Timer((_ object?) -> {
-            let status = if cancellationToken.IsCancellationRequested {
-                EcmaMatchOutcome.Cancelled
-            } else { EcmaMatchOutcome.BudgetExceeded }
-            let _ = completion.TrySetResult(status)
-        }, nil, due, Timeout.InfiniteTimeSpan)
+        // Only the worker completes the result, after native unwinding has released its state.
         let queued = ThreadPool.UnsafeQueueUserWorkItem((_ object?) -> {
             try {
                 let _ = completion.TrySetResult(work.Run(bytecode, input))
@@ -123,7 +111,7 @@ public sealed class EcmaRegex {
 
 }
 
-internal unsafe class MatchWork(started int64, budget TimeSpan, cancellationToken CancellationToken) {
+internal unsafe class MatchWork(clock TimeProvider, started int64, budget TimeSpan, cancellationToken CancellationToken) {
     shared {
         @DllImport("galaxy_ecma_regex", EntryPoint: "galaxy_regex_match", CharSet: CharSet.Unicode,
                    CallingConvention: CallingConvention.Cdecl, ExactSpelling: true)
@@ -138,11 +126,9 @@ internal unsafe class MatchWork(started int64, budget TimeSpan, cancellationToke
         }
     }
 
-    internal prop Started int64 -> started
-
     internal func StopReason() EcmaMatchOutcome {
         if cancellationToken.IsCancellationRequested { return EcmaMatchOutcome.Cancelled }
-        return if Stopwatch.GetElapsedTime(started) >= budget {
+        return if clock.GetElapsedTime(started) >= budget {
             EcmaMatchOutcome.BudgetExceeded
         } else { EcmaMatchOutcome.NoMatch }
     }

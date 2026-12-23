@@ -22,6 +22,12 @@ internal class EcmaRegexCases {
     shared {
         internal func All() []EcmaRegexCase -> []EcmaRegexCase{
             EcmaRegexCase("named capture and backreference", "^(?<x>a)\\k<x>$", "aa", "Match"),
+            EcmaRegexCase("same name in disjoint nested alternatives", "^(?:(?<x>a)|(?:(?<x>b)))\\k<x>$", "bb", "Match"),
+            EcmaRegexCase("backreference inside a later alternative", "^(?:(?<x>a)|(?<x>b)\\k<x>)$", "bb", "Match"),
+            EcmaRegexCase("backreference cannot ignore a later capture", "^(?:(?<x>a)|(?<x>b)\\k<x>)$", "b", "NoMatch"),
+            EcmaRegexCase("same name on one path across disjunctions", "(?:(?<x>a)|b)(?:c|(?<x>d))", "", "InvalidPattern"),
+            EcmaRegexCase("same name globally and within an alternative", "(?<x>a)(?:b|(?<x>c))", "", "InvalidPattern"),
+            EcmaRegexCase("escaped duplicate names compare after decoding", "(?<x>a)(?<\\u0078>b)", "", "InvalidPattern", "u"),
             EcmaRegexCase("capture in an unchosen branch", "^(a|(b))\\2$", "a", "Match"),
             EcmaRegexCase("Unicode code-point escape", "^\\u{1F600}$", "😀", "Match", "u"),
             EcmaRegexCase("legacy identity escape", "^\\u{2}$", "uu", "Match"),

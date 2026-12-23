@@ -6,6 +6,12 @@ if ([string]::IsNullOrWhiteSpace($TargetRid)) {
 }
 
 $RunnerMode = if ([string]::IsNullOrWhiteSpace($env:RUNNER_MODE)) { "native" } else { $env:RUNNER_MODE }
+if ($env:RUN_PUBLISH -cne "false") {
+    $HostRid = (dotnet msbuild src\galaxy-runtime\galaxy-runtime.gsproj -nologo -nr:false -getProperty:NETCoreSdkRuntimeIdentifier | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $TargetRid -ne $HostRid) {
+        throw "Cannot publish for $TargetRid from ${HostRid}: the ECMAScript regex engine requires a native runner."
+    }
+}
 $CiRunId = if (-not [string]::IsNullOrWhiteSpace($env:CI_RUN_ID)) {
     $env:CI_RUN_ID
 } elseif (-not [string]::IsNullOrWhiteSpace($env:GITHUB_RUN_ID)) {
@@ -175,8 +181,11 @@ function Publish-Executable {
     Copy-Item -Path $r2rSrc -Destination $r2rDst -Force
 
     if ($AssemblyName -eq "galaxy-runtime") {
-        Copy-Item -Path (Join-Path $aotOut "QuickJS-LICENSE.txt") -Destination $AotDir -Force -ErrorAction Stop
-        Copy-Item -Path (Join-Path $r2rOut "QuickJS-LICENSE.txt") -Destination $R2rDir -Force -ErrorAction Stop
+        foreach ($notice in @("QuickJS-LICENSE.txt", "UNICODE-LICENSE.txt")) {
+            Copy-Item -Path (Join-Path $aotOut $notice) -Destination $AotDir -Force
+            Copy-Item -Path (Join-Path $r2rOut $notice) -Destination $R2rDir -Force
+        }
+        Copy-Item -Path (Join-Path $r2rOut "galaxy_ecma_regex.dll") -Destination $R2rDir -Force
     }
 }
 
@@ -266,6 +275,9 @@ if ($RunnerMode -eq "native") {
         Verify-BinaryIdentity -Form $form -BinaryName "IdentityProbe"
         Verify-BinaryIdentity -Form $form -BinaryName "galaxy" -ExtraArgs @("--build-identity")
         Verify-BinaryIdentity -Form $form -BinaryName "galaxy-runtime" -ExtraArgs @("--build-identity")
+        $dir = if ($form -eq "aot") { $AotDir } else { $R2rDir }
+        & (Join-Path $dir "IdentityProbe-$TargetRid-$form.exe") --ecma-regex-smoke
+        if ($LASTEXITCODE -ne 0) { throw "Staged ECMAScript regex smoke failed for $TargetRid ($form)." }
     }
 
     Write-Host "==> Smoke-running published galaxy-runtime and galaxy executables"

@@ -1,0 +1,261 @@
+package Galaxy.Base.Tests
+
+import Galaxy.Base.Network
+import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Providers
+import System
+import System.Buffers
+import System.Collections.Generic
+import System.Collections.Immutable
+import System.IO
+import System.Text
+import System.Text.Json
+import Xunit
+
+public class AnthropicStreamTests {
+    @Fact
+    public func ReducesNamedTextEvents() {
+        let (chunks, result) = Read("text")
+        Assert.Equal(4, chunks.Count)
+        Assert.True(chunks[0].MessageStart)
+        Assert.False(chunks[0].TokenEvent)
+        Assert.True(chunks[1].TokenEvent)
+        Assert.False(chunks[1].CarriesOutput)
+        Assert.Equal("Hello", chunks[2].Content)
+        Assert.Equal(" world!", chunks[3].Content)
+        Assert.Equal(7L, chunks[3].Size)
+        let completion = result.Completion
+        Assert.Equal("msg_text", completion.Id)
+        Assert.Equal("Hello world!", Assert.IsType[TextContent](completion.Choices[0].Message.Content).Value)
+        Assert.Equal(ProviderReportedUsage(11L, 4L), completion.ProviderReportedUsage)
+        let wire = result.WireResponse
+        Assert.Equal("replacement", wire.GetProperty("input_transformations")[0].GetProperty("type").GetString())
+        Assert.Equal(JsonValueKind.Null, wire.GetProperty("stop_sequence").ValueKind)
+        Assert.Equal("other", wire.GetProperty("stop_details").GetProperty("type").GetString())
+        Assert.False(wire.TryGetProperty("galaxy_salvaged_tool_input_ids", out let _))
+    }
+
+    @Fact
+    public func StreamsThinkingAndToolsAndNormalizesUsage() {
+        let (chunks, result) = Read("thinking-tool")
+        Assert.Equal(6, chunks.Count)
+        Assert.Equal("Check it.", chunks[1].ReasoningContent)
+        Assert.Equal(StreamOutput.Reasoning, chunks[1].Output)
+        Assert.True(chunks[2].TokenEvent)
+        Assert.False(chunks[2].CarriesOutput)
+        Assert.Equal(ToolCallDelta("call_read", "{\"path\":", "read", "function"), Assert.Single(chunks[3].ToolCallDeltas))
+        Assert.Equal(12L, chunks[3].Size)
+        Assert.Equal("\"test\"}", Assert.Single(chunks[4].ToolCallDeltas).InputDelta)
+        Assert.Equal(7L, chunks[4].Size)
+        Assert.Equal("Next", chunks[5].Content)
+        let completion = result.Completion
+        let choice = completion.Choices[0]
+        Assert.Equal("tool_calls", choice.FinishReason)
+        Assert.Equal("Check it.", choice.Message.ReasoningText)
+        let envelope = choice.Message.ReasoningBlocks!!
+        Assert.Equal("anthropic-messages", envelope.Provider)
+        Assert.Equal("exact-sig", Assert.Single(envelope.Blocks).GetProperty("signature").GetString())
+        Assert.Equal("call_read", envelope.OrderedBlocks!![1].GetProperty("id").GetString())
+        Assert.Equal("test", envelope.OrderedBlocks!![3].GetProperty("input").GetProperty("query").GetString())
+        Assert.Equal("srv_search", envelope.OrderedBlocks!![4].GetProperty("tool_use_id").GetString())
+        Assert.Equal("{\"path\":\"test\"}", Assert.IsType[FunctionInput](Assert.Single(result.RunnableTools).Input).Arguments)
+        Assert.Equal(ProviderReportedUsage(4L, 10L, 3L, 2L, 6L), completion.ProviderReportedUsage)
+        let usage = completion.Usage.Value
+        Assert.Equal(9L, usage.GetProperty("prompt_tokens").GetInt64())
+        Assert.Equal(10L, usage.GetProperty("completion_tokens").GetInt64())
+        let details = usage.GetProperty("prompt_tokens_details")
+        Assert.Equal(3L, details.GetProperty("cached_tokens").GetInt64())
+        Assert.Equal(2L, details.GetProperty("cache_creation_tokens").GetInt64())
+        Assert.Equal("5m", details.GetProperty("cache_creation_ttl").GetString())
+        Assert.Equal(6L, usage.GetProperty("completion_tokens_details").GetProperty("reasoning_tokens").GetInt64())
+        let providerUsage = result.WireResponse.GetProperty("usage")
+        Assert.Equal(1, providerUsage.GetProperty("server_tool_use").GetProperty("web_search_requests").GetInt32())
+        Assert.False(providerUsage.TryGetProperty("iterations", out let _))
+    }
+
+    @Fact
+    public func AppendsCitationsWithoutExtraChunks() {
+        let (chunks, result) = Read("citations")
+        Assert.Equal(3, chunks.Count)
+        Assert.Equal("A and B", chunks[2].Content)
+        let message = result.Completion.Choices[0].Message
+        let block = Assert.Single(message.ReasoningBlocks!!.OrderedBlocks!!)
+        Assert.Equal("A and B", Assert.IsType[TextContent](message.Content).Value)
+        Assert.Equal("A", block.GetProperty("citations")[0].GetProperty("cited_text").GetString())
+        Assert.Equal("B", block.GetProperty("citations")[1].GetProperty("cited_text").GetString())
+    }
+
+    @Fact
+    public func InterruptedProgressNeverDisplaysAndReplaysByteForByte() {
+        let (chunks, result) = Read("interruption", ProgressPolicy())
+        for chunk in chunks {
+            Assert.Null(chunk.Content)
+            Assert.Null(chunk.ReasoningContent)
+        }
+        Assert.Empty(result.RunnableTools)
+        let failure = Assert.Single(result.ToolFailures)
+        Assert.Equal("call_read", failure.ToolCallId)
+        Assert.Equal("The output-token budget ran out while generating the arguments for 'read', so the incomplete arguments were discarded. " +
+            "**The tool call did not run, and nothing changed.** " +
+            "Do not repeat the identical call, because it would be cut off again. " +
+            "Instead, break the work into several smaller calls, for example by writing an initial portion and adding the remainder through later edits.",
+            Assert.IsType[TextContent](failure.Content).Value)
+        let wire = result.WireResponse
+        Assert.Equal("call_read", wire.GetProperty("galaxy_salvaged_tool_input_ids")[0].GetString())
+        let original = wire.GetProperty("content")[1]
+        Assert.Equal(AnthropicThinkingPolicy.InterruptionSentinel, original.GetProperty("thinking").GetString())
+        Assert.Contains("\"\\u0061\"", original.GetRawText())
+        let canonical = Render(writer -> result.Completion.Write(writer))
+        let assistant = CanonicalMessageJson.Read(canonical.GetProperty("choices")[0].GetProperty("message"))
+        let next = Render(writer -> {
+            writer.WriteStartObject()
+            writer.WriteStartArray("messages")
+            writer.WriteStartObject()
+            writer.WriteString("role", "assistant")
+            Assert.True(AnthropicResponse.TryWriteReplayContent(writer, assistant))
+            writer.WriteEndObject()
+            writer.WriteEndArray()
+            writer.WriteEndObject()
+        })
+        let sent = JsonElement.Parse(ProviderRequestJson.Serialize(next, true, preserveAnthropicThinking: true))
+        Assert.Equal(original.GetRawText(), sent.GetProperty("messages")[0].GetProperty("content")[1].GetRawText())
+        Assert.Equal("{}", sent.GetProperty("messages")[0].GetProperty("content")[0].GetProperty("input").GetRawText())
+        Assert.False(result.Completion.Usage.Value.TryGetProperty("prompt_tokens", out let _))
+    }
+
+    @Fact
+    public func ProgressIsSeparatedFromVisibleTextWhenEnabled() {
+        let (chunks, _) = Read("thinking-tool", ProgressPolicy())
+        Assert.Equal("Check it.", chunks[1].Content)
+        Assert.Null(chunks[1].ReasoningContent)
+        Assert.Equal("\n\nNext", chunks[5].Content)
+    }
+
+    @Theory
+    @InlineData("{\"path\":\"test\",", true, "length", false, false)
+    @InlineData("{\"path\":\"test\",", true, "length", true, true)
+    @InlineData("{\"path\":\"test\",", true, "stop", false, true)
+    @InlineData("{\"path\":\"test\"}", false, "length", false, false)
+    @InlineData("x", true, "stop", false, false)
+    public func OnlyRunnableCallsCanReachTheExecutor(raw string, closeBlock bool, finish string, laterText bool, runnable bool) {
+        let reducer = AnthropicStreamReducer("stream")
+        let _ = Start(reducer)
+        let _ = Event(reducer, "content_block_start", "{\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"read\",\"input\":{}}}")
+        let buffer = Render(writer -> {
+            writer.WriteStartObject()
+            writer.WriteNumber("index", 0)
+            writer.WriteStartObject("delta")
+            writer.WriteString("type", "input_json_delta")
+            writer.WriteString("partial_json", raw)
+            writer.WriteEndObject()
+            writer.WriteEndObject()
+        })
+        let _ = Event(reducer, "content_block_delta", buffer.GetRawText())
+        if closeBlock { let _ = Event(reducer, "content_block_stop", "{\"index\":0}") }
+        if laterText {
+            let _ = Event(reducer, "content_block_start", "{\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"later\"}}")
+            let _ = Event(reducer, "content_block_stop", "{\"index\":1}")
+        }
+        let stop = if finish == "length" { "max_tokens" } else { "end_turn" }
+        let _ = Event(reducer, "message_delta", "{\"delta\":{\"stop_reason\":\"" + stop + "\"}}")
+        let _ = Event(reducer, "message_stop", "{}")
+        let result = reducer.Finish()
+        Assert.Equal(finish, result.Completion.Choices[0].FinishReason)
+        if runnable {
+            Assert.Equal("{\"path\":\"test\"}", Assert.IsType[FunctionInput](Assert.Single(result.RunnableTools).Input).Arguments)
+            Assert.Empty(result.ToolFailures)
+            Assert.Equal(!laterText, result.WireResponse.TryGetProperty("galaxy_salvaged_tool_input_ids", out let _))
+        } else {
+            Assert.Empty(result.RunnableTools)
+            let failure = Assert.IsType[TextContent](Assert.Single(result.ToolFailures).Content).Value
+            if raw == "x" {
+                Assert.Equal("Unable to parse tool parameter JSON from model. Please retry your request or adjust your prompt. Error: " +
+                    "'x' is an invalid start of a value. LineNumber: 0 | BytePositionInLine: 0. JSON: x", failure)
+            } else {
+                Assert.Contains("**The tool call did not run, and nothing changed.**", failure)
+                Assert.Equal("test", result.WireResponse.GetProperty("content")[0].GetProperty("input").GetProperty("path").GetString())
+                Assert.Equal("{}", Assert.IsType[FunctionInput](result.Completion.Choices[0].Message.ToolCalls!![0].Input).Arguments)
+            }
+        }
+    }
+
+    @Theory
+    @InlineData("content_block_stop", false, "before message_start")
+    @InlineData("message_start", true, "second message_start")
+    @InlineData(nil, true, "missing message_stop")
+    public func RejectsSequenceViolations(name string?, started bool, diagnostic string) {
+        let reducer = AnthropicStreamReducer("stream")
+        if started { let _ = Start(reducer) }
+        let error = Assert.Throws[JsonException](func() {
+            if name == nil { let _ = reducer.Finish() }
+            else { let _ = Event(reducer, name, "{}") }
+        })
+        Assert.Contains(diagnostic, error.Message)
+    }
+
+    @Theory
+    @InlineData("max_tokens", "length")
+    @InlineData("model_context_window_exceeded", "length")
+    @InlineData("tool_use", "tool_calls")
+    @InlineData("refusal", "content_filter")
+    @InlineData("end_turn", "stop")
+    @InlineData("stop_sequence", "stop")
+    @InlineData("pause_turn", "stop")
+    @InlineData("compaction", "stop")
+    @InlineData(nil, "stop")
+    @InlineData("unknown", "stop")
+    public func MapsStopReasons(reason string?, expected string) {
+        let reducer = AnthropicStreamReducer("stream")
+        let _ = Start(reducer)
+        if reason != nil { let _ = Event(reducer, "message_delta", "{\"delta\":{\"stop_reason\":\"" + reason + "\"}}") }
+        let _ = Event(reducer, "message_stop", "{}")
+        Assert.Equal(expected, reducer.Finish().Completion.Choices[0].FinishReason)
+    }
+
+    @Theory
+    @InlineData("{\"input_tokens\":0}", "0", false)
+    @InlineData("{\"input_tokens\":5,\"cache_read_input_tokens\":2}", "7", false)
+    @InlineData("{\"cache_read_input_tokens\":2,\"cache_creation_input_tokens\":3}", nil, true)
+    @InlineData("{\"input_tokens\":5,\"cache_creation_input_tokens\":0}", "5", false)
+    public func KeepsMissingInputDistinctFromZero(raw string, prompt string?, hasTtl bool) {
+        let reducer = AnthropicStreamReducer("stream")
+        let _ = Event(reducer, "message_start", "{\"message\":{\"usage\":" + raw + "}}")
+        let _ = Event(reducer, "message_stop", "{}")
+        let usage = reducer.Finish().Completion.Usage.Value
+        Assert.Equal(prompt, AnthropicResponse.Property(usage, "prompt_tokens")?.GetRawText())
+        let details = AnthropicResponse.Property(usage, "prompt_tokens_details")
+        Assert.Equal(hasTtl, details != nil && details.Value.TryGetProperty("cache_creation_ttl", out let _))
+    }
+
+    private func ProgressPolicy() AnthropicThinkingPolicy {
+        let flags = FeatureFlagSnapshot(ImmutableDictionary[string, bool].Empty.Add("THINKING_DISPLAY_UPDATES", true))
+        return AnthropicThinkingPolicy.Resolve("claude-opus-5-5", JsonElement(), ModelUpdateEncoding.Anthropic, flags)
+    }
+
+    private func Read(file string, policy AnthropicThinkingPolicy? = nil) (IReadOnlyList[StreamingChunk], AnthropicStreamResult) {
+        let bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "AnthropicStreams", file + ".sse"))
+        using let parser = SseParser()
+        let reducer = AnthropicStreamReducer("stream", policy)
+        let chunks = List[StreamingChunk]()
+        for var offset = 0; offset < bytes.Length; offset += 19 {
+            for frame in parser.Push(bytes.AsSpan(offset, Math.Min(19, bytes.Length - offset))) {
+                chunks.AddRange(reducer.Push(frame))
+            }
+        }
+        return (chunks.AsReadOnly(), reducer.Finish())
+    }
+
+    private func Start(reducer AnthropicStreamReducer) IReadOnlyList[StreamingChunk] ->
+        Event(reducer, "message_start", "{\"message\":{\"id\":\"m\",\"model\":\"claude-test\"}}")
+
+    private func Event(reducer AnthropicStreamReducer, name string, data string) IReadOnlyList[StreamingChunk] ->
+        reducer.Push(SseEvent(SseEventKind.Data, name, data))
+
+    private func Render(write Action[Utf8JsonWriter]) JsonElement {
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer)
+        write(writer)
+        writer.Flush()
+        return JsonElement.Parse(buffer.WrittenSpan)
+    }
+}

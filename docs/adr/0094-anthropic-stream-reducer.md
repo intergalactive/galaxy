@@ -1,0 +1,43 @@
+# ADR-0094: Anthropic Messages stream reduction
+
+- **Status:** Accepted
+- **Date:** 2026-12-22
+
+## Context
+
+The shared SSE parser frames events but cannot decide whether an Anthropic
+message is complete or whether its tool arguments are safe to run. The same
+stream also contains signed thinking blocks that must survive a native replay,
+even when the user should not see the thinking text.
+
+## Decision
+
+- Reduce the six message and block events from the shared parser. Require
+  `message_start` and `message_stop`, and resolve deltas against open provider
+  block indexes. Merge reported usage separately from canonical token arithmetic.
+- Buffer tool input until block stop and use the shared argument checker.
+  Keep failed calls in the assistant history with cleared arguments and a
+  precomputed tool result; only the separately returned runnable calls can be
+  dispatched. A terminal repaired, missing-input, or unclosed call at the
+  output limit always becomes a truncation failure. Ignore only the exact
+  progress interruption block when finding that terminal call ([#331](https://github.com/intergalactive/galaxy/issues/331)).
+- Delay visible progress only while it could still be the interruption
+  sentinel. Keep the sentinel in the native ordered content but omit it from
+  display and the derived reasoning text. Preserve signed blocks as raw JSON
+  in canonical history and on Anthropic request serialization.
+- Assume a five-minute cache lifetime on reported cache creation. Do not
+  infer missing provider counts or include advisor iteration accounting
+  ([#332](https://github.com/intergalactive/galaxy/issues/332)).
+
+## Alternatives considered
+
+Parsing each tool fragment independently would fail for valid JSON split
+across deltas. Streaming every fragment of progress immediately would make
+the interruption sentinel impossible to suppress without retracting output.
+
+## Consequences
+
+EOF cannot promote a partial response to a completion. Text and tool deltas
+remain incremental; progress matching the sentinel prefix is briefly delayed.
+Advisor lifecycle, pause/resume, and finer cache lifetime accounting are
+separate work.

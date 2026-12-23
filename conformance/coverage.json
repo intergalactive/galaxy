@@ -93,6 +93,21 @@
     "xunit:Galaxy.Base.Tests.ProviderPlanningTests.SerializesPlannedOutputTokenLimit",
     "xunit:Galaxy.Base.Tests.ProviderPlanningTests.WireOverrideAppliesOnlyToTheBoundModel"
   ],
+  "06-1-U052": [
+    "xunit:Galaxy.Base.Tests.AnthropicStreamTests.AppendsCitationsWithoutExtraChunks",
+    "xunit:Galaxy.Base.Tests.AnthropicStreamTests.ProgressIsSeparatedFromVisibleTextWhenEnabled",
+    "xunit:Galaxy.Base.Tests.AnthropicStreamTests.ReducesNamedTextEvents",
+    "xunit:Galaxy.Base.Tests.AnthropicStreamTests.RejectsSequenceViolations"
+  ],
+  "06-1-U053": [
+    "xunit:Galaxy.Base.Tests.AnthropicStreamTests.InterruptedProgressNeverDisplaysAndReplaysByteForByte",
+    "xunit:Galaxy.Base.Tests.AnthropicStreamTests.OnlyRunnableCallsCanReachTheExecutor"
+  ],
+  "06-1-U054": [
+    "xunit:Galaxy.Base.Tests.AnthropicStreamTests.KeepsMissingInputDistinctFromZero",
+    "xunit:Galaxy.Base.Tests.AnthropicStreamTests.MapsStopReasons",
+    "xunit:Galaxy.Base.Tests.AnthropicStreamTests.StreamsThinkingAndToolsAndNormalizesUsage"
+  ],
   "06-1-U065": [],
   "06-1-U066": [
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.DispatchMatrixRefusesAllOtherPairs"

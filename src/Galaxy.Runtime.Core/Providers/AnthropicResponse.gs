@@ -1,0 +1,246 @@
+package Galaxy.Runtime.Core.Providers
+
+import System
+import System.Buffers
+import System.Collections.Generic
+import System.Text
+import System.Text.Json
+
+internal data class AnthropicStreamResult(WireResponse JsonElement, Completion CanonicalCompletion,
+                                         ToolChecks IReadOnlyList[CheckedToolCall], RunnableTools IReadOnlyList[ToolCall],
+                                         ToolFailures IReadOnlyList[CanonicalMessage])
+
+internal class AnthropicResponse {
+    shared {
+        private const SalvagedIds string = "galaxy_salvaged_tool_input_ids"
+
+        internal func Normalize(message JsonElement, blocks IReadOnlyList[AnthropicStreamBlock],
+                                usage IReadOnlyDictionary[string, JsonElement], stopReason JsonElement?,
+                                stopSequence JsonElement?, stopDetails JsonElement?, inputTransformations JsonElement?) AnthropicStreamResult {
+            let reason = if let value = stopReason { value.GetString() } else { nil }
+            var terminal AnthropicStreamBlock? = nil
+            for block in blocks {
+                if !block.Interruption { terminal = block }
+            }
+            let salvagedId = if terminal != nil && (terminal.Unclosed || terminal.Salvaged) { terminal.Tool?.Id } else { nil }
+            let text = StringBuilder()
+            let reasoning = StringBuilder()
+            let thinking = List[JsonElement]()
+            let ordered = List[JsonElement]()
+            let wireBlocks = List[JsonElement]()
+            let calls = List[ToolCall]()
+            let runnable = List[ToolCall]()
+            let checks = List[CheckedToolCall]()
+            let failures = List[CanonicalMessage]()
+            var native = false
+            for block in blocks {
+                var call = block.Checked
+                let wireBlock = WriteBlock(block, call)
+                wireBlocks.Add(wireBlock)
+                var canonicalBlock = wireBlock
+                if call != nil {
+                    if reason == "max_tokens" && block == terminal && salvagedId != nil {
+                        call = ToolArguments.Check(call.Call, ClientKind.Anthropic, true)
+                        canonicalBlock = WriteBlock(block, call)
+                    }
+                    checks.Add(call)
+                    calls.Add(call.Call)
+                    if let failure = call.Failure { failures.Add(failure) }
+                    else { runnable.Add(call.Call) }
+                }
+                ordered.Add(canonicalBlock)
+                switch block.Kind {
+                    case "text": {
+                        let _ = text.Append(block.Text)
+                        native = native || Property(wireBlock, "citations")?.GetArrayLength() > 0
+                    }
+                    case "thinking" or "redacted_thinking": {
+                        thinking.Add(wireBlock)
+                        if block.Kind == "thinking" && !block.Interruption { let _ = reasoning.Append(block.Text) }
+                        native = true
+                    }
+                    case "tool_use": {}
+                    default: native = true
+                }
+            }
+            let wire = Render(writer -> {
+                writer.WriteStartObject()
+                for property in message.EnumerateObject() {
+                    if property.Name is ("content" or "usage" or "stop_reason" or "stop_sequence" or "stop_details" or
+                        "input_transformations" or SalvagedIds) {
+                        continue
+                    }
+                    writer.WritePropertyName(property.Name)
+                    Raw(writer, property.Value)
+                }
+                writer.WriteStartArray("content")
+                for block in wireBlocks { Raw(writer, block) }
+                writer.WriteEndArray()
+                WriteProperty(writer, "stop_reason", stopReason)
+                WriteProperty(writer, "stop_sequence", stopSequence)
+                WriteProperty(writer, "stop_details", stopDetails)
+                WriteProperty(writer, "input_transformations", inputTransformations)
+                if usage.Count != 0 {
+                    writer.WriteStartObject("usage")
+                    for entry in usage { WriteProperty(writer, entry.Key, entry.Value) }
+                    writer.WriteEndObject()
+                }
+                if salvagedId != nil {
+                    writer.WriteStartArray(SalvagedIds)
+                    writer.WriteStringValue(salvagedId)
+                    writer.WriteEndArray()
+                }
+                writer.WriteEndObject()
+            })
+            let assistant = CanonicalMessage(MessageRole.Assistant,
+                if text.Length == 0 { nil } else { TextContent(text.ToString()) },
+                ToolCalls: if calls.Count == 0 { nil } else { calls.AsReadOnly() },
+                ReasoningText: if reasoning.Length == 0 { nil } else { reasoning.ToString() },
+                ReasoningBlocks: if native {
+                    ReasoningEnvelope(ReasoningFamily.AnthropicMessages, thinking.AsReadOnly(), ordered.AsReadOnly())
+                } else { nil })
+            let (normalized, reported) = NormalizeUsage(wire)
+            let completion = CanonicalCompletion(StringValue(message, "id") ?? "", StringValue(message, "model") ?? "",
+                Count(message, "created") ?? 0L, []CompletionChoice{CompletionChoice(0, assistant, FinishReason(reason))},
+                normalized, reported)
+            return AnthropicStreamResult(wire, completion, checks.AsReadOnly(), runnable.AsReadOnly(), failures.AsReadOnly())
+        }
+
+        internal func FinishReason(reason string?) string ->
+            switch reason {
+                case "max_tokens" or "model_context_window_exceeded": "length"
+                case "tool_use": "tool_calls"
+                case "refusal": "content_filter"
+                default: "stop"
+            }
+
+        internal func TryWriteReplayContent(writer Utf8JsonWriter, assistant CanonicalMessage) bool {
+            let envelope = ReasoningReplay.NativeEnvelope(assistant, ReasoningFamily.AnthropicMessages, nil, nil)
+            if assistant.Role != MessageRole.Assistant || envelope?.OrderedBlocks is not IReadOnlyList[JsonElement] blocks {
+                return false
+            }
+            writer.WriteStartArray("content")
+            for block in blocks { Raw(writer, block) }
+            writer.WriteEndArray()
+            return true
+        }
+
+        private func NormalizeUsage(message JsonElement) (JsonElement?, ProviderReportedUsage) {
+            if Property(message, "usage") is not JsonElement usage { return (nil, ProviderReportedUsage()) }
+            let input = Count(usage, "input_tokens")
+            let output = Count(usage, "output_tokens")
+            let read = Count(usage, "cache_read_input_tokens")
+            let write = Count(usage, "cache_creation_input_tokens")
+            let reasoning = if let details = Property(usage, "output_tokens_details") {
+                Count(details, "thinking_tokens")
+            } else { nil }
+            let reported = ProviderReportedUsage(input, output, read, write, reasoning)
+            let normalized = Render(writer -> {
+                writer.WriteStartObject()
+                if let count = input {
+                    let cacheRead = read ?? 0L
+                    let cacheWrite = write ?? 0L
+                    if int64.MaxValue - count - cacheRead < cacheWrite { throw JsonException("Anthropic prompt token count is out of range.") }
+                    writer.WriteNumber("prompt_tokens", count + cacheRead + cacheWrite)
+                }
+                if let count = output { writer.WriteNumber("completion_tokens", count) }
+                if read != nil || write != nil {
+                    writer.WriteStartObject("prompt_tokens_details")
+                    if let count = read { writer.WriteNumber("cached_tokens", count) }
+                    if let count = write {
+                        writer.WriteNumber("cache_creation_tokens", count)
+                        if count > 0L { writer.WriteString("cache_creation_ttl", "5m") }
+                    }
+                    writer.WriteEndObject()
+                }
+                if let count = reasoning {
+                    writer.WriteStartObject("completion_tokens_details")
+                    writer.WriteNumber("reasoning_tokens", count)
+                    writer.WriteEndObject()
+                }
+                writer.WriteEndObject()
+            })
+            return (normalized, reported)
+        }
+
+        private func WriteBlock(block AnthropicStreamBlock, call CheckedToolCall?) JsonElement {
+            let arguments = (call?.Call.Input as FunctionInput)?.Arguments ?? block.ServerInput
+            if !block.Changed && arguments == nil { return block.Raw }
+            return Render(writer -> {
+                writer.WriteStartObject()
+                let textKey = if block.Kind == "thinking" { "thinking" } else { "text" }
+                var textWritten = false
+                var inputWritten = false
+                for property in block.Raw.EnumerateObject() {
+                    let key = property.Name
+                    if block.Changed && key == textKey {
+                        writer.WriteString(key, block.Text.ToString())
+                        textWritten = true
+                    } else if key == "input" && arguments != nil {
+                        WriteToolInput(writer, arguments)
+                        inputWritten = true
+                    } else if (key == "citations" && block.Citations.Count != 0) ||
+                              (key == "signature" && block.Signature != nil) {
+                        continue
+                    } else {
+                        WriteProperty(writer, key, property.Value)
+                    }
+                }
+                if block.Changed && !textWritten && (block.Text.Length != 0 || block.Kind == "thinking") {
+                    writer.WriteString(textKey, block.Text.ToString())
+                }
+                if arguments != nil && !inputWritten { WriteToolInput(writer, arguments) }
+                WriteProperty(writer, "signature", block.Signature)
+                if block.Citations.Count != 0 {
+                    writer.WriteStartArray("citations")
+                    if let citations = Property(block.Raw, "citations") {
+                        for item in citations.EnumerateArray() { Raw(writer, item) }
+                    }
+                    for item in block.Citations { Raw(writer, item) }
+                    writer.WriteEndArray()
+                }
+                writer.WriteEndObject()
+            })
+        }
+
+        private func WriteToolInput(writer Utf8JsonWriter, arguments string) {
+            writer.WritePropertyName("input")
+            writer.WriteRawValue(arguments, skipInputValidation: true)
+        }
+
+        internal func Property(value JsonElement, key string) JsonElement? ->
+            if value.ValueKind == JsonValueKind.Object && value.TryGetProperty(key, out let field) &&
+                field.ValueKind != JsonValueKind.Null { field } else { nil }
+
+        internal func StringValue(value JsonElement, key string) string? ->
+            if let field = Property(value, key) {
+                if field.ValueKind == JsonValueKind.String { field.GetString() } else { nil }
+            } else { nil }
+
+        private func Count(value JsonElement, key string) int64? {
+            if let count = Property(value, key) {
+                if count.ValueKind == JsonValueKind.Number && count.TryGetInt64(out let result) && result >= 0L { return result }
+                throw JsonException("Invalid Anthropic token count.")
+            }
+            return nil
+        }
+
+        private func WriteProperty(writer Utf8JsonWriter, key string, value JsonElement?) {
+            if let field = value {
+                writer.WritePropertyName(key)
+                Raw(writer, field)
+            }
+        }
+
+        internal func Raw(writer Utf8JsonWriter, value JsonElement) ->
+            writer.WriteRawValue(value.GetRawText(), skipInputValidation: true)
+
+        private func Render(write Action[Utf8JsonWriter]) JsonElement {
+            let buffer = ArrayBufferWriter[uint8]()
+            using let writer = Utf8JsonWriter(buffer)
+            write(writer)
+            writer.Flush()
+            return JsonElement.Parse(buffer.WrittenSpan)
+        }
+    }
+}

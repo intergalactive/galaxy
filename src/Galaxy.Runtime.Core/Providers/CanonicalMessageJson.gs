@@ -70,8 +70,9 @@ internal class CanonicalMessageJson {
             if let envelope = message.ReasoningBlocks {
                 writer.WriteStartObject("reasoningBlocks")
                 writer.WriteString("provider", envelope.Provider)
-                WriteArray(writer, "blocks", envelope.Blocks)
-                WriteArray(writer, "orderedBlocks", envelope.OrderedBlocks)
+                let raw = envelope.Provider == ReasoningFamily.AnthropicMessages
+                WriteArray(writer, "blocks", envelope.Blocks, raw)
+                WriteArray(writer, "orderedBlocks", envelope.OrderedBlocks, raw)
                 writer.WriteEndObject()
             }
             if let tools = message.ServerTools {
@@ -231,10 +232,13 @@ internal class CanonicalMessageJson {
             if value != nil { writer.WriteString(key, value) }
         }
 
-        private func WriteArray(writer Utf8JsonWriter, key string, values IReadOnlyList[JsonElement]?) {
+        private func WriteArray(writer Utf8JsonWriter, key string, values IReadOnlyList[JsonElement]?, raw bool = false) {
             if values == nil { return }
             writer.WriteStartArray(key)
-            for value in values { value.WriteTo(writer) }
+            for value in values {
+                if raw { writer.WriteRawValue(value.GetRawText(), skipInputValidation: true) }
+                else { value.WriteTo(writer) }
+            }
             writer.WriteEndArray()
         }
     }

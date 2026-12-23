@@ -7,21 +7,48 @@ import System.Text.Json
 
 internal class ProviderRequestJson {
     shared {
-        internal func Serialize(body JsonElement, stream bool? = nil) []uint8 {
+        internal func Serialize(body JsonElement, stream bool? = nil, preserveAnthropicThinking bool = false) []uint8 {
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer)
-            if let streaming = stream {
+            if stream != nil || preserveAnthropicThinking {
                 writer.WriteStartObject()
                 for property in body.EnumerateObject() {
-                    if property.NameEquals("stream") { continue }
+                    if stream != nil && property.NameEquals("stream") { continue }
                     writer.WritePropertyName(property.Name)
-                    Write(writer, property.Value)
+                    if preserveAnthropicThinking && property.NameEquals("messages") && property.Value.ValueKind == JsonValueKind.Array {
+                        WriteAnthropicMessages(writer, property.Value)
+                    } else { Write(writer, property.Value) }
                 }
-                writer.WriteBoolean("stream", streaming)
+                if let streaming = stream { writer.WriteBoolean("stream", streaming) }
                 writer.WriteEndObject()
             } else { Write(writer, body) }
             writer.Flush()
             return buffer.WrittenSpan.ToArray()
+        }
+
+        private func WriteAnthropicMessages(writer Utf8JsonWriter, messages JsonElement) {
+            writer.WriteStartArray()
+            for message in messages.EnumerateArray() {
+                if AnthropicResponse.StringValue(message, "role") != "assistant" {
+                    Write(writer, message)
+                    continue
+                }
+                writer.WriteStartObject()
+                for property in message.EnumerateObject() {
+                    writer.WritePropertyName(property.Name)
+                    if property.NameEquals("content") && property.Value.ValueKind == JsonValueKind.Array {
+                        writer.WriteStartArray()
+                        for block in property.Value.EnumerateArray() {
+                            if AnthropicResponse.StringValue(block, "type") is ("thinking" or "redacted_thinking") {
+                                AnthropicResponse.Raw(writer, block)
+                            } else { Write(writer, block) }
+                        }
+                        writer.WriteEndArray()
+                    } else { Write(writer, property.Value) }
+                }
+                writer.WriteEndObject()
+            }
+            writer.WriteEndArray()
         }
 
         internal func Write(writer Utf8JsonWriter, value JsonElement) {

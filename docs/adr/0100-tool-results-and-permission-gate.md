@@ -27,9 +27,11 @@ session RPCs or a permission-policy implementation.
   scheduling of sibling calls remain separate.
 - Validate external names against the ASCII name rules. For built-in search,
   exact offered names win, then the alternate spelling is resolved only against
-  built-in entries. Preserve the parsed schema and retained metadata values
-  without decoding string escapes during projection. MCP name composition and
-  collision resolution are separate.
+  built-in entries. Preserve the parsed schema and the original JSON tokens
+  for retained metadata keys and values, including escaped lone surrogates.
+  Strip runtime-managed deferral fields from client metadata at any depth,
+  matching names case-insensitively. MCP name composition and collision
+  resolution are separate.
 - Construct a typed permission request per tool family and inject a gate into
   the invoker in-process. Without a gate the invoker denies the call with
   `S09-003` without dispatching the tool. The model gets the full message;

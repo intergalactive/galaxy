@@ -1,7 +1,9 @@
 package Galaxy.Runtime.Tools
 
+import Galaxy.Shared
 import System
 import System.Buffers
+import System.Runtime.InteropServices
 import System.Text.Json
 
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Base.Tests")
@@ -83,30 +85,56 @@ public shared class ToolMetadata {
             if definition.TryGetProperty(field, out let value) &&
                 (field != "metadata" || value.ValueKind == JsonValueKind.Object) {
                 writer.WritePropertyName(field)
-                WriteClientValue(writer, value)
+                let filtered = ArrayBufferWriter[byte]()
+                WriteClientValue(filtered, value)
+                writer.WriteRawValue(filtered.WrittenSpan, skipInputValidation: true)
             }
         }
         return Complete(writer, buffer, name, ToolSource.External)
     }
 
-    private func WriteClientValue(writer Utf8JsonWriter, value JsonElement) {
+    private func WriteClientValue(output ArrayBufferWriter[byte], value JsonElement) {
         switch value.ValueKind {
             case JsonValueKind.Object: {
-                writer.WriteStartObject()
+                WriteByte(output, uint8('{'))
+                var separator = false
                 for field in value.EnumerateObject() {
-                    if !string.Equals(field.Name, "runtimeManagedDefer", StringComparison.OrdinalIgnoreCase) {
-                        writer.WritePropertyName(field.Name)
-                        WriteClientValue(writer, field.Value)
-                    }
+                    if IsRuntimeDeferral(field) { continue }
+                    if separator { WriteByte(output, uint8(',')) }
+                    WriteByte(output, uint8('"'))
+                    output.Write(JsonMarshal.GetRawUtf8PropertyName(field))
+                    WriteByte(output, uint8('"'))
+                    WriteByte(output, uint8(':'))
+                    WriteClientValue(output, field.Value)
+                    separator = true
                 }
-                writer.WriteEndObject()
+                WriteByte(output, uint8('}'))
             }
             case JsonValueKind.Array: {
-                writer.WriteStartArray()
-                for item in value.EnumerateArray() { WriteClientValue(writer, item) }
-                writer.WriteEndArray()
+                WriteByte(output, uint8('['))
+                var separator = false
+                for item in value.EnumerateArray() {
+                    if separator { WriteByte(output, uint8(',')) }
+                    WriteClientValue(output, item)
+                    separator = true
+                }
+                WriteByte(output, uint8(']'))
             }
-            default: writer.WriteRawValue(value.GetRawText(), skipInputValidation: true)
+            default: output.Write(JsonMarshal.GetRawUtf8Value(value))
+        }
+    }
+
+    private func WriteByte(output ArrayBufferWriter[byte], value byte) {
+        let destination = output.GetSpan(1)
+        destination[0] = value
+        output.Advance(1)
+    }
+
+    private func IsRuntimeDeferral(field JsonProperty) bool {
+        try { return string.Equals(field.Name, "runtimeManagedDefer", StringComparison.OrdinalIgnoreCase) }
+        catch (InvalidOperationException) {
+            // A name with an escaped lone surrogate cannot match the runtime field.
+            return false
         }
     }
 
@@ -114,7 +142,7 @@ public shared class ToolMetadata {
                           source ToolSource) ToolMetadataEntry {
         writer.WriteEndObject()
         writer.Flush()
-        using let document = JsonDocument.Parse(buffer.WrittenMemory)
+        using let document = JsonDocument.Parse(buffer.WrittenMemory, JsonDocumentOptions{MaxDepth: JsonNesting.RuntimeLimit})
         return ToolMetadataEntry(name, source, document.RootElement.Clone())
     }
 }

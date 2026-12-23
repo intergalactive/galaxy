@@ -13,6 +13,10 @@ func Main(args []string) int32 {
         return CompareStartup(args)
     }
     try {
+        if args.Length == 1 && args[0] == DiffWorkload.WorkerCommand {
+            DiffWorkload().Run()
+            return 0
+        }
         if args.Length == 3 && args[0] == "record-startup-baseline" {
             StartupComparison.Record(args[1], args[2], Console.Out)
             return 0
@@ -25,31 +29,26 @@ func Main(args []string) int32 {
             return 0
         }
         if args.Length >= 3 && args[0] == "startup" {
-            let flags = ParseFlags(args, 3, []string{"--commit", "--rid", "--form", "--runner-label", "--warmup", "--n"})
+            let flags = ParseFlags(args, 3, []string{"--commit", "--rid", "--form", "--runner-label", "--warmup", "--n", "--diff"})
             let options = ReadRunOptions(flags)
             options.Validate()
-            let report = BenchmarkReport(options, Array.Empty[Trial](), nil, StartupSuite.Measure(args[1], options))
+            let startup = StartupSuite.Measure(args[1], options)
+            let report = BenchmarkReport(options, Array.Empty[Trial](), ReadHotPaths(flags)?.Measure(options), startup)
             File.WriteAllText(args[2], report.ToJson())
             Console.WriteLine("Wrote ${args[2]}.")
             return 0
         }
         if args.Length >= 3 && args[0] == "run" {
-            let flags = ParseFlags(args, 3, []string{"--commit", "--rid", "--form", "--runner-label", "--warmup", "--n", "--redaction", "--runtime"})
+            let flags = ParseFlags(args, 3, []string{"--commit", "--rid", "--form", "--runner-label", "--warmup", "--n", "--redaction", "--diff", "--runtime"})
             let options = ReadRunOptions(flags)
-            var hotPaths HotPathSuite? = nil
-            if bool.Parse(flags.GetValueOrDefault("--redaction", "false")) {
-                let suite = HotPathSuite()
-                suite.RegisterRedaction()
-                hotPaths = suite
-            }
-            let report = BenchmarkRunner.Run(TargetAdapter.FromFile(args[1]), options, hotPaths, flags.GetValueOrDefault("--runtime"))
+            let report = BenchmarkRunner.Run(TargetAdapter.FromFile(args[1]), options, ReadHotPaths(flags), flags.GetValueOrDefault("--runtime"))
             File.WriteAllText(args[2], report.ToJson())
             Console.WriteLine("Wrote ${args[2]}.")
             return 0
         }
         Console.Error.WriteLine(
-            "Usage: galaxy-bench run TARGET.json REPORT.json [--runtime APPHOST] [--commit SHA] [--rid RID] [--form jit|aot|r2r] [--runner-label LABEL] [--warmup W] [--n N] [--redaction true]\n" +
-            "       galaxy-bench startup APPHOST REPORT.json [--commit SHA] [--rid RID] [--form jit|aot|r2r] [--runner-label LABEL] [--warmup W] [--n N]\n" +
+            "Usage: galaxy-bench run TARGET.json REPORT.json [--runtime APPHOST] [--commit SHA] [--rid RID] [--form jit|aot|r2r] [--runner-label LABEL] [--warmup W] [--n N] [--redaction true] [--diff true]\n" +
+            "       galaxy-bench startup APPHOST REPORT.json [--commit SHA] [--rid RID] [--form jit|aot|r2r] [--runner-label LABEL] [--warmup W] [--n N] [--diff true]\n" +
             "       galaxy-bench compare BASELINE.json CANDIDATE.json [--ms 200] [--percent 10]\n" +
             "       galaxy-bench compare-startup REPORT.json BASELINE_DIR TOLERANCES.json [--mode report|enforce] [--summary FILE]\n" +
             "       galaxy-bench record-startup-baseline REPORT.json BASELINE_DIR"
@@ -58,6 +57,16 @@ func Main(args []string) int32 {
         Console.Error.WriteLine("galaxy-bench: ${ex.Message}")
     }
     return if compare { 0 } else { 2 }
+}
+
+func ReadHotPaths(flags Dictionary[string, string]) HotPathSuite? {
+    let diff = bool.Parse(flags.GetValueOrDefault("--diff", "false"))
+    let redaction = bool.Parse(flags.GetValueOrDefault("--redaction", "false"))
+    if !diff && !redaction { return nil }
+    let suite = HotPathSuite()
+    if diff { suite.RegisterDiff() }
+    if redaction { suite.RegisterRedaction() }
+    return suite
 }
 
 func ReadRunOptions(flags Dictionary[string, string]) RunOptions -> RunOptions(
@@ -88,7 +97,7 @@ func CompareStartup(args []string) int32 {
             File.AppendAllText(summary, output.ToString())
         }
         if code != 0 {
-            Console.Error.WriteLine("galaxy-bench: startup regression failed the tolerance check.")
+            Console.Error.WriteLine("galaxy-bench: benchmark regression failed the tolerance check.")
         }
         return code
     } catch (ex Exception) {

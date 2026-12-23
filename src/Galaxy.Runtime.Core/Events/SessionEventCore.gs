@@ -136,6 +136,39 @@ internal class SessionEventCore : IDisposable {
         }
     }
 
+    internal func CommitStart(start SessionStartEventBuilder, activate Action, token CancellationToken) {
+        var reservation PublicationTicket? = nil
+        try {
+            let record = StageAndCommitStart(start, activate, token, ref reservation)
+            reservation!!.Release(record)
+        } finally {
+            reservation?.Dispose()
+        }
+    }
+
+    private func StageAndCommitStart(start SessionStartEventBuilder, activate Action, token CancellationToken,
+                                     ref reservation PublicationTicket?) RecordedSessionEvent {
+        using let owner = LockOwnerScope.Enter()
+        using let write = writeLock.TryAcquireWrite("record session start") ??
+            throw InvalidOperationException("Session state is busy.")
+        lock publicationLock {
+            token.ThrowIfCancellationRequested()
+            if closed { throw ObjectDisposedException(nameof(SessionEventCore)) }
+            if ordinal != 0L { throw EventEmissionException("Session start must be the first event.") }
+            let trigger = Prepare(EventEmission(start.EventType, start.BuildRawData()))
+            envelopes.RequireLiveParent(trigger.Input, envelopes.LiveParent())
+            let projected = Project(ReadConversation(), trigger)
+            let timestamp = clock.GetUtcNow()
+            let ticket = sequencer.Reserve()
+            reservation = ticket
+            // Until activation succeeds, no history, listener, or feed can see the start.
+            token.ThrowIfCancellationRequested()
+            activate()
+            modifiedAt = timestamp
+            return Record(trigger, ticket, projected)
+        }
+    }
+
     internal sealed class RunWriter(core SessionEventCore, admission AdmissionLease?) : IDisposable {
         private var disposed int32
 
@@ -177,6 +210,8 @@ internal class SessionEventCore : IDisposable {
     private async func EmitAdmittedAsync(emission EventEmission, token CancellationToken,
                                          receipt EventEmission?) Task[RecordedSessionEvent] {
         RejectListenerReentry()
+        RejectRootStart(emission)
+        if receipt != nil { RejectRootStart(receipt) }
         using let owner = LockOwnerScope.Enter()
         let write = await writeLock.AcquireWriteAsync("record session event", token).ConfigureAwait(false)
         var reservation PublicationTicket? = nil
@@ -186,6 +221,12 @@ internal class SessionEventCore : IDisposable {
             return record
         } finally {
             reservation?.Dispose()
+        }
+    }
+
+    private func RejectRootStart(emission EventEmission) {
+        if emission.Type == "session.start" && String.IsNullOrEmpty(emission.AgentId) {
+            throw EventEmissionException("Root session start is reserved for lifecycle activation.")
         }
     }
 

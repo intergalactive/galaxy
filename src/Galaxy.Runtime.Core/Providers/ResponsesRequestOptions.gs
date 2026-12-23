@@ -1,8 +1,11 @@
 package Galaxy.Runtime.Core.Providers
 
+import Galaxy.Runtime.Core.Events
+import System
 import System.Buffers
+import System.Collections.Generic
+import System.Text
 import System.Text.Json
-import System.Text.Json.Nodes
 
 internal shared class ResponsesRequestOptions {
     internal func Apply(wire JsonElement, client string?, capabilities ModelClientCapabilities,
@@ -11,22 +14,51 @@ internal shared class ResponsesRequestOptions {
         let profileText = capabilities.ResponsesTextOptions
         let search = hostedWebSearch && capabilities.AllowsHostedWebSearch(client)
         if profileText == nil && verbosity == nil && !search { return wire }
-        let body = JsonNode.Parse(wire.GetRawText())!!.AsObject()
+        let replacements = List[KeyValuePair[string, string?]]()
         if profileText != nil || verbosity != nil {
-            let text = if let options = profileText { JsonNode.Parse(options.GetRawText())!!.AsObject() }
-                       else { JsonObject() }
-            if body["text"] is JsonObject {
-                for item in body["text"]!!.AsObject() {
-                    if !text.ContainsKey(item.Key) || item.Key == "format" {
-                        text[item.Key] = item.Value?.DeepClone()
-                    }
-                }
-            }
-            if verbosity != nil { text["verbosity"] = JsonValue.Create(verbosity) }
-            body["text"] = text
+            replacements.Add(KeyValuePair[string, string?]("text", TextOptions(wire, profileText, verbosity)))
         }
-        let tools JsonElement? = if wire.TryGetProperty("tools", out let existing) { existing } else { nil }
-        return ProviderRequestJson.FinishOptions(body, if search { WithHostedSearch(tools) } else { tools })
+        if search {
+            let tools JsonElement? = if wire.TryGetProperty("tools", out let existing) { existing } else { nil }
+            replacements.Add(KeyValuePair[string, string?]("tools", WithHostedSearch(tools).GetRawText()))
+        }
+        return ProviderRequestJson.RewriteMembers(wire, replacements.ToArray())
+    }
+
+    // Profile keys win conflicts except for format; explicit verbosity wins over both.
+    private func TextOptions(wire JsonElement, profileText JsonElement?, verbosity string?) string {
+        let names = List[string]()
+        let values = Dictionary[string, string](StringComparer.Ordinal)
+        if let options = profileText {
+            for item in options.EnumerateObject() {
+                if values.TryAdd(item.Name, item.Value.GetRawText()) { names.Add(item.Name) }
+            }
+        }
+        if wire.TryGetProperty("text", out let requested) && requested.ValueKind == JsonValueKind.Object {
+            for item in requested.EnumerateObject() {
+                if !values.ContainsKey(item.Name) { names.Add(item.Name) }
+                else if item.Name != "format" { continue }
+                values[item.Name] = item.Value.GetRawText()
+            }
+        }
+        if let selected = verbosity {
+            if !values.ContainsKey("verbosity") { names.Add("verbosity") }
+            let encoded = ArrayBufferWriter[uint8]()
+            using let valueWriter = Utf8JsonWriter(encoded)
+            valueWriter.WriteStringValue(selected)
+            valueWriter.Flush()
+            values["verbosity"] = Encoding.UTF8.GetString(encoded.WrittenSpan)
+        }
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartObject()
+        for name in names {
+            writer.WritePropertyName(name)
+            writer.WriteRawValue(values[name], skipInputValidation: true)
+        }
+        writer.WriteEndObject()
+        writer.Flush()
+        return Encoding.UTF8.GetString(buffer.WrittenSpan)
     }
 
     private func WithHostedSearch(tools JsonElement?) JsonElement {
@@ -45,6 +77,6 @@ internal shared class ResponsesRequestOptions {
         writer.WriteRawValue("{\"type\":\"web_search\"}", skipInputValidation: true)
         writer.WriteEndArray()
         writer.Flush()
-        return JsonElement.Parse(buffer.WrittenSpan)
+        return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
     }
 }

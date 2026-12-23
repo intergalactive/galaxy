@@ -1,8 +1,24 @@
+from fnmatch import fnmatchcase
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
+
+from checkpoint_p02 import RIDS
+
+
+DEFAULT_PR_RIDS = ("linux-x64", "linux-musl-arm64", "win-x64")
+RID_MAP = Path(__file__).with_name("rid-change-map.json")
+OS_NAME = re.compile(r"windows|macos|linux|osx", re.IGNORECASE)
+PLATFORM_SOURCE = (
+    r"TestOs\.|os-gated:|OsFact|OsTheory|OperatingSystem\.Is|RuntimeInformation\.IsOSPlatform|"
+    r"DllImport|LibraryImport|NativeLibrary|System\.IO\.|System\.Net\.Sockets|System\.Net\.Security|"
+    r"(^|[^a-zA-Z0-9_])(FileInfo|DirectoryInfo|FileStream|FileSystemInfo|FileSystemWatcher|SafeFileHandle|"
+    r"UnixFileMode|Process|ProcessStartInfo|SafeProcessHandle|Socket|SslStream)([^a-zA-Z0-9_]|$)|"
+    r"(^|[^a-zA-Z0-9_])(File|Directory|Path)[[:space:]]*\."
+)
 
 
 def lightweight(path):
@@ -14,17 +30,14 @@ def lightweight(path):
         return False
     if re.fullmatch(r"license[^/]*\.md", path, re.IGNORECASE):
         return False
-    return (
-        path.startswith(("spikes/", "docs/")) or path.endswith(".md")
-        or path == ".github/workflows/toolchain-checks.yml"
-    )
+    return path.startswith("docs/") or path.endswith(".md")
 
 
 def publish(path):
     return (path.startswith(("ci/", "src/", "tools/IdentityProbe/",
                              "test/Fixtures/ConnectionTokenProbe/"))
             or path in {"Directory.Packages.props", "version.props", "global.json",
-                        "Galaxy.slnx", ".github/workflows/ci.yml"}
+                        "Galaxy.slnx", ".github/workflows/ci.yml", ".github/workflows/ci-target.yml"}
             or re.fullmatch(r"Directory\.Build\.[^/]*", path))
 
 
@@ -37,6 +50,57 @@ def classify(paths):
         any(map(publish, paths)),
         wire,
     )
+
+
+def matching(path, patterns, recursive=False):
+    return any((recursive or path.count("/") == pattern.count("/")) and fnmatchcase(path, pattern)
+               for pattern in patterns)
+
+
+def select_rids(paths, labels, platform_source=lambda _: False):
+    mapping = json.loads(RID_MAP.read_text(encoding="utf-8"))
+    if (set(mapping) != {"full", "reduced"} or
+            any(not isinstance(globs, list) or not globs or
+                any(not isinstance(glob, str) or not glob for glob in globs)
+                for globs in mapping.values())):
+        raise ValueError("Invalid RID change map")
+    if not paths or "ci:full" in labels:
+        return RIDS
+    reduced = []
+    for path in paths:
+        if matching(path, mapping["full"], recursive=True):
+            return RIDS
+        if lightweight(path):
+            continue
+        if OS_NAME.search(path) or not matching(path, mapping["reduced"]):
+            return RIDS
+        reduced.append(path)
+    if reduced and platform_source(reduced):
+        return RIDS
+    requested = {rid for rid in RIDS if f"ci:{rid}" in labels}
+    if reduced or requested:
+        requested.update(DEFAULT_PR_RIDS)
+    return tuple(rid for rid in RIDS if rid in requested)
+
+
+def git_platform_source(base, head, paths):
+    # Inspect the old and new blobs, including deleted tags and rename sources.
+    result = subprocess.run(
+        ["git", "--literal-pathspecs", "grep", "-q", "-a", "-E",
+         PLATFORM_SOURCE, base, head, "--", *paths],
+        check=False,
+    )
+    if result.returncode not in (0, 1):
+        result.check_returncode()
+    return result.returncode == 0
+
+
+def pr_labels():
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+    labels = [label["name"] for label in event["pull_request"]["labels"]]
+    if any(not isinstance(label, str) for label in labels):
+        raise ValueError("Invalid PR label names")
+    return labels
 
 
 def schema_path(path):
@@ -73,6 +137,12 @@ def toolchain_spikes(paths):
     return [spike for spike in TOOLCHAIN_SPIKES if spike in spikes]
 
 
+def decode_diff(diff):
+    if not diff.endswith(b"\0") or b"" in (entries := diff[:-1].split(b"\0")):
+        raise ValueError("Empty or incomplete diff; running full CI")
+    return [os.fsdecode(path) for path in entries]
+
+
 def main():
     if sys.argv[1:] == ["--schema-paths"]:
         print(str(any(map(schema_path, os.fsdecode(sys.stdin.buffer.read()).split("\0")))).lower())
@@ -80,21 +150,37 @@ def main():
     base, head = os.environ["BASE_SHA"], os.environ["HEAD_SHA"]
     if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)):
         raise ValueError("Missing or invalid commit; running full CI")
-    # Count both sides of renames. NUL framing preserves even newlines in paths.
-    diff = subprocess.check_output([
-        "git", "diff", "--name-only", "-z", "--no-renames",
-        f"{base}...{head}" if os.environ["GITHUB_EVENT_NAME"] == "pull_request" else f"{base}..{head}",
-        "--",
-    ])
-    if not diff.endswith(b"\0"):
-        raise ValueError("Empty or incomplete diff; running full CI")
-    paths = [os.fsdecode(p) for p in diff[:-1].split(b"\0")]
+    if sys.argv[1:] == ["--pr-plan"]:
+        merge_base = os.environ["MERGE_BASE"]
+        if not re.fullmatch(r"[0-9a-f]{40}", merge_base):
+            raise ValueError("Invalid merge base; running full CI")
+        paths = decode_diff(sys.stdin.buffer.read())
+        selected = select_rids(paths, pr_labels(), lambda candidates: git_platform_source(merge_base, head, candidates))
+        _, publishing, wire = classify(paths)
+        outputs = {
+            "plan_base_sha": base, "selected_rids": selected, "docs_only": not selected,
+            "run_publish": publishing, "run_wire": wire,
+        }
+    else:
+        is_pr = os.environ["GITHUB_EVENT_NAME"] == "pull_request"
+        toolchain = sys.argv[1:] == ["--toolchain"]
+        if is_pr and not toolchain:
+            raise ValueError("PR product selection requires a base-revision plan")
+        if is_pr:
+            base = subprocess.check_output(["git", "merge-base", base, head], text=True).strip()
+        paths = decode_diff(subprocess.check_output([
+            "git", "diff", "--name-only", "-z", "--no-renames", base, head, "--",
+        ]))
+        if toolchain:
+            outputs = {"spikes": toolchain_spikes(paths)}
+        else:
+            _, _, wire = classify(paths)
+            outputs = {"run_wire": wire}
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-        if sys.argv[1:] == ["--toolchain"]:
-            print(f"spikes={json.dumps(toolchain_spikes(paths))}", file=output)
-            return
-        for key, value in zip(("run_product_matrix", "run_publish", "run_wire"), classify(paths)):
-            print(f"{key}={str(value).lower()}", file=output)
+        output.write("".join(
+            f"{key}={value if isinstance(value, str) else json.dumps(value)}\n"
+            for key, value in outputs.items()
+        ))
 
 
 if __name__ == "__main__":

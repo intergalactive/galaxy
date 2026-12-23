@@ -119,6 +119,9 @@ public class ExecutionBoundaryTests {
         if owner == "Galaxy.Base.Processes.SupervisorHost" {
             return method == "Start" && call.DeclaringType == "System.Diagnostics.Process"
         }
+        if owner == "Galaxy.Base.Processes.ProcessContainment" && call.DeclaringType == owner {
+            return method == "StartAsync"
+        }
         if owner == "Galaxy.Base.Processes.UnixTree" {
             // Fixed /proc paths only: Linux process containment and reaping.
             return call.DeclaringType is "System.IO.File" or "System.IO.Directory"
@@ -130,7 +133,7 @@ public class ExecutionBoundaryTests {
             // Persistence primitives and runtime-private data and log stores.
             case "Galaxy.Base.IO.AtomicFileWriter" or "Galaxy.Base.IO.AtomicFileRead" or
                 "Galaxy.Base.IO.AtomicFileExpectation" or "Galaxy.Base.IO.AdvisoryFileLock" or
-                "Galaxy.Base.IO.UnixAtomicFile" or "Galaxy.Base.IO.StartupTempDirectory" or
+                "Galaxy.Base.IO.UnixAtomicFile" or "Galaxy.Base.IO.WindowsAtomicFile" or "Galaxy.Base.IO.StartupTempDirectory" or
                 "Galaxy.Base.IO.ProcessLogFiles" or "Galaxy.Base.Configuration.PersistenceLayout" or
                 "Galaxy.Base.Configuration.JsonFileStore": true
             // Host config-source validation and pinned reads, before an engine exists.

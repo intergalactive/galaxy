@@ -95,23 +95,35 @@ public interface IExecutionProcess : IAsyncDisposable {
     func KillTreeAsync() Task;
 }
 
-public sealed class ExecutionLaunchers(
-    supervisor ContainmentLaunch? = nil,
-    terminal Func[ExecutionSpawn, CancellationToken, Task[IExecutionProcess]]? = nil,
-    detached Func[ExecutionSpawn, CancellationToken, Task[IExecutionProcess]]? = nil,
-    unixPipeDirectory string? = nil) {
-    internal let Supervisor ContainmentLaunch? = supervisor
-    internal let Terminal Func[ExecutionSpawn, CancellationToken, Task[IExecutionProcess]]? = terminal
-    internal let Detached Func[ExecutionSpawn, CancellationToken, Task[IExecutionProcess]]? = detached
-    internal let UnixPipeDirectory string? = unixPipeDirectory
+public sealed class ExecutionLaunchers {
+    internal let Supervisor ContainmentLaunch?
+    internal let Terminal Func[ExecutionSpawn, CancellationToken, Task[IExecutionProcess]]?
+    internal let Detached Func[ExecutionSpawn, CancellationToken, Task[IExecutionProcess]]?
+    internal let UnixPipeDirectory string?
+
+    public init(supervisor ContainmentLaunch? = nil,
+                terminal Func[ExecutionSpawn, CancellationToken, Task[IExecutionProcess]]? = nil,
+                detached Func[ExecutionSpawn, CancellationToken, Task[IExecutionProcess]]? = nil,
+                unixPipeDirectory string? = nil) {
+        Supervisor = supervisor
+        Terminal = terminal
+        Detached = detached
+        UnixPipeDirectory = unixPipeDirectory
+    }
 }
 
 public enum WorkspaceEntryKind { File, Directory, Link }
 
-public sealed class WorkspaceStat(kind WorkspaceEntryKind, length int64?, lastWriteUtc DateTimeOffset) {
-    public let Kind WorkspaceEntryKind = kind
-    public let Length int64? = length
-    public let LastWriteUtc DateTimeOffset = lastWriteUtc
+public sealed class WorkspaceStat {
+    public let Kind WorkspaceEntryKind
+    public let Length int64?
+    public let LastWriteUtc DateTimeOffset
+
+    public init(kind WorkspaceEntryKind, length int64?, lastWriteUtc DateTimeOffset) {
+        Kind = kind
+        Length = length
+        LastWriteUtc = lastWriteUtc
+    }
 }
 
 // Paths use the selected target's syntax. Mutating operations require the caller's write gate.

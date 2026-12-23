@@ -47,7 +47,9 @@ connect either without duplicating RPC framing, dispatch, or lifecycle logic.
   It defaults to IPv4 loopback. `--host value` and `--host=value` pass through
   unchanged; the last value wins, and a wildcard is dialed via the same
   address family's loopback. A missing value is an SDK options error; the
-  runtime reports invalid or unavailable bind addresses. The port announcement
+  runtime reports invalid or unavailable bind addresses. The standalone
+  runtime now rejects all non-loopback bind addresses, including wildcards
+  ([ADR-0097](0097-session-directory-and-loopback-tcp.md)). The port announcement
   must end in a newline and contain a decimal port from 1 through 65535;
   a malformed line does not trigger a connect.
 - Startup faults with no available process exit code use `-1` and preserve

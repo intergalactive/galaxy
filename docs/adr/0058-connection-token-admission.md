@@ -52,5 +52,5 @@ secret from the environment before starting the host
 TCP-class in-memory connections exercise the same admission and frame
 paths as stdio without opening a socket. A WebSocket connection opened
 internally without a token fails closed. The future listener must refuse
-to start without a configured token. Listener configuration and non-loopback
-binding policy remain separate.
+to start without a configured token. Token admission cannot override the
+[loopback-only policy for plain TCP](0097-session-directory-and-loopback-tcp.md).

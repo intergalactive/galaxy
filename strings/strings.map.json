@@ -659,12 +659,6 @@
     "testType": "Galaxy.Base.Tests.ToolWirePolicyTests",
     "testMethod": "MalformedAnthropicArgumentsProduceExactFailure"
   },
-  "SX-045": {
-    "sliceId": "P01.14",
-    "testAssembly": "Galaxy.Runtime.Replay.Tests",
-    "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
-    "testMethod": "ReadAgentStatusCatalogTextsAndRecognizerPreserveResponseBodies"
-  },
   "SX-017": {
     "sliceId": "P03.29",
     "testAssembly": "Galaxy.Base.Tests",
@@ -718,6 +712,12 @@
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.ToolVocabularyTests",
     "testMethod": "ToolCatalogUsesExactTextsAndNamesTheirOwners"
+  },
+  "SX-045": {
+    "sliceId": "P01.14",
+    "testAssembly": "Galaxy.Runtime.Replay.Tests",
+    "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
+    "testMethod": "ReadAgentStatusCatalogTextsAndRecognizerPreserveResponseBodies"
   },
   "SX-060": {
     "sliceId": "P03.83",

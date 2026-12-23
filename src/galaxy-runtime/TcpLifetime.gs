@@ -71,9 +71,6 @@ internal sealed class TcpLifetime {
         } catch (error Exception) {
             return WrapperDiagnostic("S01-014", "error", error.Message)
         }
-        if !runtime.HasConnectionToken && !IPAddress.IsLoopback(CanonicalAddress(bound.Address)) {
-            return WrapperDiagnostic("S01-015", "host", plan.Host)
-        }
         try {
             WrapperProbe.TcpCheckpoint("tcp-configure")
             listener.Blocking = false
@@ -103,6 +100,7 @@ internal sealed class TcpLifetime {
         try {
             if !IPAddress.TryParse(host, out let parsed) { throw FormatException("Expected an IP address.") }
             let address = CanonicalAddress(parsed)
+            if !IPAddress.IsLoopback(address) { return (nil, WrapperDiagnostic("S01-015", "host", host)) }
             let listener = Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
             socket = listener
             if address.AddressFamily == AddressFamily.InterNetworkV6 { listener.DualMode = false }

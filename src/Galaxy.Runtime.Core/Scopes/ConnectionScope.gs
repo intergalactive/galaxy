@@ -216,22 +216,25 @@ internal class ConnectionScope : IDisposable {
         return RunTransportAsync(transport, token, report, onInputEnd, onWriter, tracked, onQuiesced, quiescence)
     }
 
+    // A named method keeps the async-discipline suppression key stable as lambdas change.
+    private func DispatchInbound(message InboundJsonRpcMessage, requestToken CancellationToken) {
+        switch message.Classification {
+            case request is Request {
+                let _ = Engine.Requests.Start(this, request, RequestOutput, requestToken, retained: message)
+            }
+            case _ {
+                using let owned = message
+                ReceiveReply(owned.Classification)
+            }
+        }
+    }
+
     private async func RunTransportAsync(transport FramedJsonRpcConnection, token CancellationToken,
         report Action[TeardownDiagnostic]?, onInputEnd Action?, onWriter Action[OutboundFrameWriter]?,
         tracked bool, onQuiesced Action?, quiescence Task?) Task {
         using let reader = CancellationTokenSource.CreateLinkedTokenSource(token, readStop.Token)
         try {
-            await transport.RunDispatchedAsync((message, requestToken) -> {
-                switch message.Classification {
-                    case request is Request {
-                        let _ = Engine.Requests.Start(this, request, RequestOutput, requestToken, retained: message)
-                    }
-                    case _ {
-                        using let owned = message
-                        ReceiveReply(owned.Classification)
-                    }
-                }
-            }, () -> PassesTokenGate, message -> Engine.Requests.PrepareNotification(this, message), Engine.Requests.NotifyAsync,
+            await transport.RunDispatchedAsync(DispatchInbound, () -> PassesTokenGate, message -> Engine.Requests.PrepareNotification(this, message), Engine.Requests.NotifyAsync,
                 output -> {
                     BindWriter(output)
                     onWriter?.Invoke(output)

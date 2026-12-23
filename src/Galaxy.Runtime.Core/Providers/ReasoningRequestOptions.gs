@@ -1,17 +1,24 @@
 package Galaxy.Runtime.Core.Providers
 
+import Galaxy.Runtime.Core
+import System.Collections.Generic
 import System.Text.Json
-import System.Text.Json.Nodes
 
 internal shared class ReasoningRequestOptions {
     internal func DisableAnthropicThinking(wire JsonElement) JsonElement {
-        let body = JsonObject.Create(wire) ?? JsonObject()
-        body["thinking"] = JsonObject.Create(JsonElement.Parse("{\"type\":\"disabled\"}"))
-        if body["output_config"] is JsonObject output {
-            let _ = output.Remove("effort")
-            if output.Count == 0 { let _ = body.Remove("output_config") }
+        var output string? = nil
+        if wire.ValueKind == JsonValueKind.Object && wire.TryGetProperty("output_config", out let config) {
+            if config.ValueKind == JsonValueKind.Object {
+                let filtered = SessionPreparation.WithoutMember(config, "effort")
+                if filtered.EnumerateObject().MoveNext() { output = filtered.GetRawText() }
+            } else {
+                output = config.GetRawText()
+            }
         }
-        let _ = body.Remove("reasoning_effort")
-        return ProviderRequestJson.FinishOptions(body, if wire.TryGetProperty("tools", out let tools) { tools } else { nil })
+        return ProviderRequestJson.RewriteMembers(wire, []KeyValuePair[string, string?]{
+            KeyValuePair[string, string?]("thinking", "{\"type\":\"disabled\"}"),
+            KeyValuePair[string, string?]("output_config", output),
+            KeyValuePair[string, string?]("reasoning_effort", nil)
+        })
     }
 }

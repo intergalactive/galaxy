@@ -136,9 +136,9 @@ public class RuntimeScopeTests {
         let otherAttachment = sibling.AttachSession(first)
         Assert.Same(engine, first.Engine)
         let key = ScopeKey[string]()
-        first.State.Get(key).SetOrThrow("private")
+        first.Route!!.Services.Slots.Get(key).SetOrThrow("private")
         connection.State.Get(key).SetOrThrow("connection")
-        Assert.False(second.State.Get(key).HasValue)
+        Assert.False(second.Route!!.Services.Slots.Get(key).HasValue)
         Assert.False(sibling.State.Get(key).HasValue)
 
         let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)

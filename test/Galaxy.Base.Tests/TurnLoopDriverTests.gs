@@ -141,7 +141,7 @@ public class TurnLoopDriverTests {
         let clock = ManualTimeProvider()
         using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
         using let connection = engine.OpenConnection(authenticated: true)
-        using let session = engine.OpenSession(CancellationToken.None, owner: connection)
+        using let session = engine.OpenSession(CancellationToken.None, owner: connection, suppressStart: true)
         let route = session.Route!!
         using let retention = if retain { engine.Routes.TryReference(route.Key, retain: true)!! } else { nil }
         using let admission = engine.Routes.TryAdmit(route.Key)!!
@@ -190,7 +190,7 @@ public class TurnLoopDriverTests {
         let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
         let clock = ManualTimeProvider()
         using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
-        using let session = engine.OpenSession(CancellationToken.None)
+        using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
         let route = session.Route!!
         let model = ScriptedModelClient(clock, []ModelScript{ModelScript(AttemptOutcome.ResponseEmitted(nil))})
         let work = Work(model) with {

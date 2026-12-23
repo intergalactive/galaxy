@@ -66,9 +66,10 @@ internal shared class ExplicitConfigurationGuard {
             owner.StartsWith("Galaxy.Base.Configuration.", System.StringComparison.Ordinal)) {
             return false
         }
-        if assembly == "Galaxy.Runtime.Core" && owner == "Galaxy.Runtime.Core.FetchTrustRoots" &&
-            caller == "LoadDirectory" && target.DeclaringType == "System.IO.Directory" &&
-            target.MethodName == "GetFiles" && target.Signature == "(String):String[]" {
+        if assembly == "Galaxy.Runtime.Core" && owner == "Galaxy.Runtime.Core.LocalWorkspaceFiles" &&
+            target.DeclaringType == "System.IO.Directory" && target.Signature == "(String):String[]" &&
+            ((caller == "ListAsync" && target.MethodName == "GetFileSystemEntries") ||
+             (caller == "ListHostFiles" && target.MethodName == "GetFiles")) {
             return false
         }
         if target.DeclaringType == "System.IO.Enumeration.FileSystemEnumerable`1" { return true }

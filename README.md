@@ -32,6 +32,8 @@ See [ADR-0089](docs/adr/0089-shared-provider-transport.md).
 `Galaxy.Base` also provides
 [shared byte-stream framing](docs/adr/0024-content-length-and-ndjson-framing.md)
 and [launch-time process containment](docs/adr/0040-launch-time-process-containment.md).
+The runtime [execution target seam](docs/adr/0096-execution-target-seam.md)
+routes workspace operations separately from host work.
 Its [shared `o200k_base` token estimator](docs/adr/0107-token-estimate-and-context-budget.md)
 counts text without a provider and supports session-scoped prompt estimates.
 

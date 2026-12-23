@@ -142,7 +142,7 @@ public class EventPublicationTests {
     @Fact
     public async func ClosingRouteDrainsAnAdmittedRecordBeforeClosingItsFeed() Task {
         await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory))
-        await using let session = engine.OpenSession(CancellationToken.None, publicId: "close-publication")
+        await using let session = engine.OpenSession(CancellationToken.None, publicId: "close-publication", suppressStart: true)
         let route = session.Route!!
         using let subscriber = route.Events.SubscribeRecorded()
         using let release = ManualResetEventSlim(false)
@@ -210,7 +210,7 @@ public class EventPublicationTests {
         let clock = ManualTimeProvider()
         let process = RuntimeHost.Process
         using let engine = process.OpenEngine(LaunchConfiguration(dataDirectory: AppContext.BaseDirectory), clock: clock)
-        await using let session = engine.OpenSession(CancellationToken.None, publicId: "host-close-publication")
+        await using let session = engine.OpenSession(CancellationToken.None, publicId: "host-close-publication", suppressStart: true)
         let route = session.Route!!
         using let subscriber = route.Events.SubscribeRecorded()
         using let release = ManualResetEventSlim(false)

@@ -47,6 +47,21 @@ public class ProviderDispatchTests {
     }
 
     @Fact
+    public async func RecordAllowsLiveProviderAttempt() Task {
+        let launch = LaunchConfiguration(replayRecordingPath: "recording.json", replayMode: ReplayMode.Record)
+        let handler = CaptureHandler()
+        using let fetch = EngineFetch(launch, TimeProvider.System, _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(handler))
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic")})
+        using let turn = Turn(fetch, registry, key, fixtureAgent)
+        let attempt = turn.PrepareAttempt(JsonElement.Parse("{}"))
+        using let response = await attempt.OpenAsync(CancellationToken.None)
+        Assert.Equal(200, response.Status)
+        let _ = Assert.Single(handler.Requests)
+    }
+
+    @Fact
     public func DispatchMatrixRefusesAllOtherPairs() {
         for kind in Enum.GetValues[ProviderKind]() {
             for family in []string?{ClientKind.Chat, ClientKind.Anthropic, ClientKind.Responses,

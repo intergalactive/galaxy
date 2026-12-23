@@ -76,7 +76,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         Admission = NetworkAdmission(launch)
         this.clock = clock
         proxyMode = launch.ProxyMode
-        replay = launch.ReplayRecordingPath != nil
+        replay = launch.ReplayRecordingPath != nil && launch.ReplayMode == ReplayMode.Replay
         proxyEnvironment = startupProxy ?? FetchProxyEnvironment.Capture(read)
         readEnvironment = read
         this.captureProviderProxy = captureProviderProxy ?? (() -> startupProxy ?? FetchProxyEnvironment.Capture(read))

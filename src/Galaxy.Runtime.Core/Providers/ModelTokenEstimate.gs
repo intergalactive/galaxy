@@ -103,16 +103,20 @@ internal sealed class ModelTokenEstimator(cache SessionTokenCounts, provider Pro
             mediaType.Equals("application/xml".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
             mediaType.EndsWith("+json".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
             mediaType.EndsWith("+xml".AsSpan(), StringComparison.OrdinalIgnoreCase) {
-            let decoded = Uri.UnescapeDataString(payload.Substring(delimiter + 1))
-            if !base64 { return decoded.Length }
-            try { return Encoding.UTF8.GetCharCount(Convert.FromBase64String(decoded)) }
+            let charset = if parameters < 0 { "utf-8" } else { DataUrlCharset(header.Slice(parameters + 1)) }
+            let body = payload.AsSpan(delimiter + 1)
+            if !base64 {
+                let (bytes, length) = DecodeDataUrlBytes(body)
+                return TextDataUnits(bytes.AsSpan(0, length), charset)
+            }
+            try { return TextDataUnits(Convert.FromBase64String(Uri.UnescapeDataString(body.ToString())), charset) }
             catch (FormatException) { return payload.Length }
         }
         if base64 {
+            let decoded = Uri.UnescapeDataString(payload.Substring(delimiter + 1))
             var symbols = 0L
             var padding = 0L
-            for i in delimiter + 1 ... payload.Length {
-                let ch = payload[i]
+            for ch in decoded {
                 if ch is (' ' or '\t' or '\r' or '\n') { continue }
                 if ch == '=' { padding++ }
                 else if padding != 0L || !(ch is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or
@@ -129,5 +133,49 @@ internal sealed class ModelTokenEstimator(cache SessionTokenCounts, provider Pro
             units++
         }
         return units
+    }
+
+    private func DataUrlCharset(parameters ReadOnlySpan[char]) string {
+        for parameter in parameters.ToString().Split(';') {
+            let separator = parameter.IndexOf('=')
+            if separator >= 0 && string.Equals(parameter.Substring(0, separator).Trim(), "charset", StringComparison.OrdinalIgnoreCase) {
+                return parameter.Substring(separator + 1).Trim().Trim('"').ToLowerInvariant()
+            }
+        }
+        return "utf-8"
+    }
+
+    private func TextDataUnits(bytes ReadOnlySpan[uint8], charset string) int64 {
+        switch charset {
+            case "utf-8": { return Encoding.UTF8.GetCharCount(bytes) }
+            case "utf-16le": { return Encoding.Unicode.GetCharCount(bytes) }
+            case "utf-16be": { return Encoding.BigEndianUnicode.GetCharCount(bytes) }
+            case "utf-16": {
+                if bytes.Length >= 2 {
+                    if bytes[0] == 0xff && bytes[1] == 0xfe { return Encoding.Unicode.GetCharCount(bytes.Slice(2)) }
+                    if bytes[0] == 0xfe && bytes[1] == 0xff { return Encoding.BigEndianUnicode.GetCharCount(bytes.Slice(2)) }
+                }
+                return Encoding.BigEndianUnicode.GetCharCount(bytes)
+            }
+            case "us-ascii": { return Encoding.ASCII.GetCharCount(bytes) }
+            case "iso-8859-1": { return Encoding.Latin1.GetCharCount(bytes) }
+            default: { return bytes.Length }
+        }
+    }
+
+    private func DecodeDataUrlBytes(body ReadOnlySpan[char]) ([]uint8, int32) {
+        let bytes = [Encoding.UTF8.GetByteCount(body)]uint8
+        var start = 0
+        var length = 0
+        for var i = 0; i < body.Length - 2; i++ {
+            if body[i] != '%' || !Uri.IsHexDigit(body[i + 1]) || !Uri.IsHexDigit(body[i + 2]) { continue }
+            length += Encoding.UTF8.GetBytes(body.Slice(start, i - start), bytes.AsSpan(length))
+            bytes[length] = uint8(Uri.FromHex(body[i + 1]) * 16 + Uri.FromHex(body[i + 2]))
+            length++
+            i += 2
+            start = i + 1
+        }
+        length += Encoding.UTF8.GetBytes(body.Slice(start), bytes.AsSpan(length))
+        return (bytes, length)
     }
 }

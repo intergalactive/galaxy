@@ -23,7 +23,10 @@ SX-019, and the token-count rule of 16 §12.5.1.
   The provider-independent tally adds message overhead, tool definitions
   and payloads, and reasoning. File estimates retain quarter tokens and
   measure decoded text data URLs and file names in UTF-16 units and
-  binary payloads in bytes.
+  binary payloads in bytes. Text data URLs default to UTF-8 and support
+  `utf-8`, `utf-16`, `utf-16le`, `utf-16be`, `us-ascii`, and `iso-8859-1`.
+  For `utf-16`, a byte-order mark selects the byte order; absent a mark,
+  use big-endian. Unsupported charsets use the decoded byte count.
 - Resolve the counting policy by behavior model, but share calibration
   by provider and wire model. Serialize updates in memory. Report the
   calibrated estimate and the estimate at the starting ratio, both rounded

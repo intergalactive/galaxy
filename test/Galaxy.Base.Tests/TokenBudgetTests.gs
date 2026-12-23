@@ -60,7 +60,12 @@ public class TokenBudgetTests {
             ("data:text/plain;charset=utf-8;base64,5ryi", 5.25m),
             ("data:text/plain,%C3%A9", 5.25m),
             ("data:text/plain,%F0%9F%98%BA", 5.5m),
+            ("data:text/plain;charset=utf-16le;base64,QQA=", 5.25m),
+            ("data:text/plain;charset=UTF-16BE,%00%41", 5.25m),
+            ("data:text/plain;charset=utf-16,%FF%FEA%00", 5.25m),
+            ("data:text/plain;charset=unsupported;base64,5ryi", 5.75m),
             ("data:application/octet-stream;base64,5ryi", 5.75m),
+            ("data:application/octet-stream;base64,YQ%3D%3D", 5.25m),
             ("data:application/octet-stream,%C3%A9", 5.5m)
         } {
             let request = JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":[" +

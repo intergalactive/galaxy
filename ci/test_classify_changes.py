@@ -2,12 +2,12 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
+from textwrap import dedent
 import unittest
 
 import classify_changes
-from classify_changes import DEFAULT_PR_RIDS, RIDS, classify, expected_rids, select_rids, toolchain_spikes
+from classify_changes import DEFAULT_PR_RIDS, RIDS, classify, select_rids, toolchain_spikes
 
 
 class ClassifyChangesTests(unittest.TestCase):
@@ -34,17 +34,11 @@ class ClassifyChangesTests(unittest.TestCase):
                          select_rids(docs, ["ci:win-arm64", "ci:osx-arm64", "ci:win-x64"]))
         self.assertEqual(RIDS, select_rids(docs, ["ci:full"]))
 
-    def test_gate_expects_full_coverage_outside_prs_or_after_classifier_failure(self):
-        subset = json.dumps(DEFAULT_PR_RIDS)
-        self.assertEqual(DEFAULT_PR_RIDS, expected_rids("pull_request", subset))
-        self.assertEqual(RIDS, expected_rids("pull_request", ""))
-        for event in ("merge_group", "push", "workflow_dispatch", "schedule"):
-            self.assertEqual(RIDS, expected_rids(event, subset))
-        with self.assertRaises(ValueError):
-            expected_rids("pull_request", '["linux-x64"]')
-
-    def test_diff_includes_rename_sources_and_removed_platform_tags(self):
+    def test_workflow_uses_base_policy_and_reads_both_sides_of_changed_paths(self):
         classifier = Path(classify_changes.__file__).resolve()
+        workflow = (classifier.parents[1] / ".github/workflows/ci.yml").read_text()
+        step = workflow.split("      - name: Classify PR paths with base policy\n", 1)[1]
+        script = dedent(step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0])
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
 
@@ -58,6 +52,9 @@ class ClassifyChangesTests(unittest.TestCase):
                 return git("rev-parse", "HEAD")
 
             git("init", "-q")
+            (root / "ci").mkdir()
+            for name in ("classify_changes.py", "rid-change-map.json", "checkpoint_p02.py"):
+                (root / "ci" / name).write_bytes((classifier.parent / name).read_bytes())
             directory = root / "src/Galaxy.Base/Ids"
             directory.mkdir(parents=True)
             gated = directory / "IdTable.gs"
@@ -71,21 +68,62 @@ class ClassifyChangesTests(unittest.TestCase):
             renamed = commit()
             gated.write_text("example edit\n")
             head = commit()
-            event = root / "event.json"
+            event = root / ".git/event.json"
             event.write_text('{"pull_request":{"labels":[{"name":"ci:osx-x64"}]}}')
-            output = root / "output"
+            output = root / ".git/plan-output"
+
+            def plan(before, after):
+                output.write_text("")
+                subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=root, check=True, env={
+                    **os.environ, "GITHUB_EVENT_NAME": "pull_request", "GITHUB_WORKSPACE": str(root),
+                    "BASE_SHA": before, "HEAD_SHA": after,
+                    "GITHUB_EVENT_PATH": str(event), "GITHUB_OUTPUT": str(output),
+                }, capture_output=True, timeout=30)
+                git("worktree", "remove", ".ci-base-policy")
+                results = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(before, results["plan_base_sha"])
+                return results
+
             for before, after, expected in (
                 (base, untagged, RIDS), (untagged, renamed, RIDS),
                 (renamed, head, ("linux-x64", "linux-musl-arm64", "osx-x64", "win-x64")),
             ):
-                output.write_text("")
-                subprocess.run([sys.executable, classifier], cwd=root, check=True, env={
-                    **os.environ, "GITHUB_EVENT_NAME": "pull_request",
-                    "BASE_SHA": before, "HEAD_SHA": after,
-                    "GITHUB_EVENT_PATH": str(event), "GITHUB_OUTPUT": str(output),
-                })
-                results = dict(line.split("=", 1) for line in output.read_text().splitlines())
-                self.assertEqual(list(expected), json.loads(results["selected_rids"]))
+                self.assertEqual(list(expected), json.loads(plan(before, after)["selected_rids"]))
+
+            for source in (
+                'import System.IO\nlet info = FileInfo("file")',
+                'import System.IO\nlet info = DirectoryInfo("dir")',
+                'import System.IO\nFile.Exists("file")',
+                'import System.IO\nDirectory.Exists("dir")',
+                'import System.IO\nPath .GetFullPath("file")',
+                'import System.IO\nlet stream = FileStream("file", mode)',
+                'import System.Diagnostics\nlet child Process',
+                'import System.Diagnostics\nlet info = ProcessStartInfo("command")',
+                'import Microsoft.Win32.SafeHandles\nlet handle SafeFileHandle',
+            ):
+                with self.subTest(source=source):
+                    gated.write_text(source)
+                    self.assertEqual(list(RIDS), json.loads(plan(head, commit())["selected_rids"]))
+
+            gated.write_text("example edit\n")
+            (root / "ci/classify_changes.py").write_text('raise RuntimeError("head policy must not run")\n')
+            (root / "ci/rid-change-map.json").write_text("{}\n")
+            self.assertEqual(list(RIDS), json.loads(plan(head, commit())["selected_rids"]))
+
+            # Reset the source and policy to the baseline before testing an unrelated docs-only commit.
+            git("restore", "--source", head, "--", "ci")
+            event.write_text('{"pull_request":{"labels":[]}}')
+            (root / "README.md").write_text("docs\n")
+            result = plan(head, commit())
+            self.assertEqual("[]", result["selected_rids"])
+            self.assertEqual("true", result["docs_only"])
+
+            git("checkout", "--detach", renamed)
+            map_path = root / "ci/rid-change-map.json"
+            policy = json.loads(map_path.read_text())
+            policy["full"].append("src/Galaxy.Base/Ids/*")
+            map_path.write_text(json.dumps(policy))
+            self.assertEqual(list(RIDS), json.loads(plan(commit(), head)["selected_rids"]))
 
     def test_required_markdown_fixture_deletion_runs_tests_without_publishing(self):
         # A deletion is reported by git diff --name-only as the fixture's path.

@@ -25,6 +25,7 @@ env:
   DOTNET_NOLOGO: "true"
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
   MSBUILDDISABLENODEREUSE: "1"
+  PRODUCT_RIDS: '["linux-x64","linux-arm64","linux-musl-x64","linux-musl-arm64","osx-x64","osx-arm64","win-x64","win-arm64"]'
 
 jobs:
   changes:
@@ -32,33 +33,86 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      # Only PRs can opt out of the product matrix. Missing diffs fail open to checks.
-      run_product_matrix: ${{ github.event_name == 'pull_request' && steps.diff.outcome == 'success' && steps.diff.outputs.run_product_matrix || 'true' }}
-      run_publish: ${{ github.event_name == 'pull_request' && steps.diff.outcome == 'success' && steps.diff.outputs.run_publish || 'true' }}
-      run_wire: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && (steps.diff.outcome == 'success' && steps.diff.outputs.run_wire || 'true') || 'false' }}
-      # An absent selection means all eight; an explicit [] means docs-only.
-      selected_rids: ${{ github.event_name == 'pull_request' && steps.diff.outcome == 'success' && steps.diff.outputs.selected_rids || '' }}
+      # Only a verified base plan can opt out of checks.
+      run_product_matrix: ${{ steps.plan.outputs.docs_only == 'true' && 'false' || 'true' }}
+      run_publish: ${{ steps.plan.outputs.run_publish || 'true' }}
+      run_wire: ${{ github.event_name == 'merge_group' && 'true' || github.event_name == 'pull_request' && (steps.plan.outputs.run_wire || 'true') || (github.event_name == 'push' && github.ref == 'refs/heads/main') && (steps.push_diff.outcome == 'success' && steps.push_diff.outputs.run_wire || 'true') || 'false' }}
+      selected_rids: ${{ steps.plan.outputs.selected_rids }}
+      plan_base_sha: ${{ steps.plan.outputs.plan_base_sha }}
+      docs_only: ${{ steps.plan.outputs.docs_only }}
     steps:
       - name: Fetch history for change classification
         id: checkout
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+        if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         continue-on-error: true
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Classify changed paths
-        id: diff
-        if: ${{ steps.checkout.outcome == 'success' }}
+      - name: Classify PR paths with base policy
+        id: pr_plan
+        if: ${{ github.event_name == 'pull_request' && steps.checkout.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          policy="$GITHUB_WORKSPACE/.ci-base-policy"
+          git -c core.hooksPath=/dev/null worktree add --quiet --detach "$policy" "$BASE_SHA"
+          test "$(git -C "$policy" rev-parse HEAD)" = "$BASE_SHA"
+          export MERGE_BASE
+          MERGE_BASE=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+          # Disabling rename detection includes both old and new names.
+          git diff --name-only -z --no-renames "$MERGE_BASE" "$HEAD_SHA" -- |
+            python3 -EsB "$policy/ci/classify_changes.py" --pr-plan
+
+      - name: Accept base RID plan
+        id: plan
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          PLAN_OUTCOME: ${{ steps.pr_plan.outcome }}
+          PLAN_BASE_SHA: ${{ steps.pr_plan.outputs.plan_base_sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RID_PLAN: ${{ steps.pr_plan.outputs.selected_rids }}
+          DOCS_ONLY: ${{ steps.pr_plan.outputs.docs_only }}
+          RUN_PUBLISH: ${{ steps.pr_plan.outputs.run_publish }}
+          RUN_WIRE: ${{ steps.pr_plan.outputs.run_wire }}
+        run: |
+          if [[ "$PLAN_OUTCOME" == success && "$PLAN_BASE_SHA" =~ ^[0-9a-f]{40}$ && "$PLAN_BASE_SHA" == "$BASE_SHA" ]] &&
+             RID_PLAN=$(jq -ces --argjson full "$PRODUCT_RIDS" '
+               select(length == 1) | .[0] | select(type == "array") |
+               select((unique | length) == length and (. - $full | length) == 0) |
+               select(length == 0 or (["linux-x64","linux-musl-arm64","win-x64"] - . | length) == 0)
+             ' <<< "$RID_PLAN") &&
+             { [[ "$RID_PLAN" == '[]' && "$DOCS_ONLY" == true ]] ||
+               [[ "$RID_PLAN" != '[]' && "$DOCS_ONLY" == false ]]; }; then
+            {
+              echo "plan_base_sha=$PLAN_BASE_SHA"
+              echo "selected_rids=$RID_PLAN"
+              echo "docs_only=$DOCS_ONLY"
+              echo "run_publish=$RUN_PUBLISH"
+              echo "run_wire=$RUN_WIRE"
+            } >> "$GITHUB_OUTPUT"
+            echo "PR RID plan from base \`$PLAN_BASE_SHA\`: \`$RID_PLAN\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No verified RID plan from base \`$BASE_SHA\`; running the full matrix." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Classify main push paths for Wire
+        id: push_diff
+        if: ${{ github.event_name == 'push' && steps.checkout.outcome == 'success' }}
         continue-on-error: true
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          BASE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
         run: python3 ci/classify_changes.py
 
   build-and-test:
-    name: Build and test
+    name: Build and test ${{ matrix.rid }}
     needs: changes
     if: ${{ needs.changes.outputs.run_product_matrix == 'true' && (github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/')) }}
     strategy:
@@ -151,10 +205,16 @@ jobs:
         env:
           SELECTED_RIDS: ${{ needs.changes.outputs.selected_rids }}
         run: |
-          absent=$(python3 ci/classify_changes.py --absent-os)
-          read -ra families <<< "$absent"
+          absent=$(jq -rn --argjson selected "${SELECTED_RIDS:-$PRODUCT_RIDS}" '
+            {"linux":"linux-", "macos":"osx-", "windows":"win-"}
+            | to_entries[]
+            | .value as $prefix | select(all($selected[]; startswith($prefix) | not))
+            | .key
+          ')
           args=(--trx-dir trx-results)
-          for family in "${families[@]}"; do args+=(--defer-os "$family"); done
+          while read -r family; do
+            if [[ -n "$family" ]]; then args+=(--defer-os "$family"); fi
+          done <<< "$absent"
           dotnet run --project tools/Galaxy.OsCoverage/Galaxy.OsCoverage.gsproj -c Release -- "${args[@]}"
 
   spikecheck:
@@ -192,7 +252,7 @@ jobs:
   wire:
     name: Wire conformance
     needs: [changes, build-and-test]
-    if: ${{ needs.changes.outputs.run_wire == 'true' }}
+    if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.run_wire == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -241,6 +301,9 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     env:
       SELECTED_RIDS: ${{ needs.changes.outputs.selected_rids }}
     steps:
@@ -261,6 +324,9 @@ jobs:
           SCHEMA_CHECKPOINT_VERIFIED: ${{ needs.schema-gates.outputs.checkpoint_verified }}
           RUN_PRODUCT_MATRIX: ${{ needs.changes.outputs.run_product_matrix }}
           RUN_WIRE: ${{ needs.changes.outputs.run_wire }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          PLAN_BASE_SHA: ${{ needs.changes.outputs.plan_base_sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           RELEASE_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
         run: |
           {
@@ -279,7 +345,12 @@ jobs:
             fi
           }
           require 'Change classification' "$CHANGES_RESULT" success
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -n "$SELECTED_RIDS" ]; then
+            [[ "$PLAN_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+            require 'PR plan base' "$PLAN_BASE_SHA" "$PR_BASE_SHA"
+          fi
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$SELECTED_RIDS" = '[]' ]; then
+            require 'Base plan marked docs-only' "$DOCS_ONLY" true
             require 'Product selection' "$RUN_PRODUCT_MATRIX" false
           else
             require 'Product selection' "$RUN_PRODUCT_MATRIX" true
@@ -289,7 +360,10 @@ jobs:
           else
             require 'Runner and verdict checks' "$VERDICTS_RESULT" success
           fi
-          if [ "$RUN_WIRE" = true ]; then
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            require 'Merge queue Wire selection' "$RUN_WIRE" true
+            require 'Wire conformance' "$WIRE_RESULT" success
+          elif [ "$RUN_WIRE" = true ]; then
             require 'Wire conformance' "$WIRE_RESULT" success
           else
             require 'Wire conformance' "$WIRE_RESULT" skipped
@@ -310,6 +384,32 @@ jobs:
             fi
           fi
 
+      - name: Require each expected RID job to succeed
+        id: rid_jobs
+        if: ${{ needs.changes.outputs.run_product_matrix == 'true' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          expected="$PRODUCT_RIDS"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && -n "$SELECTED_RIDS" ]]; then
+            expected="$SELECTED_RIDS"
+          fi
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | {name, conclusion}' |
+            jq -ers --argjson expected "$expected" '
+              . as $jobs
+              | $expected[] as $rid
+              | "Build and test \($rid) / \($rid) (native)" as $name
+              | [$jobs[] | select(.name == $name or (.name | endswith(" / " + $name)))] as $matches
+              | if ($matches | length) != 1 then
+                  error("\($rid): expected one product job in this attempt; to retry, use Re-run all jobs")
+                elif $matches[0].conclusion != "success" then
+                  error("\($rid): expected success, got \($matches[0].conclusion)")
+                else "\($rid): product job succeeded" end
+            ' | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "expected_rids=$expected" >> "$GITHUB_OUTPUT"
+
       - name: Download available P01 reports
         if: ${{ needs.changes.outputs.run_product_matrix == 'true' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) }}
         uses: actions/download-artifact@v4
@@ -319,17 +419,16 @@ jobs:
 
       - name: Require selected P01 JUnit evidence
         if: ${{ needs.changes.outputs.run_product_matrix == 'true' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) }}
+        env:
+          EXPECTED_RIDS: ${{ steps.rid_jobs.outputs.expected_rids }}
         run: |
           python3 - <<'PY'
+          import json
           import os
-          import sys
           from xml.etree import ElementTree
 
-          sys.path.insert(0, "ci")
-          from classify_changes import expected_rids, P01_RIDS
-
-          expected = expected_rids(os.environ["GITHUB_EVENT_NAME"], os.environ["SELECTED_RIDS"])
-          for rid in (rid for rid in P01_RIDS if rid in expected):
+          expected = json.loads(os.environ["EXPECTED_RIDS"])
+          for rid in (rid for rid in ("linux-x64", "osx-arm64", "win-x64") if rid in expected):
               report = ElementTree.parse(f"checkpoint-reports/checkpoint-p01-{rid}/selftest.xml").getroot()
               tests = len(report.findall(".//testcase"))
               if (report.get("name") != "conformance.selftest" or tests == 0
@@ -348,8 +447,10 @@ jobs:
 
       - name: Require passing checkpoint-p02 evidence from every expected RID
         if: ${{ needs.changes.outputs.run_product_matrix == 'true' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) }}
+        env:
+          EXPECTED_RIDS: ${{ steps.rid_jobs.outputs.expected_rids }}
         run: |
-          expected=$(python3 ci/classify_changes.py --expected-rids)
+          expected=$(jq -er 'join(" ")' <<< "$EXPECTED_RIDS")
           test -n "$expected"
           read -ra rids <<< "$expected"
           python3 ci/checkpoint_p02.py verify checkpoint-reports "${rids[@]}" | tee -a "$GITHUB_STEP_SUMMARY"

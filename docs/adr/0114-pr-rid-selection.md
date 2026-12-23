@@ -22,17 +22,22 @@ platform behavior delays feedback and spends runner minutes unnecessarily.
   processes, TLS, packaging, build tooling, or OS-specific code or tests.
   The [classifier](../../ci/classify_changes.py) considers both sides of
   renames. A path not covered by the map or the docs exception, missing
-  change data, or any classification error selects all eight.
+  change data, or any classification error selects all eight. CI checks out
+  the classifier and map from the PR's base SHA and passes changed paths as
+  data. It records that SHA in the plan and falls back to all eight if the
+  base lacks a compatible classifier. Changes to `ci/` or workflow files
+  select all eight under the base policy.
 - Maintainers can add `ci:full` to select all eight, or `ci:<rid>` for any
   RID in the [runner catalog](../../ci/runners.md) to add that leg. CI
   reruns on label changes and reads the current label set on a new commit.
 - Pushes to `main`, merge-queue checks, manual dispatches, and scheduled
-  runs use all eight. Wire scope for merge-queue checks follows pushes to
-  `main`. Release tags retain their existing policy. This decision does not
-  enable a merge queue or add a scheduled trigger.
+  runs use all eight. Wire is mandatory on merge-queue checks, even when
+  there are no Wire-related changes. Release tags retain their existing
+  policy. This decision does not enable a merge queue or add a scheduled trigger.
 - Keep `gate` always on and required. The reusable product job checks its
-  selection before allocating a runner. The gate requires the product job
-  result and passing P02 evidence from every expected RID, and P01
+  selection before allocating a runner. The gate checks a successful Actions
+  job conclusion in the current attempt and passing P02 evidence separately
+  for every expected RID. It also checks P01
   evidence from the selected intersection of `linux-x64`, `osx-arm64`,
   and `win-x64`. OS coverage remains strict for every selected OS family;
   a reduced run alone may defer tests eligible only on an absent family.
@@ -44,3 +49,7 @@ coverage. Full runs still enforce all native legs. Maintainers should keep
 the reduced-risk map narrow and review changes to it; unknown paths default
 to full coverage. The merge-queue trigger makes a full pre-merge pilot
 possible without changing the existing ruleset.
+
+The base policy makes any PR that edits `ci.yml` a full-matrix change. Since
+GitHub still executes the PR's workflow definition, a change to that workflow
+can bypass its own enforcement and must be reviewed before merging.

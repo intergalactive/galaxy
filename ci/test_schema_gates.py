@@ -6,8 +6,16 @@ from tempfile import TemporaryDirectory
 from textwrap import dedent
 import unittest
 
+from classify_changes import DEFAULT_PR_RIDS, RIDS
 
 ROOT = Path(__file__).resolve().parents[1]
+BASE_SHA = "1" * 40
+
+
+def ci_step(name):
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    step = workflow.split(f"      - name: {name}\n", 1)[1]
+    return dedent(step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0])
 
 
 class SchemaGatePushTests(unittest.TestCase):
@@ -109,10 +117,10 @@ class SchemaGatePushTests(unittest.TestCase):
 
 class CheckpointSchemaEvidenceTests(unittest.TestCase):
     def require_results(self, **overrides):
-        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-        gate = workflow.split("      - name: Require CI results\n", 1)[1]
-        script = dedent(gate.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0])
+        script = ci_step("Require CI results")
         env = dict(os.environ, GITHUB_EVENT_NAME="pull_request", SELECTED_RIDS="",
+                   GITHUB_STEP_SUMMARY=os.devnull,
+                   DOCS_ONLY="", PR_BASE_SHA=BASE_SHA, PLAN_BASE_SHA="",
                    CHANGES_RESULT="success", BUILD_RESULT="success",
                    SCHEMA_RESULT="success", RUN_PRODUCT_MATRIX="true", OS_RESULT="success",
                    VERDICTS_RESULT="success", WIRE_RESULT="success", RUN_WIRE="true",
@@ -133,11 +141,81 @@ class CheckpointSchemaEvidenceTests(unittest.TestCase):
 
     def test_gate_allows_classified_docs_only_skips_but_requires_verdicts(self):
         docs = dict(SELECTED_RIDS="[]", RUN_PRODUCT_MATRIX="false", BUILD_RESULT="skipped", OS_RESULT="skipped",
-                    SCHEMA_RESULT="skipped", RUN_WIRE="false", WIRE_RESULT="skipped")
+                    PLAN_BASE_SHA=BASE_SHA, DOCS_ONLY="true", SCHEMA_RESULT="skipped",
+                    RUN_WIRE="false", WIRE_RESULT="skipped")
         self.assertTrue(self.require_results(**docs))
         self.assertFalse(self.require_results(**docs, VERDICTS_RESULT="failure"))
-        self.assertFalse(self.require_results(**(docs | {"SELECTED_RIDS": ""})))
+        for invalid in ({"SELECTED_RIDS": ""}, {"PLAN_BASE_SHA": ""}, {"PLAN_BASE_SHA": "2" * 40},
+                        {"DOCS_ONLY": "false"}):
+            self.assertFalse(self.require_results(**(docs | invalid)))
         self.assertFalse(self.require_results(**docs, GITHUB_EVENT_NAME="merge_group"))
+
+    def test_merge_group_requires_wire_independently_of_the_path_plan(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        wire = workflow.split("\n  wire:\n", 1)[1].split("\n  schema-gates:\n", 1)[0]
+        self.assertIn("if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.run_wire == 'true' }}", wire)
+        self.assertTrue(self.require_results(GITHUB_EVENT_NAME="merge_group"))
+        self.assertFalse(self.require_results(GITHUB_EVENT_NAME="merge_group", RUN_WIRE="false", WIRE_RESULT="skipped"))
+        self.assertFalse(self.require_results(GITHUB_EVENT_NAME="merge_group", RUN_WIRE="true", WIRE_RESULT="skipped"))
+
+
+class RidJobGateTests(unittest.TestCase):
+    def step(self, name, **overrides):
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            summary = Path(directory) / "summary"
+            env = dict(os.environ, GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary),
+                       GITHUB_EVENT_NAME="pull_request", GITHUB_REPOSITORY="example/product",
+                       GITHUB_RUN_ID="42", GITHUB_RUN_ATTEMPT="3", PRODUCT_RIDS=json.dumps(RIDS))
+            stubs = """
+            gh() {
+                [[ "$1" == api && "$2" == --paginate &&
+                   "$3" == 'repos/example/product/actions/runs/42/attempts/3/jobs?per_page=100' ]] || return 65
+                jq -c '.[]' <<< "$JOB_FIXTURE"
+            }
+            """
+            result = subprocess.run(["bash", "-eo", "pipefail", "-c", dedent(stubs) + ci_step(name)],
+                                    env=env | overrides, capture_output=True, text=True, timeout=30)
+            return result, output.read_text() if output.exists() else ""
+
+    def test_accepts_only_an_explicit_docs_plan_from_the_current_base(self):
+        base_plan = dict(PLAN_OUTCOME="success", BASE_SHA=BASE_SHA, PLAN_BASE_SHA=BASE_SHA,
+                         RID_PLAN="[]", DOCS_ONLY="true", RUN_WIRE="false", RUN_PUBLISH="false")
+        result, output = self.step("Accept base RID plan", **base_plan)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("docs_only=true\n", output)
+        for invalid in ({"PLAN_BASE_SHA": ""}, {"PLAN_BASE_SHA": "2" * 40}, {"PLAN_OUTCOME": "failure"},
+                        {"RID_PLAN": ""}, {"DOCS_ONLY": "false"}, {"RID_PLAN": '["linux-x64"]'}):
+            with self.subTest(invalid=invalid):
+                result, output = self.step("Accept base RID plan", **(base_plan | invalid))
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual("", output)
+
+    def test_requires_one_successful_conclusion_per_selected_rid_in_this_attempt(self):
+        def verify(jobs, event="pull_request"):
+            return self.step("Require each expected RID job to succeed",
+                             SELECTED_RIDS=json.dumps(DEFAULT_PR_RIDS),
+                             JOB_FIXTURE=json.dumps(jobs), GITHUB_EVENT_NAME=event)
+
+        def job(rid, status="success", prefix=""):
+            return {"name": f"{prefix}Build and test {rid} / {rid} (native)", "conclusion": status}
+
+        selected = [job(rid) for rid in DEFAULT_PR_RIDS]
+        result, output = verify(selected + [job("osx-arm64", "skipped")])
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(list(DEFAULT_PR_RIDS), json.loads(output.split("=", 1)[1]))
+        for jobs in (selected[1:], selected + selected[:1],
+                     selected[1:] + [job("linux-x64", "skipped")],
+                     selected[1:] + [job("linux-x64", "failure")],
+                     selected[1:] + [job("linux-x64", None)]):
+            result, output = verify(jobs)
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("linux-x64:", result.stderr)
+            self.assertEqual("", output)
+        self.assertNotEqual(0, verify(selected, event="merge_group")[0].returncode)
+        result, output = verify([job(rid, prefix="CI / ") for rid in RIDS], event="workflow_dispatch")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(list(RIDS), json.loads(output.split("=", 1)[1]))
 
 
 class SchemaWaiverTests(unittest.TestCase):

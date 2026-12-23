@@ -10,14 +10,14 @@ from checkpoint_p02 import RIDS
 
 
 DEFAULT_PR_RIDS = ("linux-x64", "linux-musl-arm64", "win-x64")
-P01_RIDS = ("linux-x64", "osx-arm64", "win-x64")
 RID_MAP = Path(__file__).with_name("rid-change-map.json")
 OS_NAME = re.compile(r"windows|macos|linux|osx", re.IGNORECASE)
 PLATFORM_SOURCE = (
     r"TestOs\.|os-gated:|OsFact|OsTheory|OperatingSystem\.Is|RuntimeInformation\.IsOSPlatform|"
-    r"DllImport|LibraryImport|NativeLibrary|System\.IO\.|System\.Net\.Sockets|"
-    r"System\.Net\.Security|System\.Diagnostics\.Process|FileStream|UnixFileMode|"
-    r"(^|[^a-zA-Z0-9_])(File|Directory|Path|Process|Socket|SslStream)\."
+    r"DllImport|LibraryImport|NativeLibrary|System\.IO\.|System\.Net\.Sockets|System\.Net\.Security|"
+    r"(^|[^a-zA-Z0-9_])(FileInfo|DirectoryInfo|FileStream|FileSystemInfo|FileSystemWatcher|SafeFileHandle|"
+    r"UnixFileMode|Process|ProcessStartInfo|SafeProcessHandle|Socket|SslStream)([^a-zA-Z0-9_]|$)|"
+    r"(^|[^a-zA-Z0-9_])(File|Directory|Path)[[:space:]]*\."
 )
 
 
@@ -86,7 +86,7 @@ def select_rids(paths, labels, platform_source=lambda _: False):
 def git_platform_source(base, head, paths):
     # Inspect the old and new blobs, including deleted tags and rename sources.
     result = subprocess.run(
-        ["git", "--literal-pathspecs", "grep", "-q", "-I", "-i", "-E",
+        ["git", "--literal-pathspecs", "grep", "-q", "-a", "-E",
          PLATFORM_SOURCE, base, head, "--", *paths],
         check=False,
     )
@@ -101,18 +101,6 @@ def pr_labels():
     if any(not isinstance(label, str) for label in labels):
         raise ValueError("Invalid PR label names")
     return labels
-
-
-def expected_rids(event_name, selected_json):
-    if event_name != "pull_request" or not selected_json:
-        return RIDS
-    selected = json.loads(selected_json)
-    if (not isinstance(selected, list) or any(rid not in RIDS for rid in selected)
-            or list(dict.fromkeys(selected)) != selected):
-        raise ValueError("Invalid selected RIDs")
-    if selected and not set(DEFAULT_PR_RIDS).issubset(selected):
-        raise ValueError("Selected RIDs omit a default PR leg")
-    return tuple(selected)
 
 
 def schema_path(path):
@@ -149,44 +137,50 @@ def toolchain_spikes(paths):
     return [spike for spike in TOOLCHAIN_SPIKES if spike in spikes]
 
 
+def decode_diff(diff):
+    if not diff.endswith(b"\0") or b"" in (entries := diff[:-1].split(b"\0")):
+        raise ValueError("Empty or incomplete diff; running full CI")
+    return [os.fsdecode(path) for path in entries]
+
+
 def main():
-    if sys.argv[1:] in (["--expected-rids"], ["--absent-os"]):
-        rids = expected_rids(os.environ["GITHUB_EVENT_NAME"], os.environ["SELECTED_RIDS"])
-        if sys.argv[1:] == ["--expected-rids"]:
-            print(*rids)
-        else:
-            print(*(os for os, prefix in (("linux", "linux-"), ("macos", "osx-"), ("windows", "win-"))
-                    if not any(rid.startswith(prefix) for rid in rids)))
-        return
     if sys.argv[1:] == ["--schema-paths"]:
         print(str(any(map(schema_path, os.fsdecode(sys.stdin.buffer.read()).split("\0")))).lower())
         return
     base, head = os.environ["BASE_SHA"], os.environ["HEAD_SHA"]
     if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)):
         raise ValueError("Missing or invalid commit; running full CI")
-    is_pr = os.environ["GITHUB_EVENT_NAME"] == "pull_request"
-    if is_pr:
-        base = subprocess.check_output(["git", "merge-base", base, head], text=True).strip()
-    # Count both sides of renames. NUL framing preserves even newlines in paths.
-    diff = subprocess.check_output([
-        "git", "diff", "--name-only", "-z", "--no-renames",
-        base, head, "--",
-    ])
-    if not diff.endswith(b"\0"):
-        raise ValueError("Empty or incomplete diff; running full CI")
-    paths = [os.fsdecode(p) for p in diff[:-1].split(b"\0")]
-    if sys.argv[1:] == ["--toolchain"]:
-        outputs = {"spikes": toolchain_spikes(paths)}
+    if sys.argv[1:] == ["--pr-plan"]:
+        merge_base = os.environ["MERGE_BASE"]
+        if not re.fullmatch(r"[0-9a-f]{40}", merge_base):
+            raise ValueError("Invalid merge base; running full CI")
+        paths = decode_diff(sys.stdin.buffer.read())
+        selected = select_rids(paths, pr_labels(), lambda candidates: git_platform_source(merge_base, head, candidates))
+        _, publishing, wire = classify(paths)
+        outputs = {
+            "plan_base_sha": base, "selected_rids": selected, "docs_only": not selected,
+            "run_publish": publishing, "run_wire": wire,
+        }
     else:
-        product, publishing, wire = classify(paths)
-        outputs = {"run_publish": publishing, "run_wire": wire}
+        is_pr = os.environ["GITHUB_EVENT_NAME"] == "pull_request"
+        toolchain = sys.argv[1:] == ["--toolchain"]
+        if is_pr and not toolchain:
+            raise ValueError("PR product selection requires a base-revision plan")
         if is_pr:
-            selected = select_rids(paths, pr_labels(), lambda candidates: git_platform_source(base, head, candidates))
-            outputs["selected_rids"] = selected
-            product = bool(selected)
-        outputs["run_product_matrix"] = product
+            base = subprocess.check_output(["git", "merge-base", base, head], text=True).strip()
+        paths = decode_diff(subprocess.check_output([
+            "git", "diff", "--name-only", "-z", "--no-renames", base, head, "--",
+        ]))
+        if toolchain:
+            outputs = {"spikes": toolchain_spikes(paths)}
+        else:
+            _, _, wire = classify(paths)
+            outputs = {"run_wire": wire}
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-        output.write("".join(f"{key}={json.dumps(value)}\n" for key, value in outputs.items()))
+        output.write("".join(
+            f"{key}={value if isinstance(value, str) else json.dumps(value)}\n"
+            for key, value in outputs.items()
+        ))
 
 
 if __name__ == "__main__":

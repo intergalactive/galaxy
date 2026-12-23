@@ -1,0 +1,162 @@
+package Galaxy.Base.Tests
+
+import Galaxy.Base.IO
+import Galaxy.Testing.Common
+import System
+import System.Collections.Generic
+import System.ComponentModel
+import System.Diagnostics
+import System.IO
+import System.Text
+import System.Threading
+import System.Threading.Tasks
+import Xunit
+
+public class GlobPatternTests {
+    @Fact
+    public func GlobRuleTable() {
+        let cases = [](string, string, bool){
+            ("src/*.ts", "src/a/b.ts", false),
+            ("src/*.ts", "src/a.ts", true),
+            ("src/*.ts", "src\\a.ts", true),
+            ("**/*.ts", "root.ts", true),
+            ("**/*.ts", "src/a/b.ts", true),
+            ("**/*.ts", "src/a/b.TS", false),
+            ("src/**/b.ts", "src/b.ts", true),
+            ("src/**/b.ts", "src/a/b.ts", true),
+            ("src/**/b.ts", "src/ab.ts", false),
+            ("pre**post", "pre/a/post", true),
+            ("x", "nested/x", true),
+            ("!!x", "nested/x", true),
+            ("!!x", "y", false),
+            ("!x", "nested/x", false),
+            ("!x", "y", true),
+            ("!./src/x", "./src/x", false),
+            ("./src/x", "src/x", true),
+            ("name{,s}.ts", "name.ts", true),
+            ("{a,{b,c},}", "", true),
+            ("{a,{b,c},}", "c", true),
+            ("{a,{b,c},}", "d", false),
+            ("\\!\\[x\\]\\*", "dir/![x]*", true),
+            ("src/[!a-c]?.ts", "src/z1.ts", true),
+            ("src/[!a-c]?.ts", "src/b1.ts", false),
+            ("src/?.ts", "src/.ts", false)
+        }
+        for (pattern, path, expected) in cases {
+            let compiled = GlobPattern.Compile(pattern)
+            Assert.True(compiled.IsValid, pattern)
+            Assert.True(compiled.IsMatch(path) == expected, "$pattern on '$path': expected $expected")
+        }
+        Assert.False(GlobPattern.Compile("!!x").IsNegated)
+        let warnings = List[string]()
+        for pattern in []string{"!{a,b", "{name}", "[a", "trailing\\", "[z-a]"} {
+            let count = warnings.Count
+            let malformed = GlobPattern.Compile(pattern, warnings.Add)
+            Assert.False(malformed.IsMatch("a"))
+            Assert.False(malformed.IsMatch(pattern))
+            Assert.Equal(count + 1, warnings.Count)
+        }
+    }
+
+    @SkippableFact
+    public async func RepositoryRulesAgreeWithGit() Task {
+        using let work = TestTempDirectory("ignore-matcher")
+        using let timeout = CancellationTokenSource(TestLiveness.Watchdog)
+        let token = timeout.Token
+        let initialize = GitStart(work, []string{"init", "--quiet", "--template="})
+        try {
+            let _ = await RunGitAsync(initialize, "", token, 0)
+        } catch (error Win32Exception) when (error.NativeErrorCode == 2) {
+            Skip.If(true, "Git is not installed or is not on PATH.")
+        }
+
+        let root = "\ufeff# comments\r\n*.tmp\r\n/dir/\r\n!dir/keep.tmp\r\n/x\r\n" +
+            "!from-info\r\nwalk/**/secret\r\nonce/*/secret\r\ntrailing/**\r\n" +
+            "**/cache/x\r\n\\#hash\r\n\\!bang\r\n!!literal\r\n" +
+            "spaces   \r\nescaped\\ \r\nbrace{a,b}\r\nposix[[:digit:]]\r\n" +
+            "u?\r\ntwo??\r\nchild-only/\r\nopened/*\r\n!opened/sub/\r\n!malformed[\r\n"
+        let nested = "!keep.tmp\nignore.tmp\n/only\nlocal/file\n!x\n"
+        let deeper = "*.tmp\n!keep.tmp\n"
+        let exclude = "info-only\nfrom-info\n"
+        let _ = Directory.CreateDirectory(work.ChildPath(".git/info"))
+        let _ = Directory.CreateDirectory(work.ChildPath("nest/deep"))
+        let _ = Directory.CreateDirectory(work.ChildPath("nest/child-only"))
+        let _ = Directory.CreateDirectory(work.ChildPath("dir"))
+        let _ = Directory.CreateDirectory(work.ChildPath("opened/sub"))
+        let _ = Directory.CreateDirectory(work.ChildPath("opened/other"))
+        let _ = Directory.CreateDirectory(work.ChildPath("trailing"))
+        File.WriteAllText(work.ChildPath(".git/info/exclude"), exclude)
+        File.WriteAllText(work.ChildPath(".gitignore"), root)
+        File.WriteAllText(work.ChildPath("nest/.gitignore"), nested)
+        File.WriteAllText(work.ChildPath("nest/deep/.gitignore"), deeper)
+        File.WriteAllText(work.ChildPath("dir/.gitignore"), "!keep.tmp\n")
+        File.WriteAllText(work.ChildPath("nest/dir"), "")
+
+        let warnings = List[string]()
+        let matcher = GitIgnoreMatcher([]GitIgnoreFile{
+            GitIgnoreFile("dir", "!keep.tmp\n"), GitIgnoreFile("nest\\deep", deeper),
+            GitIgnoreFile("nest", nested), GitIgnoreFile("", root)
+        }, exclude, warn: warnings.Add)
+        let paths = []string{
+            "loose.tmp", "loose.TMP", "dir/", "dir/keep.tmp", "nest/dir", "x", "nest/x",
+            "only", "nest/only", "nest/deep/only", "nest/local/file", "outside/local/file",
+            "nest/keep.tmp", "nest/ignore.tmp", "nest/deep/keep.tmp", "nest/deep/other.tmp",
+            "info-only", "nest/info-only", "from-info", "walk/secret", "walk/a/b/secret",
+            "once/a/secret", "once/a/b/secret", "trailing", "trailing/", "trailing/a", "cache/x", "a/cache/x",
+            "#hash", "!bang", "!literal", "spaces", "escaped ", "bracea", "brace{a,b}",
+            "posix4", "posixx", "ué", "twoé", "é/nested/x", "nest/child-only/file", "child-only",
+            "opened/sub/keep", "opened/other/keep", "malformed["
+        }
+        let start = GitStart(work, []string{"-c", "core.ignoreCase=false", "check-ignore", "--stdin",
+                             "-v", "--non-matching", "-z"})
+        let output = await RunGitAsync(start, string.Join("\0", paths) + "\0", token, 0)
+        let records = output.Split('\0')
+        Assert.Equal(paths.Length * 4 + 1, records.Length)
+        for var index = 0; index < paths.Length; index++ {
+            let path = paths[index]
+            let pattern = records[index * 4 + 2]
+            Assert.Equal(path, records[index * 4 + 3])
+            let expected = pattern.Length != 0 && !pattern.StartsWith('!')
+            let directory = Directory.Exists(work.ChildPath(path))
+            Assert.True(expected == matcher.IsIgnored(path, directory), "Git rule '$pattern' for '$path'")
+            Assert.True(expected == matcher.IsIgnored(path.Replace('/', '\\'), directory), "Windows spelling of '$path'")
+        }
+        Assert.Single(warnings)
+    }
+
+    private func GitStart(work TestTempDirectory, args []string) ProcessStartInfo {
+        let start = ProcessStartInfo{
+            FileName: "git", WorkingDirectory: work.Path, UseShellExecute: false,
+            RedirectStandardInput: true, RedirectStandardOutput: true, RedirectStandardError: true,
+            StandardInputEncoding: UTF8Encoding(false), StandardOutputEncoding: Encoding.UTF8
+        }
+        for arg in args { start.ArgumentList.Add(arg) }
+        for name in []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+                             "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"} {
+            let _ = start.Environment.Remove(name)
+        }
+        start.Environment["GIT_CONFIG_NOSYSTEM"] = "1"
+        start.Environment["GIT_CONFIG_GLOBAL"] = work.ChildPath("unused-global-config")
+        return start
+    }
+
+    private async func RunGitAsync(start ProcessStartInfo, input string, token CancellationToken,
+                                         expectedExit int32) Task[string] {
+        using let git = Process.Start(start)!!
+        try {
+            let output = git.StandardOutput.ReadToEndAsync(token)
+            let errors = git.StandardError.ReadToEndAsync(token)
+            await git.StandardInput.WriteAsync(input.AsMemory(), token)
+            git.StandardInput.Close()
+            await git.WaitForExitAsync(token)
+            let diagnostic = await errors
+            Assert.True(git.ExitCode == expectedExit, "Git exited ${git.ExitCode}: $diagnostic")
+            return await output
+        } finally {
+            if !git.HasExited {
+                git.Kill(entireProcessTree: true)
+                await git.WaitForExitAsync(CancellationToken.None)
+            }
+        }
+    }
+}

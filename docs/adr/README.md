@@ -111,6 +111,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0092](0092-tool-vocabulary-and-component-boundaries.md) | Tool vocabulary and component boundaries | Accepted | 2026-12-22 |
 | [0096](0096-execution-target-seam.md) | Execution target seam | Accepted | 2026-12-22 |
 | [0097](0097-session-directory-and-loopback-tcp.md) | Session directory terminology and loopback-only plain TCP | Accepted | 2026-12-22 |
+| [0100](0100-tool-results-and-permission-gate.md) | Tool results and the permission gate | Accepted | 2026-12-22 |
 
 ## Template
 

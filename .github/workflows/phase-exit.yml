@@ -32,6 +32,7 @@ jobs:
     name: CI
     needs: verify-ref
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     uses: ./.github/workflows/ci.yml

@@ -6,6 +6,10 @@ requirements. `tools/Galaxy.SpikeCheck` (`galaxy-spikecheck`) parses the
 **Target Matrix** table directly when validating spike verdicts and spike-job
 result JSON files.
 
+The table is the full catalog, not the set required for every PR. See
+[ADR-0114](../docs/adr/0114-pr-rid-selection.md) for the default PR legs
+and how maintainers can request extra targets.
+
 ## Target Matrix
 
 | RID | Mode | Runner | Substitute Host | Notes |

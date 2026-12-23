@@ -17,7 +17,8 @@ public class WorkflowGateTests {
         let onBlock = ExtractTopSection(lines, "on:")
         Assert.Contains(onBlock, l -> l.Trim() == "- main")
         Assert.Contains(onBlock, l -> l.Trim() == "tags:")
-        Assert.DoesNotContain(onBlock, l -> l.Contains("labeled", StringComparison.Ordinal))
+        Assert.Contains(onBlock, l -> l.Trim() == "types: [opened, synchronize, reopened, labeled, unlabeled]")
+        Assert.Contains(onBlock, l -> l.Trim() == "merge_group:")
 
         // Release tags skip the product matrix; Alpine configures git for the host-owned mount.
         let buildJob = ExtractJobSection(lines, "build-and-test")
@@ -25,8 +26,9 @@ public class WorkflowGateTests {
         let buildIf = buildJob.FirstOrDefault(l -> l.TrimStart().StartsWith("if:", StringComparison.Ordinal))
         Assert.NotNull(buildIf)
         Assert.Contains("refs/tags/", buildIf!!, StringComparison.Ordinal)
-        let buildText = string.Join("\n", buildJob)
-        Assert.Contains("git config --global --add safe.directory /work", buildText, StringComparison.Ordinal)
+        Assert.Contains(buildJob, l -> l.Trim() == "uses: ./.github/workflows/ci-target.yml")
+        let targetPath = Path.Combine(Path.GetDirectoryName(ciPath)!!, "ci-target.yml")
+        Assert.Contains("git config --global --add safe.directory /work", File.ReadAllText(targetPath), StringComparison.Ordinal)
 
         let gateJob = ExtractJobSection(lines, "schema-gates")
         Assert.Contains(gateJob, l -> l.Trim() == "uses: ./.github/workflows/schema-recheck.yml")
@@ -37,6 +39,8 @@ public class WorkflowGateTests {
         Assert.Contains(schemaTriggers, l -> l.Trim() == "workflow_call:")
         let gateText = string.Join("\n", ExtractJobSection(schema, "schema-checks"))
         Assert.Contains("runs-on: ubuntu-24.04", gateText, StringComparison.Ordinal)
+        Assert.Contains("if: $" + "{{ inputs.checkpoint ||", gateText, StringComparison.Ordinal)
+        Assert.Contains("group: schema-$" + "{{ !inputs.checkpoint &&", gateText, StringComparison.Ordinal)
 
         Assert.Contains("needs.changes.outputs.run_product_matrix", string.Join("\n", gateJob), StringComparison.Ordinal)
         Assert.Contains("python3 ci/classify_changes.py --schema-paths", gateText, StringComparison.Ordinal)

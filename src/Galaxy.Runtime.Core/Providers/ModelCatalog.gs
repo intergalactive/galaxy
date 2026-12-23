@@ -192,7 +192,9 @@ internal sealed class ModelCatalog {
     }
 
     internal func ConfiguredBehaviorId(nativeId string, modelId string?, providerType string) string {
-        if let configured = modelId, FindExactOrAlias(configured) != nil { return configured }
+        if let configured = modelId {
+            if FindExactOrAlias(configured) != nil { return configured }
+        }
         return ProviderBehaviorId(modelId ?? nativeId, providerType)
     }
 

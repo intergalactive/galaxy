@@ -20,6 +20,13 @@ import Xunit
 public class SessionKernelTests {
     private let watchdog TimeSpan = TestLiveness.Watchdog
 
+    private func OpenTestEngine(host IHostProtocolEngine? = nil, clock TimeProvider? = nil) EngineScope {
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        // Fetch startup reads proxy and trust settings even in tests that never use the network.
+        let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
+        return process.OpenEngine(LaunchConfiguration(), clock: clock, knobs: knobs)
+    }
+
     @Fact
     public func LifecycleTransitionTable() {
         let valid = Dictionary[(LiveSessionPhase, LiveSessionTransition), LiveSessionPhase]{
@@ -44,8 +51,7 @@ public class SessionKernelTests {
     @InlineData(true, false)
     public async func ConstructingRoutesStayHiddenAndFailuresRollBack(fail bool, suppressStart bool) Task {
         let host = GatedConstructionHost(fail)
-        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
-        await using let engine = process.OpenEngine(LaunchConfiguration())
+        await using let engine = OpenTestEngine(host)
         using let releaseOnExit = host
         let opening = TestLiveness.RunDedicated[SessionScope](() -> engine.OpenSession(CancellationToken.None,
             publicId: "public", nativeId: "native", allowNativeAlias: true, suppressStart: suppressStart))
@@ -119,8 +125,7 @@ public class SessionKernelTests {
 
     @Fact
     public async func DisposingWaitsForStateReadersBeforeReleasingBothIds() Task {
-        let process = ProcessScope(HostScopeFixture.CreateRegistry())
-        await using let engine = process.OpenEngine(LaunchConfiguration())
+        await using let engine = OpenTestEngine()
         let session = engine.OpenSession(CancellationToken.None, publicId: "public", nativeId: "native", allowNativeAlias: true)
         let rw = session.StateLock
         let queued = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -142,8 +147,7 @@ public class SessionKernelTests {
     @Fact
     public async func FailedConstructionKeepsBothIdsAndProvidersUntilOwnedWorkDrains() Task {
         let host = GatedConstructionHost(true)
-        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
-        await using let engine = process.OpenEngine(LaunchConfiguration())
+        await using let engine = OpenTestEngine(host)
         using let releaseOnExit = host
         let options = JsonElement.Parse("{\"model\":\"gpt-4o\",\"provider\":{\"type\":\"openai\",\"wireApi\":\"completions\",\"apiKey\":\"test-only\"}}")
         let opening = TestLiveness.RunDedicated[SessionScope](() -> engine.OpenSession(CancellationToken.None,
@@ -193,8 +197,7 @@ public class SessionKernelTests {
 
     @Fact
     public async func HostCannotEmitASecondRootStart() Task {
-        let process = ProcessScope(HostScopeFixture.CreateRegistry(RuntimeCore.CreateStandaloneHostProtocolEngine()))
-        await using let engine = process.OpenEngine(LaunchConfiguration())
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
         await using let session = engine.OpenSession(CancellationToken.None, publicId: "start-once")
         let core = session.Route!!.Events
         let original = Assert.Single(core.Tail(2))
@@ -243,8 +246,7 @@ public class SessionKernelTests {
         let credentials = typeof(ProviderConfiguration).GetFields(fields)
             .Where(field -> field.FieldType == marker || field.FieldType.GetElementType() == marker).ToArray()
         Assert.NotEmpty(credentials)
-        let process = ProcessScope(HostScopeFixture.CreateRegistry())
-        using let engine = process.OpenEngine(LaunchConfiguration())
+        using let engine = OpenTestEngine()
         let options = JsonElement.Parse("{\"model\":\"gpt-4o\",\"provider\":{\"type\":\"openai\",\"wireApi\":\"completions\",\"apiKey\":\"test-only\",\"headers\":{\"X-Private\":\"test-header\"}}}")
         using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options)
         let configuration = session.Route!!.Model.Providers.Resolve(ProviderKey("openai", ProviderKind.OpenAi)).Configuration
@@ -260,8 +262,7 @@ public class SessionKernelTests {
 
     @Fact
     public func UninstalledSessionServiceIsCompiledOut() {
-        let process = ProcessScope(HostScopeFixture.CreateRegistry())
-        using let engine = process.OpenEngine(LaunchConfiguration())
+        using let engine = OpenTestEngine()
         using let session = engine.OpenSession(CancellationToken.None)
         let slots = session.Route!!.Services.Slots
         let key = ScopeKey[object]("test service")
@@ -305,8 +306,7 @@ public class SessionKernelTests {
 
     @Fact
     public async func RoutingRefusesReuseUntilTeardownAndFencesStaleActions() Task {
-        let process = ProcessScope(HostScopeFixture.CreateRegistry())
-        await using let engine = process.OpenEngine(LaunchConfiguration())
+        await using let engine = OpenTestEngine()
         let routes = engine.Routes
         let first = engine.OpenSession(CancellationToken.None, publicId: "Public", nativeId: "native", allowNativeAlias: true)
         let original = first.Route!!.Key
@@ -357,8 +357,7 @@ public class SessionKernelTests {
     public async func CancelDuringStartStagingDoesNotActivateOrPublish() Task {
         let host = GatedConstructionHost(false)
         let clock = CancelOnOpenClock()
-        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
-        await using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        await using let engine = OpenTestEngine(host, clock)
         using let releaseOnExit = host
         using let caller = CancellationTokenSource()
         let opening = TestLiveness.RunDedicated[SessionScope](() -> engine.OpenSession(caller.Token,
@@ -390,8 +389,7 @@ public class SessionKernelTests {
     @InlineData(true)
     public func CanceledOpenDoesNotReserveEitherId(preCanceled bool) {
         let clock = CancelOnOpenClock()
-        let process = ProcessScope(HostScopeFixture.CreateRegistry())
-        using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        using let engine = OpenTestEngine(clock: clock)
         using let caller = CancellationTokenSource()
         if preCanceled { caller.Cancel() } else { clock.Caller = caller }
 
@@ -407,8 +405,7 @@ public class SessionKernelTests {
 
     @Fact
     public async func RetirementRefusesReferencesAndAdmissionsWithoutSealing() Task {
-        let process = ProcessScope(HostScopeFixture.CreateRegistry())
-        await using let engine = process.OpenEngine(LaunchConfiguration())
+        await using let engine = OpenTestEngine()
         await using let session = engine.OpenSession(CancellationToken.None)
         let routes = engine.Routes
         let key = session.Route!!.Key
@@ -432,8 +429,7 @@ public class SessionKernelTests {
     @Fact
     public async func SessionWriteReentryFailsAtOnceAndAnotherFlowTimesOutAtThirtySeconds() Task {
         let clock = ManualTimeProvider()
-        let process = ProcessScope(HostScopeFixture.CreateRegistry())
-        await using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        await using let engine = OpenTestEngine(clock: clock)
         await using let session = engine.OpenSession(CancellationToken.None)
         let rw = session.StateLock
         let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)

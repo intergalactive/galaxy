@@ -49,6 +49,8 @@ topology, and mechanically validate spike verdicts and result artifacts.
      via `Utf8JsonWriter`) to print the embedded identity and exit `0`.
 
 3. **Eight-Target Unsigned Matrix CI (`.github/workflows/ci.yml`) and Runner Record (`ci/runners.md`):**
+   - **2026-12-23:** [ADR-0114](0114-pr-rid-selection.md) keeps the eight-target
+     catalog and full-run requirements but selects PR legs by risk.
    - Build, test (on native legs), and publish `galaxy-runtime`, `galaxy`, and
      `IdentityProbe` in both `aot` (`PublishAot=true`) and `r2r`
      (`SelfContained=true`, `PublishReadyToRun=true`, single-file) forms for

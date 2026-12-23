@@ -402,14 +402,31 @@ public class SpikeCheckTests {
         let benchErrors = WorkflowMatrixValidator.ValidateFile(Path.Combine(root, ".github", "workflows", "benchmark-matrix.yml"), runners)
         Assert.True(benchErrors.Length == 0, string.Join("\n", benchErrors))
 
-        let driftedYaml = File.ReadAllText(ciPath).Replace("runner: windows-2025", "runner: windows-2022")
-        let driftErrors = WorkflowMatrixValidator.ValidateYaml(driftedYaml, "drifted-ci.yml", runners)
+        let ciContent = File.ReadAllText(ciPath).Replace("\r\n", "\n")
+        let driftedYaml = ciContent.Replace("runner: windows-2025", "runner: windows-2022")
+        let driftErrors = WorkflowMatrixValidator.ValidateYaml(driftedYaml, ciPath, runners)
         Assert.Contains(driftErrors, e -> e.Contains("win-x64", StringComparison.Ordinal) && e.Contains("windows-2022", StringComparison.Ordinal))
 
         let matrixRunnerExpr = "$" + "{{ matrix.runner }}"
-        let hardcodedRunsOn = File.ReadAllText(ciPath).Replace("runs-on: $matrixRunnerExpr", "runs-on: ubuntu-24.04")
-        let runsOnErrors = WorkflowMatrixValidator.ValidateYaml(hardcodedRunsOn, "hardcoded-ci.yml", runners)
+        let calleeRunnerExpr = "$" + "{{ fromJSON(inputs.target).runner }}"
+        let targetContent = File.ReadAllText(Path.Combine(Path.GetDirectoryName(ciPath)!!, "ci-target.yml")).Replace("\r\n", "\n")
+        using let workflows = TestTempDirectory("product-matrix")
+        let callerPath = workflows.ChildPath("ci.yml")
+        let calleePath = workflows.ChildPath("ci-target.yml")
+        let hardcodedRunsOn = targetContent.Replace("runs-on: $calleeRunnerExpr", "runs-on: ubuntu-24.04")
+        File.WriteAllText(calleePath, hardcodedRunsOn)
+        let runsOnErrors = WorkflowMatrixValidator.ValidateYaml(ciContent, callerPath, runners)
         Assert.Contains(runsOnErrors, e -> e.Contains("runs-on", StringComparison.Ordinal) && e.Contains("ubuntu-24.04", StringComparison.Ordinal))
+
+        let enabledExpr = "$" + "{{ inputs.enabled }}"
+        File.WriteAllText(calleePath, targetContent.Replace("if: $enabledExpr", "if: true"))
+        let ungatedErrors = WorkflowMatrixValidator.ValidateYaml(ciContent, callerPath, runners)
+        Assert.Contains(ungatedErrors, e -> e.Contains("before runner allocation", StringComparison.Ordinal))
+
+        let removedRow = ciContent.Substring(0, ciContent.IndexOf("          - rid: win-arm64", StringComparison.Ordinal)) +
+            ciContent.Substring(ciContent.IndexOf("    uses: ./.github/workflows/ci-target.yml", StringComparison.Ordinal))
+        let missingErrors = WorkflowMatrixValidator.ValidateYaml(removedRow, ciPath, runners)
+        Assert.Contains(missingErrors, e -> e.Contains("missing matrix target RID 'win-arm64'", StringComparison.Ordinal))
 
         let driftedContainer = File.ReadAllText(spikePath).Replace("container_image: alpine:3.21", "container_image: alpine:3.20")
         let containerErrors = WorkflowMatrixValidator.ValidateYaml(driftedContainer, spikePath, runners)
@@ -417,20 +434,19 @@ public class SpikeCheckTests {
 
         // A fixed docker image must fail even with a valid CONTAINER_IMAGE binding.
         let containerVarRef = "\"$" + "CONTAINER_IMAGE\""
-        let ciContent = File.ReadAllText(ciPath).Replace("\r\n", "\n")
-
-        let hardcodedCiDocker = ciContent.Replace("$containerVarRef sh -euxc", "alpine:3.21 sh -euxc")
-        let hardcodedCiErrors = WorkflowMatrixValidator.ValidateYaml(hardcodedCiDocker, "hardcoded-docker-ci.yml", runners)
+        let hardcodedCiDocker = targetContent.Replace("$containerVarRef sh -euxc", "alpine:3.21 sh -euxc")
+        File.WriteAllText(calleePath, hardcodedCiDocker)
+        let hardcodedCiErrors = WorkflowMatrixValidator.ValidateYaml(ciContent, callerPath, runners)
         Assert.Contains(hardcodedCiErrors, e -> e.Contains("alpine:3.21", StringComparison.Ordinal) && e.Contains("docker", StringComparison.OrdinalIgnoreCase))
 
         // Extra matrix axis under strategy.matrix (anything other than 'include') must fail.
         let extraAxisCi = ciContent.Replace("      matrix:\n        include:", "      matrix:\n        flavor: [a, b]\n        include:")
-        let extraAxisErrors = WorkflowMatrixValidator.ValidateYaml(extraAxisCi, "extra-axis-ci.yml", runners)
+        let extraAxisErrors = WorkflowMatrixValidator.ValidateYaml(extraAxisCi, ciPath, runners)
         Assert.Contains(extraAxisErrors, e -> e.Contains("unsupported matrix key 'flavor'", StringComparison.Ordinal))
 
         // Quoted boolean for alpine (e.g. alpine: "false") must fail because GitHub Actions treats nonempty strings as truthy.
         let quotedAlpineCi = ciContent.Replace("alpine: false", "alpine: \"false\"")
-        let quotedAlpineErrors = WorkflowMatrixValidator.ValidateYaml(quotedAlpineCi, "quoted-alpine-ci.yml", runners)
+        let quotedAlpineErrors = WorkflowMatrixValidator.ValidateYaml(quotedAlpineCi, ciPath, runners)
         Assert.Contains(quotedAlpineErrors, e -> e.Contains("unquoted YAML boolean", StringComparison.Ordinal))
 
         // Mismatched os_family (e.g. win-arm64 using os_family: linux) must fail.
@@ -438,32 +454,36 @@ public class SpikeCheckTests {
             "- rid: win-arm64\n            os_family: windows",
             "- rid: win-arm64\n            os_family: linux"
         )
-        let osFamilyErrors = WorkflowMatrixValidator.ValidateYaml(badOsFamilyCi, "bad-osfamily-ci.yml", runners)
+        let osFamilyErrors = WorkflowMatrixValidator.ValidateYaml(badOsFamilyCi, ciPath, runners)
         Assert.Contains(osFamilyErrors, e -> e.Contains("win-arm64", StringComparison.Ordinal) && e.Contains("os_family", StringComparison.Ordinal))
 
         // Single-quoted shell variable '$CONTAINER_IMAGE' does not expand in bash and must fail.
         let singleQuotedVarRef = "'$" + "CONTAINER_IMAGE'"
-        let singleQuotedCi = ciContent.Replace("$containerVarRef sh -euxc", "$singleQuotedVarRef sh -euxc")
-        let singleQuotedErrors = WorkflowMatrixValidator.ValidateYaml(singleQuotedCi, "single-quoted-ci.yml", runners)
+        let singleQuotedCi = targetContent.Replace("$containerVarRef sh -euxc", "$singleQuotedVarRef sh -euxc")
+        File.WriteAllText(calleePath, singleQuotedCi)
+        let singleQuotedErrors = WorkflowMatrixValidator.ValidateYaml(ciContent, callerPath, runners)
         Assert.Contains(singleQuotedErrors, e -> e.Contains("docker", StringComparison.OrdinalIgnoreCase))
 
         // Commented-out '# docker run "$CONTAINER_IMAGE"' must not satisfy the container image check.
-        let commentedDockerCi = ciContent.Replace("docker run --rm \\", "# docker run --rm \\")
-        let commentedDockerErrors = WorkflowMatrixValidator.ValidateYaml(commentedDockerCi, "commented-docker-ci.yml", runners)
+        let commentedDockerCi = targetContent.Replace("docker run --rm \\", "# docker run --rm \\")
+        File.WriteAllText(calleePath, commentedDockerCi)
+        let commentedDockerErrors = WorkflowMatrixValidator.ValidateYaml(ciContent, callerPath, runners)
         Assert.Contains(commentedDockerErrors, e -> e.Contains("no 'docker run' invocation", StringComparison.Ordinal))
 
         // Step-level env overriding a job-level matrix binding with a fixed image must fail.
         let matrixContainerExpr = "$" + "{{ matrix.container_image }}"
-        let jobEnvWithStepOverride = ciContent
+        let calleeContainerExpr = "$" + "{{ fromJSON(inputs.target).container_image }}"
+        let jobEnvWithStepOverride = targetContent
             .Replace(
-                "    runs-on: $matrixRunnerExpr\n    env:",
-                "    runs-on: $matrixRunnerExpr\n    env:\n      CONTAINER_IMAGE: $matrixContainerExpr"
+                "    env:\n      CI_JOB_TIMEOUT_MINUTES:",
+                "    env:\n      CONTAINER_IMAGE: $calleeContainerExpr\n      CI_JOB_TIMEOUT_MINUTES:"
             )
             .Replace(
-                "          CONTAINER_IMAGE: $matrixContainerExpr",
+                "          CONTAINER_IMAGE: $calleeContainerExpr",
                 "          CONTAINER_IMAGE: alpine:3.21"
             )
-        let overrideErrors = WorkflowMatrixValidator.ValidateYaml(jobEnvWithStepOverride, "override-env-ci.yml", runners)
+        File.WriteAllText(calleePath, jobEnvWithStepOverride)
+        let overrideErrors = WorkflowMatrixValidator.ValidateYaml(ciContent, callerPath, runners)
         Assert.Contains(overrideErrors, e -> e.Contains("docker", StringComparison.OrdinalIgnoreCase))
 
         // Step-level env placed AFTER run: must still be parsed and accepted.
@@ -534,7 +554,7 @@ public class SpikeCheckTests {
 
         // Inline YAML comment on 'include:' must still parse cleanly.
         let commentedIncludeYaml = ciContent.Replace("        include:", "        include: # matrix targets")
-        let commentedIncludeErrors = WorkflowMatrixValidator.ValidateYaml(commentedIncludeYaml, "commented-include-ci.yml", runners)
+        let commentedIncludeErrors = WorkflowMatrixValidator.ValidateYaml(commentedIncludeYaml, ciPath, runners)
         Assert.True(commentedIncludeErrors.Length == 0, string.Join("\n", commentedIncludeErrors))
 
         // Bare GitHub expression '${{ matrix.container_image }}' with internal spaces must stay a single token and pass.

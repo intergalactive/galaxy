@@ -7,7 +7,9 @@ on:
     tags:
       - "v*"
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -28,6 +30,7 @@ env:
   DOTNET_NOLOGO: "true"
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
   MSBUILDDISABLENODEREUSE: "1"
+  PRODUCT_RIDS: '["linux-x64","linux-arm64","linux-musl-x64","linux-musl-arm64","osx-x64","osx-arm64","win-x64","win-arm64"]'
 
 jobs:
   changes:
@@ -35,10 +38,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      # Only PRs can opt out of the product matrix. Missing diffs fail open to checks.
-      run_product_matrix: ${{ github.event_name == 'pull_request' && steps.diff.outcome == 'success' && steps.diff.outputs.run_product_matrix || 'true' }}
-      run_publish: ${{ github.event_name == 'pull_request' && steps.diff.outcome == 'success' && steps.diff.outputs.run_publish || 'true' }}
-      run_wire: ${{ inputs.full && 'true' || ((github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && (steps.diff.outcome == 'success' && steps.diff.outputs.run_wire || 'true') || 'false') }}
+      # Only a verified base plan can opt out of checks.
+      run_product_matrix: ${{ steps.plan.outputs.docs_only == 'true' && 'false' || 'true' }}
+      run_publish: ${{ steps.plan.outputs.run_publish || 'true' }}
+      run_wire: ${{ (inputs.full || github.event_name == 'merge_group') && 'true' || github.event_name == 'pull_request' && (steps.plan.outputs.run_wire || 'true') || (github.event_name == 'push' && github.ref == 'refs/heads/main') && (steps.push_diff.outcome == 'success' && steps.push_diff.outputs.run_wire || 'true') || 'false' }}
+      selected_rids: ${{ steps.plan.outputs.selected_rids }}
+      plan_base_sha: ${{ steps.plan.outputs.plan_base_sha }}
+      docs_only: ${{ steps.plan.outputs.docs_only }}
     steps:
       - name: Fetch history for change classification
         id: checkout
@@ -49,31 +55,71 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Classify changed paths
-        id: diff
-        if: ${{ steps.checkout.outcome == 'success' }}
+      - name: Classify PR paths with base policy
+        id: pr_plan
+        if: ${{ github.event_name == 'pull_request' && steps.checkout.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          policy="$GITHUB_WORKSPACE/.ci-base-policy"
+          git -c core.hooksPath=/dev/null worktree add --quiet --detach "$policy" "$BASE_SHA"
+          test "$(git -C "$policy" rev-parse HEAD)" = "$BASE_SHA"
+          export MERGE_BASE
+          MERGE_BASE=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+          # Disabling rename detection includes both old and new names.
+          git diff --name-only -z --no-renames "$MERGE_BASE" "$HEAD_SHA" -- |
+            python3 -EsB "$policy/ci/classify_changes.py" --pr-plan
+
+      - name: Accept base RID plan
+        id: plan
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          PLAN_OUTCOME: ${{ steps.pr_plan.outcome }}
+          PLAN_BASE_SHA: ${{ steps.pr_plan.outputs.plan_base_sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RID_PLAN: ${{ steps.pr_plan.outputs.selected_rids }}
+          DOCS_ONLY: ${{ steps.pr_plan.outputs.docs_only }}
+          RUN_PUBLISH: ${{ steps.pr_plan.outputs.run_publish }}
+          RUN_WIRE: ${{ steps.pr_plan.outputs.run_wire }}
+        run: |
+          if [[ "$PLAN_OUTCOME" == success && "$PLAN_BASE_SHA" =~ ^[0-9a-f]{40}$ && "$PLAN_BASE_SHA" == "$BASE_SHA" ]] &&
+             RID_PLAN=$(jq -ces --argjson full "$PRODUCT_RIDS" '
+               select(length == 1) | .[0] | select(type == "array") |
+               select((unique | length) == length and (. - $full | length) == 0) |
+               select(length == 0 or (["linux-x64","linux-musl-arm64","win-x64"] - . | length) == 0)
+             ' <<< "$RID_PLAN") &&
+             { [[ "$RID_PLAN" == '[]' && "$DOCS_ONLY" == true ]] ||
+               [[ "$RID_PLAN" != '[]' && "$DOCS_ONLY" == false ]]; }; then
+            {
+              echo "plan_base_sha=$PLAN_BASE_SHA"
+              echo "selected_rids=$RID_PLAN"
+              echo "docs_only=$DOCS_ONLY"
+              echo "run_publish=$RUN_PUBLISH"
+              echo "run_wire=$RUN_WIRE"
+            } >> "$GITHUB_OUTPUT"
+            echo "PR RID plan from base \`$PLAN_BASE_SHA\`: \`$RID_PLAN\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No verified RID plan from base \`$BASE_SHA\`; running the full matrix." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Classify main push paths for Wire
+        id: push_diff
+        if: ${{ github.event_name == 'push' && steps.checkout.outcome == 'success' }}
         continue-on-error: true
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
         run: python3 ci/classify_changes.py
 
   build-and-test:
-    name: ${{ matrix.rid }} (${{ matrix.runner_mode }})
+    name: Build and test ${{ matrix.rid }}
     needs: changes
     if: ${{ needs.changes.outputs.run_product_matrix == 'true' && (github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/')) }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ matrix.rid == 'osx-x64' && 55 || 30 }}
-    env:
-      CI_JOB_TIMEOUT_MINUTES: ${{ matrix.rid == 'osx-x64' && 55 || 30 }}
-      PRODUCT_CONTAINER: galaxy-product-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.rid }}
-      # Product packages use a representative per OS/libc family on PRs.
-      # The separate full-trim probe keeps its existing RID coverage.
-      RUN_PUBLISH: ${{ needs.changes.outputs.run_publish == 'true' && (github.event_name != 'pull_request' || matrix.pr_publish == true) }}
-      RUN_CONNECTION_TOKEN_PROBE: ${{ needs.changes.outputs.run_publish == 'true' }}
-      GALAXY_CONCURRENCY_STRESS: ${{ contains(fromJSON('["linux-x64","osx-arm64","win-x64"]'), matrix.rid) && '1' || '0' }}
-      GALAXY_P01_JUNIT_PATH: ${{ contains(fromJSON('["linux-x64","osx-arm64","win-x64"]'), matrix.rid) && 'artifacts/checkpoint-p01/selftest.xml' || '' }}
-      GALAXY_P02_WIRE_JUNIT_PATH: artifacts/checkpoint-p02/wire.xml
     strategy:
       fail-fast: false
       matrix:
@@ -131,248 +177,12 @@ jobs:
             alpine: false
             container_image: ""
 
-    steps:
-      - name: Set advisory startup probe cutoff
-        if: ${{ github.event_name == 'pull_request' }}
-        continue-on-error: true
-        timeout-minutes: 1
-        shell: bash
-        run: |
-          echo "STARTUP_PROBE_CUTOFF=$(( $(date +%s) + (CI_JOB_TIMEOUT_MINUTES - 7) * 60 ))" >> "$GITHUB_ENV"
-
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup .NET 11.0.101
-        if: ${{ !matrix.alpine }}
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: "11.0.101"
-
-      - name: Install Linux NativeAOT prerequisites
-        if: ${{ matrix.os_family == 'linux' }}
-        shell: bash
-        run: |
-          # Only Ubuntu packages are needed; the runner's Microsoft feed can return 403.
-          for source in /etc/apt/sources.list.d/*.{list,sources}; do
-            if [[ -f "$source" ]] && grep -Eq '^[^#]*https?://packages\.microsoft\.com([/:[:space:]]|$)' "$source"; then
-              sudo rm -f -- "$source"
-            fi
-          done
-          sudo apt-get update
-          sudo apt-get install -y clang zlib1g-dev
-
-      - name: Build, test, and optionally publish and verify (Unix native host)
-        if: ${{ !matrix.alpine && matrix.os_family != 'windows' }}
-        shell: bash
-        env:
-          TARGET_RID: ${{ matrix.rid }}
-          RUNNER_MODE: ${{ matrix.runner_mode }}
-          EXPECTED_SHA: ${{ github.sha }}
-          CI_RUN_ID: ${{ github.run_id }}
-        run: bash ci/publish-and-verify.sh
-
-      - name: Build, test, and optionally publish and verify (Alpine musl container)
-        if: ${{ matrix.alpine }}
-        shell: bash
-        env:
-          TARGET_RID: ${{ matrix.rid }}
-          RUNNER_MODE: ${{ matrix.runner_mode }}
-          CONTAINER_IMAGE: ${{ matrix.container_image }}
-          EXPECTED_SHA: ${{ github.sha }}
-          CI_RUN_ID: ${{ github.run_id }}
-        run: |
-          HOST_UID="$(id -u)"
-          HOST_GID="$(id -g)"
-          # Keep the provisioned SDK available after required uploads.
-          docker run --rm \
-            --detach --name "$PRODUCT_CONTAINER" \
-            -v "$PWD:/work" \
-            -w /work \
-            -e CI=true \
-            -e GITHUB_ACTIONS=true \
-            -e GITHUB_SHA="$EXPECTED_SHA" \
-            -e GITHUB_RUN_ID="$CI_RUN_ID" \
-            -e TARGET_RID="$TARGET_RID" \
-            -e RUNNER_MODE="$RUNNER_MODE" \
-            -e RUN_PUBLISH \
-            -e RUN_CONNECTION_TOKEN_PROBE \
-            -e GALAXY_P02_WIRE_JUNIT_PATH \
-            -e EXPECTED_SHA="$EXPECTED_SHA" \
-            -e CI_RUN_ID="$CI_RUN_ID" \
-            -e DOTNET_CLI_TELEMETRY_OPTOUT=1 \
-            -e DOTNET_NOLOGO=true \
-            -e DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
-            -e MSBUILDDISABLENODEREUSE=1 \
-            -e HOST_UID="$HOST_UID" \
-            -e HOST_GID="$HOST_GID" \
-            "$CONTAINER_IMAGE" sh -euxc 'exec tail -f /dev/null'
-          docker exec "$PRODUCT_CONTAINER" sh -euxc '
-              apk add --no-cache bash curl git jq clang lld build-base zlib-dev openssl-dev icu-libs krb5-libs libgcc libintl libssl3 libstdc++ zlib
-              git config --global --add safe.directory /work
-              curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --version 11.0.101 --install-dir /usr/local/dotnet
-              export DOTNET_ROOT=/usr/local/dotnet
-              export PATH="/usr/local/dotnet:$PATH"
-              dotnet --info
-              rc=0
-              bash ci/publish-and-verify.sh || rc=$?
-              chown -R "$HOST_UID:$HOST_GID" artifacts test out 2>/dev/null || true
-              exit "$rc"
-            '
-
-      - name: Build, test, and optionally publish and verify (Windows)
-        if: ${{ matrix.os_family == 'windows' }}
-        shell: pwsh
-        env:
-          TARGET_RID: ${{ matrix.rid }}
-          RUNNER_MODE: ${{ matrix.runner_mode }}
-          EXPECTED_SHA: ${{ github.sha }}
-          CI_RUN_ID: ${{ github.run_id }}
-        run: ./ci/publish-and-verify.ps1
-
-      - name: Upload P01 JUnit report
-        if: ${{ env.GALAXY_P01_JUNIT_PATH != '' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: checkpoint-p01-${{ matrix.rid }}
-          path: ${{ env.GALAXY_P01_JUNIT_PATH }}
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 14
-
-      - name: Collect checkpoint-p02 from existing test results
-        shell: bash
-        env:
-          RID: ${{ matrix.rid }}
-          PYTHON: ${{ runner.os == 'Windows' && 'python' || 'python3' }}
-        run: |
-          "$PYTHON" ci/checkpoint_p02.py collect "artifacts/trx/$RID" "$RID" artifacts/checkpoint-p02/checkpoint.xml
-
-      - name: Upload P02 JUnit report
-        uses: actions/upload-artifact@v4
-        with:
-          name: checkpoint-p02-${{ matrix.rid }}
-          path: |
-            artifacts/checkpoint-p02/checkpoint.xml
-            artifacts/checkpoint-p02/wire.xml
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 14
-
-      - name: Pack the existing Linux wire executables
-        if: ${{ matrix.rid == 'linux-x64' && needs.changes.outputs.run_wire == 'true' }}
-        run: |
-          tar -czf artifacts/wire-tools.tar.gz \
-            conformance/{runner,selftest,peer}/bin/Release/net11.0
-
-      - name: Upload wire executables
-        if: ${{ matrix.rid == 'linux-x64' && needs.changes.outputs.run_wire == 'true' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: wire-tools
-          path: artifacts/wire-tools.tar.gz
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 14
-
-      - name: Compile spike projects (compile only)
-        if: ${{ matrix.rid == 'linux-x64' }}
-        shell: bash
-        run: bash ci/build-spikes.sh
-
-      - name: Upload TRX and test hang diagnostics
-        if: ${{ always() && matrix.runner_mode == 'native' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: trx-${{ matrix.rid }}
-          path: |
-            artifacts/trx/${{ matrix.rid }}/*.trx
-            artifacts/trx/${{ matrix.rid }}/*Sequence_*.xml
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 14
-
-      - name: Upload published executables (Unix tar.gz preserving +x mode)
-        if: ${{ env.RUN_PUBLISH == 'true' && matrix.os_family != 'windows' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: bin-${{ matrix.rid }}
-          path: artifacts/bin/${{ matrix.rid }}/*.tar.gz
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 14
-
-      - name: Upload published executables (Windows)
-        if: ${{ env.RUN_PUBLISH == 'true' && matrix.os_family == 'windows' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: bin-${{ matrix.rid }}
-          path: artifacts/bin/${{ matrix.rid }}
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 14
-
-      - name: Check that the advisory probe fits in the remaining job time
-        id: startup-budget
-        if: ${{ github.event_name == 'pull_request' }}
-        continue-on-error: true
-        timeout-minutes: 1
-        shell: bash
-        run: |
-          cutoff="${STARTUP_PROBE_CUTOFF:-0}"
-          if [[ "$cutoff" =~ ^[0-9]+$ ]] && (( $(date +%s) < cutoff )); then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Skipping the advisory startup probe to preserve the product job deadline."
-          fi
-
-      - name: Measure SDK startup from existing Release outputs (native host)
-        if: ${{ steps.startup-budget.outputs.available == 'true' && !matrix.alpine }}
-        continue-on-error: true
-        timeout-minutes: 3
-        shell: bash
-        run: |
-          python=python3
-          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
-          "$python" ci/startup-probe-deadline.py "${{ matrix.rid }}" "${{ matrix.runner }}"
-
-      - name: Measure SDK startup from existing Release outputs (Alpine)
-        if: ${{ steps.startup-budget.outputs.available == 'true' && matrix.alpine }}
-        continue-on-error: true
-        timeout-minutes: 3
-        shell: bash
-        run: |
-          mkdir -p artifacts/startup
-          docker exec -e STARTUP_PROBE_CUTOFF="${STARTUP_PROBE_CUTOFF:-0}" "$PRODUCT_CONTAINER" sh -ec '
-            export DOTNET_ROOT=/usr/local/dotnet
-            export PATH="$DOTNET_ROOT:$PATH"
-            exec timeout -k 5 90 bash ci/report-startup.sh "$@"
-          ' sh "${{ matrix.rid }}" "${{ matrix.runner }}"
-
-      - name: Remove Alpine build container
-        if: ${{ always() && matrix.alpine }}
-        continue-on-error: true
-        timeout-minutes: 1
-        shell: bash
-        run: timeout -k 2 10 docker rm -f "$PRODUCT_CONTAINER" || true
-
-      - name: Publish advisory startup summary
-        if: ${{ github.event_name == 'pull_request' && hashFiles('artifacts/startup/summary.md') != '' }}
-        continue-on-error: true
-        timeout-minutes: 1
-        shell: bash
-        run: cat artifacts/startup/summary.md >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload advisory startup report
-        if: ${{ github.event_name == 'pull_request' && hashFiles('artifacts/startup/report.json') != '' }}
-        continue-on-error: true
-        timeout-minutes: 1
-        uses: actions/upload-artifact@v4
-        with:
-          name: startup-probe-${{ matrix.rid }}
-          path: artifacts/startup/report.json
-          if-no-files-found: ignore
-          retention-days: 14
+    uses: ./.github/workflows/ci-target.yml
+    with:
+      enabled: ${{ needs.changes.outputs.selected_rids == '' || contains(fromJSON(needs.changes.outputs.selected_rids || '[]'), matrix.rid) }}
+      target: ${{ toJSON(matrix) }}
+      run_publish: ${{ needs.changes.outputs.run_publish == 'true' }}
+      run_wire: ${{ needs.changes.outputs.run_wire == 'true' }}
 
   os-coverage:
     name: OS coverage
@@ -395,10 +205,22 @@ jobs:
           pattern: trx-*
           path: trx-results
 
-      - name: Verify every OS-gated test executed on at least one leg
+      - name: Verify OS-gated tests for the selected families
         shell: bash
+        env:
+          SELECTED_RIDS: ${{ needs.changes.outputs.selected_rids }}
         run: |
-          dotnet run --project tools/Galaxy.OsCoverage/Galaxy.OsCoverage.gsproj -c Release -- --trx-dir trx-results
+          absent=$(jq -rn --argjson selected "${SELECTED_RIDS:-$PRODUCT_RIDS}" '
+            {"linux":"linux-", "macos":"osx-", "windows":"win-"}
+            | to_entries[]
+            | .value as $prefix | select(all($selected[]; startswith($prefix) | not))
+            | .key
+          ')
+          args=(--trx-dir trx-results)
+          while read -r family; do
+            if [[ -n "$family" ]]; then args+=(--defer-os "$family"); fi
+          done <<< "$absent"
+          dotnet run --project tools/Galaxy.OsCoverage/Galaxy.OsCoverage.gsproj -c Release -- "${args[@]}"
 
   spikecheck:
     name: Runner and verdict checks
@@ -426,10 +248,16 @@ jobs:
       - name: Require P00 verdict inventory, target coverage, and blockers
         run: dotnet run --project tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj -c Release --no-build -- --p00-exit --repo-root .
 
+      - name: Test CI change classification and checkpoint verification
+        run: |
+          python3 -m unittest discover -s ci -p test_classify_changes.py
+          python3 -m unittest discover -s ci -p test_checkpoint_p02.py
+          python3 -m unittest discover -s ci -p test_schema_gates.py
+
   wire:
     name: Wire conformance
     needs: [changes, build-and-test]
-    if: ${{ needs.changes.outputs.run_wire == 'true' }}
+    if: ${{ github.event_name == 'merge_group' || needs.changes.outputs.run_wire == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -478,6 +306,11 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    env:
+      SELECTED_RIDS: ${{ needs.changes.outputs.selected_rids }}
     steps:
       - name: Checkout checkpoint verifier
         if: ${{ needs.changes.outputs.run_product_matrix == 'true' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) }}
@@ -496,6 +329,9 @@ jobs:
           SCHEMA_CHECKPOINT_VERIFIED: ${{ needs.schema-gates.outputs.checkpoint_verified }}
           RUN_PRODUCT_MATRIX: ${{ needs.changes.outputs.run_product_matrix }}
           RUN_WIRE: ${{ needs.changes.outputs.run_wire }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          PLAN_BASE_SHA: ${{ needs.changes.outputs.plan_base_sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           RELEASE_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
         run: |
           {
@@ -514,12 +350,25 @@ jobs:
             fi
           }
           require 'Change classification' "$CHANGES_RESULT" success
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -n "$SELECTED_RIDS" ]; then
+            [[ "$PLAN_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+            require 'PR plan base' "$PLAN_BASE_SHA" "$PR_BASE_SHA"
+          fi
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$SELECTED_RIDS" = '[]' ]; then
+            require 'Base plan marked docs-only' "$DOCS_ONLY" true
+            require 'Product selection' "$RUN_PRODUCT_MATRIX" false
+          else
+            require 'Product selection' "$RUN_PRODUCT_MATRIX" true
+          fi
           if [ "$RELEASE_TAG" = true ]; then
             require 'Runner and verdict checks' "$VERDICTS_RESULT" skipped
           else
             require 'Runner and verdict checks' "$VERDICTS_RESULT" success
           fi
-          if [ "$RUN_WIRE" = true ]; then
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            require 'Merge queue Wire selection' "$RUN_WIRE" true
+            require 'Wire conformance' "$WIRE_RESULT" success
+          elif [ "$RUN_WIRE" = true ]; then
             require 'Wire conformance' "$WIRE_RESULT" success
           else
             require 'Wire conformance' "$WIRE_RESULT" skipped
@@ -540,20 +389,51 @@ jobs:
             fi
           fi
 
-      - name: Download the three OS reports
+      - name: Require each expected RID job to succeed
+        id: rid_jobs
+        if: ${{ needs.changes.outputs.run_product_matrix == 'true' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          expected="$PRODUCT_RIDS"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && -n "$SELECTED_RIDS" ]]; then
+            expected="$SELECTED_RIDS"
+          fi
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | {name, conclusion}' |
+            jq -ers --argjson expected "$expected" '
+              . as $jobs
+              | $expected[] as $rid
+              | "Build and test \($rid) / \($rid) (native)" as $name
+              | [$jobs[] | select(.name == $name or (.name | endswith(" / " + $name)))] as $matches
+              | if ($matches | length) != 1 then
+                  error("\($rid): expected one product job in this attempt; to retry, use Re-run all jobs")
+                elif $matches[0].conclusion != "success" then
+                  error("\($rid): expected success, got \($matches[0].conclusion)")
+                else "\($rid): product job succeeded" end
+            ' | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "expected_rids=$expected" >> "$GITHUB_OUTPUT"
+
+      - name: Download available P01 reports
         if: ${{ needs.changes.outputs.run_product_matrix == 'true' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) }}
         uses: actions/download-artifact@v4
         with:
           pattern: checkpoint-p01-*
           path: checkpoint-reports
 
-      - name: Require Linux, macOS, and Windows JUnit evidence
+      - name: Require selected P01 JUnit evidence
         if: ${{ needs.changes.outputs.run_product_matrix == 'true' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) }}
+        env:
+          EXPECTED_RIDS: ${{ steps.rid_jobs.outputs.expected_rids }}
         run: |
           python3 - <<'PY'
+          import json
+          import os
           from xml.etree import ElementTree
 
-          for rid in ("linux-x64", "osx-arm64", "win-x64"):
+          expected = json.loads(os.environ["EXPECTED_RIDS"])
+          for rid in (rid for rid in ("linux-x64", "osx-arm64", "win-x64") if rid in expected):
               report = ElementTree.parse(f"checkpoint-reports/checkpoint-p01-{rid}/selftest.xml").getroot()
               tests = len(report.findall(".//testcase"))
               if (report.get("name") != "conformance.selftest" or tests == 0
@@ -570,9 +450,13 @@ jobs:
           pattern: checkpoint-p02-*
           path: checkpoint-reports
 
-      - name: Require checkpoint-p02 on every product RID
+      - name: Require passing checkpoint-p02 evidence from every expected RID
         if: ${{ needs.changes.outputs.run_product_matrix == 'true' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) }}
+        env:
+          EXPECTED_RIDS: ${{ steps.rid_jobs.outputs.expected_rids }}
         run: |
-          python3 -m unittest discover -s ci -p test_checkpoint_p02.py
-          python3 ci/checkpoint_p02.py verify checkpoint-reports | tee -a "$GITHUB_STEP_SUMMARY"
+          expected=$(jq -er 'join(" ")' <<< "$EXPECTED_RIDS")
+          test -n "$expected"
+          read -ra rids <<< "$expected"
+          python3 ci/checkpoint_p02.py verify checkpoint-reports "${rids[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash

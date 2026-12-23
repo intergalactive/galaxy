@@ -5,10 +5,9 @@
 
 ## Context
 
-Agent-loop §9.1–§9.2 requires the tool phase to await a client answer without
-special handling in the turn loop. A session must retain open requests for
-listing and settle them once, even when answers race with abort or responder
-loss.
+The tool phase must await a client answer without special handling in the turn
+loop. A session must retain open requests for listing and settle them once,
+even when answers race with abort or responder loss.
 
 ## Decision
 
@@ -16,8 +15,9 @@ loss.
   and completed events, answer method and answer validator. `external_tool`
   uses `external_tool.requested`, `external_tool.completed` and
   `session.tools.handlePendingToolCall`.
-- `Open` allocates a UUID v4 and returns the request plan and one-shot response
-  together. The caller publishes the requested event, then awaits the response,
+- Every `Open` allocates a fresh UUID v4 and returns the plan
+  `{requestId, event: {type, data}}` with a one-shot response. The caller
+  publishes the requested event exactly once and attaches exactly one waiter,
   even if an answer arrived before it began waiting. The caller publishes the
   completion event from the response, which includes the original request ID.
   Listing takes a per-kind snapshot in insertion order. A linked list and an
@@ -29,18 +29,17 @@ loss.
   Continuations are asynchronous. Invalid answers leave the request pending;
   an explicitly null external-tool result is normalized to an empty string
   before settlement so the tool sees a success with no output. An unknown or
-  already-settled request maps to `{success:false}` under
-  protocol §8.2, not a second completion.
+  already-settled request maps to `{success:false}`, not a second completion.
 - No request timer is started. Explicit responder and connection loss cancel
   only matching requests, including broadcast tools that depend on the owning
   connection. Abort drains the selected kind with `Session aborted`; session
   close drains the entire store before it waits for owned tasks. The descendant
   cancellation hook takes an owner session ID from the caller without resolving
   the session tree itself.
-- Agent-loop §9.1 does not define when `reused` is true
+- A retry or re-request after resume is a new open, even for the same tool
+  call. It has a new ID, requested event, and waiter. An answer naming the
+  older ID cannot settle the new request
   ([intergalactive/galaxy#374](https://github.com/intergalactive/galaxy/issues/374)).
-  Every open gets a new ID: a caller cannot accidentally join another tool
-  invocation's response channel.
 
 ## Alternatives considered
 

@@ -37,7 +37,6 @@ public class PendingRequestStoreTests {
         using let store = PendingRequestStore()
         let request = store.Open(External, "tool-call", payload)
         let plan = request.Plan
-        Assert.False(plan.Reused)
         Assert.Equal(4, plan.RequestId.Version)
         Assert.Equal("external_tool.requested", plan.Event.Type)
         Assert.Equal(plan.RequestId, plan.Event.Data.GetProperty("requestId").GetGuid())
@@ -60,6 +59,39 @@ public class PendingRequestStoreTests {
         Assert.Equal("external_tool.completed", settled.Event.Type)
         Assert.Equal(plan.RequestId, settled.Event.Data.GetProperty("requestId").GetGuid())
         Assert.Empty(store.ListPending(External))
+    }
+
+    @Fact
+    public func OpensForTheSameToolCallHaveDistinctIdsAndRequestedEvents() {
+        using let store = PendingRequestStore()
+        let first = store.Open(External, "tool-call", payload)
+        let second = store.Open(External, "tool-call", payload)
+
+        Assert.NotEqual(first.Plan.RequestId, second.Plan.RequestId)
+        Assert.NotSame(first.Response, second.Response)
+        Assert.Equal(2, store.ListPending(External).Count)
+        for request in []PendingRequestOpening{first, second} {
+            Assert.Equal(4, request.Plan.RequestId.Version)
+            Assert.Equal("external_tool.requested", request.Plan.Event.Type)
+            Assert.Equal(request.Plan.RequestId, request.Plan.Event.Data.GetProperty("requestId").GetGuid())
+            Assert.Equal("tool-call", request.Plan.Event.Data.GetProperty("toolCallId").GetString())
+        }
+    }
+
+    @Fact
+    public async func LateAnswerForCancelledRequestDoesNotSettleReopenedRequest() Task {
+        using let store = PendingRequestStore()
+        let oldRequest = store.Open(External, "tool-call", payload)
+        let _ = store.DrainForAbort(External)
+        let newRequest = store.Open(External, "tool-call", payload)
+
+        Assert.Equal(PendingRequestAnswer.NotPending, store.TryAnswer(AnswerMethod, oldRequest.Plan.RequestId, answer))
+        Assert.False(newRequest.Response.IsCompleted)
+        Assert.Equal(newRequest.Plan.RequestId, Assert.Single(store.ListPending(External)).RequestId)
+
+        Assert.Equal(PendingRequestAnswer.Accepted, store.TryAnswer(AnswerMethod, newRequest.Plan.RequestId, answer))
+        let completion = await newRequest.Response.WaitAsync(TestLiveness.Watchdog)
+        Assert.Equal(newRequest.Plan.RequestId, completion.Event.Data.GetProperty("requestId").GetGuid())
     }
 
     @Fact

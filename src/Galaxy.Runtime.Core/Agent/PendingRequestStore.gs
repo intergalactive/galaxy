@@ -13,7 +13,7 @@ internal data class PendingRequestKind(Name string, RequestedEvent string, Compl
                                        AnswerMethod string, PrepareAnswer Func[JsonElement, JsonElement?])
 internal data class PendingRequestResponder(ConnectionId uint32, ResponderId string? = nil)
 internal data class PendingRequestEvent(Type string, Data JsonElement)
-internal data class PendingRequestPlan(RequestId Guid, Reused bool, Event PendingRequestEvent)
+internal data class PendingRequestPlan(RequestId Guid, Event PendingRequestEvent)
 internal data class PendingRequestOpening(Plan PendingRequestPlan, Response Task[PendingRequestCompletion])
 internal data class PendingRequestCompletion(Answer JsonElement?, CancellationReason string?, Event PendingRequestEvent)
 internal data class PendingRequestInfo(RequestId Guid, ToolCallId string?, Payload JsonElement, HasDirectResponder bool)
@@ -69,7 +69,7 @@ internal sealed class PendingRequestStore : IDisposable {
             let node = LinkedListNode[Entry](entry)
             state.Entries.Add(id, node)
             state.Order.AddLast(node)
-            return PendingRequestOpening(PendingRequestPlan(id, false, PendingRequestEvent(state.Kind.RequestedEvent, fields)),
+            return PendingRequestOpening(PendingRequestPlan(id, PendingRequestEvent(state.Kind.RequestedEvent, fields)),
                 entry.Response.Task)
         }
     }

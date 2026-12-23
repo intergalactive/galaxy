@@ -291,14 +291,17 @@ def nightly_history(repo, run, newer=False):
             return
 
 
-def last_executions(repo, run, jobs, legs):
-    executions = {leg: job for leg, job in jobs.items() if leg in legs and job["status"] == "completed"}
+def last_executions(repo, run, jobs, legs, conclusions=None):
+    def eligible(job):
+        return job["status"] == "completed" and (conclusions is None or job["conclusion"] in conclusions)
+
+    executions = {leg: job for leg, job in jobs.items() if leg in legs and eligible(job)}
     for attempt in range(run["run_attempt"] - 1, 0, -1):
         missing = legs - executions.keys()
         if not missing:
             break
         executions.update({leg: job for leg, job in attempt_jobs(repo, run, attempt).items()
-                           if leg in missing and job["status"] == "completed"})
+                           if leg in missing and eligible(job)})
     return executions
 
 
@@ -329,16 +332,22 @@ def nightly_evidence(repo, run, need_green, needs_previous):
 
 def newer_recoveries(repo, run, legs, flaky_legs):
     single, double, next_greens = {}, {}, {}
+    pending = set(legs)
     try:
         for candidate in nightly_history(repo, run, newer=True):
             jobs = (attempt_jobs(repo, candidate, candidate["run_attempt"])
-                    if candidate["status"] == "completed" and candidate["conclusion"] != "cancelled" else {})
-            greens = {leg: (candidate, jobs[leg]) for leg in legs if completed_green(jobs.get(leg))}
+                    if candidate["status"] in {"completed", "in_progress"} else {})
+            # A red attempt rules out recovery in that run or any older run.
+            observed_red = last_executions(repo, candidate, jobs, pending, conclusions=RED)
+            pending -= observed_red.keys()
+            greens = ({leg: (candidate, jobs[leg]) for leg in pending if completed_green(jobs.get(leg))}
+                      if candidate["status"] == "completed" and candidate["conclusion"] != "cancelled" else {})
             for leg, evidence in greens.items():
                 single.setdefault(leg, (candidate["run_number"], *evidence))
                 if leg in next_greens:
                     double.setdefault(leg, (candidate["run_number"], *next_greens[leg]))
-            if legs <= single.keys() and flaky_legs <= double.keys():
+            pending -= (single.keys() - flaky_legs) | double.keys()
+            if not pending:
                 break
             next_greens = greens
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
@@ -350,6 +359,12 @@ def issue_event(kind, run):
     return f"<!-- galaxy-nightly-{kind}:{run['run_number']}:{run['run_attempt']} -->"
 
 
+def clean_comment(run, leg, job):
+    return {"body": (f"{issue_event('clean', run)}\n"
+                     f"Closing after {leg} passed at `{run['head_sha']}` "
+                     f"in the [completed job]({job['html_url']}).")}
+
+
 def nightly_events(repo, issue):
     number = issue["number"]
     bodies = [issue["body"]]
@@ -357,7 +372,7 @@ def nightly_events(repo, issue):
     for comment in pages(repo, f"issues/{number}/comments?per_page=100"):
         if author is not None and (comment.get("user") or {}).get("id") == author:
             bodies.append(comment["body"])
-    return {(match[1], int(match[2]), int(match[3])) for body in bodies for line in body.splitlines()[:2]
+    return {(match[1], int(match[2]), int(match[3])) for body in bodies for line in body.splitlines()[:4]
             if (match := NIGHTLY_EVENT.fullmatch(line))}
 
 
@@ -481,8 +496,12 @@ def nightly_plan(repo, run, ref):
                 status = "Recorded historical failure" if later or recovered else "Still failing"
                 writes.append((f"issues/{number}/comments",
                                {"body": f"{issue_event('bad', product_run)}\n{status} at `{sha}`.\n\n{details}"}))
-            if recovered and issue["state"] == "open":
-                writes.append((f"issues/{number}", {"state": "closed", "state_reason": "completed"}))
+            if recovered:
+                clean = ("clean", clean_run["run_number"], clean_run["run_attempt"])
+                if clean not in events:
+                    writes.append((f"issues/{number}/comments", clean_comment(clean_run, leg, clean_job)))
+                if issue["state"] == "open":
+                    writes.append((f"issues/{number}", {"state": "closed", "state_reason": "completed"}))
         else:
             green = last_green.get(leg)
             if green:
@@ -494,11 +513,12 @@ def nightly_plan(repo, run, ref):
             else:
                 baseline = "No earlier successful attempt of this leg found."
             alias_marker = f"\n<!-- galaxy-nightly-console:{alias_key} -->" if kind == "test" and alias_key else ""
+            clean_marker = f"\n{issue_event('clean', clean_run)}" if recovered else ""
             writes.append(("issues", {
                 "title": f"{run['name']}: {leg} failed"[:240],
                 "labels": [LABEL, "bug", "P0"],
                 "body": (f"<!-- galaxy-nightly:{workflow}:{key[0]}:{key[1]} -->\n"
-                         f"{issue_event('bad', product_run)}{alias_marker}\n\n"
+                         f"{issue_event('bad', product_run)}{alias_marker}{clean_marker}\n\n"
                          f"First bad SHA: `{sha}`\n\nLast green SHA: {baseline}\n\n{details}"),
                 **({"_close_on_create": True} if recovered else {}),
             }))
@@ -514,10 +534,7 @@ def nightly_plan(repo, run, ref):
             continue
         number = issue["number"]
         if ("clean", run_number, attempt) not in events:
-            writes.append((f"issues/{number}/comments", {
-                "body": (f"{issue_event('clean', run)}\n"
-                         f"Closing after {leg} passed at `{sha}` in the [completed job]({current_jobs[leg]['html_url']})."),
-            }))
+            writes.append((f"issues/{number}/comments", clean_comment(run, leg, current_jobs[leg])))
         writes.append((f"issues/{number}", {"state": "closed", "state_reason": "completed"}))
     return f"Product nightly: {len(failures)} failure fingerprint(s); {len(writes)} issue update(s).", writes
 

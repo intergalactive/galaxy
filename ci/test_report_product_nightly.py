@@ -193,22 +193,28 @@ class ProductNightlyTests(unittest.TestCase):
 
     def test_stale_replay_records_the_failure_and_closes_the_created_issue(self):
         self.move(50, [], attempt=2)
-        self.jobs[(52, 1)] = [job("linux-x64 (native)", "skipped"), job("win-x64 (native)", "success")]
-        self.history = [run(52), run(50)]
+        self.jobs[(53, 1)] = [job("linux-x64 (native)", "skipped"), job("win-x64 (native)", "success")]
+        self.history = [run(53), run(50)]
         self.assertNotIn("_close_on_create", self.plan()[0][1])
-        self.jobs[(51, 1)] = [job("linux-x64 (native)", "success", job_id=511)]
-        self.history = [run(52), run(51), run(50)]
+        self.jobs[(52, 1)] = [job("linux-x64 (native)", "skipped")]
+        self.jobs[(52, 2)] = [job("linux-x64 (native)", "success", job_id=522)]
+        self.history = [run(53), run(52, attempt=2), run(50)]
         [(path, payload)] = self.plan()
         self.assertIn("galaxy-nightly-bad:50:1", payload["body"])
-        self.assertIn("Recovered in [run 51]", payload["body"])
+        self.assertIn("Recovered in [run 52]", payload["body"])
         with patch("report_scheduled_failure.gh", side_effect=['{"number": 12}', ""]) as api:
             publish_write("example/galaxy", path, payload)
         create, close = api.call_args_list
         self.assertEqual(("example/galaxy", "issues"), create.args)
         self.assertNotIn("_close_on_create", create.kwargs["payload"])
+        body = create.kwargs["payload"]["body"]
+        self.assertIn("<!-- galaxy-nightly-clean:52:2 -->", body)
         self.assertEqual(("example/galaxy", "issues/12"), close.args)
         self.assertEqual("PATCH", close.kwargs["method"])
         self.assertEqual("closed", close.kwargs["payload"]["state"])
+        self.issues = [{"number": 12, "state": "closed", "body": body, "user": BOT, "labels": []}]
+        self.move(51, [job("linux-x64 (native)", "failure")], attempt=3)
+        self.assertEqual([], self.plan())
 
     def test_stale_replay_requires_two_consecutive_greens_to_close_an_existing_flaky_issue(self):
         self.open_issue(flaky=True)
@@ -219,9 +225,35 @@ class ProductNightlyTests(unittest.TestCase):
         self.jobs[(53, 1)] = [job("linux-x64 (native)", "success")]
         self.assertEqual([], self.plan())
         self.jobs[(52, 1)] = [job("linux-x64 (native)", "success")]
-        self.assertEqual([("issues/12", {"state": "closed", "state_reason": "completed"})], self.plan())
+        [(path, clean), close] = self.plan()
+        self.assertEqual("issues/12/comments", path)
+        self.assertIn("<!-- galaxy-nightly-clean:53:1 -->", clean["body"])
+        self.assertEqual(("issues/12", {"state": "closed", "state_reason": "completed"}), close)
         self.comments = [{"body": "<!-- galaxy-nightly-bad:53:1 -->", "user": BOT}]
         self.assertEqual([], self.plan())
+        self.comments = [{**clean, "user": BOT}]
+        self.issues[0]["state"] = "closed"
+        self.move(51, [job("linux-x64 (native)", "failure")], attempt=3)
+        self.assertEqual([], self.plan())
+
+    def test_replay_does_not_close_on_greens_before_an_unreported_red(self):
+        self.open_issue(flaky=True)
+        self.move(50, [], attempt=2)
+        self.jobs[(51, 1)] = [job("linux-x64 (native)", "success")]
+        self.jobs[(52, 1)] = [job("linux-x64 (native)", "success")]
+        self.jobs[(53, 1)] = [job("linux-x64 (native)", "failure")]
+        self.jobs[(53, 2)] = []
+        self.jobs[(53, 3)] = [job("linux-x64 (native)", "success")]
+        for attempt in (1, 2, 3):
+            with self.subTest(red_run_latest_attempt=attempt):
+                self.history = [run(53, attempt, conclusion="failure"), run(52), run(51), run(50)]
+                self.assertEqual([], self.plan())
+        self.jobs[(54, 1)] = [job("linux-x64 (native)", "success")]
+        self.jobs[(55, 1)] = [job("linux-x64 (native)", "success")]
+        self.history[:0] = [run(55), run(54)]
+        [(_, clean), close] = self.plan()
+        self.assertIn("<!-- galaxy-nightly-clean:55:1 -->", clean["body"])
+        self.assertEqual("closed", close[1]["state"])
 
     def test_history_outage_still_files_p0_but_defers_flaky_closure(self):
         self.open_issue(flaky=True)

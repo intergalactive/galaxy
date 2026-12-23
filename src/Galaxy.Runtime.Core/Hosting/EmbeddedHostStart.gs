@@ -19,7 +19,8 @@ internal shared class EmbeddedHostStart {
 
     internal func Start(process ProcessScope, argvJson ReadOnlyMemory[uint8]?, envJson ReadOnlyMemory[uint8]?,
                         options uint32, stderr TextWriter, knobs EnvironmentKnobRegistry, clock TimeProvider,
-                        standalone bool = false, connectionToken ConnectionToken? = nil) uint32 {
+                        standalone bool = false, connectionToken ConnectionToken? = nil,
+                        executionLaunchers ExecutionLaunchers? = nil) uint32 {
         if (options & ~KnownOptions) != 0U || ManagedConnection.InCallback { return 0U }
         let windows = OperatingSystem.IsWindows()
         let argv = List[string]()
@@ -40,7 +41,7 @@ internal shared class EmbeddedHostStart {
                 ThreadStart(() -> {
                     try {
                         result = StartValidated(process, launch!!, overrides, options, stderr, knobs, clock, windows,
-                            standalone, connectionToken)
+                            standalone, connectionToken, executionLaunchers)
                     } catch (error Exception) {
                         if !standalone { ReportFailure(stderr, SafeSlot(process, error.Message)) }
                     }
@@ -113,7 +114,8 @@ internal shared class EmbeddedHostStart {
 
     private func StartValidated(process ProcessScope, launch LaunchConfiguration, overrides IReadOnlyDictionary[string, string],
                                 options uint32, stderr TextWriter, knobs EnvironmentKnobRegistry, clock TimeProvider,
-                                windows bool, standalone bool, connectionToken ConnectionToken?) uint32 {
+                                windows bool, standalone bool, connectionToken ConnectionToken?,
+                                executionLaunchers ExecutionLaunchers?) uint32 {
         let (environment, startupProxy) = FetchStartupEnvironment.Capture(knobs, overrides, windows)
         let captureProviderProxy Func[FetchProxyEnvironment]? =
             if standalone { () -> FetchStartupEnvironment.CaptureLiveProxy(knobs, windows) } else { nil }
@@ -127,6 +129,7 @@ internal shared class EmbeddedHostStart {
         var fileFailure Exception? = nil
         let engine = process.OpenEngine(launch, clock: clock, environment: environment, runtimeInstanceId: Guid.NewGuid(),
             prepared: settings, connectionToken: connectionToken, captureProviderProxy: captureProviderProxy, startupProxy: startupProxy,
+            executionLaunchers: executionLaunchers,
             completeLaunch: started -> {
                 started.OwnedStderr = logging.RegisterStderr(stderr)
                 let (effective, failure, published) = logging.CommitHostLogging(requested, data, knobs, clock)

@@ -40,7 +40,7 @@ internal sealed class FetchTrustRoots {
 
     private func LoadDirectory(path string, paths HashSet[string], certificates HashSet[string], warn Action[string]) {
         try {
-            let entries = Directory.GetFiles(path)
+            let entries = LocalWorkspaceFiles.Instance.ListHostFiles(path)
             Array.Sort(entries, StringComparer.Ordinal)
             for entry in entries { Load(entry, "SSL_CERT_DIR", paths, certificates, warn) }
         } catch (error Exception) when (IsLoadFailure(error)) { warn("SSL_CERT_DIR") }
@@ -50,7 +50,7 @@ internal sealed class FetchTrustRoots {
         let bundle = X509Certificate2Collection()
         try {
             if !paths.Add(path) { return }
-            bundle.ImportFromPemFile(path)
+            bundle.ImportFromPem(LocalWorkspaceFiles.Instance.ReadHostText(path).AsSpan())
             if bundle.Count == 0 { warn(key) }
             for certificate X509Certificate2 in bundle {
                 if !IsDenied(certificate) && certificates.Add(certificate.GetCertHashString(HashAlgorithmName.SHA256)) {

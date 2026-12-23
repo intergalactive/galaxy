@@ -186,13 +186,13 @@ public class ContainmentDecisionsTests {
     @Fact
     public async func StartupCancellationAfterStartReportsUnconfirmedCleanup() Task {
         let cancellation = OperationCanceledException()
-        let error = await Assert.ThrowsAsync[AggregateException](
+        let error = await Assert.ThrowsAsync[ContainmentCleanupUnconfirmedException](
             () -> ContainmentSupervisor.RecoverStartAsync(cancellation, Task.FromResult(1), true))
         Assert.Same(cancellation, error.InnerExceptions[0])
         Assert.Contains("exit code 1", Assert.IsType[IOException](error.InnerExceptions[1]).Message, StringComparison.Ordinal)
 
         let timeout = TimeoutException("Supervisor did not exit.")
-        let timedOut = await Assert.ThrowsAsync[AggregateException](
+        let timedOut = await Assert.ThrowsAsync[ContainmentCleanupUnconfirmedException](
             () -> ContainmentSupervisor.RecoverStartAsync(cancellation, Task.FromException[int32](timeout), true))
         Assert.Same(cancellation, timedOut.InnerExceptions[0])
         Assert.Same(timeout, timedOut.InnerExceptions[1])

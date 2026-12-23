@@ -557,13 +557,13 @@ internal class ConnectionScope : IDisposable {
         }
     }
 
-    internal func AddAttachmentLocked(session SessionScope, borrowed bool) SessionAttachment {
+    internal func AddAttachmentLocked(session SessionScope, borrowed bool, constructing bool = false) SessionAttachment {
         if attachments.ContainsKey(session) {
             throw InvalidOperationException("Session is already attached.")
         }
         let owns = !borrowed && CanOwnForCleanupLocked()
         let reference = if !owns { nil } else {
-            Engine.Routes.TryReference(session.Route!!.Key) ?? throw ObjectDisposedException("SessionScope")
+            Engine.Routes.TryReference(session.Route!!.Key, constructing: constructing) ?? throw ObjectDisposedException("SessionScope")
         }
         let handle = SessionAttachment(this, session, borrowed)
         attachments.Add(session, handle)

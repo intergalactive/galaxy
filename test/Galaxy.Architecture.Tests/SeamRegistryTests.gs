@@ -3,6 +3,8 @@ package Galaxy.Architecture.Tests
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import System
+import System.Threading
+import System.Threading.Tasks
 import Xunit
 
 public class SeamRegistryTests {
@@ -17,6 +19,10 @@ public class SeamRegistryTests {
         public prop FeatureId string -> id
         public prop Kind string -> id
         public func RegisterNativeHandlers(registry NativeHandlerRegistry) { }
+        public func Files(descriptor ExecutionTargetDescriptor) IWorkspaceFiles -> throw NotSupportedException()
+        public func SpawnAsync(descriptor ExecutionTargetDescriptor, request ExecutionSpawn,
+                               launchers ExecutionLaunchers, token CancellationToken) Task[IExecutionProcess] ->
+            throw NotSupportedException()
     }
 
     private func RequiredExcept(omit string) SeamRegistry {
@@ -88,8 +94,8 @@ public class SeamRegistryTests {
     public func EmptyManyHooksAndUnknownTargetAreDefined() {
         let registry = FeatureRegistrationCatalog.CreateRegistry()
         Assert.Equal(0, registry.NativeHandlerRegistrars.Lookup().Count)
-        Assert.Equal(0, registry.ExecutionTargets.Lookup().Count)
-        let missing = registry.LookupExecutionTarget("local")
+        Assert.Equal("local", Assert.Single(registry.ExecutionTargets.Lookup()).Kind)
+        let missing = registry.LookupExecutionTarget("container")
         CompiledOut("ExecutionTargets", missing)
         Assert.Equal(-32602, missing.ErrorCode!!)
     }

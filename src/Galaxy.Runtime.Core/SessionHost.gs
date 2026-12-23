@@ -22,7 +22,7 @@ public open class SessionHost {
     internal open prop OwnsNativeCallbackRuntime bool -> false
     internal open prop LaunchDirectoryGrants IReadOnlyList[string] -> Array.Empty[string]()
     internal open prop BoundsEventDelivery bool -> true
-    internal open func SessionRouteRegistered(session SessionScope) {}
+    internal open func PrepareSessionRoute(session SessionScope) {}
     internal open func AuthorizeRuntimeShutdownAsync(connection ConnectionScope, token CancellationToken) Task -> Task.CompletedTask
     internal open func PrepareServerShutdownAsync(engine EngineScope, token CancellationToken) Task -> Task.CompletedTask
     internal open func ShutdownServerAsync(engine EngineScope, token CancellationToken) Task -> Task.CompletedTask

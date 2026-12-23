@@ -13,7 +13,7 @@ provider-specific capabilities.
 
 - Embed one text resource and parse it once into immutable rows and indexes.
   The hand-written reader requires no generated serializers or dynamic code.
-  List membership, lifecycle references (including redirects), and aliases
+  List membership, lifecycle references, and aliases
   must point to rows. Aliases retain their published spelling and compare
   ordinally; each row also exposes its aliases.
 - Derive prompt limits for Anthropic, OpenAI and Google, except for the two
@@ -39,7 +39,7 @@ provider-specific capabilities.
 - Keep the explicitly classified Qwen and Gemma rows despite the general
   rule that other vendors' rows have no tier. Do not assign a tier to the
   rolling `chat-latest` row or the open-weight GPT-OSS rows.
-- Preserve lifecycle dates and redirects when present without evaluating the
+- Preserve lifecycle dates when present without evaluating the
   current date or changing a model id. Removed models have no lifecycle records
   in the active catalog.
 
@@ -51,3 +51,15 @@ provider-specific capabilities.
   fallback choices remain provisional. The xAI, Moonshot AI, DeepSeek, Qwen,
   Gemma 4, Llama and Mistral rows remain unverified. The GPT-6.2 rows exclude
   `none`; their exact effort lists beyond that remain unverified.
+
+## Decision update — 2026-12-22
+
+- Only Anthropic, OpenAI and Google rows derive Prompt from Context minus
+  Output. Both GPT-OSS rows retain their explicit exceptions. All other rows
+  preserve their limits as written; absent Prompt does not suppress Context
+  or Output.
+- The classified Qwen and Gemma rows keep their tiers. `chat-latest` and both
+  GPT-OSS rows have none. `gpt-6.1-sol` remains the OpenAI default.
+- No built-in row has a lifecycle. Overlay lifecycle dates are display data,
+  never evaluated against the current date. There is no redirect field, and a
+  lifecycle never changes a model ID.

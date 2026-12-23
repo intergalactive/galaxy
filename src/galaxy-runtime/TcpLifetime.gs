@@ -221,6 +221,7 @@ internal sealed class TcpConnection(
                 Disconnect()
                 if connectionId != 0U && !drained { runtime.RetireTcpConnection(connectionId) }
                 if failure != nil { diagnostics.Offer(failure) }
+                WrapperProbe.TcpConnectionCheckpoint("tcp-disconnected", id)
                 completion.SetResult(true)
             }
         }
@@ -243,6 +244,7 @@ internal sealed class TcpConnection(
 
     private func Receive(buffer []uint8) int32 {
         try { return socket.Receive(buffer) }
+        catch (error SocketException) when error.SocketErrorCode == SocketError.ConnectionReset { return 0 }
         catch (error SocketException) when error.SocketErrorCode is SocketError.WouldBlock or SocketError.TimedOut or SocketError.Interrupted {
             return -1
         }

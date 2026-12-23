@@ -122,6 +122,31 @@ public class StandaloneTcpTests {
         await tcp.AssertExitAsync(0, "")
     }
 
+    @Fact
+    public async func ResetAfterRejectedAuthenticationEndsOnlyThatPeerWithoutDiagnostics() Task {
+        using let dir = TestTempDirectory("tcp-peer-reset")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let tcp = StdioChild.Start([]string{"--data-dir", data, "--port=0", "--test-wrapper-fault=tcp-peer-reset"},
+            observe: true, drainStderr: false, connectionToken: "tcp-secret")
+        let port = await ReadyAsync(tcp)
+        await tcp.ExpectStageAsync("tcp-ready")
+        using let refused = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        let reply = await refused.ExchangeAsync(1, "connect", "{\"token\":\"wrong\"}")
+        Assert.Equal(-32002, reply.GetProperty("error").GetProperty("code").GetInt32())
+        refused.Reset()
+        await tcp.ExpectStageAsync("tcp-disconnected")
+
+        // A later diagnostic fences the reporter's queue before we shut down.
+        using let marker = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        await marker.AssertNoBytesAsync()
+        await tcp.AssertDiagnosticLineAsync("S01-023", "rejected TCP connection: injected open failure")
+
+        using let working = await TcpPeer.ConnectAsync(port, tcp.Watchdog)
+        await VerifyAuthAsync(working)
+        await AssertShutdownAsync(working)
+        await tcp.AssertExitAsync(0, "")
+    }
+
     @OsFact(TestOs.Linux, "Uses Linux pipe readiness to fill stderr without reading it.")
     public async func FullStderrDoesNotHoldPeerOrSignalShutdown() Task {
         using let dir = TestTempDirectory("tcp-full-stderr")
@@ -372,6 +397,8 @@ internal sealed class TcpPeer : IDisposable {
     }
 
     internal func CompleteInput() { client.Client.Shutdown(SocketShutdown.Send) }
+
+    internal func Reset() { client.Client.Close(0) }
 
     public func Dispose() {
         pipe.Complete()

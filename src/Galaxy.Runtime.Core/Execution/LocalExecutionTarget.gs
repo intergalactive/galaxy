@@ -36,7 +36,8 @@ internal sealed class LocalExecutionTarget : IExecutionTarget {
         let environment = List[KeyValuePair[string, string?]](request.Environment.Length)
         for entry in request.Environment { environment.Add(KeyValuePair[string, string?](entry.Key, entry.Value)) }
         let arguments = request.Argv.RemoveAt(0)
-        let driver = ContainmentLaunch(request.Argv[0], arguments, request.Cwd, environment)
+        let cwd = LocalWorkspaceFiles.Instance.ResolveWorkingDirectory(request.Cwd, token)
+        let driver = ContainmentLaunch(request.Argv[0], arguments, cwd, environment)
         let process = await ProcessContainment.StartAsync(driver, supervisor, token, launchers.UnixPipeDirectory).ConfigureAwait(false)
         return ContainedExecutionProcess(process)
     }

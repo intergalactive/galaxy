@@ -134,6 +134,7 @@ public interface IWorkspaceFiles {
     func OpenWriteAsync(path string, overwrite bool, token CancellationToken) ValueTask[Stream];
     // Returns direct child names, not host paths.
     func ListAsync(path string, token CancellationToken) ValueTask[IReadOnlyList[string]];
+    // Directory moves require an absent destination; overwrite applies to file entries.
     func RenameAsync(source string, destination string, overwrite bool, token CancellationToken) ValueTask;
     func DeleteAsync(path string, token CancellationToken) ValueTask;
     func ReadLinkAsync(path string, token CancellationToken) ValueTask[string?];

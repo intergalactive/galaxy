@@ -21,6 +21,12 @@ public class ExecutionTests {
         let process = ProcessScope(HostScopeFixture.CreateRegistry())
         using let engine = process.OpenEngine(LaunchConfiguration(), executionLaunchers: LocalLaunchers())
         let local = engine.Execution.Bind(ExecutionPlacement.Workspace)
+        var launchCwd = cwd.Path
+        if !OperatingSystem.IsWindows() {
+            let _ = Directory.CreateDirectory(cwd.ChildPath("real/child"))
+            let _ = Directory.CreateSymbolicLink(cwd.ChildPath("alias"), "real/child")
+            launchCwd = cwd.ChildPath("alias/..")
+        }
         let args = []string{Dotnet(), Fixture(), "execution", "one \"quoted\" argument"}
         let environment = List[KeyValuePair[string, string]]{KeyValuePair[string, string]("GALAXY_EXECUTION_TEST", "explicit")}
         var systemRoot string? = nil
@@ -33,7 +39,7 @@ public class ExecutionTests {
             environment.Add(KeyValuePair[string, string]("SystemRoot", systemRoot))
             environment.Add(KeyValuePair[string, string]("PROCESSOR_ARCHITECTURE", processorArchitecture))
         }
-        let child = await local.SpawnAsync(ExecutionSpawn(args, cwd.Path, environment), deadline.Token)
+        let child = await local.SpawnAsync(ExecutionSpawn(args, launchCwd, environment), deadline.Token)
         try {
             using let stdout = StreamReader(child.StandardOutput)
             using let stderr = StreamReader(child.StandardError)
@@ -52,7 +58,7 @@ public class ExecutionTests {
             Assert.Equal("explicit", observed[1])
             Assert.Equal(systemRoot ?? "", observed[2])
             Assert.Equal(processorArchitecture ?? "", observed[3])
-            let canonicalCwd = await local.Files().RealPathAsync(cwd.Path, deadline.Token)
+            let canonicalCwd = await local.Files().RealPathAsync(launchCwd, deadline.Token)
             Assert.Equal(canonicalCwd, lines[1].TrimEnd('\r'), ignoreCase: OperatingSystem.IsWindows())
             Assert.Equal("stdin", lines[2].TrimEnd('\r'))
             Assert.Equal("one \"quoted\" argument", (await error).TrimEnd('\r', '\n'))
@@ -106,6 +112,35 @@ public class ExecutionTests {
     }
 
     @Fact
+    public async func RuntimeShutdownCancelsLaunchBeforeDrainingAdmittedSessionRequest() Task {
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(5))
+        let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let pending = TaskCompletionSource[IExecutionProcess](TaskCreationOptions.RunContinuationsAsynchronously)
+        let launchers = ExecutionLaunchers(terminal: (request, token) -> {
+            started.SetResult()
+            return pending.Task.WaitAsync(token)
+        })
+        let process = ProcessScope(HostScopeFixture.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(), executionLaunchers: launchers)
+        using let session = engine.OpenSession(CancellationToken.None)
+        var admission IDisposable
+        lock engine.SessionGate { admission = session.TryLeaseRequest(false)!! }
+        let request = ExecutionSpawn([]string{Dotnet()}, AppContext.BaseDirectory, EmptyEnvironment(),
+                                     terminal: ExecutionTerminal(80, 24))
+        let launch = engine.Execution.Bind(ExecutionPlacement.Workspace).SpawnAsync(request, CancellationToken.None)
+        let settle = SettleCancelledLaunchAsync(launch, admission)
+        try {
+            await started.Task.WaitAsync(deadline.Token)
+            let direct = engine.OpenDirectConnection()
+            let shutdown = Assert.IsType[NativeResult](direct.Dispatch("runtime.shutdown", default(JsonElement), nil, deadline.Token))
+            let _ = await shutdown.Response.WaitAsync(deadline.Token)
+        } finally {
+            await engine.Execution.CloseAsync()
+            await settle
+        }
+    }
+
+    @Fact
     public async func LocalFileOperationsAndChangeProbeRoundTrip() Task {
         using let dir = TestTempDirectory("execution-files")
         let router = ExecutionRouter(HostScopeFixture.CreateRegistry(), ExecutionLaunchers())
@@ -147,6 +182,14 @@ public class ExecutionTests {
         Assert.Equal("alias/../file", await files.ReadLinkAsync(dir.ChildPath("link"), token))
         let root = await files.RealPathAsync(dir.Path, token)
         Assert.Equal(Path.Combine(root, "real", "file"), await files.RealPathAsync(dir.ChildPath("link"), token))
+        let viaParent = dir.ChildPath("alias/../file")
+        File.WriteAllText(dir.ChildPath("file"), "shadow")
+        Assert.Equal(int32('c'), await ReadByteAsync(files, viaParent, token))
+        await WriteByteAsync(files, viaParent, true, 42, token)
+        Assert.Equal(42, await ReadByteAsync(files, dir.ChildPath("real/file"), token))
+        await files.DeleteAsync(viaParent, token)
+        Assert.Equal("shadow", File.ReadAllText(dir.ChildPath("file")))
+        Assert.Null(await files.StatAsync(dir.ChildPath("real/file"), token))
     }
 
     @Fact
@@ -215,6 +258,13 @@ public class ExecutionTests {
     }
 
     shared {
+        private async func SettleCancelledLaunchAsync(launch Task[IExecutionProcess], admission IDisposable) Task {
+            using let lease = admission
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](async () -> {
+                let _ = await launch
+            })
+        }
+
         private async func WriteByteAsync(files IWorkspaceFiles, path string, overwrite bool, value uint8,
                                          token CancellationToken) Task {
             using let output = await files.OpenWriteAsync(path, overwrite, token)

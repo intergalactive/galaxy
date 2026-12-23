@@ -17,14 +17,19 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles {
     internal func ListHostFiles(path string) []string -> Directory.GetFiles(path)
     internal func ReadHostText(path string) string -> File.ReadAllText(path)
 
+    internal func ResolveWorkingDirectory(path string, token CancellationToken) string ->
+        ResolveEntry(path, token)
+
     public func StatAsync(path string, token CancellationToken) ValueTask[WorkspaceStat?] {
         token.ThrowIfCancellationRequested()
-        return ValueTask[WorkspaceStat?](Stat(Absolute(path)))
+        try { return ValueTask[WorkspaceStat?](Stat(ResolveEntry(path, token))) }
+        catch (FileNotFoundException) { return default(ValueTask[WorkspaceStat?]) }
+        catch (DirectoryNotFoundException) { return default(ValueTask[WorkspaceStat?]) }
     }
 
     public func OpenReadAsync(path string, token CancellationToken) ValueTask[Stream] {
         token.ThrowIfCancellationRequested()
-        return ValueTask[Stream](OpenRead(Absolute(path)))
+        return ValueTask[Stream](OpenRead(ResolveEntry(path, token)))
     }
 
     private func OpenRead(path string) FileStream ->
@@ -32,13 +37,13 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles {
 
     public func OpenWriteAsync(path string, overwrite bool, token CancellationToken) ValueTask[Stream] {
         token.ThrowIfCancellationRequested()
-        return ValueTask[Stream](FileStream(Absolute(path), if overwrite { FileMode.Create } else { FileMode.CreateNew },
+        return ValueTask[Stream](FileStream(ResolveEntry(path, token, mutating: true), if overwrite { FileMode.Create } else { FileMode.CreateNew },
             FileAccess.Write, FileShare.Read, 4096, FileOptions.Asynchronous))
     }
 
     public func ListAsync(path string, token CancellationToken) ValueTask[IReadOnlyList[string]] {
         token.ThrowIfCancellationRequested()
-        let names = Directory.GetFileSystemEntries(Absolute(path))
+        let names = Directory.GetFileSystemEntries(ResolveEntry(path, token))
         for i in 0 ... names.Length { names[i] = Path.GetFileName(names[i]) }
         Array.Sort(names, StringComparer.Ordinal)
         return ValueTask[IReadOnlyList[string]](names)
@@ -46,8 +51,8 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles {
 
     public func RenameAsync(source string, destination string, overwrite bool, token CancellationToken) ValueTask {
         token.ThrowIfCancellationRequested()
-        let from = Absolute(source)
-        let to = Absolute(destination)
+        let from = ResolveEntry(source, token, mutating: true)
+        let to = ResolveEntry(destination, token, mutating: true)
         if IsDirectory(File.GetAttributes(from)) { Directory.Move(from, to) }
         else { File.Move(from, to, overwrite) }
         return ValueTask.CompletedTask
@@ -55,20 +60,28 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles {
 
     public func DeleteAsync(path string, token CancellationToken) ValueTask {
         token.ThrowIfCancellationRequested()
-        let absolute = Absolute(path)
-        if let attributes = Attributes(absolute) {
-            if IsDirectory(attributes) { Directory.Delete(absolute) }
-            else { File.Delete(absolute) }
-        }
+        try {
+            let absolute = ResolveEntry(path, token, mutating: true)
+            if let attributes = Attributes(absolute) {
+                if IsDirectory(attributes) { Directory.Delete(absolute) }
+                else { File.Delete(absolute) }
+            }
+        } catch (FileNotFoundException) { }
+          catch (DirectoryNotFoundException) { }
         return ValueTask.CompletedTask
     }
 
     public func ReadLinkAsync(path string, token CancellationToken) ValueTask[string?] {
         token.ThrowIfCancellationRequested()
-        return ValueTask[string?](ReadLink(Absolute(path)))
+        try { return ValueTask[string?](ReadLink(ResolveEntry(path, token))) }
+        catch (FileNotFoundException) { return default(ValueTask[string?]) }
+        catch (DirectoryNotFoundException) { return default(ValueTask[string?]) }
     }
 
-    public func RealPathAsync(path string, token CancellationToken) ValueTask[string] {
+    public func RealPathAsync(path string, token CancellationToken) ValueTask[string] ->
+        ValueTask[string](RealPath(path, token))
+
+    private func RealPath(path string, token CancellationToken) string {
         let absolute = Absolute(path)
         var current = Path.GetPathRoot(absolute)!!
         let pending = Stack[string]()
@@ -103,14 +116,13 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles {
         }
         token.ThrowIfCancellationRequested()
         let _ = File.GetAttributes(current)
-        return ValueTask[string](current)
+        return current
     }
 
     public async func ProbeChangeAsync(path string, token CancellationToken) ValueTask[string?] {
         token.ThrowIfCancellationRequested()
-        let absolute = Absolute(path)
         try {
-            using let input = OpenRead(absolute)
+            using let input = OpenRead(ResolveEntry(path, token))
             let digest = await SHA256.HashDataAsync(input, token).ConfigureAwait(false)
             return File.GetLastWriteTimeUtc(input.SafeFileHandle).Ticks.ToString(CultureInfo.InvariantCulture) + ":" +
                 Convert.ToHexString(digest)
@@ -149,6 +161,30 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles {
         let components = path.Split([]char{Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar},
                                     StringSplitOptions.RemoveEmptyEntries)
         for var i = components.Length - 1; i >= 0; i-- { pending.Push(components[i]) }
+    }
+
+    private func ResolveEntry(path string, token CancellationToken, mutating bool = false) string {
+        let absolute = Absolute(path)
+        var trimmed = absolute
+        while Path.EndsInDirectorySeparator(trimmed) {
+            let shorter = Path.TrimEndingDirectorySeparator(trimmed)
+            if shorter.Length == trimmed.Length { break }
+            trimmed = shorter
+        }
+        let name = Path.GetFileName(trimmed)
+        if mutating && (name is "." or "..") {
+            throw ArgumentException("A workspace mutation must name an entry.", nameof(path))
+        }
+        // Resolve parent navigation before .NET can collapse it lexically, without dereferencing the final entry.
+        if !absolute.Contains("..", StringComparison.Ordinal) { return absolute }
+        for component in absolute.Split([]char{Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar}) {
+            if component != ".." { continue }
+            if name is "." or ".." { return RealPath(absolute, token) }
+            let parent = Path.GetDirectoryName(trimmed)!!
+            let resolved = Path.Combine(RealPath(parent, token), name)
+            return if Path.EndsInDirectorySeparator(absolute) { resolved + Path.DirectorySeparatorChar } else { resolved }
+        }
+        return absolute
     }
 
     private func Absolute(path string) string {

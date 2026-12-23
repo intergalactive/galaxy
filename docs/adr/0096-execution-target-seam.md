@@ -34,14 +34,17 @@ policies need a single integration point that does not change callers.
   launcher hooks; when no launcher is installed, reject rather than
   silently substitute a pipe or escape server ownership. Production PTY
   integration is tracked in [#334](https://github.com/intergalactive/galaxy/issues/334).
-- Reserve a child before awaiting the launch. Server shutdown stops
-  admitting launches, cancels pending starts, and joins cleanup of all
-  owned children before success. Host finalization joins the same cleanup
+- Reserve a child before awaiting the launch. Before draining sessions,
+  server shutdown stops admitting launches, cancels pending starts, and
+  joins cleanup of all owned children. Host finalization joins the same cleanup
   if a server shutdown did not finish. An embedded host without a trusted
   supervisor invocation does not re-enter an arbitrary executable
   ([#335](https://github.com/intergalactive/galaxy/issues/335)).
 - The target owns path interpretation and link queries. File operations
   expose streams and metadata, not on-host paths for callers to open.
+  The local target resolves parent navigation through links before passing
+  paths to managed I/O, without dereferencing a final link on rename or delete.
+  Directory moves require an absent destination.
   The caller must pass its write gate before mutation. The probe returns
   an opaque fingerprint; it is not authorization or an atomic-write
   precondition. Container workspace spills and their cleanup must use

@@ -12,6 +12,10 @@ toolchain probes and report-only benchmarks from product checks.
 
 ## Decision
 
+**2026-12-23:** [ADR-0114](0114-pr-rid-selection.md) makes the product matrix
+and its checkpoint evidence selection-aware on PRs. Full runs retain the
+three-OS P01 evidence requirement.
+
 - [CI](../../.github/workflows/ci.yml) always reports `gate`, including on
   docs-only PRs. It requires success from the product matrix, OS coverage,
   runner and verdict checks (including structured P00 validation), Schema and

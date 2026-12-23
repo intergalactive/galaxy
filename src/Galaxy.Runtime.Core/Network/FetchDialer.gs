@@ -20,7 +20,7 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
         let handler = SocketsHttpHandler{
             AllowAutoRedirect: false, UseCookies: false, ConnectTimeout: key.ConnectTimeout,
             PooledConnectionIdleTimeout: key.IdleTimeout, PooledConnectionLifetime: key.ConnectionLifetime, MaxResponseDrainSize: 0,
-            UseProxy: key.Proxy != nil, ConnectCallback: ConnectAsync,
+            UseProxy: key.Proxy != nil, ConnectCallback: (context, token) -> ConnectAsync(context, token, key.ProxyAuthorization),
             AutomaticDecompression: if key.Decompress {
                 DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli
             } else { DecompressionMethods.None }
@@ -43,8 +43,12 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
         }
     }
 
-    private func ConnectAsync(context SocketsHttpConnectionContext, cancellation CancellationToken) ValueTask[Stream] {
+    private func ConnectAsync(context SocketsHttpConnectionContext, cancellation CancellationToken, authorization string?) ValueTask[Stream] {
         let request = context.InitialRequestMessage
+        // The handler creates a fresh CONNECT message for a new tunnel.
+        if authorization != nil && request.Method == HttpMethod.Connect {
+            let _ = request.Headers.TryAddWithoutValidation("Proxy-Authorization", authorization)
+        }
         let pins = if request.Options.TryGetValue(pinsKey, out let pinned) { pinned } else { Array.Empty[IPAddress]() }
         return ConnectAsync(request.RequestUri!!, context.DnsEndPoint, pins, cancellation)
     }

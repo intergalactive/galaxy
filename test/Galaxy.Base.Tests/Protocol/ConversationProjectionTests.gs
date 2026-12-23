@@ -164,21 +164,21 @@ public class ConversationProjectionTests {
     }
 
     @Fact
-    public async func SegmentedSystemContentNormalizesLoneSurrogatesBeforeUse() Task {
+    public async func RecordedSystemBlocksNormalizeOnlyDecodedTextAndKeepRawMetadata() Task {
         let key = RegistryKey.Issue("projection")
         let clock = ManualTimeProvider()
         using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let block = "{ \"content\" : \"a\\ud800\", \"cache_control\" : { \"type\" : \"ephemeral\", \"\\uD800\" : \"\\uDC00\" } }"
         let _ = await Emit(core, key, "system.message", "{\"role\":\"system\",\"content\":\"fallback\"," +
-            "\"contentBlocks\":[{\"content\":\"a\\ud800\",\"cache_control\":{\"type\":\"ephemeral\"}},{\"content\":\"b\"}]}")
+            "\"contentBlocks\":[$block,{\"content\":\"b\"}]}")
         let message = Assert.Single(core.ReadConversation().SystemContextMessages).Value.Message
         let segmented = Assert.IsType[SegmentedSystemContent](message.Content)
         Assert.Equal("a\uFFFD\n\nb", segmented.Flatten())
-        Assert.Equal("ephemeral", segmented.Blocks[0].Raw.GetProperty("cache_control").GetProperty("type").GetString())
-        using let buffer = MemoryStream()
-        using let writer = Utf8JsonWriter(buffer)
-        CanonicalMessageJson.Write(writer, message)
-        writer.Flush()
-        let reloaded = CanonicalMessageJson.Read(JsonElement.Parse(Encoding.UTF8.GetString(buffer.ToArray())))
+        let sent = CanonicalText(message)
+        Assert.Equal(block, JsonElement.Parse(sent).GetProperty("content").GetProperty("blocks")[0].GetRawText())
+        let replayed = Assert.Single(ReplayLiveLog(core).SystemContextMessages).Value.Message
+        Assert.Equal(sent, CanonicalText(replayed))
+        let reloaded = CanonicalMessageJson.Read(JsonElement.Parse(sent))
         Assert.Equal(segmented.Flatten(), Assert.IsType[SegmentedSystemContent](reloaded.Content).Flatten())
     }
 

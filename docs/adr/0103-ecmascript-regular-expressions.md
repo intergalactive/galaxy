@@ -29,10 +29,11 @@ native symbols: the two builds use different allocator and interrupt contexts.
 
 `TryCompile` checks flags and returns immutable bytecode or a stable error kind
 and message. `MatchAsync` reports match, no match, budget exceeded, cancellation,
-or a resource limit. Its monotonic budget includes worker scheduling. The
-worker checks the deadline and cancellation token before entering native code
-and polls through QuickJS's regex interrupt callback during VM dispatch and
-long-running match loops. The task completes only after native execution
+or a resource limit. Its monotonic budget includes worker scheduling. A deadline
+or cancellation can atomically complete a queued match without waiting for a
+worker. Once a worker claims the match, it checks both before entering native
+code and polls through QuickJS's regex interrupt callback during VM dispatch and
+long-running match loops. A running match completes only after native execution
 has unwound and the worker has released its match state.
 
 The match is a stateless boolean test from index zero. The `y` flag anchors the
@@ -40,6 +41,9 @@ test there; `d` and `g` are accepted but do not expose indices or a mutable
 `lastIndex`. The `i` flag or a case-insensitive caller setting enables the
 engine's locale-independent fold. `u` and `v` are mutually exclusive. Input and
 pattern transport preserve UTF-16 code units, including NUL and lone surrogates.
+The [vendored parser patch](../../src/Galaxy.Base/Patterns/native/quickjs/PATCHES.md)
+applies `v`-mode character-class punctuation restrictions only inside classes,
+not to ordinary pattern atoms.
 
 ## Alternatives and trade-offs
 

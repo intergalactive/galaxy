@@ -87,31 +87,37 @@ public sealed class EcmaRegex {
                            cancellationToken CancellationToken = default(CancellationToken)) Task[EcmaMatchOutcome] ->
         MatchAsync(input, budget, cancellationToken, TimeProvider.System)
 
-    internal async func MatchAsync(input string, budget TimeSpan, cancellationToken CancellationToken,
-                                   clock TimeProvider) Task[EcmaMatchOutcome] {
-        ArgumentNullException.ThrowIfNull(input)
-        let work = MatchWork(clock, clock.GetTimestamp(), budget, cancellationToken)
-        let before = work.StopReason()
-        if before != EcmaMatchOutcome.NoMatch { return before }
+    internal func MatchAsync(input string, budget TimeSpan, cancellationToken CancellationToken,
+                             clock TimeProvider) Task[EcmaMatchOutcome] ->
+        MatchAsync(input, budget, cancellationToken, clock,
+                   (run Action) -> ThreadPool.UnsafeQueueUserWorkItem((_ object?) -> run(), nil))
 
+    internal async func MatchAsync(input string, budget TimeSpan, cancellationToken CancellationToken,
+                                   clock TimeProvider, queue Func[Action, bool]) Task[EcmaMatchOutcome] {
+        ArgumentNullException.ThrowIfNull(input)
+        let started = clock.GetTimestamp()
         let completion = TaskCompletionSource[EcmaMatchOutcome](TaskCreationOptions.RunContinuationsAsynchronously)
-        // Only the worker completes the result, after native unwinding has released its state.
-        let queued = ThreadPool.UnsafeQueueUserWorkItem((_ object?) -> {
-            try {
-                let _ = completion.TrySetResult(work.Run(bytecode, input))
-            } catch (error Exception) {
-                let _ = completion.TrySetException(error)
-            }
-        }, nil)
-        if !queued {
-            throw InvalidOperationException("Could not queue the ECMAScript regular expression match.")
+        let work = MatchWork(clock, started, budget, cancellationToken, completion)
+        using let cancel = cancellationToken.UnsafeRegister(
+            (_ object?) -> work.StopQueued(EcmaMatchOutcome.Cancelled), nil)
+        using let deadline = clock.CreateTimer((_ object?) -> work.CheckQueuedDeadline(), nil,
+                                              Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan)
+        work.ArmDeadline(deadline)
+        if work.IsQueued && !queue(() -> work.Execute(bytecode, input)) {
+            work.FailToQueue()
         }
         return await completion.Task.ConfigureAwait(false)
     }
 
 }
 
-internal unsafe class MatchWork(clock TimeProvider, started int64, budget TimeSpan, cancellationToken CancellationToken) {
+internal enum MatchPhase { Queued, Running, Completed }
+
+internal unsafe class MatchWork(clock TimeProvider, started int64, budget TimeSpan, cancellationToken CancellationToken,
+                                completion TaskCompletionSource[EcmaMatchOutcome]) {
+    private var phase int32 = int32(MatchPhase.Queued)
+    private var deadline ITimer?
+
     shared {
         @DllImport("galaxy_ecma_regex", EntryPoint: "galaxy_regex_match", CharSet: CharSet.Unicode,
                    CallingConvention: CallingConvention.Cdecl, ExactSpelling: true)
@@ -126,14 +132,69 @@ internal unsafe class MatchWork(clock TimeProvider, started int64, budget TimeSp
         }
     }
 
-    internal func StopReason() EcmaMatchOutcome {
+    internal prop IsQueued bool -> Volatile.Read(in phase) == int32(MatchPhase.Queued)
+
+    internal func ArmDeadline(timer ITimer) {
+        deadline = timer
+        CheckQueuedDeadline()
+    }
+
+    internal func CheckQueuedDeadline() {
+        if !IsQueued { return }
+        if cancellationToken.IsCancellationRequested {
+            StopQueued(EcmaMatchOutcome.Cancelled)
+            return
+        }
+        let elapsed = clock.GetElapsedTime(started)
+        if elapsed >= budget {
+            StopQueued(EcmaMatchOutcome.BudgetExceeded)
+        } else if let timer = deadline {
+            // Round up sub-millisecond deadlines; longer budgets are rearmed in timer-sized chunks.
+            let due = Math.Min(4294967294.0, Math.Ceiling((budget - elapsed).TotalMilliseconds))
+            try {
+                let _ = timer.Change(TimeSpan.FromMilliseconds(due), Timeout.InfiniteTimeSpan)
+            } catch (ObjectDisposedException) when (!IsQueued) {
+                // Completion disposed the timer after the queued check.
+            }
+        }
+    }
+
+    private func LeaveQueue(next MatchPhase) bool ->
+        Interlocked.CompareExchange(ref phase, int32(next), int32(MatchPhase.Queued)) == int32(MatchPhase.Queued)
+
+    internal func StopQueued(outcome EcmaMatchOutcome) {
+        if LeaveQueue(MatchPhase.Completed) {
+            let _ = completion.TrySetResult(outcome)
+        }
+    }
+
+    internal func FailToQueue() {
+        if LeaveQueue(MatchPhase.Completed) {
+            let _ = completion.TrySetException(InvalidOperationException("Could not queue the ECMAScript regular expression match."))
+        }
+    }
+
+    internal func Execute(bytecode []uint8, input string) {
+        // After the worker claims the item, only it can complete it, and only after Run unwinds.
+        if !LeaveQueue(MatchPhase.Running) { return }
+        try {
+            let outcome = Run(bytecode, input)
+            Volatile.Write(ref phase, int32(MatchPhase.Completed))
+            let _ = completion.TrySetResult(outcome)
+        } catch (error Exception) {
+            Volatile.Write(ref phase, int32(MatchPhase.Completed))
+            let _ = completion.TrySetException(error)
+        }
+    }
+
+    private func StopReason() EcmaMatchOutcome {
         if cancellationToken.IsCancellationRequested { return EcmaMatchOutcome.Cancelled }
         return if clock.GetElapsedTime(started) >= budget {
             EcmaMatchOutcome.BudgetExceeded
         } else { EcmaMatchOutcome.NoMatch }
     }
 
-    internal func Run(bytecode []uint8, input string) EcmaMatchOutcome {
+    private func Run(bytecode []uint8, input string) EcmaMatchOutcome {
         let before = StopReason()
         if before != EcmaMatchOutcome.NoMatch { return before }
 

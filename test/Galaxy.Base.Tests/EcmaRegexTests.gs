@@ -1,6 +1,7 @@
 package Galaxy.Base.Tests
 
 import Galaxy.Base.Patterns
+import Galaxy.Base.Time
 import Galaxy.Testing.Patterns
 import System
 import System.Threading
@@ -35,12 +36,47 @@ public class EcmaRegexTests {
         Assert.Equal(EcmaMatchOutcome.Cancelled, await regex.MatchAsync("a", TimeSpan.FromSeconds(5), cancel.Token))
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func StopsBeforeTheQueuedWorkerIsReleased(cancelFirst bool) Task {
+        let regex = Compile("^a$")
+        let clock = ManualTimeProvider()
+        using let cancel = CancellationTokenSource()
+        let budget = TimeSpan.FromSeconds(1)
+        var held Action? = nil
+        let pending = regex.MatchAsync("a", budget, cancel.Token, clock, (run Action) -> {
+            held = run
+            return true
+        })
+        Assert.False(pending.IsCompleted)
+        let release = Assert.IsType[Action](held)
+        if cancelFirst {
+            cancel.Cancel()
+        } else {
+            clock.Advance(budget)
+        }
+        let expected = if cancelFirst { EcmaMatchOutcome.Cancelled } else { EcmaMatchOutcome.BudgetExceeded }
+        Assert.Equal(expected, await pending.WaitAsync(TimeSpan.FromSeconds(5)))
+        release()
+        Assert.Equal(expected, await pending)
+    }
+
     @Fact
     public async func TimeoutCompletesOnlyAfterTheNativeWorkerUnwinds() Task {
         let regex = Compile("^(a+)+$")
-        let clock = ExpireDuringNativeMatch()
-        let pending = regex.MatchAsync(String('a', 4096) + "!", TimeSpan.FromTicks(1),
+        using let gate = ManualResetEventSlim(false)
+        let clock = PauseDuringNativeMatch(gate)
+        let budget = TimeSpan.FromSeconds(1)
+        let pending = regex.MatchAsync(String('a', 4096) + "!", budget,
                                       CancellationToken.None, clock)
+        try {
+            await clock.NativeEntered.WaitAsync(TimeSpan.FromSeconds(5))
+            clock.Advance(budget)
+            Assert.False(pending.IsCompleted)
+        } finally {
+            gate.Set()
+        }
         Assert.Equal(EcmaMatchOutcome.BudgetExceeded, await pending.WaitAsync(TimeSpan.FromSeconds(5)))
         // Start, caller check, worker check, native interrupt, and post-native check.
         Assert.True(clock.Reads >= 5)
@@ -69,11 +105,23 @@ public class EcmaRegexTests {
         Assert.Equal("Invalid ECMAScript regular expression flags.", flagMessage)
     }
 
-    internal class ExpireDuringNativeMatch : TimeProvider {
+    internal class PauseDuringNativeMatch(gate ManualResetEventSlim) : TimeProvider {
+        private let clock ManualTimeProvider = ManualTimeProvider()
+        private let entered TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         private var reads int32
         internal prop Reads int32 -> Volatile.Read(in reads)
+        internal prop NativeEntered Task -> entered.Task
+        internal func Advance(delta TimeSpan) { clock.Advance(delta) }
         public override prop TimestampFrequency int64 -> TimeSpan.TicksPerSecond
-        public override func GetTimestamp() int64 -> if Interlocked.Increment(ref reads) >= 4 { 1L } else { 0L }
+        public override func GetTimestamp() int64 {
+            if Interlocked.Increment(ref reads) == 4 {
+                let _ = entered.TrySetResult()
+                let _ = gate.Wait(TimeSpan.FromSeconds(10))
+            }
+            return clock.GetTimestamp()
+        }
+        public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer ->
+            clock.CreateTimer(callback, state, dueTime, period)
     }
 
     private func Compile(pattern string) EcmaRegex {

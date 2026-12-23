@@ -14,22 +14,30 @@ public sealed class StandaloneRuntime {
     private let clock TimeProvider
     private let stderr TextWriter
     private let connectionToken ConnectionToken?
+    private let executionLaunchers ExecutionLaunchers?
 
     public convenience init(process ProcessScope, clock TimeProvider, stderr TextWriter) {
         init(process, clock, stderr, nil)
     }
 
-    public init(process ProcessScope, clock TimeProvider, stderr TextWriter, connectionToken string?) {
+    public convenience init(process ProcessScope, clock TimeProvider, stderr TextWriter, connectionToken string?) {
+        init(process, clock, stderr, connectionToken, nil)
+    }
+
+    public init(process ProcessScope, clock TimeProvider, stderr TextWriter, connectionToken string?,
+                executionLaunchers ExecutionLaunchers?) {
         this.process = process
         this.clock = clock
         this.stderr = stderr
         this.connectionToken = ConnectionToken.From(connectionToken)
+        this.executionLaunchers = executionLaunchers
     }
 
     public func HostStartWithOptions(argv ReadOnlyMemory[uint8], fileLogging bool) uint32 ->
         EmbeddedHostStart.Start(process, argv, nil,
             ProcessOptions | (if fileLogging { EmbeddedHostStart.FileLoggingOption } else { 0U }),
-            stderr, EnvironmentKnobRegistry.Process, clock, standalone: true, connectionToken: connectionToken)
+            stderr, EnvironmentKnobRegistry.Process, clock, standalone: true, connectionToken: connectionToken,
+            executionLaunchers: executionLaunchers)
 
     public prop HasConnectionToken bool -> connectionToken != nil
 

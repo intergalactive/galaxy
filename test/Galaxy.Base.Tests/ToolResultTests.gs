@@ -15,6 +15,8 @@ public class ToolResultTests {
     @InlineData("{\"textResultForLlm\":\"bad\",\"error\":\"E\"}", "bad", ToolResultType.Failure, "E", nil)
     @InlineData("{\"textResultForLlm\":\"bad\",\"error\":true}", "bad", ToolResultType.Failure, nil, nil)
     @InlineData("{\"textResultForLlm\":\"bad\",\"resultType\":\"future\"}", "bad", ToolResultType.Failure, nil, nil)
+    @InlineData("{\"textResultForLlm\":\"ok\",\"resultType\":\"\\uD800\"}", "ok", ToolResultType.Failure, nil, nil)
+    @InlineData("{\"textResultForLlm\":\"ok\",\"resultType\":\"succ\\u0065ss\"}", "ok", ToolResultType.Success, nil, nil)
     @InlineData("{\"textResultForLlm\":\"bad\",\"resultType\":null}", "bad", ToolResultType.Failure, nil, nil)
     public func NormalizesBackendResults(raw string, text string, kind ToolResultType, error string?, structured string?) {
         let result = ReadResult(raw)
@@ -28,6 +30,19 @@ public class ToolResultTests {
     private func ReadResult(raw string) ToolResult {
         using let doc = JsonDocument.Parse(raw)
         return ToolResultNormalization.Read(doc.RootElement)
+    }
+
+    @Fact
+    public func PreservesLoneSurrogatesInBackendText() {
+        let bare = ReadResult("\"a\\uD800\\n\"")
+        Assert.Equal("a" + char(0xD800) + "\n", bare.TextResultForLlm)
+        let result = ReadResult("{\"textResultForLlm\":\"a\\uD800\\n\",\"error\":\"\\uDC00\",\"sessionLog\":\"\\uD801\"," +
+            "\"toolReferences\":[\"\\uD802\"]}")
+        Assert.Equal(ToolResultType.Failure, result.ResultType)
+        Assert.Equal(bare.TextResultForLlm, result.TextResultForLlm)
+        Assert.Equal(char(0xDC00).ToString(), result.Error)
+        Assert.Equal(char(0xD801).ToString(), result.SessionLog)
+        Assert.Equal(char(0xD802).ToString(), Assert.Single(result.ToolReferences!!))
     }
 
     @Theory
@@ -170,21 +185,46 @@ public class ToolResultTests {
         }
         let execution = invoker.Invoke(call, request, dispatch)
         let expected = InterfaceStrings.Format("S09-003")
+        let detail = "Permission denied and could not request permission from user"
         Assert.Equal(0, dispatched)
         Assert.Equal(0L, execution.DurationMs)
         Assert.Same(call, execution.OriginalCall)
         Assert.Null(execution.CommittedFileEdits)
         Assert.Equal(ToolResultType.Denied, execution.ToolResult.ResultType)
+        Assert.Equal(detail + ". The agent needed the user's approval and no one could answer.", expected)
         Assert.Equal(expected, execution.ToolResult.TextResultForLlm)
-        Assert.Equal(expected, execution.ToolResult.Error)
-        Assert.Equal(expected, execution.ToolResult.SessionLog)
+        Assert.Equal(detail, execution.ToolResult.Error)
+        Assert.Equal(detail, execution.ToolResult.SessionLog)
 
         let approved = SessionToolInvoker(AllowAllFixtureGate()).Invoke(call, request, dispatch)
         Assert.Equal(1, dispatched)
         Assert.Equal(ToolResultType.Success, approved.ToolResult.ResultType)
     }
+
+    @Theory
+    @InlineData(false, ToolResultType.Denied, true)
+    @InlineData(true, ToolResultType.Rejected, false)
+    public func GateRefusalPreservesMessageWithoutDispatching(reject bool, kind ToolResultType, shouldContinue bool) {
+        let message = "Permission refused. Follow-up detail."
+        let call = ToolCall("write-id", FunctionInput("edit", "{}"))
+        let request = WritePermissionRequest("doc", "+text", "Edit file", true, call.Id)
+        let decision = if reject { ToolPermissionDecision.Reject(message) } else { ToolPermissionDecision.Deny(message) }
+        let invoker = SessionToolInvoker(FixedFixtureGate(decision))
+        let phase = ToolPhaseSequencer.Invoke([]ToolCall{call}, planned ->
+            invoker.Invoke(planned.Call, request, _ -> { throw InvalidOperationException("Refused calls must not dispatch.") }))
+        let result = Assert.Single(phase.Executions).ToolResult
+        Assert.Equal(shouldContinue, phase.ShouldContinue)
+        Assert.Equal(kind, result.ResultType)
+        Assert.Equal(message, result.TextResultForLlm)
+        Assert.Equal(message, result.SessionLog)
+        Assert.Equal(message, result.Error)
+    }
 }
 
 internal class AllowAllFixtureGate : IToolPermissionGate {
     public func Evaluate(request ToolPermissionRequest) ToolPermissionDecision -> ToolPermissionDecision.Approve()
+}
+
+internal class FixedFixtureGate(decision ToolPermissionDecision) : IToolPermissionGate {
+    public func Evaluate(request ToolPermissionRequest) ToolPermissionDecision -> decision
 }

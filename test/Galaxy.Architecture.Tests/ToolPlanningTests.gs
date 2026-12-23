@@ -72,6 +72,9 @@ public class ToolPlanningTests {
         if localTypes.Contains(owner) { return true }
         if owner == "Galaxy.Base.Strings.InterfaceStrings" { return target.MethodName == "Format" }
         if owner == "System.Type" { return target.MethodName == "GetTypeFromHandle" }
+        if owner == "System.Convert" {
+            return caller == "Galaxy.Shared.JsonStringCodeUnits" && target.MethodName == "ToInt32"
+        }
         if owner == "System.Func`2" {
             return (caller is "Galaxy.Runtime.Tools.ToolPhaseSequencer" or "Galaxy.Runtime.Tools.SessionToolInvoker") &&
                 target.MethodName == "Invoke"

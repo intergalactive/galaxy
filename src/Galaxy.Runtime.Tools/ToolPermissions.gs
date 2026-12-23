@@ -71,8 +71,11 @@ public class SessionToolInvoker(gate IToolPermissionGate? = nil) {
         let decision = Evaluate(request)
         if decision.Outcome == ToolPermissionOutcome.Approved { return dispatch(call) }
         let text = decision.Message ?? InterfaceStrings.Format("S09-003")
+        let detail = if decision.Outcome == ToolPermissionOutcome.UserNotAvailable {
+            text.Substring(0, text.IndexOf('.'))
+        } else { text }
         let kind = if decision.Outcome == ToolPermissionOutcome.Rejected { ToolResultType.Rejected } else { ToolResultType.Denied }
-        return ToolExecutionEnvelope(0, call, ToolResult(text, kind, SessionLog: text, Error: text))
+        return ToolExecutionEnvelope(0, call, ToolResult(text, kind, SessionLog: detail, Error: detail))
     }
 
     public func Evaluate(request ToolPermissionRequest) ToolPermissionDecision ->

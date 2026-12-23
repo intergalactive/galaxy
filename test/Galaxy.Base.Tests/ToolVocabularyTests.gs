@@ -51,6 +51,16 @@ public class ToolVocabularyTests {
     }
 
     @Fact
+    public func ExternalProjectionPreservesEscapedCodeUnitsInSchemaAndMetadata() {
+        using let json = JsonDocument.Parse(
+            "{\"name\":\"sample\",\"parameters\":{\"type\":\"object\",\"description\":\"\\uD800\"}," +
+            "\"metadata\":{\"keep\":[{\"RuntimeManagedDefer\":true,\"value\":\"\\uDC00\"}]}}")
+        let entry = ToolMetadata.FromExternal(json.RootElement).Value
+        Assert.Equal("\"\\uD800\"", entry.GetProperty("input_schema").GetProperty("description").GetRawText())
+        Assert.Equal("{\"keep\":[{\"value\":\"\\uDC00\"}]}", entry.GetProperty("metadata").GetRawText())
+    }
+
+    @Fact
     public func TrustedRuntimeRehydrationPreservesRuntimeDeferral() {
         using let stored = JsonDocument.Parse("{\"name\":\"sample\",\"source\":\"external\",\"runtimeManagedDefer\":true}")
         let runtime = ToolMetadata.RehydrateTrustedRuntime(stored.RootElement)

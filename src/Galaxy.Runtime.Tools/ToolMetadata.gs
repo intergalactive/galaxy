@@ -69,7 +69,7 @@ public shared class ToolMetadata {
         writer.WritePropertyName("input_schema")
         if definition.TryGetProperty("parameters", out let parameters) && parameters.ValueKind != JsonValueKind.Null {
             if parameters.ValueKind != JsonValueKind.Object { throw JsonException("Tool parameters must be a JSON object.") }
-            parameters.WriteTo(writer)
+            writer.WriteRawValue(parameters.GetRawText(), skipInputValidation: true)
         } else {
             writer.WriteStartObject()
             writer.WriteString("type", "object")
@@ -106,7 +106,7 @@ public shared class ToolMetadata {
                 for item in value.EnumerateArray() { WriteClientValue(writer, item) }
                 writer.WriteEndArray()
             }
-            default: value.WriteTo(writer)
+            default: writer.WriteRawValue(value.GetRawText(), skipInputValidation: true)
         }
     }
 

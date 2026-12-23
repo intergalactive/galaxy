@@ -150,6 +150,20 @@ public class AnthropicStreamTests {
     }
 
     @Fact
+    public func JoinsTextSurrogatesAcrossDeltas() {
+        let reducer = AnthropicStreamReducer("stream")
+        let _ = Start(reducer)
+        let _ = Event(reducer, "content_block_start", "{\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}")
+        let high = Event(reducer, "content_block_delta", "{\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"\\uD83D\"}}")
+        Assert.Null(Assert.Single(high).Content)
+        let low = Event(reducer, "content_block_delta", "{\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"\\uDE00\"}}")
+        Assert.Equal("😀", Assert.Single(low).Content)
+        let _ = Event(reducer, "content_block_stop", "{\"index\":0}")
+        let _ = Event(reducer, "message_stop", "{}")
+        Assert.Equal("😀", Assert.IsType[TextContent](reducer.Finish().Completion.Choices[0].Message.Content).Value)
+    }
+
+    @Fact
     public func ProgressIsSeparatedFromVisibleTextWhenEnabled() {
         let (chunks, _) = Read("thinking-tool", ProgressPolicy())
         Assert.Equal("Check it.", chunks[1].Content)
@@ -158,14 +172,16 @@ public class AnthropicStreamTests {
     }
 
     @Theory
-    @InlineData("{\"path\":\"test\",", true, "length", false, false)
-    @InlineData("{\"path\":\"test\",", true, "length", true, true)
-    @InlineData("{\"path\":\"test\",", true, "stop", false, true)
-    @InlineData("{\"path\":\"test\"}", false, "length", false, false)
-    @InlineData("{\"path\":\"test\"", false, "length", true, false)
-    @InlineData("x", true, "stop", false, false)
-    @InlineData("x", true, "length", false, false)
-    public func OnlyRunnableCallsCanReachTheExecutor(raw string, closeBlock bool, finish string, laterText bool, runnable bool) {
+    @InlineData("{\"path\":\"test\",", true, "max_tokens", false, false)
+    @InlineData("{\"path\":\"test\",", true, "max_tokens", true, true)
+    @InlineData("{\"path\":\"test\",", true, "end_turn", false, true)
+    @InlineData("{\"path\":\"test\"}", false, "max_tokens", false, false)
+    @InlineData("{\"path\":\"test\"", false, "max_tokens", true, false)
+    @InlineData("{\"path\":\"test\",", true, "model_context_window_exceeded", false, false)
+    @InlineData("{\"path\":\"test\"", false, "model_context_window_exceeded", true, false)
+    @InlineData("x", true, "end_turn", false, false)
+    @InlineData("x", true, "max_tokens", false, false)
+    public func OnlyRunnableCallsCanReachTheExecutor(raw string, closeBlock bool, stop string, laterText bool, runnable bool) {
         let reducer = AnthropicStreamReducer("stream")
         let _ = Start(reducer)
         let _ = Event(reducer, "content_block_start", "{\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"read\",\"input\":{}}}")
@@ -184,11 +200,10 @@ public class AnthropicStreamTests {
             let _ = Event(reducer, "content_block_start", "{\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"later\"}}")
             let _ = Event(reducer, "content_block_stop", "{\"index\":1}")
         }
-        let stop = if finish == "length" { "max_tokens" } else { "end_turn" }
         let _ = Event(reducer, "message_delta", "{\"delta\":{\"stop_reason\":\"" + stop + "\"}}")
         let _ = Event(reducer, "message_stop", "{}")
         let result = reducer.Finish()
-        Assert.Equal(finish, result.Completion.Choices[0].FinishReason)
+        Assert.Equal(if stop == "end_turn" { "stop" } else { "length" }, result.Completion.Choices[0].FinishReason)
         if runnable {
             Assert.Equal("{\"path\":\"test\"}", Assert.IsType[FunctionInput](Assert.Single(result.RunnableTools).Input).Arguments)
             Assert.Empty(result.ToolFailures)

@@ -18,6 +18,8 @@ internal class AnthropicResponse {
                                 usage IReadOnlyDictionary[string, JsonElement], stopReason JsonElement?,
                                 stopSequence JsonElement?, stopDetails JsonElement?, inputTransformations JsonElement?) AnthropicStreamResult {
             let reason = if let value = stopReason { value.GetString() } else { nil }
+            let finish = FinishReason(reason)
+            let atLimit = finish == "length"
             var terminal AnthropicStreamBlock? = nil
             for block in blocks {
                 if !block.Interruption { terminal = block }
@@ -39,7 +41,6 @@ internal class AnthropicResponse {
                 wireBlocks.Add(wireBlock)
                 var canonicalBlock = wireBlock
                 if call != nil {
-                    let atLimit = reason == "max_tokens"
                     let incomplete = (block.Unclosed && atLimit) || (block == terminal &&
                         (block.Unclosed || block.MissingInput || call.Status == ToolArgumentStatus.Repaired))
                     if incomplete { salvagedIds.Add(call.Call.Id) }
@@ -105,7 +106,7 @@ internal class AnthropicResponse {
                 } else { nil })
             let (normalized, reported) = NormalizeUsage(wire)
             let completion = CanonicalCompletion(StringValue(message, "id") ?? "", StringValue(message, "model") ?? "",
-                Count(message, "created") ?? 0L, []CompletionChoice{CompletionChoice(0, assistant, FinishReason(reason))},
+                Count(message, "created") ?? 0L, []CompletionChoice{CompletionChoice(0, assistant, finish)},
                 normalized, reported)
             return AnthropicStreamResult(wire, completion, checks.AsReadOnly(), runnable.AsReadOnly(), failures.AsReadOnly())
         }

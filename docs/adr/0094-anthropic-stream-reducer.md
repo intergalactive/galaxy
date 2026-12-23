@@ -19,16 +19,18 @@ even when the user should not see the thinking text.
 - Buffer tool input until block stop and use the shared argument checker.
   Keep failed calls in the assistant history with cleared arguments and a
   precomputed tool result; only the separately returned runnable calls can be
-  dispatched. At the output limit, every unclosed call and any terminal
-  repaired or missing-input call becomes a truncation failure. A closed
-  call whose input could not be repaired keeps its parse failure. Read
-  [#331](https://github.com/intergalactive/galaxy/issues/331) conservatively:
-  for terminal-call detection, ignore the exact interruption sentinel even
-  if progress display is disabled.
+  dispatched. At an output-token or context-window limit, every unclosed
+  call and any terminal repaired or missing-input call becomes a truncation
+  failure. A closed call whose input could not be repaired keeps its parse
+  failure. Read [#331](https://github.com/intergalactive/galaxy/issues/331)
+  conservatively: for terminal-call detection, ignore the exact interruption
+  sentinel even if progress display is disabled.
 - Delay thinking output only while it could still be the interruption
   sentinel. Keep the sentinel in native ordered content but omit it from
   display and the derived reasoning text. Assemble thinking and signatures
   from raw JSON fragments and decode thinking separately for display.
+  Decode both text and thinking deltas as UTF-16 code units so the chunk
+  builder can join surrogate pairs across deltas.
   Preserve signed bytes during history and request serialization, and
   retain ordinary tool placement in the ordered content.
 - Assume a five-minute cache lifetime on reported cache creation. Do not

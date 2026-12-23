@@ -113,8 +113,7 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
     private func ApplyDelta(block AnthropicStreamBlock, delta JsonElement) IReadOnlyList[StreamingChunk] {
         switch AnthropicResponse.StringValue(delta, "type") {
             case "text_delta" when block.Kind == "text" {
-                let text = delta.GetProperty("text").GetString()!!
-                let _ = block.Text.Append(text)
+                let text = block.AppendText(delta.GetProperty("text"))
                 block.Changed = true
                 return []StreamingChunk{Visible(text, false)}
             }
@@ -234,15 +233,22 @@ internal sealed class AnthropicStreamBlock(raw JsonElement) {
     internal var ShowingThinking bool
     internal var Interruption bool
 
-    internal func AppendRawString(target StringBuilder, fragment JsonElement) string {
+    private func RawString(fragment JsonElement) string {
         if fragment.ValueKind != JsonValueKind.String { throw JsonException("Invalid Anthropic string fragment.") }
-        let json = fragment.GetRawText()
+        return fragment.GetRawText()
+    }
+
+    internal func AppendRawString(target StringBuilder, fragment JsonElement) string {
+        let json = RawString(fragment)
         let _ = target.Append(json, 1, json.Length - 2)
         return json
     }
 
-    internal func AppendThinking(fragment JsonElement) string {
-        let json = AppendRawString(RawThinking, fragment)
+    internal func AppendText(fragment JsonElement) string -> AppendDecodedString(RawString(fragment))
+
+    internal func AppendThinking(fragment JsonElement) string -> AppendDecodedString(AppendRawString(RawThinking, fragment))
+
+    private func AppendDecodedString(json string) string {
         let decoded = StringBuilder()
         // Decode UTF-16 code units independently; the chunk builder joins split surrogate pairs.
         for var i = 1; i < json.Length - 1; i++ {

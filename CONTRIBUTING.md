@@ -14,6 +14,21 @@ Every bug has exactly one priority label:
 | `P2` | Narrow defect, deferred edge case, or maintenance. |
 | `P3` | Cosmetic or unlikely defect. |
 
-Scheduled failures are filed automatically: `P0` when the same job passed on
-the workflow's previous completed scheduled run on `main`, `P1` otherwise. Repeat
-failures comment on the open issue without lowering its priority.
+## Scheduled CI
+
+[Product CI nightly](.github/workflows/nightly-ci.yml) runs at 06:17 UTC on
+`main`. Dispatch that workflow on `main` for an on-demand equivalent. Both run
+all eight [RID legs](ci/runners.md#target-matrix), including publishing and
+Wire conformance. The nightly does not cancel an in-progress run.
+
+A red product leg opens a `P0` ahead of all other priorities. The issue links
+the failed job and logs, records the first bad SHA, and compares it with the
+last observed green for that leg when available. Repeats update the same issue
+once per attempt. A newer completed success of the same leg closes it; an issue
+labeled `flaky` needs two consecutive clean runs. Recurrence reopens it. This
+is a stop-the-line signal for the owner, not a required status, automatic merge
+block, or automatic revert. See [ADR-0115](docs/adr/0115-nightly-full-matrix-and-p0-reporting.md).
+
+Other scheduled workflows retain their existing priority rule: `P0` when the
+same job passed on the workflow's previous completed scheduled run on `main`,
+`P1` otherwise. Repeats comment on the open issue without lowering its priority.

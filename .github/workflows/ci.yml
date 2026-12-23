@@ -10,6 +10,11 @@ on:
     types: [opened, synchronize, reopened]
   workflow_dispatch:
   workflow_call:
+    inputs:
+      full:
+        description: Run Wire conformance even without a PR or push diff
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-build
@@ -33,7 +38,7 @@ jobs:
       # Only PRs can opt out of the product matrix. Missing diffs fail open to checks.
       run_product_matrix: ${{ github.event_name == 'pull_request' && steps.diff.outcome == 'success' && steps.diff.outputs.run_product_matrix || 'true' }}
       run_publish: ${{ github.event_name == 'pull_request' && steps.diff.outcome == 'success' && steps.diff.outputs.run_publish || 'true' }}
-      run_wire: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && (steps.diff.outcome == 'success' && steps.diff.outputs.run_wire || 'true') || 'false' }}
+      run_wire: ${{ inputs.full && 'true' || ((github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && (steps.diff.outcome == 'success' && steps.diff.outputs.run_wire || 'true') || 'false') }}
     steps:
       - name: Fetch history for change classification
         id: checkout

@@ -4,12 +4,15 @@
 import argparse
 from collections import Counter
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
+import zipfile
 
 
 LABEL = "scheduled-failure"
@@ -119,12 +122,12 @@ def plan(run, jobs, logs, previous_jobs, issues, ref):
     return "\n\n".join(summary), writes
 
 
-def gh(repo, path, *args, payload=None):
+def gh(repo, path, *args, payload=None, method="POST", binary=False):
     command = ["gh", "api", f"repos/{repo}/{path}", *args]
     if payload is not None:
-        command += ["--method", "POST", "--input", "-"]
+        command += ["--method", method, "--input", "-"]
     return subprocess.run(command, input=json.dumps(payload) if payload is not None else None,
-                          capture_output=True, text=True, check=True, timeout=60).stdout
+                          capture_output=True, text=not binary, check=True, timeout=60).stdout
 
 
 def pages(repo, path, key=None):
@@ -159,15 +162,248 @@ def collect(repo, run_id, ref):
     return run, jobs, logs, previous_jobs, issues
 
 
+PRODUCT_PREFIX = "Full product CI / "
+RID_JOB = re.compile(r"([\w-]+-(?:x64|arm64)) \((?:native|cross-build-only)\)")
+NIGHTLY_ISSUE = re.compile(r"<!-- galaxy-nightly:(\d+):([a-f0-9]{64}):([a-f0-9]{64}) -->")
+NIGHTLY_EVENT = re.compile(r"<!-- galaxy-nightly-(bad|clean):(\d+):(\d+) -->")
+LOG_TEST = re.compile(r"^\s*(?:##\[error\]\s*)?Failed\s+(\S.*?)\s+\[(?:<\s*)?(?:\d+[.,]?\d*\s*(?:ms|s|m|h)\s*)+\]\s*$")
+
+
+def product_leg(name):
+    if not name.startswith(PRODUCT_PREFIX):
+        return None
+    name = name.removeprefix(PRODUCT_PREFIX)
+    rid = RID_JOB.fullmatch(name)
+    return rid[1] if rid else name
+
+
+def failed_step(job):
+    return next((step for step in job.get("steps", []) if step.get("conclusion") in RED), {})
+
+
+def nightly_key(workflow, leg, kind, identifier):
+    raw = json.dumps([workflow, leg, kind, identifier])
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def trx_failures(data):
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for entry in archive.infolist():
+            if not entry.filename.endswith(".trx"):
+                continue
+            with archive.open(entry) as file:
+                root = ET.parse(file).getroot()
+            methods = {test.get("id"): method
+                       for test in root.findall("./{*}TestDefinitions/{*}UnitTest")
+                       if (method := test.find("./{*}TestMethod")) is not None}
+            for result in root.findall("./{*}Results/{*}UnitTestResult"):
+                if result.get("outcome") not in {"Failed", "Timeout", "Error"}:
+                    continue
+                method = methods.get(result.get("testId"))
+                if method is not None and method.get("className") and method.get("name"):
+                    yield f"{method.get('className')}.{method.get('name')}"
+                elif name := result.get("testName") or result.get("testId"):
+                    yield name
+
+
+def job_failures(job, log, tests):
+    if not tests:
+        # VSTest console output is the fallback when the leg could not upload TRX.
+        tests = {match[1].split("(", 1)[0] for line in ANSI.sub("", log).splitlines()
+                 if (match := LOG_TEST.fullmatch(LOG_PREFIX.sub("", line)))}
+    if tests:
+        return [("test", name) for name in sorted(tests)]
+    return [("step", failed_step(job).get("name", "Job setup"))]
+
+
+def product_jobs(jobs):
+    groups = {}
+    for job in jobs:
+        if (leg := product_leg(job["name"])) is not None:
+            groups.setdefault(leg, []).append(job)
+    return {leg: group[0] for leg, group in groups.items() if len(group) == 1}
+
+
+def completed_green(job):
+    return job is not None and job["status"] == "completed" and job["conclusion"] == "success"
+
+
+def product_failures(jobs):
+    rid_failed = any(RID_JOB.fullmatch(job["name"].removeprefix(PRODUCT_PREFIX))
+                     and job["conclusion"] in RED for job in jobs.values())
+    for leg, job in jobs.items():
+        if job["conclusion"] not in RED:
+            continue
+        if leg == "gate" and any(other["conclusion"] in RED | {"cancelled", "skipped"}
+                                 for name, other in jobs.items() if name != leg):
+            continue
+        if leg == "OS coverage" and rid_failed and failed_step(job).get("name") in {
+            "Download all TRX artifacts", "Verify every OS-gated test executed on at least one leg",
+        }:
+            continue
+        yield leg, job
+
+
+def attempt_jobs(repo, run):
+    # A previous attempt's successful job cannot prove recovery in this attempt.
+    path = f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100"
+    return product_jobs(pages(repo, path, "jobs"))
+
+
+def nightly_history(repo, run):
+    path = f"actions/workflows/{run['workflow_id']}/runs?branch=main&per_page=50"
+    for page in range(1, 21):
+        candidates = json.loads(gh(repo, f"{path}&page={page}"))["workflow_runs"]
+        for candidate in candidates:
+            if candidate["run_number"] < run["run_number"] and may_file(candidate, "refs/heads/main"):
+                yield candidate, (attempt_jobs(repo, candidate)
+                                  if candidate["status"] == "completed"
+                                  and candidate["conclusion"] != "cancelled" else {})
+        if len(candidates) < 50:
+            return
+
+
+def issue_event(kind, run):
+    return f"<!-- galaxy-nightly-{kind}:{run['run_number']}:{run['run_attempt']} -->"
+
+
+def nightly_events(repo, issue):
+    number = issue["number"]
+    bodies = [issue["body"]]
+    author = (issue.get("user") or {}).get("id")
+    for comment in pages(repo, f"issues/{number}/comments?per_page=100"):
+        if author is not None and (comment.get("user") or {}).get("id") == author:
+            bodies.append(comment["body"])
+    return {(match[1], int(match[2]), int(match[3])) for body in bodies for line in body.splitlines()[:2]
+            if (match := NIGHTLY_EVENT.fullmatch(line))}
+
+
+def nightly_artifact_tests(repo, run, leg, job):
+    if not any(step["name"] == "Upload TRX and test hang diagnostics" and completed_green(step)
+               for step in job.get("steps", [])):
+        return set()
+    path = f"actions/runs/{run['id']}/artifacts?name=trx-{leg}&per_page=100"
+    try:
+        artifacts = list(pages(repo, path, "artifacts"))
+        active = [artifact for artifact in artifacts if not artifact["expired"]]
+        if len(active) == 1:
+            data = gh(repo, f"actions/artifacts/{active[0]['id']}/zip", "--allow-escape-sequences", binary=True)
+            return set(trx_failures(data))
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ET.ParseError, zipfile.BadZipFile) as exc:
+        print(f"Could not read TRX for {leg}: {exc}", file=sys.stderr)
+    return set()
+
+
+def nightly_plan(repo, run, ref):
+    if not may_file(run, ref) or run.get("conclusion") == "cancelled":
+        return "Not an active product nightly on main.", []
+
+    workflow = run["workflow_id"]
+    run_number, attempt = run["run_number"], run["run_attempt"]
+    sha, url = run["head_sha"], run["html_url"]
+    base = url.partition("/actions/runs/")[0]
+    jobs = attempt_jobs(repo, run)
+    issues = {}
+    for issue in pages(repo, f"issues?state=all&labels={LABEL}&per_page=100"):
+        first_line = (issue.get("body") or "").partition("\n")[0]
+        marker = NIGHTLY_ISSUE.fullmatch(first_line)
+        if "pull_request" not in issue and marker and int(marker[1]) == workflow:
+            issues.setdefault((marker[2], marker[3]), issue)
+
+    failures = []
+    for leg, job in product_failures(jobs):
+        try:
+            log = gh(repo, f"actions/jobs/{job['id']}/logs", "--allow-escape-sequences")
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            print(f"Could not read log for {leg}: {exc}", file=sys.stderr)
+            log = ""
+        tests = nightly_artifact_tests(repo, run, leg, job) if RID_JOB.fullmatch(
+            job["name"].removeprefix(PRODUCT_PREFIX)) else set()
+        for kind, identifier in job_failures(job, log, tests):
+            key = (nightly_key(workflow, leg, "leg", ""), nightly_key(workflow, leg, kind, identifier))
+            failures.append((leg, job, kind, identifier, key, job_error(job, log)[0]))
+
+    need_green = {leg for leg, _, _, _, key, _ in failures if key not in issues}
+    green_legs = {nightly_key(workflow, leg, "leg", ""): leg for leg, job in jobs.items() if completed_green(job)}
+    recovery = [(issue, green_legs[leg]) for (leg, _), issue in issues.items()
+                if issue["state"] == "open" and leg in green_legs]
+    flaky_issues = {issue["number"] for issue, _ in recovery
+                    if any(label["name"] == "flaky" for label in issue["labels"])}
+    previous, previous_jobs, last_green = None, {}, {}
+    if need_green or flaky_issues:
+        for candidate, earlier_jobs in nightly_history(repo, run):
+            if previous is None:
+                previous, previous_jobs = candidate, earlier_jobs
+            for leg in need_green - last_green.keys():
+                if completed_green(earlier_jobs.get(leg)):
+                    last_green[leg] = (candidate, earlier_jobs[leg])
+            if not (need_green - last_green.keys()):
+                break
+
+    writes = []
+    for leg, job, kind, identifier, key, error in failures:
+        job_url = job["html_url"]
+        number = failed_step(job).get("number")
+        log_url = f"{job_url}#step:{number}:1" if number else job_url
+        details = (f"Workflow: {run['name']}\n\nLeg: {leg}\n\n"
+                   f"[Run attempt {attempt}]({url}/attempts/{attempt}) · [Job]({job_url}) · [Logs]({log_url})\n\n"
+                   f"Failed {kind}:\n\n    {identifier[:500]}\n\nDiagnostic:\n\n    {error}")
+        if issue := issues.get(key):
+            events = nightly_events(repo, issue)
+            if ("bad", run_number, attempt) in events or any(
+                (n, a) > (run_number, attempt) for _, n, a in events
+            ):
+                continue
+            number = issue["number"]
+            if issue["state"] == "closed":
+                writes.append((f"issues/{number}", {"state": "open"}))
+            writes.append((f"issues/{number}/comments",
+                           {"body": f"{issue_event('bad', run)}\nStill failing at `{sha}`.\n\n{details}"}))
+        else:
+            green = last_green.get(leg)
+            if green:
+                good_sha = green[0]["head_sha"]
+                baseline = (f"[`{good_sha}`]({green[1]['html_url']}) · "
+                            f"[Compare]({base}/compare/{good_sha}...{sha})")
+            else:
+                baseline = "No earlier successful attempt of this leg found."
+            writes.append(("issues", {
+                "title": f"{run['name']}: {leg} failed"[:240],
+                "labels": [LABEL, "bug", "P0"],
+                "body": (f"<!-- galaxy-nightly:{workflow}:{key[0]}:{key[1]} -->\n"
+                         f"{issue_event('bad', run)}\n\n"
+                         f"First bad SHA: `{sha}`\n\nLast green SHA: {baseline}\n\n{details}"),
+            }))
+
+    for issue, leg in recovery:
+        events = nightly_events(repo, issue)
+        last_bad = max((n for kind, n, _ in events if kind == "bad"), default=run_number)
+        if last_bad >= run_number:
+            continue
+        if issue["number"] in flaky_issues and not (
+            previous and previous["run_number"] > last_bad and completed_green(previous_jobs.get(leg))
+        ):
+            continue
+        number = issue["number"]
+        if ("clean", run_number, attempt) not in events:
+            writes.append((f"issues/{number}/comments", {
+                "body": (f"{issue_event('clean', run)}\n"
+                         f"Closing after {leg} passed at `{sha}` in the [completed job]({jobs[leg]['html_url']})."),
+            }))
+        writes.append((f"issues/{number}", {"state": "closed", "state_reason": "completed"}))
+    return f"Product nightly: {len(failures)} failure fingerprint(s); {len(writes)} issue update(s).", writes
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture", type=Path)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--product-nightly", action="store_true")
     parser.add_argument("--ref", default=os.environ.get("GITHUB_REF", ""))
     parser.add_argument("--summary", type=Path, default=os.environ.get("GITHUB_STEP_SUMMARY"))
     args = parser.parse_args()
-    if args.fixture and not args.dry_run:
-        parser.error("--fixture requires --dry-run")
+    if args.fixture and (not args.dry_run or args.product_nightly):
+        parser.error("--fixture requires --dry-run and cannot be used with --product-nightly")
 
     repo = os.environ.get("GITHUB_REPOSITORY")
     if args.fixture:
@@ -176,6 +412,9 @@ def main():
             data["run"], data["jobs"], data.get("logs", {}), data.get("previous_jobs", []),
             data.get("issues", []), args.ref,
         )
+    elif args.product_nightly:
+        run = json.loads(gh(repo, f"actions/runs/{os.environ['GITHUB_RUN_ID']}"))
+        summary, writes = nightly_plan(repo, run, args.ref)
     else:
         run_id = os.environ["GITHUB_RUN_ID"]
         summary, writes = plan(*collect(repo, run_id, args.ref), args.ref)
@@ -191,10 +430,12 @@ def main():
     failed = False
     for path, payload in writes:
         try:
-            gh(repo, path, payload=payload)
+            gh(repo, path, payload=payload, method="PATCH" if "state" in payload else "POST")
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             failed = True
             print(f"Could not report {path}: {getattr(exc, 'stderr', None) or exc}", file=sys.stderr)
+            if args.product_nightly:
+                break
     return int(failed)
 
 

@@ -3,7 +3,6 @@ package Galaxy.Runtime.Core.Events
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Providers
 import System
-import System.Buffers
 import System.Collections.Generic
 import System.Collections.Immutable
 import System.Text
@@ -264,19 +263,23 @@ internal class ProjectionField {
             OptionalItems(value, name) ?? ImmutableList[JsonElement].Empty
 
         internal func Compact(value JsonElement) string {
-            try { return WriteCompact(value) }
-            catch (InvalidOperationException) {
-                return WriteCompact(JsonElement.Parse(ContractWire.SanitizeLoneSurrogates(value.GetRawText()),
-                    JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting}))
+            // Strip only insignificant whitespace from already parsed JSON, without decoding strings.
+            let raw = value.GetRawText()
+            let compact = StringBuilder(raw.Length)
+            var quoted = false
+            var escaped = false
+            for c in raw {
+                if quoted {
+                    if escaped { escaped = false }
+                    else if c == '\\' { escaped = true }
+                    else if c == '"' { quoted = false }
+                } else {
+                    if c is ' ' or '\t' or '\r' or '\n' { continue }
+                    if c == '"' { quoted = true }
+                }
+                let _ = compact.Append(c)
             }
-        }
-
-        private func WriteCompact(value JsonElement) string {
-            let buffer = ArrayBufferWriter[uint8]()
-            using let writer = Utf8JsonWriter(buffer)
-            value.WriteTo(writer)
-            writer.Flush()
-            return Encoding.UTF8.GetString(buffer.WrittenSpan)
+            return compact.ToString()
         }
     }
 }

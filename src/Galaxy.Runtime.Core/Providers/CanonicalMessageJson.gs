@@ -212,7 +212,7 @@ internal class CanonicalMessageJson {
                 case system is SegmentedSystemContent: {
                     writer.WriteStartObject()
                     writer.WriteStartArray("blocks")
-                    for block in system.Blocks { block.Raw.WriteTo(writer) }
+                    for block in system.Blocks { writer.WriteRawValue(block.Raw.GetRawText(), skipInputValidation: true) }
                     writer.WriteEndArray()
                     writer.WriteEndObject()
                 }
@@ -275,7 +275,7 @@ internal class CanonicalMessageJson {
         private func WriteArray(writer Utf8JsonWriter, key string, values IReadOnlyList[JsonElement]?) {
             if values == nil { return }
             writer.WriteStartArray(key)
-            for value in values { value.WriteTo(writer) }
+            for value in values { writer.WriteRawValue(value.GetRawText(), skipInputValidation: true) }
             writer.WriteEndArray()
         }
     }

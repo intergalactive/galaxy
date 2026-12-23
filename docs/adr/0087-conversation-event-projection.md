@@ -40,6 +40,9 @@ belong to the same event, but serve different readers.
   fields. An envelope without `blocks` has an empty parsed block list,
   while its original representation remains unchanged. Chunks with different
   retained reasoning envelopes do not coalesce.
+- Canonical history writes opaque provider JSON without decoding it. When
+  arguments or extension payloads need compact JSON, remove only whitespace
+  outside strings so escape sequences remain intact.
 
 ## Alternatives and consequences
 

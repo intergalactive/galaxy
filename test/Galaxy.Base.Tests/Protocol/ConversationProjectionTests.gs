@@ -282,6 +282,58 @@ public class ConversationProjectionTests {
     }
 
     @Theory
+    @InlineData("assistant.message", "\"serverTools\":{\"provider\":\"openai-responses\",\"model\":\"m\",\"items\":[@opaque@]}", "element")
+    @InlineData("assistant.message", "\"serverTools\":{\"provider\":\"anthropic-messages\",\"model\":\"m\",\"rawContentBlocks\":[@opaque@]}", "element")
+    @InlineData("assistant.message", "\"reasoningBlocks\":{\"provider\":\"p\",\"extra\":@opaque@}", "element")
+    @InlineData("assistant.message", "\"reasoningBlocks\":{\"provider\":\"p\",\"blocks\":[@opaque@]}", "reasoning")
+    @InlineData("assistant.message", "\"reasoningBlocks\":{\"provider\":\"p\",\"orderedBlocks\":[@opaque@]}", "reasoning")
+    @InlineData("assistant.message", "\"citations\":@opaque@", "element")
+    @InlineData("assistant.message", "\"toolRequests\":[{\"name\":\"read\",\"toolCallId\":\"t\",\"arguments\":@opaque@}]", "arguments")
+    @InlineData("user.message", "\"attachments\":[{\"type\":\"extension_context\",\"extensionId\":\"ext\",\"payload\":@opaque@}]", "extension")
+    @InlineData("system-block", "\"content\":\"system\",\"extra\":@opaque@", "element")
+    @InlineData("sdk_tool_update", "\"additions\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"parameters\":@opaque@}}],\"removals\":[]", "element")
+    @InlineData("sdk_tool_update", "\"additions\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"parameters\":{},\"output_schema\":@opaque@}}],\"removals\":[]", "element")
+    @InlineData("sdk_tool_update", "\"additions\":[{\"type\":\"custom\",\"custom\":{\"name\":\"f\",\"format\":@opaque@}}],\"removals\":[]", "element")
+    @InlineData("sdk_tool_update", "\"additions\":[{\"type\":\"custom\",\"custom\":{\"name\":\"f\"},\"cache_control\":@opaque@}],\"removals\":[]", "element")
+    public async func OpaqueJsonRetainsEscapedLoneSurrogates(tag string, members string, mode string) Task {
+        let opaque = "{ \"note\" : \"one  \\\" two \\ud800\" }"
+        let compact = "{\"note\":\"one  \\\" two \\ud800\"}"
+        let fields = members.Replace("@opaque@", opaque)
+        if tag == "sdk_tool_update" {
+            let message = CanonicalMessageJson.Read(JsonElement.Parse("{\"role\":\"sdk_tool_update\",$fields}"))
+            Assert.Contains(opaque, CanonicalText(message))
+            return
+        }
+        if tag == "system-block" {
+            let block = SystemBlock(JsonElement.Parse("{$fields}"))
+            let message = CanonicalMessage(MessageRole.System, SegmentedSystemContent([]SystemBlock{block}))
+            Assert.Contains(opaque, CanonicalText(message))
+            return
+        }
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let required = if tag == "assistant.message" { "\"messageId\":\"m\"," } else { "" }
+        let _ = await Emit(core, key, tag, "{$required\"content\":\"prompt\",$fields}")
+        let live = Bytes(core.ReadConversation())
+        Assert.Equal[uint8](live, Bytes(ReplayLiveLog(core)))
+        let projected = JsonElement.Parse(Encoding.UTF8.GetString(live))[0]
+        let canonical = CanonicalMessageJson.Read(projected)
+        Assert.Equal(projected.GetRawText(), CanonicalText(canonical))
+        switch mode {
+            case "arguments" {
+                Assert.Equal(compact, Assert.IsType[FunctionInput](Assert.Single(canonical.ToolCalls!!).Input).Arguments)
+            }
+            case "extension" { Assert.Contains(compact, Assert.IsType[TextContent](canonical.Content).Value) }
+            default { Assert.Contains(opaque, projected.GetRawText()) }
+        }
+        if mode == "reasoning" {
+            let envelope = canonical.ReasoningBlocks!! with { Raw = nil }
+            Assert.Contains(opaque, CanonicalText(canonical with { ReasoningBlocks = envelope }))
+        }
+    }
+
+    @Theory
     @InlineData("{\"type\":\"future_attachment\"}", true)
     @InlineData("{\"type\":\"file\",\"taggedFilesEntry\":\"* file\",\"assetId\":\"asset\"}", false)
     public func UnsupportedAttachmentsAreNotLoaded(attachment string, skip bool) {
@@ -329,5 +381,13 @@ public class ConversationProjectionTests {
         state.WriteChatMessages(writer)
         writer.Flush()
         return stream.ToArray()
+    }
+
+    private func CanonicalText(message CanonicalMessage) string {
+        using let stream = MemoryStream()
+        using let writer = Utf8JsonWriter(stream)
+        CanonicalMessageJson.Write(writer, message)
+        writer.Flush()
+        return Encoding.UTF8.GetString(stream.ToArray())
     }
 }

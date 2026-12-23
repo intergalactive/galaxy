@@ -156,6 +156,7 @@ public shared class InterfaceStrings {
             "", []SlotBinding{SlotBinding("n", "n")}),
         StringEntry("S08-065", "<error>No more content available.</error>"),
         StringEntry.Literal(StringKeys.S08_164, "<shell context is being reconfigured; retry the command>"),
+        StringEntry.Literal("S09-003", "Permission denied and could not request permission from user. The agent needed the user's approval and no one could answer."),
         StringEntry(StringKeys.S11_006, []string{
             "Agent started in background with agent_id: <id>. You'll be notified when it completes. Tell the user you're waiting and end your response, or continue unrelated work until notified.",
             " The agent supports multi-turn conversations. <S11-020> <S11-021>"

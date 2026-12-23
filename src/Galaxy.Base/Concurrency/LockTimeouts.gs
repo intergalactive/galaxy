@@ -7,8 +7,7 @@ public shared class LockTimeouts {
     // 04 §8.1, 01 §8.6 P9: per-session reader/writer lock acquisition timeout.
     public prop SessionLock TimeSpan -> Limits.SessionLockAcquisitionTimeout
 
-    // 04 §8.1: workspace creation mutex acquisition timeout.
-    public prop WorkspaceLock TimeSpan -> TimeSpan.FromSeconds(5)
+    public prop SessionDirectoryLock TimeSpan -> TimeSpan.FromSeconds(5)
 
     // 04 §8.1: per-path file lock acquisition timeout.
     public prop PerPathFileLock TimeSpan -> TimeSpan.FromSeconds(5)

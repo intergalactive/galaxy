@@ -2,7 +2,9 @@ package Galaxy.Conformance.Patterns
 
 import System
 import System.Collections.Generic
+import System.Globalization
 import System.IO
+import System.Linq
 import System.Text.Json
 import System.Threading.Channels
 import System.Threading.Tasks
@@ -12,8 +14,8 @@ public shared class EventOrderGolden {
     private const GoldenDepthLimit int32 = 1_024
     private let documentOptions JsonDocumentOptions = JsonDocumentOptions{MaxDepth: GoldenDepthLimit}
 
-    // The scenario owns the typed subscription and stops emission before its
-    // publication drain returns. No polling, timeout-based settling or replay.
+    // The scenario owns a lossless test feed registered with the snapshot
+    // and stops emission before its publication drain returns.
     public async func CaptureAsync[T](snapshot IReadOnlyList[T], live ChannelReader[T],
                                       runAndDrain Func[Task], project Func[T, JsonElement]) Task[[]JsonElement] {
         let captured = List[JsonElement]()
@@ -32,9 +34,9 @@ public shared class EventOrderGolden {
         let entries = ParseEntries(expected)
         let observed = NormalizeAll(actual)
         let mismatch = SequenceMismatch()
-        let endpoints = Match(entries, HashSet[int32]{0}, observed, mismatch)
-        if endpoints.Contains(observed.Count) { return }
-        for index in endpoints { mismatch.Note(index, "<end of sequence>", true) }
+        let endpoints = Match(entries, List[MatchPosition]{MatchPosition(0, IdPlaceholders())}, observed, mismatch)
+        if endpoints.Any(position -> position.Index == observed.Count) { return }
+        for position in endpoints { mismatch.Note(position.Index, "<end of sequence>", true) }
         let actualLine = if mismatch.Index < observed.Count { observed[mismatch.Index].GetRawText() } else { "<end of sequence>" }
         throw InvalidDataException("Event-order mismatch in '$name' at event ${mismatch.Index + 1}:\n- expected ${mismatch.Expected}\n+ actual   $actualLine")
     }
@@ -72,6 +74,60 @@ public shared class EventOrderGolden {
         internal let Optional List[Entry]? = optional
     }
 
+    private data class MatchPosition(Index int32, Ids IdPlaceholders)
+
+    private let positionComparer MatchPositionComparer = MatchPositionComparer()
+
+    private class MatchPositionComparer : IEqualityComparer[MatchPosition] {
+        public func Equals(left MatchPosition?, right MatchPosition?) bool {
+            if Object.ReferenceEquals(left, right) { return true }
+            return left != nil && right != nil && left.Index == right.Index && left.Ids.SameBindings(right.Ids)
+        }
+
+        public func GetHashCode(position MatchPosition) int32 ->
+            HashCode.Combine(position.Index, position.Ids.BindingHash)
+    }
+
+    private class IdPlaceholders {
+        private let values Dictionary[string, string]
+        private var bindingHash int32
+        internal prop BindingHash int32 -> bindingHash
+
+        internal init() { values = Dictionary[string, string](StringComparer.Ordinal) }
+        private init(source IdPlaceholders) {
+            values = Dictionary[string, string](source.values, StringComparer.Ordinal)
+            bindingHash = source.bindingHash
+        }
+
+        internal func Copy() IdPlaceholders -> IdPlaceholders(this)
+
+        internal func SameBindings(other IdPlaceholders) bool {
+            if values.Count != other.values.Count { return false }
+            for entry in values {
+                if !other.values.TryGetValue(entry.Key, out let value) || entry.Value != value { return false }
+            }
+            return true
+        }
+
+        internal func Write(writer Utf8JsonWriter, field JsonProperty) {
+            writer.WritePropertyName(field.Name)
+            if field.Value.ValueKind != JsonValueKind.String {
+                field.Value.WriteTo(writer)
+                return
+            }
+            let id = field.Value.GetString()!!
+            if values.TryGetValue(id, out let placeholder) {
+                writer.WriteStringValue(placeholder)
+            } else {
+                let next = "__id_" + (values.Count + 1).ToString(CultureInfo.InvariantCulture) + "__"
+                values.Add(id, next)
+                // Equal bindings first saw their IDs in the same order.
+                bindingHash = HashCode.Combine(bindingHash, StringComparer.Ordinal.GetHashCode(id))
+                writer.WriteStringValue(next)
+            }
+        }
+    }
+
     private class SequenceMismatch {
         internal var Index int32 = 0
         internal var Expected string = "<event>"
@@ -94,58 +150,69 @@ public shared class EventOrderGolden {
                 if count != 1 || children.Count == 0 { throw InvalidDataException("Expected a nonempty optional bracket.") }
                 entries.Add(Entry(default(JsonElement), children))
             } else {
-                entries.Add(Entry(Normalize(item), nil))
+                let _ = ReadTag(item)
+                entries.Add(Entry(item, nil))
             }
         }
         return entries
     }
 
-    private func Match(entries List[Entry], starts HashSet[int32], actual List[JsonElement],
-                       mismatch SequenceMismatch) HashSet[int32] {
+    private func Match(entries List[Entry], starts List[MatchPosition], actual List[JsonElement],
+                       mismatch SequenceMismatch) List[MatchPosition] {
         var positions = starts
         for entry in entries {
             if positions.Count == 0 { break }
             if let optional = entry.Optional {
-                // Preserve both paths: the next required event can also match
-                // the start of this group.
-                let withOptional = Match(optional, positions, actual, mismatch)
-                withOptional.UnionWith(positions)
-                positions = withOptional
+                // IDs in a skipped bracket must not consume placeholder numbers.
+                let take = positions.Select(position -> MatchPosition(position.Index, position.Ids.Copy())).ToList()
+                positions.AddRange(Match(optional, take, actual, mismatch))
             } else {
-                let next = HashSet[int32]()
+                let next = List[MatchPosition]()
                 for position in positions {
-                    if position < actual.Count && JsonElement.DeepEquals(entry.EventValue, actual[position]) {
-                        let _ = next.Add(position + 1)
+                    let expected = Normalize(entry.EventValue, position.Ids)
+                    if position.Index < actual.Count && JsonElement.DeepEquals(expected, actual[position.Index]) {
+                        next.Add(MatchPosition(position.Index + 1, position.Ids))
                     } else {
-                        mismatch.Note(position, entry.EventValue.GetRawText())
+                        mismatch.Note(position.Index, expected.GetRawText())
                     }
                 }
                 positions = next
             }
+            // All states are at the same pattern position here. Coalesce only
+            // equal bindings, before the next entry can extend them.
+            if positions.Count > 1 { positions = positions.Distinct(positionComparer).ToList() }
         }
         return positions
     }
 
     private func NormalizeAll(events IEnumerable[JsonElement]) List[JsonElement] {
         let result = List[JsonElement]()
-        for eventValue in events { result.Add(Normalize(eventValue)) }
+        let ids = IdPlaceholders()
+        for eventValue in events { result.Add(Normalize(eventValue, ids)) }
         return result
     }
 
-    private func Normalize(eventValue JsonElement) JsonElement {
+    private func ReadTag(eventValue JsonElement) string {
         if eventValue.ValueKind != JsonValueKind.Object || !eventValue.TryGetProperty("type", out let tag) ||
            tag.ValueKind != JsonValueKind.String || String.IsNullOrEmpty(tag.GetString()) {
             throw InvalidDataException("Expected an event object with a type.")
         }
+        return tag.GetString()!!
+    }
+
+    private func Normalize(eventValue JsonElement, ids IdPlaceholders) JsonElement {
+        let tag = ReadTag(eventValue)
         using let output = MemoryStream()
         using let writer = Utf8JsonWriter(output, JsonWriterOptions{MaxDepth: GoldenDepthLimit})
         writer.WriteStartObject()
-        for field in eventValue.EnumerateObject() {
+        for field in eventValue.EnumerateObject().OrderBy(field -> field.Name, StringComparer.Ordinal) {
             switch field.Name {
-                case "id", "timestamp", "parentId", "agentId": WriteMaskedField(writer, field)
+                case "timestamp": {}
+                case "id", "parentId": ids.Write(writer, field)
+                case "agentId": WriteMaskedField(writer, field)
                 case "data": {
                     writer.WritePropertyName("data")
-                    WriteData(writer, field.Value, tag.GetString()!!)
+                    WriteData(writer, field.Value, tag, ids)
                 }
                 default: field.WriteTo(writer)
             }
@@ -156,22 +223,26 @@ public shared class EventOrderGolden {
         return document.RootElement.Clone()
     }
 
-    private func WriteData(writer Utf8JsonWriter, data JsonElement, tag string) {
+    private func WriteData(writer Utf8JsonWriter, data JsonElement, tag string, ids IdPlaceholders) {
         if data.ValueKind != JsonValueKind.Object {
             data.WriteTo(writer)
             return
         }
         writer.WriteStartObject()
-        for field in data.EnumerateObject() {
+        for field in data.EnumerateObject().OrderBy(field -> field.Name, StringComparer.Ordinal) {
             if IsCorrelationField(tag, field.Name) {
-                WriteMaskedField(writer, field)
+                if field.Name is "requestId" or "toolCallId" or "interactionId" or "messageId" or "turnId" {
+                    ids.Write(writer, field)
+                } else {
+                    WriteMaskedField(writer, field)
+                }
                 continue
             }
             switch field.Name {
                 case "toolRequests": {
                     if tag == "assistant.message" && field.Value.ValueKind == JsonValueKind.Array {
                         writer.WritePropertyName("toolRequests")
-                        WriteToolRequests(writer, field.Value)
+                        WriteToolRequests(writer, field.Value, ids)
                     } else {
                         field.WriteTo(writer)
                     }
@@ -191,6 +262,11 @@ public shared class EventOrderGolden {
     }
 
     private func IsCorrelationField(tag string, name string) bool {
+        // Only schema-defined interaction IDs are links, not arbitrary event data.
+        if name == "interactionId" {
+            return tag is "assistant.message" or "user.message" or "system.message" or
+                "assistant.turn_start" or "session.run_started"
+        }
         return switch tag {
             case "assistant.message": name == "messageId" || name == "originatingMessageId" ||
                 name == "apiCallId" || name == "turnId" || name == "requestId"
@@ -200,7 +276,8 @@ public shared class EventOrderGolden {
             case "assistant.message_start", "session.remote_send": name == "messageId"
             case "assistant.message_delta": name == "messageId" || name == "parentToolCallId"
             case "user.message": name == "messageId" || name == "turnId"
-            case "assistant.turn_start", "assistant.turn_retry", "assistant.model_routed", "model.call_finished": name == "turnId"
+            case "assistant.turn_start", "assistant.turn_retry", "assistant.model_routed", "model.call_finished":
+                name == "turnId"
             case "assistant.turn_end", "model.call_start": name == "turnId" || name == "parentToolCallId"
             case "session.warning", "session.run_started", "session.run_ended": name == "originatingMessageId"
             case "session.error": name == "originatingMessageId" || name == "providerCallId"
@@ -267,7 +344,7 @@ public shared class EventOrderGolden {
         writer.WriteEndObject()
     }
 
-    private func WriteToolRequests(writer Utf8JsonWriter, requests JsonElement) {
+    private func WriteToolRequests(writer Utf8JsonWriter, requests JsonElement, ids IdPlaceholders) {
         writer.WriteStartArray()
         for request in requests.EnumerateArray() {
             if request.ValueKind != JsonValueKind.Object {
@@ -276,7 +353,7 @@ public shared class EventOrderGolden {
             }
             writer.WriteStartObject()
             for field in request.EnumerateObject() {
-                if field.NameEquals("toolCallId") { WriteMaskedField(writer, field) }
+                if field.NameEquals("toolCallId") { ids.Write(writer, field) }
                 else { field.WriteTo(writer) }
             }
             writer.WriteEndObject()

@@ -48,3 +48,15 @@ to the provider or treating inherited limits as provider-declared limits.
 A fast ID must not resolve to a non-fast row. If a catalog has an exact fast
 row, that row wins, and a dashed alias still has to match a row with the fast
 flag. Tests use synthetic fast rows rather than listing them as public models.
+
+## Decision update — 2026-12-22
+
+- An omitted minor counts as zero. The effective catalog rejects duplicate
+  family, variant, major and minor keys, including duplicates introduced by
+  overlays. Nearest-version matching no longer breaks ties.
+- For Claude identity ties, prefer an undated row, then a dotted spelling
+  over a dashed minor, then ordinal ID order. Exact matches and explicit aliases
+  still come first, but a Claude alias, including a provider-qualified one,
+  must preserve the fast flag in both directions.
+- A Claude identity requires one nonempty family segment. A version-first
+  Claude spelling uses an explicit alias. An empty Ollama tag is not rewritten.

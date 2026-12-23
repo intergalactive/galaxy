@@ -42,18 +42,20 @@ lag at the expense of unbounded memory.
 ## Consequences
 
 The [shared golden harness](../../conformance/patterns/EventOrderGolden.gs)
-captures the snapshot and drains the live queue after a scenario's final
-publication. The comparison masks envelope IDs and timestamps and known payload
-correlation IDs at their event paths. It preserves field presence, nulls, and
-array lengths, and keeps tool arguments and other payload values exact.
+captures the snapshot and drains a lossless, test-only live feed after a
+scenario's final publication. The snapshot and feed register at the same
+recording boundary. Production typed subscriptions remain bounded.
+The comparison preserves field presence, nulls, and array lengths except
+for ignored timestamps, and keeps tool arguments and other payload values
+exact.
 A `{"optional":[...]}` bracket matches its entire contents in place or
 nothing; it does not permit arbitrary events.
 
-Compare-only is the default. To refresh the recording fixture explicitly:
+Compare-only is the default. To refresh the event fixtures explicitly:
 
 ```sh
 GALAXY_UPDATE_EVENT_GOLDENS=1 dotnet test test/Galaxy.Architecture.Tests/Galaxy.Architecture.Tests.gsproj \
-  -c Release --filter FullyQualifiedName~RecordedSessionMatchesEventOrderGolden
+  -c Release --filter 'FullyQualifiedName~RecordedSessionMatchesEventOrderGolden|FullyQualifiedName~LifecycleIdleMatchesEventOrderGolden'
 ```
 
 CI rejects update mode. The command does not overwrite existing optional
@@ -66,3 +68,29 @@ scope or explicit-filter precedence, or the golden syntax and which payload
 fields count as volatile.
 The decisions above define those details for this implementation. Tracked in
 [#268](https://github.com/intergalactive/galaxy/issues/268).
+
+## Decision update — 2026-12-22
+
+[#268](https://github.com/intergalactive/galaxy/issues/268) supersedes the
+unbounded typed queue. The typed snapshot and registration still share a
+recording boundary, but each typed subscriber retains only the newest 1,024
+matching live publications. As with recording-time broadcast, the next read
+reports the number evicted since the previous report; reading then resumes
+at the oldest retained event. There is no snapshot re-sync. Read the log by
+cursor if the skipped records are needed.
+
+The typed live feed accepts only sequence values above the registration
+boundary. Earlier durable events come from the snapshot; earlier ephemeral
+events come from the ring, even if they had not yet published at registration.
+Handler queues stay unbounded and still trigger the publisher's queue-growth
+diagnostic. Handler handles start at `event-handler-1` for each session and
+are not reused. `*` and types beginning with `subagent.` include subagents
+by default; other types do not. An explicit `includeSubAgents` takes precedence.
+
+Goldens ignore timestamps. Envelope `id` and `parentId` and known payload
+`requestId`, `toolCallId`, `interactionId`, `messageId`, and `turnId` fields
+use placeholders numbered by first appearance. A different parent link
+fails comparison even when IDs themselves are arbitrary. Optional brackets
+still match all or none of their events in place; a skipped bracket does not
+affect numbering. Regenerate recordings through the explicit update command
+above.

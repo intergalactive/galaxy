@@ -431,6 +431,12 @@
     "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
     "testMethod": "InterruptionCatalogAliasAndRecognizerMatchExactText"
   },
+  "S09-003": {
+    "sliceId": "P03.75",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ToolResultTests",
+    "testMethod": "WriteWithoutGateDoesNotDispatch"
+  },
   "S11-006": {
     "sliceId": "P01.14",
     "testAssembly": "Galaxy.Runtime.Replay.Tests",

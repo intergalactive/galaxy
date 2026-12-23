@@ -8,13 +8,17 @@ import System.IO
 import System.Net
 import System.Text
 
-public data class LaunchDiagnostic(Id string, SlotName string? = nil, SlotValue string = "") {
+public data class LaunchDiagnostic(Id string, SlotName string? = nil, SlotValue string = "",
+                                   AdditionalSlotName string? = nil, AdditionalSlotValue string = "") {
     public func Format(formatSlot Func[string, string]) string {
-        return if let name = SlotName {
-            InterfaceStrings.Format(Id, []StringSlot{StringSlot(name, formatSlot(SlotValue))})
-        } else {
-            InterfaceStrings.Format(Id)
+        if let name = SlotName {
+            let first = StringSlot(name, formatSlot(SlotValue))
+            if let additional = AdditionalSlotName {
+                return InterfaceStrings.Format(Id, []StringSlot{first, StringSlot(additional, formatSlot(AdditionalSlotValue))})
+            }
+            return InterfaceStrings.Format(Id, []StringSlot{first})
         }
+        return InterfaceStrings.Format(Id)
     }
 
     shared {
@@ -126,9 +130,17 @@ public shared class LaunchArguments {
                 return (nil, LaunchDiagnostic("S01-039", "dir", source), nil)
             }
         }
-        if secretStore != nil && secretStore != "memory" {
-            return (nil, LaunchDiagnostic("S01-040", "value", secretStore), nil)
+        let store SecretStoreKind? = switch secretStore {
+            case nil or "memory": SecretStoreKind.Memory
+            case "file": SecretStoreKind.File
+            case "encrypted-file": SecretStoreKind.EncryptedFile
+            case "os-keychain": SecretStoreKind.OsKeychain
+            default: nil
         }
+        if store == nil {
+            return (nil, LaunchDiagnostic("S01-040", "value", secretStore!!), nil)
+        }
+        if let unavailable = UnavailableSecretStore(store.Value, absoluteData) { return (nil, unavailable, nil) }
         if proxyMode != nil && proxyMode != "environment" && proxyMode != "ambient" {
             return (nil, LaunchDiagnostic("S01-047", "value", proxyMode), nil)
         }
@@ -145,11 +157,22 @@ public shared class LaunchArguments {
         if !string.IsNullOrEmpty(logDir) && !Path.IsPathFullyQualified(logDir) {
             return (nil, LaunchDiagnostic("S01-075"), nil)
         }
-        let launch = LaunchConfiguration(absoluteData, configs,
+        let launch = LaunchConfiguration(absoluteData, configs, secretStore: store.Value,
             proxyMode: if proxyMode == "ambient" { ProxyMode.Ambient } else { ProxyMode.Environment },
             logLevel: level, logDirectory: logDir, offline: offline, offlineAllowedHosts: allowedHosts)
         launch.ModelFamily = modelFamily
         return (launch, nil, level)
+    }
+
+    internal func UnavailableSecretStore(store SecretStoreKind, dataDirectory string) LaunchDiagnostic? {
+        let reason = "this build has no backend for the selected secret store"
+        return switch store {
+            case SecretStoreKind.Memory: nil
+            case SecretStoreKind.OsKeychain: LaunchDiagnostic("S01-041", "reason", reason)
+            case SecretStoreKind.EncryptedFile: LaunchDiagnostic("S01-064", "data-dir", dataDirectory, "reason", reason)
+            case SecretStoreKind.File: LaunchDiagnostic("S01-026", "error", "the file secret store is unavailable: $reason")
+            default: throw ArgumentOutOfRangeException(nameof(store))
+        }
     }
 
     private func NormalizeHost(value string) string? {

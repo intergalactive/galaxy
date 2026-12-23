@@ -85,15 +85,21 @@ public class WrapperArgumentTests {
         let data = PrivateDataDirectory(temp)
         let args = []string{"--data-dir", data, "--secret-store", value}
         let (_, diagnostic) = WrapperArguments.Parse(args)
-        Assert.Equal("S01-040", diagnostic!!.Id)
+        let reason = "this build has no backend for the selected secret store"
+        let (id, message) = switch value {
+            case "os-keychain": ("S01-041", "the OS keychain is unavailable: $reason")
+            case "encrypted-file": ("S01-064",
+                "Cannot open the encrypted secret store in ${LaunchDiagnostic.Escape(data)}/secrets: $reason.")
+            default: ("S01-026", "Failed to configure standalone runtime: the file secret store is unavailable: $reason")
+        }
+        Assert.Equal(id, diagnostic!!.Id)
         let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
         options.Arguments.Add(WrapperDll())
         for arg in args { options.Arguments.Add(arg) }
         let result = await ChildProcessRunner.RunAsync(options)
         Assert.Equal(1, result.ExitCode)
         Assert.Empty(result.StdoutBytes)
-        Assert.Equal("galaxy-runtime: invalid --secret-store '$value'; expected memory, file, encrypted-file or os-keychain" +
-            Environment.NewLine, result.StderrUtf8)
+        Assert.Equal("galaxy-runtime: " + message + Environment.NewLine, result.StderrUtf8)
     }
 
     @Fact

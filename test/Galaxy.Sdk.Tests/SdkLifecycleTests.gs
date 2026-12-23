@@ -54,6 +54,22 @@ public class SdkLifecycleTests {
         } finally { await client.ForceStopAsync() }
     }
 
+    @Fact
+    public async func ExplicitMemoryStoreReachesSpawnedRuntime() Task {
+        using let data = SdkPrivateDirectory()
+        let client = GalaxyClient(GalaxyClientOptions{
+            DataDirectory: data.Path, SecretStore: SecretStore(SecretStoreKind.Memory),
+            Connection: RuntimeConnection.ForStdio(path: BuiltRuntimePath(), args: []string{"--secret-store=os-keychain"})
+        })
+        Assert.Equal([]string{"--secret-store=os-keychain", "--stdio", "--framing", "content-length",
+            "--data-dir", data.Path, "--secret-store", "memory"}, SdkLaunchArguments.Build(client.Configuration))
+        try {
+            await client.StartAsync()
+            Assert.Equal("memory", client.RuntimeConfiguration!!.SecretStore)
+            await AssertCleanRuntimeStopAsync(client)
+        } finally { await client.ForceStopAsync() }
+    }
+
     shared {
         internal async func AssertBuiltRuntimeRoundTripAsync(client GalaxyClient, data string) Task {
             Assert.Equal(GalaxyClientState.Connected, client.State)

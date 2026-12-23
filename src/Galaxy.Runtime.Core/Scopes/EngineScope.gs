@@ -34,6 +34,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     private let settingsResolution SettingsResolution
     internal let Clock TimeProvider
     internal let Fetch EngineFetch
+    internal let Secrets RuntimeSecrets
     internal let HostEvents EngineHostEvents
     internal let Router NativeRouter
     internal let Requests RequestPipeline
@@ -126,9 +127,10 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                   environment EnvironmentSnapshot?, runtimeInstanceId Guid, completeHostLaunch bool,
                   settingsResolution SettingsResolution, runtimeSettings SettingsSnapshot,
                   policySources ImmutableArray[(string?, string)], connectionToken ConnectionToken?, fetch EngineFetch,
-                  thinkingDisplayUpdates bool?) {
+                  thinkingDisplayUpdates bool?, secrets RuntimeSecrets) {
         Process = process
         Fetch = fetch
+        Secrets = secrets
         this.completeHostLaunch = completeHostLaunch
         if !completeHostLaunch { SetLaunchConfiguration(launch) }
         RuntimeInstanceId = runtimeInstanceId

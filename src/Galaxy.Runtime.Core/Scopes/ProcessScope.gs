@@ -72,8 +72,10 @@ public class ProcessScope {
                              environment EnvironmentSnapshot? = nil, runtimeInstanceId Guid? = nil,
                              completeLaunch Func[EngineScope, LaunchConfiguration]? = nil, prepared EngineSettings? = nil,
                              connectionToken ConnectionToken? = nil, captureProviderProxy Func[FetchProxyEnvironment]? = nil,
-                             startupProxy FetchProxyEnvironment? = nil, knobs EnvironmentKnobRegistry? = nil) EngineScope {
+                             startupProxy FetchProxyEnvironment? = nil, knobs EnvironmentKnobRegistry? = nil,
+                             openPersistentSecrets Func[SecretStoreKind, ISecretStore]? = nil) EngineScope {
         ArgumentNullException.ThrowIfNull(launch)
+        let secrets = RuntimeSecrets.Open(launch, openPersistentSecrets)
         let settings = prepared ?? PrepareSettings(launch)
         let providerGates = FeatureFlagResolver.ResolveProviderGates(
             FeatureFlagResolver.CombineSettings(settings.Snapshot, flagSettings))
@@ -107,7 +109,7 @@ public class ProcessScope {
             lock gate {
                 engine = EngineScope(this, launch, providerGates, router, servers, hosts, engineClock,
                     captureHostLogs, requestHooks, queries, environment, runtimeInstanceId ?? Guid.NewGuid(), completeLaunch != nil,
-                    settings.Resolution, settings.Snapshot, settings.Sources, connectionToken, fetch, thinkingDisplayUpdates)
+                    settings.Resolution, settings.Snapshot, settings.Sources, connectionToken, fetch, thinkingDisplayUpdates, secrets)
                 if completeLaunch == nil { engine.IsPublished = true }
             }
         } catch (Exception) {

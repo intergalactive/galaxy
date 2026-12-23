@@ -203,6 +203,12 @@
     "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
     "testMethod": "LaunchValidationReportsFirstFailureInContractOrder"
   },
+  "S01-041": {
+    "sliceId": "P03.69",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "ExecutableRejectsFutureSecretStores"
+  },
   "S01-047": {
     "sliceId": "P02.12",
     "testAssembly": "Galaxy.Base.Tests",
@@ -250,6 +256,12 @@
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
     "testMethod": "LaunchValidationReportsFirstFailureInContractOrder"
+  },
+  "S01-064": {
+    "sliceId": "P03.69",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "ExecutableRejectsFutureSecretStores"
   },
   "S01-074": {
     "sliceId": "P02.12",

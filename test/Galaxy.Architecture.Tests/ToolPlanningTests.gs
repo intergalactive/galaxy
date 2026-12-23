@@ -1,6 +1,7 @@
 package Galaxy.Architecture.Tests
 
 import Galaxy.Architecture.Metadata
+import Galaxy.Contracts
 import System
 import System.Collections.Generic
 import System.IO
@@ -20,6 +21,19 @@ public class ToolPlanningTests {
     public func RejectsFileReadsThroughAnUnreviewedFrameworkType() {
         using let image = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "NetworkDialFixture.dll"))
         Assert.Contains(Check(image), violation -> violation.Contains("::ReadXmlFile calls System.Xml.Linq.XDocument::Load("))
+    }
+
+    @Fact
+    public func FixtureGateIsAbsentFromProductAndSessionCreate() {
+        let paths = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "registration-guard-products.txt"))
+        Assert.NotEmpty(paths)
+        for path in paths {
+            using let image = ManagedAssembly(path)
+            Assert.DoesNotContain(image.Metadata.TypeDefinitions, handle ->
+                image.Metadata.GetString(image.Metadata.GetTypeDefinition(handle).Name) == "AllowAllFixtureGate")
+        }
+        // The reserved method has no active route or parameters in this build.
+        Assert.DoesNotContain(NativeRouterTable.All, route -> route.WireName == "session.create")
     }
 
     private func Check(image ManagedAssembly) []string {
@@ -59,7 +73,8 @@ public class ToolPlanningTests {
         if owner == "Galaxy.Base.Strings.InterfaceStrings" { return target.MethodName == "Format" }
         if owner == "System.Type" { return target.MethodName == "GetTypeFromHandle" }
         if owner == "System.Func`2" {
-            return caller == "Galaxy.Runtime.Tools.ToolPhaseSequencer" && target.MethodName == "Invoke"
+            return (caller is "Galaxy.Runtime.Tools.ToolPhaseSequencer" or "Galaxy.Runtime.Tools.SessionToolInvoker") &&
+                target.MethodName == "Invoke"
         }
         if target.Signature.Contains("System.IO.", StringComparison.Ordinal) { return false }
         return owner.StartsWith("System.Collections.Generic.", StringComparison.Ordinal) ||

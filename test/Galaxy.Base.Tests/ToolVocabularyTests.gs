@@ -93,10 +93,10 @@ public class ToolVocabularyTests {
             "\"caller\":{\"type\":\"program\",\"callerId\":\"parent\"}}")
         let calls = []ToolCall{ToolCall.Read(function.RootElement), ToolCall.Read(custom.RootElement)}
         let dispatched = List[ToolCall]()
-        let results = ToolPhaseSequencer.Invoke(calls, planned -> {
+        let phase = ToolPhaseSequencer.Invoke(calls, planned -> {
             Assert.True(planned.HasDuplicateId)
             dispatched.Add(planned.Call)
-            return ToolResult(planned.Call.Input.Name!!, ToolResultType.Success)
+            return ToolExecutionEnvelope(0, planned.Call, ToolResult(planned.Call.Input.Name!!, ToolResultType.Success))
         })
         Assert.Equal(2, dispatched.Count)
         Assert.Same(calls[0], dispatched[0])
@@ -104,9 +104,9 @@ public class ToolVocabularyTests {
         Assert.Equal("{}", Assert.IsType[FunctionInput](dispatched[0].Input).Arguments)
         Assert.Equal("raw", Assert.IsType[CustomInput](dispatched[1].Input).Input)
         Assert.Equal("parent", dispatched[1].Caller?.CallerId)
-        Assert.Equal(2, results.Count)
-        Assert.Equal("first", results[0].TextResultForLlm)
-        Assert.Equal("second", results[1].TextResultForLlm)
+        Assert.Equal(2, phase.Executions.Count)
+        Assert.Equal("first", phase.Executions[0].ToolResult.TextResultForLlm)
+        Assert.Equal("second", phase.Executions[1].ToolResult.TextResultForLlm)
     }
 
     @Theory
@@ -116,9 +116,10 @@ public class ToolVocabularyTests {
     public func UnresolvableNameFailsWithoutDispatching(input string) {
         using let json = JsonDocument.Parse(input)
         let calls = []ToolCall{ToolCall.Read(json.RootElement)}
-        let result = Assert.Single(ToolPhaseSequencer.Invoke(calls, _ -> {
+        let phase = ToolPhaseSequencer.Invoke(calls, _ -> {
             throw InvalidOperationException("Nameless calls must not dispatch.")
-        }))
+        })
+        let result = Assert.Single(phase.Executions).ToolResult
         Assert.Equal(ToolResultType.Failure, result.ResultType)
         Assert.Equal("Tool call has no resolvable name (missing function.name / custom.name).", result.TextResultForLlm)
         Assert.Equal(InterfaceStrings.Format("SX-027"), result.TextResultForLlm)

@@ -168,6 +168,21 @@
       "xunit:Galaxy.Base.Tests.ToolVocabularyTests.DuplicateIdsDispatchEveryOccurrenceWithoutPreapproval",
       "xunit:Galaxy.Base.Tests.ToolVocabularyTests.UnresolvableNameFailsWithoutDispatching"
     ],
+    "08a-U008": ["xunit:Galaxy.Base.Tests.ToolResultTests.NormalizesBackendResults"],
+    "08a-U009": [
+      "xunit:Galaxy.Base.Tests.ToolResultTests.OnlyRejectedHaltsAfterPhase",
+      "xunit:Galaxy.Base.Tests.ToolResultTests.WriteWithoutGateDoesNotDispatch"
+    ],
+    "08a-U010": ["xunit:Galaxy.Base.Tests.ToolResultTests.OnlyRejectedHaltsAfterPhase"],
+    "08a-U011": [
+      "xunit:Galaxy.Architecture.Tests.ToolPlanningTests.FixtureGateIsAbsentFromProductAndSessionCreate",
+      "xunit:Galaxy.Base.Tests.ToolResultTests.PermissionBuildersCarryKindSpecificFields",
+      "xunit:Galaxy.Base.Tests.ToolResultTests.WriteWithoutGateDoesNotDispatch"
+    ],
+    "08a-U012": [
+      "xunit:Galaxy.Base.Tests.ToolResultTests.ResolvesSearchAliasOnlyForBuiltin",
+      "xunit:Galaxy.Base.Tests.ToolResultTests.ValidatesModelNamesAndExternalDefinitions"
+    ],
     "08b-U001": [
       "xunit:Galaxy.Runtime.Replay.Tests.PromptContractTests.AppliesInclusiveWordCountBounds",
       "xunit:Galaxy.Runtime.Replay.Tests.PromptContractTests.NamesTheMissingDirective"

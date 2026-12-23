@@ -56,6 +56,11 @@ public shared class ToolMetadata {
 
     public func FromExternal(definition JsonElement) ToolMetadataEntry {
         let name = definition.GetProperty("name").GetString() ?? throw JsonException("Tool name must be a string.")
+        switch ToolNames.Validate(name) {
+            case ToolNameValidation.Valid: {}
+            case ToolNameValidation.TooLong: throw JsonException("Tool name exceeds 64 characters.")
+            case ToolNameValidation.InvalidCharacters: throw JsonException("Tool name contains invalid characters.")
+        }
         let buffer = ArrayBufferWriter[byte]()
         using let writer = Utf8JsonWriter(buffer)
         writer.WriteStartObject()

@@ -56,13 +56,22 @@ public class SessionHostTests {
         let route = session.Route!!
         using let subscription = route.Events.SubscribeRecorded()
         let args = JsonElement.Parse("{\"sessionId\":\"bridge\",\"eventType\":\"session.info\",\"data\":{\"infoType\":\"test\",\"message\":\"\\uD800\\uD83D\\uDE00\\\\uDC00\"}}")
-        await AssertFallThrough(() -> session.InvokeHostEffectAsync("emit_event", args, CancellationToken.None, "extension"))
-        Assert.Empty(route.Events.Tail(1))
-        let _ = await session.InvokeHostEffectAsync("emit_event", args, CancellationToken.None)
+        let first = Assert.IsType[CallbackResult](await session.InvokeHostEffectAsync("emit_event", args, CancellationToken.None))
         let record = Assert.Single(route.Events.Tail(1))
-        let _ = await session.InvokeHostEffectAsync("emit_event", args, CancellationToken.None, recordedEvent: record)
+        let second = Assert.IsType[CallbackResult](await session.InvokeHostEffectAsync("emit_event", args, CancellationToken.None))
+        let secondRecord = Assert.Single(route.Events.Tail(1))
+        let forwarded = Assert.IsType[CallbackResult](await session.InvokeHostEffectAsync("emit_event", args, CancellationToken.None,
+            recordedEvent: record))
         await engine.Routes.DrainEventsAsync(route.Key).WaitAsync(watchdog)
+        Assert.Equal(2, route.Events.Tail(3).Length)
+        Assert.NotEqual(record.Id, secondRecord.Id)
+        Assert.Equal(1, first.Value.GetPropertyCount())
+        Assert.Equal(1, second.Value.GetPropertyCount())
+        Assert.Equal(record.Id, first.Value.GetProperty("id").GetString())
+        Assert.Equal(secondRecord.Id, second.Value.GetProperty("id").GetString())
+        Assert.Equal(record.Id, forwarded.Value.GetProperty("id").GetString())
         Assert.Same(record, await subscription.Reader.ReadAsync().AsTask().WaitAsync(watchdog))
+        Assert.Same(secondRecord, await subscription.Reader.ReadAsync().AsTask().WaitAsync(watchdog))
         Assert.False(subscription.Reader.TryRead(out _))
         Assert.Equal("�😀\\uDC00", record.Snapshot().Data.GetProperty("message").GetString())
 
@@ -79,6 +88,44 @@ public class SessionHostTests {
             () -> session.InvokeHostEffectAsync("emit_event", change, CancellationToken.None))
         Assert.Equal(RequestErrorCode.InvalidParams, error.Error.Code)
         Assert.Equal("session.resume", Assert.Single(route.Events.Tail(1)).Type)
+    }
+
+    @Theory
+    @InlineData("bridge-errors", "", "{}", false)
+    @InlineData("bridge-errors", "test.event", "[]", false)
+    @InlineData("bridge-errors", "test.event", "{}", true)
+    @InlineData("missing", "test.event", "{}", false)
+    public async func InvalidHostEmitsDoNotRecord(sessionId string, eventType string, data string, extension bool) Task {
+        await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration())
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "bridge-errors")
+        let core = session.Route!!.Events
+        let args = JsonElement.Parse("{\"sessionId\":\"$sessionId\",\"eventType\":\"$eventType\",\"data\":$data}")
+        let error = await Assert.ThrowsAsync[StructuredRequestException](() ->
+            session.InvokeHostEffectAsync("emit_event", args, CancellationToken.None,
+                if extension { "extension" } else { nil }))
+        if sessionId == "missing" {
+            let expected = SessionPreparation.UnknownSession("emit_event", sessionId)
+            Assert.Equal(expected.Code, error.Error.Code)
+            Assert.Equal(expected.Message, error.Error.Message)
+        } else {
+            Assert.Equal(RequestErrorCode.InvalidParams, error.Error.Code)
+        }
+        Assert.Empty(core.Tail(1))
+        Assert.Empty(core.TailEphemeral())
+    }
+
+    @Fact
+    public async func ExtensionCustomNotificationReturnsItsEphemeralRecordId() Task {
+        await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration())
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "extension-bridge")
+        let args = JsonElement.Parse("{\"sessionId\":\"extension-bridge\",\"eventType\":\"session.custom_notification\",\"data\":{}}")
+        let result = Assert.IsType[CallbackResult](await session.InvokeHostEffectAsync("emit_event", args, CancellationToken.None,
+            "extension"))
+        let core = session.Route!!.Events
+        let record = Assert.Single(core.TailEphemeral())
+        Assert.Empty(core.Tail(1))
+        Assert.Equal("session.custom_notification", record.Type)
+        Assert.Equal(record.Id, result.Value.GetProperty("id").GetString())
     }
 
     @Fact

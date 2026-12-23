@@ -63,7 +63,20 @@ connection delivery gates, replay, or lag-aware typed subscriptions.
 The [publication architecture tests](../../test/Galaxy.Architecture.Tests/EventPublicationTests.gs)
 exercise concurrent emitters, cancellation, queue pressure and detached delivery.
 
-## Open Items
+## Decision update — 2026-12-22
 
-- [#264](https://github.com/intergalactive/galaxy/issues/264): Define occurrence
-  identity and the result/error contract for raw host emission requests.
+[#264](https://github.com/intergalactive/galaxy/issues/264) fixes the raw
+host emission contract. A request takes `sessionId`, `eventType`, object
+`data`, and optional `ephemeral` and `agentId`. It does not accept a
+caller-supplied envelope `id`, `timestamp`, or `parentId`. The core assigns
+the envelope fields, records a new occurrence even when the request is
+identical to a previous one, and returns `{id}`. Only forwarding an existing
+record reuses its ticket and ID.
+
+An inactive or unknown session produces S02-004. An empty `eventType`,
+non-object `data`, or an extension's attempt to emit another event type
+produces `-32602` without recording anything. An extension may only emit
+`session.custom_notification`, which is ephemeral and carries no `agentId`.
+
+[ADR-0070](0070-in-process-event-subscriptions-and-order-goldens.md)
+defines the bounded typed feed layered on ordered publication.

@@ -12,9 +12,9 @@ internal class EventFilter(eventType string, includeSubAgents bool?) {
         (eventType == "*" || eventType == record.Type) && (IncludeSubAgents || record.AgentId == nil)
 }
 
-internal class TypedEventSubscription(snapshot []RecordedSessionEvent, live EventSubscription) : IDisposable {
+internal class TypedEventSubscription(snapshot []RecordedSessionEvent, live BroadcastEventSubscription) : IDisposable {
     internal let Snapshot IReadOnlyList[RecordedSessionEvent] = Array.AsReadOnly(snapshot)
-    internal prop Reader ChannelReader[RecordedSessionEvent] -> live.Reader
+    internal prop Reader ChannelReader[RecordedSessionEvent] -> live
     public func Dispose() -> live.Dispose()
 }
 

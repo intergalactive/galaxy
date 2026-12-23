@@ -63,6 +63,7 @@ internal class PublicationSequencer(
     private let wake Channel[bool] = Channel.CreateBounded[bool](1)
     private let pending Queue[PublicationTicket] = Queue[PublicationTicket]()
     private let subscribers EventFanout = EventFanout()
+    private let typedSubscribers BroadcastEventFanout = BroadcastEventFanout()
     private let durableIds HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private var last PublicationTicket?
     private var worker OwnedTaskHandle?
@@ -74,6 +75,9 @@ internal class PublicationSequencer(
 
     internal func Subscribe(after int64 = 0, filter EventFilter? = nil) EventSubscription ->
         subscribers.Subscribe(after, filter)
+
+    internal func SubscribeTyped(after int64, filter EventFilter) BroadcastEventSubscription ->
+        typedSubscribers.Subscribe(after, filter)
 
     internal func Reserve() PublicationTicket {
         let ticket = PublicationTicket(this)
@@ -123,6 +127,7 @@ internal class PublicationSequencer(
             let _ = wake.Writer.TryComplete()
         }
         subscribers.Close()
+        typedSubscribers.Close()
         tasks.Dispose()
     }
 
@@ -193,6 +198,7 @@ internal class PublicationSequencer(
             let _ = durableIds.Add(record.Id)
         }
         let queued = publisher.Offer(record, subscribers, Report)
+        typedSubscribers.Offer(record)
         if queueWarning == nil || queued < QueueWarningThreshold { return }
         let now = clock.GetTimestamp()
         if lastWarning == nil || clock.GetElapsedTime(lastWarning.Value, now) >= TimeSpan.FromSeconds(30) {

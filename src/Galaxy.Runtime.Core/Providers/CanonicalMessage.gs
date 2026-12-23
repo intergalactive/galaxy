@@ -1,5 +1,7 @@
 package Galaxy.Runtime.Core.Providers
 
+import Galaxy.Base.Protocol
+import Galaxy.Contracts
 import System.Collections.Generic
 import System.Text
 import System.Text.Json
@@ -41,6 +43,16 @@ internal class SegmentedSystemContent(Blocks IReadOnlyList[SystemBlock]) : Messa
 
 // Keep block metadata with its text (e.g. cache markers).
 internal data class SystemBlock(Raw JsonElement) {
+    shared {
+        internal func FromJson(block JsonElement) SystemBlock {
+            let raw = block.GetRawText()
+            let normalized = ContractWire.SanitizeLoneSurrogates(raw)
+            return SystemBlock(if raw == normalized { block.Clone() } else {
+                JsonElement.Parse(normalized, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+            })
+        }
+    }
+
     internal prop Content string -> Raw.GetProperty("content").GetString()!!
 }
 
@@ -62,7 +74,7 @@ internal class ReasoningFamily {
 }
 
 internal data class ReasoningEnvelope(Provider string, Blocks IReadOnlyList[JsonElement],
-                                      OrderedBlocks IReadOnlyList[JsonElement]? = nil) {
+                                      OrderedBlocks IReadOnlyList[JsonElement]? = nil, Raw JsonElement? = nil) {
     internal prop IsSignatureBound bool ->
         Provider == ReasoningFamily.AnthropicMessages || Provider == ReasoningFamily.GeminiInteractions ||
         Provider == ReasoningFamily.OpenRouterChat
@@ -101,6 +113,10 @@ internal data class SdkToolSetUpdate(Additions IReadOnlyList[ToolDefinition], Re
 
 internal data class AssistantCoalesceKey(ApiCallId string, ProviderId string)
 
+internal data class MessageSource(Kind string, Name string? = nil, PluginName string? = nil)
+
+internal data class ResponsesReasoningBaseline(Model string, InitialEffort string, Effort string)
+
 internal data class CanonicalMessage(
     Role string,
     Content MessageContent? = nil,
@@ -116,7 +132,14 @@ internal data class CanonicalMessage(
     Phase string? = nil,
     ResponsesMessageStatus string? = nil,
     Refusal string? = nil,
-    ToolSetUpdate SdkToolSetUpdate? = nil
+    ToolSetUpdate SdkToolSetUpdate? = nil,
+    EncryptedContent string? = nil,
+    ReasoningWireField string? = nil,
+    Citations JsonElement? = nil,
+    OutputTokens int32? = nil,
+    GalaxyInterruptedSeparator string? = nil,
+    ResponsesReasoning ResponsesReasoningBaseline? = nil,
+    Source MessageSource? = nil
 ) {
     internal prop CoalesceKey AssistantCoalesceKey? ->
         if Role == MessageRole.Assistant && ApiCallId != nil && ApiCallId != "" && ProviderId != nil && ProviderId != "" {

@@ -1,0 +1,285 @@
+package Galaxy.Runtime.Core.Events
+
+import Galaxy.Contracts
+import Galaxy.Runtime.Core.Providers
+import System
+import System.Collections.Generic
+import System.Collections.Immutable
+import System.Text
+import System.Text.Json
+
+internal data class ConversationSelection(Model string?, ProviderId string?, ReasoningEffort string?,
+                                          ReasoningEffortModel string?, ReasoningEffortManaged bool?,
+                                          ReasoningSummary string?, ContextTier JsonElement?, ContextTierManaged bool?)
+
+internal data class SystemContextSlot(Role string, Name string?)
+internal data class SystemContextMessage(Message CanonicalMessage, InteractionId string?, Metadata JsonElement?)
+internal data class OriginalUserMessage(Content string, MessageId string?, Source string?)
+internal data class ConversationTurnOutput(TurnId string, HasText bool = false, MessageCount int32 = 0)
+internal data class ProjectedToolCall(Name string, Caller ProgramCaller?, Issued int32, Results int32 = 0)
+internal data class ProjectionCheckpoint(MessageCount int32, LastMessage CanonicalMessage?)
+
+internal data class ConversationProjection(
+    ChatMessages ImmutableList[CanonicalMessage],
+    SystemContextMessages ImmutableDictionary[SystemContextSlot, SystemContextMessage],
+    OriginalUserMessages ImmutableList[OriginalUserMessage],
+    AutoApprovalHumanUserMessages ImmutableList[OriginalUserMessage],
+    InvokedSkills ImmutableHashSet[string],
+    DurableOpenCanvases ImmutableDictionary[string, JsonElement],
+    ToolSearchActivations ImmutableHashSet[string],
+    PermissionRecovery ImmutableDictionary[string, JsonElement],
+    ToolCalls ImmutableDictionary[string, ProjectedToolCall],
+    CompactionCheckpoints ImmutableDictionary[string, ProjectionCheckpoint],
+    PendingClearedToolIds ImmutableHashSet[string],
+    BinaryAssets ImmutableDictionary[string, JsonElement],
+    UserRequestedCommands ImmutableDictionary[string, string],
+    Selection ConversationSelection? = nil,
+    TurnOutput ConversationTurnOutput? = nil,
+    PermissionRecoveryRunState JsonElement? = nil
+) {
+    shared {
+        internal let Empty ConversationProjection = ConversationProjection(
+            ImmutableList[CanonicalMessage].Empty,
+            ImmutableDictionary[SystemContextSlot, SystemContextMessage].Empty,
+            ImmutableList[OriginalUserMessage].Empty,
+            ImmutableList[OriginalUserMessage].Empty,
+            ImmutableHashSet[string].Empty,
+            ImmutableDictionary[string, JsonElement].Empty,
+            ImmutableHashSet[string].Empty,
+            ImmutableDictionary[string, JsonElement].Empty,
+            ImmutableDictionary[string, ProjectedToolCall].Empty,
+            ImmutableDictionary[string, ProjectionCheckpoint].Empty,
+            ImmutableHashSet[string].Empty,
+            ImmutableDictionary[string, JsonElement].Empty,
+            ImmutableDictionary[string, string].Empty)
+    }
+
+    internal func WriteChatMessages(writer Utf8JsonWriter) {
+        writer.WriteStartArray()
+        for message in ChatMessages { CanonicalMessageJson.Write(writer, message) }
+        writer.WriteEndArray()
+    }
+}
+
+internal class ConversationReducer {
+    shared {
+        internal func Replay(events IEnumerable[SessionEventEnvelope]) ConversationProjection {
+            var state = ConversationProjection.Empty
+            for envelope in events { state = Apply(state, envelope) }
+            return state
+        }
+
+        internal func Apply(state ConversationProjection, envelope SessionEventEnvelope,
+                            rejectRenderedAttachments bool = false) ConversationProjection {
+            if envelope.Ephemeral == true { return state }
+            let data = envelope.Data
+            if envelope.Type == "session.binary_asset" {
+                if let id = ProjectionField.Text(data, "assetId") {
+                    if id != "" && ProjectionField.Text(data, "data") != nil {
+                        return state with { BinaryAssets = state.BinaryAssets.SetItem(id, data.Clone()) }
+                    }
+                }
+                return state
+            }
+            if envelope.Type == "session.permission_recovery" {
+                if let id = ProjectionField.Text(data, "episodeId") {
+                    if id != "" {
+                        return state with {
+                            PermissionRecovery = state.PermissionRecovery.SetItem(id, data.Clone()),
+                            PermissionRecoveryRunState = ProjectionField.Get(data, "runState") ?? state.PermissionRecoveryRunState
+                        }
+                    }
+                }
+                return state
+            }
+            if !string.IsNullOrEmpty(envelope.AgentId) { return state }
+            return switch envelope.Type {
+                case "session.start": state with { Selection = ConversationSelection(
+                    ProjectionField.Text(data, "selectedModel"), ProjectionField.Text(data, "providerId"),
+                    ProjectionField.Text(data, "reasoningEffort"), ProjectionField.Text(data, "reasoningEffortModel"),
+                    ProjectionField.Flag(data, "reasoningEffortManaged"), ProjectionField.Text(data, "reasoningSummary"),
+                    ProjectionField.Get(data, "contextTier"), ProjectionField.Flag(data, "contextTierManaged")) }
+                case "user.message": User(state, data, rejectRenderedAttachments)
+                case "system.message": SystemContext(state, data)
+                case "assistant.turn_start":
+                    if let id = ProjectionField.Text(data, "turnId") { state with { TurnOutput = ConversationTurnOutput(id) } }
+                    else { state }
+                case "assistant.message": Assistant(state, data)
+                case "session.run_settled" or "session.holder_registered" or "attention.opened" or "attention.closed" or
+                     "github.watch_started" or "github.checks_reported" or "github.review_reported" or "github.watch_ended": state
+                default: state
+            }
+        }
+
+        private func User(state ConversationProjection, data JsonElement, rejectRenderedAttachments bool) ConversationProjection {
+            guard let display = ProjectionField.Text(data, "content") else { return state }
+            let text = ProjectionField.Text(data, "transformedContent") ?? display
+            let source = ProjectionField.Text(data, "source") ?? ""
+            let attribution = if source.StartsWith("skill-", StringComparison.Ordinal) {
+                MessageSource("skill", source.Substring(6))
+            } else if source == "memory" { MessageSource("memory") }
+              else if source.StartsWith("agent-", StringComparison.Ordinal) { MessageSource("agent", source.Substring(6)) }
+              else if source.StartsWith("automation-", StringComparison.Ordinal) { MessageSource("automation", source.Substring(11)) }
+              else { nil }
+            let reasoning = ProjectionField.Member(data, "responsesReasoning")
+            let baseline = if let model = ProjectionField.Text(reasoning, "model") {
+                ResponsesReasoningBaseline(model, ProjectionField.Text(reasoning, "initialEffort") ?? "",
+                    ProjectionField.Text(reasoning, "effort") ?? "")
+            } else { nil }
+            let message = CanonicalMessage(MessageRole.User, ConversationAttachments.Compose(state.BinaryAssets, data, text, rejectRenderedAttachments),
+                ResponsesReasoning: baseline, Source: attribution)
+            let entry = OriginalUserMessage(display, ProjectionField.Text(data, "messageId"), if source == "" { nil } else { source })
+            let original = !string.IsNullOrWhiteSpace(display) && (IsHumanSource(source) ||
+                source.StartsWith("agent-", StringComparison.Ordinal) || source.StartsWith("automation-", StringComparison.Ordinal))
+            return state with {
+                ChatMessages = state.ChatMessages.Add(message),
+                OriginalUserMessages = if original { state.OriginalUserMessages.Add(entry) } else { state.OriginalUserMessages },
+                AutoApprovalHumanUserMessages = if original && IsHumanSource(source) {
+                    state.AutoApprovalHumanUserMessages.Add(entry)
+                } else { state.AutoApprovalHumanUserMessages }
+            }
+        }
+
+        private func IsHumanSource(source string) bool ->
+            source == "" || source == "user" || source.StartsWith("command-", StringComparison.Ordinal) ||
+            source.StartsWith("schedule-", StringComparison.Ordinal)
+
+        private func SystemContext(state ConversationProjection, data JsonElement) ConversationProjection {
+            let role = ProjectionField.Text(data, "role")
+            if role != MessageRole.System && role != MessageRole.Developer { return state }
+            guard let text = ProjectionField.Text(data, "content") else { return state }
+            let name = ProjectionField.Text(data, "name")
+            let blocks = ProjectionField.Items(data, "contentBlocks")
+            let content MessageContent = if blocks.Count > 0 {
+                let selected = ImmutableList.CreateBuilder[SystemBlock]()
+                for block in blocks {
+                    if ProjectionField.Member(block, "content").ValueKind == JsonValueKind.String {
+                        selected.Add(SystemBlock.FromJson(block))
+                    }
+                }
+                if selected.Count > 0 { SegmentedSystemContent(selected.ToImmutable()) } else { TextContent(text) }
+            } else { TextContent(text) }
+            let message = SystemContextMessage(CanonicalMessage(role!!, content, Name: name),
+                ProjectionField.Text(data, "interactionId"), ProjectionField.Get(data, "metadata"))
+            return state with { SystemContextMessages = state.SystemContextMessages.SetItem(SystemContextSlot(role!!, name), message) }
+        }
+
+        private func Assistant(state ConversationProjection, data JsonElement) ConversationProjection {
+            guard let rawText = ProjectionField.Text(data, "content") else { return state }
+            let interrupted = ProjectionField.Flag(data, "interrupted") == true
+            let text = if interrupted { rawText.TrimEnd() } else { rawText }
+            let content MessageContent = if text == "" { NullContent() } else { TextContent(text) }
+            let calls = ImmutableList.CreateBuilder[ToolCall]()
+            var index = state.ToolCalls
+            if !interrupted {
+                for request in ProjectionField.Items(data, "toolRequests") {
+                    let id = ProjectionField.Text(request, "toolCallId")
+                    let name = ProjectionField.Text(request, "name")
+                    if id == nil || name == nil { continue }
+                    let arguments = ProjectionField.Member(request, "arguments")
+                    let input ToolInput = if ProjectionField.Text(request, "type") == "custom" {
+                        CustomInput(name, ProjectionField.DecodeString(arguments) ?? throw JsonException("Custom tool arguments must be a string."))
+                    } else { FunctionInput(name, if arguments.ValueKind == JsonValueKind.Undefined { "{}" } else { ProjectionField.Compact(arguments) }) }
+                    let callerData = ProjectionField.Member(request, "caller")
+                    let caller = if let callerId = ProjectionField.Text(callerData, "callerId") { ProgramCaller(callerId) } else { nil }
+                    calls.Add(ToolCall(id, input, caller))
+                    let prior = index.GetValueOrDefault(id)
+                    index = index.SetItem(id, ProjectedToolCall(name, caller, (prior?.Issued ?? 0) + 1, prior?.Results ?? 0))
+                }
+            }
+            let rawBlocks = ProjectionField.Member(data, "reasoningBlocks")
+            let reasoning = if let provider = ProjectionField.Text(rawBlocks, "provider") {
+                ReasoningEnvelope(provider, ProjectionField.Items(rawBlocks, "blocks"),
+                    if ProjectionField.Member(rawBlocks, "orderedBlocks").ValueKind == JsonValueKind.Array {
+                        ProjectionField.Items(rawBlocks, "orderedBlocks")
+                    } else { nil }, rawBlocks.Clone())
+            } else { nil }
+            let rawTools = ProjectionField.Member(data, "serverTools")
+            let tools = if let provider = ProjectionField.Text(rawTools, "provider") {
+                ServerToolsEnvelope(provider, ProjectionField.Text(rawTools, "model") ?? "",
+                    ProjectionField.OptionalItems(rawTools, "items"), ProjectionField.OptionalItems(rawTools, "rawContentBlocks"))
+            } else { nil }
+            let message = CanonicalMessage(MessageRole.Assistant, content,
+                ToolCalls: if calls.Count == 0 { nil } else { calls.ToImmutable() },
+                ReasoningText: ProjectionField.Text(data, "reasoningText"),
+                ReasoningOpaque: ProjectionField.Text(data, "reasoningOpaque"),
+                ReasoningBlocks: reasoning, ServerTools: tools,
+                ApiCallId: ProjectionField.Text(data, "apiCallId"), ProviderId: ProjectionField.Text(data, "providerId"),
+                Phase: ProjectionField.Text(data, "phase"), EncryptedContent: ProjectionField.Text(data, "encryptedContent"),
+                ReasoningWireField: ProjectionField.Text(data, "reasoningWireField"), Citations: ProjectionField.Get(data, "citations"),
+                OutputTokens: ProjectionField.Int(data, "outputTokens"),
+                GalaxyInterruptedSeparator: if interrupted { rawText.Substring(text.Length) } else { nil })
+            let turn = state.TurnOutput
+            let turnId = ProjectionField.Text(data, "turnId")
+            let nextTurn = if turn == nil || (turnId != nil && turnId != turn.TurnId) { turn } else {
+                turn with { HasText = turn.HasText || text != "", MessageCount = turn.MessageCount + 1 }
+            }
+            return state with { ChatMessages = state.ChatMessages.Add(message), ToolCalls = index, TurnOutput = nextTurn }
+        }
+    }
+}
+
+internal class ProjectionField {
+    shared {
+        internal func Member(value JsonElement, name string) JsonElement ->
+            if value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out let field) { field } else { default }
+
+        internal func Get(value JsonElement, name string) JsonElement? {
+            let member = Member(value, name)
+            return if member.ValueKind == JsonValueKind.Undefined { nil } else { member.Clone() }
+        }
+
+        internal func Text(value JsonElement, name string) string? -> DecodeString(Member(value, name))
+
+        internal func DecodeString(member JsonElement) string? {
+            if member.ValueKind != JsonValueKind.String { return nil }
+            try { return member.GetString() }
+            catch (InvalidOperationException) {
+                return JsonElement.Parse(ContractWire.SanitizeLoneSurrogates(member.GetRawText())).GetString()
+            }
+        }
+
+        internal func Flag(value JsonElement, name string) bool? ->
+            switch Member(value, name).ValueKind {
+                case JsonValueKind.True: true
+                case JsonValueKind.False: false
+                default: nil
+            }
+
+        internal func Int(value JsonElement, name string) int32? {
+            let member = Member(value, name)
+            return if member.ValueKind == JsonValueKind.Number && member.TryGetInt32(out let number) { number } else { nil }
+        }
+
+        internal func OptionalItems(value JsonElement, name string) IReadOnlyList[JsonElement]? {
+            let member = Member(value, name)
+            if member.ValueKind != JsonValueKind.Array { return nil }
+            let items = ImmutableList.CreateBuilder[JsonElement]()
+            for item in member.EnumerateArray() { items.Add(item.Clone()) }
+            return items.ToImmutable()
+        }
+
+        internal func Items(value JsonElement, name string) IReadOnlyList[JsonElement] ->
+            OptionalItems(value, name) ?? ImmutableList[JsonElement].Empty
+
+        internal func Compact(value JsonElement) string {
+            // Strip only insignificant whitespace from already parsed JSON, without decoding strings.
+            let raw = value.GetRawText()
+            let compact = StringBuilder(raw.Length)
+            var quoted = false
+            var escaped = false
+            for c in raw {
+                if quoted {
+                    if escaped { escaped = false }
+                    else if c == '\\' { escaped = true }
+                    else if c == '"' { quoted = false }
+                } else {
+                    if c is ' ' or '\t' or '\r' or '\n' { continue }
+                    if c == '"' { quoted = true }
+                }
+                let _ = compact.Append(c)
+            }
+            return compact.ToString()
+        }
+    }
+}

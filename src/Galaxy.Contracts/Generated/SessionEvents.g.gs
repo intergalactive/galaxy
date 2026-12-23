@@ -7,6 +7,1271 @@ import System.Text.Json
 import System.Text.Json.Nodes
 import System.Text.Json.Serialization
 
+public partial class PermissionRecoveryAttempt {
+    private var _v_AttemptId string
+    internal var _hasAttemptId bool
+    @JsonPropertyName("attemptId")
+    @JsonPropertyOrder(0)
+    public prop AttemptId string {
+        get -> _v_AttemptId
+        set {
+            _v_AttemptId = value
+            _hasAttemptId = true
+        }
+    }
+
+    private var _v_Ordinal int64
+    internal var _hasOrdinal bool
+    @JsonPropertyName("ordinal")
+    @JsonPropertyOrder(1)
+    public prop Ordinal int64 {
+        get -> _v_Ordinal
+        set {
+            _v_Ordinal = value
+            _hasOrdinal = true
+        }
+    }
+
+    private var _v_PermissionKind string
+    internal var _hasPermissionKind bool
+    @JsonPropertyName("permissionKind")
+    @JsonPropertyOrder(2)
+    public prop PermissionKind string {
+        get -> _v_PermissionKind
+        set {
+            _v_PermissionKind = value
+            _hasPermissionKind = true
+        }
+    }
+
+    private var _v_RequestFingerprint string
+    internal var _hasRequestFingerprint bool
+    @JsonPropertyName("requestFingerprint")
+    @JsonPropertyOrder(3)
+    public prop RequestFingerprint string {
+        get -> _v_RequestFingerprint
+        set {
+            _v_RequestFingerprint = value
+            _hasRequestFingerprint = true
+        }
+    }
+
+    private var _v_Relation string
+    internal var _hasRelation bool
+    @JsonPropertyName("relation")
+    @JsonPropertyOrder(4)
+    public prop Relation string {
+        get -> _v_Relation
+        set {
+            _v_Relation = value
+            _hasRelation = true
+        }
+    }
+
+    private var _v_Disposition string
+    internal var _hasDisposition bool
+    @JsonPropertyName("disposition")
+    @JsonPropertyOrder(5)
+    public prop Disposition string {
+        get -> _v_Disposition
+        set {
+            _v_Disposition = value
+            _hasDisposition = true
+        }
+    }
+
+    private var _v_Reason string
+    internal var _hasReason bool
+    @JsonPropertyName("reason")
+    @JsonPropertyOrder(6)
+    public prop Reason string {
+        get -> _v_Reason
+        set {
+            _v_Reason = value
+            _hasReason = true
+        }
+    }
+
+    @JsonPropertyName("toolCallId")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ToolCallId string?
+
+    public init() {
+        _v_AttemptId = ""
+        _hasAttemptId = false
+        _v_Ordinal = default(int64)
+        _hasOrdinal = false
+        _v_PermissionKind = ""
+        _hasPermissionKind = false
+        _v_RequestFingerprint = ""
+        _hasRequestFingerprint = false
+        _v_Relation = ""
+        _hasRelation = false
+        _v_Disposition = ""
+        _hasDisposition = false
+        _v_Reason = ""
+        _hasReason = false
+        ToolCallId = nil
+    }
+}
+
+public partial class PermissionRecoveryRunState {
+    private var _v_ConsecutiveBlockedEpisodes int64
+    internal var _hasConsecutiveBlockedEpisodes bool
+    @JsonPropertyName("consecutiveBlockedEpisodes")
+    @JsonPropertyOrder(0)
+    public prop ConsecutiveBlockedEpisodes int64 {
+        get -> _v_ConsecutiveBlockedEpisodes
+        set {
+            _v_ConsecutiveBlockedEpisodes = value
+            _hasConsecutiveBlockedEpisodes = true
+        }
+    }
+
+    private var _v_TotalDenialDispositions int64
+    internal var _hasTotalDenialDispositions bool
+    @JsonPropertyName("totalDenialDispositions")
+    @JsonPropertyOrder(1)
+    public prop TotalDenialDispositions int64 {
+        get -> _v_TotalDenialDispositions
+        set {
+            _v_TotalDenialDispositions = value
+            _hasTotalDenialDispositions = true
+        }
+    }
+
+    private var _v_TerminalOutcomeClaimed bool
+    internal var _hasTerminalOutcomeClaimed bool
+    @JsonPropertyName("terminalOutcomeClaimed")
+    @JsonPropertyOrder(2)
+    public prop TerminalOutcomeClaimed bool {
+        get -> _v_TerminalOutcomeClaimed
+        set {
+            _v_TerminalOutcomeClaimed = value
+            _hasTerminalOutcomeClaimed = true
+        }
+    }
+
+    @JsonPropertyName("permissionRecoveryTerminalClaimed")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop PermissionRecoveryTerminalClaimed bool?
+
+    public init() {
+        _v_ConsecutiveBlockedEpisodes = default(int64)
+        _hasConsecutiveBlockedEpisodes = false
+        _v_TotalDenialDispositions = default(int64)
+        _hasTotalDenialDispositions = false
+        _v_TerminalOutcomeClaimed = default(bool)
+        _hasTerminalOutcomeClaimed = false
+        PermissionRecoveryTerminalClaimed = nil
+    }
+}
+
+public partial class MessageResponsesReasoning {
+    private var _v_Model string
+    internal var _hasModel bool
+    @JsonPropertyName("model")
+    @JsonPropertyOrder(0)
+    public prop Model string {
+        get -> _v_Model
+        set {
+            _v_Model = value
+            _hasModel = true
+        }
+    }
+
+    private var _v_InitialEffort string
+    internal var _hasInitialEffort bool
+    @JsonPropertyName("initialEffort")
+    @JsonPropertyOrder(1)
+    public prop InitialEffort string {
+        get -> _v_InitialEffort
+        set {
+            _v_InitialEffort = value
+            _hasInitialEffort = true
+        }
+    }
+
+    private var _v_Effort string
+    internal var _hasEffort bool
+    @JsonPropertyName("effort")
+    @JsonPropertyOrder(2)
+    public prop Effort string {
+        get -> _v_Effort
+        set {
+            _v_Effort = value
+            _hasEffort = true
+        }
+    }
+
+    public init() {
+        _v_Model = ""
+        _hasModel = false
+        _v_InitialEffort = ""
+        _hasInitialEffort = false
+        _v_Effort = ""
+        _hasEffort = false
+    }
+}
+
+public partial class MessageCodeContext {
+    @JsonPropertyName("indexKey")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop IndexKey string?
+
+    @JsonPropertyName("profileKey")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ProfileKey string?
+
+    @JsonPropertyName("decisionId")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop DecisionId string?
+
+    @JsonPropertyName("generation")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Generation int64?
+
+    @JsonPropertyName("firstStage")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop FirstStage JsonElement
+
+    @JsonPropertyName("anchors")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Anchors JsonElement
+
+    @JsonPropertyName("chunks")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Chunks JsonElement
+
+    @JsonPropertyName("tokens")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Tokens int64?
+
+    public init() {
+        IndexKey = nil
+        ProfileKey = nil
+        DecisionId = nil
+        Generation = nil
+        FirstStage = default(JsonElement)
+        Anchors = default(JsonElement)
+        Chunks = default(JsonElement)
+        Tokens = nil
+    }
+}
+
+public partial class SystemMessageMetadata {
+    @JsonPropertyName("promptVersion")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop PromptVersion string?
+
+    @JsonPropertyName("variables")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Variables JsonElement
+
+    public init() {
+        PromptVersion = nil
+        Variables = default(JsonElement)
+    }
+}
+
+public partial class AssistantToolRequest {
+    private var _v_ToolCallId string
+    internal var _hasToolCallId bool
+    @JsonPropertyName("toolCallId")
+    @JsonPropertyOrder(0)
+    public prop ToolCallId string {
+        get -> _v_ToolCallId
+        set {
+            _v_ToolCallId = value
+            _hasToolCallId = true
+        }
+    }
+
+    private var _v_Name string
+    internal var _hasName bool
+    @JsonPropertyName("name")
+    @JsonPropertyOrder(1)
+    public prop Name string {
+        get -> _v_Name
+        set {
+            _v_Name = value
+            _hasName = true
+        }
+    }
+
+    @JsonPropertyName("toolTitle")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ToolTitle string?
+
+    @JsonPropertyName("intentionSummary")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop IntentionSummary string?
+
+    @JsonPropertyName("mcpServerName")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop McpServerName string?
+
+    @JsonPropertyName("mcpServerDisplayName")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop McpServerDisplayName string?
+
+    @JsonPropertyName("mcpToolName")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop McpToolName string?
+
+    @JsonPropertyName("arguments")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Arguments JsonElement
+
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Type string?
+
+    @JsonPropertyName("caller")
+    @JsonPropertyOrder(9)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Caller JsonElement
+
+    public init() {
+        _v_ToolCallId = ""
+        _hasToolCallId = false
+        _v_Name = ""
+        _hasName = false
+        ToolTitle = nil
+        IntentionSummary = nil
+        McpServerName = nil
+        McpServerDisplayName = nil
+        McpToolName = nil
+        Arguments = default(JsonElement)
+        Type = nil
+        Caller = default(JsonElement)
+    }
+}
+
+@JsonConverter(typeof(MessageAttachmentConverter))
+public sealed partial class MessageAttachment {
+    public let Type string
+    internal init(kind string) { Type = kind }
+    shared {
+        public func IsKnownType(tag string) bool -> tag is "blob" or "directory" or "extension_context" or "file" or "github_actions_job" or "github_commit" or "github_file" or "github_file_diff" or "github_reference" or "github_release" or "github_repository" or "github_snippet" or "github_tree_comparison" or "github_url" or "selection" or "session_reference"
+    }
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? -> switch this {
+        case item is MessageAttachmentBlob: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is MessageAttachmentDirectory: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is MessageAttachmentExtensionContext: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is MessageAttachmentFile: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is MessageAttachmentGithubActionsJob: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is MessageAttachmentGithubCommit: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is MessageAttachmentGithubFile: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is MessageAttachmentGithubFileDiff: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is MessageAttachmentGithubReference: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is MessageAttachmentGithubRelease: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is MessageAttachmentGithubRepository: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is MessageAttachmentGithubSnippet: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is MessageAttachmentGithubTreeComparison: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is MessageAttachmentGithubUrl: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is MessageAttachmentSelection: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is MessageAttachmentSessionReference: item.Data.ValidateRequiredAssigned(path, visited)
+    }
+}
+
+public class MessageAttachmentBlob : MessageAttachment {
+    public let Data MessageAttachmentBlobData
+    public init(data MessageAttachmentBlobData) : base("blob") { Data = data }
+}
+
+public class MessageAttachmentDirectory : MessageAttachment {
+    public let Data MessageAttachmentDirectoryData
+    public init(data MessageAttachmentDirectoryData) : base("directory") { Data = data }
+}
+
+public class MessageAttachmentExtensionContext : MessageAttachment {
+    public let Data MessageAttachmentExtensionContextData
+    public init(data MessageAttachmentExtensionContextData) : base("extension_context") { Data = data }
+}
+
+public class MessageAttachmentFile : MessageAttachment {
+    public let Data MessageAttachmentFileData
+    public init(data MessageAttachmentFileData) : base("file") { Data = data }
+}
+
+public class MessageAttachmentGithubActionsJob : MessageAttachment {
+    public let Data MessageAttachmentGithubActionsJobData
+    public init(data MessageAttachmentGithubActionsJobData) : base("github_actions_job") { Data = data }
+}
+
+public class MessageAttachmentGithubCommit : MessageAttachment {
+    public let Data MessageAttachmentGithubCommitData
+    public init(data MessageAttachmentGithubCommitData) : base("github_commit") { Data = data }
+}
+
+public class MessageAttachmentGithubFile : MessageAttachment {
+    public let Data MessageAttachmentGithubFileData
+    public init(data MessageAttachmentGithubFileData) : base("github_file") { Data = data }
+}
+
+public class MessageAttachmentGithubFileDiff : MessageAttachment {
+    public let Data MessageAttachmentGithubFileDiffData
+    public init(data MessageAttachmentGithubFileDiffData) : base("github_file_diff") { Data = data }
+}
+
+public class MessageAttachmentGithubReference : MessageAttachment {
+    public let Data MessageAttachmentGithubReferenceData
+    public init(data MessageAttachmentGithubReferenceData) : base("github_reference") { Data = data }
+}
+
+public class MessageAttachmentGithubRelease : MessageAttachment {
+    public let Data MessageAttachmentGithubReleaseData
+    public init(data MessageAttachmentGithubReleaseData) : base("github_release") { Data = data }
+}
+
+public class MessageAttachmentGithubRepository : MessageAttachment {
+    public let Data MessageAttachmentGithubRepositoryData
+    public init(data MessageAttachmentGithubRepositoryData) : base("github_repository") { Data = data }
+}
+
+public class MessageAttachmentGithubSnippet : MessageAttachment {
+    public let Data MessageAttachmentGithubSnippetData
+    public init(data MessageAttachmentGithubSnippetData) : base("github_snippet") { Data = data }
+}
+
+public class MessageAttachmentGithubTreeComparison : MessageAttachment {
+    public let Data MessageAttachmentGithubTreeComparisonData
+    public init(data MessageAttachmentGithubTreeComparisonData) : base("github_tree_comparison") { Data = data }
+}
+
+public class MessageAttachmentGithubUrl : MessageAttachment {
+    public let Data MessageAttachmentGithubUrlData
+    public init(data MessageAttachmentGithubUrlData) : base("github_url") { Data = data }
+}
+
+public class MessageAttachmentSelection : MessageAttachment {
+    public let Data MessageAttachmentSelectionData
+    public init(data MessageAttachmentSelectionData) : base("selection") { Data = data }
+}
+
+public class MessageAttachmentSessionReference : MessageAttachment {
+    public let Data MessageAttachmentSessionReferenceData
+    public init(data MessageAttachmentSessionReferenceData) : base("session_reference") { Data = data }
+}
+
+public class MessageAttachmentConverter : JsonConverter[MessageAttachment] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) MessageAttachment {
+        let raw = JsonElement.ParseValue(ref reader)
+        if raw.ValueKind != JsonValueKind.Object || !raw.TryGetProperty("type", out let kind) || kind.ValueKind != JsonValueKind.String {
+            throw JsonException("Missing type.")
+        }
+        let tag = kind.GetString()!!
+        if string.IsNullOrEmpty(tag) { throw JsonException("Missing Type discriminator.") }
+        return switch tag {
+            case "blob": MessageAttachmentBlob(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentBlobData))
+            case "directory": if raw.TryGetProperty("taggedFilesEntry", out _) && raw.TryGetProperty("assetId", out _) { throw JsonException("Mutually exclusive members.") } else { MessageAttachmentDirectory(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentDirectoryData)) }
+            case "extension_context": MessageAttachmentExtensionContext(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentExtensionContextData))
+            case "file": if raw.TryGetProperty("taggedFilesEntry", out _) && raw.TryGetProperty("assetId", out _) { throw JsonException("Mutually exclusive members.") } else { MessageAttachmentFile(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentFileData)) }
+            case "github_actions_job": MessageAttachmentGithubActionsJob(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubActionsJobData))
+            case "github_commit": MessageAttachmentGithubCommit(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubCommitData))
+            case "github_file": MessageAttachmentGithubFile(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubFileData))
+            case "github_file_diff": MessageAttachmentGithubFileDiff(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubFileDiffData))
+            case "github_reference": MessageAttachmentGithubReference(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubReferenceData))
+            case "github_release": MessageAttachmentGithubRelease(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubReleaseData))
+            case "github_repository": MessageAttachmentGithubRepository(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubRepositoryData))
+            case "github_snippet": MessageAttachmentGithubSnippet(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubSnippetData))
+            case "github_tree_comparison": MessageAttachmentGithubTreeComparison(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubTreeComparisonData))
+            case "github_url": MessageAttachmentGithubUrl(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubUrlData))
+            case "selection": MessageAttachmentSelection(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentSelectionData))
+            case "session_reference": MessageAttachmentSessionReference(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentSessionReferenceData))
+            default: throw JsonException("Unknown type discriminator.")
+        }
+    }
+    public override func Write(writer Utf8JsonWriter, value MessageAttachment, options JsonSerializerOptions) {
+        switch value {
+            case item is MessageAttachmentBlob { ContractWire.WriteFlatUnion(writer, "blob", item.Data, SessionEventsJsonContext.Default.MessageAttachmentBlobData, "type") }
+            case item is MessageAttachmentDirectory { ContractWire.WriteFlatUnion(writer, "directory", item.Data, SessionEventsJsonContext.Default.MessageAttachmentDirectoryData, "type", []string{"taggedFilesEntry", "assetId"}) }
+            case item is MessageAttachmentExtensionContext { ContractWire.WriteFlatUnion(writer, "extension_context", item.Data, SessionEventsJsonContext.Default.MessageAttachmentExtensionContextData, "type") }
+            case item is MessageAttachmentFile { ContractWire.WriteFlatUnion(writer, "file", item.Data, SessionEventsJsonContext.Default.MessageAttachmentFileData, "type", []string{"taggedFilesEntry", "assetId"}) }
+            case item is MessageAttachmentGithubActionsJob { ContractWire.WriteFlatUnion(writer, "github_actions_job", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubActionsJobData, "type") }
+            case item is MessageAttachmentGithubCommit { ContractWire.WriteFlatUnion(writer, "github_commit", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubCommitData, "type") }
+            case item is MessageAttachmentGithubFile { ContractWire.WriteFlatUnion(writer, "github_file", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubFileData, "type") }
+            case item is MessageAttachmentGithubFileDiff { ContractWire.WriteFlatUnion(writer, "github_file_diff", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubFileDiffData, "type") }
+            case item is MessageAttachmentGithubReference { ContractWire.WriteFlatUnion(writer, "github_reference", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubReferenceData, "type") }
+            case item is MessageAttachmentGithubRelease { ContractWire.WriteFlatUnion(writer, "github_release", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubReleaseData, "type") }
+            case item is MessageAttachmentGithubRepository { ContractWire.WriteFlatUnion(writer, "github_repository", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubRepositoryData, "type") }
+            case item is MessageAttachmentGithubSnippet { ContractWire.WriteFlatUnion(writer, "github_snippet", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubSnippetData, "type") }
+            case item is MessageAttachmentGithubTreeComparison { ContractWire.WriteFlatUnion(writer, "github_tree_comparison", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubTreeComparisonData, "type") }
+            case item is MessageAttachmentGithubUrl { ContractWire.WriteFlatUnion(writer, "github_url", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubUrlData, "type") }
+            case item is MessageAttachmentSelection { ContractWire.WriteFlatUnion(writer, "selection", item.Data, SessionEventsJsonContext.Default.MessageAttachmentSelectionData, "type") }
+            case item is MessageAttachmentSessionReference { ContractWire.WriteFlatUnion(writer, "session_reference", item.Data, SessionEventsJsonContext.Default.MessageAttachmentSessionReferenceData, "type") }
+        }
+    }
+}
+
+public partial class MessageAttachmentFileData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    @JsonPropertyName("path")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Path string?
+
+    @JsonPropertyName("displayName")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop DisplayName string?
+
+    @JsonPropertyName("taggedFilesEntry")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop TaggedFilesEntry string?
+
+    @JsonPropertyName("assetId")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop AssetId string?
+
+    @JsonPropertyName("mimeType")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MimeType string?
+
+    @JsonPropertyName("omittedReason")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop OmittedReason string?
+
+    @JsonPropertyName("byteLength")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ByteLength int64?
+
+    public init() {
+        _v_Type = "file"
+        _hasType = true
+        Path = nil
+        DisplayName = nil
+        TaggedFilesEntry = nil
+        AssetId = nil
+        MimeType = nil
+        OmittedReason = nil
+        ByteLength = nil
+    }
+}
+
+public partial class MessageAttachmentDirectoryData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    @JsonPropertyName("path")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Path string?
+
+    @JsonPropertyName("taggedFilesEntry")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop TaggedFilesEntry string?
+
+    @JsonPropertyName("assetId")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop AssetId string?
+
+    public init() {
+        _v_Type = "directory"
+        _hasType = true
+        Path = nil
+        TaggedFilesEntry = nil
+        AssetId = nil
+    }
+}
+
+public partial class MessageAttachmentSelectionData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    @JsonPropertyName("path")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Path string?
+
+    @JsonPropertyName("text")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Text string?
+
+    @JsonPropertyName("startLine")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop StartLine int64?
+
+    @JsonPropertyName("endLine")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop EndLine int64?
+
+    public init() {
+        _v_Type = "selection"
+        _hasType = true
+        Path = nil
+        Text = nil
+        StartLine = nil
+        EndLine = nil
+    }
+}
+
+public partial class MessageAttachmentGithubReferenceData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    @JsonPropertyName("title")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Title string?
+
+    @JsonPropertyName("referenceType")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ReferenceType string?
+
+    @JsonPropertyName("state")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop State string?
+
+    @JsonPropertyName("url")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Url string?
+
+    @JsonPropertyName("number")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Number int64?
+
+    public init() {
+        _v_Type = "github_reference"
+        _hasType = true
+        Title = nil
+        ReferenceType = nil
+        State = nil
+        Url = nil
+        Number = nil
+    }
+}
+
+public partial class MessageAttachmentGithubCommitData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    @JsonPropertyName("owner")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Owner string?
+
+    @JsonPropertyName("repo")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Repo string?
+
+    @JsonPropertyName("oid")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Oid string?
+
+    @JsonPropertyName("message")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Message string?
+
+    @JsonPropertyName("url")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Url string?
+
+    public init() {
+        _v_Type = "github_commit"
+        _hasType = true
+        Owner = nil
+        Repo = nil
+        Oid = nil
+        Message = nil
+        Url = nil
+    }
+}
+
+public partial class MessageAttachmentGithubReleaseData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    @JsonPropertyName("owner")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Owner string?
+
+    @JsonPropertyName("repo")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Repo string?
+
+    @JsonPropertyName("name")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Name string?
+
+    @JsonPropertyName("tagName")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop TagName string?
+
+    @JsonPropertyName("url")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Url string?
+
+    public init() {
+        _v_Type = "github_release"
+        _hasType = true
+        Owner = nil
+        Repo = nil
+        Name = nil
+        TagName = nil
+        Url = nil
+    }
+}
+
+public partial class MessageAttachmentGithubActionsJobData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    @JsonPropertyName("owner")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Owner string?
+
+    @JsonPropertyName("repo")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Repo string?
+
+    @JsonPropertyName("jobName")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop JobName string?
+
+    @JsonPropertyName("workflowName")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop WorkflowName string?
+
+    @JsonPropertyName("conclusion")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Conclusion string?
+
+    @JsonPropertyName("url")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Url string?
+
+    public init() {
+        _v_Type = "github_actions_job"
+        _hasType = true
+        Owner = nil
+        Repo = nil
+        JobName = nil
+        WorkflowName = nil
+        Conclusion = nil
+        Url = nil
+    }
+}
+
+public partial class MessageAttachmentGithubRepositoryData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    @JsonPropertyName("owner")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Owner string?
+
+    @JsonPropertyName("repo")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Repo string?
+
+    @JsonPropertyName("ref")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Ref string?
+
+    @JsonPropertyName("description")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Description string?
+
+    @JsonPropertyName("url")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Url string?
+
+    public init() {
+        _v_Type = "github_repository"
+        _hasType = true
+        Owner = nil
+        Repo = nil
+        Ref = nil
+        Description = nil
+        Url = nil
+    }
+}
+
+public partial class MessageAttachmentGithubFileDiffData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    @JsonPropertyName("base")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Base JsonElement
+
+    @JsonPropertyName("head")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Head JsonElement
+
+    @JsonPropertyName("url")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Url string?
+
+    public init() {
+        _v_Type = "github_file_diff"
+        _hasType = true
+        Base = default(JsonElement)
+        Head = default(JsonElement)
+        Url = nil
+    }
+}
+
+public partial class MessageAttachmentGithubTreeComparisonData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    @JsonPropertyName("base")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Base JsonElement
+
+    @JsonPropertyName("head")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Head JsonElement
+
+    @JsonPropertyName("url")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Url string?
+
+    public init() {
+        _v_Type = "github_tree_comparison"
+        _hasType = true
+        Base = default(JsonElement)
+        Head = default(JsonElement)
+        Url = nil
+    }
+}
+
+public partial class MessageAttachmentGithubUrlData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    @JsonPropertyName("url")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Url string?
+
+    public init() {
+        _v_Type = "github_url"
+        _hasType = true
+        Url = nil
+    }
+}
+
+public partial class MessageAttachmentGithubFileData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    @JsonPropertyName("owner")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Owner string?
+
+    @JsonPropertyName("repo")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Repo string?
+
+    @JsonPropertyName("path")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Path string?
+
+    @JsonPropertyName("ref")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Ref string?
+
+    @JsonPropertyName("url")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Url string?
+
+    public init() {
+        _v_Type = "github_file"
+        _hasType = true
+        Owner = nil
+        Repo = nil
+        Path = nil
+        Ref = nil
+        Url = nil
+    }
+}
+
+public partial class MessageAttachmentGithubSnippetData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    @JsonPropertyName("owner")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Owner string?
+
+    @JsonPropertyName("repo")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Repo string?
+
+    @JsonPropertyName("path")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Path string?
+
+    @JsonPropertyName("ref")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Ref string?
+
+    @JsonPropertyName("url")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Url string?
+
+    @JsonPropertyName("startLine")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop StartLine int64?
+
+    @JsonPropertyName("endLine")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop EndLine int64?
+
+    public init() {
+        _v_Type = "github_snippet"
+        _hasType = true
+        Owner = nil
+        Repo = nil
+        Path = nil
+        Ref = nil
+        Url = nil
+        StartLine = nil
+        EndLine = nil
+    }
+}
+
+public partial class MessageAttachmentBlobData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    @JsonPropertyName("displayName")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop DisplayName string?
+
+    @JsonPropertyName("data")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Data string?
+
+    @JsonPropertyName("assetId")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop AssetId string?
+
+    @JsonPropertyName("mimeType")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MimeType string?
+
+    @JsonPropertyName("omittedReason")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop OmittedReason string?
+
+    @JsonPropertyName("byteLength")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ByteLength int64?
+
+    public init() {
+        _v_Type = "blob"
+        _hasType = true
+        DisplayName = nil
+        Data = nil
+        AssetId = nil
+        MimeType = nil
+        OmittedReason = nil
+        ByteLength = nil
+    }
+}
+
+public partial class MessageAttachmentExtensionContextData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    @JsonPropertyName("extensionId")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ExtensionId string?
+
+    @JsonPropertyName("canvasId")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop CanvasId string?
+
+    @JsonPropertyName("instanceId")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop InstanceId string?
+
+    @JsonPropertyName("title")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Title string?
+
+    @JsonPropertyName("capturedAt")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop CapturedAt string?
+
+    @JsonPropertyName("omittedReason")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop OmittedReason string?
+
+    @JsonPropertyName("payload")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Payload JsonElement
+
+    public init() {
+        _v_Type = "extension_context"
+        _hasType = true
+        ExtensionId = nil
+        CanvasId = nil
+        InstanceId = nil
+        Title = nil
+        CapturedAt = nil
+        OmittedReason = nil
+        Payload = default(JsonElement)
+    }
+}
+
+public partial class MessageAttachmentSessionReferenceData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SessionId string?
+
+    @JsonPropertyName("label")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Label string?
+
+    public init() {
+        _v_Type = "session_reference"
+        _hasType = true
+        SessionId = nil
+        Label = nil
+    }
+}
+
 @JsonConverter(typeof(SessionErrorTypeConverter))
 public partial class SessionErrorType {
     public const Authentication string = "authentication"
@@ -1267,6 +2532,165 @@ public partial class SessionEventEnvelope {
     }
 }
 
+public partial class AssistantMessageData {
+    private var _v_MessageId string
+    internal var _hasMessageId bool
+    @JsonPropertyName("messageId")
+    @JsonPropertyOrder(0)
+    public prop MessageId string {
+        get -> _v_MessageId
+        set {
+            _v_MessageId = value
+            _hasMessageId = true
+        }
+    }
+
+    private var _v_Content string
+    internal var _hasContent bool
+    @JsonPropertyName("content")
+    @JsonPropertyOrder(1)
+    public prop Content string {
+        get -> _v_Content
+        set {
+            _v_Content = value
+            _hasContent = true
+        }
+    }
+
+    @JsonPropertyName("originatingMessageId")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop OriginatingMessageId string?
+
+    @JsonPropertyName("model")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Model string?
+
+    @JsonPropertyName("providerId")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ProviderId string?
+
+    @JsonPropertyName("reasoningText")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ReasoningText string?
+
+    @JsonPropertyName("encryptedContent")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop EncryptedContent string?
+
+    @JsonPropertyName("reasoningWireField")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ReasoningWireField string?
+
+    @JsonPropertyName("phase")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Phase string?
+
+    @JsonPropertyName("interactionId")
+    @JsonPropertyOrder(9)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop InteractionId string?
+
+    @JsonPropertyName("turnId")
+    @JsonPropertyOrder(10)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop TurnId string?
+
+    @JsonPropertyName("apiCallId")
+    @JsonPropertyOrder(11)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ApiCallId string?
+
+    @JsonPropertyName("requestId")
+    @JsonPropertyOrder(12)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop RequestId string?
+
+    @JsonPropertyName("clientRequestId")
+    @JsonPropertyOrder(13)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ClientRequestId string?
+
+    @JsonPropertyName("toolRequests")
+    @JsonPropertyOrder(14)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ToolRequests List[AssistantToolRequest]?
+
+    @JsonPropertyName("reasoningOpaque")
+    @JsonPropertyOrder(15)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ReasoningOpaque string?
+
+    @JsonPropertyName("reasoningBlocks")
+    @JsonPropertyOrder(16)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop ReasoningBlocks JsonElement
+
+    @JsonPropertyName("serverTools")
+    @JsonPropertyOrder(17)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop ServerTools JsonElement
+
+    @JsonPropertyName("citations")
+    @JsonPropertyOrder(18)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Citations JsonElement
+
+    @JsonPropertyName("chunkIndex")
+    @JsonPropertyOrder(19)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ChunkIndex int64?
+
+    @JsonPropertyName("chunkCount")
+    @JsonPropertyOrder(20)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ChunkCount int64?
+
+    @JsonPropertyName("outputTokens")
+    @JsonPropertyOrder(21)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop OutputTokens int64?
+
+    @JsonPropertyName("interrupted")
+    @JsonPropertyOrder(22)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Interrupted bool?
+
+    public init() {
+        _v_MessageId = ""
+        _hasMessageId = false
+        _v_Content = ""
+        _hasContent = false
+        OriginatingMessageId = nil
+        Model = nil
+        ProviderId = nil
+        ReasoningText = nil
+        EncryptedContent = nil
+        ReasoningWireField = nil
+        Phase = nil
+        InteractionId = nil
+        TurnId = nil
+        ApiCallId = nil
+        RequestId = nil
+        ClientRequestId = nil
+        ToolRequests = nil
+        ReasoningOpaque = nil
+        ReasoningBlocks = default(JsonElement)
+        ServerTools = default(JsonElement)
+        Citations = default(JsonElement)
+        ChunkIndex = nil
+        ChunkCount = nil
+        OutputTokens = nil
+        Interrupted = nil
+    }
+}
+
 public partial class AssistantTurnEndData {
     private var _v_TurnId string
     internal var _hasTurnId bool
@@ -1347,6 +2771,291 @@ public partial class AssistantTurnStartData {
     }
 }
 
+public partial class SessionPermissionRecoveryData {
+    private var _v_EpisodeId string
+    internal var _hasEpisodeId bool
+    @JsonPropertyName("episodeId")
+    @JsonPropertyOrder(0)
+    public prop EpisodeId string {
+        get -> _v_EpisodeId
+        set {
+            _v_EpisodeId = value
+            _hasEpisodeId = true
+        }
+    }
+
+    private var _v_Status string
+    internal var _hasStatus bool
+    @JsonPropertyName("status")
+    @JsonPropertyOrder(1)
+    public prop Status string {
+        get -> _v_Status
+        set {
+            _v_Status = value
+            _hasStatus = true
+        }
+    }
+
+    private var _v_OnBlocked string
+    internal var _hasOnBlocked bool
+    @JsonPropertyName("onBlocked")
+    @JsonPropertyOrder(2)
+    public prop OnBlocked string {
+        get -> _v_OnBlocked
+        set {
+            _v_OnBlocked = value
+            _hasOnBlocked = true
+        }
+    }
+
+    private var _v_Reason string
+    internal var _hasReason bool
+    @JsonPropertyName("reason")
+    @JsonPropertyOrder(3)
+    public prop Reason string {
+        get -> _v_Reason
+        set {
+            _v_Reason = value
+            _hasReason = true
+        }
+    }
+
+    private var _v_MaxAttempts int64
+    internal var _hasMaxAttempts bool
+    @JsonPropertyName("maxAttempts")
+    @JsonPropertyOrder(4)
+    public prop MaxAttempts int64 {
+        get -> _v_MaxAttempts
+        set {
+            _v_MaxAttempts = value
+            _hasMaxAttempts = true
+        }
+    }
+
+    private var _v_Attempts List[PermissionRecoveryAttempt]?
+    internal var _hasAttempts bool
+    @JsonPropertyName("attempts")
+    @JsonPropertyOrder(5)
+    public prop Attempts List[PermissionRecoveryAttempt]? {
+        get -> _v_Attempts
+        set {
+            _v_Attempts = value
+            _hasAttempts = true
+        }
+    }
+
+    @JsonPropertyName("ownerSessionId")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop OwnerSessionId string?
+
+    @JsonPropertyName("ownerAgentId")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop OwnerAgentId string?
+
+    @JsonPropertyName("runState")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop RunState PermissionRecoveryRunState?
+
+    public init() {
+        _v_EpisodeId = ""
+        _hasEpisodeId = false
+        _v_Status = ""
+        _hasStatus = false
+        _v_OnBlocked = ""
+        _hasOnBlocked = false
+        _v_Reason = ""
+        _hasReason = false
+        _v_MaxAttempts = default(int64)
+        _hasMaxAttempts = false
+        _v_Attempts = nil
+        _hasAttempts = false
+        OwnerSessionId = nil
+        OwnerAgentId = nil
+        RunState = nil
+    }
+}
+
+public partial class SystemMessageData {
+    private var _v_Content string
+    internal var _hasContent bool
+    @JsonPropertyName("content")
+    @JsonPropertyOrder(0)
+    public prop Content string {
+        get -> _v_Content
+        set {
+            _v_Content = value
+            _hasContent = true
+        }
+    }
+
+    @JsonPropertyName("name")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Name string?
+
+    @JsonPropertyName("interactionId")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop InteractionId string?
+
+    private var _v_Role string
+    internal var _hasRole bool
+    @JsonPropertyName("role")
+    @JsonPropertyOrder(3)
+    public prop Role string {
+        get -> _v_Role
+        set {
+            _v_Role = value
+            _hasRole = true
+        }
+    }
+
+    @JsonPropertyName("contentBlocks")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ContentBlocks List[JsonElement]?
+
+    @JsonPropertyName("metadata")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Metadata SystemMessageMetadata?
+
+    public init() {
+        _v_Content = ""
+        _hasContent = false
+        Name = nil
+        InteractionId = nil
+        _v_Role = ""
+        _hasRole = false
+        ContentBlocks = nil
+        Metadata = nil
+    }
+}
+
+public partial class UserMessageData {
+    private var _v_Content string
+    internal var _hasContent bool
+    @JsonPropertyName("content")
+    @JsonPropertyOrder(0)
+    public prop Content string {
+        get -> _v_Content
+        set {
+            _v_Content = value
+            _hasContent = true
+        }
+    }
+
+    @JsonPropertyName("transformedContent")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop TransformedContent string?
+
+    @JsonPropertyName("messageId")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MessageId string?
+
+    @JsonPropertyName("clientTurnId")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ClientTurnId string?
+
+    @JsonPropertyName("source")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Source string?
+
+    @JsonPropertyName("interactionId")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop InteractionId string?
+
+    @JsonPropertyName("turnId")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop TurnId string?
+
+    @JsonPropertyName("parentAgentTaskId")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ParentAgentTaskId string?
+
+    @JsonPropertyName("attachments")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Attachments List[MessageAttachment]?
+
+    @JsonPropertyName("supportedNativeDocumentMimeTypes")
+    @JsonPropertyOrder(9)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SupportedNativeDocumentMimeTypes List[string]?
+
+    @JsonPropertyName("nativeDocumentPathFallbackPaths")
+    @JsonPropertyOrder(10)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop NativeDocumentPathFallbackPaths List[string]?
+
+    @JsonPropertyName("causalDependencies")
+    @JsonPropertyOrder(11)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop CausalDependencies List[string]?
+
+    @JsonPropertyName("delivery")
+    @JsonPropertyOrder(12)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Delivery string?
+
+    @JsonPropertyName("agentMode")
+    @JsonPropertyOrder(13)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop AgentMode string?
+
+    @JsonPropertyName("isAutopilotContinuation")
+    @JsonPropertyOrder(14)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop IsAutopilotContinuation bool?
+
+    @JsonPropertyName("hasSubmittedTask")
+    @JsonPropertyOrder(15)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop HasSubmittedTask bool?
+
+    @JsonPropertyName("responsesReasoning")
+    @JsonPropertyOrder(16)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ResponsesReasoning MessageResponsesReasoning?
+
+    @JsonPropertyName("codeContext")
+    @JsonPropertyOrder(17)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop CodeContext MessageCodeContext?
+
+    public init() {
+        _v_Content = ""
+        _hasContent = false
+        TransformedContent = nil
+        MessageId = nil
+        ClientTurnId = nil
+        Source = nil
+        InteractionId = nil
+        TurnId = nil
+        ParentAgentTaskId = nil
+        Attachments = nil
+        SupportedNativeDocumentMimeTypes = nil
+        NativeDocumentPathFallbackPaths = nil
+        CausalDependencies = nil
+        Delivery = nil
+        AgentMode = nil
+        IsAutopilotContinuation = nil
+        HasSubmittedTask = nil
+        ResponsesReasoning = nil
+        CodeContext = nil
+    }
+}
+
 @JsonConverter(typeof(SessionEventConverter))
 public sealed partial class SessionEvent {
     public let Envelope SessionEventEnvelope
@@ -1368,17 +3077,21 @@ public sealed partial class SessionEvent {
     internal func SerializeTypedData() JsonElement {
         return switch this {
             case item is AssistantIdleEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantIdleData)
+            case item is AssistantMessageEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantMessageData)
             case item is AssistantTurnEndEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantTurnEndData)
             case item is AssistantTurnStartEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantTurnStartData)
             case item is SessionErrorEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionErrorData)
             case item is SessionHolderRegisteredEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionHolderRegisteredData)
             case item is SessionIdleEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionIdleData)
             case item is SessionInfoEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionInfoData)
+            case item is SessionPermissionRecoveryEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionPermissionRecoveryData)
             case item is SessionResumeEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionResumeData)
             case item is SessionRunSettledEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionRunSettledData)
             case item is SessionShutdownEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionShutdownData)
             case item is SessionStartEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionStartData)
             case item is SessionWarningEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionWarningData)
+            case item is SystemMessageEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SystemMessageData)
+            case item is UserMessageEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.UserMessageData)
             case unknown is UnknownSessionEvent: unknown.rawData
         }
     }
@@ -1404,17 +3117,21 @@ public sealed partial class SessionEvent {
         let cloned = nextEnvelope.Data
         return switch this {
             case _ is AssistantIdleEvent: AssistantIdleEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantIdleData), cloned)
+            case _ is AssistantMessageEvent: AssistantMessageEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantMessageData), cloned)
             case _ is AssistantTurnEndEvent: AssistantTurnEndEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantTurnEndData), cloned)
             case _ is AssistantTurnStartEvent: AssistantTurnStartEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantTurnStartData), cloned)
             case _ is SessionErrorEvent: SessionErrorEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionErrorData), cloned)
             case _ is SessionHolderRegisteredEvent: SessionHolderRegisteredEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionHolderRegisteredData), cloned)
             case _ is SessionIdleEvent: SessionIdleEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionIdleData), cloned)
             case _ is SessionInfoEvent: SessionInfoEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionInfoData), cloned)
+            case _ is SessionPermissionRecoveryEvent: SessionPermissionRecoveryEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionPermissionRecoveryData), cloned)
             case _ is SessionResumeEvent: SessionResumeEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionResumeData), cloned)
             case _ is SessionRunSettledEvent: SessionRunSettledEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionRunSettledData), cloned)
             case _ is SessionShutdownEvent: SessionShutdownEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionShutdownData), cloned)
             case _ is SessionStartEvent: SessionStartEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionStartData), cloned)
             case _ is SessionWarningEvent: SessionWarningEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionWarningData), cloned)
+            case _ is SystemMessageEvent: SystemMessageEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SystemMessageData), cloned)
+            case _ is UserMessageEvent: UserMessageEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.UserMessageData), cloned)
             case unknown is UnknownSessionEvent: UnknownSessionEvent(nextEnvelope, cloned, if unknown.RawElement.ValueKind == JsonValueKind.Object { ContractWire.ReplacePropertyRaw(unknown.RawElement, "data", cloned) } else { JsonSerializer.SerializeToElement(nextEnvelope, SessionEventsJsonContext.Default.SessionEventEnvelope) })
         }
     }
@@ -1426,6 +3143,16 @@ public class AssistantIdleEvent : SessionEvent {
         Data = data
     }
     internal init(envelope SessionEventEnvelope, data AssistantIdleData, rawData JsonElement) : base(envelope, "assistant.idle", rawData, true) {
+        Data = data
+    }
+}
+
+public class AssistantMessageEvent : SessionEvent {
+    public let Data AssistantMessageData
+    public init(envelope SessionEventEnvelope, data AssistantMessageData) : base(envelope, "assistant.message", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data AssistantMessageData, rawData JsonElement) : base(envelope, "assistant.message", rawData, true) {
         Data = data
     }
 }
@@ -1490,6 +3217,16 @@ public class SessionInfoEvent : SessionEvent {
     }
 }
 
+public class SessionPermissionRecoveryEvent : SessionEvent {
+    public let Data SessionPermissionRecoveryData
+    public init(envelope SessionEventEnvelope, data SessionPermissionRecoveryData) : base(envelope, "session.permission_recovery", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data SessionPermissionRecoveryData, rawData JsonElement) : base(envelope, "session.permission_recovery", rawData, true) {
+        Data = data
+    }
+}
+
 public class SessionResumeEvent : SessionEvent {
     public let Data SessionResumeData
     public init(envelope SessionEventEnvelope, data SessionResumeData) : base(envelope, "session.resume", default(JsonElement), false) {
@@ -1540,6 +3277,26 @@ public class SessionWarningEvent : SessionEvent {
     }
 }
 
+public class SystemMessageEvent : SessionEvent {
+    public let Data SystemMessageData
+    public init(envelope SessionEventEnvelope, data SystemMessageData) : base(envelope, "system.message", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data SystemMessageData, rawData JsonElement) : base(envelope, "system.message", rawData, true) {
+        Data = data
+    }
+}
+
+public class UserMessageEvent : SessionEvent {
+    public let Data UserMessageData
+    public init(envelope SessionEventEnvelope, data UserMessageData) : base(envelope, "user.message", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data UserMessageData, rawData JsonElement) : base(envelope, "user.message", rawData, true) {
+        Data = data
+    }
+}
+
 public class UnknownSessionEvent : SessionEvent {
     public let RawElement JsonElement
     public init(envelope SessionEventEnvelope, rawData JsonElement) : base(envelope, envelope.Type, rawData, true) { RawElement = default(JsonElement) }
@@ -1562,17 +3319,21 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
         if string.IsNullOrEmpty(tag) { throw JsonException("Missing Type discriminator.") }
         return switch tag {
             case "assistant.idle": AssistantIdleEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantIdleData), raw)
+            case "assistant.message": AssistantMessageEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantMessageData), raw)
             case "assistant.turn_end": AssistantTurnEndEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantTurnEndData), raw)
             case "assistant.turn_start": AssistantTurnStartEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantTurnStartData), raw)
             case "session.error": SessionErrorEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionErrorData), raw)
             case "session.holder_registered": SessionHolderRegisteredEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionHolderRegisteredData), raw)
             case "session.idle": SessionIdleEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionIdleData), raw)
             case "session.info": SessionInfoEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionInfoData), raw)
+            case "session.permission_recovery": SessionPermissionRecoveryEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionPermissionRecoveryData), raw)
             case "session.resume": SessionResumeEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionResumeData), raw)
             case "session.run_settled": SessionRunSettledEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionRunSettledData), raw)
             case "session.shutdown": SessionShutdownEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionShutdownData), raw)
             case "session.start": SessionStartEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionStartData), raw)
             case "session.warning": SessionWarningEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionWarningData), raw)
+            case "system.message": SystemMessageEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SystemMessageData), raw)
+            case "user.message": UserMessageEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.UserMessageData), raw)
             default: UnknownSessionEvent(envelope, raw, rawRecord)
         }
     }
@@ -1598,11 +3359,34 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(AccountingSnapshot))
 @JsonSerializable(typeof(AgentMetric))
 @JsonSerializable(typeof(AssistantIdleData))
+@JsonSerializable(typeof(AssistantMessageData))
+@JsonSerializable(typeof(AssistantToolRequest))
 @JsonSerializable(typeof(AssistantTurnEndData))
 @JsonSerializable(typeof(AssistantTurnStartData))
+@JsonSerializable(typeof(MessageAttachment))
+@JsonSerializable(typeof(MessageAttachmentBlobData))
+@JsonSerializable(typeof(MessageAttachmentDirectoryData))
+@JsonSerializable(typeof(MessageAttachmentExtensionContextData))
+@JsonSerializable(typeof(MessageAttachmentFileData))
+@JsonSerializable(typeof(MessageAttachmentGithubActionsJobData))
+@JsonSerializable(typeof(MessageAttachmentGithubCommitData))
+@JsonSerializable(typeof(MessageAttachmentGithubFileData))
+@JsonSerializable(typeof(MessageAttachmentGithubFileDiffData))
+@JsonSerializable(typeof(MessageAttachmentGithubReferenceData))
+@JsonSerializable(typeof(MessageAttachmentGithubReleaseData))
+@JsonSerializable(typeof(MessageAttachmentGithubRepositoryData))
+@JsonSerializable(typeof(MessageAttachmentGithubSnippetData))
+@JsonSerializable(typeof(MessageAttachmentGithubTreeComparisonData))
+@JsonSerializable(typeof(MessageAttachmentGithubUrlData))
+@JsonSerializable(typeof(MessageAttachmentSelectionData))
+@JsonSerializable(typeof(MessageAttachmentSessionReferenceData))
+@JsonSerializable(typeof(MessageCodeContext))
+@JsonSerializable(typeof(MessageResponsesReasoning))
 @JsonSerializable(typeof(ModelMetric))
 @JsonSerializable(typeof(ModelMetricRequests))
 @JsonSerializable(typeof(ModelMetricUsage))
+@JsonSerializable(typeof(PermissionRecoveryAttempt))
+@JsonSerializable(typeof(PermissionRecoveryRunState))
 @JsonSerializable(typeof(ResponsesReasoning))
 @JsonSerializable(typeof(SessionErrorData))
 @JsonSerializable(typeof(SessionErrorType))
@@ -1612,6 +3396,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(SessionIdleData))
 @JsonSerializable(typeof(SessionInfoData))
 @JsonSerializable(typeof(SessionInfoType))
+@JsonSerializable(typeof(SessionPermissionRecoveryData))
 @JsonSerializable(typeof(SessionRemediation))
 @JsonSerializable(typeof(SessionResumeData))
 @JsonSerializable(typeof(SessionRunSettledData))
@@ -1620,5 +3405,8 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(SessionStartData))
 @JsonSerializable(typeof(SessionWarningData))
 @JsonSerializable(typeof(SessionWarningType))
+@JsonSerializable(typeof(SystemMessageData))
+@JsonSerializable(typeof(SystemMessageMetadata))
+@JsonSerializable(typeof(UserMessageData))
 @JsonSerializable(typeof(WorkingDirectoryContext))
 public partial class SessionEventsJsonContext : JsonSerializerContext { }

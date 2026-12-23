@@ -35,7 +35,7 @@ internal shared class EventEmissionFields {
     internal let OriginatingMessageId string = "__galaxyOriginatingMessageId"
 
     internal func Text(data JsonElement, name string) string? ->
-        if data.TryGetProperty(name, out let field) && field.ValueKind == JsonValueKind.String { field.GetString() } else { nil }
+        ProjectionField.Text(data, name)
 
     internal func StringValue(value string) JsonElement -> JsonElement.Parse("\"" + JsonEncodedText.Encode(value).ToString() + "\"")
 
@@ -45,7 +45,7 @@ internal shared class EventEmissionFields {
         writer.WriteStartObject()
         for field in fields {
             writer.WritePropertyName(field.Key)
-            field.Value.WriteTo(writer)
+            writer.WriteRawValue(field.Value.GetRawText(), skipInputValidation: true)
         }
         writer.WriteEndObject()
         writer.Flush()

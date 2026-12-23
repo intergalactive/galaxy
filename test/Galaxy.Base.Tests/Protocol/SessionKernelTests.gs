@@ -148,8 +148,10 @@ public class SessionKernelTests {
 
     @Fact
     public async func EngineShutdownKeepsProvidersAliveUntilHostPreparationReturns() Task {
+        let providerResolved = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let host = GatedConstructionHost(false, (session SessionScope) -> {
             let _ = session.Providers.Resolve(ProviderKey("openai", ProviderKind.OpenAi))
+            providerResolved.SetResult()
         })
         await using let engine = OpenTestEngine(host)
         using let releaseOnExit = host
@@ -167,7 +169,9 @@ public class SessionKernelTests {
         } finally {
             host.Release.TrySetResult()
         }
-        let _ = await Assert.ThrowsAsync[ObjectDisposedException](() -> opening.WaitAsync(watchdog))
+        let error = await Assert.ThrowsAsync[ObjectDisposedException](() -> opening.WaitAsync(watchdog))
+        Assert.True(providerResolved.Task.IsCompletedSuccessfully)
+        Assert.Equal("EngineScope", error.ObjectName)
         await closing.WaitAsync(watchdog)
         Assert.True(preparation.IsCompletedSuccessfully)
         Assert.Equal(LiveSessionPhase.Disposed, route.Phase)

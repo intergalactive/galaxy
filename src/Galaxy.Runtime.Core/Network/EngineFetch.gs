@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Configuration
+import Galaxy.Base.Redaction
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
@@ -60,6 +61,8 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     private let pool FetchClientPool
     private let pending FetchCancellation = FetchCancellation()
     private let gate object = Object()
+    private let redaction RedactionFilter?
+    private let proxySecrets Dictionary[string, IDisposable] = Dictionary[string, IDisposable](StringComparer.Ordinal)
     private let stopping CancellationTokenSource = CancellationTokenSource()
     private let shutdown CancellationToken
     private let activeResponses HashSet[FetchStream] = HashSet[FetchStream]()
@@ -71,7 +74,8 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                   dial Func[[]IPAddress, int32, CancellationToken, ValueTask[Stream]]? = nil,
                   proxyResolver Func[FetchProxyContext, CancellationToken, ValueTask[FetchProxyRoute?]]? = nil,
                   captureProviderProxy Func[FetchProxyEnvironment]? = nil,
-                  buildClient Func[FetchClientKey, HttpMessageInvoker]? = nil, startupProxy FetchProxyEnvironment? = nil) {
+                  buildClient Func[FetchClientKey, HttpMessageInvoker]? = nil, startupProxy FetchProxyEnvironment? = nil,
+                  redaction RedactionFilter? = nil) {
         Admission = NetworkAdmission(launch)
         this.clock = clock
         proxyMode = launch.ProxyMode
@@ -83,6 +87,9 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         trust = FetchTrustRoots(read, warn)
         dialer = FetchDialer(Admission, trust, resolve, dial, shutdown)
         pool = FetchClientPool(buildClient ?? dialer.Build)
+        this.redaction = redaction
+        ProxyCredentials.FromUrl(proxyEnvironment.HttpProxy)?.Register(RegisterProxySecret)
+        ProxyCredentials.FromUrl(proxyEnvironment.HttpsProxy)?.Register(RegisterProxySecret)
     }
 
     public func Dispose() {
@@ -109,7 +116,21 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         try {
             await Task.WhenAll(responses.Select(response -> response.CloseForShutdownAsync(signaling))
                 .Append(signaling).Append(ClosePool())).ConfigureAwait(false)
-        } finally { stopping.Dispose() }
+        } finally {
+            lock gate {
+                for lease in proxySecrets.Values { lease.Dispose() }
+                proxySecrets.Clear()
+            }
+            stopping.Dispose()
+        }
+    }
+
+    private func RegisterProxySecret(value string) {
+        guard let filter = redaction else { return }
+        lock gate {
+            shutdown.ThrowIfCancellationRequested()
+            if !proxySecrets.ContainsKey(value) { proxySecrets.Add(value, filter.Register(value)) }
+        }
     }
 
     private func ClosePool() Task {
@@ -266,8 +287,19 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                     request.ProxyPolicy ?? proxyMode, request.Owner), proxyResolver, cancellation).ConfigureAwait(false)
             }
             if route != nil && pins.Length != 0 { throw HttpRequestException("Pinned HTTP targets require a direct connection.") }
-            let key = FetchClientKey(route?.AbsoluteUri, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(4),
-                TimeSpan.FromMinutes(2), request.NetworkingId, request.Decompress)
+            var proxyUrl = route?.AbsoluteUri
+            var authorization string? = nil
+            if route != nil && route.UserInfo.Length != 0 {
+                let credentials = ProxyCredentials(route.UserInfo)
+                credentials.Register(RegisterProxySecret)
+                authorization = credentials.Authorization
+                let endpoint = UriBuilder(route)
+                endpoint.UserName = ""
+                endpoint.Password = ""
+                proxyUrl = endpoint.Uri.AbsoluteUri
+            }
+            let key = FetchClientKey(proxyUrl, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(4),
+                TimeSpan.FromMinutes(2), request.NetworkingId, request.Decompress, authorization)
             let pending = SendHopAsync(key, target, method, body, headers, pins, crossedOrigin,
                 request.DisableConnectionReuse, cancellation)
             let response = await pending.ConfigureAwait(false)
@@ -318,6 +350,9 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         var transferred = false
         try {
             using let message = MakeMessage(target, method, body, headers, crossedOrigin)
+            if target.Scheme == "http" && key.ProxyAuthorization != nil {
+                let _ = message.Headers.TryAddWithoutValidation("Proxy-Authorization", key.ProxyAuthorization)
+            }
             if pins.Length != 0 { dialer.AttachPins(message, pins) }
             let sending = lease.Client.SendAsync(message, cancellation)
             let headersReady = await sending.ConfigureAwait(false)

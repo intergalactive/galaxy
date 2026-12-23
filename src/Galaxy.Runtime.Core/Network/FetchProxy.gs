@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core
 import Galaxy.Base.Configuration
 import System
 import System.Collections.Generic
+import System.Net
 import System.Threading
 import System.Threading.Tasks
 
@@ -12,13 +13,16 @@ internal data class FetchProxyContext(Target Uri, Environment FetchProxyEnvironm
 
 internal sealed class FetchProxyConfigurationException(message string) : InvalidOperationException(message)
 
-internal data class FetchProxyEnvironment(HttpProxy string?, HttpsProxy string?, NoProxy string?, Unstable bool = false) {
+internal data class FetchProxyEnvironment(HttpProxy string?, HttpsProxy string?, NoProxy string?, Unstable bool = false,
+                                          SystemProxy string? = nil) {
     shared {
-        private let names []string = []string{"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"}
+        private let names []string = []string{"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY",
+            EnvironmentKnobRegistry.SystemProxyName}
 
         internal func Capture(read Func[string, string?]) FetchProxyEnvironment ->
             FetchProxyEnvironment(Pick(read, "http_proxy", "HTTP_PROXY"),
-                Pick(read, "https_proxy", "HTTPS_PROXY"), Pick(read, "no_proxy", "NO_PROXY"))
+                Pick(read, "https_proxy", "HTTPS_PROXY"), Pick(read, "no_proxy", "NO_PROXY"),
+                SystemProxy: NonBlank(read(EnvironmentKnobRegistry.SystemProxyName)))
 
         internal func IsKey(name string) bool -> Array.IndexOf(names, name) >= 0
 
@@ -41,10 +45,10 @@ internal data class FetchProxyEnvironment(HttpProxy string?, HttpsProxy string?,
             if values == nil { FetchProxyEnvironment(nil, nil, nil, Unstable: true) }
             else { Capture(key -> values[key]) }
 
-        private func Pick(read Func[string, string?], lower string, upper string) string? {
-            let value = read(lower)
-            return if string.IsNullOrWhiteSpace(value) { read(upper) } else { value }
-        }
+        private func Pick(read Func[string, string?], lower string, upper string) string? ->
+            NonBlank(read(lower)) ?? NonBlank(read(upper))
+
+        private func NonBlank(value string?) string? -> if string.IsNullOrWhiteSpace(value) { nil } else { value }
     }
 }
 
@@ -56,14 +60,55 @@ internal shared class FetchProxy {
         if context.Environment.Unstable {
             throw FetchProxyConfigurationException("Proxy environment changed during capture.")
         }
-        if resolve != nil {
+        if context.Policy == ProxyMode.Ambient && resolve != nil {
             if let route = await resolve(context, cancellation).ConfigureAwait(false) { return route.Proxy }
         }
         let env = context.Environment
-        let variable = if !string.IsNullOrWhiteSpace(env.HttpsProxy) { "HTTPS_PROXY" }
-            else if !string.IsNullOrWhiteSpace(env.HttpProxy) { "HTTP_PROXY" } else { nil }
-        if variable != nil { throw FetchProxyConfigurationException("Proxy routing for $variable is not available.") }
-        if context.Policy == ProxyMode.Ambient { throw FetchProxyConfigurationException("Ambient proxy routing is not available.") }
+        if MatchesNoProxy(context.Target, env.NoProxy) { return nil }
+        let value = if context.Target.Scheme is "https" or "wss" { env.HttpsProxy ?? env.HttpProxy }
+            else { env.HttpProxy ?? env.HttpsProxy }
+        if value != nil {
+            if let proxy = Parse(value) { return proxy }
+            throw FetchProxyConfigurationException("Invalid environment proxy URL.")
+        }
+        if context.Policy == ProxyMode.Environment || env.SystemProxy?.Trim() == "0" ||
+            string.Equals(env.SystemProxy?.Trim(), "false", StringComparison.OrdinalIgnoreCase) { return nil }
+        throw FetchProxyConfigurationException("Ambient proxy routing is not available.")
+    }
+
+    private func Parse(value string) Uri? {
+        let normalized = EnvironmentKnobRegistry.NormalizeProxyUrl(value)
+        if Uri.TryCreate(normalized, UriKind.Absolute, out let proxy) && (proxy.Scheme is "http" or "https") &&
+            proxy.Host.Length != 0 && proxy.AbsolutePath == "/" && proxy.Query.Length == 0 && proxy.Fragment.Length == 0 {
+            return proxy
+        }
         return nil
+    }
+
+    private func MatchesNoProxy(target Uri, rules string?) bool {
+        if rules == nil { return false }
+        let host = NetworkAdmission.Normalize(target.IdnHost)
+        let address = if IPAddress.TryParse(host, out let parsed) { parsed } else { nil }
+        for raw in rules.Split(',') {
+            var rule = raw.Trim()
+            if rule == "*" { return true }
+            if rule.Length == 0 { continue }
+            let slash = rule.IndexOf('/')
+            if slash >= 0 {
+                if address != nil {
+                    let prefix = rule.Substring(0, slash)
+                    let network = prefix.Trim('[', ']') + rule.Substring(slash)
+                    if IPNetwork.TryParse(network, out let cidr) && cidr.Contains(address) { return true }
+                }
+                continue
+            }
+            if rule.StartsWith("*.", StringComparison.Ordinal) { rule = rule.Substring(2) }
+            if rule.StartsWith('.') { rule = rule.Substring(1) }
+            if !NetworkAdmission.TryParseRule(rule, out let candidate, out let port) ||
+                (port != -1 && port != target.Port) { continue }
+            if host == candidate || (address == nil && !IPAddress.TryParse(candidate, out _) &&
+                host.EndsWith("." + candidate, StringComparison.Ordinal)) { return true }
+        }
+        return false
     }
 }

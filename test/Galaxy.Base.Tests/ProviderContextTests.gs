@@ -134,7 +134,7 @@ public class ProviderContextTests {
                     Assert.True(after.Reads.Length > beforeClient.Reads.Length)
                     for i in beforeClient.Reads.Length ... after.Reads.Length {
                         Assert.True(after.Reads[i].Name is
-                            "https_proxy" or "HTTPS_PROXY" or "http_proxy" or "HTTP_PROXY" or "no_proxy" or "NO_PROXY")
+                            "https_proxy" or "HTTPS_PROXY" or "http_proxy" or "HTTP_PROXY" or "no_proxy" or "NO_PROXY" or "GALAXY_SYSTEM_PROXY")
                     }
                 } else { Assert.Equal(beforeClient.Reads.Length, after.Reads.Length) }
                 for i in before.Reads.Length ... after.Reads.Length {

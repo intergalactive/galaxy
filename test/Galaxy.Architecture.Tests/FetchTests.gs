@@ -243,7 +243,7 @@ public class FetchTests {
     public async func ProviderProxyChangePartitionsRegistrationAndLoopbackRemainsDirect() Task {
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
         using let listener = Listen()
-        var proxy = "http://user:fixture-secret@one.invalid:9"
+        var proxy = "socks5://user:fixture-secret@one.invalid:9"
         using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System,
             key -> if key == "HTTPS_PROXY" { proxy } else { nil }, _ -> {},
             (_, _) -> { throw InvalidOperationException("Unexpected DNS query.") },
@@ -258,7 +258,7 @@ public class FetchTests {
         Assert.NotEqual(initial.NetworkingId, updated.NetworkingId)
         let failure = await Assert.ThrowsAsync[ProviderHttpConfigurationException](() ->
             initial.OpenAsync(Uri("https://provider.invalid/"), HttpMethod.Get, []FetchHeader{}, nil, watchdog.Token))
-        Assert.Contains("HTTPS_PROXY", failure.Message)
+        Assert.Equal("Invalid environment proxy URL.", failure.Message)
         Assert.DoesNotContain("fixture-secret", failure.ToString())
         let server = ServeAsync(listener, []string{Ok}, watchdog.Token)
         using let response = await updated.OpenAsync(Uri("http://${listener.LocalEndpoint}/"), HttpMethod.Get,
@@ -767,7 +767,7 @@ public class FetchTests {
         let releaseProxy = TaskCompletionSource[FetchProxyRoute?](TaskCreationOptions.RunContinuationsAsynchronously)
         let received = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let peerClosed = ObserveShutdownAsync(listener, received, true, token)
-        await using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
+        await using let fetch = EngineFetch(LaunchConfiguration(proxyMode: ProxyMode.Ambient), TimeProvider.System, _ -> nil, _ -> {},
             resolve: (_, _) -> { throw InvalidOperationException("Unexpected DNS query.") },
             proxyResolver: (_, cancellation) -> {
                 let _ = cancellation.Register(() -> {
@@ -787,12 +787,77 @@ public class FetchTests {
             await peerClosed
             Assert.False(fetch.DisposeAsync().IsCompleted)
         } finally {
-            releaseProxy.TrySetResult(nil)
+            releaseProxy.TrySetResult(FetchProxyRoute(nil))
             releaseCallback.Set()
         }
+
         let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> request.WaitAsync(token))
         Assert.True(request.IsCanceled)
         await fetch.DisposeAsync()
+    }
+
+    @Theory
+    @InlineData("http://192.0.2.18:8080/", "192.0.2.0/24")
+    @InlineData("http://[2001:db8::8]:8080/", "[2001:db8::]/32")
+    @InlineData("http://[2001:db8::8]:8080/", "[2001:db8::8]:8080")
+    @InlineData("http://[2001:db8::8]:8080/", "2001:db8::8")
+    public async func NoProxyIpRulesBypassWithoutResolvingNames(target string, rule string) Task {
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        using let request = MemoryStream()
+        var dnsCalls = 0
+        let url = Uri(target)
+        await using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System,
+            key -> if key == "HTTP_PROXY" { "never-resolve.invalid:8000" } else if key == "NO_PROXY" { rule } else { nil },
+            _ -> {}, resolve: (_, _) -> {
+                dnsCalls++
+                throw InvalidOperationException("Unexpected DNS lookup.")
+            }, dial: (addresses, port, _) -> {
+                Assert.Equal(IPAddress.Parse(url.IdnHost.Trim('[', ']')), Assert.Single(addresses))
+                Assert.Equal(url.Port, port)
+                return ValueTask[Stream](ScriptedHttpStream(request))
+            })
+        Assert.Equal(200, (await fetch.SendAsync(FetchRequest(url), watchdog.Token)).Status)
+        Assert.Equal(0, dnsCalls)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func EnvironmentProxySendsBasicBeforeAnyChallengeAndRegistersLogSecrets(connect bool) Task {
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(10))
+        using let proxy = Listen()
+        let token = watchdog.Token
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        using let log = StringWriter()
+        Assert.True(process.Logging.TryRegisterStderr(log))
+        let encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes("wire-user:wire:password"))
+        let port = IPEndPoint(proxy.LocalEndpoint).Port
+        let env = "http://wire-user:wire%3Apassword@127.0.0.1:$port"
+        await using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System,
+            key -> if key == "HTTP_PROXY" { env } else if key == "NO_PROXY" { "192.0.2.0/24, [2001:db8::]/32" } else { nil },
+            _ -> {}, resolve: (_, _) -> { throw InvalidOperationException("Neither endpoint should need DNS.") },
+            redaction: process.Redaction)
+        let reply = if connect { "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" } else { Ok }
+        let serve = ServeAsync(proxy, []string{reply}, token, observe: lines -> {
+            Assert.Equal(if connect { "CONNECT origin.invalid:443 HTTP/1.1" } else { "GET http://origin.invalid/resource HTTP/1.1" },
+                lines[0])
+            let prefix = "Proxy-Authorization: "
+            Assert.Contains(lines, line -> line.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                line.Substring(prefix.Length) == "Basic " + encoded)
+        })
+        let scheme = if connect { "https" } else { "http" }
+        let request = FetchRequest(Uri("$scheme://origin.invalid/resource"))
+        if connect {
+            let error = await Assert.ThrowsAsync[HttpRequestException](() -> fetch.OpenAsync(request, token))
+            Assert.Equal(HttpStatusCode.BadGateway, error.StatusCode)
+        } else {
+            Assert.Equal(200, (await fetch.SendAsync(request, token)).Status)
+        }
+        await serve
+        process.Logging.Write(RuntimeLogLevel.Info, "network", "proxy canary: wire-user wire:password wire%3Apassword $encoded")
+        await process.Logging.StopStderrAsync()
+        Assert.Contains("proxy canary: ****** ****** ****** ******", log.ToString())
+        for secret in []string{"wire-user", "wire:password", "wire%3Apassword", encoded} { Assert.DoesNotContain(secret, log.ToString()) }
     }
 
     @Theory

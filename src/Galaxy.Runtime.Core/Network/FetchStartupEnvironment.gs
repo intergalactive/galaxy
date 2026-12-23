@@ -18,6 +18,7 @@ internal sealed class FetchStartupEnvironment(environment EnvironmentSnapshot?, 
 
     shared {
         private let names []string = []string{"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY",
+            EnvironmentKnobRegistry.SystemProxyName,
             "SSL_CERT_DIR", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "CURL_CA_BUNDLE",
             EnvironmentKnobRegistry.NativeHttpTimeoutName, EnvironmentKnobRegistry.LlmResponseMaxBytesName, "TERM_PROGRAM",
             EnvironmentKnobRegistry.ThinkingDisplayUpdatesName}

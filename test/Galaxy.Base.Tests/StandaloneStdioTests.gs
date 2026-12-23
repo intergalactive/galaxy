@@ -28,13 +28,14 @@ public class StandaloneStdioTests {
     @InlineData("https_proxy", false)
     @InlineData("http_proxy", false)
     @InlineData("ALL_PROXY", true)
+    @InlineData("", true)
     public func NamedProxySettingRespectsEnvironmentAndLogsOnlyRedactedOrigin(explicitName string, applied bool) {
         using let dir = TestTempDirectory("startup-proxy")
-        let proxy = "http://u:pw@proxy:8080"
+        let proxy = "http://startup-user:startup-password@proxy:8080"
         File.WriteAllText(dir.ChildPath("settings.json"), "{\"proxyUrl\":\"" + proxy + "\"}")
         let snapshot = Dictionary[string, string](StringComparer.Ordinal)
-        snapshot[explicitName] = "http://explicit:8080"
-        for name in []string{"https_proxy", "HTTP_PROXY"} {
+        if explicitName.Length != 0 { snapshot[explicitName] = "http://explicit:8080" }
+        for name in []string{"https_proxy", "HTTP_PROXY", "HTTPS_PROXY"} {
             if name != explicitName { snapshot[name] = " \t" }
         }
         using let stderr = StringWriter()
@@ -42,7 +43,7 @@ public class StandaloneStdioTests {
         let (failure, note) = WrapperStartupEnvironment.Apply(changes, (name, value) -> UpdateSnapshot(snapshot, name, value), stderr)
         Assert.Null(failure)
         note?.Join()
-        Assert.Equal("http://explicit:8080", snapshot[explicitName])
+        if explicitName.Length != 0 { Assert.Equal("http://explicit:8080", snapshot[explicitName]) }
         if explicitName != "https_proxy" { Assert.False(snapshot.ContainsKey("https_proxy")) }
         if applied {
             Assert.Equal(proxy, snapshot["HTTP_PROXY"])
@@ -55,6 +56,16 @@ public class StandaloneStdioTests {
             if explicitName != "HTTPS_PROXY" { Assert.False(snapshot.ContainsKey("HTTPS_PROXY")) }
             Assert.Empty(stderr.ToString())
         }
+    }
+
+    @Fact
+    public async func AmbientProxyModeFailsBeforeWritingStartupState() Task {
+        using let dir = TestTempDirectory("startup-ambient-proxy")
+        let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        using let child = StdioChild.Start([]string{"--data-dir", data, "--proxy-mode", "ambient"})
+        await child.AssertDiagnosticAsync("S01-047", "invalid --proxy-mode 'ambient'; expected environment")
+        Assert.IsType[EndOfStream](await child.ReadNextAsync())
+        Assert.Empty(Directory.GetFileSystemEntries(data))
     }
 
     @Fact

@@ -642,7 +642,8 @@ internal sealed class StdioChild : IDisposable {
     internal prop HasExited bool -> process.HasExited
     internal prop Watchdog CancellationToken -> watchdog.Token
 
-    private init(args []string, observe bool, lowFileLimit bool, cwd string?, drainStderr bool, connectionToken string?) {
+    private init(args []string, observe bool, lowFileLimit bool, cwd string?, drainStderr bool,
+                 connectionToken string?, useManualClock bool) {
         let dotnet = RepoPaths.ResolveDotnetPath()
         let lower = lowFileLimit && OperatingSystem.IsLinux()
         let info = ProcessStartInfo{
@@ -666,9 +667,11 @@ internal sealed class StdioChild : IDisposable {
             listener = local
             let port = (local.LocalEndpoint as IPEndPoint)!!.Port
             info.ArgumentList.Add("--test-wrapper-observe=$port")
-            let hook = ClockHookServer(clock)
-            clockServer = hook
-            info.Environment[RuntimeClock.HookEnvironmentVariable] = hook.EndpointSpec
+            if useManualClock {
+                let hook = ClockHookServer(clock)
+                clockServer = hook
+                info.Environment[RuntimeClock.HookEnvironmentVariable] = hook.EndpointSpec
+            }
         }
         process = Process.Start(info)!!
         if drainStderr { stderr = process.StandardError.ReadToEndAsync(watchdog.Token) }
@@ -676,8 +679,9 @@ internal sealed class StdioChild : IDisposable {
 
     shared {
         internal func Start(args []string, observe bool = false, lowFileLimit bool = false, cwd string? = nil,
-                            drainStderr bool = true, connectionToken string? = "stdio-test-token") StdioChild ->
-            StdioChild(args, observe, lowFileLimit, cwd, drainStderr, connectionToken)
+                            drainStderr bool = true, connectionToken string? = "stdio-test-token",
+                            useManualClock bool = true) StdioChild ->
+            StdioChild(args, observe, lowFileLimit, cwd, drainStderr, connectionToken, useManualClock)
 
         @DllImport("libc", EntryPoint: "kill")
         private func LinuxKill(pid int32, signal int32) int32;

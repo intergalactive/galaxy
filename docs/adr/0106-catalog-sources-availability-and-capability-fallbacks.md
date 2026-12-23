@@ -24,8 +24,9 @@ model or that the runtime can contact it.
 - Omit excluded and subagent-only rows from user lists. Hidden rows need
   `includeHidden` but remain callable by name. Reject a subagent-only model in
   `session.create` before publishing a route, including when its alias was
-  supplied. A provider's configured behavior ID applies to this check only
-  when the selection resolves to that configured model.
+  supplied. Admission and the catalog use the same subagent-only check.
+  A provider's configured behavior ID applies to this check only for an
+  identity match; nearest-version fallback supplies metadata, not identity.
 - Use the static row for endpoints and missing capabilities. When no row
   specifies efforts, use the matching vendor ceiling only where the provider
   qualifies for it, never on a local endpoint. A request-policy slot override

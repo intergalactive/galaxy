@@ -103,17 +103,28 @@ internal sealed class ModelCatalog {
     internal func InList(list CatalogList, behaviorId string, row CatalogRow?) bool ->
         Lists[list].Contains(behaviorId) || (row != nil && Lists[list].Contains(row.Id))
 
-    internal func IsSubagentOnly(nativeId string, providerType string? = nil) bool ->
-        InList(CatalogList.SubagentOnly, nativeId, Find(nativeId, providerType))
+    internal func IsSubagentOnly(nativeId string, behaviorId string, providerType string?) bool {
+        let (row, _) = FindBehaviorMatch(behaviorId, providerType)
+        return InList(CatalogList.SubagentOnly, behaviorId, row) ||
+            (nativeId != behaviorId && InList(CatalogList.SubagentOnly, nativeId, Find(nativeId, providerType)))
+    }
+
+    internal func FindIdentityRow(id string, providerType string) CatalogRow? {
+        let (row, _) = FindBehaviorMatch(ProviderBehaviorId(id, providerType), providerType, allowNearestVersion: false)
+        return row
+    }
 
     private func FindMatch(id string, providerType string?) (CatalogRow?, MatchKind) ->
         FindBehaviorMatch(ProviderBehaviorId(id, providerType), providerType)
 
-    internal func FindBehaviorMatch(behaviorId string, providerType string? = nil) (CatalogRow?, MatchKind) {
+    internal func FindBehaviorMatch(behaviorId string, providerType string? = nil,
+                                    allowNearestVersion bool = true) (CatalogRow?, MatchKind) {
         let gateway = providerType == ProviderType.OpenRouter
         if let row = FindExact(behaviorId) { return (row, MatchKind.Exact) }
         if let row = FindLegacyAlias(behaviorId) { return (row, MatchKind.LegacyAlias) }
-        if let row = FindNearest(behaviorId) { return (row, MatchKind.NearestVersion) }
+        if allowNearestVersion {
+            if let row = FindNearest(behaviorId) { return (row, MatchKind.NearestVersion) }
+        }
         if let row = lookup.FindClaudeAlias(behaviorId) { return (row, MatchKind.ClaudeIdentity) }
         if !gateway {
             if let row = FindOllamaTag(behaviorId) { return (row, MatchKind.OllamaTag) }

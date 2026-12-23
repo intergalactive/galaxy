@@ -63,7 +63,7 @@ internal shared class ModelCatalogSynthesis {
     }
 
     internal func Create(model ModelIdentity, nativeId string, providerId string?, ordering int32?,
-                         providerType string, hostedVendor CatalogVendor, origin ProviderOrigin,
+                         providerType string, hostedVendor CatalogVendor, origin ProviderOrigin, subagentOnly bool,
                          name string? = nil, limits ModelCatalogLimits? = nil,
                          declaredCapabilities JsonElement = default(JsonElement), tier string? = nil,
                          prices ModelCatalogPrices? = nil, metadata JsonElement = default(JsonElement),
@@ -103,8 +103,6 @@ internal shared class ModelCatalogSynthesis {
             declaredSupports?.AdaptiveThinking ?? adaptive,
             if efforts.IsDefaultOrEmpty { ReasoningPolicy.Names(fallbackEfforts) } else { efforts })
         let vendor = row?.Line ?? CatalogVendor.Unknown
-        let subagentOnly = catalog.InList(CatalogList.SubagentOnly, model.BehaviorId, row) ||
-            (nativeId != model.BehaviorId && catalog.IsSubagentOnly(nativeId, providerType))
         let excluded = catalog.InList(CatalogList.Excluded, model.BehaviorId, row)
         let hidden = subagentOnly || excluded || catalog.InList(CatalogList.Hidden, model.BehaviorId, row)
         let entry = ModelCatalogEntry(model.SelectionId, name ?? nativeId,

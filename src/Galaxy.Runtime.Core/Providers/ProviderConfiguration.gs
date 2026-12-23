@@ -65,14 +65,19 @@ internal sealed class ProviderConfiguration : IDisposable {
     internal func PlanModel(selectionId string, behaviorId string, sessionModelId string) ModelIdentity ->
         ModelIdentity(selectionId, behaviorId, ProviderPlanning.WireModel(sessionModelId, DeclaredModelId, wireModel))
 
-    internal func ConfiguredSelectionBehaviorId(selectionId string, catalog ModelCatalog) string? {
+    internal func IsSubagentOnlySelection(selectionId string, catalog ModelCatalog) bool {
+        let behaviorId = ConfiguredSelectionBehaviorId(selectionId, catalog) ?? catalog.ProviderBehaviorId(selectionId, Type)
+        return catalog.IsSubagentOnly(selectionId, behaviorId, Type)
+    }
+
+    private func ConfiguredSelectionBehaviorId(selectionId string, catalog ModelCatalog) string? {
         if DeclaredModelId == nil { return nil }
         let behaviorId = catalog.ConfiguredBehaviorId(selectionId, DeclaredModelId, Type)
         if selectionId == DeclaredModelId || selectionId == wireModel { return behaviorId }
-        let selected = catalog.Find(selectionId, Type)
+        let selected = catalog.FindIdentityRow(selectionId, Type)
         if selected == nil { return nil }
-        let (configured, _) = catalog.FindBehaviorMatch(behaviorId, Type)
-        let wire = if wireModel == nil { nil } else { catalog.Find(wireModel, Type) }
+        let (configured, _) = catalog.FindBehaviorMatch(behaviorId, Type, allowNearestVersion: false)
+        let wire = if wireModel == nil { nil } else { catalog.FindIdentityRow(wireModel, Type) }
         return if selected.Id == configured?.Id || selected.Id == wire?.Id { behaviorId } else { nil }
     }
 
@@ -82,6 +87,7 @@ internal sealed class ProviderConfiguration : IDisposable {
         let behaviorId = catalog.ConfiguredBehaviorId(nativeId, DeclaredModelId, Type)
         let identity = PlanModel(selectionId, behaviorId, nativeId)
         return ModelCatalogSynthesis.Create(identity, nativeId, providerId, ordering, Type, HostedVendor, Origin,
+            subagentOnly: IsSubagentOnlySelection(nativeId, catalog),
             limits: catalogLimits, declaredCapabilities: modelCapabilities, modelFamily: modelFamily, sourceCatalog: catalog,
             unavailableReason: if admission?.RefusedHost(origin) != nil { "offline" } else { nil })
     }

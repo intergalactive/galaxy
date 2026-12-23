@@ -42,11 +42,7 @@ internal data class SessionProviderOptions(Config ProviderConfig, Model string) 
                                            plan ProviderConfiguration?, catalog ModelCatalog) {
             let model = provider?.Model ?? ExplicitModel(options)
             if model == nil { return }
-            let type = plan?.Type
-            let behavior = plan?.ConfiguredSelectionBehaviorId(model, catalog) ?? catalog.ProviderBehaviorId(model, type)
-            let (row, _) = catalog.FindBehaviorMatch(behavior, type)
-            if catalog.InList(CatalogList.SubagentOnly, behavior, row) ||
-                (model != behavior && catalog.IsSubagentOnly(model, type)) {
+            if plan?.IsSubagentOnlySelection(model, catalog) ?? catalog.IsSubagentOnly(model, model, nil) {
                 throw Invalid("model is only available to subagents.")
             }
         }

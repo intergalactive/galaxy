@@ -18,7 +18,7 @@ import System.Threading.Tasks
 import Xunit
 
 public class SessionKernelTests {
-    private let watchdog TimeSpan = TimeSpan.FromSeconds(15)
+    private let watchdog TimeSpan = TestLiveness.Watchdog
 
     @Fact
     public func LifecycleTransitionTable() {
@@ -43,10 +43,11 @@ public class SessionKernelTests {
     @InlineData(false, true)
     @InlineData(true, false)
     public async func ConstructingRoutesStayHiddenAndFailuresRollBack(fail bool, suppressStart bool) Task {
-        using let host = GatedConstructionHost(fail)
+        let host = GatedConstructionHost(fail)
         let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
         await using let engine = process.OpenEngine(LaunchConfiguration())
-        let opening = Task.Run[SessionScope](() -> engine.OpenSession(CancellationToken.None,
+        using let releaseOnExit = host
+        let opening = TestLiveness.RunDedicated[SessionScope](() -> engine.OpenSession(CancellationToken.None,
             publicId: "public", nativeId: "native", allowNativeAlias: true, suppressStart: suppressStart))
         let staged = await host.Constructing.Task.WaitAsync(watchdog)
         let route = staged.Route!!
@@ -76,7 +77,7 @@ public class SessionKernelTests {
                 Assert.Same(failure, error)
             }
         } finally {
-            host.Release.Set()
+            host.Release.TrySetResult()
         }
 
         if fail {
@@ -122,11 +123,13 @@ public class SessionKernelTests {
         await using let engine = process.OpenEngine(LaunchConfiguration())
         let session = engine.OpenSession(CancellationToken.None, publicId: "public", nativeId: "native", allowNativeAlias: true)
         let rw = session.StateLock
+        let queued = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        engine.Routes.OnDisposalWriterQueuedForTest = () -> { queued.TrySetResult() }
         {
             using let owner = LockOwnerScope.Enter()
             using let read = rw.TryAcquireRead()!!
             session.Dispose()
-            Assert.True(SpinWait.SpinUntil(() -> rw.WaitingWriterCount != 0 || session.CloseCompletion.IsCompleted, watchdog))
+            await queued.Task.WaitAsync(watchdog)
             Assert.False(session.CloseCompletion.IsCompleted)
         }
         await session.CloseCompletion.WaitAsync(watchdog)
@@ -138,33 +141,46 @@ public class SessionKernelTests {
 
     @Fact
     public async func FailedConstructionKeepsBothIdsAndProvidersUntilOwnedWorkDrains() Task {
-        using let host = GatedConstructionHost(true)
+        let host = GatedConstructionHost(true)
         let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
         await using let engine = process.OpenEngine(LaunchConfiguration())
+        using let releaseOnExit = host
         let options = JsonElement.Parse("{\"model\":\"gpt-4o\",\"provider\":{\"type\":\"openai\",\"wireApi\":\"completions\",\"apiKey\":\"test-only\"}}")
-        let opening = Task.Run[SessionScope](() -> engine.OpenSession(CancellationToken.None,
+        let opening = TestLiveness.RunDedicated[SessionScope](() -> engine.OpenSession(CancellationToken.None,
             publicId: "public", nativeId: "native", allowNativeAlias: true, sessionOptions: options))
         let staged = await host.Constructing.Task.WaitAsync(watchdog)
         let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let canceling = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let acquiredLifecycle = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let finish = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let stop = CancellationTokenSource()
         let _ = staged.Tasks.Spawn(async (token) -> {
             using let registration = token.Register(() -> canceling.SetResult())
             started.SetResult()
+            await canceling.Task
+            {
+                using let owner = LockOwnerScope.Enter()
+                using let pin = engine.Routes.Lifecycle.PinSession(staged.PublicId)
+                using let write = await pin.Locks.Lifecycle.AcquireWriteAsync("staged cleanup", stop.Token)
+            }
+            acquiredLifecycle.SetResult()
             await finish.Task
         })
         try {
             await started.Task.WaitAsync(watchdog)
-            host.Release.Set()
-            await canceling.Task.WaitAsync(watchdog)
+            host.Release.TrySetResult()
+            await acquiredLifecycle.Task.WaitAsync(watchdog)
             Assert.False(opening.IsCompleted)
             Assert.Null(engine.FindSession("public"))
             Assert.Null(engine.Routes.FindByNative("native"))
             let _ = staged.Providers.Resolve(ProviderKey("openai", ProviderKind.OpenAi))
             let _ = Assert.Throws[InvalidOperationException](() -> engine.OpenSession(CancellationToken.None,
+                publicId: "public", nativeId: "other", allowNativeAlias: true))
+            let _ = Assert.Throws[InvalidOperationException](() -> engine.OpenSession(CancellationToken.None,
                 publicId: "other", nativeId: "native", allowNativeAlias: true))
         } finally {
-            host.Release.Set()
+            host.Release.TrySetResult()
+            stop.Cancel()
             finish.TrySetResult()
         }
         let error = await Assert.ThrowsAsync[InvalidOperationException](() -> opening.WaitAsync(watchdog))
@@ -201,14 +217,14 @@ public class SessionKernelTests {
     private sealed class GatedConstructionHost(fail bool) : SessionHost, IHostProtocolEngine, IDisposable {
         internal let Constructing TaskCompletionSource[SessionScope] =
             TaskCompletionSource[SessionScope](TaskCreationOptions.RunContinuationsAsynchronously)
-        internal let Release ManualResetEventSlim = ManualResetEventSlim()
+        internal let Release TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         public prop FeatureId string -> "construction-test"
         public func CreateSessionHost() SessionHost -> this
-        public func Dispose() { Release.Dispose() }
+        public func Dispose() { Release.TrySetResult() }
 
         internal override func PrepareSessionRoute(session SessionScope) {
             if !Constructing.TrySetResult(session) { return }
-            if !Release.Wait(TimeSpan.FromSeconds(15)) { throw TimeoutException() }
+            Release.Task.GetAwaiter().GetResult()
             if fail { throw InvalidOperationException("Host setup failed.") }
         }
     }
@@ -335,6 +351,38 @@ public class SessionKernelTests {
             Caller?.Cancel()
             return DateTimeOffset.UnixEpoch
         }
+    }
+
+    @Fact
+    public async func CancelDuringStartStagingDoesNotActivateOrPublish() Task {
+        let host = GatedConstructionHost(false)
+        let clock = CancelOnOpenClock()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        await using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        using let releaseOnExit = host
+        using let caller = CancellationTokenSource()
+        let opening = TestLiveness.RunDedicated[SessionScope](() -> engine.OpenSession(caller.Token,
+            publicId: "public", nativeId: "native", allowNativeAlias: true))
+        let staged = await host.Constructing.Task.WaitAsync(watchdog)
+        let route = staged.Route!!
+        using let events = route.Events.SubscribeRecorded()
+        using let broadcast = route.Events.SubscribeBroadcast()
+        let notices = List[LiveSessionPhase]()
+        using let listener = route.Events.Listen(_ -> notices.Add(route.Phase))
+        try {
+            clock.Caller = caller
+        } finally {
+            host.Release.TrySetResult()
+        }
+        let error = await Assert.ThrowsAsync[OperationCanceledException](() -> opening.WaitAsync(watchdog))
+        Assert.Equal(caller.Token, error.CancellationToken)
+        Assert.Equal(LiveSessionPhase.Disposed, route.Phase)
+        Assert.Empty(route.Events.Tail(1))
+        Assert.Empty(notices)
+        Assert.False(events.Reader.TryRead(out _))
+        Assert.False(broadcast.TryRead(out _))
+        await using let retry = engine.OpenSession(CancellationToken.None, publicId: "public", nativeId: "native", allowNativeAlias: true)
+        Assert.Same(retry, engine.Routes.FindByNative("native")!!.Scope)
     }
 
     @Theory

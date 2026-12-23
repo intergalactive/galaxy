@@ -26,12 +26,14 @@ run admission ([ADR-0085](0085-turn-loop-and-cancellation.md)).
   exposing it to history, listeners, or either event feed. After activation,
   commit updates history, calls listeners, and offers the start to broadcast
   subscribers before releasing the transaction gate. It releases the recorded
-  feed's publication ticket outside the state write guard. Normal emission
+  feed's publication ticket outside the state write guard. Commit rechecks
+  cancellation immediately before activation. Normal emission
   cannot write a root `session.start`.
 - The only transitions are `Constructing → LiveUnsaved`,
   `Constructing → Disposed` (rollback), and `LiveUnsaved → Disposed`. Mutation
   requires the matching registry key and generation. Rollback drains staged
-  owned work before disposing providers and releasing both IDs, and completes
+  owned work without holding the construction lifecycle guard. It disposes
+  providers and releases both IDs only after that drain, and completes
   before returning the construction error. Disposal waits for admitted work,
   publication, and state readers to drain. It waits for the session write
   guard outside the transaction gate.

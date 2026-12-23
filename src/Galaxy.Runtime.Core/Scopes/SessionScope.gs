@@ -182,10 +182,12 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         return nil
     }
 
-    internal func AbortUnpublished() {
-        // OpenSession is synchronous. Join the independently scheduled close outside the
-        // routing gate so staged work finishes before the caller can reuse either ID.
-        BeginClose()
+    internal func AbortUnpublished(constructionGuard WriteLockGuard?) {
+        var start bool
+        lock Engine.SessionGate { start = TryClaimCloseLocked() }
+        // The closing reservation protects both IDs while staged work uses the lifecycle lock.
+        constructionGuard?.Dispose()
+        if start { StartClose() }
         CloseCompletion.GetAwaiter().GetResult()
     }
 

@@ -116,6 +116,7 @@ internal class SessionEventCore : IDisposable {
             let ticket = sequencer.Reserve()
             reservation = ticket
             // Until activation succeeds, no history, listener, or feed can see the start.
+            token.ThrowIfCancellationRequested()
             activate()
             modifiedAt = timestamp
             return Record(trigger, ticket, projected)

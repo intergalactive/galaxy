@@ -357,7 +357,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             }
             return staged
         } catch (error Exception) {
-            try { session?.AbortUnpublished() }
+            try { session?.AbortUnpublished(lifecycle) }
             catch (cleanup Exception) { throw AggregateException("Session construction and rollback failed.", error, cleanup) }
             rethrow
         }

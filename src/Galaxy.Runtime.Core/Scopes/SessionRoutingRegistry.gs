@@ -34,6 +34,7 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
     private let mapLock RecursiveReadWriteLock = RecursiveReadWriteLock.CreateRegistryMapLock(clock)
     private let routes Dictionary[string, LiveSession] = Dictionary[string, LiveSession](StringComparer.Ordinal)
     private let publicByNative Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
+    internal var OnDisposalWriterQueuedForTest Action? = nil
 
     internal func RequireAvailable(publicId string, nativeId string) {
         lock transaction {
@@ -219,8 +220,9 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
         if entry == nil { return }
         using let owner = LockOwnerScope.Enter()
         // State readers need not hold an admission. Never wait for them under the routing gate.
-        let state = await entry.StateLock.AcquireWriteAsync(Timeout.InfiniteTimeSpan, "dispose session",
-            CancellationToken.None).ConfigureAwait(false)
+        let pending = entry.StateLock.AcquireWriteAsync(Timeout.InfiniteTimeSpan, "dispose session", CancellationToken.None)
+        if !pending.IsCompleted { OnDisposalWriterQueuedForTest?.Invoke() }
+        let state = await pending.ConfigureAwait(false)
         if TransitionToDisposed(entry, expected, state) { RemoveClosedEntry(entry, expected) }
     }
 

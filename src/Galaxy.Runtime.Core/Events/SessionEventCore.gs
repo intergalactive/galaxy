@@ -71,8 +71,7 @@ internal class SessionEventCore : IDisposable {
         this.selection = selection
         this.stamp = stamp
         this.applyProjection = applyProjection
-        this.externalizer = externalizer ?? Externalizer(resolveSkillBody: ResolveSkillBody,
-            readAssets: () -> ReadConversation().BinaryAssets)
+        this.externalizer = externalizer ?? Externalizer(resolveSkillBody: ResolveSkillBody)
         modifiedAt = clock.GetUtcNow()
         envelopes = EventEnvelopeWriter(clock)
         sequencer = PublicationSequencer(clock, isRegistered ?? isCurrent, publisher ?? RecordedEventPublisher(),
@@ -239,7 +238,8 @@ internal class SessionEventCore : IDisposable {
             if !String.IsNullOrEmpty(messageId) { completion.Accept(messageId) }
         }
         envelopes.AdmitLive(envelope)
-        let record = RecordedSessionEvent(key, ordinal + 1L, envelope, ticket, prepared.Controls)
+        let assets = if Externalizer.CarriesAssets(envelope.Type) { projected.BinaryAssets } else { nil }
+        let record = RecordedSessionEvent(key, ordinal + 1L, envelope, ticket, prepared.Controls, assets)
         lock stateLock {
             if record.Ephemeral {
                 if ephemeralEvents.Count == EventCoreLimits.BroadcastCapacity {
@@ -434,7 +434,7 @@ internal class SessionEventCore : IDisposable {
     internal func ReadPublicHistory() []SessionEventEnvelope {
         let events = List[SessionEventEnvelope]()
         for record in Read(nil, int32.MaxValue) {
-            if let projected = externalizer.History(record.Snapshot()) { events.Add(projected) }
+            if let projected = externalizer.History(record.Snapshot(), record.Assets) { events.Add(projected) }
         }
         return events.ToArray()
     }
@@ -507,7 +507,7 @@ internal class SessionEventCore : IDisposable {
     internal prop LastRecordedSequence int64 -> Volatile.Read(in ordinal)
 
     internal func ExternalizeLive(record RecordedSessionEvent) SessionEventEnvelope? ->
-        externalizer.Live(record.Snapshot(), Report)
+        externalizer.Live(record.Snapshot(), Report, record.Assets)
 
     private func ResolveSkillBody(reference SessionEventEnvelope) string? {
         let contentId = EventEmissionFields.Text(reference.Data, "contentId")

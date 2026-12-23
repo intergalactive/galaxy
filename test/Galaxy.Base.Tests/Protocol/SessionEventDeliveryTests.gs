@@ -7,6 +7,7 @@ import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
 import System
 import System.Linq
+import System.Runtime.CompilerServices
 import System.Text
 import System.Text.Json
 import System.Threading
@@ -43,6 +44,57 @@ public class SessionEventDeliveryTests {
             for connection in connections { connection.Dispose() }
         }
     }
+
+    @Fact
+    public async func InitialFanoutReleasesRoutingGateAfterThirtyTwoHandoffs() Task {
+        await using let engine = Open()
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        let connections = Enumerable.Range(0, 33).Select(_ -> engine.OpenConnection()).ToArray()
+        let handoffs = Counter()
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        session.EventDelivery.BeforeHandoffForTest = _ -> handoffs.Increment()
+        session.EventDelivery.BetweenFanoutBatchesForTest = () -> {
+            entered.SetResult()
+            Assert.True(release.Task.Wait(watchdog))
+        }
+        try {
+            let peers = connections.Select(connection -> Capture(connection)).ToArray()
+            for connection in connections { let _ = connection.AttachSession(session) }
+            try {
+                let _ = await Emit(session, "fixture.batch")
+                await entered.Task.WaitAsync(watchdog)
+                Assert.True(Monitor.TryEnter(engine.SessionGate))
+                try { Assert.Equal(32, handoffs.Value) }
+                finally { Monitor.Exit(engine.SessionGate) }
+            } finally { release.SetResult() }
+            for peer in peers { Assert.Equal("fixture.batch", (await NextEvent(peer)).GetProperty("type").GetString()) }
+            Assert.Equal(33, handoffs.Value)
+        } finally {
+            for connection in connections { connection.Dispose() }
+        }
+    }
+
+    @Fact
+    public async func LiveAndHistoryResolveReusedAssetIdAtTheCarrierOrdinal() Task {
+        await using let engine = Open()
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        let asset = "{\"assetId\":\"asset\",\"type\":\"image\",\"mimeType\":\"image/png\",\"byteLength\":1,\"data\":"
+        let carrier = "{\"content\":\"look\",\"attachments\":[{\"type\":\"blob\",\"assetId\":\"asset\",\"mimeType\":\"image/png\",\"byteLength\":1}]}"
+        let _ = await Emit(session, "session.binary_asset", asset + "\"YQ==\"}")
+        let first = await Emit(session, "user.message", carrier)
+        let _ = await Emit(session, "session.binary_asset", asset + "\"Yg==\"}")
+        let second = await Emit(session, "user.message", carrier)
+        let events = session.Route!!.Events
+        let history = events.ReadPublicHistory()
+        Assert.Equal("YQ==", ReadAttachmentData(events.ExternalizeLive(first)!!.Data))
+        Assert.Equal("Yg==", ReadAttachmentData(events.ExternalizeLive(second)!!.Data))
+        Assert.Equal("YQ==", ReadAttachmentData(history[0].Data))
+        Assert.Equal("Yg==", ReadAttachmentData(history[1].Data))
+    }
+
+    private func ReadAttachmentData(data JsonElement) string? ->
+        data.GetProperty("attachments")[0].GetProperty("data").GetString()
 
     @Fact
     public async func FiltersStreamingAndExternalizesReferences() Task {
@@ -166,6 +218,39 @@ public class SessionEventDeliveryTests {
         Assert.True(ready.RequestOutput.Complete())
         await ready.RequestOutput.Completion.WaitAsync(watchdog)
         Assert.False(frames.TryRead(out _))
+    }
+
+    @Fact
+    public async func CollectedPendingRecipientDoesNotKeepConnectionOrDeadlineAlive() Task {
+        let clock = ManualTimeProvider()
+        await using let engine = Open(clock)
+        using let ready = engine.OpenConnection()
+        let frames = Capture(ready)
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        using let _ = ready.AttachSession(session)
+        let held = StrongBox[ConnectionScope?](engine.OpenConnection())
+        let (id, weak) = AttachWithoutWriter(held, session)
+        let _ = await Emit(session, "fixture.pending")
+        Assert.Equal("fixture.pending", (await NextEvent(frames)).GetProperty("type").GetString())
+        lock engine.SessionGate {
+            held.Value = nil
+            GC.Collect()
+            GC.WaitForPendingFinalizers()
+            GC.Collect()
+            Assert.False(weak.IsAlive)
+            Assert.Null(engine.Process.FindConnectionEngine(id))
+            clock.Advance(TimeSpan.FromSeconds(120))
+        }
+        let _ = await Emit(session, "fixture.after_collection")
+        Assert.Equal("fixture.after_collection", (await NextEvent(frames)).GetProperty("type").GetString())
+        Assert.False(session.EventDelivery.HasFailed)
+    }
+
+    @MethodImpl(MethodImplOptions.NoInlining)
+    private func AttachWithoutWriter(held StrongBox[ConnectionScope?], session SessionScope) (uint32, WeakReference) {
+        let connection = held.Value!!
+        let _ = connection.AttachSession(session, borrowed: true)
+        return (connection.ConnectionId, WeakReference(connection))
     }
 
     @Theory

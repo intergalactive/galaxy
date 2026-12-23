@@ -19,12 +19,35 @@ internal enum ConnectionCloseReason { Owner, WriterRefused, FatalFrame, PeerEof,
 internal data class ConnectedClient(ClientInfo JsonElement?, SupportsClientTasks bool, Purpose string? = nil,
     Experimental bool = false, SupportedTaskKinds IReadOnlyList[string]? = nil) : IClientRequestContext
 
+internal class SessionEventRecipient {
+    internal let Target WeakReference[SessionAttachment]
+    internal let IsExtension bool
+    private let streaming bool
+    private let includeSubAgentStreamingEvents bool
+
+    internal init(target SessionAttachment, extension bool, streaming bool, includeSubAgentStreamingEvents bool) {
+        Target = WeakReference[SessionAttachment](target)
+        IsExtension = extension
+        this.streaming = streaming
+        this.includeSubAgentStreamingEvents = includeSubAgentStreamingEvents
+    }
+
+    internal func IncludesEvent(envelope SessionEventEnvelope, owner SessionEventRecipient?) bool {
+        if envelope.Type == "external_tool.requested" {
+            return owner != nil && (!owner.IsExtension || Object.ReferenceEquals(owner, this))
+        }
+        if envelope.Type is "assistant.message_delta" or "assistant.reasoning_delta" {
+            return if envelope.AgentId != nil { includeSubAgentStreamingEvents } else { !IsExtension || streaming }
+        }
+        return true
+    }
+}
+
 internal class SessionAttachment : IDisposable {
     internal let Connection ConnectionScope
     internal let Session SessionScope
     internal let Borrowed bool
-    internal let Streaming bool
-    internal let IncludeSubAgentStreamingEvents bool
+    internal let EventRecipient SessionEventRecipient
     internal var LastDeliveredSequence int64
     internal var CommitGate RequestDispatch?
 
@@ -34,23 +57,11 @@ internal class SessionAttachment : IDisposable {
         Session = session
         Borrowed = borrowed
         CommitGate = dispatch
-        Streaming = streaming
-        IncludeSubAgentStreamingEvents = includeSubAgentStreamingEvents
         LastDeliveredSequence = session.Route!!.Events.LastRecordedSequence
+        EventRecipient = SessionEventRecipient(this, connection.IsExtension, streaming, includeSubAgentStreamingEvents)
     }
 
     internal prop IsAttached bool -> Connection.IsAttached(this)
-
-    internal func IncludesEvent(envelope SessionEventEnvelope, owner SessionAttachment?) bool {
-        if envelope.Type == "external_tool.requested" {
-            return owner != nil && Object.ReferenceEquals(owner.Session, Session) &&
-                (!owner.Connection.IsExtension || Object.ReferenceEquals(owner, this))
-        }
-        if envelope.Type is "assistant.message_delta" or "assistant.reasoning_delta" {
-            return if envelope.AgentId != nil { IncludeSubAgentStreamingEvents } else { !Connection.IsExtension || Streaming }
-        }
-        return true
-    }
 
     public func Dispose() -> Connection.DetachSession(Session, this)
 }
@@ -681,23 +692,19 @@ internal class ConnectionScope : IDisposable {
     }
 
     internal func FindEventRecipientLocked(session SessionScope, record RecordedSessionEvent, envelope SessionEventEnvelope,
-                                           owner SessionAttachment?) SessionAttachment? {
+                                           owner SessionEventRecipient?) SessionEventRecipient? {
         if IsDirect || closeReason != nil || !PassesTokenGateLocked ||
            !attachments.TryGetValue(session, out let target) || record.Ordinal <= target.LastDeliveredSequence {
             return nil
         }
-        if !target.IncludesEvent(envelope, owner) ||
-           (envelope.Type == "external_tool.requested" && (owner == nil || !owner.Connection.IsEventRecipientLocked(owner))) {
-            return nil
-        }
-        return target
+        return if target.EventRecipient.IncludesEvent(envelope, owner) { target.EventRecipient } else { nil }
     }
 
     private func WithdrawSessionEventsLocked(target SessionAttachment) {
         if closeReason == nil && PassesTokenGateLocked { target.Session.EventDelivery.WithdrawLocked(target) }
     }
 
-    private func IsEventRecipientLocked(target SessionAttachment) bool ->
+    internal func IsEventRecipientLocked(target SessionAttachment) bool ->
         closeReason == nil && PassesTokenGateLocked && writer?.IsAccepting != false &&
         attachments.TryGetValue(target.Session, out let current) && Object.ReferenceEquals(current, target)
 

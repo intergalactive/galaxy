@@ -29,21 +29,26 @@ allows a sequence ledger while there is only one delivery path.
   streaming on extensions, and child deltas require the subscription's
   child-streaming opt-in (default on). Encode JSON once and give each
   recipient its own bytes. Transport framing remains the writer's job.
+  Resolve binary references from the carrier's immutable recording-time
+  asset map. Preserve inline fallback bytes when a reference is unavailable
+  and fill in missing MIME types from the referenced asset.
 - A bounded host has 120 seconds from recorded publication to hand-off,
   including time behind earlier events for the same attachment and at a
   provisional gate. Missing writer readiness does not advance the ledger.
   A withdrawal clears its pending hand-offs only if they have not expired
   at the point of withdrawal under the routing lock. Keep the withdrawal time
   and publication range until recipient selection has evaluated that range.
-  Drain at most 32 hand-offs per batch and use the oldest outstanding deadline
-  at every writer enqueue. An expired event closes its generation and
+  Release the routing lock between batches of at most 32 hand-offs, both in
+  initial fan-out and backlog drain. Use the oldest outstanding deadline at
+  every writer enqueue. An expired event closes its generation and
   prevents further delivery. A slow sink after
   hand-off does not use this budget. Use a five-second forwarding drain
   before route removal, then fence the old worker. The same drain can
   wait for the in-flight prefix without sealing delivery before replay.
 - Retain at most 4,096 pending hand-offs and 64 MiB of encoded bodies per
   session, charging a shared body once until its last hand-off is resolved.
-  Overflow closes the session rather than skipping a pending event.
+  Pending recipients are weakly referenced and collection withdraws their
+  hand-offs. Overflow closes the session rather than skipping a pending event.
 - Expand skill invocation references only from matching earlier durable
   content, and log a failed expansion. Keep both skill context forms
   internal under Session Events §5.11 and §11.2, despite the broader wording

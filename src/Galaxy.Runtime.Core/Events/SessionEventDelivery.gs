@@ -20,14 +20,15 @@ internal class SessionEventDelivery(session SessionScope) {
         internal var References int32
     }
     private data class DrainBarrier(Ordinal int64, Completion TaskCompletionSource)
-    private data class Withdrawal(Target SessionAttachment, After int64, Through int64, Timestamp int64)
+    private data class Withdrawal(Recipient SessionEventRecipient, After int64, Through int64, Timestamp int64)
+    private data class Fanout(Envelope SessionEventEnvelope, Owner SessionEventRecipient?, Recipients List[SessionEventRecipient], Delivery Pending)
 
     private let tasks OwnedTaskScope = session.Engine.CreateOwnedTaskScope()
     private let queue Channel[Entry] = Channel.CreateUnbounded[Entry](UnboundedChannelOptions{
         AllowSynchronousContinuations: false
     })
     private var worker OwnedTaskHandle?
-    private let pending Dictionary[SessionAttachment, Queue[Pending]] = Dictionary[SessionAttachment, Queue[Pending]]()
+    private let pending Dictionary[SessionEventRecipient, Queue[Pending]] = Dictionary[SessionEventRecipient, Queue[Pending]]()
     private let retained SortedSet[Pending] =
         SortedSet[Pending](Comparer[Pending].Create((left, right) -> left.Ordinal.CompareTo(right.Ordinal)))
     private let barriers Queue[DrainBarrier] = Queue[DrainBarrier]()
@@ -47,6 +48,7 @@ internal class SessionEventDelivery(session SessionScope) {
     internal var OnEncodeForTest Action? = nil
     internal var BeforeSelectionForTest Action? = nil
     internal var BeforeHandoffForTest Action[SessionAttachment]? = nil
+    internal var BetweenFanoutBatchesForTest Action? = nil
     internal var MaxPendingEntries int32 = EventCoreLimits.PendingDeliveryEntries
     internal var MaxPendingBytes int64 = EventCoreLimits.PendingDeliveryBytes
 
@@ -73,7 +75,8 @@ internal class SessionEventDelivery(session SessionScope) {
         if stopped { return }
         // The attachment may leave before an offered event reaches recipient selection.
         let after = Math.Max(evaluated, target.LastDeliveredSequence)
-        let hasBacklog = pending.TryGetValue(target, out let deliveries)
+        let recipient = target.EventRecipient
+        let hasBacklog = pending.TryGetValue(recipient, out let deliveries)
         if Bounded && (hasBacklog || after < lastOffered) {
             let clock = session.Engine.Clock
             let timestamp = clock.GetTimestamp()
@@ -82,13 +85,12 @@ internal class SessionEventDelivery(session SessionScope) {
             }
             if after < lastOffered {
                 if withdrawals.Count >= EventCoreLimits.PendingDeliveryEntries { withdrawalOverflow = true }
-                else { withdrawals.Enqueue(Withdrawal(target, after, lastOffered, timestamp)) }
+                else { withdrawals.Enqueue(Withdrawal(recipient, after, lastOffered, timestamp)) }
             }
         }
         if deliveries != nil {
             RoutingChangedLocked()
-            let _ = pending.Remove(target)
-            while deliveries.TryDequeue(out let delivery) { ReleaseLocked(delivery) }
+            RemovePendingLocked(recipient, deliveries)
             if !expiredWithdrawal && !withdrawalOverflow { ResolveBarriersLocked() }
         }
     }
@@ -180,7 +182,11 @@ internal class SessionEventDelivery(session SessionScope) {
         var remaining = EventCoreLimits.DeliveryBatchSize
         for item in pending {
             let deliveries = item.Value
-            while remaining != 0 && deliveries.TryPeek(out let next) && HandoffLocked(item.Key, next) {
+            if !item.Key.Target.TryGetTarget(out let target) {
+                RemovePendingLocked(item.Key, deliveries)
+                continue
+            }
+            while remaining != 0 && deliveries.TryPeek(out let next) && HandoffLocked(target, next) {
                 let _ = deliveries.Dequeue()
                 ReleaseLocked(next)
                 remaining--
@@ -193,7 +199,21 @@ internal class SessionEventDelivery(session SessionScope) {
         }
     }
 
+    private func RemovePendingLocked(recipient SessionEventRecipient, deliveries Queue[Pending]) {
+        let _ = pending.Remove(recipient)
+        while deliveries.TryDequeue(out let delivery) { ReleaseLocked(delivery) }
+    }
+
+    private func PruneCollectedLocked() {
+        for item in pending {
+            if !item.Key.Target.TryGetTarget(out _) { RemovePendingLocked(item.Key, item.Value) }
+        }
+    }
+
     private func RetainLocked(deliveries Queue[Pending], delivery Pending) {
+        if pendingEntries >= MaxPendingEntries || delivery.Body.LongLength > MaxPendingBytes - pendingBytes {
+            PruneCollectedLocked()
+        }
         let addedBytes = if delivery.References == 0 { delivery.Body.LongLength } else { 0L }
         if pendingEntries >= MaxPendingEntries || addedBytes > MaxPendingBytes - pendingBytes {
             throw BacklogExceeded()
@@ -228,6 +248,7 @@ internal class SessionEventDelivery(session SessionScope) {
     private func OldestStartLocked() int64? -> retained.Min?.Start
 
     private func CheckExpiryLocked() {
+        PruneCollectedLocked()
         if expiredWithdrawal { throw DeadlineExceeded() }
         if withdrawalOverflow { throw BacklogExceeded() }
         if Bounded && OldestStartLocked() is int64 start &&
@@ -255,6 +276,27 @@ internal class SessionEventDelivery(session SessionScope) {
     }
 
     private func Deliver(record RecordedSessionEvent, start int64) {
+        guard let fanout = SelectFanout(record, start) else { return }
+        let delivery = fanout.Delivery
+        let recipients = fanout.Recipients
+        var index = 0
+        while index < recipients.Count {
+            lock session.Engine.SessionGate {
+                if stopped { return }
+                CheckExpiryLocked()
+                EvaluateWithdrawalsLocked(delivery.Ordinal, start, fanout.Envelope, fanout.Owner)
+                let end = Math.Min(index + EventCoreLimits.DeliveryBatchSize, recipients.Count)
+                while index < end {
+                    OfferRecipientLocked(recipients[index], delivery)
+                    index++
+                }
+                if index == recipients.Count { evaluated = delivery.Ordinal }
+            }
+            if index < recipients.Count { BetweenFanoutBatchesForTest?.Invoke() }
+        }
+    }
+
+    private func SelectFanout(record RecordedSessionEvent, start int64) Fanout? {
         let host = session.Engine.Process.SessionHost
         let envelope = session.Route!!.Events.ExternalizeLive(record)
         var owner SessionAttachment? = nil
@@ -263,39 +305,50 @@ internal class SessionEventDelivery(session SessionScope) {
             if envelope.Type == "external_tool.requested" { owner = host.FindExternalToolEventOwner(session, envelope) }
         }
         BeforeSelectionForTest?.Invoke()
+        var ownerRecipient SessionEventRecipient? = nil
+        let recipients = List[SessionEventRecipient]()
         lock session.Engine.SessionGate {
-            if stopped { return }
+            if stopped { return nil }
             CheckExpiryLocked()
-            EvaluateWithdrawalsLocked(record.Ordinal, start, envelope, owner)
-            evaluated = record.Ordinal
-            if envelope == nil { return }
-            let recipients = List[SessionAttachment]()
+            if owner != nil && Object.ReferenceEquals(owner.Session, session) { ownerRecipient = owner.EventRecipient }
+            EvaluateWithdrawalsLocked(record.Ordinal, start, envelope, ownerRecipient)
+            if envelope == nil {
+                evaluated = record.Ordinal
+                return nil
+            }
+            let eligibleOwner = if owner != nil && owner.Connection.IsEventRecipientLocked(owner) { ownerRecipient } else { nil }
             for connection in session.Attachments.Snapshot() {
-                if let target = connection.FindEventRecipientLocked(session, record, envelope, owner) {
-                    recipients.Add(target)
+                if let recipient = connection.FindEventRecipientLocked(session, record, envelope, eligibleOwner) {
+                    recipients.Add(recipient)
                 }
             }
-            if recipients.Count == 0 { return }
-            OnEncodeForTest?.Invoke()
-            let delivery = Pending(record.Ordinal, start, Encode(session.PublicId, envelope))
-            CheckExpiryLocked()
-            for target in recipients {
-                if pending.TryGetValue(target, out let backlog) {
-                    RetainLocked(backlog, delivery)
-                } else if !HandoffLocked(target, delivery) {
-                    let deliveries = Queue[Pending]()
-                    RetainLocked(deliveries, delivery)
-                    pending.Add(target, deliveries)
-                }
+            if recipients.Count == 0 {
+                evaluated = record.Ordinal
+                return nil
             }
         }
+        OnEncodeForTest?.Invoke()
+        let publicEnvelope = envelope!!
+        return Fanout(publicEnvelope, ownerRecipient, recipients, Pending(record.Ordinal, start, Encode(session.PublicId, publicEnvelope)))
     }
 
-    private func EvaluateWithdrawalsLocked(ordinal int64, start int64, envelope SessionEventEnvelope?, owner SessionAttachment?) {
+    private func OfferRecipientLocked(recipient SessionEventRecipient, delivery Pending) {
+        if !recipient.Target.TryGetTarget(out let target) || !target.Connection.IsEventRecipientLocked(target) { return }
+        if pending.TryGetValue(recipient, out let backlog) {
+            RetainLocked(backlog, delivery)
+        } else if !HandoffLocked(target, delivery) {
+            let deliveries = Queue[Pending]()
+            RetainLocked(deliveries, delivery)
+            pending.Add(recipient, deliveries)
+        }
+        GC.KeepAlive(target)
+    }
+
+    private func EvaluateWithdrawalsLocked(ordinal int64, start int64, envelope SessionEventEnvelope?, owner SessionEventRecipient?) {
         if envelope != nil {
             for withdrawal in withdrawals {
                 if ordinal > withdrawal.After && ordinal <= withdrawal.Through &&
-                   withdrawal.Target.IncludesEvent(envelope, owner) &&
+                   withdrawal.Recipient.IncludesEvent(envelope, owner) &&
                    session.Engine.Clock.GetElapsedTime(start, withdrawal.Timestamp) >= Limits.SessionHostEventDeliveryDeadline {
                     throw DeadlineExceeded()
                 }
@@ -311,8 +364,15 @@ internal class SessionEventDelivery(session SessionScope) {
         if expiredWithdrawal { throw DeadlineExceeded() }
         if withdrawalOverflow { throw BacklogExceeded() }
         let clock = if Bounded { session.Engine.Clock } else { nil }
-        let start = if clock == nil { delivery.Start } else { Math.Min(delivery.Start, OldestStartLocked() ?? delivery.Start) }
-        if clock != nil && clock.GetElapsedTime(start) >= Limits.SessionHostEventDeliveryDeadline { throw DeadlineExceeded() }
+        var start = delivery.Start
+        if clock != nil {
+            start = Math.Min(delivery.Start, OldestStartLocked() ?? delivery.Start)
+            if clock.GetElapsedTime(start) >= Limits.SessionHostEventDeliveryDeadline {
+                CheckExpiryLocked()
+                start = Math.Min(delivery.Start, OldestStartLocked() ?? delivery.Start)
+                if clock.GetElapsedTime(start) >= Limits.SessionHostEventDeliveryDeadline { throw DeadlineExceeded() }
+            }
+        }
         // Check the same session-wide deadline at the actual enqueue, not just at the start of the drain.
         return target.Connection.HandoffSessionEventLocked(target, delivery.Ordinal, delivery.Body, clock, start)
     }

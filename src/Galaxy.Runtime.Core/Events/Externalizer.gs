@@ -12,11 +12,13 @@ internal class EventExternalizationException(message string) : InvalidOperationE
 internal data class ExternalizedSessionEvent(Ordinal int64, Envelope SessionEventEnvelope)
 
 internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement]? = nil,
-                            resolveSkillBody Func[SessionEventEnvelope, string?]? = nil,
-                            readAssets Func[IReadOnlyDictionary[string, JsonElement]]? = nil) {
+                            resolveSkillBody Func[SessionEventEnvelope, string?]? = nil) {
     private const SkillRef string = "skill.invoked_ref"
 
     shared {
+        internal func CarriesAssets(tag string) bool ->
+            tag is "user.message" or "tool.execution_complete" or "hook.start" or "hook.end"
+
         internal func IsScratch(tag string) bool ->
             (tag is "session.subagent_bridge_flush" or "session.subagent_bridge_close") ||
             (tag.StartsWith("model.", StringComparison.Ordinal) &&
@@ -24,17 +26,19 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
                 (tag is not ("model.call_start" or "model.call_final_result" or "model.call_failure" or "model.call_finished")))
     }
 
-    internal func Live(event SessionEventEnvelope, reportFault Action[Exception]? = nil) SessionEventEnvelope? {
+    internal func Live(event SessionEventEnvelope, reportFault Action[Exception]? = nil,
+                       assets IReadOnlyDictionary[string, JsonElement]? = nil) SessionEventEnvelope? {
         try {
-            return Project(event, false)
+            return Project(event, false, assets)
         } catch (error Exception) when (!(error is OperationCanceledException)) {
             reportFault?.Invoke(error)
             return nil
         }
     }
 
-    internal func History(event SessionEventEnvelope) SessionEventEnvelope? -> Project(event, false)
-    internal func Page(event SessionEventEnvelope) SessionEventEnvelope? -> Project(event, true)
+    internal func History(event SessionEventEnvelope, assets IReadOnlyDictionary[string, JsonElement]? = nil) SessionEventEnvelope? ->
+        Project(event, false, assets)
+    internal func Page(event SessionEventEnvelope) SessionEventEnvelope? -> Project(event, true, nil)
 
     internal func Archive(event SessionEventEnvelope) SessionEventEnvelope? ->
         if event.Ephemeral == true || IsScratch(event.Type) { nil } else { event.CopyForRecord(event.Type, event.Data) }
@@ -88,19 +92,24 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
             WriteToken(writer, entry)
             return
         }
-        let bytes = ProjectionField.Text(assets.GetValueOrDefault(id), "data")
+        let asset = assets.GetValueOrDefault(id)
+        let resolved = ProjectionField.Text(asset, "data")
+        let bytes = resolved ?? ProjectionField.Text(entry, "data")
         writer.WriteStartObject()
         for member in entry.EnumerateObject() {
             if member.Name is "assetId" or "data" or "omittedReason" { continue }
-            if bytes != nil && !attachment && member.Name == "byteLength" { continue }
+            if resolved != nil && !attachment && member.Name == "byteLength" { continue }
             WriteMember(writer, member)
+        }
+        if !entry.TryGetProperty("mimeType", out _) && ProjectionField.Text(asset, "mimeType") is string mime {
+            writer.WriteString("mimeType", mime)
         }
         if bytes != nil { writer.WriteString("data", bytes) }
         else { writer.WriteString("omittedReason", "asset_unavailable") }
         writer.WriteEndObject()
     }
 
-    private func Project(event SessionEventEnvelope, page bool) SessionEventEnvelope? {
+    private func Project(event SessionEventEnvelope, page bool, assets IReadOnlyDictionary[string, JsonElement]?) SessionEventEnvelope? {
         let tag = event.Type
         if IsScratch(tag) || (tag != SkillRef && SessionEventPersistence.IsInternal(tag)) { return nil }
         // A public envelope does not carry the durable record's persistence origin.
@@ -110,8 +119,8 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
         }
         if let resolve = resolveAssets {
             projected.Data = StripPrivateMembers(resolve(projected.CopyForRecord(tag, projected.Data)).Clone())
-        } else if let read = readAssets {
-            projected.Data = InlineAssets(projected, read())
+        } else if assets != nil {
+            projected.Data = InlineAssets(projected, assets)
         }
         if tag == SkillRef {
             let content = resolveSkillBody?.Invoke(projected.CopyForRecord(tag, projected.Data))

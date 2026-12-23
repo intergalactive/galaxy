@@ -103,9 +103,13 @@ internal sealed class ModelCatalogLookup {
             if let version = ParseVersion(id) { ParseClaude(version)?.Identity } else { nil }
 
         internal func PreservesClaudeFast(id string, target string) bool ->
-            !id.StartsWith("claude-", StringComparison.Ordinal) ||
-            !id.EndsWith("-fast", StringComparison.Ordinal) ||
-            ClaudeVersion(target)?.Fast == true
+            IsClaudeFast(id) == IsClaudeFast(target)
+
+        private func IsClaudeFast(id string) bool {
+            let model = id.Substring(id.LastIndexOf('/') + 1)
+            return model.StartsWith("claude-", StringComparison.Ordinal) &&
+                model.EndsWith("-fast", StringComparison.Ordinal)
+        }
 
         private func ParseVersion(id string) Version? {
             var start = 0

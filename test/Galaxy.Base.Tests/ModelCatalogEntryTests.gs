@@ -15,10 +15,10 @@ public class ModelCatalogEntryTests {
     public func ListSkipsMalformedEntriesAndKeepsValidSubobjects() {
         using let doc = JsonDocument.Parse("[{\"id\":\"claude-opus-5.5\",\"name\":\"Opus\",\"unknown\":true," +
             "\"capabilities\":{\"family\":\"opus\",\"supports\":{\"adaptive_thinking\":true,\"toolCalls\":true}," +
-            "\"limits\":{\"max_output_tokens\":64,\"vision\":{\"max_prompt_images\":\"bad\"}}}," +
+            "\"limits\":{\"max_output_tokens\":64,\"vision\":{\"supported_media_types\":[\"\\uD800\"]}}}," +
             "\"billing\":{\"multiplier\":0,\"restricted_to\":[\"pro\"]}," +
             "\"policy\":{\"state\":\"disabled\",\"terms\":\"Test terms\"},\"metadata\":{\"key\":\"value\"}}," +
-            "{\"id\":7,\"name\":\"Broken\"}," +
+            "{\"id\":\"broken\",\"name\":\"\\uD800\"}," +
             "{\"id\":\"other\",\"name\":\"Other\",\"capabilities\":{\"supports\":{\"vision\":7}," +
             "\"limits\":{\"max_context_window_tokens\":128}},\"billing\":{\"multiplier\":-1}," +
             "\"policy\":[],\"prices\":{\"input\":1.25,\"output\":2.5,\"cacheWrite1h\":3}}]")
@@ -47,12 +47,13 @@ public class ModelCatalogEntryTests {
     }
 
     @Theory
-    @InlineData("gpt-oss:20b", nil, nil, nil, 131072L, 131072L, 117964L, "o-series-text", false)
-    @InlineData("gpt-unlisted", nil, nil, nil, 200000L, nil, nil, "local", false)
-    @InlineData("configured", "gpt-6.1-sol", "provider-native", 97L, 1050000L, 922000L, 97L, nil, true)
+    @InlineData("gpt-oss:20b", nil, nil, "gpt-oss:20b", nil, 131072L, 131072L, 117964L, "o-series-text", false, nil)
+    @InlineData("gpt-unlisted", nil, nil, "gpt-unlisted", nil, 200000L, nil, nil, "local", false, "small")
+    @InlineData("configured", "gpt-6.1-sol", "provider-native", "configured", 97L, 1050000L, 922000L, 97L, nil, true, "frontier")
+    @InlineData("gpt-6.1-sol", "gpt-6.1-sol", "provider-native", "provider-native", 97L, 1050000L, 922000L, 97L, nil, true, "frontier")
     public func ProviderMetadataUsesBehaviorRowAndDeclaredLimits(
-        native string, behavior string?, wire string?, limit int64?,
-        context int64, prompt int64?, output int64?, profile string?, vision bool) {
+        native string, behavior string?, wire string?, expectedWire string, limit int64?,
+        context int64, prompt int64?, output int64?, profile string?, vision bool, tier string?) {
         let caps = if behavior == nil { default(JsonElement) }
                    else { JsonElement.Parse("{\"supports\":{\"vision\":true},\"limits\":{\"max_output_tokens\":3}}") }
         let config = ProviderConfiguration.Validate(ProviderConfig{
@@ -63,13 +64,53 @@ public class ModelCatalogEntryTests {
         let model = Assert.Single(registry.ListModels())
         Assert.Equal("ollama/" + native, model.Entry.Id)
         Assert.Equal(behavior ?? native, model.Identity.BehaviorId)
-        Assert.Equal(wire ?? native, model.Identity.WireModel)
+        Assert.Equal(expectedWire, model.Identity.WireModel)
+        Assert.Equal(tier, model.Entry.Tier)
         if profile != nil { Assert.Equal(profile, model.Profile) }
         let actual = model.Entry.Capabilities!!
         Assert.Equal(context, actual.Limits!!.MaxContextWindowTokens)
         Assert.Equal(prompt, actual.Limits!!.MaxPromptTokens)
         Assert.Equal(output, actual.Limits!!.MaxOutputTokens)
         Assert.Equal(vision, actual.Supports!!.Vision)
+    }
+
+    @Fact
+    public func AdaptiveDefaultUsesRequestedBehaviorVersionRatherThanMatchedRow() {
+        let native = "claude-sonnet-5.7"
+        let caps = "{\"supports\":{\"adaptive_thinking\":true}}"
+        let list = ModelCatalogEntryReader.ReadList(JsonElement.Parse(
+            "[{\"id\":\"anthropic/" + native + "\",\"name\":\"Sonnet\",\"capabilities\":" + caps + "}]"),
+            ProviderType.OpenRouter)
+        let config = ProviderConfiguration.Validate(ProviderConfig{
+            Type: ProviderConfigType("anthropic"), ModelCapabilities: JsonElement.Parse(caps)
+        }, RedactionFilter(TimeProvider.System), _ -> {})
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance("anthropic", config, native)})
+        let entry = Assert.Single(registry.ListModels()).Entry
+        Assert.Equal(AdaptiveThinking.Required, Assert.Single(list).Capabilities!!.Supports!!.AdaptiveThinking)
+        Assert.Equal(AdaptiveThinking.Required, entry.Capabilities!!.Supports!!.AdaptiveThinking)
+    }
+
+    @Fact
+    public func UncataloguedModelUsesConfiguredFamilyPolicy() {
+        let config = ProviderConfiguration.Validate(ProviderConfig{BaseUrl: "http://localhost:11434/v1"},
+            RedactionFilter(TimeProvider.System), _ -> {}, modelFamily: "gpt-6.1-sol")
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance("local", config, "gpt-7")})
+        let model = Assert.Single(registry.ListModels())
+        Assert.Equal("gpt56", model.Profile)
+        Assert.Contains("high", model.Entry.Capabilities!!.Supports!!.ReasoningEffort)
+        Assert.Null(model.Entry.Capabilities!!.Limits!!.MaxPromptTokens)
+    }
+
+    @Fact
+    public func ExplicitSelectionIgnoresUnnamedModelWithSameSelectionId() {
+        let native = "gpt-oss:20b"
+        let id = "b/" + native
+        let unnamed = CataloguedProviderModel(id, ModelIdentity(id, id, id),
+            ModelCatalogEntry(id, id, ModelProviderId: "unnamed", ModelProviderOrdering: 0), "local")
+        let target = Candidate("b", native, 1)
+        let named = HashSet[string]([]string{"b"}, StringComparer.Ordinal)
+        Assert.Same(target, ModelCatalogSynthesis.Select([]CataloguedProviderModel{unnamed, target}, id, named))
+        Assert.Null(ModelCatalogSynthesis.Select([]CataloguedProviderModel{unnamed}, id, named))
     }
 
     @Theory

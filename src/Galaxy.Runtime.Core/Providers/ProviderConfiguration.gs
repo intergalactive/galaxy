@@ -67,10 +67,10 @@ internal sealed class ProviderConfiguration : IDisposable {
 
     internal func CatalogModel(providerId string, nativeId string, ordering int32, named bool) CataloguedProviderModel {
         let selectionId = if named { providerId + "/" + nativeId } else { nativeId }
-        let behaviorId = DeclaredModelId ?? ModelCatalog.BuiltIn.ProviderBehaviorId(nativeId, Type)
-        let identity = ModelIdentity(selectionId, behaviorId, wireModel ?? nativeId)
+        let behaviorId = ModelCatalog.BuiltIn.ConfiguredBehaviorId(nativeId, DeclaredModelId, Type)
+        let identity = PlanModel(selectionId, behaviorId, nativeId)
         return ModelCatalogSynthesis.Create(identity, nativeId, providerId, ordering, Type, HostedVendor, Origin,
-            limits: catalogLimits, declaredCapabilities: modelCapabilities)
+            limits: catalogLimits, declaredCapabilities: modelCapabilities, modelFamily: modelFamily)
     }
 
     internal func ResolvePolicy(behaviorId string, toolConfigOverrides ImmutableDictionary[string, JsonElement]?) ResolvedModelPolicy ->

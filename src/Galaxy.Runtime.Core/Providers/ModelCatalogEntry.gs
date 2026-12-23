@@ -40,12 +40,16 @@ internal shared class ModelCatalogSynthesis {
     internal func Select(models IEnumerable[CataloguedProviderModel], id string,
                          namedProviders IReadOnlySet[string]) CataloguedProviderModel? {
         let separator = id.IndexOf('/')
-        let explicit = separator > 0 && namedProviders.Contains(id.Substring(0, separator))
+        let providerId = if separator > 0 { id.Substring(0, separator) } else { nil }
+        let explicit = providerId != nil && namedProviders.Contains(providerId)
+        let nativeId = if explicit { id.Substring(separator + 1) } else { id }
         var best CataloguedProviderModel? = nil
         for model in models {
             if explicit {
-                if model.Entry.Id == id { return model }
-            } else if model.NativeId == id &&
+                if model.Entry.ModelProviderId == providerId && model.NativeId == nativeId && model.Entry.Id == id {
+                    return model
+                }
+            } else if model.NativeId == nativeId &&
                 (best == nil || (model.Entry.ModelProviderOrdering ?? int32.MaxValue) <
                     (best.Entry.ModelProviderOrdering ?? int32.MaxValue)) {
                 best = model
@@ -59,13 +63,13 @@ internal shared class ModelCatalogSynthesis {
                          name string? = nil, limits ModelCatalogLimits? = nil,
                          declaredCapabilities JsonElement = default(JsonElement), tier string? = nil,
                          prices ModelCatalogPrices? = nil, metadata JsonElement = default(JsonElement),
-                         planUsage bool = false) CataloguedProviderModel {
+                         planUsage bool = false, modelFamily string? = nil) CataloguedProviderModel {
         let catalog = ModelCatalog.BuiltIn
         let (row, _) = catalog.FindBehaviorMatch(model.BehaviorId, providerType)
         let policies = ModelPolicyCatalog.BuiltIn
-        let policy = policies.Resolve(model.BehaviorId, providerType, hostedVendor)
+        let policy = policies.Resolve(model.BehaviorId, providerType, hostedVendor, modelFamily)
         let supports = if let known = row { policies.Build(known.Id).Supports } else { nil }
-        let adaptive = AdaptiveDefault(row)
+        let adaptive = AdaptiveDefault(model.BehaviorId)
         let declared = ModelCatalogEntryReader.ReadCapabilities(declaredCapabilities, adaptive)
         let declaredSupports = declared?.Supports
         let declaredLimits = declared?.Limits
@@ -100,15 +104,15 @@ internal shared class ModelCatalogSynthesis {
             ModelPickerEnabled: if hidden { false } else { nil },
             Prices: if planUsage || providerType == ProviderType.GitHubCopilot { nil } else { prices },
             Metadata: if metadata.ValueKind == JsonValueKind.Object { metadata.Clone() } else { default(JsonElement) },
-            Tier: tier ?? row?.Tier ?? (if origin.Class == ProviderOriginClass.Local { ModelTier.Small } else { nil }),
+            Tier: tier ?? (if let known = row { known.Tier }
+                           else if origin.Class == ProviderOriginClass.Local { ModelTier.Small }
+                           else { nil }),
             ModelProviderId: providerId, ModelProviderOrdering: ordering)
         return CataloguedProviderModel(nativeId, model, entry, policy.Policy.Profile)
     }
 
-    internal func AdaptiveDefault(row CatalogRow?) AdaptiveThinking ->
-        if let known = row {
-            AnthropicThinkingPolicy.Resolve(known.Id, default(JsonElement), ModelUpdateEncoding.None, nil).Adaptive
-        } else { AdaptiveThinking.Unsupported }
+    internal func AdaptiveDefault(behaviorId string) AdaptiveThinking ->
+        AnthropicThinkingPolicy.Resolve(behaviorId, default(JsonElement), ModelUpdateEncoding.None, nil).Adaptive
 
     private func Wide(value int32?) int64? -> if let number = value { int64(number) } else { nil }
 

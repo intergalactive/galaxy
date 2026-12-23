@@ -56,6 +56,7 @@ flag. Tests use synthetic fast rows rather than listing them as public models.
   overlays. Nearest-version matching no longer breaks ties.
 - For Claude identity ties, prefer an undated row, then a dotted spelling
   over a dashed minor, then ordinal ID order. Exact matches and explicit aliases
-  still come first, but a fast ID never selects a non-fast row.
+  still come first, but a Claude alias, including a provider-qualified one,
+  must preserve the fast flag in both directions.
 - A Claude identity requires one nonempty family segment. A version-first
   Claude spelling uses an explicit alias. An empty Ollama tag is not rewritten.

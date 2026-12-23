@@ -9,7 +9,7 @@ import System.Linq
 
 internal enum CatalogVendor { Unknown, Anthropic, OpenAI, Google, XAi, MoonshotAi }
 internal enum CatalogList { Supported, Recommended, New, Hidden, SubagentOnly, Excluded, NotAutomaticDefault }
-internal enum CatalogLifecycleStatus { Active, Deprecated, Retired }
+internal enum CatalogLifecycleStatus { Active, Deprecated, Retired, LimitedAvailability }
 internal enum CatalogEffort { None, Minimal, Low, Medium, High, XHigh, Max }
 internal enum CatalogEffortKind { Levels, None, Fixed, Vendor }
 
@@ -17,7 +17,7 @@ internal data class CatalogEffortSet(Code string, Kind CatalogEffortKind, Levels
 internal data class CatalogLimits(Prompt int32?, Context int32?, Output int32?) {
     internal prop HasLimits bool -> Prompt != nil || Context != nil || Output != nil
 }
-internal data class CatalogLifecycle(Status CatalogLifecycleStatus, Date DateOnly?)
+internal data class CatalogLifecycle(Status CatalogLifecycleStatus, Date DateOnly?, EndDate DateOnly?)
 internal data class CatalogVendorRule(Prefix string, Vendor CatalogVendor, Ceiling CatalogEffortSet)
 internal data class CatalogRow(
     Id string, Line CatalogVendor, Limits CatalogLimits, ResponsesPreference bool?,
@@ -72,8 +72,13 @@ internal sealed class ModelCatalog {
     internal func FindExact(id string) CatalogRow? ->
         if Rows.TryGetValue(id, out let row) { row } else { nil }
 
-    internal func ValidateOverlayVersions(overlayIds IEnumerable[string]) ->
-        ModelCatalogLookup.ValidateVersions(Rows.Keys.Concat(overlayIds))
+    internal func ValidateOverlayVersions(overlayIds IEnumerable[string]) {
+        let overlay = HashSet[string](StringComparer.Ordinal)
+        for id in overlayIds {
+            if !overlay.Add(id) { throw InvalidDataException("Duplicate model catalog overlay id: $id.") }
+        }
+        ModelCatalogLookup.ValidateVersions(Rows.Keys.Union(overlay, StringComparer.Ordinal))
+    }
 
     internal func FindExactOrAlias(id string) CatalogRow? ->
         FindExact(id) ?? FindLegacyAlias(id)
@@ -184,6 +189,11 @@ internal sealed class ModelCatalog {
         case ProviderType.AnthropicVertex: id.Replace('@', '-')
         case ProviderType.AnthropicBedrock: BedrockBehaviorId(id)
         default: id
+    }
+
+    internal func ConfiguredBehaviorId(nativeId string, modelId string?, providerType string) string {
+        if let configured = modelId, FindExactOrAlias(configured) != nil { return configured }
+        return ProviderBehaviorId(modelId ?? nativeId, providerType)
     }
 
     private func BedrockBehaviorId(id string) string {

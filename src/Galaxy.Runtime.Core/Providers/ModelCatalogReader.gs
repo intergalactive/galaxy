@@ -50,7 +50,7 @@ internal shared class ModelCatalogReader {
                     }
                     members.Add(cells[1])
                 }
-                case "lifecycle" when cells.Length == 4 {
+                case "lifecycle" when cells.Length == 5 {
                     AddUnique(lifecycle, cells[1], ReadLifecycle(cells))
                 }
                 case "list" when cells.Length == 3 {
@@ -154,9 +154,15 @@ internal shared class ModelCatalogReader {
             case "active": CatalogLifecycleStatus.Active
             case "retired": CatalogLifecycleStatus.Retired
             case "deprecated": CatalogLifecycleStatus.Deprecated
+            case "limited-availability": CatalogLifecycleStatus.LimitedAvailability
             default: throw InvalidDataException("Unknown lifecycle status: ${cells[2]}")
         }
-        return CatalogLifecycle(status, ReadDate(cells[3]))
+        let start = ReadDate(cells[3])
+        let end = ReadDate(cells[4])
+        if let latest = end {
+            if start == nil || start > latest { throw InvalidDataException("Invalid lifecycle date range: ${cells[1]}") }
+        }
+        return CatalogLifecycle(status, start, end)
     }
 
     private func ReadDate(value string) DateOnly? ->

@@ -27,11 +27,11 @@ internal shared class ModelCatalogEntryReader {
         let nativeId = if providerId != nil && id.StartsWith(providerId + "/", StringComparison.Ordinal) {
             id.Substring(providerId.Length + 1)
         } else { id }
-        let row = ModelCatalog.BuiltIn.Find(nativeId, providerType)
+        let behaviorId = ModelCatalog.BuiltIn.ProviderBehaviorId(nativeId, providerType)
         let copilot = providerType == ProviderType.GitHubCopilot
         let metadata = Field(item, "metadata")
         return ModelCatalogEntry(id, name, StringField(item, "vendor"), BoolField(item, "preview"),
-            ReadCapabilities(Field(item, "capabilities"), ModelCatalogSynthesis.AdaptiveDefault(row)),
+            ReadCapabilities(Field(item, "capabilities"), ModelCatalogSynthesis.AdaptiveDefault(behaviorId)),
             Strings(item, "supported_endpoints"), BoolField(item, "model_picker_enabled"),
             if copilot { ReadObject[ModelCatalogProviderPolicy?](Field(item, "policy"), ReadPolicy) } else { nil },
             if copilot { ReadObject[ModelCatalogBilling?](Field(item, "billing"), ReadBilling) } else { nil },
@@ -94,10 +94,15 @@ internal shared class ModelCatalogEntryReader {
     private func StringField(item JsonElement, name string) string? {
         let value = Field(item, name)
         return switch value.ValueKind {
-            case JsonValueKind.String: value.GetString()
+            case JsonValueKind.String: DecodeString(value, name)
             case JsonValueKind.Undefined or JsonValueKind.Null: nil
             default: throw JsonException("Invalid $name.")
         }
+    }
+
+    private func DecodeString(value JsonElement, name string) string {
+        try { return value.GetString()!! }
+        catch (error InvalidOperationException) { throw JsonException("Invalid string in $name.", error) }
     }
 
     private func Choice(item JsonElement, name string, allowed ...string) string? {
@@ -148,7 +153,7 @@ internal shared class ModelCatalogEntryReader {
             let values = ImmutableArray.CreateBuilder[string]()
             for member in value.EnumerateArray() {
                 if member.ValueKind != JsonValueKind.String { throw JsonException("Invalid $name.") }
-                values.Add(member.GetString()!!)
+                values.Add(DecodeString(member, name))
             }
             return values.ToImmutable()
         }

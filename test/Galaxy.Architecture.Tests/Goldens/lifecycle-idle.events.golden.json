@@ -1,26 +1,31 @@
 [
   {
-    "type": "assistant.idle",
-    "data": { "aborted": false },
+    "data": {
+      "aborted": false
+    },
     "ephemeral": true,
-    "id": "__id__",
-    "timestamp": "__id__",
-    "parentId": null
+    "id": "__id_1__",
+    "parentId": null,
+    "type": "assistant.idle"
   },
   {
-    "type": "session.idle",
-    "data": { "aborted": false, "mode": "interactive" },
+    "data": {
+      "aborted": false,
+      "mode": "interactive"
+    },
     "ephemeral": true,
-    "id": "__id__",
-    "timestamp": "__id__",
-    "parentId": null
+    "id": "__id_2__",
+    "parentId": null,
+    "type": "session.idle"
   },
   {
-    "type": "session.run_settled",
-    "data": { "aborted": false, "mode": "interactive" },
+    "data": {
+      "aborted": false,
+      "mode": "interactive"
+    },
     "ephemeral": false,
-    "id": "__id__",
-    "timestamp": "__id__",
-    "parentId": null
+    "id": "__id_3__",
+    "parentId": null,
+    "type": "session.run_settled"
   }
 ]

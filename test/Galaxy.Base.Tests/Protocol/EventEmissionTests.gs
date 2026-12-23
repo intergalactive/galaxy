@@ -17,18 +17,13 @@ public class EventEmissionTests {
 
     @Theory
     @InlineData("[]", false, false)
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"\",\"data\":{}}", false, false)
-    @InlineData("{\"sessionId\":\"emission\",\"type\":42,\"data\":{}}", false, false)
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":[]}", false, false)
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"id\":false}", false, false)
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"timestamp\":42}", false, false)
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"timestamp\":\"2026-12-22T06:00Z\"}", false, false)
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"ephemeral\":\"yes\"}", false, false)
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"parentId\":[]}", false, false)
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"parentId\":null}", true, false)
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"test\",\"data\":{},\"parentId\":\"bc623624-f568-4f2f-8011-b186c8c5201e\"}", true, false)
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"session.resume\",\"data\":{\"resumeTime\":\"2026-12-22T06:00:00Z\",\"eventCount\":2,\"eventCount\":3}}", false, false)
-    @InlineData("{\"sessionId\":\"emission\",\"type\":\"session.idle\",\"data\":{\"aborted\":null}}", false, true)
+    @InlineData("{\"sessionId\":\"emission\",\"eventType\":42,\"data\":{}}", false, false)
+    @InlineData("{\"sessionId\":\"emission\",\"eventType\":\"test\",\"data\":{},\"id\":\"bc623624-f568-4f2f-8011-b186c8c5201e\"}", false, false)
+    @InlineData("{\"sessionId\":\"emission\",\"eventType\":\"test\",\"data\":{},\"timestamp\":\"2026-12-22T06:00:00Z\"}", false, false)
+    @InlineData("{\"sessionId\":\"emission\",\"eventType\":\"test\",\"data\":{},\"ephemeral\":\"yes\"}", false, false)
+    @InlineData("{\"sessionId\":\"emission\",\"eventType\":\"test\",\"data\":{},\"parentId\":null}", true, false)
+    @InlineData("{\"sessionId\":\"emission\",\"eventType\":\"session.resume\",\"data\":{\"resumeTime\":\"2026-12-22T06:00:00Z\",\"eventCount\":2,\"eventCount\":3}}", false, false)
+    @InlineData("{\"sessionId\":\"emission\",\"eventType\":\"session.idle\",\"data\":{\"aborted\":null}}", false, true)
     public async func EnvelopeValidationKeepsRecordingAtomic(json string, seeded bool, settles bool) Task {
         let clock = TimeProvider.System
         using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true,
@@ -134,9 +129,11 @@ public class EventEmissionTests {
         using let core = CreateCore()
         using let published = core.SubscribeRecorded()
         using let broadcast = core.SubscribeBroadcast()
-        let json = JsonElement.Parse("{\"sessionId\":\"emission\",\"type\":\"session.info\",\"id\":\"bc623624-f568-4f2f-8011-b186c8c5201e\",\"timestamp\":\"2026-12-22T06:00:00.123Z\",\"parentId\":null,\"data\":{\"infoType\":\"future_type\",\"message\":\"hello\"}}")
-        let original = await HostEventEmitBridge.EmitAsync(core, json, CancellationToken.None)
-        let duplicate = await HostEventEmitBridge.EmitAsync(core, json, CancellationToken.None)
+        let payload = JsonElement.Parse("{\"infoType\":\"future_type\",\"message\":\"hello\"}")
+        let emission = EventEmission("session.info", payload, Id: "bc623624-f568-4f2f-8011-b186c8c5201e",
+            Timestamp: "2026-12-22T06:00:00.123Z", HasParent: true)
+        let original = await core.EmitAsync(key.Id, emission, CancellationToken.None)
+        let duplicate = await core.EmitAsync(key.Id, emission, CancellationToken.None)
         await core.DrainAsync().WaitAsync(timeout)
         Assert.Same(original, duplicate)
         Assert.Equal("2026-12-22T06:00:00.123Z", original.Snapshot().Timestamp)

@@ -111,6 +111,18 @@ internal class SessionEventCore : IDisposable {
         return await EmitAdmittedAsync(emission, token, receipt).ConfigureAwait(false)
     }
 
+    internal async func EmitFromBridgeAsync(sessionId string, emission EventEmission,
+                                          token CancellationToken) Task[RecordedSessionEvent] {
+        RejectListenerReentry()
+        if sessionId != key.Id || (admit == nil && !isCurrent()) {
+            throw StructuredRequestException(SessionPreparation.UnknownSession("emit_event", sessionId))
+        }
+        using let admission = if admit == nil { nil } else {
+            admit() ?? throw StructuredRequestException(SessionPreparation.UnknownSession("emit_event", sessionId))
+        }
+        return await EmitAdmittedAsync(emission, token, nil).ConfigureAwait(false)
+    }
+
     private async func EmitAdmittedAsync(emission EventEmission, token CancellationToken,
                                          receipt EventEmission?) Task[RecordedSessionEvent] {
         RejectListenerReentry()
@@ -401,8 +413,20 @@ internal class SessionEventCore : IDisposable {
         }
     }
 
-    internal func SubscribeBroadcast() BroadcastEventSubscription -> broadcast.Subscribe()
+    internal func SubscribeBroadcast() BroadcastEventSubscription {
+        RejectListenerReentry()
+        lock publicationLock { return broadcast.Subscribe(ordinal) }
+    }
+
     internal func SubscribeRecorded() EventSubscription -> sequencer.Subscribe()
+
+    internal func SubscribeForGoldenTest() ([]RecordedSessionEvent, EventSubscription) {
+        RejectListenerReentry()
+        lock publicationLock {
+            if closed { throw ObjectDisposedException(nameof(SessionEventCore)) }
+            return (durable.ToArray(), sequencer.Subscribe(ordinal))
+        }
+    }
 
     internal func SubscribeTyped(eventType string = "*", includeSubAgents bool? = nil,
                                  afterSnapshotForTest Action[object]? = nil) TypedEventSubscription {
@@ -415,7 +439,7 @@ internal class SessionEventCore : IDisposable {
             // snapshot or were ephemeral, even if their tickets haven't published.
             let snapshot = durable.Where(filter.Matches).ToArray()
             afterSnapshotForTest?.Invoke(publicationLock)
-            return TypedEventSubscription(snapshot, sequencer.Subscribe(ordinal, filter))
+            return TypedEventSubscription(snapshot, sequencer.SubscribeTyped(ordinal, filter))
         }
     }
 

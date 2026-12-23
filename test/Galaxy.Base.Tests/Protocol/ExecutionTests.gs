@@ -2,12 +2,14 @@ package Galaxy.Base.Tests.Protocol
 
 import Galaxy.Base.Configuration
 import Galaxy.Base.Processes
+import Galaxy.Base.Time
 import Galaxy.Runtime.Core
 import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
 import System.Diagnostics
 import System.IO
+import System.Runtime.InteropServices
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
@@ -92,6 +94,54 @@ public class ExecutionTests {
         Assert.Equal("dispose", Assert.Single(calls))
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func ShutdownCannotForgetAnUnconfirmedLaunch(cleaned bool) Task {
+        let exit = TaskCompletionSource[int32](TaskCreationOptions.RunContinuationsAsynchronously)
+        let failure = ContainmentCleanupUnconfirmedException(IOException("Launch failed."), TimeoutException(),
+                                                              () -> exit.Task)
+        let launchers = ExecutionLaunchers(terminal: (_, _) -> Task.FromException[IExecutionProcess](failure))
+        let router = ExecutionRouter(HostScopeFixture.CreateRegistry(), launchers)
+        let local = router.Bind(ExecutionPlacement.Workspace)
+        let request = ExecutionSpawn([]string{Dotnet()}, AppContext.BaseDirectory, EmptyEnvironment(),
+                                     terminal: ExecutionTerminal(80, 24))
+        let raised = await Assert.ThrowsAsync[ContainmentCleanupUnconfirmedException](
+            () -> local.SpawnAsync(request, CancellationToken.None))
+        Assert.Same(failure, raised)
+        let close = router.CloseAsync()
+        Assert.False(close.IsCompleted)
+        exit.SetResult(if cleaned { 0 } else { 1 })
+        if cleaned { await close }
+        else {
+            let shutdownFailure = await Assert.ThrowsAsync[ContainmentCleanupUnconfirmedException](() -> close)
+            Assert.Same(failure, shutdownFailure)
+        }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func StalledExitObservationIsBoundedAndDisposalCanInterruptIt(expire bool) Task {
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(5))
+        let clock = ManualTimeProvider()
+        let backend = StalledObservationBackend()
+        let child = ContainedExecutionProcess(ProcessContainment(backend), clock)
+        let waiting = child.WaitForExitAsync(CancellationToken.None)
+        await backend.Entered.Task.WaitAsync(watchdog.Token)
+        if expire {
+            clock.Advance(TimeSpan.FromSeconds(5))
+            let _ = await Assert.ThrowsAsync[TimeoutException](() -> waiting.WaitAsync(watchdog.Token))
+            await child.DisposeAsync()
+        } else {
+            let closing = child.DisposeAsync().AsTask()
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> waiting.WaitAsync(watchdog.Token))
+            Assert.True(waiting.IsCanceled)
+            await closing.WaitAsync(watchdog.Token)
+        }
+        Assert.True(backend.Released)
+    }
+
     @Fact
     public async func RuntimeShutdownKillsAnUnreleasedChildAndRejectsLateSpawns() Task {
         using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(40))
@@ -169,6 +219,43 @@ public class ExecutionTests {
         Assert.Empty(await files.ListAsync(dir.Path, token))
     }
 
+    @OsFact(TestOs.Unix, "Uses the native FIFO file type.")
+    public async func WorkspaceFileOpensRejectFifosWithoutWaitingForAPeer() Task {
+        using let dir = TestTempDirectory("execution-fifo")
+        let fifo = dir.ChildPath("pipe")
+        Assert.Equal(0, if OperatingSystem.IsMacOS() { ExecutionFifo.Darwin(fifo, 0x180) } else { ExecutionFifo.Linux(fifo, 0x180) })
+        let files = ExecutionRouter(HostScopeFixture.CreateRegistry(), ExecutionLaunchers()).Bind(ExecutionPlacement.Workspace).Files()
+        let check = Task.Run(async () -> {
+            let read = await Assert.ThrowsAsync[IOException](() -> files.OpenReadAsync(fifo, CancellationToken.None).AsTask())
+            let write = await Assert.ThrowsAsync[IOException](() -> files.OpenWriteAsync(fifo, true, CancellationToken.None).AsTask())
+            Assert.Contains("not a regular file", read.Message, StringComparison.Ordinal)
+            Assert.Contains("not a regular file", write.Message, StringComparison.Ordinal)
+        })
+        await check.WaitAsync(TimeSpan.FromSeconds(5))
+    }
+
+    @OsFact(TestOs.Unix, "Exercises the atomic Unix no-replace modes.")
+    public async func WorkspaceRenameDoesNotReplaceAnExistingFileOrDirectory() Task {
+        using let dir = TestTempDirectory("execution-rename")
+        let files = ExecutionRouter(HostScopeFixture.CreateRegistry(), ExecutionLaunchers()).Bind(ExecutionPlacement.Workspace).Files()
+        let token = CancellationToken.None
+        let from = dir.ChildPath("from")
+        let to = dir.ChildPath("to")
+        File.WriteAllText(from, "source")
+        File.WriteAllText(to, "destination")
+        let _ = await Assert.ThrowsAsync[IOException](() -> files.RenameAsync(from, to, false, token).AsTask())
+        Assert.Equal("source", File.ReadAllText(from))
+        Assert.Equal("destination", File.ReadAllText(to))
+        let fromDir = Directory.CreateDirectory(dir.ChildPath("source")).FullName
+        let toDir = Directory.CreateDirectory(dir.ChildPath("destination")).FullName
+        File.WriteAllText(Path.Combine(fromDir, "child"), "source")
+        let _ = await Assert.ThrowsAsync[IOException](() -> files.RenameAsync(fromDir, toDir, true, token).AsTask())
+        Assert.Empty(Directory.GetFileSystemEntries(toDir))
+        Directory.Delete(toDir)
+        await files.RenameAsync(fromDir, toDir, false, token)
+        Assert.Equal("source", File.ReadAllText(Path.Combine(toDir, "child")))
+    }
+
     @OsFact(TestOs.Unix, "Creating symbolic links on Windows can require developer mode or elevated privileges.")
     public async func LinkReadsResolveRelativeTargetsAndPhysicalParents() Task {
         using let dir = TestTempDirectory("execution-links")
@@ -180,6 +267,11 @@ public class ExecutionTests {
         let token = CancellationToken.None
         Assert.Equal(WorkspaceEntryKind.Link, (await files.StatAsync(dir.ChildPath("link"), token))!!.Kind)
         Assert.Equal("alias/../file", await files.ReadLinkAsync(dir.ChildPath("link"), token))
+        Assert.Equal(WorkspaceEntryKind.Link, (await files.StatAsync(dir.ChildPath("alias"), token))!!.Kind)
+        Assert.Equal(WorkspaceEntryKind.Directory, (await files.StatAsync(dir.ChildPath("alias/."), token))!!.Kind)
+        Assert.Null(await files.ReadLinkAsync(dir.ChildPath("alias/."), token))
+        let _ = await Assert.ThrowsAsync[DirectoryNotFoundException](
+            () -> files.OpenReadAsync(dir.ChildPath("real/file/."), token).AsTask())
         let root = await files.RealPathAsync(dir.Path, token)
         Assert.Equal(Path.Combine(root, "real", "file"), await files.RealPathAsync(dir.ChildPath("link"), token))
         let viaParent = dir.ChildPath("alias/../file")
@@ -190,6 +282,36 @@ public class ExecutionTests {
         await files.DeleteAsync(viaParent, token)
         Assert.Equal("shadow", File.ReadAllText(dir.ChildPath("file")))
         Assert.Null(await files.StatAsync(dir.ChildPath("real/file"), token))
+    }
+
+    internal sealed class StalledObservationBackend : ContainmentBackend {
+        internal let Entered TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        private let stall TaskCompletionSource[ContainmentSnapshot] =
+            TaskCompletionSource[ContainmentSnapshot](TaskCreationOptions.RunContinuationsAsynchronously)
+        internal var Released bool = false
+        public prop RootPid int32 -> 1
+        public prop StandardInput Stream -> Stream.Null
+        public prop StandardOutput Stream -> Stream.Null
+        public prop StandardError Stream -> Stream.Null
+        public prop Limitation string? -> nil
+
+        public func SnapshotAsync(token CancellationToken) Task[ContainmentSnapshot] {
+            if Entered.TrySetResult() { return stall.Task.WaitAsync(token) }
+            return Task.FromResult(ContainmentSnapshot(0, Array.Empty[int32](), false))
+        }
+
+        public func SignalAsync(hard bool, token CancellationToken) Task -> Task.CompletedTask
+        public func ReleaseAsync() Task {
+            Released = true
+            return Task.CompletedTask
+        }
+    }
+
+    internal shared class ExecutionFifo {
+        @DllImport("libc", EntryPoint: "mkfifo", CharSet: CharSet.Ansi, SetLastError: true)
+        internal func Linux(path string, mode uint32) int32;
+        @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "mkfifo", CharSet: CharSet.Ansi, SetLastError: true)
+        internal func Darwin(path string, mode uint16) int32;
     }
 
     @Fact

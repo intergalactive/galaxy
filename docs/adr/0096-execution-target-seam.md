@@ -37,14 +37,21 @@ policies need a single integration point that does not change callers.
 - Reserve a child before awaiting the launch. Before draining sessions,
   server shutdown stops admitting launches, cancels pending starts, and
   joins cleanup of all owned children. Host finalization joins the same cleanup
-  if a server shutdown did not finish. An embedded host without a trusted
+  if a server shutdown did not finish. A failed launch whose tree cleanup
+  is unconfirmed retains its reservation. Shutdown retries confirmation
+  when it still has a supervisor handle and fails if cleanup remains
+  unconfirmed. Exit observations have their own deadline, and disposal
+  cancels them before acquiring the lifecycle gate. An embedded host without a trusted
   supervisor invocation does not re-enter an arbitrary executable
   ([#335](https://github.com/intergalactive/galaxy/issues/335)).
 - The target owns path interpretation and link queries. File operations
   expose streams and metadata, not on-host paths for callers to open.
   The local target resolves parent navigation through links before passing
   paths to managed I/O, without dereferencing a final link on rename or delete.
-  Directory moves require an absent destination.
+  Directory moves require an absent destination. Unix no-replace moves are
+  atomic and fail if the filesystem does not support them. Unix workspace
+  streams open without waiting for a peer and must refer to a regular file
+  before a read or truncation can occur.
   The caller must pass its write gate before mutation. The probe returns
   an opaque fingerprint; it is not authorization or an atomic-write
   precondition. Container workspace spills and their cleanup must use

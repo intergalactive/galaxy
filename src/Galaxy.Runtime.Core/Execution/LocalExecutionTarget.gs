@@ -43,8 +43,9 @@ internal sealed class LocalExecutionTarget : IExecutionTarget {
     }
 }
 
-internal sealed class ContainedExecutionProcess(process ProcessContainment) : IExecutionProcess {
+internal sealed class ContainedExecutionProcess(process ProcessContainment, clock TimeProvider? = nil) : IExecutionProcess {
     private let gate SemaphoreSlim = SemaphoreSlim(1)
+    private let observations CancellationTokenSource = CancellationTokenSource()
     private var exitCode int32?
     private var closed bool
 
@@ -53,15 +54,27 @@ internal sealed class ContainedExecutionProcess(process ProcessContainment) : IE
     public prop StandardError Stream -> process.StandardError
 
     public async func WaitForExitAsync(token CancellationToken) Task[int32] {
+        using let lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, observations.Token)
         for {
-            await gate.WaitAsync(token).ConfigureAwait(false)
+            await gate.WaitAsync(lifetime.Token).ConfigureAwait(false)
             try {
                 if let code = exitCode { return code }
                 ObjectDisposedException.ThrowIf(closed, this)
-                exitCode = await process.TryGetExitCodeAsync(token).ConfigureAwait(false)
+                exitCode = await ObserveExitAsync(lifetime.Token).ConfigureAwait(false)
                 if let code = exitCode { return code }
             } finally { let _ = gate.Release() }
-            await Task.Delay(20, token).ConfigureAwait(false)
+            await Task.Delay(20, lifetime.Token).ConfigureAwait(false)
+        }
+    }
+
+    private async func ObserveExitAsync(token CancellationToken) Task[int32?] {
+        using let timeout = CancellationTokenSource(TimeSpan.FromSeconds(5), clock ?? TimeProvider.System)
+        using let deadline = CancellationTokenSource.CreateLinkedTokenSource(token, timeout.Token)
+        try {
+            return await process.TryGetExitCodeAsync(deadline.Token).ConfigureAwait(false)
+        } catch (error OperationCanceledException) {
+            if token.IsCancellationRequested { rethrow }
+            throw TimeoutException("The containment supervisor did not answer the exit query.", error)
         }
     }
 
@@ -75,6 +88,7 @@ internal sealed class ContainedExecutionProcess(process ProcessContainment) : IE
     }
 
     public async func DisposeAsync() ValueTask {
+        observations.Cancel()
         await gate.WaitAsync().ConfigureAwait(false)
         try {
             if closed { return }

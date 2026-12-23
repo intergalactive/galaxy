@@ -20,7 +20,7 @@ public class ProcessContainment : IAsyncDisposable {
     private var disposed bool
     private var drainConfirmed bool
 
-    private init(backend ContainmentBackend) {
+    internal init(backend ContainmentBackend) {
         this.backend = backend
     }
 

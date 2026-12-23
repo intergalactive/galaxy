@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Base.IO
 import System
 import System.Collections.Generic
 import System.Globalization
@@ -33,12 +34,18 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles {
     }
 
     private func OpenRead(path string) FileStream ->
-        FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.Asynchronous)
+        if OperatingSystem.IsWindows() {
+            FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.Asynchronous)
+        } else { UnixAtomicFile.OpenWorkspaceFile(path, FileAccess.Read) }
 
     public func OpenWriteAsync(path string, overwrite bool, token CancellationToken) ValueTask[Stream] {
         token.ThrowIfCancellationRequested()
-        return ValueTask[Stream](FileStream(ResolveEntry(path, token, mutating: true), if overwrite { FileMode.Create } else { FileMode.CreateNew },
-            FileAccess.Write, FileShare.Read, 4096, FileOptions.Asynchronous))
+        let entry = ResolveEntry(path, token, mutating: true)
+        let output = if OperatingSystem.IsWindows() {
+            FileStream(entry, if overwrite { FileMode.Create } else { FileMode.CreateNew },
+                FileAccess.Write, FileShare.Read, 4096, FileOptions.Asynchronous)
+        } else { UnixAtomicFile.OpenWorkspaceFile(entry, FileAccess.Write, overwrite) }
+        return ValueTask[Stream](output)
     }
 
     public func ListAsync(path string, token CancellationToken) ValueTask[IReadOnlyList[string]] {
@@ -53,7 +60,9 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles {
         token.ThrowIfCancellationRequested()
         let from = ResolveEntry(source, token, mutating: true)
         let to = ResolveEntry(destination, token, mutating: true)
-        if IsDirectory(File.GetAttributes(from)) { Directory.Move(from, to) }
+        let directory = IsDirectory(File.GetAttributes(from))
+        if !OperatingSystem.IsWindows() && (directory || !overwrite) { UnixAtomicFile.RenameWorkspaceEntry(from, to) }
+        else if directory { Directory.Move(from, to) }
         else { File.Move(from, to, overwrite) }
         return ValueTask.CompletedTask
     }
@@ -175,11 +184,11 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles {
         if mutating && (name is "." or "..") {
             throw ArgumentException("A workspace mutation must name an entry.", nameof(path))
         }
+        if name is "." or ".." { return RealPath(absolute, token) }
         // Resolve parent navigation before .NET can collapse it lexically, without dereferencing the final entry.
         if !absolute.Contains("..", StringComparison.Ordinal) { return absolute }
         for component in absolute.Split([]char{Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar}) {
             if component != ".." { continue }
-            if name is "." or ".." { return RealPath(absolute, token) }
             let parent = Path.GetDirectoryName(trimmed)!!
             let resolved = Path.Combine(RealPath(parent, token), name)
             return if Path.EndsInDirectorySeparator(absolute) { resolved + Path.DirectorySeparatorChar } else { resolved }

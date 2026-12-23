@@ -1,17 +1,9 @@
-package Spike.S11.SqliteYaml
+package Galaxy.Base.Yaml
 
 import System
 import System.Collections.Generic
 import System.Globalization
 import System.Text
-
-public class YamlParseException : Exception {
-    public prop Line int32
-
-    public init(message string, line int32) : base("YAML parse error at line $line: $message") {
-        Line = line
-    }
-}
 
 internal data class YamlSourceLine(
     Number int32,
@@ -36,7 +28,8 @@ internal data class KeySplitResult(
     KeyAnchor string?,
     KeyTag string?,
     ColonIndex int32,
-    AfterColonIndex int32
+    AfterColonIndex int32,
+    KeyColumn int32
 )
 
 // Clean, zero-dependency, trim/AOT-safe YAML node reader for front matter and replay recordings.
@@ -44,7 +37,7 @@ internal data class KeySplitResult(
 // literal (|) and folded (>) block scalars with chomping & explicit indentation, comments,
 // document markers (--- / ...), and single-pass detection of anchors (&), aliases (*), and
 // tags (!) with exact 1-based line numbers without expanding aliases.
-public class YamlNodeReader {
+public sealed class YamlNodeReader {
     private const MaxNestingDepth int32 = 64
     private const MaxSourceLines int32 = 65_536
     private const MaxNodeRecords int32 = 32_768
@@ -54,6 +47,8 @@ public class YamlNodeReader {
     private const MinRecordJsonBytes int32 = 20
 
     private let lines []YamlSourceLine
+    private let profile YamlConstructs
+    private let legacy bool
     private let maxReplyBytes int32?
     private var minimumReplyBytes int32 = 0
     private var lineIndex int32 = 0
@@ -63,29 +58,54 @@ public class YamlNodeReader {
     private let aliases List[YamlFeatureOccurrence] = List[YamlFeatureOccurrence]()
     private let tags List[YamlFeatureOccurrence] = List[YamlFeatureOccurrence]()
 
-    private init(lines []YamlSourceLine, maxReplyBytes int32?) {
+    private init(lines []YamlSourceLine, profile YamlConstructs, legacy bool, maxReplyBytes int32?) {
         this.lines = lines
+        this.profile = profile
+        this.legacy = legacy
         this.maxReplyBytes = maxReplyBytes
     }
 
     shared {
-        public func Parse(yamlText string) YamlParseResult {
-            return ParseCore(yamlText, nil)
-        }
-
-        internal func ParseForReply(yamlText string, maxReplyBytes int32) YamlParseResult {
-            return ParseCore(yamlText, maxReplyBytes)
-        }
-
-        private func ParseCore(yamlText string, maxReplyBytes int32?) YamlParseResult {
-            ArgumentNullException.ThrowIfNull(yamlText)
-            if Encoding.UTF8.GetByteCount(yamlText) > ContentLengthFramer.MaxBodyBytes {
-                throw YamlParseException("YAML input exceeds maximum byte size (${ContentLengthFramer.MaxBodyBytes}).", 1)
+        public func Parse(utf8 ReadOnlySpan[byte], maxBytes int32, profile YamlConstructs) YamlNode {
+            ArgumentOutOfRangeException.ThrowIfNegative(maxBytes)
+            CheckInputLength(utf8.Length, maxBytes)
+            var text string
+            try {
+                text = UTF8Encoding(false, true).GetString(utf8)
+            } catch (DecoderFallbackException) {
+                throw YamlParseException("Input is not valid UTF-8.", 1, 1, YamlErrorKind.Encoding)
             }
+            return ParseCore(text, profile, false, nil).Root
+        }
+
+        public func Parse(text string, maxBytes int32, profile YamlConstructs) YamlNode {
+            ArgumentNullException.ThrowIfNull(text)
+            ArgumentOutOfRangeException.ThrowIfNegative(maxBytes)
+            CheckInputLength(Encoding.UTF8.GetByteCount(text), maxBytes)
+            return ParseCore(text, profile, false, nil).Root
+        }
+
+        internal func ParseSpike(text string, maxBytes int32, maxReplyBytes int32?) YamlParseResult {
+            CheckInputLength(Encoding.UTF8.GetByteCount(text), maxBytes)
+            return ParseCore(text, YamlConstructs.Recordings | YamlConstructs.FoldedStrings |
+                YamlConstructs.Anchors | YamlConstructs.Aliases | YamlConstructs.Tags, true, maxReplyBytes)
+        }
+
+        private func CheckInputLength(length int32, maxBytes int32) {
+            if length > maxBytes {
+                throw YamlParseException("YAML input exceeds maximum byte size ($maxBytes).", 1, 1, YamlErrorKind.ByteLimit)
+            }
+        }
+
+        private func ParseCore(yamlText string, profile YamlConstructs, legacy bool, maxReplyBytes int32?) YamlParseResult {
             let normalized = NormalizeInput(yamlText)
             let sourceLines = SplitSourceLines(normalized)
-            let reader = YamlNodeReader(sourceLines, maxReplyBytes)
-            return reader.ParseDocument()
+            let reader = YamlNodeReader(sourceLines, profile, legacy, maxReplyBytes)
+            let result = reader.ParseDocument()
+            if !legacy {
+                reader.ValidateProfile(result.Root)
+            }
+            return result
         }
 
         private func NormalizeInput(text string) string {
@@ -107,7 +127,7 @@ public class YamlNodeReader {
                 if normalized[i] == '\n' {
                     lineCount += 1
                     if lineCount > MaxSourceLines {
-                        throw YamlParseException("YAML source line limit ($MaxSourceLines) exceeded.", lineCount)
+                        throw YamlParseException("YAML source line limit ($MaxSourceLines) exceeded.", lineCount, 1, YamlErrorKind.ResourceLimit)
                     }
                 }
             }
@@ -238,11 +258,14 @@ public class YamlNodeReader {
 
         // Skip optional YAML directives (%YAML / %TAG) before document start.
         while lineIndex < lines.Length && lines[lineIndex].Indent == 0 && lines[lineIndex].Raw.StartsWith("%", StringComparison.Ordinal) {
+            if !legacy {
+                throw YamlParseException("YAML directives are not supported.", lines[lineIndex].Number, 1, YamlErrorKind.UnsupportedConstruct)
+            }
             lineIndex += 1
             SkipBlankAndComments()
         }
 
-        var rootNode YamlNodeDto? = nil
+        var rootNode YamlNode? = nil
         if lineIndex < lines.Length && lines[lineIndex].Indent == 0 && IsDocumentStartMarker(lines[lineIndex].Raw) {
             let markerLine = lines[lineIndex]
             let afterMarker = SkipSpaces(markerLine.Raw, 3)
@@ -279,7 +302,7 @@ public class YamlNodeReader {
             } else if IsDocumentStartMarker(lines[lineIndex].Raw) {
                 let closingLine = lines[lineIndex]
                 // Closing front-matter '---' fence must have nothing else on the line besides whitespace/comments.
-                if !IsOnlyWhitespaceOrComment(closingLine.Raw, 3) {
+                if !legacy || !IsOnlyWhitespaceOrComment(closingLine.Raw, 3) {
                     throw YamlParseException("Multiple YAML documents are not supported in single-document mode.", closingLine.Number)
                 }
                 lineIndex += 1
@@ -295,13 +318,7 @@ public class YamlNodeReader {
             throw YamlParseException("Unexpected trailing content at top level.", lines[lineIndex].Number)
         }
 
-        let res = YamlParseResult()
-        res.Root = rootNode
-        res.Anchors = anchors
-        res.Aliases = aliases
-        res.Tags = tags
-        res.HasDisallowedFeatures = anchors.Count > 0 || aliases.Count > 0 || tags.Count > 0
-        return res
+        return YamlParseResult(rootNode, anchors, aliases, tags)
     }
 
     private func SkipBlankAndComments() {
@@ -323,19 +340,19 @@ public class YamlNodeReader {
 
     private func ValidateNoTabIndentation(line YamlSourceLine) {
         if line.Indent < line.Raw.Length && line.Raw[line.Indent] == '\t' {
-            throw YamlParseException("Tab characters cannot be used for YAML block indentation.", line.Number)
+            throw YamlParseException("Tab characters cannot be used for YAML block indentation.", line.Number, line.Indent + 1)
         }
     }
 
     private func EnsureDepth(depth int32, lineNumber int32) {
         if depth > MaxNestingDepth {
-            throw YamlParseException("YAML nesting depth exceeds maximum allowed ($MaxNestingDepth).", lineNumber)
+            throw YamlParseException("YAML nesting depth exceeds maximum allowed ($MaxNestingDepth).", lineNumber, 1, YamlErrorKind.ResourceLimit)
         }
     }
 
     private func CountNodeRecord(lineNumber int32) {
         if nodeRecords >= MaxNodeRecords {
-            throw YamlParseException("YAML node record limit ($MaxNodeRecords) exceeded.", lineNumber)
+            throw YamlParseException("YAML node record limit ($MaxNodeRecords) exceeded.", lineNumber, 1, YamlErrorKind.ResourceLimit)
         }
         CountMinimumReplyBytes(MinRecordJsonBytes)
         nodeRecords += 1
@@ -353,17 +370,17 @@ public class YamlNodeReader {
 
     private func CheckScalarBytes(bytes int32, lineNumber int32) {
         if bytes > MaxScalarBytes {
-            throw YamlParseException("YAML scalar exceeds maximum byte size ($MaxScalarBytes).", lineNumber)
+            throw YamlParseException("YAML scalar exceeds maximum byte size ($MaxScalarBytes).", lineNumber, 1, YamlErrorKind.ResourceLimit)
         }
         if bytes > MaxTotalScalarBytes - totalScalarBytes {
-            throw YamlParseException("YAML total scalar byte limit ($MaxTotalScalarBytes) exceeded.", lineNumber)
+            throw YamlParseException("YAML total scalar byte limit ($MaxTotalScalarBytes) exceeded.", lineNumber, 1, YamlErrorKind.ResourceLimit)
         }
     }
 
     private func CheckMinimumReplyBytes(bytes int32) {
         if let limit = maxReplyBytes {
             if bytes > limit - minimumReplyBytes {
-                throw ResponseSizeLimitExceededException.ForYaml(limit)
+                throw YamlReplyLimitException()
             }
         }
     }
@@ -373,50 +390,75 @@ public class YamlNodeReader {
         minimumReplyBytes += bytes
     }
 
-    private func CreateNode(lineNumber int32) YamlNodeDto {
+    private func CreateNode(lineNumber int32, column int32 = 1) YamlNode {
         CountNodeRecord(lineNumber)
-        let node = YamlNodeDto()
-        node.Line = lineNumber
-        return node
+        return YamlNode(lineNumber, column)
     }
 
-    private func CreateMappingEntry(key string, keyLine int32) YamlMappingEntryDto {
+    private func CreateMappingEntry(key string, keyLine int32, keyColumn int32, value YamlNode) YamlMappingEntry {
         CountNodeRecord(keyLine)
         CountScalarBytes(key, keyLine)
-        let entry = YamlMappingEntryDto()
-        entry.Key = key
-        entry.KeyLine = keyLine
-        return entry
+        return YamlMappingEntry(key, keyLine, keyColumn, value)
     }
 
-    private func RecordAnchor(name string, lineNumber int32) {
+    private func RecordAnchor(name string, lineNumber int32, column int32) {
+        Require(YamlConstructs.Anchors, lineNumber, column, YamlErrorKind.AnchorNotAllowed)
         CountNodeRecord(lineNumber)
         CountScalarBytes(name, lineNumber)
-        let occ = YamlFeatureOccurrence()
-        occ.Kind = "anchor"
-        occ.Name = name
-        occ.Line = lineNumber
-        anchors.Add(occ)
+        anchors.Add(YamlFeatureOccurrence("anchor", name, lineNumber))
     }
 
-    private func RecordAlias(name string, lineNumber int32) {
+    private func RecordAlias(name string, lineNumber int32, column int32) {
+        Require(YamlConstructs.Aliases, lineNumber, column, YamlErrorKind.AliasNotAllowed)
         CountNodeRecord(lineNumber)
         CountScalarBytes(name, lineNumber)
-        let occ = YamlFeatureOccurrence()
-        occ.Kind = "alias"
-        occ.Name = name
-        occ.Line = lineNumber
-        aliases.Add(occ)
+        aliases.Add(YamlFeatureOccurrence("alias", name, lineNumber))
     }
 
-    private func RecordTag(name string, lineNumber int32) {
+    private func RecordTag(name string, lineNumber int32, column int32) {
+        Require(YamlConstructs.Tags, lineNumber, column, YamlErrorKind.TagNotAllowed)
         CountNodeRecord(lineNumber)
         CountScalarBytes(name, lineNumber)
-        let occ = YamlFeatureOccurrence()
-        occ.Kind = "tag"
-        occ.Name = name
-        occ.Line = lineNumber
-        tags.Add(occ)
+        tags.Add(YamlFeatureOccurrence("tag", name, lineNumber))
+    }
+
+    private func Require(construct YamlConstructs, line int32, column int32, kind YamlErrorKind = YamlErrorKind.UnsupportedConstruct) {
+        if (profile & construct) != construct {
+            throw YamlParseException("$construct not allowed by the selected profile.", line, column, kind)
+        }
+    }
+
+    private func ValidateScalar(kind YamlScalarKind, style YamlScalarStyle, line int32, column int32) {
+        if style == YamlScalarStyle.Literal {
+            Require(YamlConstructs.LiteralStrings, line, column)
+        } else if style == YamlScalarStyle.Folded {
+            Require(YamlConstructs.FoldedStrings, line, column)
+        }
+        let construct = switch kind {
+            case YamlScalarKind.Integer: YamlConstructs.Integers
+            case YamlScalarKind.Boolean: YamlConstructs.Booleans
+            case YamlScalarKind.Null: YamlConstructs.Nulls
+            case YamlScalarKind.Float: YamlConstructs.FloatingPoint
+            default: YamlConstructs.Strings
+        }
+        Require(construct, line, column)
+    }
+
+    private func ValidateProfile(node YamlNode) {
+        if let entries = node.Entries {
+            Require(YamlConstructs.Mappings, node.Line, node.Column)
+            for entry in entries {
+                ValidateScalar(entry.KeyScalarKind, entry.KeyScalarStyle, entry.KeyLine, entry.KeyColumn)
+                ValidateProfile(entry.Value)
+            }
+        } else if let items = node.Items {
+            Require(YamlConstructs.Sequences, node.Line, node.Column)
+            for item in items {
+                ValidateProfile(item)
+            }
+        } else if let kind = node.ScalarKind {
+            ValidateScalar(kind, node.ScalarStyle ?? YamlScalarStyle.Plain, node.Line, node.Column)
+        }
     }
 
     private func SkipSpaces(raw string, start int32) int32 {
@@ -451,7 +493,7 @@ public class YamlNodeReader {
                 let name = raw.Substring(nameStart, nameEnd - nameStart)
                 anchor = name
                 anchorLine = lineNumber
-                RecordAnchor(name, lineNumber)
+                RecordAnchor(name, lineNumber, pos + 1)
                 pos = SkipSpaces(raw, nameEnd)
                 continue
             }
@@ -478,7 +520,7 @@ public class YamlNodeReader {
                 let tagText = raw.Substring(pos, tagEnd - pos)
                 tag = tagText
                 tagLine = lineNumber
-                RecordTag(tagText, lineNumber)
+                RecordTag(tagText, lineNumber, pos + 1)
                 pos = SkipSpaces(raw, tagEnd)
                 continue
             }
@@ -488,7 +530,7 @@ public class YamlNodeReader {
         return NodeProperties(anchor, anchorLine, tag, tagLine, pos)
     }
 
-    private func ApplyProperties(node YamlNodeDto, anchor string?, tag string?) YamlNodeDto {
+    private func ApplyProperties(node YamlNode, anchor string?, tag string?) YamlNode {
         if let a = anchor {
             if node.Anchor != nil {
                 throw YamlParseException("Duplicate anchor on node.", node.Line)
@@ -510,7 +552,7 @@ public class YamlNodeReader {
         depth int32,
         pendingAnchor string?,
         pendingTag string?
-    ) YamlNodeDto {
+    ) YamlNode {
         SkipBlankAndComments()
         if lineIndex >= lines.Length || IsAtDocumentBoundary() {
             let empty = CreateNode(if lineIndex < lines.Length { lines[lineIndex].Number } else { 1 })
@@ -526,7 +568,7 @@ public class YamlNodeReader {
         EnsureDepth(depth, line.Number)
 
         if IsExplicitKeyIndicatorAt(line.Raw, line.Indent) {
-            throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", line.Number)
+            throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", line.Number, line.Indent + 1)
         }
 
         if IsSequenceDashAt(line.Raw, line.Indent) {
@@ -552,7 +594,7 @@ public class YamlNodeReader {
             if lineIndex < lines.Length && !IsAtDocumentBoundary() && lines[lineIndex].Indent >= expectedIndent {
                 return ParseBlockNode(lines[lineIndex].Indent, enclosingIndent, depth, mergedAnchor, mergedTag)
             }
-            let empty = CreateNode(line.Number)
+            let empty = CreateNode(line.Number, line.Indent + 1)
             empty.Kind = "scalar"
             empty.Style = "plain"
             empty.Value = ""
@@ -572,10 +614,10 @@ public class YamlNodeReader {
         return first ?? second
     }
 
-    private func ParseBlockMapping(baseIndent int32, depth int32) YamlNodeDto {
+    private func ParseBlockMapping(baseIndent int32, depth int32) YamlNode {
         EnsureDepth(depth, lines[lineIndex].Number)
         let startLine = lines[lineIndex].Number
-        let entries = List[YamlMappingEntryDto]()
+        let entries = List[YamlMappingEntry]()
 
         while true {
             SkipBlankAndComments()
@@ -591,45 +633,44 @@ public class YamlNodeReader {
             if line.Indent > baseIndent {
                 throw YamlParseException(
                     "Unexpected indentation (${line.Indent} spaces; expected $baseIndent) inside block mapping.",
-                    line.Number
+                    line.Number, line.Indent + 1
                 )
             }
             if IsSequenceDashAt(line.Raw, line.Indent) {
                 break
             }
             if IsExplicitKeyIndicatorAt(line.Raw, line.Indent) {
-                throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", line.Number)
+                throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", line.Number, line.Indent + 1)
             }
 
             let split = TrySplitMappingEntry(line.Raw, line.Indent, line.Number, true)
             if !split.Found {
                 throw YamlParseException(
                     "Expected mapping entry 'key: value' at indent $baseIndent, got '${line.Raw.Trim()}'.",
-                    line.Number
+                    line.Number, line.Indent + 1
                 )
             }
 
             lineIndex += 1
             let valNode = ParseInlineOrNestedValue(line, split.AfterColonIndex, baseIndent, depth + 1, true)
 
-            let entry = CreateMappingEntry(split.KeyText, line.Number)
+            let entry = CreateMappingEntry(split.KeyText, line.Number, split.KeyColumn, valNode)
             entry.KeyStyle = split.KeyStyle
             entry.KeyAnchor = split.KeyAnchor
             entry.KeyTag = split.KeyTag
-            entry.Value = valNode
             entries.Add(entry)
         }
 
-        let node = CreateNode(startLine)
+        let node = CreateNode(startLine, baseIndent + 1)
         node.Kind = "mapping"
         node.Entries = entries
         return node
     }
 
-    private func ParseBlockSequence(baseIndent int32, depth int32) YamlNodeDto {
+    private func ParseBlockSequence(baseIndent int32, depth int32) YamlNode {
         EnsureDepth(depth, lines[lineIndex].Number)
         let startLine = lines[lineIndex].Number
-        let items = List[YamlNodeDto]()
+        let items = List[YamlNode]()
 
         while true {
             SkipBlankAndComments()
@@ -645,7 +686,7 @@ public class YamlNodeReader {
             if line.Indent > baseIndent {
                 throw YamlParseException(
                     "Unexpected indentation (${line.Indent} spaces; expected $baseIndent) inside block sequence.",
-                    line.Number
+                    line.Number, line.Indent + 1
                 )
             }
             if !IsSequenceDashAt(line.Raw, line.Indent) {
@@ -665,7 +706,7 @@ public class YamlNodeReader {
                         continue
                     }
                 }
-                let empty = CreateNode(line.Number)
+                let empty = CreateNode(line.Number, afterDash + 1)
                 empty.Kind = "scalar"
                 empty.Style = "plain"
                 empty.Value = ""
@@ -678,7 +719,7 @@ public class YamlNodeReader {
             items.Add(itemNode)
         }
 
-        let node = CreateNode(startLine)
+        let node = CreateNode(startLine, baseIndent + 1)
         node.Kind = "sequence"
         node.Items = items
         return node
@@ -689,23 +730,23 @@ public class YamlNodeReader {
         col int32,
         dashIndent int32,
         depth int32
-    ) YamlNodeDto {
+    ) YamlNode {
         EnsureDepth(depth, line.Number)
 
         if IsExplicitKeyIndicatorAt(line.Raw, col) {
-            throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", line.Number)
+            throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", line.Number, col + 1)
         }
 
         // Nested compact sequence: `- - item`
         if IsSequenceDashAt(line.Raw, col) {
-            let nestedItems = List[YamlNodeDto]()
+            let nestedItems = List[YamlNode]()
             let afterInner = SkipSpaces(line.Raw, col + 1)
             if afterInner >= line.Raw.Length || line.Raw[afterInner] == '#' {
                 SkipBlankAndComments()
                 if lineIndex < lines.Length && !IsAtDocumentBoundary() && lines[lineIndex].Indent > col {
                     nestedItems.Add(ParseBlockNode(lines[lineIndex].Indent, col, depth + 1, nil, nil))
                 } else {
-                    let empty = CreateNode(line.Number)
+                    let empty = CreateNode(line.Number, afterInner + 1)
                     empty.Kind = "scalar"
                     empty.Style = "plain"
                     empty.Value = ""
@@ -734,7 +775,7 @@ public class YamlNodeReader {
                 break
             }
 
-            let seq = CreateNode(line.Number)
+            let seq = CreateNode(line.Number, col + 1)
             seq.Kind = "sequence"
             seq.Items = nestedItems
             return seq
@@ -745,14 +786,13 @@ public class YamlNodeReader {
         if split.Found {
             // Re-run with recordProperties=true to record any anchor/tag on the first key.
             let recordedSplit = TrySplitMappingEntry(line.Raw, col, line.Number, true)
-            let entries = List[YamlMappingEntryDto]()
+            let entries = List[YamlMappingEntry]()
             let firstVal = ParseInlineOrNestedValue(line, recordedSplit.AfterColonIndex, col, depth + 1, true)
 
-            let firstEntry = CreateMappingEntry(recordedSplit.KeyText, line.Number)
+            let firstEntry = CreateMappingEntry(recordedSplit.KeyText, line.Number, recordedSplit.KeyColumn, firstVal)
             firstEntry.KeyStyle = recordedSplit.KeyStyle
             firstEntry.KeyAnchor = recordedSplit.KeyAnchor
             firstEntry.KeyTag = recordedSplit.KeyTag
-            firstEntry.Value = firstVal
             entries.Add(firstEntry)
 
             // Subsequent keys aligned at `col` belong to this same compact mapping.
@@ -767,7 +807,7 @@ public class YamlNodeReader {
                 }
             }
 
-            let mapping = CreateNode(line.Number)
+            let mapping = CreateNode(line.Number, col + 1)
             mapping.Kind = "mapping"
             mapping.Entries = entries
             return mapping
@@ -784,7 +824,7 @@ public class YamlNodeReader {
         depth int32,
         allowIndentlessSequence bool,
         onDocumentStartLine bool = false
-    ) YamlNodeDto {
+    ) YamlNode {
         EnsureDepth(depth, line.Number)
         let props = ParseNodeProperties(line.Raw, startCol, line.Number)
         let pos = props.NextIndex
@@ -801,7 +841,7 @@ public class YamlNodeReader {
                 }
             }
 
-            let empty = CreateNode(line.Number)
+            let empty = CreateNode(line.Number, pos + 1)
             empty.Kind = "scalar"
             empty.Style = "plain"
             empty.Value = ""
@@ -824,11 +864,11 @@ public class YamlNodeReader {
         depth int32,
         anchor string?,
         tag string?
-    ) YamlNodeDto {
+    ) YamlNode {
         let ch = line.Raw[pos]
 
         if IsExplicitKeyIndicatorAt(line.Raw, pos) {
-            throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", line.Number)
+            throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", line.Number, pos + 1)
         }
 
         // Alias: *name
@@ -859,7 +899,7 @@ public class YamlNodeReader {
 
         // Plain scalar (with optional multi-line continuation lines indented deeper than parentIndent).
         let plainText = ParseMultilinePlainScalar(line, pos, parentIndent)
-        let node = CreateNode(line.Number)
+        let node = CreateNode(line.Number, pos + 1)
         node.Kind = "scalar"
         node.Style = "plain"
         node.Value = plainText
@@ -867,30 +907,30 @@ public class YamlNodeReader {
         return ApplyProperties(node, anchor, tag)
     }
 
-    private func ParseBlockAlias(raw string, start int32, lineNumber int32) YamlNodeDto {
+    private func ParseBlockAlias(raw string, start int32, lineNumber int32) YamlNode {
         let nameStart = start + 1
         var nameEnd = nameStart
         while nameEnd < raw.Length && IsAnchorNameChar(raw[nameEnd]) {
             nameEnd += 1
         }
         if nameEnd == nameStart {
-            throw YamlParseException("Alias '*' must be followed by a non-empty anchor name.", lineNumber)
+            throw YamlParseException("Alias '*' must be followed by a non-empty anchor name.", lineNumber, start + 1)
         }
         let trailing = SkipSpaces(raw, nameEnd)
         if trailing < raw.Length && raw[trailing] != '#' {
-            throw YamlParseException("Unexpected trailing tokens after alias.", lineNumber)
+            throw YamlParseException("Unexpected trailing tokens after alias.", lineNumber, trailing + 1)
         }
 
         let name = raw.Substring(nameStart, nameEnd - nameStart)
-        RecordAlias(name, lineNumber)
+        RecordAlias(name, lineNumber, start + 1)
 
-        let node = CreateNode(lineNumber)
+        let node = CreateNode(lineNumber, start + 1)
         node.Kind = "alias"
         node.AliasName = name
         return node
     }
 
-    private func ParseBlockScalar(headerLine YamlSourceLine, headerPos int32, parentIndent int32) YamlNodeDto {
+    private func ParseBlockScalar(headerLine YamlSourceLine, headerPos int32, parentIndent int32) YamlNode {
         let indicator = headerLine.Raw[headerPos]
         let isFolded = indicator == '>'
         var chomp = 0 // 0=clip, -1=strip, 1=keep
@@ -1067,7 +1107,7 @@ public class YamlNodeReader {
 
         let value = sb.ToString()
         CountScalarBytes(value, headerLine.Number)
-        let node = CreateNode(headerLine.Number)
+        let node = CreateNode(headerLine.Number, headerPos + 1)
         node.Kind = "scalar"
         node.Style = if isFolded { "folded" } else { "literal" }
         node.Value = value
@@ -1144,7 +1184,7 @@ public class YamlNodeReader {
         return false
     }
 
-    private func ParseBlockQuotedScalar(startLine YamlSourceLine, startCol int32) YamlNodeDto {
+    private func ParseBlockQuotedScalar(startLine YamlSourceLine, startCol int32) YamlNode {
         let quote = startLine.Raw[startCol]
         let isDouble = quote == '"'
 
@@ -1190,7 +1230,7 @@ public class YamlNodeReader {
                 break
             }
             if lineIndex >= lines.Length || IsAtDocumentBoundary() {
-                throw YamlParseException("Unterminated quoted scalar starting at line ${startLine.Number}.", startLine.Number)
+                throw YamlParseException("Unterminated quoted scalar starting at line ${startLine.Number}.", startLine.Number, startCol + 1)
             }
             let next = lines[lineIndex]
             lineIndex += 1
@@ -1203,14 +1243,14 @@ public class YamlNodeReader {
 
         let combined = textSb.ToString()
         if !TryParseQuotedStringFromText(combined, 0, startLine.Number, isDouble, out let value, out let nextIdx, out let complete) || !complete {
-            throw YamlParseException("Unterminated quoted scalar starting at line ${startLine.Number}.", startLine.Number)
+            throw YamlParseException("Unterminated quoted scalar starting at line ${startLine.Number}.", startLine.Number, startCol + 1)
         }
         let trailing = SkipSpaces(combined, nextIdx)
         if trailing < combined.Length && combined[trailing] != '#' {
             throw YamlParseException("Unexpected trailing content after quoted scalar.", curLine)
         }
         CountScalarBytes(value, startLine.Number)
-        let node = CreateNode(startLine.Number)
+        let node = CreateNode(startLine.Number, startCol + 1)
         node.Kind = "scalar"
         node.Style = if isDouble { "doubleQuoted" } else { "singleQuoted" }
         node.Value = value
@@ -1408,7 +1448,7 @@ public class YamlNodeReader {
         lineNumber int32,
         recordProperties bool
     ) KeySplitResult {
-        let notFound = KeySplitResult(false, "", "plain", nil, nil, -1, -1)
+        let notFound = KeySplitResult(false, "", "plain", nil, nil, -1, -1, -1)
         var pos = SkipSpaces(raw, startCol)
         if pos >= raw.Length || raw[pos] == '#' {
             return notFound
@@ -1417,8 +1457,11 @@ public class YamlNodeReader {
         // Parse optional key properties (&anchor / !tag) without recording unless confirmed and requested.
         var keyAnchor string? = nil
         var keyTag string? = nil
+        var anchorColumn = 0
+        var tagColumn = 0
         while pos < raw.Length && (raw[pos] == '&' || raw[pos] == '!') {
             if raw[pos] == '&' {
+                anchorColumn = pos + 1
                 let s = pos + 1
                 var e = s
                 while e < raw.Length && IsAnchorNameChar(raw[e]) {
@@ -1430,6 +1473,7 @@ public class YamlNodeReader {
                 keyAnchor = raw.Substring(s, e - s)
                 pos = SkipSpaces(raw, e)
             } else {
+                tagColumn = pos + 1
                 var e = pos + 1
                 if e < raw.Length && raw[e] == '<' {
                     e += 1
@@ -1476,8 +1520,8 @@ public class YamlNodeReader {
                 return notFound
             }
             if recordProperties {
-                if let a = keyAnchor { RecordAnchor(a, lineNumber) }
-                if let t = keyTag { RecordTag(t, lineNumber) }
+                if let a = keyAnchor { RecordAnchor(a, lineNumber, anchorColumn) }
+                if let t = keyTag { RecordTag(t, lineNumber, tagColumn) }
             }
             return KeySplitResult(
                 true,
@@ -1486,7 +1530,8 @@ public class YamlNodeReader {
                 keyAnchor,
                 keyTag,
                 colonPos,
-                SkipSpaces(raw, colonPos + 1)
+                SkipSpaces(raw, colonPos + 1),
+                pos + 1
             )
         }
 
@@ -1501,10 +1546,10 @@ public class YamlNodeReader {
             if c == ':' && (i + 1 >= raw.Length || raw[i + 1] == ' ' || raw[i + 1] == '\t') {
                 let keyText = raw.Substring(pos, i - pos).TrimEnd(' ', '\t')
                 if recordProperties {
-                    if let a = keyAnchor { RecordAnchor(a, lineNumber) }
-                    if let t = keyTag { RecordTag(t, lineNumber) }
+                    if let a = keyAnchor { RecordAnchor(a, lineNumber, anchorColumn) }
+                    if let t = keyTag { RecordTag(t, lineNumber, tagColumn) }
                     if keyText.Length > 1 && keyText[0] == '*' {
-                        RecordAlias(keyText.Substring(1), lineNumber)
+                        RecordAlias(keyText.Substring(1), lineNumber, pos + 1)
                     }
                 }
                 return KeySplitResult(
@@ -1514,7 +1559,8 @@ public class YamlNodeReader {
                     keyAnchor,
                     keyTag,
                     i,
-                    SkipSpaces(raw, i + 1)
+                    SkipSpaces(raw, i + 1),
+                    pos + 1
                 )
             }
             i += 1
@@ -1561,7 +1607,7 @@ public class YamlNodeReader {
 
     // ---- Flow collection recursive-descent parser (supports multi-line [...] and {...}) ----
 
-    private func ParseFlowValueStartingAt(startLine YamlSourceLine, startCol int32, depth int32) YamlNodeDto {
+    private func ParseFlowValueStartingAt(startLine YamlSourceLine, startCol int32, depth int32) YamlNode {
         // Linear O(N) incremental scan across lines until flow brackets/braces balance.
         // Recognizes quote delimiters ONLY at scalar-token start so apostrophes/quotes inside plain scalars
         // (such as `[don't, stop]`) never trigger false quoted-string state.
@@ -1716,7 +1762,7 @@ public class YamlNodeReader {
                 break
             }
             if lineIndex >= lines.Length || IsAtDocumentBoundary() {
-                throw YamlParseException("Unterminated flow collection starting at line ${startLine.Number}.", startLine.Number)
+                throw YamlParseException("Unterminated flow collection starting at line ${startLine.Number}.", startLine.Number, startCol + 1)
             }
             let nextLine = lines[lineIndex]
             lineIndex += 1
@@ -1729,16 +1775,16 @@ public class YamlNodeReader {
         }
 
         let fullText = flowBuf.ToString()
-        let flow = FlowCursor(fullText, startLine.Number)
+        let flow = FlowCursor(fullText, startLine.Number, startCol + 1)
         let node = ParseFlowNode(flow, depth)
         flow.SkipWhitespaceAndComments()
         if !flow.AtEnd {
-            throw YamlParseException("Unexpected trailing tokens after flow collection.", flow.Line)
+            throw YamlParseException("Unexpected trailing tokens after flow collection.", flow.Line, flow.Column)
         }
         return node
     }
 
-    private func ParseFlowNode(cursor FlowCursor, depth int32) YamlNodeDto {
+    private func ParseFlowNode(cursor FlowCursor, depth int32) YamlNode {
         cursor.SkipWhitespaceAndComments()
         EnsureDepth(depth, cursor.Line)
 
@@ -1746,7 +1792,7 @@ public class YamlNodeReader {
         cursor.SkipWhitespaceAndComments()
 
         if cursor.AtEnd {
-            let empty = CreateNode(cursor.Line)
+            let empty = CreateNode(cursor.Line, cursor.Column)
             empty.Kind = "scalar"
             empty.Style = "plain"
             empty.Value = ""
@@ -1756,7 +1802,7 @@ public class YamlNodeReader {
 
         let ch = cursor.Peek()
         if IsFlowExplicitKeyIndicatorAt(cursor.Text, cursor.Index) {
-            throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", cursor.Line)
+            throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", cursor.Line, cursor.Column)
         }
         if ch == '[' {
             let seq = ParseFlowSequence(cursor, depth + 1)
@@ -1768,9 +1814,10 @@ public class YamlNodeReader {
         }
         if ch == '*' {
             if props.Anchor != nil || props.Tag != nil {
-                throw YamlParseException("Aliases cannot carry anchors or tags.", cursor.Line)
+                throw YamlParseException("Aliases cannot carry anchors or tags.", cursor.Line, cursor.Column)
             }
             let aliasLine = cursor.Line
+            let aliasColumn = cursor.Column
             cursor.Advance()
             let start = cursor.Index
             while !cursor.AtEnd && IsAnchorNameChar(cursor.Peek()) {
@@ -1778,23 +1825,24 @@ public class YamlNodeReader {
             }
             let name = cursor.Slice(start, cursor.Index - start)
             if name.Length == 0 {
-                throw YamlParseException("Alias '*' must be followed by a non-empty anchor name.", aliasLine)
+                throw YamlParseException("Alias '*' must be followed by a non-empty anchor name.", aliasLine, aliasColumn)
             }
-            RecordAlias(name, aliasLine)
-            let aliasNode = CreateNode(aliasLine)
+            RecordAlias(name, aliasLine, aliasColumn)
+            let aliasNode = CreateNode(aliasLine, aliasColumn)
             aliasNode.Kind = "alias"
             aliasNode.AliasName = name
             return aliasNode
         }
         if ch == '"' || ch == '\'' {
             let qLine = cursor.Line
+            let qColumn = cursor.Column
             let isDouble = ch == '"'
             if !TryParseQuotedStringFromText(cursor.Text, cursor.Index, qLine, isDouble, out let val, out let nextIdx, out let complete) || !complete {
-                throw YamlParseException("Unterminated quoted string in flow collection.", qLine)
+                throw YamlParseException("Unterminated quoted string in flow collection.", qLine, qColumn)
             }
             cursor.AdvanceTo(nextIdx)
             CountScalarBytes(val, qLine)
-            let node = CreateNode(qLine)
+            let node = CreateNode(qLine, qColumn)
             node.Kind = "scalar"
             node.Style = if isDouble { "doubleQuoted" } else { "singleQuoted" }
             node.Value = val
@@ -1802,9 +1850,10 @@ public class YamlNodeReader {
         }
 
         let scalarLine = cursor.Line
+        let scalarColumn = cursor.Column
         let plainVal = ReadFlowPlainScalar(cursor, false)
         CountScalarBytes(plainVal, scalarLine)
-        let node = CreateNode(scalarLine)
+        let node = CreateNode(scalarLine, scalarColumn)
         node.Kind = "scalar"
         node.Style = "plain"
         node.Value = plainVal
@@ -1826,6 +1875,7 @@ public class YamlNodeReader {
             let ch = cursor.Peek()
             if ch == '&' {
                 let lineNo = cursor.Line
+                let column = cursor.Column
                 if anchor != nil {
                     throw YamlParseException("Duplicate anchor property on flow node.", lineNo)
                 }
@@ -1840,11 +1890,12 @@ public class YamlNodeReader {
                 }
                 anchor = name
                 anchorLine = lineNo
-                RecordAnchor(name, lineNo)
+                RecordAnchor(name, lineNo, column)
                 continue
             }
             if ch == '!' {
                 let lineNo = cursor.Line
+                let column = cursor.Column
                 if tag != nil {
                     throw YamlParseException("Duplicate tag property on flow node.", lineNo)
                 }
@@ -1867,7 +1918,7 @@ public class YamlNodeReader {
                 let tagText = cursor.Slice(s, cursor.Index - s)
                 tag = tagText
                 tagLine = lineNo
-                RecordTag(tagText, lineNo)
+                RecordTag(tagText, lineNo, column)
                 continue
             }
             break
@@ -1876,22 +1927,26 @@ public class YamlNodeReader {
         return NodeProperties(anchor, anchorLine, tag, tagLine, cursor.Index)
     }
 
-    private func ParseFlowSequence(cursor FlowCursor, depth int32) YamlNodeDto {
+    private func ParseFlowSequence(cursor FlowCursor, depth int32) YamlNode {
         let startLine = cursor.Line
+        let startColumn = cursor.Column
         cursor.Advance() // '['
-        let items = List[YamlNodeDto]()
+        let items = List[YamlNode]()
 
         while true {
             cursor.SkipWhitespaceAndComments()
             if cursor.AtEnd {
-                throw YamlParseException("Unterminated flow sequence '['.", startLine)
+                throw YamlParseException("Unterminated flow sequence '['.", startLine, startColumn)
             }
             if cursor.Peek() == ']' {
                 cursor.Advance()
                 break
             }
+            if cursor.Peek() == ',' {
+                throw YamlParseException("Missing flow sequence item.", cursor.Line, cursor.Column)
+            }
             if IsFlowExplicitKeyIndicatorAt(cursor.Text, cursor.Index) {
-                throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", cursor.Line)
+                throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", cursor.Line, cursor.Column)
             }
             if IsSinglePairFlowMapping(cursor) {
                 items.Add(ParseSinglePairFlowMappingItem(cursor, depth + 1))
@@ -1900,7 +1955,7 @@ public class YamlNodeReader {
             }
             cursor.SkipWhitespaceAndComments()
             if cursor.AtEnd {
-                throw YamlParseException("Unterminated flow sequence '['.", startLine)
+                throw YamlParseException("Unterminated flow sequence '['.", startLine, startColumn)
             }
             if cursor.Peek() == ',' {
                 cursor.Advance()
@@ -1910,10 +1965,10 @@ public class YamlNodeReader {
                 cursor.Advance()
                 break
             }
-            throw YamlParseException("Expected ',' or ']' in flow sequence, got '${cursor.Peek()}'.", cursor.Line)
+            throw YamlParseException("Expected ',' or ']' in flow sequence, got '${cursor.Peek()}'.", cursor.Line, cursor.Column)
         }
 
-        let seq = CreateNode(startLine)
+        let seq = CreateNode(startLine, startColumn)
         seq.Kind = "sequence"
         seq.Items = items
         return seq
@@ -2037,11 +2092,12 @@ public class YamlNodeReader {
         return i
     }
 
-    private func ParseSinglePairFlowMappingItem(cursor FlowCursor, depth int32) YamlNodeDto {
+    private func ParseSinglePairFlowMappingItem(cursor FlowCursor, depth int32) YamlNode {
         EnsureDepth(depth, cursor.Line)
         let keyProps = ParseFlowProperties(cursor)
         cursor.SkipWhitespaceAndComments()
         let keyLine = cursor.Line
+        let keyColumn = cursor.Column
         var keyText = ""
         var keyStyle = "plain"
 
@@ -2057,7 +2113,7 @@ public class YamlNodeReader {
             keyText = ReadFlowPlainScalar(cursor, true)
             keyStyle = "plain"
             if keyText.Length > 1 && keyText[0] == '*' {
-                RecordAlias(keyText.Substring(1), keyLine)
+                RecordAlias(keyText.Substring(1), keyLine, keyColumn)
             }
         }
 
@@ -2068,9 +2124,9 @@ public class YamlNodeReader {
         cursor.Advance()
         cursor.SkipWhitespaceAndComments()
 
-        var valNode YamlNodeDto
+        var valNode YamlNode
         if cursor.AtEnd || cursor.Peek() == ',' || cursor.Peek() == ']' {
-            let empty = CreateNode(keyLine)
+            let empty = CreateNode(cursor.Line, cursor.Column)
             empty.Kind = "scalar"
             empty.Style = "plain"
             empty.Value = ""
@@ -2080,44 +2136,48 @@ public class YamlNodeReader {
             valNode = ParseFlowNode(cursor, depth)
         }
 
-        let entry = CreateMappingEntry(keyText, keyLine)
+        let entry = CreateMappingEntry(keyText, keyLine, keyColumn, valNode)
         entry.KeyStyle = keyStyle
         entry.KeyAnchor = keyProps.Anchor
         entry.KeyTag = keyProps.Tag
-        entry.Value = valNode
 
-        let entries = List[YamlMappingEntryDto]()
+        let entries = List[YamlMappingEntry]()
         entries.Add(entry)
-        let mapping = CreateNode(keyLine)
+        let mapping = CreateNode(keyLine, keyColumn)
         mapping.Kind = "mapping"
         mapping.Entries = entries
         return mapping
     }
 
-    private func ParseFlowMapping(cursor FlowCursor, depth int32) YamlNodeDto {
+    private func ParseFlowMapping(cursor FlowCursor, depth int32) YamlNode {
         let startLine = cursor.Line
+        let startColumn = cursor.Column
         cursor.Advance() // '{'
-        let entries = List[YamlMappingEntryDto]()
+        let entries = List[YamlMappingEntry]()
 
         while true {
             cursor.SkipWhitespaceAndComments()
             if cursor.AtEnd {
-                throw YamlParseException("Unterminated flow mapping '{'.", startLine)
+                throw YamlParseException("Unterminated flow mapping '{'.", startLine, startColumn)
             }
             if cursor.Peek() == '}' {
                 cursor.Advance()
                 break
             }
+            if cursor.Peek() == ',' {
+                throw YamlParseException("Missing flow mapping entry.", cursor.Line, cursor.Column)
+            }
             if IsFlowExplicitKeyIndicatorAt(cursor.Text, cursor.Index) {
-                throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", cursor.Line)
+                throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", cursor.Line, cursor.Column)
             }
 
             let keyProps = ParseFlowProperties(cursor)
             cursor.SkipWhitespaceAndComments()
             if !cursor.AtEnd && IsFlowExplicitKeyIndicatorAt(cursor.Text, cursor.Index) {
-                throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", cursor.Line)
+                throw YamlParseException("Explicit mapping key indicator ('?') is not supported.", cursor.Line, cursor.Column)
             }
             let keyLine = cursor.Line
+            let keyColumn = cursor.Column
             var keyText = ""
             var keyStyle = "plain"
 
@@ -2133,17 +2193,17 @@ public class YamlNodeReader {
                 keyText = ReadFlowPlainScalar(cursor, true)
                 keyStyle = "plain"
                 if keyText.Length > 1 && keyText[0] == '*' {
-                    RecordAlias(keyText.Substring(1), keyLine)
+                    RecordAlias(keyText.Substring(1), keyLine, keyColumn)
                 }
             }
 
             cursor.SkipWhitespaceAndComments()
-            var valNode YamlNodeDto
+            var valNode YamlNode
             if !cursor.AtEnd && cursor.Peek() == ':' {
                 cursor.Advance()
                 cursor.SkipWhitespaceAndComments()
                 if cursor.AtEnd || cursor.Peek() == ',' || cursor.Peek() == '}' {
-                    let empty = CreateNode(keyLine)
+                    let empty = CreateNode(cursor.Line, cursor.Column)
                     empty.Kind = "scalar"
                     empty.Style = "plain"
                     empty.Value = ""
@@ -2153,7 +2213,7 @@ public class YamlNodeReader {
                     valNode = ParseFlowNode(cursor, depth)
                 }
             } else {
-                let empty = CreateNode(keyLine)
+                let empty = CreateNode(cursor.Line, cursor.Column)
                 empty.Kind = "scalar"
                 empty.Style = "plain"
                 empty.Value = ""
@@ -2161,16 +2221,15 @@ public class YamlNodeReader {
                 valNode = empty
             }
 
-            let entry = CreateMappingEntry(keyText, keyLine)
+            let entry = CreateMappingEntry(keyText, keyLine, keyColumn, valNode)
             entry.KeyStyle = keyStyle
             entry.KeyAnchor = keyProps.Anchor
             entry.KeyTag = keyProps.Tag
-            entry.Value = valNode
             entries.Add(entry)
 
             cursor.SkipWhitespaceAndComments()
             if cursor.AtEnd {
-                throw YamlParseException("Unterminated flow mapping '{'.", startLine)
+                throw YamlParseException("Unterminated flow mapping '{'.", startLine, startColumn)
             }
             if cursor.Peek() == ',' {
                 cursor.Advance()
@@ -2180,10 +2239,10 @@ public class YamlNodeReader {
                 cursor.Advance()
                 break
             }
-            throw YamlParseException("Expected ',' or '}' in flow mapping, got '${cursor.Peek()}'.", cursor.Line)
+            throw YamlParseException("Expected ',' or '}' in flow mapping, got '${cursor.Peek()}'.", cursor.Line, cursor.Column)
         }
 
-        let mapping = CreateNode(startLine)
+        let mapping = CreateNode(startLine, startColumn)
         mapping.Kind = "mapping"
         mapping.Entries = entries
         return mapping
@@ -2259,10 +2318,12 @@ public class YamlNodeReader {
         public prop Text string
         public var Index int32 = 0
         public var Line int32
+        public var Column int32
 
-        public init(text string, startLine int32) {
+        public init(text string, startLine int32, startColumn int32) {
             Text = text
             Line = startLine
+            Column = startColumn
         }
 
         public prop AtEnd bool -> Index >= Text.Length
@@ -2273,6 +2334,9 @@ public class YamlNodeReader {
             if Index < Text.Length {
                 if Text[Index] == '\n' {
                     Line += 1
+                    Column = 1
+                } else {
+                    Column += 1
                 }
                 Index += 1
             }

@@ -58,6 +58,7 @@
     <InternalsVisibleTo Include="Galaxy.SchemaGen.Tests" />
     <InternalsVisibleTo Include="ConnectionTokenProbe" />
     <InternalsVisibleTo Include="ContainmentFixture" />
+    <InternalsVisibleTo Include="Spike.S11.SqliteYaml" />
   </ItemGroup>
 
   <ItemGroup>

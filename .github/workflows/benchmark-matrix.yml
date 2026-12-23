@@ -85,7 +85,7 @@ jobs:
           dotnet build src/galaxy-runtime/galaxy-runtime.gsproj -c Release
           dotnet build bench/Galaxy.Bench.Fixture/Galaxy.Bench.Fixture.gsproj -c Release
           dotnet run --project bench/Galaxy.Bench/Galaxy.Bench.gsproj -c Release -- \
-            run bench/echo.json report.json --runtime "$runtime" --rid "${{ matrix.rid }}" --runner-label "${{ matrix.runner }}" --n 30
+            run bench/echo.json report.json --runtime "$runtime" --rid "${{ matrix.rid }}" --runner-label "${{ matrix.runner }}" --n 30 --diff true
           dotnet bench/Galaxy.Bench/bin/Release/net11.0/galaxy-bench.dll \
             record-startup-baseline report.json startup-baseline
           dotnet bench/Galaxy.Bench/bin/Release/net11.0/galaxy-bench.dll \
@@ -110,7 +110,7 @@ jobs:
               dotnet build bench/Galaxy.Bench.Fixture/Galaxy.Bench.Fixture.gsproj -c Release
               dotnet run --project bench/Galaxy.Bench/Galaxy.Bench.gsproj -c Release -- \
                 run bench/echo.json report.json --runtime src/galaxy-runtime/bin/Release/net11.0/galaxy-runtime \
-                --rid "$BENCH_RID" --runner-label "$BENCH_LABEL" --n 30
+                --rid "$BENCH_RID" --runner-label "$BENCH_LABEL" --n 30 --diff true
               dotnet bench/Galaxy.Bench/bin/Release/net11.0/galaxy-bench.dll \
                 record-startup-baseline report.json startup-baseline
               dotnet bench/Galaxy.Bench/bin/Release/net11.0/galaxy-bench.dll \

@@ -1,6 +1,7 @@
 package Galaxy.Base.Tests
 
 import Galaxy.Base.Configuration
+import Galaxy.Base.Protocol
 import Galaxy.Base.Redaction
 import Galaxy.Contracts
 import Galaxy.Runtime
@@ -14,6 +15,7 @@ import System.Linq
 import System.Net
 import System.Net.Http
 import System.Net.Sockets
+import System.Text
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
@@ -246,6 +248,43 @@ public class ProviderDispatchTests {
         Assert.False(body.TryGetProperty("tools", out _))
         Assert.False(body.TryGetProperty("tool_choice", out _))
         Assert.False(body.TryGetProperty("parallel_tool_calls", out _))
+    }
+
+    @Fact
+    public async func AnthropicAttemptSendsOpaqueSystemBlockBytesUnchanged() Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        using let turn = Turn(fetch, registry, key, fixtureAgent)
+        let system = "[ { \"type\":\"text\", \"text\":\"policy\", \"cache_control\" : { \"\\ud800\" : \"\\uDC00\", \"n\" : 1e0 } } ]"
+        let request = JsonElement.Parse("{\"system\":$system,\"max_tokens\":42.0}")
+        let attempt = turn.PrepareAttempt(request)
+        using let response = await attempt.OpenAsync(CancellationToken.None)
+        Assert.Equal[uint8](Encoding.UTF8.GetBytes("{\"system\":$system,\"max_tokens\":42,\"stream\":true}"),
+            Assert.Single(handler.Requests).BodyBytes)
+    }
+
+    @Theory
+    @InlineData("openai")
+    @InlineData("anthropic")
+    public async func FilteredProviderAttemptSendsDeepHistoryUnchanged(provider string) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key(provider)
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType(provider), ApiKey: "fixture"})
+        using let turn = Turn(fetch, registry, key, fixtureAgent)
+        let history = "[ { \"role\":\"user\", \"content\":\"hello\", \"metadata\" : " +
+            String('[', 70) + "1e0" + String(']', 70) + " } ]"
+        let options = JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth}
+        let request = JsonElement.Parse("{\"messages\":$history,\"temperature\":0.0,\"tools\":[" +
+            "{\"function\":{\"name\":\"enabled\"}},{\"function\":{\"name\":\"disabled\"}}]}", options)
+        let attempt = turn.PrepareAttempt(request, allowedTools: HashSet[string](StringComparer.Ordinal){"enabled"})
+        using let response = await attempt.OpenAsync(CancellationToken.None)
+        let body = JsonElement.Parse(Assert.Single(handler.Requests).BodyBytes, options)
+        Assert.Equal(history, body.GetProperty("messages").GetRawText())
+        Assert.Equal("0", body.GetProperty("temperature").GetRawText())
+        Assert.Equal("enabled", Assert.Single(body.GetProperty("tools").EnumerateArray()).GetProperty("function").GetProperty("name").GetString())
     }
 
     @Theory
@@ -564,7 +603,9 @@ public class ProviderDispatchTests {
         public func FromWireResponse(wireResponse JsonElement) CanonicalCompletion -> throw NotSupportedException()
     }
 
-    private data class Captured(Method HttpMethod, Url Uri, Headers Dictionary[string, string], Body string)
+    private data class Captured(Method HttpMethod, Url Uri, Headers Dictionary[string, string], BodyBytes []uint8) {
+        internal prop Body string -> Encoding.UTF8.GetString(BodyBytes)
+    }
 
     private sealed class CaptureHandler(beforeResponse Action? = nil, status HttpStatusCode = HttpStatusCode.OK,
                                         responseContent Func[HttpContent]? = nil, responseRequestId string? = nil) : HttpMessageHandler {
@@ -575,7 +616,7 @@ public class ProviderDispatchTests {
             for field in message.Headers.NonValidated { headers.Add(field.Key.ToLowerInvariant(), field.Value.ToString()) }
             let content = message.Content!!
             for field in content.Headers.NonValidated { headers.Add(field.Key.ToLowerInvariant(), field.Value.ToString()) }
-            let body = await content.ReadAsStringAsync(token)
+            let body = await content.ReadAsByteArrayAsync(token)
             Requests.Add(Captured(message.Method, message.RequestUri!!, headers, body))
             beforeResponse?.Invoke()
             let response = HttpResponseMessage(status)

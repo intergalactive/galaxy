@@ -45,6 +45,9 @@
     <Compile Remove="**/*.gs" />
     <Compile Include="Protocol/FrameCodec.gs;Protocol/ContentLengthCodec.gs;Protocol/NdjsonCodec.gs;Protocol/Limits.gs;Protocol/RetainedBytesBudget.gs" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/JsonNesting.gs" Link="Protocol/JsonNesting.gs" />
+  </ItemGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
     <Compile Include="../Shared/WindowsProcessStructures.gs" Link="Processes/WindowsProcessStructures.gs" />
     <EmbeddedResource Include="Tokens/o200k_base.bin.gz" LogicalName="Galaxy.Tokens.o200k_base" WithCulture="false" />

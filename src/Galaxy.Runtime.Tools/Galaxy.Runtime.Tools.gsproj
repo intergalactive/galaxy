@@ -6,6 +6,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../Shared/JsonNesting.gs" Link="JsonNesting.gs" />
     <Compile Include="../Shared/JsonStringCodeUnits.gs" Link="JsonStringCodeUnits.gs" />
     <ProjectReference Include="..\Galaxy.Base.Strings\Galaxy.Base.Strings.gsproj" />
   </ItemGroup>

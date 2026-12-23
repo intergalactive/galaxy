@@ -108,7 +108,7 @@ public class BundleTests {
 
     @Fact
     public func RemoteIsLintedButNeverBundledOrHashed() {
-        using let fixture = SchemaFixture()
+        using let fixture = SchemaFixture(preserveProductionApi: true)
         let output = Path.Combine(fixture.Dir, "generated")
         Assert.Empty(SchemaBundle.Generate(fixture.Dir, BuildIdentity.Version, output))
         let before = File.ReadAllBytes(Path.Combine(output, "bundle.json"))

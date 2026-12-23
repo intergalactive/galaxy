@@ -62,7 +62,8 @@
   "testCoverage": {
     "01-U027@P03": [
       "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.SlowSinkDoesNotConsumeTheHandoffBudget",
-      "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WriterUnavailableAtDeadlineFailsClosedWithoutSkipping"
+      "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WriterUnavailableAtDeadlineFailsClosedWithoutSkipping",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WithdrawalUsesTheDeadlineEvenBeforeTheWorkerCanRecheck"
     ],
     "02-U046": ["xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WireGoldenAndEightRecipientFanoutEncodeOnce"],
     "02-U047": ["xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.FiltersStreamingAndExternalizesReferences"],

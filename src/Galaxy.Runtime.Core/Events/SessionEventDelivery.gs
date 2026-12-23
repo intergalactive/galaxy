@@ -13,22 +13,29 @@ import System.Threading.Tasks
 
 internal class SessionEventDelivery(session SessionScope) {
     private data class Entry(Record RecordedSessionEvent?, Start int64, Barrier TaskCompletionSource? = nil)
+    private data class Pending(Ordinal int64, Start int64, Body []uint8)
+    private data class DrainBarrier(Ordinal int64, Completion TaskCompletionSource)
 
     private let tasks OwnedTaskScope = session.Engine.CreateOwnedTaskScope()
     private let queue Channel[Entry] = Channel.CreateUnbounded[Entry](UnboundedChannelOptions{
         AllowSynchronousContinuations: false
     })
     private var worker OwnedTaskHandle?
-    private var changed TaskCompletionSource = NewSignal()
+    private let pending Dictionary[SessionAttachment, Queue[Pending]] = Dictionary[SessionAttachment, Queue[Pending]]()
+    private let barriers Queue[DrainBarrier] = Queue[DrainBarrier]()
     private var delivered int64
+    private var wakeQueued bool
+    private var sealedDelivery bool
+    private var expiredWithdrawal bool
     private var stopped bool
     private var failed int32
+    private prop Bounded bool -> session.Engine.Process.SessionHost.BoundsEventDelivery
     internal prop HasFailed bool -> Volatile.Read(in failed) != 0
     internal var OnEncodeForTest Action? = nil
 
     // Admission, attachment changes, and hand-off share the engine's routing gate.
     internal func OfferLocked(record RecordedSessionEvent, start int64) {
-        if stopped { return }
+        if stopped || sealedDelivery { return }
         if worker == nil { worker = StartWorker() }
         let _ = queue.Writer.TryWrite(Entry(record, start))
     }
@@ -40,9 +47,19 @@ internal class SessionEventDelivery(session SessionScope) {
     }
 
     internal func RoutingChangedLocked() {
-        let prior = changed
-        changed = NewSignal()
-        prior.SetResult()
+        if stopped || wakeQueued || pending.Count == 0 { return }
+        wakeQueued = queue.Writer.TryWrite(Entry(nil, 0))
+    }
+
+    internal func WithdrawLocked(target SessionAttachment) {
+        if !pending.TryGetValue(target, out let deliveries) { return }
+        // A withdrawal only excuses hand-offs that had not yet expired when routing was withdrawn.
+        if Bounded && session.Engine.Clock.GetElapsedTime(deliveries.Peek().Start) >= Limits.SessionHostEventDeliveryDeadline {
+            expiredWithdrawal = true
+        }
+        RoutingChangedLocked()
+        let _ = pending.Remove(target)
+        if !expiredWithdrawal { ResolveBarriersLocked() }
     }
 
     // Resume can wait for the in-flight prefix without sealing the live path.
@@ -55,12 +72,10 @@ internal class SessionEventDelivery(session SessionScope) {
     }
 
     internal func DrainAsync() Task {
-        var completion Task
         lock session.Engine.SessionGate {
-            let _ = queue.Writer.TryComplete()
-            completion = worker?.Completion ?? Task.CompletedTask
+            sealedDelivery = true
         }
-        return WaitForDrainAsync(completion)
+        return DrainBeforeReplayAsync()
     }
 
     internal func Stop() {
@@ -68,7 +83,8 @@ internal class SessionEventDelivery(session SessionScope) {
         lock session.Engine.SessionGate {
             stopped = true
             let _ = queue.Writer.TryComplete()
-            RoutingChangedLocked()
+            pending.Clear()
+            while barriers.TryDequeue(out let barrier) { barrier.Completion.SetResult() }
         }
         while queue.Reader.TryRead(out let entry) { entry.Barrier?.SetResult() }
         tasks.Dispose()
@@ -81,26 +97,80 @@ internal class SessionEventDelivery(session SessionScope) {
     }
 
     private async func RunAsync(token CancellationToken) Task {
-        let reader = queue.Reader
-        while await reader.WaitToReadAsync(token).ConfigureAwait(false) {
-            while reader.TryRead(out let entry) {
-                if let record = entry.Record {
-                    if !IsCurrent(record) { continue }
-                    let succeeded = await TryDeliverAsync(record, entry.Start, token).ConfigureAwait(false)
-                    if !succeeded { return }
-                    delivered = record.Ordinal
-                } else { entry.Barrier?.SetResult() }
-            }
+        var deadline BudgetDeadline? = nil
+        var armed int64? = nil
+        try {
+            try {
+                let reader = queue.Reader
+                while await reader.WaitToReadAsync(token).ConfigureAwait(false) {
+                    while reader.TryRead(out let entry) {
+                        let oldest = ProcessEntry(entry)
+                        if oldest != armed {
+                            deadline?.Dispose()
+                            deadline = nil
+                            armed = oldest
+                            if let start = oldest {
+                                deadline = BudgetDeadline(session.Engine.Clock, start, Limits.SessionHostEventDeliveryDeadline,
+                                    SignalRoutingChange, onCallbackFailure: Fail)
+                                deadline.Arm()
+                            }
+                        }
+                    }
+                }
+            } finally { deadline?.Dispose() }
+        } catch (error Exception) {
+            if !token.IsCancellationRequested { Fail(error) }
         }
     }
 
-    private async func TryDeliverAsync(record RecordedSessionEvent, start int64, token CancellationToken) Task[bool] {
-        try {
-            await DeliverAsync(record, start, token).ConfigureAwait(false)
-            return true
-        } catch (error Exception) {
-            if !token.IsCancellationRequested { Fail(error) }
-            return false
+    private func ProcessEntry(entry Entry) int64? {
+        if let record = entry.Record {
+            if IsCurrent(record) { Deliver(record, entry.Start) }
+        }
+        lock session.Engine.SessionGate {
+            if stopped {
+                entry.Barrier?.SetResult()
+                return nil
+            }
+            if entry.Record == nil && entry.Barrier == nil { wakeQueued = false }
+            if let barrier = entry.Barrier { barriers.Enqueue(DrainBarrier(delivered, barrier)) }
+            CheckExpiryLocked()
+            for item in pending {
+                let deliveries = item.Value
+                while deliveries.TryPeek(out let next) && HandoffLocked(item.Key, next) {
+                    let _ = deliveries.Dequeue()
+                }
+                if deliveries.Count == 0 { let _ = pending.Remove(item.Key) }
+            }
+            ResolveBarriersLocked()
+            return if Bounded { OldestStartLocked() } else { nil }
+        }
+    }
+
+    private func ResolveBarriersLocked() {
+        while barriers.TryPeek(out let barrier) {
+            for item in pending.Values {
+                if item.Peek().Ordinal <= barrier.Ordinal { return }
+            }
+            let _ = barriers.Dequeue()
+            barrier.Completion.SetResult()
+        }
+    }
+
+    private func OldestStartLocked() int64? {
+        var oldest int64? = nil
+        for item in pending.Values {
+            let start = item.Peek().Start
+            if oldest == nil || start < oldest.Value { oldest = start }
+        }
+        return oldest
+    }
+
+    private func CheckExpiryLocked() {
+        if expiredWithdrawal { throw DeadlineExceeded() }
+        if Bounded && OldestStartLocked() is int64 start &&
+           session.Engine.Clock.GetElapsedTime(start) >= Limits.SessionHostEventDeliveryDeadline {
+            throw DeadlineExceeded()
         }
     }
 
@@ -109,7 +179,6 @@ internal class SessionEventDelivery(session SessionScope) {
             if stopped { return }
             stopped = true
             Volatile.Write(ref failed, 1)
-            RoutingChangedLocked()
         }
         session.Dispose()
         Report(error)
@@ -117,61 +186,49 @@ internal class SessionEventDelivery(session SessionScope) {
 
     private func IsCurrent(record RecordedSessionEvent) bool {
         lock session.Engine.SessionGate {
+            CheckExpiryLocked()
             return !stopped && record.Ordinal > delivered &&
                 session.Engine.Routes.IsRegistered(record.Key)
         }
     }
 
-    private func DeliverAsync(record RecordedSessionEvent, start int64, token CancellationToken) Task {
+    private func Deliver(record RecordedSessionEvent, start int64) {
         let host = session.Engine.Process.SessionHost
         let envelope = session.Route!!.Events.ExternalizeLive(record)
-        if envelope == nil { return Task.CompletedTask }
+        if envelope == nil { return }
         host.DispatchRecordedEventCallbacks(session, record, envelope)
         let owner = if envelope.Type == "external_tool.requested" {
             host.FindExternalToolEventOwner(session, envelope)
         } else { nil }
         let recipients = List[SessionAttachment]()
         lock session.Engine.SessionGate {
-            if stopped { return Task.CompletedTask }
+            if stopped { return }
+            CheckExpiryLocked()
+            delivered = record.Ordinal
             for connection in session.Attachments.Snapshot() {
                 if let target = connection.FindEventRecipientLocked(session, record, envelope, owner) {
                     recipients.Add(target)
                 }
             }
-        }
-        if recipients.Count == 0 { return Task.CompletedTask }
-        OnEncodeForTest?.Invoke()
-        let bytes = Encode(session.PublicId, envelope)
-        let clock = if host.BoundsEventDelivery { session.Engine.Clock } else { nil }
-        let ready = Handoff(recipients, record.Ordinal, bytes, clock, start)
-        return if ready != nil { WaitForWritersAsync(recipients, record.Ordinal, bytes, clock, start, ready, token) } else { Task.CompletedTask }
-    }
-
-    private func Handoff(recipients List[SessionAttachment], ordinal int64, bytes []uint8,
-                         clock TimeProvider?, start int64) TaskCompletionSource? {
-        lock session.Engine.SessionGate {
-            if stopped { return nil }
-            let _ = recipients.RemoveAll(target -> target.Connection.HandoffSessionEventLocked(target, ordinal, bytes, clock, start))
-            if recipients.Count == 0 { return nil }
-            if clock != nil && clock.GetElapsedTime(start) >= Limits.SessionHostEventDeliveryDeadline {
-                throw DeadlineExceeded()
+            if recipients.Count == 0 { return }
+            OnEncodeForTest?.Invoke()
+            let delivery = Pending(record.Ordinal, start, Encode(session.PublicId, envelope))
+            CheckExpiryLocked()
+            for target in recipients {
+                if pending.TryGetValue(target, out let backlog) {
+                    backlog.Enqueue(delivery)
+                } else if !HandoffLocked(target, delivery) {
+                    let deliveries = Queue[Pending]()
+                    deliveries.Enqueue(delivery)
+                    pending.Add(target, deliveries)
+                }
             }
-            return changed
         }
     }
 
-    private async func WaitForWritersAsync(recipients List[SessionAttachment], ordinal int64, bytes []uint8,
-                                          clock TimeProvider?, start int64, ready TaskCompletionSource, token CancellationToken) Task {
-        using let deadline = if clock == nil { nil } else {
-            BudgetDeadline(clock, start, Limits.SessionHostEventDeliveryDeadline, SignalRoutingChange, onCallbackFailure: Fail)
-        }
-        deadline?.Arm()
-        var next TaskCompletionSource? = ready
-        while let signal = next {
-            await signal.Task.WaitAsync(token).ConfigureAwait(false)
-            next = Handoff(recipients, ordinal, bytes, clock, start)
-        }
-    }
+    private func HandoffLocked(target SessionAttachment, delivery Pending) bool ->
+        target.Connection.HandoffSessionEventLocked(target, delivery.Ordinal, delivery.Body,
+            if Bounded { session.Engine.Clock } else { nil }, delivery.Start)
 
     private func SignalRoutingChange() {
         lock session.Engine.SessionGate { RoutingChangedLocked() }

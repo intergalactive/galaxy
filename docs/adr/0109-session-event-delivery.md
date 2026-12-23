@@ -15,8 +15,9 @@ allows a sequence ledger while there is only one delivery path.
 
 - Register one engine observer on the recorded publisher shared by its
   session routes. Check the registry generation before accepting work.
-  Each generation has one ordered delivery worker; other sessions do not
-  wait for its writer or response gate. There is no replay on this path.
+  Each generation has one ordered delivery worker and a FIFO for each
+  attachment that cannot accept hand-off yet. Neither a blocked attachment nor
+  its response gate holds back a ready attachment. There is no replay on this path.
 - Use the attachment as the subscription and seed its sequence ledger at
   the recording boundary. At hand-off, require the same attachment and an
   authenticated connection if token-gated. A provisional attachment holds
@@ -29,8 +30,10 @@ allows a sequence ledger while there is only one delivery path.
   child-streaming opt-in (default on). Encode JSON once and give each
   recipient its own bytes. Transport framing remains the writer's job.
 - A bounded host has 120 seconds from recorded publication to hand-off,
-  including time behind earlier events and at a provisional gate. Missing
-  writer readiness does not advance the ledger. An expired event closes
+  including time behind earlier events for the same attachment and at a
+  provisional gate. Missing writer readiness does not advance the ledger.
+  A withdrawal clears its pending hand-offs only if they have not expired
+  at the point of withdrawal under the routing lock. An expired event closes
   its generation and prevents further delivery. A slow sink after
   hand-off does not use this budget. Use a five-second forwarding drain
   before route removal, then fence the old worker. The same drain can

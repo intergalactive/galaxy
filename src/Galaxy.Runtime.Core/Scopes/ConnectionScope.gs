@@ -626,9 +626,9 @@ internal class ConnectionScope : IDisposable {
         lock Engine.SessionGate {
             if expected == nil || (attachments.TryGetValue(session, out let current) && Object.ReferenceEquals(current, expected)) {
                 if attachments.Remove(session, out let removed) {
+                    session.EventDelivery.WithdrawLocked(removed)
                     session.Attachments.Remove(this)
                     session.HostEvents.RoutingChanged()
-                    session.EventDelivery.RoutingChangedLocked()
                     if !removed.Borrowed && (CanOwnForCleanupLocked() || couldOwnAtClose) && IsOrphanedLocked(session) {
                         orphaned = ClaimOrphanNoticeLocked(session)
                         if closeReason != nil { let _ = closingOrphans.Add(session) }
@@ -806,7 +806,7 @@ internal class ConnectionScope : IDisposable {
         if closeReason != nil { return false }
         // Fence registrations without closing request admission during fatal drain.
         closeReason = reason
-        for session in attachments.Keys { session.EventDelivery.RoutingChangedLocked() }
+        for attachment in attachments.Values { attachment.Session.EventDelivery.WithdrawLocked(attachment) }
         couldOwnAtClose = CanOwnForCleanupLocked()
         Engine.TrackConnectionDrainLocked(closeDrain)
         return true

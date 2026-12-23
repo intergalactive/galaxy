@@ -97,8 +97,15 @@ public class SessionEventDeliveryTests {
         await using let engine = Open()
         using let connection = engine.OpenConnection()
         let frames = Capture(connection)
+        using let ready = engine.OpenConnection()
+        let readyFrames = Capture(ready)
         let dispatch = RequestDispatch()
         await using let session = engine.OpenSession(CancellationToken.None, owner: connection, dispatch: dispatch)
+        using let _ = ready.AttachSession(session)
+        let _ = await Emit(session, "fixture.first")
+        let _ = await Emit(session, "fixture.second")
+        Assert.Equal("fixture.first", (await NextEvent(readyFrames)).GetProperty("type").GetString())
+        Assert.Equal("fixture.second", (await NextEvent(readyFrames)).GetProperty("type").GetString())
         await session.Route!!.Events.DrainAsync()
         Assert.False(frames.TryRead(out _))
         let request = Assert.IsType[Request](JsonRpcClassifier.Classify(
@@ -113,6 +120,8 @@ public class SessionEventDeliveryTests {
             (body, _, _) -> connection.RequestOutput.TryEnqueue(body), CancellationToken.None)
         Assert.Equal(2, JsonElement.Parse((await Next(frames)).Span).GetProperty("result").GetInt32())
         Assert.Equal("session.start", (await NextEvent(frames)).GetProperty("type").GetString())
+        Assert.Equal("fixture.first", (await NextEvent(frames)).GetProperty("type").GetString())
+        Assert.Equal("fixture.second", (await NextEvent(frames)).GetProperty("type").GetString())
     }
 
     @Fact
@@ -148,7 +157,8 @@ public class SessionEventDeliveryTests {
         using let _ = stalled.AttachSession(session)
         let _ = await Emit(session, "fixture.blocked")
         Assert.Equal("fixture.blocked", (await NextEvent(frames)).GetProperty("type").GetString())
-        let _ = await Emit(session, "fixture.would_skip")
+        let _ = await Emit(session, "fixture.next_on_ready")
+        Assert.Equal("fixture.next_on_ready", (await NextEvent(frames)).GetProperty("type").GetString())
         clock.Advance(TimeSpan.FromSeconds(120))
         await session.CloseCompletion.WaitAsync(watchdog)
         Assert.True(session.EventDelivery.HasFailed)
@@ -156,6 +166,36 @@ public class SessionEventDeliveryTests {
         Assert.True(ready.RequestOutput.Complete())
         await ready.RequestOutput.Completion.WaitAsync(watchdog)
         Assert.False(frames.TryRead(out _))
+    }
+
+    @Theory
+    @InlineData(119, false)
+    @InlineData(120, true)
+    public async func WithdrawalUsesTheDeadlineEvenBeforeTheWorkerCanRecheck(seconds int32, expired bool) Task {
+        let clock = ManualTimeProvider()
+        await using let engine = Open(clock)
+        using let ready = engine.OpenConnection()
+        let frames = Capture(ready)
+        using let stalled = engine.OpenConnection()
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        using let _ = ready.AttachSession(session)
+        using let attachment = stalled.AttachSession(session)
+        let _ = await Emit(session, "fixture.pending")
+        Assert.Equal("fixture.pending", (await NextEvent(frames)).GetProperty("type").GetString())
+        lock engine.SessionGate {
+            clock.Advance(TimeSpan.FromSeconds(seconds))
+            attachment.Dispose()
+            clock.Advance(TimeSpan.FromSeconds(120 - seconds))
+        }
+        if expired {
+            await session.CloseCompletion.WaitAsync(watchdog)
+            Assert.True(session.EventDelivery.HasFailed)
+            Assert.Null(engine.FindSession(session.PublicId))
+        } else {
+            let _ = await Emit(session, "fixture.after_withdrawal")
+            Assert.Equal("fixture.after_withdrawal", (await NextEvent(frames)).GetProperty("type").GetString())
+            Assert.False(session.EventDelivery.HasFailed)
+        }
     }
 
     @Fact

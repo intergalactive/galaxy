@@ -14,13 +14,14 @@ internal class SessionLifecycleLocks(clock TimeProvider) {
     internal let Close RecursiveReadWriteLock = RecursiveReadWriteLock("session-close", clock, Timeout.InfiniteTimeSpan)
     internal let Keys List[string] = List[string]()
     internal var Pins int32
+    internal var RequestPins int32
 }
 
-internal class SessionLifecyclePin(table SessionLifecycleTable, locks SessionLifecycleLocks) : IDisposable {
+internal class SessionLifecyclePin(table SessionLifecycleTable, locks SessionLifecycleLocks, requestKey string? = nil) : IDisposable {
     private var owner SessionLifecycleTable? = table
     internal let Locks SessionLifecycleLocks = locks
 
-    public func Dispose() { Interlocked.Exchange(ref owner, nil)?.Release(Locks) }
+    public func Dispose() { Interlocked.Exchange(ref owner, nil)?.Release(Locks, requestKey) }
 }
 
 internal data class SessionConstructionAttempt(Value JsonElement, Canonical SessionLifecyclePin? = nil,
@@ -32,15 +33,16 @@ internal class SessionLifecycleTable(clock TimeProvider) {
 
     internal func PinSession(id string) SessionLifecyclePin -> Pin("session:" + id)
 
-    private func Pin(key string) SessionLifecyclePin {
+    private func Pin(key string, request bool = false) SessionLifecyclePin {
         lock gate {
             if !keys.TryGetValue(key, out var locks) {
                 locks = SessionLifecycleLocks(clock)
                 keys.Add(key, locks)
-                locks.Keys.Add(key)
+                if !request { locks.Keys.Add(key) }
             }
+            if request { locks.RequestPins++ }
             locks.Pins++
-            return SessionLifecyclePin(this, locks)
+            return SessionLifecyclePin(this, locks, if request { key } else { nil })
         }
     }
 
@@ -116,10 +118,14 @@ internal class SessionLifecycleTable(clock TimeProvider) {
         }
         let operation = SessionConstructionOperation(locks)
         try {
-            return SessionConstructionAttempt(construct(operation))
+            let value = construct(operation)
+            operation.Commit()
+            return SessionConstructionAttempt(value)
         } catch (error Exception) {
             return SessionConstructionAttempt(default(JsonElement), Failure: ExceptionDispatchInfo.Capture(error),
-                Rollback: operation.Rollback)
+                Rollback: operation.ClaimRollback())
+        } finally {
+            operation.ReleasePreparation()
         }
     }
 
@@ -133,8 +139,12 @@ internal class SessionLifecycleTable(clock TimeProvider) {
         }
     }
 
-    internal func Release(locks SessionLifecycleLocks) {
+    internal func Release(locks SessionLifecycleLocks, requestKey string?) {
         lock gate {
+            if requestKey != nil {
+                locks.RequestPins--
+                if locks.RequestPins == 0 { let _ = keys.Remove(requestKey) }
+            }
             locks.Pins--
             if locks.Pins == 0 {
                 for key in locks.Keys { let _ = keys.Remove(key) }
@@ -143,16 +153,17 @@ internal class SessionLifecycleTable(clock TimeProvider) {
     }
 
     internal func RunCreateAsync[T](requestKey string, action Func[SessionLifecycleOperation, Task[T]], token CancellationToken) Task[T] ->
-        RunAsync("create:" + requestKey, false, false, action, token)
+        RunAsync("create:" + requestKey, false, false, action, token, request: true)
 
     internal func RunSessionAsync[T](id string, resume bool, close bool,
                                     action Func[SessionLifecycleOperation, Task[T]], token CancellationToken) Task[T] ->
         RunAsync("session:" + id, resume, close, action, token)
 
     private async func RunAsync[T](key string, resume bool, close bool,
-                                   action Func[SessionLifecycleOperation, Task[T]], token CancellationToken) Task[T] {
+                                   action Func[SessionLifecycleOperation, Task[T]], token CancellationToken,
+                                   request bool = false) Task[T] {
         using let owner = LockOwnerScope.Enter()
-        using let pin = Pin(key)
+        using let pin = Pin(key, request)
         let pending = UnderLifecycleAsync(pin.Locks, resume, close, action, token)
         return await pending.ConfigureAwait(false)
     }
@@ -199,12 +210,25 @@ internal class SessionLifecycleTable(clock TimeProvider) {
 }
 
 internal sealed class SessionConstructionOperation(locks SessionLifecycleLocks) {
-    internal prop Rollback Func[Task]? { get; set; }
+    private var staged SessionScope?
+    private var activate Action?
+    private var preparation AdmissionLease?
+
+    internal func Stage(session SessionScope, publish Action) {
+        staged = session
+        activate = publish
+    }
+
+    internal func HoldPreparation(lease AdmissionLease) { preparation = lease }
+    internal func ReleasePreparation() { preparation?.Dispose() }
+    internal func Commit() { activate?.Invoke() }
+    internal func ClaimRollback() Func[Task]? -> staged?.ClaimConstructionRollback()
 
     internal func RequireWriter(expected SessionLifecycleLocks) {
         if expected != locks || !locks.Lifecycle.IsWriteLockHeldByCurrentFlow {
             throw InvalidOperationException("The construction operation does not own this session's lifecycle writer.")
         }
+        if staged != nil { throw InvalidOperationException("The construction operation already owns a session.") }
     }
 }
 

@@ -23,15 +23,21 @@ This extends [ADR-0098](0098-live-session-state-and-lifecycle.md).
 - Alias the connection/request lock to a new session ID before reserving it.
   When an ID already has a canonical writer, pin that writer before releasing
   the request writer. Under the canonical writer, adopt an existing live
-  descriptor without emitting a start or granting folder trust.
+  descriptor without emitting a start or granting folder trust. Retire the
+  request key when its operation ends; it does not share the canonical
+  session pin's lifetime.
 - An operation with the matching writer may construct the live session. On
   failure, mark the reservation closing under the writer, release the
   writer, then await rollback. The closing reservation protects both IDs
   until the event core, host work, and registration are retired. Direct
-  construction without an operation still rejects inherited writers.
+  construction without an operation still rejects inherited writers. A
+  queued shutdown makes its close decision under the writer but joins
+  teardown only after releasing it.
 - Commit `session.start` as the first root event with the runtime identity and
-  the authoritative initial selection. Keep the event core in memory; no
-  event writer or session directory is created.
+  the authoritative initial selection. Publish it and the attachment only
+  after the outer host construction succeeds. Keep the event core in memory;
+  no event writer or session directory is created. Do not assign or advertise
+  a local context if the session directory is disabled.
 
 ## Consequences
 

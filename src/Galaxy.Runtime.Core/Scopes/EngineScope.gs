@@ -347,44 +347,48 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                         mirroredState, localContext, id, native, disposeResource,
                         resolved, repo, loop, plan, providerModel)
                     plan = nil
-                    let route = Routes.Reserve(session, startedAt, routeMetadata ?? SessionRouteMetadata(), cwd, providerModel,
+                    let staged = session
+                    operation?.Stage(staged, () -> ActivateConstructed(staged, owner, caller, startedAt, suppressStart, construction))
+                    let route = Routes.Reserve(staged, startedAt, routeMetadata ?? SessionRouteMetadata(), cwd, providerModel,
                         creatingClientName)
-                    session.Route = route
+                    staged.Route = route
                     preparation = route.Lifetime.TryAdmit()!!
+                    operation?.HoldPreparation(preparation)
                 }
-                // This lease protects host setup from teardown without making the route admissible.
-                using let preparing = preparation
+                // Operation-owned setup keeps its lease until the outer host call returns.
+                using let preparing = if operation == nil { preparation } else { nil }
                 construction?.Apply(session!!)
                 Process.SessionHost.PrepareSessionRoute(session!!)
             }
             let staged = session!!
-            lock SessionGate {
-                RequireSessionConstructionLocked(owner, caller)
-                if staged.IsClosing || staged.Tasks.IsShuttingDown { throw ObjectDisposedException("SessionScope") }
-                let route = staged.Route!!
-                if owner != nil && !owner.IsDirect {
-                    let _ = owner.AddAttachmentLocked(staged, false, constructing: true)
-                }
-                let start = if suppressStart { nil } else {
-                    SessionStartEventBuilder(id, 1, "galaxy", BuildIdentity.Version,
-                        startedAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture))
-                }
-                if start != nil && construction != nil { construction.ConfigureStart(start) }
-                Routes.Activate(route.Key, start, caller)
-            }
+            if operation == nil { ActivateConstructed(staged, owner, caller, startedAt, suppressStart, construction) }
             return staged
         } catch (error Exception) {
-            if session != nil {
-                if operation != nil {
-                    operation.Rollback = session.ClaimConstructionRollback()
-                } else {
-                    try { session.AbortUnpublished(lifecycle!!) }
-                    catch (cleanup Exception) {
-                        throw AggregateException("Session construction and rollback failed.", error, cleanup)
-                    }
+            if session != nil && operation == nil {
+                try { session.AbortUnpublished(lifecycle!!) }
+                catch (cleanup Exception) {
+                    throw AggregateException("Session construction and rollback failed.", error, cleanup)
                 }
             }
             rethrow
+        }
+    }
+
+    private func ActivateConstructed(staged SessionScope, owner ConnectionScope?, caller CancellationToken,
+                                     startedAt DateTimeOffset, suppressStart bool, construction SessionCreatePlan?) {
+        lock SessionGate {
+            RequireSessionConstructionLocked(owner, caller)
+            if staged.IsClosing || staged.Tasks.IsShuttingDown { throw ObjectDisposedException("SessionScope") }
+            let route = staged.Route!!
+            let start = if suppressStart { nil } else {
+                SessionStartEventBuilder(staged.PublicId, 1, "galaxy", BuildIdentity.Version,
+                    startedAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture))
+            }
+            if start != nil && construction != nil { construction.ConfigureStart(start) }
+            if owner != nil && !owner.IsDirect {
+                let _ = owner.AddAttachmentLocked(staged, false, constructing: true)
+            }
+            Routes.Activate(route.Key, start, caller)
         }
     }
 

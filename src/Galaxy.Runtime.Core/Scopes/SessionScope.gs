@@ -125,11 +125,13 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
 
     internal func DisposeAsync(clock TimeProvider) ValueTask -> DisposeAsync(TimeSpan.FromSeconds(30), clock)
 
-    internal func ShutdownAsync(kind SessionShutdownKind, token CancellationToken, checkActive Action? = nil,
+    internal async func ShutdownAsync(kind SessionShutdownKind, token CancellationToken, checkActive Action? = nil,
                                 trackClose Action[Task]? = nil) Task {
         Route!!.TurnDriver.ThrowIfReentrantClose()
-        return Engine.Routes.Lifecycle.RunSessionAsync[bool](PublicId, false, true,
+        let decision = Engine.Routes.Lifecycle.RunSessionAsync[bool](PublicId, false, true,
             _ -> ShutdownUnderLifecycleAsync(kind, token, checkActive, trackClose), token)
+        let _ = await decision.ConfigureAwait(false)
+        await disposal.WaitAsync(token).ConfigureAwait(false)
     }
 
     internal async func RetireOrphanAsync() Task {
@@ -201,7 +203,6 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
                                                    trackClose Action[Task]?) Task[bool] {
         if IsClosing {
             trackClose?.Invoke(disposal)
-            await disposal.WaitAsync(token).ConfigureAwait(false)
             return true
         }
         await requests.RetireWhenIdleAsync(token).ConfigureAwait(false)
@@ -222,7 +223,6 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         checkActive?.Invoke()
         token.ThrowIfCancellationRequested()
         BeginClose(trackClose)
-        await disposal.WaitAsync(token).ConfigureAwait(false)
         return true
     }
 

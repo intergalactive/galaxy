@@ -10,6 +10,7 @@ import SessionEventsJsonContext = Galaxy.Contracts.SessionEventsJsonContext
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
+import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
 import System.IO.Pipelines
@@ -28,11 +29,12 @@ public class SessionKernelTests {
     private let providerOptions JsonElement = JsonElement.Parse(
         "{\"model\":\"gpt-4o\",\"provider\":{\"type\":\"openai\",\"wireApi\":\"completions\",\"apiKey\":\"test-only\"}}")
 
-    private func OpenTestEngine(host IHostProtocolEngine? = nil, clock TimeProvider? = nil) EngineScope {
+    private func OpenTestEngine(host IHostProtocolEngine? = nil, clock TimeProvider? = nil,
+                                dataDirectory string? = nil) EngineScope {
         let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
         // Fetch startup reads proxy and trust settings even in tests that never use the network.
         let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
-        return process.OpenEngine(LaunchConfiguration(), clock: clock, knobs: knobs)
+        return process.OpenEngine(LaunchConfiguration(dataDirectory: dataDirectory), clock: clock, knobs: knobs)
     }
 
     @Theory
@@ -109,8 +111,10 @@ public class SessionKernelTests {
         Assert.Equal("high", data.GetProperty("reasoningEffort").GetString())
     }
 
-    @Fact
-    public async func FailedCreateReleasesAliasedWriterBeforeJoiningRetirement() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func FailedCreateReleasesAliasedWriterBeforeJoiningRetirement(queueShutdown bool) Task {
         let host = GatedConstructionHost(true)
         await using let engine = OpenTestEngine(host)
         using let releaseOnExit = host
@@ -122,12 +126,14 @@ public class SessionKernelTests {
         let cleanupEntered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let cleanupRelease = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let closeDecided = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         using let stop = CancellationTokenSource()
         let _ = staged.Tasks.Spawn(async (token) -> {
             let closing = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
             using let registration = token.Register(() -> closing.TrySetResult())
             started.SetResult()
             await closing.Task
+            if queueShutdown { await closeDecided.Task }
             let _ = await lifecycle.RunSessionAsync[bool]("create-test", false, false, _ -> {
                 cleanupEntered.SetResult()
                 return Task.FromResult(true)
@@ -141,6 +147,11 @@ public class SessionKernelTests {
             using let competing = canonical.Locks.Lifecycle.TryAcquireWrite("competing create")
             Assert.Null(competing)
             Assert.Null(engine.FindSession("create-test"))
+            let shutdown = if queueShutdown {
+                staged.ShutdownAsync(SessionShutdownKind.ServerShutdown, stop.Token,
+                    trackClose: _ -> { closeDecided.TrySetResult() })
+            } else { Task.CompletedTask }
+            if queueShutdown { Assert.False(shutdown.IsCompleted) }
             host.Release.TrySetResult()
             await cleanupEntered.Task.WaitAsync(watchdog)
             Assert.True(staged.IsClosing)
@@ -148,8 +159,12 @@ public class SessionKernelTests {
             Assert.Null(engine.Routes.FindByNative("create-test"))
             let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> CreateAsync(connection, body).WaitAsync(watchdog))
             Assert.Empty(staged.Route!!.Events.Tail(1))
+            if queueShutdown { Assert.False(shutdown.IsCompleted) }
+            cleanupRelease.TrySetResult()
+            await shutdown.WaitAsync(watchdog)
         } finally {
             host.Release.TrySetResult()
+            closeDecided.TrySetResult()
             stop.Cancel()
             cleanupRelease.TrySetResult()
         }
@@ -160,6 +175,104 @@ public class SessionKernelTests {
         let retry = await CreateAsync(connection, body).WaitAsync(watchdog)
         Assert.Equal("create-test", retry.GetProperty("sessionId").GetString())
         Assert.NotSame(staged, engine.FindSession("create-test"))
+    }
+
+    @Fact
+    public async func ReusedWireRequestIdDoesNotShareTheFirstSessionsWriter() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let connection = engine.OpenConnection(authenticated: true)
+        let pipe = Pipe()
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let sink = InProcessFrameSink(frame -> { let _ = replies.Writer.TryWrite(JsonElement.Parse(frame.Span)) })
+        let serving = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, sink, engine.Clock, () -> {}, CancellationToken.None)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        try {
+            let first = await SendCreateAsync(pipe.Writer, replies.Reader, "first")
+            Assert.Equal("first", first.GetProperty("sessionId").GetString())
+            let lifecycle = engine.Routes.Lifecycle
+            using let firstPin = lifecycle.PinSession("first")
+            let held = HoldWriteAsync(firstPin.Locks.Lifecycle, release.Task)
+            try {
+                Assert.False(held.IsCompleted)
+                let second = await SendCreateAsync(pipe.Writer, replies.Reader, "second")
+                Assert.Equal("second", second.GetProperty("sessionId").GetString())
+                using let secondPin = lifecycle.PinSession("second")
+                Assert.NotSame(firstPin.Locks, secondPin.Locks)
+            } finally {
+                release.TrySetResult()
+                await held.WaitAsync(watchdog)
+            }
+        } finally {
+            pipe.Writer.Complete()
+            await serving.WaitAsync(watchdog)
+        }
+    }
+
+    private async func SendCreateAsync(writer PipeWriter, replies ChannelReader[JsonElement], name string) Task[JsonElement] {
+        let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session.create\",\"params\":{\"sessionId\":\"$name\",\"availableTools\":[]}}\n"
+        let _ = await writer.WriteAsync(Encoding.UTF8.GetBytes(request)).AsTask().WaitAsync(watchdog)
+        let reply = await replies.ReadAsync().AsTask().WaitAsync(watchdog)
+        Assert.Equal(1, reply.GetProperty("id").GetInt32())
+        return reply.GetProperty("result")
+    }
+
+    @Fact
+    public async func HostFailureAfterOpenDoesNotPublishTheReservation() Task {
+        let opened = TaskCompletionSource[SessionScope](TaskCreationOptions.RunContinuationsAsynchronously)
+        let fail = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let host = GatedConstructionHost(false, afterOpen: (session SessionScope) -> {
+            if !opened.TrySetResult(session) { return }
+            fail.Task.GetAwaiter().GetResult()
+            throw InvalidOperationException("Host work after open failed.")
+        })
+        host.Release.SetResult()
+        await using let engine = OpenTestEngine(host)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let body = "{\"sessionId\":\"late-fault\",\"availableTools\":[]}"
+        let create = TestLiveness.RunDedicated[JsonElement](() -> CreateAsync(connection, body).GetAwaiter().GetResult())
+        try {
+            let staged = await opened.Task.WaitAsync(watchdog)
+            Assert.Null(engine.FindSession("late-fault"))
+            Assert.False(connection.HasOwningAttachment(staged))
+            Assert.Equal(LiveSessionPhase.Constructing, staged.Route!!.Phase)
+            Assert.Empty(staged.Route!!.Events.Tail(1))
+        } finally {
+            fail.TrySetResult()
+        }
+        let error = await Assert.ThrowsAsync[InvalidOperationException](() -> create.WaitAsync(watchdog))
+        Assert.Equal("Host work after open failed.", error.Message)
+        let retired = await opened.Task.WaitAsync(watchdog)
+        Assert.True(retired.CloseCompletion.IsCompletedSuccessfully)
+        Assert.Equal(LiveSessionPhase.Disposed, retired.Route!!.Phase)
+        Assert.Empty(retired.Route!!.Events.Tail(1))
+        Assert.Null(engine.FindSession("late-fault"))
+        let retry = await CreateAsync(connection, body)
+        Assert.Equal("late-fault", retry.GetProperty("sessionId").GetString())
+        Assert.Equal("session.start", Assert.Single(engine.FindSession("late-fault")!!.Route!!.Events.Tail(2)).Snapshot().Type)
+    }
+
+    @Theory
+    @InlineData("false", false)
+    @InlineData("{\"enabled\":false}", false)
+    @InlineData("true", true)
+    public async func CreateAdvertisesLocalContextOnlyWithTheSessionDirectoryEnabled(option string, enabled bool) Task {
+        using let directory = TestTempDirectory("create-state-root")
+        let host = GatedConstructionHost(false)
+        await using let engine = OpenTestEngine(host, dataDirectory: directory.Path)
+        using let releaseOnExit = host
+        using let connection = engine.OpenConnection(authenticated: true)
+        let body = "{\"sessionId\":\"local-context\",\"availableTools\":[],\"infiniteSessions\":$option}"
+        let create = TestLiveness.RunDedicated[JsonElement](() -> CreateAsync(connection, body).GetAwaiter().GetResult())
+        try {
+            let staged = await host.Constructing.Task.WaitAsync(watchdog)
+            Assert.NotNull(engine.SessionStateRoot)
+            Assert.Equal(enabled, staged.LocalContext != nil)
+        } finally {
+            host.Release.TrySetResult()
+        }
+        let descriptor = await create.WaitAsync(watchdog)
+        Assert.Equal(enabled, descriptor.TryGetProperty("sessionStatePath", out _))
+        Assert.Equal(enabled, descriptor.TryGetProperty("conventions", out _))
     }
 
     private async func CreateAsync(connection ConnectionScope, body string) Task[JsonElement] {
@@ -454,7 +567,8 @@ public class SessionKernelTests {
         Assert.Same(projection, core.ReadConversation())
     }
 
-    private sealed class GatedConstructionHost(fail bool, afterRelease Action[SessionScope]? = nil)
+    private sealed class GatedConstructionHost(fail bool, afterRelease Action[SessionScope]? = nil,
+                                               afterOpen Action[SessionScope]? = nil)
         : SessionHost, IHostProtocolEngine, IDisposable {
         internal let Constructing TaskCompletionSource[SessionScope] =
             TaskCompletionSource[SessionScope](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -464,8 +578,11 @@ public class SessionKernelTests {
         public func Dispose() { Release.TrySetResult() }
 
         internal override func CreateSession(connection ConnectionScope, settings SessionCreatePlan,
-                                             operation SessionConstructionOperation, token CancellationToken) SessionScope ->
-            SessionCreate.Construct(connection, settings, operation, token)
+                                             operation SessionConstructionOperation, token CancellationToken) SessionScope {
+            let session = SessionCreate.Construct(connection, settings, operation, token)
+            afterOpen?.Invoke(session)
+            return session
+        }
 
         internal override func PrepareSessionRoute(session SessionScope) {
             if !Constructing.TrySetResult(session) { return }

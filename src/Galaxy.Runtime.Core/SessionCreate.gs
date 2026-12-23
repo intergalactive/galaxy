@@ -204,7 +204,8 @@ internal shared class SessionCreate {
     internal func Construct(connection ConnectionScope, settings SessionCreatePlan, operation SessionConstructionOperation,
                             token CancellationToken) SessionScope {
         let engine = connection.Engine
-        let local = if let root = engine.SessionStateRoot {
+        let stateRoot = if settings.InfiniteSessions { engine.SessionStateRoot } else { nil }
+        let local = if let root = stateRoot {
             LocalSessionContext(Path.Combine(root, settings.Id), if OperatingSystem.IsWindows() {
                 SessionPathStyle.Windows
             } else { SessionPathStyle.Posix })

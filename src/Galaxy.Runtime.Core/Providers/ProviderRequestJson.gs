@@ -1,12 +1,13 @@
 package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Base.Protocol
+import Galaxy.Runtime.Core.Events
 import System
 import System.Buffers
 import System.Globalization
 import System.Text
 import System.Text.Json
-import System.Text.Json.Nodes
+import System.Collections.Generic
 
 internal class ProviderRequestJson {
     shared {
@@ -45,29 +46,39 @@ internal class ProviderRequestJson {
             writer.WriteEndArray()
         }
 
-        internal func FinishOptions(body JsonObject, tools JsonElement?) JsonElement {
-            let raw = tools?.GetRawText()
-            if raw == nil { return JsonElement.Parse(body.ToJsonString()) }
+        // Rewrites top-level members of a request object. Untouched members are copied as raw
+        // text, so deep or opaque values never pass through a depth-limited or decoding parser.
+        // A nil replacement removes the member; replacements for absent members are appended.
+        internal func RewriteMembers(wire JsonElement, replacements []KeyValuePair[string, string?]) JsonElement {
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer)
             writer.WriteStartObject()
-            var emittedTools = false
-            for property in body {
-                writer.WritePropertyName(property.Key)
-                let value JsonNode? = property.Value
-                if property.Key == "tools" {
-                    writer.WriteRawValue(raw, skipInputValidation: true)
-                    emittedTools = true
-                } else if value != nil { value.WriteTo(writer) }
-                else { writer.WriteNullValue() }
+            let written = HashSet[string](StringComparer.Ordinal)
+            if wire.ValueKind == JsonValueKind.Object {
+                for property in wire.EnumerateObject() {
+                    var replaced = false
+                    for replacement in replacements {
+                        if !property.NameEquals(replacement.Key) { continue }
+                        replaced = true
+                        if written.Add(replacement.Key) && replacement.Value != nil {
+                            writer.WritePropertyName(replacement.Key)
+                            writer.WriteRawValue(replacement.Value!!, skipInputValidation: true)
+                        }
+                        break
+                    }
+                    if replaced { continue }
+                    writer.WritePropertyName(property.Name)
+                    writer.WriteRawValue(property.Value.GetRawText(), skipInputValidation: true)
+                }
             }
-            if !emittedTools {
-                writer.WritePropertyName("tools")
-                writer.WriteRawValue(raw, skipInputValidation: true)
+            for replacement in replacements {
+                if replacement.Value == nil || !written.Add(replacement.Key) { continue }
+                writer.WritePropertyName(replacement.Key)
+                writer.WriteRawValue(replacement.Value!!, skipInputValidation: true)
             }
             writer.WriteEndObject()
             writer.Flush()
-            return JsonElement.Parse(buffer.WrittenSpan)
+            return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
         }
 
         private func WriteToolTokens(writer Utf8JsonWriter, value JsonElement) {

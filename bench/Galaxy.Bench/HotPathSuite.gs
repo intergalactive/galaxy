@@ -13,12 +13,13 @@ public class HotPathSuite {
         private let Allowed HashSet[string] = HashSet[string](StringComparer.Ordinal){
             RedactionId, SharedPrefixId,
             "steady_state_turn", "request_build", "event_log_read", "session_event_log_load",
-            "resume_hydrate", "resume_orphan_scan", "diff", "image_stage",
+            "resume_hydrate", "resume_orphan_scan", DiffWorkload.Id, "image_stage",
             "oversized_request_recovery", "hook_start_retained_projection", "post_tool_use_result_ownership"
         }
     }
 
     private let cases Dictionary[string, Action] = Dictionary[string, Action](StringComparer.Ordinal)
+    private var measureDiffDetails bool
 
     public func Register(id string, benchmark Action) {
         if !HotPathSuite.Allowed.Contains(id) {
@@ -35,6 +36,7 @@ public class HotPathSuite {
             let _ = filter.Register(value)
             let _ = input.AppendLine("info: processed $value")
         }
+
         let size = 1024 * 1024
         while input.Length < size {
             let _ = input.Append("info: finished rendering project metadata; no changes detected.\n")
@@ -49,6 +51,12 @@ public class HotPathSuite {
             }
         })
         RegisterSharedPrefix()
+    }
+
+    internal func RegisterDiff() {
+        let workload = DiffWorkload()
+        Register(DiffWorkload.Id, workload.Run)
+        measureDiffDetails = true
     }
 
     private func RegisterSharedPrefix() {
@@ -80,12 +88,23 @@ public class HotPathSuite {
                 benchmark()
             }
             let samples = [options.N]float64
+            let allocated = measureDiffDetails && item.Key == DiffWorkload.Id ? [options.N]float64 : nil
             for i in 0 ... options.N {
+                let bytes = allocated != nil ? GC.GetAllocatedBytesForCurrentThread() : 0L
                 let start = Stopwatch.GetTimestamp()
                 benchmark()
                 samples[i] = Stopwatch.GetElapsedTime(start).TotalMilliseconds
+                if let memory = allocated {
+                    memory[i] = float64(GC.GetAllocatedBytesForCurrentThread() - bytes)
+                }
             }
             results.Add(item.Key, samples)
+            if let memory = allocated {
+                results.Add(DiffWorkload.AllocatedId, memory)
+            }
+        }
+        if measureDiffDetails {
+            results.Add(DiffWorkload.ColdId, DiffWorkload.MeasureCold(options))
         }
         return results
     }

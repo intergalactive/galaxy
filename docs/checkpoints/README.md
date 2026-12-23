@@ -19,9 +19,10 @@ for selected legs among `linux-x64`, `osx-arm64`, and `win-x64`, and passing
 PRs can satisfy `gate` but are not full phase-exit evidence. See
 [ADR-0114](../adr/0114-pr-rid-selection.md) for selection and overrides.
 
-For a retry, choose **Re-run all jobs** (`gh run rerun <run-id>`). The gate
-requires every expected product RID to have succeeded in the current run
-attempt. Artifacts alone and previous job conclusions cannot satisfy this check.
+To retry failures without repeating successful jobs, choose **Re-run failed
+jobs** (`gh run rerun <run-id> --failed`). The gate accepts successful job
+conclusions inherited from earlier attempts of the same workflow run and
+commit SHA. Artifacts alone do not satisfy the job conclusion check.
 
 Adding or removing `schema-break-ok` runs the isolated schema recheck and
 also triggers **CI**. The compatibility gate reads the current PR labels

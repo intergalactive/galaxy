@@ -36,11 +36,13 @@ platform behavior delays feedback and spends runner minutes unnecessarily.
   policy. This decision does not enable a merge queue or add a scheduled trigger.
 - Keep `gate` always on and required. The reusable product job checks its
   selection before allocating a runner. The gate checks a successful Actions
-  job conclusion in the current attempt and passing P02 evidence separately
-  for every expected RID. It also checks P01
-  evidence from the selected intersection of `linux-x64`, `osx-arm64`,
-  and `win-x64`. OS coverage remains strict for every selected OS family;
-  a reduced run alone may defer tests eligible only on an absent family.
+  job conclusion and separately checks passing P02 evidence for every expected
+  RID. **Re-run failed jobs** may inherit successful jobs from an earlier
+  attempt of the same workflow run and commit SHA. The gate accepts those
+  successes by design to avoid rerunning checks that already passed. It also
+  checks P01 evidence from the selected intersection of `linux-x64`,
+  `osx-arm64`, and `win-x64`. OS coverage remains strict for every selected OS
+  family; a reduced run alone may defer tests eligible only on an absent family.
 
 ## Consequences
 

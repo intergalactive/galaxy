@@ -50,7 +50,7 @@ internal shared class ModelCatalogReader {
                     }
                     members.Add(cells[1])
                 }
-                case "lifecycle" when cells.Length == 6 {
+                case "lifecycle" when cells.Length == 5 {
                     AddUnique(lifecycle, cells[1], ReadLifecycle(cells))
                 }
                 case "list" when cells.Length == 3 {
@@ -79,9 +79,8 @@ internal shared class ModelCatalogReader {
             RequireRow(rows, target)
             if alias.Length == 0 || rows.ContainsKey(alias) { throw InvalidDataException("Invalid model alias: $alias") }
         }
-        for id, item in lifecycle {
+        for id in lifecycle.Keys {
             RequireRow(rows, id)
-            if let target = item.RedirectTo { RequireRow(rows, target) }
         }
         for name in Enum.GetValues[CatalogList]() {
             if !lists.TryGetValue(name, out let members) || members.Distinct().Count() != members.Length {
@@ -152,6 +151,7 @@ internal shared class ModelCatalogReader {
 
     private func ReadLifecycle(cells []string) CatalogLifecycle {
         let status = switch cells[2] {
+            case "active": CatalogLifecycleStatus.Active
             case "retired": CatalogLifecycleStatus.Retired
             case "deprecated": CatalogLifecycleStatus.Deprecated
             case "limited-availability": CatalogLifecycleStatus.LimitedAvailability
@@ -162,7 +162,7 @@ internal shared class ModelCatalogReader {
         if let latest = end {
             if start == nil || start > latest { throw InvalidDataException("Invalid lifecycle date range: ${cells[1]}") }
         }
-        return CatalogLifecycle(status, start, end, if cells[5] == "-" { nil } else { cells[5] })
+        return CatalogLifecycle(status, start, end)
     }
 
     private func ReadDate(value string) DateOnly? ->

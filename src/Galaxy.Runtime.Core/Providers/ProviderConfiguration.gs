@@ -31,6 +31,7 @@ internal sealed class ProviderConfiguration : IDisposable {
     private let registration CredentialRegistration
     private let modelFamily string?
     private let modelCapabilities JsonElement
+    private let catalogLimits ModelCatalogLimits
     private let policyFlags SessionFeatureFlags?
     private let warnRequest Action[string]
     private var disposed int32
@@ -56,12 +57,21 @@ internal sealed class ProviderConfiguration : IDisposable {
         modelCapabilities = if config.ModelCapabilities.ValueKind == JsonValueKind.Undefined {
             default(JsonElement)
         } else { config.ModelCapabilities.Clone() }
+        catalogLimits = ModelCatalogLimits(config.MaxContextWindowTokens, config.MaxPromptTokens, config.MaxOutputTokens)
         this.policyFlags = policyFlags
         this.warnRequest = warnRequest
     }
 
     internal func PlanModel(selectionId string, behaviorId string, sessionModelId string) ModelIdentity ->
         ModelIdentity(selectionId, behaviorId, ProviderPlanning.WireModel(sessionModelId, DeclaredModelId, wireModel))
+
+    internal func CatalogModel(providerId string, nativeId string, ordering int32, named bool) CataloguedProviderModel {
+        let selectionId = if named { providerId + "/" + nativeId } else { nativeId }
+        let behaviorId = ModelCatalog.BuiltIn.ConfiguredBehaviorId(nativeId, DeclaredModelId, Type)
+        let identity = PlanModel(selectionId, behaviorId, nativeId)
+        return ModelCatalogSynthesis.Create(identity, nativeId, providerId, ordering, Type, HostedVendor, Origin,
+            limits: catalogLimits, declaredCapabilities: modelCapabilities, modelFamily: modelFamily)
+    }
 
     internal func ResolvePolicy(behaviorId string, toolConfigOverrides ImmutableDictionary[string, JsonElement]?) ResolvedModelPolicy ->
         ModelPolicyCatalog.BuiltIn.Resolve(behaviorId, Type, HostedVendor, modelFamily, flags: policyFlags?.Snapshot(),

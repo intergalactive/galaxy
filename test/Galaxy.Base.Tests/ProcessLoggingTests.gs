@@ -413,20 +413,23 @@ public class ProcessLoggingTests {
         let clock = ManualTimeProvider(DateTimeOffset.UnixEpoch.AddDays(20))
         let logDir = dir.ChildPath("custom")
         let _ = Directory.CreateDirectory(logDir)
-        let oldDead = Seed(logDir, "process-1000-4321.log", clock.GetUtcNow().AddDays(-9))
-        let recentLive = Seed(logDir, "process-1001-1234.log", clock.GetUtcNow().AddMinutes(-30))
-        let protectedSidecar = Seed(logDir, "process-1001-1234-ext-vendor.example.log", clock.GetUtcNow().AddDays(-9))
-        let liveOrphan = Seed(logDir, "process-1002-1234-ext-live.log", clock.GetUtcNow().AddMinutes(-40))
-        let staleOrphan = Seed(logDir, "process-1002-1234-ext-stale.log", clock.GetUtcNow().AddHours(-2))
-        let deadOrphan = Seed(logDir, "process-1003-4321-ext-dead.log", clock.GetUtcNow().AddMinutes(-40))
-        let archive = Seed(logDir, "process-1001-1234.1.log", clock.GetUtcNow().AddMinutes(-31))
+        let currentPid = Environment.ProcessId
+        let livePid = currentPid == 1234 ? 1235 : 1234
+        let deadPid = currentPid == 4321 ? 4322 : 4321
+        let oldDead = Seed(logDir, "process-1000-$deadPid.log", clock.GetUtcNow().AddDays(-9))
+        let recentLive = Seed(logDir, "process-1001-$livePid.log", clock.GetUtcNow().AddMinutes(-30))
+        let protectedSidecar = Seed(logDir, "process-1001-$livePid-ext-vendor.example.log", clock.GetUtcNow().AddDays(-9))
+        let liveOrphan = Seed(logDir, "process-1002-$livePid-ext-live.log", clock.GetUtcNow().AddMinutes(-40))
+        let staleOrphan = Seed(logDir, "process-1002-$livePid-ext-stale.log", clock.GetUtcNow().AddHours(-2))
+        let deadOrphan = Seed(logDir, "process-1003-$deadPid-ext-dead.log", clock.GetUtcNow().AddMinutes(-40))
+        let archive = Seed(logDir, "process-1001-$livePid.1.log", clock.GetUtcNow().AddMinutes(-31))
         let untouched = Seed(logDir, "keep-me.log", clock.GetUtcNow().AddDays(-15))
         for var i = 0; i < 50; i++ {
-            let _ = Seed(logDir, "process-${2000 + i}-4321.log", clock.GetUtcNow().AddMinutes(-20))
+            let _ = Seed(logDir, "process-${2000 + i}-$deadPid.log", clock.GetUtcNow().AddMinutes(-20))
         }
         let logger = NewProcess().Logging
         Assert.True(logger.TryConfigureFile(dir.Path, logDir, false, LogEnv("1", inherited: "/etc/passwd"), clock,
-            out let file, (pid int32) -> pid == 1234 || pid == Environment.ProcessId))
+            out let file, (pid int32) -> pid == livePid || pid == currentPid))
         Assert.Equal(logDir, Path.GetDirectoryName(file.ActivePath))
         Assert.StartsWith("process-${clock.GetUtcNow().ToUnixTimeMilliseconds()}-", Path.GetFileName(file.ActivePath))
         Finish(file.RetentionCompletion)

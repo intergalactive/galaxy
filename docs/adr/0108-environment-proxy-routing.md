@@ -13,7 +13,8 @@ P03.68 implements environment routing and unchallenged proxy authentication
 
 - Admit a request before selecting its route. Offline and loopback requests
   never use proxies. For other requests, match `NO_PROXY` against the URL host
-  and effective port without resolution. CIDR rules apply only to IP literals.
+  and effective port without resolution. CIDR rules apply only to IP literals,
+  preserving IPv4-mapped IPv6 literals while matching their IPv4 equivalents.
 - Prefer the scheme's proxy variable, then the other HTTP(S) variable.
   Nonblank lowercase variables win; a missing scheme means `http://`.
   Ignore `ALL_PROXY`. `GALAXY_SYSTEM_PROXY=0` or `false` disables discovery, not
@@ -29,7 +30,9 @@ P03.68 implements environment routing and unchallenged proxy authentication
   for redaction, and put the header only on the proxy-facing HTTP request or
   the handler-generated CONNECT request. Do not send it inside the tunnel,
   accept it from callers, or give the handler credentials for challenge retry.
-  Partition pooled clients by route and authorization.
+  Partition pooled clients by route and authorization. Give each authenticated
+  tunnel attempt its own handler so a failed CONNECT cannot leave a reusable
+  proxy connection for the next attempt.
 - Launch with `environment` by default; reject `ambient` before startup side
   effects. The CLI has no runtime launch path yet; its launcher uses the
   environment policy until ambient support lands.

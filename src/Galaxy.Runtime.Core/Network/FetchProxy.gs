@@ -4,6 +4,7 @@ import Galaxy.Base.Configuration
 import System
 import System.Collections.Generic
 import System.Net
+import System.Net.Sockets
 import System.Threading
 import System.Threading.Tasks
 
@@ -87,8 +88,9 @@ internal shared class FetchProxy {
 
     private func MatchesNoProxy(target Uri, rules string?) bool {
         if rules == nil { return false }
-        let host = NetworkAdmission.Normalize(target.IdnHost)
-        let address = if IPAddress.TryParse(host, out let parsed) { parsed } else { nil }
+        let literal = target.IdnHost
+        let host = NetworkAdmission.Normalize(literal)
+        let address = if IPAddress.TryParse(literal.Trim('[', ']').TrimEnd('.'), out let parsed) { parsed } else { nil }
         for raw in rules.Split(',') {
             var rule = raw.Trim()
             if rule == "*" { return true }
@@ -98,7 +100,7 @@ internal shared class FetchProxy {
                 if address != nil {
                     let prefix = rule.Substring(0, slash)
                     let network = prefix.Trim('[', ']') + rule.Substring(slash)
-                    if IPNetwork.TryParse(network, out let cidr) && cidr.Contains(address) { return true }
+                    if IPNetwork.TryParse(network, out let cidr) && ContainsAddress(cidr, address) { return true }
                 }
                 continue
             }
@@ -111,4 +113,10 @@ internal shared class FetchProxy {
         }
         return false
     }
+
+    private func ContainsAddress(cidr IPNetwork, address IPAddress) bool ->
+        cidr.Contains(address) ||
+        (address.IsIPv4MappedToIPv6 && cidr.Contains(address.MapToIPv4())) ||
+        (address.AddressFamily == AddressFamily.InterNetwork && cidr.BaseAddress.IsIPv4MappedToIPv6 &&
+            cidr.Contains(address.MapToIPv6()))
 }

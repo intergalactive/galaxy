@@ -248,7 +248,9 @@ public class ProviderConfigurationTests {
             ApiKey: canary, BearerToken: token, ModelId: canary, Headers: headers
         }, RpcJsonContext.Default.ProviderConfig)
         let options = JsonElement.Parse("{\"model\":\"canary-model\",\"provider\":$configuredProvider}")
-        await using let session = engine.OpenSession(CancellationToken.None, settingsOptions: options, sessionOptions: options)
+        // Startup publication can hold the session gate and cause the host log sink to drop warnings.
+        await using let session = engine.OpenSession(CancellationToken.None, settingsOptions: options,
+            sessionOptions: options, suppressStart: true)
         let provider = session.Providers.Resolve(ProviderKey("openai", ProviderKind.OpenAi)).Configuration
         let header = Assert.Single(provider.BuildHeaders(Uri(provider.BaseUrl), Array.Empty[FetchHeader]()),
             field -> field.Name == "Authorization")

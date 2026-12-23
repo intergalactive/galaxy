@@ -59,6 +59,36 @@ Tracked in [intergalactive/galaxy#271](https://github.com/intergalactive/galaxy/
   `Expected a JSON object`. Large whole numbers use an integer significand with
   exponent notation to bound expansion.
 
+## Decision update — 2026-12-23 (UTC)
+
+[The owner decision](https://github.com/intergalactive/galaxy/issues/271)
+confirms the defaults above, with these clarifications:
+
+- Google and Google Vertex **never** exchange thought signatures, even if a
+  provider would accept them. Whether the Gemini API accepts a replay after
+  Galaxy drops thought steps is a separate question ([#339](https://github.com/intergalactive/galaxy/issues/339)).
+- The ID limits and first-in, first-out pairing apply to outgoing direct calls.
+  Remapping leaves orphan results unchanged; history repair drops them.
+- The sanitizers use explicit provider allow-lists. They remove unlisted
+  keywords only at schema nodes. This replaces the earlier rejection of
+  `$dynamicRef` and `$dynamicAnchor` with omission. Names in schema maps and
+  literal values such as `const` and `examples` are not filtered. A dangling
+  local `$ref` still fails. Opaque schema strings and object keys are copied
+  without decoding, including during request serialization.
+  Responses uses the first explicit description among emitted definitions.
+  A skipped deferred definition cannot supply a description. The default
+  applies only when none of the emitted definitions supplies one.
+- Repair makes only the two allowed text edits: close open objects and
+  arrays, and remove trailing commas. An unclosed object can be closed;
+  an unterminated string cannot. SX-013 keeps the original text and
+  diagnostic, including when a repair candidate fails decoding. For `[1,2]`,
+  the diagnostic is exactly `Expected a JSON object`.
+- Keep numeric text unless a fraction or exponent represents a whole value.
+  Write that value as plain digits through 1,024 trailing zeros, then use an
+  integer significand and exponent. No binary floating-point conversion is
+  involved: `32768.0` becomes `32768`, `1.5e3` becomes `1500`, and `1.5e2000`
+  becomes `15e1999`; `0.1` and `12345678901234567890` remain unchanged.
+
 ## Consequences
 
 Provider converters can share these policies without changing stored history.

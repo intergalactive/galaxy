@@ -32,31 +32,28 @@ internal class ToolArguments {
                 let raw = function.Arguments
                 var error = "Expected a JSON object"
                 try {
-                    var value JsonElement
-                    var repaired = false
                     try {
-                        value = JsonElement.Parse(raw)
+                        let value = JsonElement.Parse(raw)
+                        if value.ValueKind == JsonValueKind.Object {
+                            ValidateStrings(value)
+                            return CheckedToolCall(ToolArgumentStatus.Ready, call)
+                        }
                     } catch (exception JsonException) {
-                        error = exception.Message.TrimEnd('.')
-                        value = TryRepair(raw) ?? JsonElement()
-                        repaired = true
-                    }
-                    if value.ValueKind == JsonValueKind.Object {
-                        ValidateStrings(value)
-                        if repaired {
-                            let arguments = Encoding.UTF8.GetString(ProviderRequestJson.Serialize(value))
+                        error = exception.Message
+                        if let arguments = TryRepair(raw) {
                             return CheckedToolCall(ToolArgumentStatus.Repaired, call with {
                                 Input = FunctionInput(function.Name, arguments)
                             })
                         }
-                        return CheckedToolCall(ToolArgumentStatus.Ready, call)
                     }
                 } catch (exception InvalidOperationException) {
-                    error = exception.Message.TrimEnd('.')
+                    error = exception.Message
+                } catch (exception ArgumentException) when (exception.InnerException is EncoderFallbackException) {
+                    error = exception.Message
                 }
                 let message = if wire == ClientKind.Anthropic {
                     InterfaceStrings.Format("SX-013", []StringSlot{StringSlot("parse error", error), StringSlot("raw json", raw)})
-                } else { "Tool call failed: ${error}." }
+                } else { "Tool call failed: ${error.TrimEnd('.')}." }
                 return Fail(call with { Input = FunctionInput(function.Name, "{}") }, message)
             }
             return CheckedToolCall(ToolArgumentStatus.Ready, call)
@@ -82,11 +79,14 @@ internal class ToolArguments {
             }
         }
 
-        private func TryRepair(raw string) JsonElement? {
+        private func TryRepair(raw string) string? {
             let closes = Stack[char]()
+            let commas = List[int32]()
+            var comma = -1
             var inString = false
             var escaped = false
-            for c in raw {
+            for i in 0 ... raw.Length {
+                let c = raw[i]
                 if inString {
                     if escaped { escaped = false }
                     else if c == '\\' { escaped = true }
@@ -98,18 +98,37 @@ internal class ToolArguments {
                         case '[': closes.Push(']')
                         case '}' or ']': {
                             if closes.Count == 0 || closes.Pop() != c { return nil }
+                            if comma >= 0 { commas.Add(comma) }
                         }
                     }
                     if closes.Count > 64 { return nil }
+                    if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
+                        comma = if c == ',' { i } else { -1 }
+                    }
                 }
             }
             if inString { return nil }
+            if closes.Count != 0 && comma >= 0 { commas.Add(comma) }
+            if closes.Count == 0 && commas.Count == 0 { return nil }
             let candidate = StringBuilder(raw)
             for c in closes { let _ = candidate.Append(c) }
+            let text = candidate.ToString()
             try {
-                let value = JsonElement.Parse(candidate.ToString(), JsonDocumentOptions{AllowTrailingCommas: true})
-                return if value.ValueKind == JsonValueKind.Object { value } else { nil }
-            } catch (JsonException) {
+                // Validate before deleting commas so missing values (such as [,]) are never repaired.
+                let value = JsonElement.Parse(text, JsonDocumentOptions{AllowTrailingCommas: true})
+                if value.ValueKind != JsonValueKind.Object { return nil }
+                ValidateStrings(value)
+                if commas.Count == 0 { return text }
+                let repaired = StringBuilder(text.Length - commas.Count)
+                var start = 0
+                for index in commas {
+                    let _ = repaired.Append(text, start, index - start)
+                    start = index + 1
+                }
+                let _ = repaired.Append(text, start, text.Length - start)
+                return repaired.ToString()
+            } catch (exception Exception) when (exception is JsonException or InvalidOperationException ||
+                (exception is ArgumentException && exception.InnerException is EncoderFallbackException)) {
                 return nil
             }
         }

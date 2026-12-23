@@ -324,24 +324,31 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         using let work = EnterWork()
         using let lockOwner = LockOwnerScope.Enter()
         using let pin = Routes.Lifecycle.PinSession(id)
-        using let lifecycle = if pin.Locks.Lifecycle.IsWriteLockHeldByCurrentFlow { nil } else {
-            pin.Locks.Lifecycle.TryAcquireWrite("construct session") ??
-                throw InvalidOperationException("The session id already has a lifecycle operation.")
+        if pin.Locks.Lifecycle.IsWriteLockHeldByCurrentFlow {
+            throw InvalidOperationException("Cannot construct a session inside its lifecycle operation.")
         }
+        using let lifecycle = pin.Locks.Lifecycle.TryAcquireWrite("construct session") ??
+            throw InvalidOperationException("The session id already has a lifecycle operation.")
         var session SessionScope? = nil
         try {
-            lock SessionGate {
-                RequireSessionConstructionLocked(owner, caller)
-                Routes.RequireAvailable(id, native)
-                session = SessionScope(this, flags, caller, mirroredState, localContext, id, native, disposeResource,
-                    resolved, repo, loop, plan, providerModel)
-                plan = nil
-                session.Route = Routes.Reserve(session, startedAt, routeMetadata ?? SessionRouteMetadata(), cwd, providerModel,
-                    creatingClientName)
+            {
+                var preparation AdmissionLease
+                lock SessionGate {
+                    RequireSessionConstructionLocked(owner, caller)
+                    Routes.RequireAvailable(id, native)
+                    session = SessionScope(this, flags, caller, mirroredState, localContext, id, native, disposeResource,
+                        resolved, repo, loop, plan, providerModel)
+                    plan = nil
+                    let route = Routes.Reserve(session, startedAt, routeMetadata ?? SessionRouteMetadata(), cwd, providerModel,
+                        creatingClientName)
+                    session.Route = route
+                    preparation = route.Lifetime.TryAdmit()!!
+                }
+                // This lease protects host setup from teardown without making the route admissible.
+                using let preparing = preparation
+                Process.SessionHost.PrepareSessionRoute(session!!)
             }
-            // Host setup has no route admission and must not keep lookups behind the transaction gate.
             let staged = session!!
-            Process.SessionHost.PrepareSessionRoute(staged)
             lock SessionGate {
                 RequireSessionConstructionLocked(owner, caller)
                 if staged.IsClosing || staged.Tasks.IsShuttingDown { throw ObjectDisposedException("SessionScope") }

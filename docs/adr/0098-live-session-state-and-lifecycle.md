@@ -19,10 +19,12 @@ run admission ([ADR-0085](0085-turn-loop-and-cancellation.md)).
   declare their owner and intended durability in code. These declarations do
   not write state to disk. The conversation group uses the event core's
   existing projection; the queue and turn group uses the existing turn driver.
-- Construction reserves both IDs under the lifecycle lock. Public and native
+- Construction takes its own lifecycle write guard and rejects calls that
+  already own that guard. It reserves both IDs before host preparation. Public and native
   lookup and request/event admission ignore the reservation. Host preparation
-  runs outside the registry transaction gate so another lookup can return
-  immediately. Commit stages `session.start` (unless suppressed) without
+  runs outside the registry transaction gate under a private lifetime lease
+  that keeps resources alive during shutdown. The lease is released before
+  activation or rollback. Commit stages `session.start` (unless suppressed) without
   exposing it to history, listeners, or either event feed. After activation,
   commit updates history, calls listeners, and offers the start to broadcast
   subscribers before releasing the transaction gate. It releases the recorded
@@ -34,7 +36,8 @@ run admission ([ADR-0085](0085-turn-loop-and-cancellation.md)).
   requires the matching registry key and generation. Rollback drains staged
   owned work without holding the construction lifecycle guard. It disposes
   providers and releases both IDs only after that drain, and completes
-  before returning the construction error. Disposal waits for admitted work,
+  before returning the construction error. The final drain starts on the
+  default scheduler, independent of the caller's context. Disposal waits for admitted work,
   publication, and state readers to drain. It waits for the session write
   guard outside the transaction gate.
 - A typed service key represents an optional contribution. Looking it up

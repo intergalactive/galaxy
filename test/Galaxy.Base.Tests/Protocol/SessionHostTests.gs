@@ -110,7 +110,7 @@ public class SessionHostTests {
         } else {
             Assert.Equal(RequestErrorCode.InvalidParams, error.Error.Code)
         }
-        Assert.Empty(core.Tail(1))
+        Assert.Equal("session.start", Assert.Single(core.Tail(2)).Type)
         Assert.Empty(core.TailEphemeral())
     }
 
@@ -123,7 +123,7 @@ public class SessionHostTests {
             "extension"))
         let core = session.Route!!.Events
         let record = Assert.Single(core.TailEphemeral())
-        Assert.Empty(core.Tail(1))
+        Assert.Equal("session.start", Assert.Single(core.Tail(2)).Type)
         Assert.Equal("session.custom_notification", record.Type)
         Assert.Equal(record.Id, result.Value.GetProperty("id").GetString())
     }

@@ -182,11 +182,11 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         return nil
     }
 
-    internal func AbortUnpublished(constructionGuard WriteLockGuard?) {
+    internal func AbortUnpublished(constructionGuard WriteLockGuard) {
         var start bool
         lock Engine.SessionGate { start = TryClaimCloseLocked() }
         // The closing reservation protects both IDs while staged work uses the lifecycle lock.
-        constructionGuard?.Dispose()
+        constructionGuard.Dispose()
         if start { StartClose() }
         CloseCompletion.GetAwaiter().GetResult()
     }
@@ -291,7 +291,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             }
         } finally {
             using let independent = LockOwnerScope.ResetForIndependentWork()
-            drained.SetResult(FinishCloseAsync(Route, completion))
+            // A synchronous rollback may be blocking the caller's synchronization context.
+            drained.SetResult(Task.Run(() -> FinishCloseAsync(Route, completion)))
         }
     }
 

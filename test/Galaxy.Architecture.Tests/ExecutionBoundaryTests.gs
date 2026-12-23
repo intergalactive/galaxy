@@ -81,23 +81,23 @@ public class ExecutionBoundaryTests {
             case "Galaxy.Base.IO.AtomicFileWriter" or "Galaxy.Base.IO.AtomicFileRead" or "Galaxy.Base.IO.AdvisoryFileLock": true
             default: false
         }
+    }
 
-        private func IsNativeBoundary(entry string) bool ->
-            entry is "posix_spawn" or "posix_spawnp" or "fork" or "execve" or "execvp" or "CreateProcessW" or
-                "CreateProcessA" or "CreateFileW" or "CreateFileA" or "NtCreateFile" or "open" or "openat" or
-                "fopen" or "opendir" or "realpath" or "readlink"
+    private func IsNativeBoundary(entry string) bool ->
+        entry is "posix_spawn" or "posix_spawnp" or "fork" or "execve" or "execvp" or "CreateProcessW" or
+            "CreateProcessA" or "CreateFileW" or "CreateFileA" or "NtCreateFile" or "open" or "openat" or
+            "fopen" or "opendir" or "realpath" or "readlink"
 
-        private func AllowedNative(assembly string, owner string, entry string) bool {
-            if assembly != "Galaxy.Base" { return false }
-            return switch owner {
-                case "Galaxy.Base.Processes.UnixSpawnNative": entry == "posix_spawnp"
-                case "Galaxy.Base.Processes.WindowsNative": entry is "CreateProcessW" or "CreateFileW"
-                case "Galaxy.Base.IO.AtomicFileWriter": entry == "realpath"
-                case "Galaxy.Base.IO.UnixAtomicFile" or "Galaxy.Base.IO.UnixFilePermissions": entry is "open" or "openat"
-                case "Galaxy.Base.IO.ProcessLogDirectory": entry == "openat"
-                case "Galaxy.Base.IO.WindowsAtomicFile": entry is "CreateFileW" or "NtCreateFile"
-                default: false
-            }
+    private func AllowedNative(assembly string, owner string, entry string) bool {
+        if assembly != "Galaxy.Base" { return false }
+        return switch owner {
+            case "Galaxy.Base.Processes.UnixSpawnNative": entry == "posix_spawnp"
+            case "Galaxy.Base.Processes.WindowsNative": entry is "CreateProcessW" or "CreateFileW"
+            case "Galaxy.Base.IO.AtomicFileWriter": entry == "realpath"
+            case "Galaxy.Base.IO.UnixAtomicFile" or "Galaxy.Base.IO.UnixFilePermissions": entry is "open" or "openat"
+            case "Galaxy.Base.IO.ProcessLogDirectory": entry == "openat"
+            case "Galaxy.Base.IO.WindowsAtomicFile": entry is "CreateFileW" or "NtCreateFile"
+            default: false
         }
     }
 

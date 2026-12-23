@@ -136,19 +136,21 @@ public shared class WorkflowMatrixValidator {
             return errors.ToArray()
         }
 
-        // Follow only the fixed local spike job. The entire row must reach the
+        // Follow only fixed local target jobs. The entire row must reach the
         // callee unchanged, where the runner and Docker image are consumed.
         var execution = parsed
         var executionLabel = "$sourceName: job '$expectedJobName'"
-        if expectedJobName == "spike" && parsed.Uses != nil {
-            if parsed.Uses != "./.github/workflows/spike-target.yml" {
-                errors.Add("$sourceName: job 'spike' must use './.github/workflows/spike-target.yml'.")
+        if (expectedJobName == "spike" || expectedJobName == "build-and-test") && parsed.Uses != nil {
+            let targetFile = if expectedJobName == "spike" { "spike-target.yml" } else { "ci-target.yml" }
+            let expectedUses = "./.github/workflows/$targetFile"
+            if parsed.Uses != expectedUses {
+                errors.Add("$executionLabel must use '$expectedUses'.")
                 return errors.ToArray()
             }
             if parsed.TargetInput != "$" + "{{ toJSON(matrix) }}" {
-                errors.Add("$sourceName: job 'spike' must pass toJSON(matrix) as its target input.")
+                errors.Add("$executionLabel must pass toJSON(matrix) as its target input.")
             }
-            let targetPath = Path.Combine(Path.GetDirectoryName(sourceName) ?? "", "spike-target.yml")
+            let targetPath = Path.Combine(Path.GetDirectoryName(sourceName) ?? "", targetFile)
             if !File.Exists(targetPath) {
                 errors.Add("$sourceName: missing called workflow '$targetPath'.")
                 return errors.ToArray()

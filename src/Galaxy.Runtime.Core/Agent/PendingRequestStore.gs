@@ -9,7 +9,7 @@ import System.Text.Json
 import System.Threading.Tasks
 
 internal data class PendingRequestKind(Name string, RequestedEvent string, CompletedEvent string,
-                                       AnswerMethod string, ValidateAnswer Func[JsonElement, bool])
+                                       AnswerMethod string, PrepareAnswer Func[JsonElement, JsonElement?])
 internal data class PendingRequestResponder(ConnectionId uint32, ResponderId string? = nil)
 internal data class PendingRequestEvent(Type string, Data JsonElement)
 internal data class PendingRequestPlan(RequestId Guid, Reused bool, Event PendingRequestEvent)
@@ -108,12 +108,11 @@ internal sealed class PendingRequestStore : IDisposable {
             }
             state = found
         }
-        // A kind's validator never runs under the store monitor.
-        let valid = state.Kind.ValidateAnswer(answer)
-        let snapshot = if valid { answer.Clone() } else { default(JsonElement) }
+        // A kind's validation and normalization never run under the store monitor.
+        let snapshot = state.Kind.PrepareAnswer(answer)?.Clone()
         lock gate {
             if !state.Entries.TryGetValue(id, out let node) { return PendingRequestAnswer.NotPending }
-            if !valid { return PendingRequestAnswer.Invalid }
+            if snapshot == nil { return PendingRequestAnswer.Invalid }
             FinishLocked(state, node, snapshot, nil)
             return PendingRequestAnswer.Accepted
         }
@@ -180,17 +179,21 @@ internal sealed class PendingRequestStore : IDisposable {
 
 internal shared class ExternalToolPendingRequest {
     private let route HostRequestRoute = HostRequestRouting.Get(HostRequestKind.ExternalTool)
+    private let emptyAnswer JsonElement = JsonElement.Parse("{\"result\":\"\"}")
     internal let Kind PendingRequestKind =
-        PendingRequestKind("external_tool", route.EventName, "external_tool.completed", route.Settlement, IsValidAnswer)
+        PendingRequestKind("external_tool", route.EventName, "external_tool.completed", route.Settlement, PrepareAnswer)
 
-    private func IsValidAnswer(answer JsonElement) bool {
-        if answer.ValueKind != JsonValueKind.Object { return false }
+    private func PrepareAnswer(answer JsonElement) JsonElement? {
+        if answer.ValueKind != JsonValueKind.Object { return nil }
         let hasResult = answer.TryGetProperty("result", out let result)
         let hasError = answer.TryGetProperty("error", out let error)
-        if hasResult == hasError { return false }
-        if hasError { return error.ValueKind == JsonValueKind.String && error.GetRawText().Length > 2 }
-        return result.ValueKind == JsonValueKind.String || result.ValueKind == JsonValueKind.Null ||
+        if hasResult == hasError { return nil }
+        if hasError {
+            return if error.ValueKind == JsonValueKind.String && error.GetRawText().Length > 2 { answer } else { nil }
+        }
+        if result.ValueKind == JsonValueKind.Null { return emptyAnswer }
+        return if result.ValueKind == JsonValueKind.String ||
             (result.ValueKind == JsonValueKind.Object && result.TryGetProperty("textResultForLlm", out let text) &&
-                text.ValueKind == JsonValueKind.String)
+                text.ValueKind == JsonValueKind.String) { answer } else { nil }
     }
 }

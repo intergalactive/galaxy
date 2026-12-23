@@ -39,6 +39,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private var lastActivity int64
     private let registration CancellationTokenRegistration
     private let disposeResource Func[SessionShutdownKind, CancellationToken, Task]?
+    private let closeScheduler TaskScheduler
     private let requests AdmissionGate = AdmissionGate()
     private var settlements AdmissionGate = AdmissionGate()
     private var resourceReleased bool
@@ -52,7 +53,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
                   mirroredState JsonElement, localContext LocalSessionContext?, publicId string, nativeId string,
                   disposeResource Func[SessionShutdownKind, CancellationToken, Task]?,
                   settings SettingsSnapshot, repository RepositorySettings, turnLoop TurnLoopConfig,
-                  provider ProviderConfiguration?, providerModel string?) {
+                  provider ProviderConfiguration?, providerModel string?, closeScheduler TaskScheduler?) {
         Engine = engine
         FeatureFlags = featureFlags
         Settings = settings
@@ -69,6 +70,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         ManagedSettingsMutex = OrderedMutex.CreateManagedSettingsCommitGate(engine.Clock)
         disposal = drained.Task.Unwrap()
         this.disposeResource = disposeResource
+        this.closeScheduler = closeScheduler ?? TaskScheduler.Default
         lastActivity = engine.Clock.GetTimestamp()
         Tasks = engine.CreateOwnedTaskScope()
         CallerCancellation = caller
@@ -294,7 +296,8 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         } finally {
             using let independent = LockOwnerScope.ResetForIndependentWork()
             // A synchronous rollback may be blocking the caller's synchronization context.
-            drained.SetResult(Task.Run(() -> FinishCloseAsync(Route, completion)))
+            drained.SetResult(Task.Factory.StartNew[Task](() -> FinishCloseAsync(Route, completion),
+                CancellationToken.None, TaskCreationOptions.DenyChildAttach, closeScheduler).Unwrap())
         }
     }
 

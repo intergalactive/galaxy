@@ -3,7 +3,9 @@ package Galaxy.Base.Tests.Protocol
 import Galaxy.Base.Configuration
 import Galaxy.Base.Time
 import Galaxy.Runtime.Core
+import Galaxy.Runtime.Tools
 import System
+import System.Collections.Concurrent
 import System.Collections.Generic
 import System.Text.Json
 import System.Threading
@@ -15,6 +17,20 @@ public class PendingRequestStoreTests {
     private const AnswerMethod string = "session.tools.handlePendingToolCall"
     private let payload JsonElement = JsonElement.Parse("{\"sessionId\":\"session\",\"toolName\":\"client_tool\",\"arguments\":{}}")
     private let answer JsonElement = JsonElement.Parse("{\"result\":\"first\"}")
+
+    private class CloseScheduler : TaskScheduler {
+        private let queued ConcurrentQueue[Task] = ConcurrentQueue[Task]()
+
+        protected override func QueueTask(task Task) { queued.Enqueue(task) }
+        protected override func TryExecuteTaskInline(task Task, taskWasPreviouslyQueued bool) bool -> false
+        protected override func GetScheduledTasks() IEnumerable[Task] -> queued.ToArray()
+
+        internal func RunNext() Task? {
+            if !queued.TryDequeue(out let work) { return nil }
+            let _ = TryExecuteTask(work)
+            return work
+        }
+    }
 
     @Fact
     public async func FirstValidAnswerWins() Task {
@@ -68,7 +84,9 @@ public class PendingRequestStoreTests {
         Assert.Equal(PendingRequestAnswer.Accepted, store.TryAnswer(AnswerMethod, id, JsonElement.Parse("{\"result\":null}")))
         let completion = await request.Response.WaitAsync(TestLiveness.Watchdog)
         Assert.Null(completion.CancellationReason)
-        Assert.Equal(JsonValueKind.Null, completion.Answer!!.GetProperty("result").ValueKind)
+        let result = ToolResultNormalization.Read(completion.Answer!!.GetProperty("result"))
+        Assert.Equal(ToolResultType.Success, result.ResultType)
+        Assert.Empty(result.TextResultForLlm)
         Assert.Empty(store.ListPending(External))
     }
 
@@ -93,7 +111,9 @@ public class PendingRequestStoreTests {
         let clock = ManualTimeProvider()
         let process = ProcessScope(HostScopeFixture.CreateRegistry())
         await using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
-        let session = engine.OpenSession(CancellationToken.None)
+        let scheduler = CloseScheduler()
+        let session = engine.OpenSession(CancellationToken.None, suppressStart: true, closeScheduler: scheduler)
+        let route = session.Route!!
         let request = session.PendingRequests.Open(External, "tool-call", payload)
         let waiting = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let cleanup = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -111,12 +131,20 @@ public class PendingRequestStoreTests {
             let close = session.DisposeAsync(clock).AsTask()
             let settled = await observed.Task.WaitAsync(TestLiveness.Watchdog)
             Assert.Equal("Session closed", settled.CancellationReason)
-            Assert.False(close.IsCompleted)
+            let started = Assert.IsAssignableFrom[Task[Task]](scheduler.RunNext())
+            Assert.False(started.GetAwaiter().GetResult().IsCompleted)
+            // The finalizer ran but must not retire the route before the worker exits.
+            {
+                using let probe = route.Lifetime.TryAdmit()
+                Assert.NotNull(probe)
+            }
             cleanup.SetResult()
             await close.WaitAsync(TestLiveness.Watchdog)
             await worker.Completion.WaitAsync(TestLiveness.Watchdog)
         } finally {
             cleanup.TrySetResult()
+            session.Dispose()
+            let _ = scheduler.RunNext()
         }
     }
 
@@ -159,10 +187,10 @@ public class PendingRequestStoreTests {
         using let store = PendingRequestStore()
         let validating = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
-        store.RegisterKind(PendingRequestKind("test-kind", "test.requested", "test.completed", "test.answer", (_ JsonElement) -> {
+        store.RegisterKind(PendingRequestKind("test-kind", "test.requested", "test.completed", "test.answer", (response JsonElement) -> {
             validating.SetResult()
             release.Task.WaitAsync(TestLiveness.Watchdog).GetAwaiter().GetResult()
-            return true
+            return response
         }))
         let first = store.Open("test-kind", "first", payload)
         let second = store.Open("test-kind", "second", payload)

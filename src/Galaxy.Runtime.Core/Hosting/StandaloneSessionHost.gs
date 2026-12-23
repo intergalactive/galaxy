@@ -9,7 +9,7 @@ import System.Threading.Tasks
 
 internal sealed class StandaloneSessionHost : SessionHost, IHostProtocolEngine {
     shared {
-        private let capabilityKey ScopeKey[CapabilityConnections] = ScopeKey[CapabilityConnections]()
+        private let capabilityKey ScopeKey[CapabilityConnections] = ScopeKey[CapabilityConnections]("Host capabilities")
         private let shellPromptsKey ScopeKey[ShellPrompts] = ScopeKey[ShellPrompts]()
 
         private func IsCapabilityAttachmentLiveLocked(target SessionAttachment) bool ->
@@ -25,7 +25,7 @@ internal sealed class StandaloneSessionHost : SessionHost, IHostProtocolEngine {
     public prop FeatureId string -> "standalone"
     public func CreateSessionHost() SessionHost -> this
 
-    internal override func SessionRouteRegistered(session SessionScope) {
+    internal override func PrepareSessionRoute(session SessionScope) {
         // The per-engine pump already drains both P02.09 queues. Register its push handoff, not another worker.
         try {
             let _ = session.HostEvents.Register(BoundsEventDelivery)
@@ -77,7 +77,7 @@ internal sealed class StandaloneSessionHost : SessionHost, IHostProtocolEngine {
             throw ArgumentException("Shell authentication requires a request id.", nameof(args))
         }
         let id = value.GetString()!!
-        let slot = session.State.Get(shellPromptsKey)
+        let slot = session.Route!!.PendingRequests.Slots.Get(shellPromptsKey)
         if route.ShellPrompt == ShellPromptPhase.Dismissal {
             if !slot.TryGet(out let bindings) { throw OutboundCallback.ClosedError() }
             lock bindings.Gate {
@@ -107,7 +107,9 @@ internal sealed class StandaloneSessionHost : SessionHost, IHostProtocolEngine {
     }
 
     internal func ForgetShellPrompt(session SessionScope, requestId string) {
-        if session.State.Get(shellPromptsKey).TryGet(out let prompts) {
+        let service = session.Route!!.PendingRequests.Slots.Lookup(shellPromptsKey)
+        if !service.IsCompiledOut {
+            let prompts = service.Provider
             lock prompts.Gate { let _ = prompts.Pending.Remove(requestId) }
         }
     }
@@ -120,7 +122,7 @@ internal sealed class StandaloneSessionHost : SessionHost, IHostProtocolEngine {
                 !IsCapabilityAttachmentLiveLocked(target) || !session.Engine.IsSessionLiveLocked(session) {
                 throw InvalidOperationException("A session capability requires a live owning connection.")
             }
-            let slot = session.State.Get(capabilityKey)
+            let slot = session.Route!!.Services.Slots.Get(capabilityKey)
             let connections = slot.HasValue ? slot.Value : slot.GetOrSet(CapabilityConnections())
             connections.Declare(target, capability)
         }
@@ -129,8 +131,8 @@ internal sealed class StandaloneSessionHost : SessionHost, IHostProtocolEngine {
     private func FindCapability(session SessionScope, capability string) SessionAttachment? {
         lock session.Engine.SessionGate {
             if !session.Engine.IsSessionLiveLocked(session) { return nil }
-            let slot = session.State.Get(capabilityKey)
-            return slot.HasValue ? slot.Value.Find(capability) : nil
+            let service = session.Route!!.Services.Slots.Lookup(capabilityKey)
+            return if service.IsCompiledOut { nil } else { service.Provider.Find(capability) }
         }
     }
 

@@ -4,6 +4,8 @@ import Galaxy.Contracts
 import System
 import System.Collections.Generic
 import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
 
 // Each feature owns a distinct contract, even before its operations land.
 public interface IFeatureHook {
@@ -25,6 +27,10 @@ public interface INativeHandlerRegistrar : IFeatureHook {
 }
 public interface IExecutionTarget : IFeatureHook {
     prop Kind string { get; }
+    func Files(descriptor ExecutionTargetDescriptor) IWorkspaceFiles;
+    // The leaf owns a launch until it returns successfully. A failed launch must clean up its tree.
+    func SpawnAsync(descriptor ExecutionTargetDescriptor, request ExecutionSpawn,
+                    launchers ExecutionLaunchers, token CancellationToken) Task[IExecutionProcess];
 }
 
 public interface IHostProtocolEngine : IFeatureHook {

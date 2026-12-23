@@ -123,7 +123,8 @@ internal sealed class SessionCreatePlan(
 
         private func Names(values ImmutableArray[string]) JsonArray {
             let result = JsonArray()
-            for name in values { result.Add(JsonValue.Create(name)) }
+            let nodes IList[JsonNode?] = result
+            for name in values { nodes.Add(JsonValue.Create(name)) }
             return result
         }
     }

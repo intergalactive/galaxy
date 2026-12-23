@@ -80,10 +80,11 @@ internal sealed class SessionWorkingDirectoryState(cwd string?) {
 }
 
 internal sealed class SessionQueueAndTurnState(config TurnLoopConfig, cancellation SessionTurnCancellation,
-                                              driver TurnLoopDriver) {
+                                              driver TurnLoopDriver, queue SessionQueue) {
     internal let Config TurnLoopConfig = config
     internal let Cancellation SessionTurnCancellation = cancellation
     internal let Driver TurnLoopDriver = driver
+    internal let Queue SessionQueue = queue
     internal let Slots ScopeSlots = ScopeSlots()
 }
 
@@ -182,7 +183,7 @@ internal sealed class LiveSession : IDisposable {
         Settings = SessionSettingsState(session.Settings, session.Repository, session.FeatureFlags, session.LocalContext)
         WorkingDirectory = SessionWorkingDirectoryState(cwd)
         QueueAndTurn = SessionQueueAndTurnState(session.TurnLoop, session.TurnCancellation,
-            TurnLoopDriver(Conversation, session.TurnCancellation))
+            TurnLoopDriver(Conversation, session.TurnCancellation), SessionQueue(Conversation, StateLock))
         Services = SessionServicesState(session.HostEvents, session.Tasks)
         LifecycleFlags = SessionLifecycleState(session)
     }

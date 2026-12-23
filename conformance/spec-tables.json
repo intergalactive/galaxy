@@ -60,6 +60,18 @@
     "16 §11.11", "16 §11.12"
   ],
   "testCoverage": {
+    "01-U027@P03": [
+      "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.SlowSinkDoesNotConsumeTheHandoffBudget",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WriterUnavailableAtDeadlineFailsClosedWithoutSkipping"
+    ],
+    "02-U046": ["xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WireGoldenAndEightRecipientFanoutEncodeOnce"],
+    "02-U047": ["xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.FiltersStreamingAndExternalizesReferences"],
+    "02-U048": [
+      "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.ProvisionalSubscriptionOpensAfterItsOwnResponse",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.ReplacementDoesNotInheritSubscribers",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.ReplayDrainStopsWaitingAtFiveSecondsWithoutSkipping",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WireGoldenAndEightRecipientFanoutEncodeOnce"
+    ],
     "03-U007": ["EventEmissionTests.EphemeralityIsOverriddenByEmissionSite"],
     "03-U011@P03": ["EventSubscriptionTests.LifecycleIdleMatchesEventOrderGolden"],
     "03-U047": ["EventEmissionTests.ErrorsAreScopedAndIdleRequiresStartEvidence"],
@@ -69,6 +81,7 @@
       "EventEmissionTests.RedactionPrecedesAllEventObservation",
       "EventSubscriptionTests.LifecycleIdleMatchesEventOrderGolden"
     ],
+    "03-U077": ["xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.FiltersStreamingAndExternalizesReferences"],
     "03-U086": [
       "EventEmissionTests.DuplicateIdsPublishOnceAndUnknownCategoriesSurvive",
       "EventEmissionTests.EnvelopeValidationKeepsRecordingAtomic"

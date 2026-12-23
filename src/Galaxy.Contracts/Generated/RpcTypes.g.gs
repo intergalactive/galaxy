@@ -1105,6 +1105,21 @@ public partial class SecretsAddFilterValuesResult {
     }
 }
 
+public partial class SessionEventParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("event")
+    @JsonPropertyOrder(1)
+    public prop Event SessionEvent?
+
+    public init() {
+        SessionId = ""
+        Event = nil
+    }
+}
+
 public partial class StatusGetParams {
     @JsonExtensionData
     public prop AdditionalProperties Dictionary[string, JsonElement]
@@ -1177,6 +1192,8 @@ public partial class StatusGetResult {
 @JsonSerializable(typeof(RuntimeShutdownResult))
 @JsonSerializable(typeof(SecretsAddFilterValuesParams))
 @JsonSerializable(typeof(SecretsAddFilterValuesResult))
+@JsonSerializable(typeof(SessionEvent))
+@JsonSerializable(typeof(SessionEventParams))
 @JsonSerializable(typeof(SessionId))
 @JsonSerializable(typeof(SessionProviderOptions))
 @JsonSerializable(typeof(StatusGetParams))

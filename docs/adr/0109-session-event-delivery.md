@@ -1,0 +1,54 @@
+# ADR-0109: Session event delivery to connections
+
+- **Status:** Accepted
+- **Date:** 2026-12-23
+
+## Context
+
+Recording and publication are ordered for each live registry generation
+([ADR-0068](0068-session-event-recording-and-publication.md),
+[ADR-0098](0098-live-session-state-and-lifecycle.md)). Connection delivery
+must preserve that order without waiting for client reads. Protocol §10.3
+allows a sequence ledger while there is only one delivery path.
+
+## Decision
+
+- Register one engine observer on the recorded publisher shared by its
+  session routes. Check the registry generation before accepting work.
+  Each generation has one ordered delivery worker; other sessions do not
+  wait for its writer or response gate. There is no replay on this path.
+- Use the attachment as the subscription and seed its sequence ledger at
+  the recording boundary. At hand-off, require the same attachment and an
+  authenticated connection if token-gated. A provisional attachment holds
+  its request's dispatch token. The response is enqueued before that gate
+  opens; rejecting the response discards the provisional subscription.
+- Externalize the envelope before dispatching callback hooks and selecting
+  recipients. Route external-tool requests through the owning attachment;
+  an extension owner gets the event exclusively. Main-agent deltas require
+  streaming on extensions, and child deltas require the subscription's
+  child-streaming opt-in (default on). Encode JSON once and give each
+  recipient its own bytes. Transport framing remains the writer's job.
+- A bounded host has 120 seconds from recorded publication to hand-off,
+  including time behind earlier events and at a provisional gate. Missing
+  writer readiness does not advance the ledger. An expired event closes
+  its generation and prevents further delivery. A slow sink after
+  hand-off does not use this budget. Use a five-second forwarding drain
+  before route removal, then fence the old worker. The same drain can
+  wait for the in-flight prefix without sealing delivery before replay.
+- Expand skill invocation references only from matching earlier durable
+  content, and log a failed expansion. Keep both skill context forms
+  internal under Session Events §5.11 and §11.2, despite the broader wording
+  in Protocol §10.2 ([intergalactive/galaxy#368](https://github.com/intergalactive/galaxy/issues/368)).
+
+## Alternatives Considered
+
+A single worker that waits at every writer would couple independent
+sessions. Encoding separately on each connection wastes work and makes the
+wire envelope harder to keep consistent. Waiting for transport flush would
+make turn progress depend on client reads.
+
+## Consequences
+
+The public schema includes `session.event`. Other notifications and
+additional delivery paths retain their existing owners. Multi-path
+deduplication, gap recovery and resync remain separate work.

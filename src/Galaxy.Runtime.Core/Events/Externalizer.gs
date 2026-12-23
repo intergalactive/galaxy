@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core.Events
 
 import Galaxy.Contracts
 import System
+import System.Collections.Generic
 import System.IO
 import System.Linq
 import System.Text.Json
@@ -11,7 +12,8 @@ internal class EventExternalizationException(message string) : InvalidOperationE
 internal data class ExternalizedSessionEvent(Ordinal int64, Envelope SessionEventEnvelope)
 
 internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement]? = nil,
-                            resolveSkillBody Func[SessionEventEnvelope, string?]? = nil) {
+                            resolveSkillBody Func[SessionEventEnvelope, string?]? = nil,
+                            readAssets Func[IReadOnlyDictionary[string, JsonElement]]? = nil) {
     private const SkillRef string = "skill.invoked_ref"
 
     shared {
@@ -37,6 +39,67 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
     internal func Archive(event SessionEventEnvelope) SessionEventEnvelope? ->
         if event.Ephemeral == true || IsScratch(event.Type) { nil } else { event.CopyForRecord(event.Type, event.Data) }
 
+    private func InlineAssets(event SessionEventEnvelope, assets IReadOnlyDictionary[string, JsonElement]) JsonElement {
+        return switch event.Type {
+            case "user.message": InlineAt(event.Data, []string{"attachments"}, 0, assets, true)
+            case "tool.execution_complete": InlineAt(event.Data, []string{"result", "binaryResultsForLlm"}, 0, assets, false)
+            case "hook.start": InlineAt(event.Data, []string{"input", "toolResult", "binaryResultsForLlm"}, 0, assets, false)
+            case "hook.end": InlineAt(
+                InlineAt(event.Data, []string{"output", "toolResult", "binaryResultsForLlm"}, 0, assets, false),
+                []string{"output", "modifiedResult", "binaryResultsForLlm"}, 0, assets, false)
+            default: event.Data
+        }
+    }
+
+    private func InlineAt(source JsonElement, path []string, depth int32, assets IReadOnlyDictionary[string, JsonElement],
+                          attachment bool) JsonElement {
+        let name = path[depth]
+        if source.ValueKind != JsonValueKind.Object || !source.TryGetProperty(name, out let child) { return source }
+        let leaf = depth + 1 == path.Length
+        let replacement = if leaf { child } else { InlineAt(child, path, depth + 1, assets, attachment) }
+        if leaf {
+            if child.ValueKind != JsonValueKind.Array || !child.EnumerateArray().Any(entry -> AssetId(entry, attachment) != nil) {
+                return source
+            }
+        } else if replacement.Equals(child) { return source }
+        return RewriteObject(writer -> {
+            for member in source.EnumerateObject() {
+                if member.Name != name { WriteMember(writer, member) }
+                else {
+                    writer.WritePropertyName(name)
+                    if leaf {
+                        writer.WriteStartArray()
+                        for entry in child.EnumerateArray() { WriteInlineAsset(writer, entry, assets, attachment) }
+                        writer.WriteEndArray()
+                    } else { WriteToken(writer, replacement) }
+                }
+            }
+        })
+    }
+
+    private func AssetId(entry JsonElement, attachment bool) string? ->
+        if !attachment || ProjectionField.Text(entry, "type") is "file" or "blob" {
+            ProjectionField.Text(entry, "assetId")
+        } else { nil }
+
+    private func WriteInlineAsset(writer Utf8JsonWriter, entry JsonElement, assets IReadOnlyDictionary[string, JsonElement],
+                                  attachment bool) {
+        guard let id = AssetId(entry, attachment) else {
+            WriteToken(writer, entry)
+            return
+        }
+        let bytes = ProjectionField.Text(assets.GetValueOrDefault(id), "data")
+        writer.WriteStartObject()
+        for member in entry.EnumerateObject() {
+            if member.Name is "assetId" or "data" or "omittedReason" { continue }
+            if bytes != nil && !attachment && member.Name == "byteLength" { continue }
+            WriteMember(writer, member)
+        }
+        if bytes != nil { writer.WriteString("data", bytes) }
+        else { writer.WriteString("omittedReason", "asset_unavailable") }
+        writer.WriteEndObject()
+    }
+
     private func Project(event SessionEventEnvelope, page bool) SessionEventEnvelope? {
         let tag = event.Type
         if IsScratch(tag) || (tag != SkillRef && SessionEventPersistence.IsInternal(tag)) { return nil }
@@ -47,6 +110,8 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
         }
         if let resolve = resolveAssets {
             projected.Data = StripPrivateMembers(resolve(projected.CopyForRecord(tag, projected.Data)).Clone())
+        } else if let read = readAssets {
+            projected.Data = InlineAssets(projected, read())
         }
         if tag == SkillRef {
             let content = resolveSkillBody?.Invoke(projected.CopyForRecord(tag, projected.Data))

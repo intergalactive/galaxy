@@ -1,0 +1,253 @@
+package Galaxy.Base.Tests.Protocol
+
+import Galaxy.Base.Configuration
+import Galaxy.Base.Protocol
+import Galaxy.Base.Time
+import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Events
+import System
+import System.Linq
+import System.Text
+import System.Text.Json
+import System.Threading
+import System.Threading.Channels
+import System.Threading.Tasks
+import Xunit
+
+public class SessionEventDeliveryTests {
+    private let watchdog TimeSpan = TimeSpan.FromSeconds(15)
+
+    @Fact
+    public async func WireGoldenAndEightRecipientFanoutEncodeOnce() Task {
+        await using let engine = Open()
+        await using let session = engine.OpenSession(CancellationToken.None, publicId: "wire", suppressStart: true)
+        let encoded = Counter()
+        session.EventDelivery.OnEncodeForTest = encoded.Increment
+        let connections = Enumerable.Range(0, 8).Select(_ -> engine.OpenConnection()).ToArray()
+        try {
+            let peers = connections.Select(connection -> Capture(connection)).ToArray()
+            for connection in connections { let _ = connection.AttachSession(session) }
+            let id = "088f4191-14d0-4093-a980-d1cbe5049afd"
+            let timestamp = "2026-12-23T00:00:00.000Z"
+            let _ = await session.Route!!.Events.EmitAsync(session.PublicId,
+                EventEmission("fixture.event", JsonElement.Parse("{\"value\":1}"), Ephemeral: false, Id: id, Timestamp: timestamp),
+                CancellationToken.None)
+            let golden = "{\"jsonrpc\":\"2.0\",\"method\":\"session.event\",\"params\":{\"sessionId\":\"wire\",\"event\":" +
+                "{\"type\":\"fixture.event\",\"data\":{\"value\":1},\"id\":\"$id\",\"timestamp\":\"$timestamp\",\"parentId\":null}}}"
+            for peer in peers {
+                let frame = await Next(peer)
+                Assert.Equal(golden, Encoding.UTF8.GetString(frame.Span))
+            }
+            Assert.Equal(1, encoded.Value)
+        } finally {
+            for connection in connections { connection.Dispose() }
+        }
+    }
+
+    @Fact
+    public async func FiltersStreamingAndExternalizesReferences() Task {
+        await using let engine = Open()
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        using let ext = engine.OpenConnection(extension: true)
+        using let ordinary = engine.OpenConnection()
+        using let denied = engine.OpenConnection(transport: ConnectionTransport.WebSocket)
+        let extFrames = Capture(ext)
+        let ordinaryFrames = Capture(ordinary)
+        let deniedFrames = Capture(denied)
+        using let _ = ext.AttachSession(session)
+        using let _ = ordinary.AttachSession(session, includeSubAgentStreamingEvents: false)
+        using let _ = denied.AttachSession(session)
+        let _ = await Emit(session, "assistant.message_delta", "{}", ephemeral: true)
+        let _ = await Emit(session, "assistant.reasoning_delta", "{}", ephemeral: true, agentId: "child")
+        let _ = await Emit(session, "skill.invoked", "{\"name\":\"s\",\"content\":\"body\"}")
+        let _ = await Emit(session, "skill.invoked_ref", "{\"name\":\"s\",\"contentLength\":4,\"contentId\":\"invalid\"}")
+        let id = "sha256:230d8358dc8e8890b4c58deeb62912ee2f20357ae92a5cc861b98e68fe31acb5"
+        let _ = await Emit(session, "skill.invoked_ref", "{\"name\":\"s\",\"contentLength\":4,\"contentId\":\"$id\"}")
+        let _ = await Emit(session, "session.binary_asset",
+            "{\"assetId\":\"asset\",\"type\":\"image\",\"mimeType\":\"image/png\",\"byteLength\":1,\"data\":\"YQ==\"}")
+        let _ = await Emit(session, "user.message",
+            "{\"content\":\"look\",\"attachments\":[{\"type\":\"blob\",\"assetId\":\"asset\",\"mimeType\":\"image/png\",\"byteLength\":1}]}")
+        let _ = await Emit(session, "fixture.done")
+        let delta = await NextEvent(ordinaryFrames)
+        Assert.Equal("assistant.message_delta", delta.GetProperty("type").GetString())
+        Assert.True(delta.GetProperty("ephemeral").GetBoolean())
+        let child = await NextEvent(extFrames)
+        Assert.Equal("assistant.reasoning_delta", child.GetProperty("type").GetString())
+        Assert.Equal("child", child.GetProperty("agentId").GetString())
+        for frames in []ChannelReader[ReadOnlyMemory[uint8]]{ordinaryFrames, extFrames} {
+            for i in 0 ... 2 {
+                let expanded = await NextEvent(frames)
+                Assert.Equal("skill.invoked", expanded.GetProperty("type").GetString())
+                let data = expanded.GetProperty("data")
+                Assert.Equal("body", data.GetProperty("content").GetString())
+                Assert.False(data.TryGetProperty("contentId", out _))
+            }
+            let carrier = await NextEvent(frames)
+            Assert.Equal("user.message", carrier.GetProperty("type").GetString())
+            let asset = carrier.GetProperty("data").GetProperty("attachments")[0]
+            Assert.Equal("YQ==", asset.GetProperty("data").GetString())
+            Assert.False(asset.TryGetProperty("assetId", out _))
+            Assert.Equal("fixture.done", (await NextEvent(frames)).GetProperty("type").GetString())
+        }
+        Assert.False(deniedFrames.TryRead(out _))
+    }
+
+    @Fact
+    public async func ProvisionalSubscriptionOpensAfterItsOwnResponse() Task {
+        await using let engine = Open()
+        using let connection = engine.OpenConnection()
+        let frames = Capture(connection)
+        let dispatch = RequestDispatch()
+        await using let session = engine.OpenSession(CancellationToken.None, owner: connection, dispatch: dispatch)
+        await session.Route!!.Events.DrainAsync()
+        Assert.False(frames.TryRead(out _))
+        let request = Assert.IsType[Request](JsonRpcClassifier.Classify(
+            ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"method\":\"session.create\",\"id\":1}"))))
+        using let message = request.Message
+        let other = RequestDispatch()
+        await other.CompleteAsync(connection, message, JsonElement.Parse("1"), nil,
+            (body, _, _) -> connection.RequestOutput.TryEnqueue(body), CancellationToken.None)
+        Assert.Equal(1, JsonElement.Parse((await Next(frames)).Span).GetProperty("result").GetInt32())
+        Assert.False(frames.TryRead(out _))
+        await dispatch.CompleteAsync(connection, message, JsonElement.Parse("2"), nil,
+            (body, _, _) -> connection.RequestOutput.TryEnqueue(body), CancellationToken.None)
+        Assert.Equal(2, JsonElement.Parse((await Next(frames)).Span).GetProperty("result").GetInt32())
+        Assert.Equal("session.start", (await NextEvent(frames)).GetProperty("type").GetString())
+    }
+
+    @Fact
+    public async func ReplacementDoesNotInheritSubscribers() Task {
+        await using let engine = Open()
+        using let old = engine.OpenConnection()
+        using let current = engine.OpenConnection()
+        let oldFrames = Capture(old)
+        let currentFrames = Capture(current)
+        let first = engine.OpenSession(CancellationToken.None, publicId: "same", suppressStart: true)
+        using let _ = old.AttachSession(first)
+        let _ = await Emit(first, "fixture.old")
+        await first.DisposeAsync()
+        Assert.Equal("fixture.old", (await NextEvent(oldFrames)).GetProperty("type").GetString())
+        await using let replacement = engine.OpenSession(CancellationToken.None, publicId: "same", suppressStart: true)
+        using let _ = current.AttachSession(replacement)
+        let _ = await Emit(replacement, "fixture.new")
+        Assert.Equal("fixture.new", (await NextEvent(currentFrames)).GetProperty("type").GetString())
+        Assert.True(old.RequestOutput.Complete())
+        await old.RequestOutput.Completion.WaitAsync(watchdog)
+        Assert.False(oldFrames.TryRead(out _))
+    }
+
+    @Fact
+    public async func WriterUnavailableAtDeadlineFailsClosedWithoutSkipping() Task {
+        let clock = ManualTimeProvider()
+        await using let engine = Open(clock)
+        using let ready = engine.OpenConnection()
+        let frames = Capture(ready)
+        using let stalled = engine.OpenConnection()
+        using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        using let _ = ready.AttachSession(session)
+        using let _ = stalled.AttachSession(session)
+        let _ = await Emit(session, "fixture.blocked")
+        Assert.Equal("fixture.blocked", (await NextEvent(frames)).GetProperty("type").GetString())
+        let _ = await Emit(session, "fixture.would_skip")
+        clock.Advance(TimeSpan.FromSeconds(120))
+        await session.CloseCompletion.WaitAsync(watchdog)
+        Assert.True(session.EventDelivery.HasFailed)
+        Assert.Null(engine.FindSession(session.PublicId))
+        Assert.True(ready.RequestOutput.Complete())
+        await ready.RequestOutput.Completion.WaitAsync(watchdog)
+        Assert.False(frames.TryRead(out _))
+    }
+
+    @Fact
+    public async func ReplayDrainStopsWaitingAtFiveSecondsWithoutSkipping() Task {
+        let clock = ManualTimeProvider()
+        await using let engine = Open(clock)
+        using let ready = engine.OpenConnection()
+        let frames = Capture(ready)
+        using let delayed = engine.OpenConnection()
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        using let _ = ready.AttachSession(session)
+        using let _ = delayed.AttachSession(session)
+        let _ = await Emit(session, "fixture.pending")
+        Assert.Equal("fixture.pending", (await NextEvent(frames)).GetProperty("type").GetString())
+        await session.Route!!.Events.DrainAsync()
+        let drain = session.EventDelivery.DrainBeforeReplayAsync()
+        clock.Advance(TimeSpan.FromSeconds(4))
+        Assert.False(drain.IsCompleted)
+        clock.Advance(TimeSpan.FromSeconds(1))
+        await drain.WaitAsync(watchdog)
+        Assert.Equal("fixture.pending", (await NextEvent(Capture(delayed))).GetProperty("type").GetString())
+        Assert.False(session.EventDelivery.HasFailed)
+    }
+
+    @Fact
+    public async func SlowSinkDoesNotConsumeTheHandoffBudget() Task {
+        let clock = ManualTimeProvider()
+        await using let engine = Open(clock)
+        using let slow = engine.OpenConnection()
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let sink = GatedSink(release.Task)
+        let _ = slow.StartWriter(IdentityEncoder(), sink, UnexpectedFatal)
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        using let _ = slow.AttachSession(session)
+        let _ = await Emit(session, "fixture.begin")
+        await sink.Started.Task.WaitAsync(watchdog)
+        let _ = await session.Route!!.Events.EmitSessionIdleAsync(false, "interactive", CancellationToken.None)
+        await session.Route!!.Events.DrainAsync()
+        await session.EventDelivery.DrainBeforeReplayAsync().WaitAsync(watchdog)
+        clock.Advance(TimeSpan.FromMinutes(3))
+        release.SetResult()
+        Assert.Equal("fixture.begin", (await NextEvent(sink.Frames.Reader)).GetProperty("type").GetString())
+        Assert.Equal("session.idle", (await NextEvent(sink.Frames.Reader)).GetProperty("type").GetString())
+        Assert.False(session.EventDelivery.HasFailed)
+    }
+
+    private func Open(clock TimeProvider? = nil) EngineScope ->
+        ProcessScope(HostScopeFixture.CreateRegistry()).OpenEngine(LaunchConfiguration(), clock: clock)
+
+    private func Emit(session SessionScope, tag string, data string = "{}", ephemeral bool? = nil,
+                      agentId string? = nil) Task[RecordedSessionEvent] ->
+        session.Route!!.Events.EmitAsync(session.PublicId, EventEmission(tag, JsonElement.Parse(data), ephemeral, agentId),
+            CancellationToken.None)
+
+    private func Capture(connection ConnectionScope) ChannelReader[ReadOnlyMemory[uint8]] {
+        let sink = GatedSink(Task.CompletedTask)
+        let _ = connection.StartWriter(IdentityEncoder(), sink, UnexpectedFatal)
+        return sink.Frames.Reader
+    }
+
+    private func UnexpectedFatal(error Exception) { throw InvalidOperationException("Writer failed.", error) }
+
+    private func Next(frames ChannelReader[ReadOnlyMemory[uint8]]) Task[ReadOnlyMemory[uint8]] ->
+        frames.ReadAsync().AsTask().WaitAsync(watchdog)
+
+    private async func NextEvent(frames ChannelReader[ReadOnlyMemory[uint8]]) Task[JsonElement] {
+        let frame = await Next(frames)
+        let message = JsonElement.Parse(frame.Span)
+        Assert.Equal("session.event", message.GetProperty("method").GetString())
+        return message.GetProperty("params").GetProperty("event")
+    }
+
+    private class Counter {
+        private var value int32
+        internal prop Value int32 -> Volatile.Read(in value)
+        internal func Increment() { let _ = Interlocked.Increment(ref value) }
+    }
+
+    private class IdentityEncoder : IFrameEncoder {
+        public func Encode(body ReadOnlyMemory[uint8]) ReadOnlyMemory[uint8] -> body
+    }
+
+    private class GatedSink(release Task) : IOutboundFrameSink {
+        internal let Started TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let Frames Channel[ReadOnlyMemory[uint8]] = Channel.CreateUnbounded[ReadOnlyMemory[uint8]]()
+
+        public async func WriteFrameAsync(frame ReadOnlyMemory[uint8], cancellationToken CancellationToken) ValueTask {
+            let _ = Started.TrySetResult()
+            await release.WaitAsync(cancellationToken).ConfigureAwait(false)
+            let _ = Frames.Writer.TryWrite(frame)
+        }
+
+        public func FlushAsync(cancellationToken CancellationToken) ValueTask -> ValueTask.CompletedTask
+    }
+}

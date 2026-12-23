@@ -37,6 +37,12 @@ internal shared class EventEmissionFields {
     internal func Text(data JsonElement, name string) string? ->
         ProjectionField.Text(data, name)
 
+    internal func BooleanOption(data JsonElement?, name string, fallback bool) bool {
+        guard let options = data else { return fallback }
+        return if options.ValueKind == JsonValueKind.Object && options.TryGetProperty(name, out let value) &&
+            (value.ValueKind is JsonValueKind.True or JsonValueKind.False) { value.GetBoolean() } else { fallback }
+    }
+
     internal func StringValue(value string) JsonElement -> JsonElement.Parse("\"" + JsonEncodedText.Encode(value).ToString() + "\"")
 
     internal func Payload(fields Dictionary[string, JsonElement]) JsonElement {

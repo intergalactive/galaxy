@@ -37,7 +37,7 @@ public class HostEventTests {
             ContractAccess(false, false, false), "stable", "core", "public", true)
         await using let alternate = process.OpenEngine(Launch(), contract: []NativeContractRoute{other}, captureHostLogs: true)
         Assert.Null(alternate.Router.FindOutbound("host.event"))
-        Assert.Null(alternate.Router.FindOutbound(other.WireName))
+        Assert.NotNull(alternate.Router.FindOutbound(other.WireName))
         Assert.DoesNotContain("host", alternate.Features)
 
         using let origin = alternate.HostEvents.EnterOrigin()
@@ -46,7 +46,7 @@ public class HostEventTests {
         let writer = connection.StartWriter(IdentityEncoder(), InProcessFrameSink(frame -> {
             let _ = frames.Writer.TryWrite(frame)
         }), UnexpectedFatal)
-        using let session = alternate.OpenSession(CancellationToken.None)
+        using let session = alternate.OpenSession(CancellationToken.None, suppressStart: true)
         using let attachment = connection.AttachSession(session)
         using let host = session.HostEvents.Register(false)
         let payload = JsonElement.Parse("1")
@@ -973,7 +973,7 @@ public class HostEventTests {
         let clock = DeferredTimerClock()
         let process = NewProcess()
         await using let engine = process.OpenEngine(Launch(), clock: clock)
-        using let session = engine.OpenSession(CancellationToken.None, publicId: "retained")
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "retained", suppressStart: true)
         using let host = session.HostEvents.Register(true)
         using let connection = engine.OpenConnection()
         using let attachment = connection.AttachSession(session)

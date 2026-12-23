@@ -227,6 +227,14 @@ public class EnvironmentKnobRegistry {
         this.auditCapacity = auditCapacity
     }
 
+    // Tests that assert on the process-wide audit start from an empty, uncapped window.
+    internal func ResetAudit() {
+        lock gate {
+            reads.Clear()
+            droppedCount = 0L
+        }
+    }
+
     public func SnapshotReads() EnvironmentKnobAuditSnapshot {
         lock gate {
             return EnvironmentKnobAuditSnapshot(ImmutableArray.CreateRange(reads), droppedCount)

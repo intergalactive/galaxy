@@ -233,7 +233,7 @@ public class SessionKernelTests {
         try {
             let staged = await opened.Task.WaitAsync(watchdog)
             Assert.Null(engine.FindSession("late-fault"))
-            Assert.False(connection.HasOwningAttachment(staged))
+            lock engine.SessionGate { Assert.Empty(staged.Attachments.Snapshot()) }
             Assert.Equal(LiveSessionPhase.Constructing, staged.Route!!.Phase)
             Assert.Empty(staged.Route!!.Events.Tail(1))
         } finally {

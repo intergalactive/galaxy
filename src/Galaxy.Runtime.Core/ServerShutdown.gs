@@ -412,7 +412,9 @@ internal sealed class ServerShutdown {
         let host = engine.Process.SessionHost
         await FinishPreparationAsync(InvokeStage(() -> host.PrepareServerShutdownAsync(engine, token), attempt, token)).ConfigureAwait(false)
 
-        var first ExceptionDispatchInfo? = nil
+        // Release execution before waiting for session requests that may be blocked on a launch or child.
+        var first = await CaptureFailureAsync(engine.Execution.CloseAsync().WaitAsync(token)).ConfigureAwait(false)
+        attempt.CheckActive(token)
         for session in engine.SnapshotSessionsForShutdown() {
             attempt.CheckActive(token)
             let failure = await CaptureFailureAsync(session.ShutdownAsync(SessionShutdownKind.ServerShutdown, token,

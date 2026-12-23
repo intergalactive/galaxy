@@ -10,6 +10,7 @@ import System.Threading.Tasks
 public shared class RuntimeCore {
     public func CreateDefaultClock() TimeProvider -> TimeProvider.System
     public func CreateStandaloneHostProtocolEngine() IHostProtocolEngine -> StandaloneSessionHost()
+    public func CreateLocalExecutionTarget() IExecutionTarget -> LocalExecutionTarget()
 
     public func HostStartWithOptions(process ProcessScope, argvJson ReadOnlyMemory[uint8]?, envJson ReadOnlyMemory[uint8]?,
                                      options uint32) uint32 ->

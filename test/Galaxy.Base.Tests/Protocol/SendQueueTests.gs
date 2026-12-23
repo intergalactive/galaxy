@@ -1,6 +1,7 @@
 package Galaxy.Base.Tests.Protocol
 
 import Galaxy.Base.Concurrency
+import Galaxy.Base.Strings
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
@@ -23,7 +24,9 @@ public class SendQueueTests {
             if batch { let _ = SendRequests.ReadBatch(args) } else { let _ = SendRequests.ReadSingle(args) }
         })
         Assert.Equal(-32602, error.Error.Code)
-        Assert.Equal("send requires a string 'prompt'", error.Message)
+        let expected = InterfaceStrings.Format(StringKeys.S05_007)
+        Assert.Equal("send requires a string 'prompt'", expected)
+        Assert.Equal(expected, error.Message)
     }
 
     @Theory

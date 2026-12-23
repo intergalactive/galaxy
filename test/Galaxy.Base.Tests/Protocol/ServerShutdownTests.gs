@@ -363,11 +363,12 @@ public class ServerShutdownTests {
         let release = Signal()
         let host = RecordingHost(authorize: (_ CancellationToken) -> {
             entered.SetResult()
-            if blocks { release.Task.WaitAsync(watchdog).GetAwaiter().GetResult() }
+            if blocks { release.Task.GetAwaiter().GetResult() }
             return release.Task
         })
         let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
-        using let engine = process.OpenEngine(LaunchConfiguration())
+        // The watchdog bounds the test; real scheduling time must not consume the close budget.
+        using let engine = process.OpenEngine(LaunchConfiguration(), clock: ManualTimeProvider())
         let replies = Channel.CreateUnbounded[JsonElement]()
         let connection = OpenTracked(process, engine, replies.Writer)
         try {

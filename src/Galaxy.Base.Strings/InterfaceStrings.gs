@@ -64,7 +64,7 @@ public shared class InterfaceStrings {
         StringEntry("S01-013", "failed to bind TCP server at <host>:<port>: <error>", "",
             []SlotBinding{SlotBinding("host", "host"), SlotBinding("port", "port"), SlotBinding("error", "error")}),
         StringEntry("S01-014", "failed to inspect the bound TCP port: <error>", "", []SlotBinding{SlotBinding("error", "error")}),
-        StringEntry("S01-015", "refusing to bind the runtime server to non-loopback host <host> without a connection token; set GALAXY_CONNECTION_TOKEN to a non-empty value, or bind a loopback address such as 127.0.0.1",
+        StringEntry("S01-015", "refusing to bind the plain TCP server to non-loopback host <host>: plain TCP has no TLS; bind a loopback address such as 127.0.0.1, or use --ws-port with --tls-cert and --tls-key",
             "", []SlotBinding{SlotBinding("host", "host")}),
         StringEntry("S01-016", "failed to configure the TCP listener: <error>", "", []SlotBinding{SlotBinding("error", "error")}),
         StringEntry("S01-017", "failed to open a runtime connection"),

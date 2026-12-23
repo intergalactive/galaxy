@@ -96,7 +96,7 @@ public class SdkTcpTests {
         let path = Path.Combine(AppContext.BaseDirectory, executable)
         Assert.True(File.Exists(path), "The built runtime apphost was not copied to the SDK tests: $path")
         let options = GalaxyClientOptions{DataDirectory: data.Path, Connection: RuntimeConnection.ForTcp(path: path,
-            args: []string{"--host=0.0.0.0"},
+            args: []string{"--host=::ffff:127.0.0.1"},
             framing: RuntimeFraming.Ndjson)}
         var child SdkStdioChild? = nil
         var port = 0
@@ -124,17 +124,19 @@ public class SdkTcpTests {
         } finally { await client.ForceStopAsync() }
     }
 
-    @Fact
-    public async func InvalidBindAddressReportsRuntimeStartupError() Task {
+    @Theory
+    @InlineData("localhost", "Expected an IP address.")
+    @InlineData("0.0.0.0", "refusing to bind the plain TCP server to non-loopback host 0.0.0.0:")
+    public async func RejectedBindAddressReportsRuntimeStartupError(host string, diagnostic string) Task {
         using let data = SdkPrivateDirectory()
         let executable = OperatingSystem.IsWindows() ? "galaxy-runtime.exe" : "galaxy-runtime"
         let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path,
             Connection: RuntimeConnection.ForTcp(path: Path.Combine(AppContext.BaseDirectory, executable),
-                args: []string{"--host=localhost"})})
+                args: []string{"--host=" + host})})
         let error = await Assert.ThrowsAsync[GalaxyStartupException](() -> client.StartAsync())
         let exit = InterfaceStrings.Format(StringKeys.S16_024, []StringSlot{StringSlot("n", "1")})
         Assert.StartsWith(exit + "\n", error.Message)
-        Assert.Contains("Expected an IP address.", error.Message)
+        Assert.Contains(diagnostic, error.Message)
     }
 
     @Fact

@@ -129,7 +129,7 @@ public class PersistenceTests {
         File.WriteAllText(other, "{\"other\":true}")
         if OperatingSystem.IsWindows() { WindowsAtomicTestPaths.CreateSymlinkOrSkip(link, "first.json") }
         else { let _ = File.CreateSymbolicLink(link, "first.json") }
-        let store = JsonFileStore(link, ManualTimeProvider(), false, () -> {
+        let store = JsonFileStore(link, TimeProvider.System, false, () -> {
             File.Delete(link)
             let _ = File.CreateSymbolicLink(link, "second.json")
         })
@@ -148,7 +148,7 @@ public class PersistenceTests {
         let path = dir.ChildPath("settings.json")
         File.WriteAllText(path, "{}")
         let newer = if replace { "{}" } else { "{\"edited\":true}" }
-        let store = JsonFileStore(path, ManualTimeProvider(), false, () -> {
+        let store = JsonFileStore(path, TimeProvider.System, false, () -> {
             if replace { AtomicFileWriter.Write(path, System.Text.Encoding.UTF8.GetBytes(newer)) }
             else { File.WriteAllText(path, newer) }
         })
@@ -262,7 +262,7 @@ public class PersistenceTests {
     public async func JsoncRoundTripsUnknownKeysAndUsesJavaScriptFormatting() Task {
         using let dir = TestTempDirectory()
         let path = dir.ChildPath("settings.json")
-        let store = JsonFileStore(path, ManualTimeProvider())
+        let store = JsonFileStore(path, TimeProvider.System)
         let token = CancellationToken.None
         File.WriteAllText(path, "/* blank configuration */\n// last line")
         let initialized = await store.WriteKeyAsync("init", JsonElement.Parse("true"), token)
@@ -323,7 +323,8 @@ public class PersistenceTests {
         using let dir = TestTempDirectory()
         let path = dir.ChildPath("settings.json")
         let token = CancellationToken.None
-        let store = JsonFileStore(path, ManualTimeProvider())
+        // A forked child can hold the sidecar lease until exec, so lease backoff must advance on a real clock.
+        let store = JsonFileStore(path, TimeProvider.System)
         let _ = await store.WriteKeyAsync("before", JsonElement.Parse("true"), token)
         let initial = await store.ReadAsync(token)
         File.WriteAllText(path, "{\"edited\":false}")
@@ -351,8 +352,8 @@ public class PersistenceTests {
         let original = "// generated\n{\"TRUSTED_FOLDERS\":true,\"RECENT-MODEL-IDS\":[\"test\"],\"external\":null}"
         File.WriteAllText(path, original)
         let token = CancellationToken.None
-        let first = PersistenceLayout.OpenGlobalState(dir.Path, ManualTimeProvider())
-        let second = PersistenceLayout.OpenGlobalState(dir.Path, ManualTimeProvider())
+        let first = PersistenceLayout.OpenGlobalState(dir.Path, TimeProvider.System)
+        let second = PersistenceLayout.OpenGlobalState(dir.Path, TimeProvider.System)
         let read = await first.ReadAsync(token)
         Assert.Same(read, await second.ReadAsync(token))
         Assert.False(read.Values.ContainsKey("trustedFolders"))
@@ -372,8 +373,8 @@ public class PersistenceTests {
     public async func NestedMutationRefreshesSharedStateAndOwnerNullNeverFallsThrough() Task {
         using let dir = TestTempDirectory()
         let token = CancellationToken.None
-        let first = PersistenceLayout.OpenGlobalState(dir.Path, ManualTimeProvider())
-        let second = PersistenceLayout.OpenGlobalState(dir.Path, ManualTimeProvider())
+        let first = PersistenceLayout.OpenGlobalState(dir.Path, TimeProvider.System)
+        let second = PersistenceLayout.OpenGlobalState(dir.Path, TimeProvider.System)
         let initial = await second.WriteKeyAsync("explicitNull", JsonElement.Parse("null"), token)
         let changed = await first.UpdateNestedEntryAsync("AUTH_TOKENS", "case-Sensitive",
             JsonElement.Parse("{\"TOKEN\":\"fixture\"}"), token)
@@ -411,7 +412,7 @@ public class PersistenceTests {
         let second = PersistenceLayout.CreatePrivateDirectory(dir.ChildPath("second"))
         let launch = LaunchConfiguration(dataDirectory: dir.Path, configSources: []string{first.FullName, second.FullName})
         let token = CancellationToken.None
-        let store = PersistenceLayout.OpenUserSettingsForWrite(launch, ManualTimeProvider())
+        let store = PersistenceLayout.OpenUserSettingsForWrite(launch, TimeProvider.System)
         let _ = await store.WriteKeyAsync("flag", JsonElement.Parse("true"), token)
         let path = Path.Combine(first.FullName, "settings.json")
         Assert.True(File.Exists(path))

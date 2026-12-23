@@ -158,7 +158,7 @@
       },
       "parts": [
         {
-          "text": "refusing to bind the runtime server to non-loopback host <host> without a connection token; set GALAXY_CONNECTION_TOKEN to a non-empty value, or bind a loopback address such as 127.0.0.1"
+          "text": "refusing to bind the plain TCP server to non-loopback host <host>: plain TCP has no TLS; bind a loopback address such as 127.0.0.1, or use --ws-port with --tls-cert and --tls-key"
         }
       ]
     },
@@ -1325,7 +1325,7 @@
       "slots": {},
       "parts": [
         {
-          "text": "Path must be within the workspace files directory"
+          "text": "Path must be within the session files directory"
         }
       ]
     },
@@ -12007,6 +12007,403 @@
         {
           "separator": "·",
           "text": "GitHub's response was incomplete"
+        }
+      ]
+    },
+    {
+      "id": "S27-001",
+      "slots": {
+        "reason": "reason"
+      },
+      "parts": [
+        {
+          "text": "server mode requires a valid --server-config: <reason>"
+        }
+      ]
+    },
+    {
+      "id": "S27-002",
+      "slots": {
+        "listener": "listener"
+      },
+      "parts": [
+        {
+          "text": "cannot serve <listener>: this platform's TLS stack does not offer TLS 1.3 with a hybrid post-quantum key exchange"
+        }
+      ]
+    },
+    {
+      "id": "S27-003",
+      "slots": {
+        "reason": "reason"
+      },
+      "parts": [
+        {
+          "text": "Sign-in refused: the token failed the <reason> check. Sign in again with galaxy server login."
+        }
+      ]
+    },
+    {
+      "id": "S27-004",
+      "slots": {
+        "name": "name value"
+      },
+      "parts": [
+        {
+          "text": "You are signed in as <name>, but this server has not admitted you. Ask an admin of this server to add you."
+        }
+      ]
+    },
+    {
+      "id": "S27-005",
+      "slots": {
+        "limit": "limit",
+        "mimeType": "mimeType",
+        "name": "name value"
+      },
+      "parts": [
+        {
+          "text": "Attachment refused: <name> is larger than <limit>."
+        },
+        {
+          "separator": "⏎",
+          "text": "Attachment refused: <name> did not match its digest."
+        },
+        {
+          "separator": "⏎",
+          "text": "Attachment refused: <name> is a <mimeType> file, which this server does not take."
+        }
+      ]
+    },
+    {
+      "id": "S27-006",
+      "slots": {},
+      "parts": [
+        {
+          "text": "A Galaxy server is reached only over wss://."
+        }
+      ]
+    },
+    {
+      "id": "S27-007",
+      "slots": {
+        "agent": "agent",
+        "reason": "reason"
+      },
+      "parts": [
+        {
+          "text": "Cannot run <agent> on a cluster node: <reason>."
+        }
+      ]
+    },
+    {
+      "id": "S27-008",
+      "slots": {
+        "agent": "agent",
+        "seconds": "seconds"
+      },
+      "parts": [
+        {
+          "text": "No cluster node was free for <agent> within <seconds> s."
+        }
+      ]
+    },
+    {
+      "id": "S27-009",
+      "slots": {
+        "agent": "agent",
+        "model": "model",
+        "placement": "placement"
+      },
+      "parts": [
+        {
+          "text": "No cluster node can run <agent> with placement <placement> and model <model>."
+        }
+      ]
+    },
+    {
+      "id": "S27-010",
+      "slots": {
+        "agent": "agent",
+        "node": "node"
+      },
+      "parts": [
+        {
+          "text": "Lost the connection to cluster node <node>; <agent> did not finish. Its todo, if any, stays blocked until the node confirms that it stopped."
+        }
+      ]
+    },
+    {
+      "id": "S27-011",
+      "slots": {
+        "agent": "agent",
+        "reason": "reason"
+      },
+      "parts": [
+        {
+          "text": "Moving code through the git remote failed for <agent>: <reason>"
+        }
+      ]
+    },
+    {
+      "id": "S27-012",
+      "slots": {
+        "remote": "remote"
+      },
+      "parts": [
+        {
+          "text": "This node does not fetch from <remote>."
+        }
+      ]
+    },
+    {
+      "id": "S27-013",
+      "slots": {
+        "detail": "detail",
+        "peer": "peer"
+      },
+      "parts": [
+        {
+          "text": "Refused <peer>: a Galaxy link needs TLS 1.3 with a hybrid post-quantum key exchange (<detail>)."
+        }
+      ]
+    },
+    {
+      "id": "S27-014",
+      "slots": {
+        "agent": "agent",
+        "node": "node"
+      },
+      "parts": [
+        {
+          "text": "Stopped <agent> on cluster node <node>: the session entered plan mode, whose write gate a node cannot enforce."
+        }
+      ]
+    },
+    {
+      "id": "S27-015",
+      "slots": {
+        "origin": "origin"
+      },
+      "parts": [
+        {
+          "text": "Refused a browser connection from <origin>: this origin is not allowed on this server."
+        }
+      ]
+    },
+    {
+      "id": "S27-016",
+      "slots": {},
+      "parts": [
+        {
+          "text": "This invite link cannot be used. It may have expired, been used up or been revoked; ask for a new one."
+        }
+      ]
+    },
+    {
+      "id": "S27-017",
+      "slots": {
+        "server": "server value"
+      },
+      "parts": [
+        {
+          "text": "This device is no longer signed in to <server>. Ask for a new invite link."
+        }
+      ]
+    },
+    {
+      "id": "S27-018",
+      "slots": {
+        "host": "host",
+        "reason": "reason",
+        "url": "url"
+      },
+      "parts": [
+        {
+          "text": "Cannot register <host> at the rendezvous <url>: <reason>. Retrying."
+        }
+      ]
+    },
+    {
+      "id": "S27-019",
+      "slots": {
+        "link": "link",
+        "server": "server value"
+      },
+      "parts": [
+        {
+          "text": "<link> is not a link to <server>."
+        }
+      ]
+    },
+    {
+      "id": "S27-020",
+      "slots": {
+        "member": "member",
+        "workspaceId": "workspaceId"
+      },
+      "parts": [
+        {
+          "text": "Cannot register the workspace: <member> is outside every --workspace root of this server."
+        },
+        {
+          "separator": "⏎",
+          "text": "Cannot register the workspace: its id <workspaceId> is already registered with another manifest. Give the copy a new id with galaxy workspace new-id."
+        }
+      ]
+    },
+    {
+      "id": "S27-021",
+      "slots": {
+        "name": "name value"
+      },
+      "parts": [
+        {
+          "text": "<name> is no longer on the server. Attach it again."
+        }
+      ]
+    },
+    {
+      "id": "S27-022",
+      "slots": {},
+      "parts": [
+        {
+          "text": "node mode does not use GALAXY_CONNECTION_TOKEN: coordinators present node tokens. Unset it and start again."
+        }
+      ]
+    },
+    {
+      "id": "S27-023",
+      "slots": {
+        "member names, comma-separated": "member names"
+      },
+      "parts": [
+        {
+          "text": "Not available on this node: <member names, comma-separated>."
+        }
+      ]
+    },
+    {
+      "id": "S27-024",
+      "slots": {
+        "path": "path",
+        "reason": "reason"
+      },
+      "parts": [
+        {
+          "text": "Cannot write the registry entry <path>: <reason>. galaxy doctor --crypto will not list this process."
+        }
+      ]
+    },
+    {
+      "id": "S27-025",
+      "slots": {
+        "done": "done",
+        "todoId": "todoId"
+      },
+      "literals": [
+        "reason"
+      ],
+      "parts": [
+        {
+          "text": "When you finish, end your final reply with exactly one line: \"todo <todoId>: <done>\" when the todo is done, or \"todo <todoId>: blocked: <reason>\" when you could not finish it."
+        }
+      ]
+    },
+    {
+      "id": "S27-026",
+      "slots": {
+        "paths": "paths"
+      },
+      "parts": [
+        {
+          "text": "Galaxy merged the parent's latest changes into your worktree before this message. These files have merge conflicts: <paths>. Resolve them and commit the merge before anything else."
+        }
+      ]
+    },
+    {
+      "id": "S27-027",
+      "slots": {
+        "agent": "agent",
+        "node": "node"
+      },
+      "parts": [
+        {
+          "text": "<agent> may still be running on <node> until its lease there ends. Give it up and let its todo be dispatched again?"
+        }
+      ]
+    },
+    {
+      "id": "S27-028",
+      "slots": {
+        "path": "path"
+      },
+      "parts": [
+        {
+          "text": "--isolation-root must be an existing absolute directory outside the data directory: <path>"
+        }
+      ]
+    },
+    {
+      "id": "S28-001",
+      "slots": {
+        "cwd": "cwd",
+        "name": "name value"
+      },
+      "parts": [
+        {
+          "text": "The working directory <cwd> is not inside any member of the workspace <name>."
+        }
+      ]
+    },
+    {
+      "id": "S28-002",
+      "slots": {
+        "field": "field",
+        "path": "path",
+        "reason": "reason"
+      },
+      "parts": [
+        {
+          "text": "Invalid workspace manifest <path>: <field> <reason>."
+        }
+      ]
+    },
+    {
+      "id": "S28-003",
+      "slots": {
+        "member": "member",
+        "path": "path"
+      },
+      "parts": [
+        {
+          "text": "Workspace member <member> was not found at <path>; it is left out."
+        },
+        {
+          "separator": "⏎",
+          "text": "Could not read the workspace manifest <path>; using the members recorded with the session."
+        }
+      ]
+    },
+    {
+      "id": "S28-004",
+      "slots": {
+        "path": "path"
+      },
+      "parts": [
+        {
+          "text": "Ignored the workspace manifest <path>: its folder is not trusted."
+        }
+      ]
+    },
+    {
+      "id": "S28-005",
+      "slots": {
+        "n": "n"
+      },
+      "parts": [
+        {
+          "text": "Trust this workspace (<n> folders)"
         }
       ]
     },

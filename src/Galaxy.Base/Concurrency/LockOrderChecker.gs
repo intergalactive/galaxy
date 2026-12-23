@@ -18,7 +18,7 @@ public enum LockRank {
     EventInterestMutex = 20,
     RegistryMap = 30,
     SessionLock = 40,
-    WorkspaceLock = 50,
+    SessionDirectoryLock = 50,
     PerPathFileLock = 60
 }
 

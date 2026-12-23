@@ -1183,38 +1183,43 @@ public partial class SessionCreateParams {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ReasoningEffort string?
 
-    @JsonPropertyName("permissionMode")
+    @JsonPropertyName("infiniteSessions")
     @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop InfiniteSessions JsonElement
+
+    @JsonPropertyName("permissionMode")
+    @JsonPropertyOrder(8)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop PermissionMode SessionCreateParamsPermissionMode?
 
     @JsonPropertyName("includedBuiltinAgents")
-    @JsonPropertyOrder(8)
+    @JsonPropertyOrder(9)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop IncludedBuiltinAgents List[string]?
 
     @JsonPropertyName("excludedBuiltinAgents")
-    @JsonPropertyOrder(9)
+    @JsonPropertyOrder(10)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ExcludedBuiltinAgents List[string]?
 
     @JsonPropertyName("enableConfigDiscovery")
-    @JsonPropertyOrder(10)
+    @JsonPropertyOrder(11)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EnableConfigDiscovery bool?
 
     @JsonPropertyName("skipCustomInstructions")
-    @JsonPropertyOrder(11)
+    @JsonPropertyOrder(12)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop SkipCustomInstructions bool?
 
     @JsonPropertyName("skipEmbeddingRetrieval")
-    @JsonPropertyOrder(12)
+    @JsonPropertyOrder(13)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop SkipEmbeddingRetrieval bool?
 
     @JsonPropertyName("trustWorkingDirectory")
-    @JsonPropertyOrder(13)
+    @JsonPropertyOrder(14)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop TrustWorkingDirectory bool?
 
@@ -1226,6 +1231,7 @@ public partial class SessionCreateParams {
         WorkingDirectory = nil
         Model = nil
         ReasoningEffort = nil
+        InfiniteSessions = default(JsonElement)
         PermissionMode = nil
         IncludedBuiltinAgents = nil
         ExcludedBuiltinAgents = nil

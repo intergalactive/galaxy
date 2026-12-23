@@ -262,7 +262,7 @@ internal shared class SessionCreate {
         if value.ValueKind != JsonValueKind.Null {
             let _ = EnumIndex(options, "contextTier", []string{"default", "long_context"})
         }
-        return value
+        return value.Clone()
     }
 
     private func EnumIndex(options JsonElement, field string, values []string) int32 {

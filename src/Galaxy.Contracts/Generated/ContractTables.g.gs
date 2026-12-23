@@ -58,7 +58,7 @@ public shared class ContractExperimentalFieldsTable {
     private func Create() Dictionary[(string, bool), IReadOnlyList[string]] {
         let result = Dictionary[(string, bool), IReadOnlyList[string]]()
         result.Add(("connect", true), Array.AsReadOnly([]string{"purpose"}))
-        result.Add(("session.create", true), Array.AsReadOnly([]string{"enableConfigDiscovery", "excludedBuiltinAgents", "includedBuiltinAgents", "skipCustomInstructions", "skipEmbeddingRetrieval", "trustWorkingDirectory"}))
+        result.Add(("session.create", true), Array.AsReadOnly([]string{"enableConfigDiscovery", "excludedBuiltinAgents", "includedBuiltinAgents", "infiniteSessions", "skipCustomInstructions", "skipEmbeddingRetrieval", "trustWorkingDirectory"}))
         return result
     }
 }

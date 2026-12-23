@@ -54,6 +54,15 @@
           "workingDirectory": { "type": "string" },
           "model": { "type": "string" },
           "reasoningEffort": { "type": "string" },
+          "infiniteSessions": {
+            "description": "Enable the session state directory. Defaults to enabled, including when the object omits enabled.",
+            "oneOf": [
+              { "type": "boolean" },
+              { "type": "object", "properties": { "enabled": { "type": "boolean" } } }
+            ],
+            "x-raw-json": true,
+            "x-stability": "experimental"
+          },
           "permissionMode": { "type": "string", "enum": ["manual", "assisted", "allow-all"] },
           "includedBuiltinAgents": { "type": "array", "items": { "type": "string" }, "x-stability": "experimental" },
           "excludedBuiltinAgents": { "type": "array", "items": { "type": "string" }, "x-stability": "experimental" },

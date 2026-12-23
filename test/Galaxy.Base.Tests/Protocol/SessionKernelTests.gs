@@ -111,6 +111,25 @@ public class SessionKernelTests {
         Assert.Equal("high", data.GetProperty("reasoningEffort").GetString())
     }
 
+    @Fact
+    public async func ResumeUsesContextTierAfterCreateDocumentIsDisposed() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let connection = engine.OpenConnection(authenticated: true)
+        {
+            using let request = JsonDocument.Parse(
+                "{\"sessionId\":\"tier-test\",\"availableTools\":[],\"model\":\"test-model\",\"contextTier\":\"long_context\"}")
+            let pending = connection.Dispatch("session.create", request.RootElement, nil, CancellationToken.None)
+            let _ = await Assert.IsType[NativeResult](pending).Response.WaitAsync(watchdog)
+        }
+        let session = engine.FindSession("tier-test")!!
+        let resume = JsonElement.Parse("{\"sessionId\":\"tier-test\",\"eventType\":\"session.resume\"," +
+            "\"data\":{\"resumeTime\":\"2026-12-22T06:00:00Z\",\"eventCount\":1,\"contextTier\":\"default\"}}")
+        let _ = await session.InvokeHostEffectAsync("emit_event", resume, CancellationToken.None).WaitAsync(watchdog)
+        let recorded = Assert.Single(session.Route!!.Events.Tail(1)).Snapshot()
+        Assert.Equal("session.resume", recorded.Type)
+        Assert.Equal("long_context", recorded.Data.GetProperty("contextTier").GetString())
+    }
+
     @Theory
     @InlineData(false)
     @InlineData(true)
@@ -175,6 +194,73 @@ public class SessionKernelTests {
         let retry = await CreateAsync(connection, body).WaitAsync(watchdog)
         Assert.Equal("create-test", retry.GetProperty("sessionId").GetString())
         Assert.NotSame(staged, engine.FindSession("create-test"))
+    }
+
+    @Fact
+    public async func FailedColdResumeReleasesCanonicalWriterBeforeJoiningRetirement() Task {
+        await using let engine = OpenTestEngine()
+        let lifecycle = engine.Routes.Lifecycle
+        let publicId = "cold-resume"
+        let nativeId = "cold-native"
+        let reserved = TaskCompletionSource[SessionScope](TaskCreationOptions.RunContinuationsAsynchronously)
+        let fail = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let acquired = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let finish = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let stop = CancellationTokenSource()
+        let pending = TestLiveness.RunDedicated[JsonElement](() -> lifecycle.RunConstructionAsync(publicId, nil, operation -> {
+            let staged = engine.OpenSession(CancellationToken.None, publicId: publicId, nativeId: nativeId,
+                allowNativeAlias: true, suppressStart: true, operation: operation)
+            reserved.SetResult(staged)
+            fail.Task.GetAwaiter().GetResult()
+            throw InvalidOperationException("Cold resume setup failed.")
+        }, CancellationToken.None).GetAwaiter().GetResult())
+        var locks SessionLifecycleLocks
+        try {
+            let staged = await reserved.Task.WaitAsync(watchdog)
+            {
+                using let canonical = lifecycle.PinSession(publicId)
+                locks = canonical.Locks
+                using let owner = LockOwnerScope.Enter()
+                using let probe = locks.Lifecycle.TryAcquireWrite("competing cold resume")
+                Assert.Null(probe)
+            }
+            let _ = staged.Tasks.Spawn(async (token) -> {
+                let closing = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+                using let registration = token.Register(() -> closing.TrySetResult())
+                await closing.Task
+                let _ = await lifecycle.RunSessionAsync[bool](publicId, false, false, operation -> {
+                    Assert.Same(locks, operation.Locks)
+                    return Task.FromResult(true)
+                }, stop.Token)
+                acquired.SetResult()
+                await finish.Task
+            })
+            fail.TrySetResult()
+            await acquired.Task.WaitAsync(watchdog)
+            Assert.False(pending.IsCompleted)
+            Assert.False(staged.CloseCompletion.IsCompleted)
+            Assert.Null(engine.FindSession(publicId))
+            Assert.Null(engine.Routes.FindByNative(nativeId))
+            let _ = Assert.Throws[InvalidOperationException](() -> engine.OpenSession(CancellationToken.None,
+                publicId: publicId))
+            let _ = Assert.Throws[InvalidOperationException](() -> engine.OpenSession(CancellationToken.None,
+                publicId: "other", nativeId: nativeId, allowNativeAlias: true))
+        } finally {
+            fail.TrySetResult()
+            stop.Cancel()
+            finish.TrySetResult()
+        }
+        let error = await Assert.ThrowsAsync[InvalidOperationException](() -> pending.WaitAsync(watchdog))
+        Assert.Equal("Cold resume setup failed.", error.Message)
+        let retired = await reserved.Task.WaitAsync(watchdog)
+        Assert.True(retired.CloseCompletion.IsCompletedSuccessfully)
+        Assert.Equal(LiveSessionPhase.Disposed, retired.Route!!.Phase)
+        using let replacementPin = lifecycle.PinSession(publicId)
+        Assert.NotSame(locks, replacementPin.Locks)
+        await using let replacement = engine.OpenSession(CancellationToken.None, publicId: publicId,
+            nativeId: nativeId, allowNativeAlias: true)
+        Assert.Same(replacement, engine.FindSession(publicId))
+        Assert.Same(replacement, engine.Routes.FindByNative(nativeId)!!.Scope)
     }
 
     @Fact

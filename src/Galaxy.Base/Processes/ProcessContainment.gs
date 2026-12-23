@@ -20,7 +20,7 @@ public class ProcessContainment : IAsyncDisposable {
     private var disposed bool
     private var drainConfirmed bool
 
-    private init(backend ContainmentBackend) {
+    internal init(backend ContainmentBackend) {
         this.backend = backend
     }
 
@@ -37,8 +37,10 @@ public class ProcessContainment : IAsyncDisposable {
     }
 
     // Snapshot once; null means the root has not been observed exiting.
-    public async func TryGetExitCodeAsync() Task[int32?] {
-        return (await backend.SnapshotAsync()).ExitCode
+    public func TryGetExitCodeAsync() Task[int32?] -> TryGetExitCodeAsync(CancellationToken.None)
+
+    public async func TryGetExitCodeAsync(token CancellationToken) Task[int32?] {
+        return (await backend.SnapshotAsync(token)).ExitCode
     }
 
     public async func WaitForExitAsync(cancellationToken CancellationToken) Task[int32] {
@@ -53,8 +55,7 @@ public class ProcessContainment : IAsyncDisposable {
     }
 
     public async func TerminateAsync(gracePeriod TimeSpan) Task {
-        ArgumentOutOfRangeException.ThrowIfLessThan(gracePeriod, TimeSpan.Zero)
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(gracePeriod, TimeSpan.FromSeconds(5))
+        ValidateGracePeriod(gracePeriod)
         if drainConfirmed {
             return
         }
@@ -144,12 +145,16 @@ public class ProcessContainment : IAsyncDisposable {
         }
     }
 
-    public func DisposeAsync() ValueTask {
+    public func DisposeAsync() ValueTask -> DisposeAsync(TimeSpan.FromSeconds(5))
+
+    public func DisposeAsync(gracePeriod TimeSpan) ValueTask {
+        ValidateGracePeriod(gracePeriod)
         if disposed {
             return ValueTask.CompletedTask
         }
+        let termination = TerminateAsync(gracePeriod)
         disposed = true
-        return ValueTask(DisposeCoreAsync(TerminateAsync(TimeSpan.FromSeconds(5))))
+        return ValueTask(DisposeCoreAsync(termination))
     }
 
     private async func DisposeCoreAsync(termination Task) Task {
@@ -179,15 +184,24 @@ public class ProcessContainment : IAsyncDisposable {
     }
 
     shared {
+        private func ValidateGracePeriod(gracePeriod TimeSpan) {
+            ArgumentOutOfRangeException.ThrowIfLessThan(gracePeriod, TimeSpan.Zero)
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(gracePeriod, TimeSpan.FromSeconds(5))
+        }
+
         // The host re-enters the owning executable and dispatches
         // SupervisorArgument to RunSupervisorAsync before normal startup.
-        public async func StartAsync(driver ContainmentLaunch, host ContainmentLaunch,
-                                      cancellationToken CancellationToken) Task[ProcessContainment] {
+        public func StartAsync(driver ContainmentLaunch, host ContainmentLaunch,
+                               cancellationToken CancellationToken) Task[ProcessContainment] ->
+            StartAsync(driver, host, cancellationToken, nil)
+
+        public async func StartAsync(driver ContainmentLaunch, host ContainmentLaunch, cancellationToken CancellationToken,
+                                     unixPipeDirectory string?) Task[ProcessContainment] {
             ArgumentNullException.ThrowIfNull(driver)
             ArgumentNullException.ThrowIfNull(host)
             cancellationToken.ThrowIfCancellationRequested()
             if OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() {
-                return ProcessContainment(await ContainmentSupervisor.StartAsync(driver, host, cancellationToken))
+                return ProcessContainment(await ContainmentSupervisor.StartAsync(driver, host, cancellationToken, unixPipeDirectory))
             }
             throw PlatformNotSupportedException()
         }

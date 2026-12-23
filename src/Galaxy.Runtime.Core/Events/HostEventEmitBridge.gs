@@ -10,12 +10,12 @@ import System.Threading.Tasks
 
 internal shared class HostEventEmitBridge {
     internal func EmitAsync(core SessionEventCore, raw ReadOnlyMemory[uint8],
-                            token CancellationToken) Task[RecordedSessionEvent] {
-        let (sessionId, emission) = Parse(raw)
-        return core.EmitAsync(sessionId, emission, token)
+                            token CancellationToken, fromExtension bool = false) Task[RecordedSessionEvent] {
+        let (sessionId, emission) = Parse(raw, fromExtension)
+        return core.EmitFromBridgeAsync(sessionId, emission, token)
     }
 
-    private func Parse(raw ReadOnlyMemory[uint8]) (string, EventEmission) {
+    private func Parse(raw ReadOnlyMemory[uint8], fromExtension bool) (string, EventEmission) {
         try {
             using let document = JsonDocument.Parse(JsonSurrogateRepair.Repair(raw),
                 JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
@@ -26,10 +26,9 @@ internal shared class HostEventEmitBridge {
                 if !names.Add(property.Name) { throw EventEmissionException("Duplicate event envelope field.") }
             }
             let sessionId = RequiredString(value, "sessionId")
-            let type = if value.TryGetProperty("type", out _) { RequiredString(value, "type") }
-                else { RequiredString(value, "eventType") }
-            if value.TryGetProperty("eventType", out _) && RequiredString(value, "eventType") != type {
-                throw EventEmissionException("Conflicting event type fields.")
+            let type = RequiredString(value, "eventType")
+            if fromExtension && type != "session.custom_notification" {
+                throw EventEmissionException("Extensions may emit only session.custom_notification.")
             }
             if !value.TryGetProperty("data", out let data) || data.ValueKind != JsonValueKind.Object {
                 throw EventEmissionException("Expected an object in event data.")
@@ -41,14 +40,14 @@ internal shared class HostEventEmitBridge {
                 }
                 ephemeral = flag.GetBoolean()
             }
-            for name in []string{"checkpoint", "galaxyArchive", "galaxyTranscript", "galaxyTrajectory"} {
+            for name in []string{"id", "timestamp", "parentId", "checkpoint", "galaxyArchive", "galaxyTranscript", "galaxyTrajectory"} {
                 if value.TryGetProperty(name, out _) { throw EventEmissionException("Unexpected event field: $name.") }
             }
-            let hasParent = value.TryGetProperty("parentId", out let parent)
-            let emission = EventEmission(type, data.Clone(), ephemeral, OptionalString(value, "agentId"),
-                OptionalString(value, "id"), OptionalString(value, "timestamp"),
-                if hasParent && parent.ValueKind != JsonValueKind.Null { RequiredString(value, "parentId") } else { nil },
-                hasParent)
+            let agentId = OptionalString(value, "agentId")
+            if fromExtension && (ephemeral == false || agentId != nil) {
+                throw EventEmissionException("Extension notifications must be ephemeral and have no agentId.")
+            }
+            let emission = EventEmission(type, data.Clone(), if fromExtension { true } else { ephemeral }, agentId)
             return (sessionId, emission)
         } catch (error JsonException) {
             throw EventEmissionException("Expected a valid event object.", error)
@@ -56,9 +55,9 @@ internal shared class HostEventEmitBridge {
     }
 
     internal func EmitAsync(core SessionEventCore, value JsonElement,
-                            token CancellationToken) Task[RecordedSessionEvent] {
+                            token CancellationToken, fromExtension bool = false) Task[RecordedSessionEvent] {
         if value.ValueKind == JsonValueKind.Undefined { throw EventEmissionException("Expected an event object.") }
-        return EmitAsync(core, ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(value.GetRawText())), token)
+        return EmitAsync(core, ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(value.GetRawText())), token, fromExtension)
     }
 
     private func RequiredString(value JsonElement, name string) string {

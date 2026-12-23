@@ -1,0 +1,393 @@
+package Galaxy.Base.Tests.Protocol
+
+import Galaxy.Base.Concurrency
+import Galaxy.Base.Time
+import Galaxy.Contracts
+import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.Providers
+import System
+import System.Collections.Generic
+import System.IO
+import System.Text
+import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
+import Xunit
+
+public class ConversationProjectionTests {
+    @Fact
+    public async func RecordedLogReplaysLiveChatByteForByte() Task {
+        let reader = EventEnvelopeReader()
+        let recorded = List[SessionEventEnvelope]()
+        for line in File.ReadLines(Path.Combine(AppContext.BaseDirectory, "conversation-recording.jsonl")) {
+            let result = reader.Classify(JsonElement.Parse(line), int64(recorded.Count))
+            Assert.Equal(RecordClassification.Keep, result.Classification)
+            recorded.Add(result.Envelope!!)
+        }
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        for envelope in recorded {
+            let _ = await core.EmitAsync(key.Id, EventEmission(envelope.Type, envelope.Data,
+                AgentId: envelope.AgentId, Id: envelope.Id, Timestamp: envelope.Timestamp,
+                ParentId: envelope.ParentId, HasParent: true), CancellationToken.None)
+        }
+        let live = Bytes(core.ReadConversation())
+        let replayed = Bytes(ConversationReducer.Replay(recorded))
+        Assert.Equal[uint8](live, replayed)
+        Assert.Equal("[{\"role\":\"user\",\"content\":\"Summarize the attached file.\\n\\n\\n\\n\\u003Ctagged_files\\u003E\\n* missing.txt (3 lines)\\n\\u003C/tagged_files\\u003E\"}," +
+            "{\"role\":\"assistant\",\"content\":\"Only three\",\"galaxyInterruptedSeparator\":\"  \\n\"}]", Encoding.UTF8.GetString(live))
+    }
+
+    @Theory
+    @InlineData("session.start", "{\"selectedModel\":\"m\",\"providerId\":\"p\",\"reasoningEffort\":\"high\",\"reasoningEffortModel\":\"m\",\"reasoningEffortManaged\":true,\"reasoningSummary\":\"concise\",\"contextTier\":\"long_context\"}", "selection")
+    @InlineData("user.message", "{\"content\":\"original\",\"transformedContent\":\"model text\"}", "user")
+    @InlineData("system.message", "{\"role\":\"developer\",\"name\":\"slot\",\"content\":\"new\"}", "system")
+    @InlineData("assistant.turn_start", "{\"turnId\":\"t2\"}", "turn")
+    @InlineData("assistant.message", "{\"messageId\":\"m2\",\"content\":\"\",\"toolRequests\":[{\"name\":\"read\",\"toolCallId\":\"a\"},{\"name\":\"render\",\"toolCallId\":\"b\",\"type\":\"custom\",\"arguments\":\"diagram\"}]}", "assistant")
+    @InlineData("session.run_settled", "{}", "skip")
+    @InlineData("session.holder_registered", "{}", "skip")
+    @InlineData("attention.opened", "{}", "skip")
+    @InlineData("attention.closed", "{}", "skip")
+    @InlineData("github.watch_started", "{}", "skip")
+    @InlineData("github.checks_reported", "{}", "skip")
+    @InlineData("github.review_reported", "{}", "skip")
+    @InlineData("github.watch_ended", "{}", "skip")
+    public func ProjectionRows(tag string, raw string, effect string) {
+        let initial = Apply(ConversationProjection.Empty, "system.message", "{\"role\":\"developer\",\"name\":\"slot\",\"content\":\"old\"}")
+        let next = Apply(initial, tag, raw)
+        switch effect {
+            case "selection" {
+                let selection = next.Selection!!
+                Assert.Equal("m", selection.Model)
+                Assert.Equal("p", selection.ProviderId)
+                Assert.Equal("high", selection.ReasoningEffort)
+                Assert.Equal("m", selection.ReasoningEffortModel)
+                Assert.True(selection.ReasoningEffortManaged)
+                Assert.Equal("concise", selection.ReasoningSummary)
+                Assert.Equal("long_context", selection.ContextTier!!.GetString())
+            }
+            case "user" {
+                Assert.Equal("original", Assert.Single(next.OriginalUserMessages).Content)
+                Assert.Equal("original", Assert.Single(next.AutoApprovalHumanUserMessages).Content)
+                Assert.Equal("model text", Assert.IsType[TextContent](Assert.Single(next.ChatMessages).Content).Value)
+            }
+            case "system" {
+                let message = Assert.Single(next.SystemContextMessages).Value.Message
+                Assert.Equal("new", Assert.IsType[TextContent](message.Content).Value)
+                Assert.Empty(next.ChatMessages)
+            }
+            case "turn" {
+                Assert.Equal("t2", next.TurnOutput!!.TurnId)
+                Assert.False(next.TurnOutput!!.HasText)
+            }
+            case "assistant" {
+                let message = Assert.Single(next.ChatMessages)
+                let _ = Assert.IsType[NullContent](message.Content)
+                Assert.Equal("{}", Assert.IsType[FunctionInput](message.ToolCalls!![0].Input).Arguments)
+                Assert.Equal("diagram", Assert.IsType[CustomInput](message.ToolCalls!![1].Input).Input)
+                Assert.Equal("render", next.ToolCalls["b"].Name)
+            }
+            default { Assert.Same(initial, next) }
+        }
+    }
+
+    @Fact
+    public async func DurableLogRetainsSharedObservationsWithoutExposingInternalAssets() Task {
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let _ = await Emit(core, key, "assistant.message", "{\"messageId\":\"child\",\"content\":\"child\"}", "child")
+        let _ = await Emit(core, key, "session.binary_asset", "{\"assetId\":\"asset\",\"type\":\"image\",\"mimeType\":\"image/png\",\"byteLength\":1,\"data\":\"YQ==\"}", "child")
+        let recovery = JsonElement.Parse("{\"episodeId\":\"step\",\"status\":\"recovering\",\"onBlocked\":\"fail\",\"reason\":\"permission_required\",\"maxAttempts\":3,\"attempts\":[],\"runState\":{\"consecutiveBlockedEpisodes\":0,\"totalDenialDispositions\":1,\"terminalOutcomeClaimed\":false}}")
+        let child = EventEnvelopeWriter(clock).Create("session.permission_recovery", recovery)
+        let bridge = EventEnvelopeWriter(clock)
+        let bridged = bridge.PrepareForPersistence(bridge.Bridge(child, "child"))!!
+        let _ = await core.EmitAsync(key.Id, EventEmission(bridged.Type, bridged.Data, bridged.Ephemeral,
+            bridged.AgentId, bridged.Id, bridged.Timestamp), CancellationToken.None)
+        let _ = await Emit(core, key, "user.message", "{\"content\":\"look\",\"attachments\":[{\"type\":\"blob\",\"assetId\":\"asset\"}]}")
+        let replay = ReplayLiveLog(core)
+        let live = core.ReadConversation()
+        Assert.Equal[uint8](Bytes(live), Bytes(replay))
+        Assert.Equal(live.PermissionRecovery["step"].GetRawText(), replay.PermissionRecovery["step"].GetRawText())
+        Assert.Equal(live.PermissionRecoveryRunState!!.GetRawText(), replay.PermissionRecoveryRunState!!.GetRawText())
+        Assert.DoesNotContain(core.ReadPublicHistory(), envelope -> envelope.Type == "session.binary_asset")
+        let image = Assert.IsType[PartsContent](Assert.Single(replay.ChatMessages).Content).Value[2]
+        Assert.Equal("data:image/png;base64,YQ==", Assert.IsType[ImagePart](image).Url)
+        let invalid = "{\"type\":\"session.binary_asset\",\"id\":\"00000000-0000-4000-8000-000000000001\"," +
+            "\"timestamp\":\"2026-12-22T00:00:00.000Z\",\"parentId\":null,\"data\":{\"assetId\":\"asset\"}}"
+        Assert.Equal(RecordClassification.Invalid, EventEnvelopeReader().ClassifyDurable(JsonElement.Parse(invalid), 0).Classification)
+    }
+
+    @Fact
+    public async func CustomToolStringsDecodeWithoutPartiallyCommittingRejectedEvents() Task {
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let bad = "{\"messageId\":\"bad\",\"content\":\"\",\"toolRequests\":[{\"name\":\"render\",\"toolCallId\":\"a\",\"type\":\"custom\",\"arguments\":{}}]}"
+        let _ = await Assert.ThrowsAsync[EventEmissionException](async () -> { let _ = await Emit(core, key, "assistant.message", bad) })
+        Assert.Empty(core.Read(nil, 10))
+        Assert.Empty(core.ReadConversation().ChatMessages)
+        let good = "{\"messageId\":\"good\",\"content\":\"\",\"toolRequests\":[" +
+            "{\"name\":\"render\",\"toolCallId\":\"a\",\"type\":\"custom\",\"arguments\":\"x\\ud800\"}," +
+            "{\"name\":\"read\",\"toolCallId\":\"b\",\"type\":\"function\",\"arguments\":{\"path\":\"a\"}}]}"
+        let record = await Emit(core, key, "assistant.message", good)
+        Assert.Null(record.ParentId)
+        let calls = Assert.Single(core.ReadConversation().ChatMessages).ToolCalls!!
+        Assert.Equal("x\uFFFD", Assert.IsType[CustomInput](calls[0].Input).Input)
+        Assert.Equal("{\"path\":\"a\"}", Assert.IsType[FunctionInput](calls[1].Input).Arguments)
+        Assert.Equal[uint8](Bytes(core.ReadConversation()), Bytes(ReplayLiveLog(core)))
+        let wire = "{\"type\":\"assistant.message\",\"id\":\"00000000-0000-4000-8000-000000000001\"," +
+            "\"timestamp\":\"2026-12-22T00:00:00.000Z\",\"parentId\":null,\"data\":" + bad + "}"
+        Assert.Equal(RecordClassification.Invalid, EventEnvelopeReader().Classify(JsonElement.Parse(wire), 0).Classification)
+    }
+
+    @Theory
+    @InlineData("command-check", true, true)
+    @InlineData("schedule-daily", true, true)
+    @InlineData("agent-review", true, false)
+    @InlineData("automation-generated", true, false)
+    @InlineData("future-source", false, false)
+    public func OnlyRecognizedHumanOriginsAreApprovalEvidence(source string, original bool, human bool) {
+        let state = Apply(ConversationProjection.Empty, "user.message", "{\"content\":\"request\",\"source\":\"$source\"}")
+        Assert.Equal(original, state.OriginalUserMessages.Count == 1)
+        Assert.Equal(human, state.AutoApprovalHumanUserMessages.Count == 1)
+    }
+
+    @Fact
+    public async func SegmentedSystemContentNormalizesLoneSurrogatesBeforeUse() Task {
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let _ = await Emit(core, key, "system.message", "{\"role\":\"system\",\"content\":\"fallback\"," +
+            "\"contentBlocks\":[{\"content\":\"a\\ud800\",\"cache_control\":{\"type\":\"ephemeral\"}},{\"content\":\"b\"}]}")
+        let message = Assert.Single(core.ReadConversation().SystemContextMessages).Value.Message
+        let segmented = Assert.IsType[SegmentedSystemContent](message.Content)
+        Assert.Equal("a\uFFFD\n\nb", segmented.Flatten())
+        Assert.Equal("ephemeral", segmented.Blocks[0].Raw.GetProperty("cache_control").GetProperty("type").GetString())
+        using let buffer = MemoryStream()
+        using let writer = Utf8JsonWriter(buffer)
+        CanonicalMessageJson.Write(writer, message)
+        writer.Flush()
+        let reloaded = CanonicalMessageJson.Read(JsonElement.Parse(Encoding.UTF8.GetString(buffer.ToArray())))
+        Assert.Equal(segmented.Flatten(), Assert.IsType[SegmentedSystemContent](reloaded.Content).Flatten())
+    }
+
+    @Fact
+    public func NativeDocumentMimeTypesIgnoreCaseButFallbackPathsDoNot() {
+        let assets = Apply(ConversationProjection.Empty, "session.binary_asset",
+            "{\"assetId\":\"pdf\",\"type\":\"resource\",\"mimeType\":\"application/pdf\",\"byteLength\":1,\"data\":\"YQ==\"}")
+        let state = Apply(assets, "user.message", "{\"content\":\"read\",\"supportedNativeDocumentMimeTypes\":[\"APPLICATION/PDF\"]," +
+            "\"nativeDocumentPathFallbackPaths\":[\"doc.pdf\"],\"attachments\":[{\"type\":\"file\",\"path\":\"Doc.pdf\",\"assetId\":\"pdf\"}]}")
+        let parts = Assert.IsType[PartsContent](Assert.Single(state.ChatMessages).Content).Value
+        let file = Assert.IsType[FilePart](parts[2])
+        Assert.Equal("Doc.pdf", file.Filename)
+        Assert.Equal("data:application/pdf;base64,YQ==", file.FileData)
+    }
+
+    @Fact
+    public async func FrozenTaggedFilesProjectOneBlockAndDoNotMixInUnfrozenPaths() Task {
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let prompt = "model <tagged_files>example</tagged_files>"
+        let data = "{\"content\":\"display\",\"transformedContent\":\"$prompt\",\"nativeDocumentPathFallbackPaths\":[\"fallback\\ud800.pdf\"]," +
+            "\"supportedNativeDocumentMimeTypes\":[\"application/\\ud800\"]," +
+            "\"attachments\":[{\"type\":\"file\",\"path\":\"ignored.txt\"},{\"type\":\"file\",\"path\":\"fallback\uFFFD.pdf\"}," +
+            "{\"type\":\"directory\",\"path\":\"dir\",\"taggedFilesEntry\":\"* dir (2 items)\"}," +
+            "{\"type\":\"github_reference\",\"number\":7,\"referenceType\":\"issue<\",\"state\":\"open>\",\"url\":\"https://example.test/?x=1&y=2\"}]}"
+        let _ = await Emit(core, key, "user.message", data)
+        let replay = ReplayLiveLog(core)
+        Assert.Equal[uint8](Bytes(core.ReadConversation()), Bytes(replay))
+        Assert.Equal("$prompt\n\n\n\n<tagged_files>\n* dir (2 items)\n* fallback\uFFFD.pdf\n</tagged_files>\n\n" +
+            "<github_references>\n#7 -  [issue&lt;] [open&gt;] (https://example.test/?x=1&amp;y=2)\n</github_references>",
+            Assert.IsType[TextContent](Assert.Single(replay.ChatMessages).Content).Value)
+    }
+
+    @Theory
+    @InlineData("\\n")
+    @InlineData("\\r\\n")
+    @InlineData("  ")
+    public async func TrailingWhitespaceDoesNotHidePreRenderedTaggedFiles(suffix string) Task {
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let baked = "model\\n\\n\\n\\n<tagged_files>\\n* a.txt (1 line)\\n</tagged_files>$suffix"
+        let data = "{\"content\":\"$baked\",\"attachments\":[{\"type\":\"file\",\"path\":\"a.txt\",\"taggedFilesEntry\":\"* a.txt (1 line)\"}]}"
+        let error = await Assert.ThrowsAsync[EventEmissionException](async () -> {
+            let _ = await Emit(core, key, "user.message", data)
+        })
+        Assert.Contains("rendered tagged-files block", error.Message)
+        let replay = Apply(ConversationProjection.Empty, "user.message", data)
+        Assert.Equal("model\n\n\n\n<tagged_files>\n* a.txt (1 line)\n</tagged_files>",
+            Assert.IsType[TextContent](Assert.Single(replay.ChatMessages).Content).Value)
+    }
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public async func PreRenderedAttachmentFallbackFailsBeforeBatchCommit(frozen bool) Task {
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let prior = await Emit(core, key, "user.message", "{\"content\":\"prior\"}")
+        let attachment = if frozen { "{\"type\":\"file\",\"path\":\"a.txt\",\"taggedFilesEntry\":\"* a.txt (1 line)\"}" }
+            else { "{\"type\":\"file\",\"path\":\"a.txt\"}" }
+        let line = if frozen { "* a.txt (1 line)" } else { "* a.txt" }
+        let block = "<tagged_files>\\n$line\\n</tagged_files>"
+        let baked = "model\\n\\n\\n\\n$block"
+        let fields = if frozen { "\"content\":\"$baked\",\"transformedContent\":null" }
+            else { "\"content\":\"display\",\"transformedContent\":\"$baked\"" }
+        let rejection = JsonElement.Parse("{$fields,\"attachments\":[$attachment]}")
+        let id = "00000000-0000-4000-8000-000000000001"
+        let trigger = EventEmission("user.message", JsonElement.Parse("{\"content\":\"trigger\"}"), Id: id)
+        let error = await Assert.ThrowsAsync[EventEmissionException](async () -> {
+            let _ = await core.EmitAsync(key.Id, trigger, CancellationToken.None, EventEmission("user.message", rejection))
+        })
+        Assert.Contains("rendered tagged-files block", error.Message)
+        Assert.Same(prior, Assert.Single(core.Read(nil, 10)))
+        Assert.Equal("prior", Assert.IsType[TextContent](Assert.Single(core.ReadConversation().ChatMessages).Content).Value)
+        let _ = Assert.Throws[KeyNotFoundException](() -> core.Read(id, 10))
+        let retried = await core.EmitAsync(key.Id, trigger, CancellationToken.None)
+        Assert.Equal(prior.Id, retried.ParentId)
+        Assert.Equal(prior.Ordinal + 1L, retried.Ordinal)
+        let replay = ConversationReducer.Replay([]SessionEventEnvelope{SessionEventEnvelope{Type: "user.message", Data: rejection}})
+        Assert.Equal("model\n\n\n\n<tagged_files>\n$line\n</tagged_files>",
+            Assert.IsType[TextContent](Assert.Single(replay.ChatMessages).Content).Value)
+    }
+
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public func ReasoningEnvelopeProjectsVerbatimAndInterruptedReplyDiscardsCalls(includeBlocks bool) {
+        let reasoning = "{\"provider\":\"anthropic-messages\",\"orderedBlocks\":[{\"type\":\"thinking\",\"signature\":\"sig\"}]," +
+            (if includeBlocks { "\"blocks\":[{\"thinking\":\"trace\"}]," } else { "" }) + "\"extra\":true}"
+        let data = "{\"messageId\":\"m\",\"content\":\"answer \\t\",\"interrupted\":true,\"toolRequests\":[{\"toolCallId\":\"t\",\"name\":\"read\"}]," +
+            "\"reasoningBlocks\":" + reasoning + "}"
+        let envelope = EventEnvelopeWriter(ManualTimeProvider()).Create("assistant.message", JsonElement.Parse(data))
+        let state = ConversationReducer.Apply(ConversationProjection.Empty, envelope)
+        let projected = JsonElement.Parse(Encoding.UTF8.GetString(Bytes(state)))[0]
+        Assert.Equal(reasoning, projected.GetProperty("reasoningBlocks").GetRawText())
+        let read = CanonicalMessageJson.Read(projected)
+        Assert.Equal(if includeBlocks { 1 } else { 0 }, read.ReasoningBlocks!!.Blocks.Count)
+        using let buffer = MemoryStream()
+        using let writer = Utf8JsonWriter(buffer)
+        CanonicalMessageJson.Write(writer, read)
+        writer.Flush()
+        Assert.Equal(projected.GetRawText(), Encoding.UTF8.GetString(buffer.ToArray()))
+        Assert.Equal("answer", projected.GetProperty("content").GetString())
+        Assert.Equal(" \t", projected.GetProperty("galaxyInterruptedSeparator").GetString())
+        Assert.False(projected.TryGetProperty("tool_calls", out _))
+        Assert.Empty(state.ToolCalls)
+    }
+
+    @Theory
+    @InlineData("assistant.message", "\"serverTools\":{\"provider\":\"openai-responses\",\"model\":\"m\",\"items\":[@opaque@]}", "element")
+    @InlineData("assistant.message", "\"serverTools\":{\"provider\":\"anthropic-messages\",\"model\":\"m\",\"rawContentBlocks\":[@opaque@]}", "element")
+    @InlineData("assistant.message", "\"reasoningBlocks\":{\"provider\":\"p\",\"extra\":@opaque@}", "element")
+    @InlineData("assistant.message", "\"reasoningBlocks\":{\"provider\":\"p\",\"blocks\":[@opaque@]}", "reasoning")
+    @InlineData("assistant.message", "\"reasoningBlocks\":{\"provider\":\"p\",\"orderedBlocks\":[@opaque@]}", "reasoning")
+    @InlineData("assistant.message", "\"citations\":@opaque@", "element")
+    @InlineData("assistant.message", "\"toolRequests\":[{\"name\":\"read\",\"toolCallId\":\"t\",\"arguments\":@opaque@}]", "arguments")
+    @InlineData("user.message", "\"attachments\":[{\"type\":\"extension_context\",\"extensionId\":\"ext\",\"payload\":@opaque@}]", "extension")
+    @InlineData("system-block", "\"content\":\"system\",\"extra\":@opaque@", "element")
+    @InlineData("sdk_tool_update", "\"additions\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"parameters\":@opaque@}}],\"removals\":[]", "element")
+    @InlineData("sdk_tool_update", "\"additions\":[{\"type\":\"function\",\"function\":{\"name\":\"f\",\"parameters\":{},\"output_schema\":@opaque@}}],\"removals\":[]", "element")
+    @InlineData("sdk_tool_update", "\"additions\":[{\"type\":\"custom\",\"custom\":{\"name\":\"f\",\"format\":@opaque@}}],\"removals\":[]", "element")
+    @InlineData("sdk_tool_update", "\"additions\":[{\"type\":\"custom\",\"custom\":{\"name\":\"f\"},\"cache_control\":@opaque@}],\"removals\":[]", "element")
+    public async func OpaqueJsonRetainsEscapedLoneSurrogates(tag string, members string, mode string) Task {
+        let opaque = "{ \"note\" : \"one  \\\" two \\ud800\" }"
+        let compact = "{\"note\":\"one  \\\" two \\ud800\"}"
+        let fields = members.Replace("@opaque@", opaque)
+        if tag == "sdk_tool_update" {
+            let message = CanonicalMessageJson.Read(JsonElement.Parse("{\"role\":\"sdk_tool_update\",$fields}"))
+            Assert.Contains(opaque, CanonicalText(message))
+            return
+        }
+        if tag == "system-block" {
+            let block = SystemBlock(JsonElement.Parse("{$fields}"))
+            let message = CanonicalMessage(MessageRole.System, SegmentedSystemContent([]SystemBlock{block}))
+            Assert.Contains(opaque, CanonicalText(message))
+            return
+        }
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let required = if tag == "assistant.message" { "\"messageId\":\"m\"," } else { "" }
+        let _ = await Emit(core, key, tag, "{$required\"content\":\"prompt\",$fields}")
+        let live = Bytes(core.ReadConversation())
+        Assert.Equal[uint8](live, Bytes(ReplayLiveLog(core)))
+        let projected = JsonElement.Parse(Encoding.UTF8.GetString(live))[0]
+        let canonical = CanonicalMessageJson.Read(projected)
+        Assert.Equal(projected.GetRawText(), CanonicalText(canonical))
+        switch mode {
+            case "arguments" {
+                Assert.Equal(compact, Assert.IsType[FunctionInput](Assert.Single(canonical.ToolCalls!!).Input).Arguments)
+            }
+            case "extension" { Assert.Contains(compact, Assert.IsType[TextContent](canonical.Content).Value) }
+            default { Assert.Contains(opaque, projected.GetRawText()) }
+        }
+        if mode == "reasoning" {
+            let envelope = canonical.ReasoningBlocks!! with { Raw = nil }
+            Assert.Contains(opaque, CanonicalText(canonical with { ReasoningBlocks = envelope }))
+        }
+    }
+
+    @Theory
+    @InlineData("{\"type\":\"future_attachment\"}", true)
+    @InlineData("{\"type\":\"file\",\"taggedFilesEntry\":\"* file\",\"assetId\":\"asset\"}", false)
+    public func UnsupportedAttachmentsAreNotLoaded(attachment string, skip bool) {
+        let data = JsonElement.Parse("{\"content\":\"hi\",\"attachments\":[" + attachment + "]}")
+        let wire = "{\"type\":\"user.message\",\"id\":\"00000000-0000-4000-8000-000000000001\"," +
+            "\"timestamp\":\"2026-12-22T00:00:00.000Z\",\"parentId\":null,\"data\":" + data.GetRawText() + "}"
+        let result = EventEnvelopeReader().Classify(JsonElement.Parse(wire), 0)
+        Assert.Equal(if skip { RecordClassification.Skip } else { RecordClassification.Invalid }, result.Classification)
+        let _ = Assert.Throws[ArgumentException](() -> EventEnvelopeWriter(ManualTimeProvider()).Create("user.message", data))
+    }
+
+    private func Apply(state ConversationProjection, tag string, raw string, agent string? = nil) ConversationProjection ->
+        ConversationReducer.Apply(state, SessionEventEnvelope{Type: tag, AgentId: agent, Data: JsonElement.Parse(raw)})
+
+    private func Emit(core SessionEventCore, key RegistryKey, tag string, raw string, agent string? = nil) Task[RecordedSessionEvent] ->
+        core.EmitAsync(key.Id, EventEmission(tag, JsonElement.Parse(raw), AgentId: agent), CancellationToken.None)
+
+    private func ReplayLiveLog(core SessionEventCore) ConversationProjection {
+        let archive = Externalizer()
+        let jsonl = StringBuilder()
+        for record in core.Read(nil, int32.MaxValue) {
+            if let envelope = archive.Archive(record.Snapshot()) {
+                let _ = jsonl.AppendLine(JsonSerializer.Serialize(envelope, SessionEventsJsonContext.Default.SessionEventEnvelope))
+            }
+        }
+        using let log = StringReader(jsonl.ToString())
+        let reader = EventEnvelopeReader()
+        let records = List[SessionEventEnvelope]()
+        while let raw = log.ReadLine() {
+            let line = JsonElement.Parse(raw)
+            let result = reader.ClassifyDurable(line, int64(records.Count))
+            Assert.Equal(RecordClassification.Keep, result.Classification)
+            if result.Envelope!!.Type == "session.binary_asset" {
+                Assert.Null(result.Event)
+                Assert.Equal(RecordClassification.Skip, EventEnvelopeReader().Classify(line, 0).Classification)
+            }
+            records.Add(result.Envelope!!)
+        }
+        return ConversationReducer.Replay(records)
+    }
+
+    private func Bytes(state ConversationProjection) []uint8 {
+        using let stream = MemoryStream()
+        using let writer = Utf8JsonWriter(stream)
+        state.WriteChatMessages(writer)
+        writer.Flush()
+        return stream.ToArray()
+    }
+
+    private func CanonicalText(message CanonicalMessage) string {
+        using let stream = MemoryStream()
+        using let writer = Utf8JsonWriter(stream)
+        CanonicalMessageJson.Write(writer, message)
+        writer.Flush()
+        return Encoding.UTF8.GetString(stream.ToArray())
+    }
+}

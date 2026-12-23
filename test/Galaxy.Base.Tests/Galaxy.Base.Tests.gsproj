@@ -15,6 +15,7 @@
     <None Include="model-policy.golden.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="provider-headers.golden.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\Fixtures\AnthropicStreams\*.sse" Link="AnthropicStreams\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="conversation-recording.jsonl" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" />

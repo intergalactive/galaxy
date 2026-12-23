@@ -6,6 +6,8 @@ import System.Collections.Generic
 
 public data class PlannedToolCall(Call ToolCall, HasDuplicateId bool, InvalidInput ToolResult?)
 
+public data class ToolPhaseResult(Executions IReadOnlyList[ToolExecutionEnvelope], ShouldContinue bool)
+
 public shared class SessionToolPlanning {
     public func PrepareCalls(calls IReadOnlyList[ToolCall]) IReadOnlyList[PlannedToolCall] {
         let ids = HashSet[string](StringComparer.Ordinal)
@@ -25,11 +27,15 @@ public shared class SessionToolPlanning {
 }
 
 public shared class ToolPhaseSequencer {
-    public func Invoke(calls IReadOnlyList[ToolCall], invoker Func[PlannedToolCall, ToolResult]) IReadOnlyList[ToolResult] {
-        let results = List[ToolResult](calls.Count)
+    public func Invoke(calls IReadOnlyList[ToolCall], invoker Func[PlannedToolCall, ToolExecutionEnvelope]) ToolPhaseResult {
+        let results = List[ToolExecutionEnvelope](calls.Count)
+        var shouldContinue = true
         for call in SessionToolPlanning.PrepareCalls(calls) {
-            results.Add(call.InvalidInput ?? invoker(call))
+            let execution = if let invalid = call.InvalidInput { ToolExecutionEnvelope(0, call.Call, invalid) }
+                            else { invoker(call) }
+            results.Add(execution)
+            if execution.ToolResult.ResultType == ToolResultType.Rejected { shouldContinue = false }
         }
-        return results.AsReadOnly()
+        return ToolPhaseResult(results.AsReadOnly(), shouldContinue)
     }
 }

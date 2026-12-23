@@ -47,6 +47,7 @@
   </ItemGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
     <Compile Include="../Shared/WindowsProcessStructures.gs" Link="Processes/WindowsProcessStructures.gs" />
+    <EmbeddedResource Include="Tokens/o200k_base.bin.gz" LogicalName="Galaxy.Tokens.o200k_base" />
   </ItemGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0' or '$(TargetFramework)' == 'net8.0'">
     <PackageReference Include="System.IO.Pipelines" />

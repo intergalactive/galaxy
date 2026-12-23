@@ -252,6 +252,10 @@
     "xunit:Galaxy.Base.Tests.ReasoningPolicyTests.ReasoningDefaultsDistinguishExplicitNoneFromDefaultAndUseFamilyBeforeLookup",
     "xunit:Galaxy.Base.Tests.ReasoningPolicyTests.SummaryWireDefaultAndVisibilityAreIndependent"
   ],
+  "06-2-U050": [
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.CalibrationSharesRatiosAndRejectsUnusableUsage",
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.MessageToolImageAndFileBaseCounts"
+  ],
   "06-2-U052": [
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.ExactRowsMatchPolicySnapshots",
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.ResolvedProfilesAndToolVariantsMatchGolden"
@@ -270,6 +274,18 @@
   ],
   "06-3-U006": [
     "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ProviderMetadataUsesBehaviorRowAndDeclaredLimits"
+  ],
+  "06-4-U012": [
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ReplayCountUsesEstimateWithoutProviderRequest",
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.CalibrationSharesRatiosAndRejectsUnusableUsage",
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.EmptyAndSampledTextDoNotPolluteExactCounts",
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.MessageToolImageAndFileBaseCounts",
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.SharedTokenizerMatchesGoldenWithoutProvider"
+  ],
+  "06-4-U013": [
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.AdvertisedLimitsHaveExactErrorsAndInvalidLimitsFail",
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.BudgetUsesPromptLimitAndOutputReservation",
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.LongContextUsesDeclaredLimitWithoutLiftingWindowCap"
   ],
   "06-4-U025": [
     "xunit:Galaxy.Base.Tests.EnvironmentKnobRegistryTests.CatalogPinsOperationalKnobsAndKeepsTheExistingTestHookSeparate",

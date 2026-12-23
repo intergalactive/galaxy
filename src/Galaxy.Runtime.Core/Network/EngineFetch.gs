@@ -51,6 +51,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     internal let Admission NetworkAdmission
     private let clock TimeProvider
     private let proxyMode ProxyMode
+    private let replay bool
     private let proxyEnvironment FetchProxyEnvironment
     private let readEnvironment Func[string, string?]
     private let captureProviderProxy Func[FetchProxyEnvironment]
@@ -75,6 +76,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         Admission = NetworkAdmission(launch)
         this.clock = clock
         proxyMode = launch.ProxyMode
+        replay = launch.ReplayRecordingPath != nil
         proxyEnvironment = startupProxy ?? FetchProxyEnvironment.Capture(read)
         readEnvironment = read
         this.captureProviderProxy = captureProviderProxy ?? (() -> startupProxy ?? FetchProxyEnvironment.Capture(read))
@@ -150,9 +152,12 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         let converter = route.RequireConverter(createConverter)
         let limit = ProviderPlanning.OutputTokenLimit(maxOutputTokens) ??
             (if let cap = policy.Policy.MaxOutputTokens { float64(cap) } else { nil })
-        return ProviderTurn(route, config.PlanModel(selectionId, behaviorId, sessionModelId),
+        let model = config.PlanModel(selectionId, behaviorId, sessionModelId)
+        let estimator = ModelTokenEstimator(providers.TokenCounts, key, model.WireModel,
+            ModelTokenPolicy.Resolve(model.BehaviorId, config.Type))
+        return ProviderTurn(route, model,
             limit, converter, CreateProviderClient(), provider, dispatcher.Endpoint,
-            userAgent ?? ProviderUserAgent.Capture(clientName, readEnvironment("TERM_PROGRAM")), policy)
+            userAgent ?? ProviderUserAgent.Capture(clientName, readEnvironment("TERM_PROGRAM")), policy, estimator, replay)
     }
 
     internal async func SendAsync(request FetchRequest, cancellation CancellationToken) Task[FetchResponse] {

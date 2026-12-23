@@ -78,6 +78,11 @@ internal shared class SendRequests {
                 if kind == nil || !MessageAttachment.IsKnownType(kind) {
                     throw Invalid("attachments must have a supported type.")
                 }
+                try {
+                    let _ = ContractWire.Read(item, SessionEventsJsonContext.Default.MessageAttachment)
+                } catch (JsonException) {
+                    throw Invalid("Invalid attachment fields.")
+                }
             }
         }
         return SendMessageOptions(prompt.GetString()!!, Text(args, "displayPrompt"),
@@ -87,7 +92,7 @@ internal shared class SendRequests {
 
     private func ReadTurn(args JsonElement) SendTurnOptions {
         let sessionId = Text(args, "sessionId") ?? throw Invalid("send requires a string 'sessionId'.")
-        let modeText = Text(args, "mode") ?? "enqueue"
+        let modeText = if Field(args, "mode").ValueKind == JsonValueKind.Null { "enqueue" } else { Text(args, "mode") ?? "enqueue" }
         let mode = switch modeText {
             case "enqueue": SendMode.Enqueue
             case "immediate": SendMode.Immediate

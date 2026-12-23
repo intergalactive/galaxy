@@ -36,12 +36,33 @@ public class SendQueueTests {
     @InlineData("\"source\":\"automation-\"", "Invalid send source.")
     @InlineData("\"source\":\"user\\n\"", "Invalid send source.")
     @InlineData("\"attachments\":[{\"type\":\"unknown\"}]", "attachments must have a supported type.")
+    @InlineData("\"attachments\":[{\"type\":\"file\",\"path\":42}]", "Invalid attachment fields.")
+    @InlineData("\"attachments\":[{\"type\":\"file\",\"taggedFilesEntry\":\"line\",\"assetId\":\"asset\"}]", "Invalid attachment fields.")
+    @InlineData("\"agentMode\":null", "agentMode must be a string.")
     @InlineData("\"sendAdmissionId\":\"fake\"", "Unknown send field 'sendAdmissionId'.")
     @InlineData("\"actor\":{\"id\":\"a\",\"name\":\"A\",\"kind\":\"guest\"}", "Unknown send field 'actor'.")
     public func InvalidOptionsAreRejected(fields string, message string) {
         let error = Assert.Throws[StructuredRequestException](() -> { let _ = Single(fields) })
         Assert.Equal(-32602, error.Error.Code)
         Assert.StartsWith(message, error.Message)
+    }
+
+    @Fact
+    public func ExplicitNullModeUsesEnqueueForSingleAndBatch() {
+        let send = Single("\"mode\":null,\"responseFormat\":{\"type\":\"json_schema\",\"jsonSchema\":{}}")
+        let batch = SendRequests.ReadBatch(JsonElement.Parse(
+            "{\"sessionId\":\"queue\",\"mode\":null,\"messages\":[{\"prompt\":\"\",\"attachments\":[{\"type\":\"file\",\"path\":\"notes.md\"}]}]}"))
+        Assert.Equal(SendMode.Enqueue, send.Options.Mode)
+        Assert.Equal(SendMode.Enqueue, batch.Options.Mode)
+        Assert.Equal("notes.md", Assert.Single(batch.Messages).Attachments!![0].GetProperty("path").GetString())
+    }
+
+    @Fact
+    public func BatchRejectsMalformedAttachmentEvenAfterAValidMessage() {
+        let args = JsonElement.Parse("{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":\"first\"}," +
+            "{\"prompt\":\"second\",\"attachments\":[{\"type\":\"selection\",\"startLine\":\"1\"}]}]}")
+        let error = Assert.Throws[StructuredRequestException](() -> { let _ = SendRequests.ReadBatch(args) })
+        Assert.Equal(-32602, error.Error.Code)
     }
 
     @Theory

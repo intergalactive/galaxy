@@ -13,8 +13,10 @@ core ([ADR-0098](0098-live-session-state-and-lifecycle.md)).
 
 - Validate send parameters before queue admission. Use closed, case-sensitive
   vocabularies and a field allowlist, including an owning-host check for
-  `actor`. Measure the compact UTF-8 serialization of `jsonSchema`, not the
-  input's surrounding whitespace or the enclosing response-format object.
+  `actor`. Decode each attachment with the generated variant codec before
+  retaining the original attachment JSON. Measure the compact UTF-8
+  serialization of `jsonSchema`, excluding surrounding whitespace and the
+  enclosing response-format object.
   Keep the raw root assistant event in a send-and-wait result so the exact
   event can be returned. Add the contract definitions without method entries.
   The event compatibility check accepts appending a disjoint record reference
@@ -44,3 +46,7 @@ acceptance remain with their respective slices. For the inconsistencies tracked
 in [intergalactive/galaxy#367](https://github.com/intergalactive/galaxy/issues/367),
 use the full Agent Loop source list and preserve the batch reasoning effort
 explicitly accepted by Protocol §8.1, including on an empty batch.
+Treat explicit `mode: null` as omission (`enqueue`) in both send shapes,
+following Agent Loop §5.1 rather than the concrete-only table in §4.1.
+The documentation mismatch is tracked in
+[intergalactive/galaxy#375](https://github.com/intergalactive/galaxy/issues/375).

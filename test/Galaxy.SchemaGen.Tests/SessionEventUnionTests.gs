@@ -3,6 +3,7 @@ package Galaxy.SchemaGen.Tests
 import Galaxy.Contracts
 import Galaxy.Testing.Common
 import Galaxy.Tools.SchemaGen
+import Json.Schema
 import System
 import System.Collections.Generic
 import System.IO
@@ -621,9 +622,10 @@ public class SessionEventUnionTests {
         try {
             let _ = Directory.CreateDirectory(schemaDir)
             let _ = Directory.CreateDirectory(probeDir)
-            for name in []string{"protocol-version.json", "api.schema.json", "lifecycle-diagnostics.schema.json"} {
+            for name in []string{"protocol-version.json", "lifecycle-diagnostics.schema.json"} {
                 File.Copy(Path.Combine(repoRoot, "schema", name), Path.Combine(schemaDir, name))
             }
+            File.WriteAllText(Path.Combine(schemaDir, "api.schema.json"), SchemaFixture.MinimalApi)
             let envelope = "\"allOf\":[{\"$$ref\":\"#/definitions/SessionEventEnvelope\"}]"
             let eventSchema =
                 "{\n" +
@@ -904,14 +906,25 @@ public class SessionEventUnionTests {
             let tag = branch.GetProperty("properties").GetProperty("type").GetProperty("const").GetString()!!
             branches[tag] = branch
         }
-        Assert.Equal(10, branches.Count)
+        Assert.Equal(11, branches.Count)
 
-        for tag in []string{"session.idle", "assistant.idle"} {
+        for tag in []string{"session.idle", "assistant.idle", "pending_messages.modified"} {
             let branch = branches[tag]
-            Assert.Equal("stable", branch.GetProperty("stability").GetString())
+            Assert.Equal(if tag == "pending_messages.modified" { "experimental" } else { "stable" },
+                branch.GetProperty("stability").GetString())
             Assert.Contains("ephemeral", branch.GetProperty("required").EnumerateArray().Select(e -> e.GetString()!!))
             Assert.Equal(JsonValueKind.True, branch.GetProperty("properties").GetProperty("ephemeral").GetProperty("const").ValueKind)
         }
+
+        let pending = PendingMessagesModifiedEventBuilder()
+        Assert.True(pending.IsAlwaysEphemeral)
+        let payload = pending.BuildRawData()
+        Assert.Equal(0, payload.GetPropertyCount())
+        let payloadRef = branches[pending.EventType].GetProperty("properties").GetProperty("data").GetProperty("$$ref").GetString()!!
+        let payloadSchema = JsonSchema.FromText(definitions.GetProperty(payloadRef.Split('/')[2]).GetRawText(),
+            BuildOptions{SchemaRegistry: SchemaRegistry()})
+        Assert.True(payloadSchema.Evaluate(payload).IsValid)
+        Assert.False(payloadSchema.Evaluate(JsonElement.Parse("{\"unexpected\":true}")).IsValid)
 
         for tag in []string{"session.run_settled", "session.holder_registered"} {
             let branch = branches[tag]

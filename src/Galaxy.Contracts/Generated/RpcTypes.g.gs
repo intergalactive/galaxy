@@ -807,21 +807,28 @@ public partial class HostEventConnectionScope {
     }
 }
 
-@JsonConverter(typeof(SendRequestModeConverter))
-public partial class SendRequestMode {
-    public const Enqueue string = "enqueue"
-    public const Immediate string = "immediate"
-    public const Interrupt string = "interrupt"
-    public prop Value string
-    public init(value string) { Value = value }
+@JsonConverter(typeof(OptionalSendRequestModeConverter))
+public struct OptionalSendRequestMode {
+    public let Present bool
+    public let Value SendDeliveryMode?
+    public init(value SendDeliveryMode?) {
+        Present = true
+        Value = value
+    }
 }
 
-public class SendRequestModeConverter : JsonConverter[SendRequestMode] {
-    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SendRequestMode {
-        return SendRequestMode(reader.GetString() ?? throw JsonException())
+public class OptionalSendRequestModeConverter : JsonConverter[OptionalSendRequestMode] {
+    public override prop HandleNull bool -> true
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) OptionalSendRequestMode {
+        if reader.TokenType == JsonTokenType.Null { return OptionalSendRequestMode(nil) }
+        return OptionalSendRequestMode(JsonSerializer.Deserialize(ref reader, ContractWire.Info[SendDeliveryMode](options)))
     }
-    public override func Write(writer Utf8JsonWriter, value SendRequestMode, options JsonSerializerOptions) {
-        writer.WriteStringValue(value.Value)
+    public override func Write(writer Utf8JsonWriter, value OptionalSendRequestMode, options JsonSerializerOptions) {
+        if let item = value.Value {
+            JsonSerializer.Serialize(writer, item, ContractWire.Info[SendDeliveryMode](options))
+        } else {
+            writer.WriteNullValue()
+        }
     }
 }
 
@@ -902,8 +909,8 @@ public partial class SendRequest {
 
     @JsonPropertyName("mode")
     @JsonPropertyOrder(4)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop Mode SendRequestMode?
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Mode OptionalSendRequestMode
 
     @JsonPropertyName("prepend")
     @JsonPropertyOrder(5)
@@ -970,7 +977,7 @@ public partial class SendRequest {
         Prompt = ""
         DisplayPrompt = nil
         Attachments = nil
-        Mode = nil
+        Mode = default(OptionalSendRequestMode)
         Prepend = nil
         RequiredTool = nil
         Source = nil
@@ -1020,21 +1027,28 @@ public partial class SendMessageItem {
     }
 }
 
-@JsonConverter(typeof(SendMessagesRequestModeConverter))
-public partial class SendMessagesRequestMode {
-    public const Enqueue string = "enqueue"
-    public const Immediate string = "immediate"
-    public const Interrupt string = "interrupt"
-    public prop Value string
-    public init(value string) { Value = value }
+@JsonConverter(typeof(OptionalSendMessagesRequestModeConverter))
+public struct OptionalSendMessagesRequestMode {
+    public let Present bool
+    public let Value SendDeliveryMode?
+    public init(value SendDeliveryMode?) {
+        Present = true
+        Value = value
+    }
 }
 
-public class SendMessagesRequestModeConverter : JsonConverter[SendMessagesRequestMode] {
-    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SendMessagesRequestMode {
-        return SendMessagesRequestMode(reader.GetString() ?? throw JsonException())
+public class OptionalSendMessagesRequestModeConverter : JsonConverter[OptionalSendMessagesRequestMode] {
+    public override prop HandleNull bool -> true
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) OptionalSendMessagesRequestMode {
+        if reader.TokenType == JsonTokenType.Null { return OptionalSendMessagesRequestMode(nil) }
+        return OptionalSendMessagesRequestMode(JsonSerializer.Deserialize(ref reader, ContractWire.Info[SendDeliveryMode](options)))
     }
-    public override func Write(writer Utf8JsonWriter, value SendMessagesRequestMode, options JsonSerializerOptions) {
-        writer.WriteStringValue(value.Value)
+    public override func Write(writer Utf8JsonWriter, value OptionalSendMessagesRequestMode, options JsonSerializerOptions) {
+        if let item = value.Value {
+            JsonSerializer.Serialize(writer, item, ContractWire.Info[SendDeliveryMode](options))
+        } else {
+            writer.WriteNullValue()
+        }
     }
 }
 
@@ -1068,8 +1082,8 @@ public partial class SendMessagesRequest {
 
     @JsonPropertyName("mode")
     @JsonPropertyOrder(2)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop Mode SendMessagesRequestMode?
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Mode OptionalSendMessagesRequestMode
 
     @JsonPropertyName("prepend")
     @JsonPropertyOrder(3)
@@ -1119,7 +1133,7 @@ public partial class SendMessagesRequest {
     public init() {
         SessionId = ""
         Messages = nil
-        Mode = nil
+        Mode = default(OptionalSendMessagesRequestMode)
         Prepend = nil
         AgentMode = nil
         RequestHeaders = nil
@@ -1129,6 +1143,24 @@ public partial class SendMessagesRequest {
         Tracestate = nil
         ClientTurnId = nil
         Wait = nil
+    }
+}
+
+@JsonConverter(typeof(SendDeliveryModeConverter))
+public partial class SendDeliveryMode {
+    public const Enqueue string = "enqueue"
+    public const Immediate string = "immediate"
+    public const Interrupt string = "interrupt"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class SendDeliveryModeConverter : JsonConverter[SendDeliveryMode] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SendDeliveryMode {
+        return SendDeliveryMode(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value SendDeliveryMode, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
     }
 }
 
@@ -1574,6 +1606,8 @@ public partial class StatusGetResult {
 @JsonSerializable(typeof(ManagedPolicySource))
 @JsonSerializable(typeof(ManagedPolicySourceKind))
 @JsonSerializable(typeof(MessageAttachment))
+@JsonSerializable(typeof(OptionalSendMessagesRequestMode))
+@JsonSerializable(typeof(OptionalSendRequestMode))
 @JsonSerializable(typeof(PingParams))
 @JsonSerializable(typeof(PingResult))
 @JsonSerializable(typeof(ProviderAwsConfig))
@@ -1603,17 +1637,16 @@ public partial class StatusGetResult {
 @JsonSerializable(typeof(SecretsAddFilterValuesParams))
 @JsonSerializable(typeof(SecretsAddFilterValuesResult))
 @JsonSerializable(typeof(SendAndWaitResult))
+@JsonSerializable(typeof(SendDeliveryMode))
 @JsonSerializable(typeof(SendMessageItem))
 @JsonSerializable(typeof(SendMessagesRequest))
 @JsonSerializable(typeof(SendMessagesRequestAgentMode))
-@JsonSerializable(typeof(SendMessagesRequestMode))
 @JsonSerializable(typeof(SendMessagesResult))
 @JsonSerializable(typeof(SendReasoningEffort))
 @JsonSerializable(typeof(SendRequest))
 @JsonSerializable(typeof(SendRequestActor))
 @JsonSerializable(typeof(SendRequestActorKind))
 @JsonSerializable(typeof(SendRequestAgentMode))
-@JsonSerializable(typeof(SendRequestMode))
 @JsonSerializable(typeof(SendResponseFormat))
 @JsonSerializable(typeof(SendResult))
 @JsonSerializable(typeof(SendSource))

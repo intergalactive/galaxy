@@ -214,7 +214,7 @@
         "prompt": {"type": "string"},
         "displayPrompt": {"type": "string"},
         "attachments": {"type": "array", "items": {"$ref": "session-events.schema.json#/definitions/MessageAttachment"}},
-        "mode": {"type": "string", "enum": ["enqueue", "immediate", "interrupt"], "default": "enqueue"},
+        "mode": {"anyOf": [{"$ref": "#/$defs/SendDeliveryMode"}, {"type": "null"}], "default": "enqueue"},
         "prepend": {"type": "boolean"},
         "requiredTool": {"type": "string"},
         "source": {"$ref": "#/$defs/SendSource"},
@@ -258,7 +258,7 @@
       "properties": {
         "sessionId": {"type": "string"},
         "messages": {"type": "array", "items": {"$ref": "#/$defs/SendMessageItem"}},
-        "mode": {"type": "string", "enum": ["enqueue", "immediate", "interrupt"], "default": "enqueue"},
+        "mode": {"anyOf": [{"$ref": "#/$defs/SendDeliveryMode"}, {"type": "null"}], "default": "enqueue"},
         "prepend": {"type": "boolean"},
         "agentMode": {"type": "string", "enum": ["interactive", "plan", "autopilot", "shell"]},
         "requestHeaders": {"type": "object", "additionalProperties": {"type": "string"}},
@@ -269,6 +269,10 @@
         "clientTurnId": {"type": "string"},
         "wait": {"type": "boolean", "default": false}
       }
+    },
+    "SendDeliveryMode": {
+      "type": "string",
+      "enum": ["enqueue", "immediate", "interrupt"]
     },
     "SendSource": {
       "type": "string",

@@ -79,6 +79,7 @@ internal partial class WireEmitter {
     private var emittingSharedDefinition bool = false
     private let source Source = Source()
     internal let AssignmentObjects Dictionary[string, EmittedObjectInfo] = Dictionary[string, EmittedObjectInfo](StringComparer.Ordinal)
+    internal let AssignmentUnions HashSet[string] = HashSet[string](StringComparer.Ordinal)
     internal let EmittedScalars Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     internal let OptionalReferenceKinds Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
     internal let EmittedEvents List[EmittedEventInfo] = List[EmittedEventInfo]()

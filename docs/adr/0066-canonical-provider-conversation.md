@@ -23,8 +23,10 @@ reported zero from a count that the provider omitted.
   decoding the block's `content` as text. `sdk_tool_update` represents a
   mid-conversation tool-set change with canonical tool definitions in
   `additions` and tool names in `removals`, without `content`.
-- Responses and Anthropic request-option rewrites copy untouched values
-  verbatim and use the runtime JSON nesting limit when reparsing.
+- Provider request-option rewrites copy untouched values verbatim and use
+  the runtime JSON nesting limit when reparsing. Final serialization
+  preserves opaque history and provider payloads while retaining numeric
+  normalization for modeled options and tools.
 - Record the wire provider and model alongside hosted tool `items` or
   `rawContentBlocks`. Drop the envelope on cross-provider replay; for a
   different model, omit Responses `program` and `program_output` items.

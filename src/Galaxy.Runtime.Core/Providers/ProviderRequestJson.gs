@@ -18,8 +18,14 @@ internal class ProviderRequestJson {
                 writer.WriteStartObject()
                 for property in body.EnumerateObject() {
                     if stream != nil && property.NameEquals("stream") { continue }
-                    writer.WritePropertyName(property.Name)
-                    if property.NameEquals("tools") { WriteToolTokens(writer, property.Value) }
+                    let name = property.Name
+                    writer.WritePropertyName(name)
+                    if name == "tools" { WriteToolTokens(writer, property.Value) }
+                    else if name is ("messages" or "input" or "system" or "instructions" or "metadata" or
+                                     "text" or "output_config" or "response_format") {
+                        // History and provider-owned payloads can contain opaque JSON tokens.
+                        writer.WriteRawValue(property.Value.GetRawText(), skipInputValidation: true)
+                    }
                     else { Write(writer, property.Value) }
                 }
                 if let streaming = stream { writer.WriteBoolean("stream", streaming) }
@@ -86,7 +92,7 @@ internal class ProviderRequestJson {
             }
         }
 
-        internal func Write(writer Utf8JsonWriter, value JsonElement) {
+        private func Write(writer Utf8JsonWriter, value JsonElement) {
             switch value.ValueKind {
                 case JsonValueKind.Object: {
                     writer.WriteStartObject()

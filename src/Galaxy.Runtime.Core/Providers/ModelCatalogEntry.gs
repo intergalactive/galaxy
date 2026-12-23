@@ -65,11 +65,11 @@ internal shared class ModelCatalogSynthesis {
                          prices ModelCatalogPrices? = nil, metadata JsonElement = default(JsonElement),
                          planUsage bool = false, modelFamily string? = nil) CataloguedProviderModel {
         let catalog = ModelCatalog.BuiltIn
-        let (row, _) = catalog.FindBehaviorMatch(model.BehaviorId, providerType)
+        let (row, match) = catalog.FindBehaviorMatch(model.BehaviorId, providerType)
         let policies = ModelPolicyCatalog.BuiltIn
         let policy = policies.Resolve(model.BehaviorId, providerType, hostedVendor, modelFamily)
         let supports = if let known = row { policies.Build(known.Id).Supports } else { nil }
-        let adaptive = AdaptiveDefault(model.BehaviorId)
+        let adaptive = AdaptiveDefault(model.BehaviorId, row, match)
         let declared = ModelCatalogEntryReader.ReadCapabilities(declaredCapabilities, adaptive)
         let declaredSupports = declared?.Supports
         let declaredLimits = declared?.Limits
@@ -111,8 +111,10 @@ internal shared class ModelCatalogSynthesis {
         return CataloguedProviderModel(nativeId, model, entry, policy.Policy.Profile)
     }
 
-    internal func AdaptiveDefault(behaviorId string) AdaptiveThinking ->
-        AnthropicThinkingPolicy.Resolve(behaviorId, default(JsonElement), ModelUpdateEncoding.None, nil).Adaptive
+    internal func AdaptiveDefault(behaviorId string, row CatalogRow?, match ModelCatalog.MatchKind) AdaptiveThinking {
+        let id = if match == ModelCatalog.MatchKind.OllamaTag { row!!.Id } else { behaviorId }
+        return AnthropicThinkingPolicy.Resolve(id, default(JsonElement), ModelUpdateEncoding.None, nil).Adaptive
+    }
 
     private func Wide(value int32?) int64? -> if let number = value { int64(number) } else { nil }
 

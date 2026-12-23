@@ -15,7 +15,10 @@ when providers publish incomplete or malformed records.
 - Keep a typed runtime record for catalog fields, separate from request
   identity. Read list entries independently: skip an invalid entry, discard
   only the malformed sub-object when possible, and ignore unknown fields.
-  Normalize adaptive thinking on the list boundary. Retain declared prices,
+  Undecodable property names invalidate the containing record or sub-object.
+  Normalize adaptive thinking on the list boundary, using the canonical row
+  for successful Ollama tag rewrites but retaining the requested version for
+  nearest-version matches. Retain declared prices,
   billing and policy for future consumers; billing and policy are exclusive
   to GitHub Copilot catalogs, and plan usage has no token prices.
   Keep explicitly declared reasoning efforts as metadata; request policy

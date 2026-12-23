@@ -27,11 +27,13 @@ internal shared class ModelCatalogEntryReader {
         let nativeId = if providerId != nil && id.StartsWith(providerId + "/", StringComparison.Ordinal) {
             id.Substring(providerId.Length + 1)
         } else { id }
-        let behaviorId = ModelCatalog.BuiltIn.ProviderBehaviorId(nativeId, providerType)
+        let catalog = ModelCatalog.BuiltIn
+        let behaviorId = catalog.ProviderBehaviorId(nativeId, providerType)
+        let (row, match) = catalog.FindBehaviorMatch(behaviorId, providerType)
         let copilot = providerType == ProviderType.GitHubCopilot
         let metadata = Field(item, "metadata")
         return ModelCatalogEntry(id, name, StringField(item, "vendor"), BoolField(item, "preview"),
-            ReadCapabilities(Field(item, "capabilities"), ModelCatalogSynthesis.AdaptiveDefault(behaviorId)),
+            ReadCapabilities(Field(item, "capabilities"), ModelCatalogSynthesis.AdaptiveDefault(behaviorId, row, match)),
             Strings(item, "supported_endpoints"), BoolField(item, "model_picker_enabled"),
             if copilot { ReadObject[ModelCatalogProviderPolicy?](Field(item, "policy"), ReadPolicy) } else { nil },
             if copilot { ReadObject[ModelCatalogBilling?](Field(item, "billing"), ReadBilling) } else { nil },
@@ -84,8 +86,19 @@ internal shared class ModelCatalogEntryReader {
 
     private func ReadObject[T](value JsonElement, parse Func[JsonElement, T]) T {
         if value.ValueKind != JsonValueKind.Object { return default(T) }
-        try { return parse(value) }
+        try {
+            ValidatePropertyNames(value)
+            return parse(value)
+        }
         catch (JsonException) { return default(T) }
+    }
+
+    private func ValidatePropertyNames(item JsonElement) {
+        try {
+            for property in item.EnumerateObject() { let _ = property.Name }
+        } catch (error InvalidOperationException) {
+            throw JsonException("Invalid catalog property name.", error)
+        }
     }
 
     private func Field(item JsonElement, name string) JsonElement ->

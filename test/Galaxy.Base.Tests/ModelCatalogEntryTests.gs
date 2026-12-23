@@ -75,19 +75,33 @@ public class ModelCatalogEntryTests {
     }
 
     @Fact
-    public func AdaptiveDefaultUsesRequestedBehaviorVersionRatherThanMatchedRow() {
-        let native = "claude-sonnet-5.7"
-        let caps = "{\"supports\":{\"adaptive_thinking\":true}}"
+    public func ListSkipsUndecodablePropertyNameAndKeepsSibling() {
         let list = ModelCatalogEntryReader.ReadList(JsonElement.Parse(
-            "[{\"id\":\"anthropic/" + native + "\",\"name\":\"Sonnet\",\"capabilities\":" + caps + "}]"),
-            ProviderType.OpenRouter)
+            "[{\"id\":\"bad\",\"name\":\"Bad\",\"\\uD800\":null},{\"id\":\"good\",\"name\":\"Good\"}]"))
+        Assert.Equal("good", Assert.Single(list).Id)
+    }
+
+    @Theory
+    @InlineData("claude-sonnet-5.7", "openrouter", "Required")
+    @InlineData("claude-opus:5.5", "openai", "AdaptiveOnly")
+    public func AdaptiveDefaultUsesRequestedVersionOrSuccessfulOllamaRewrite(
+        native string, listProvider string, expected string) {
+        let caps = "{\"supports\":{\"adaptive_thinking\":true}}"
+        let gateway = listProvider == ProviderType.OpenRouter
+        let listedId = if gateway { "anthropic/" + native } else { native }
+        let list = ModelCatalogEntryReader.ReadList(JsonElement.Parse(
+            "[{\"id\":\"" + listedId + "\",\"name\":\"Claude\",\"capabilities\":" + caps + "}]"), listProvider)
         let config = ProviderConfiguration.Validate(ProviderConfig{
-            Type: ProviderConfigType("anthropic"), ModelCapabilities: JsonElement.Parse(caps)
+            Type: ProviderConfigType(if gateway { ProviderType.Anthropic } else { ProviderType.OpenAi }),
+            BaseUrl: if gateway { nil } else { "http://localhost:11434/v1" },
+            ServerKind: if gateway { nil } else { ProviderConfigServerKind("ollama") },
+            ModelCapabilities: JsonElement.Parse(caps)
         }, RedactionFilter(TimeProvider.System), _ -> {})
-        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance("anthropic", config, native)})
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance("provider", config, native)})
         let entry = Assert.Single(registry.ListModels()).Entry
-        Assert.Equal(AdaptiveThinking.Required, Assert.Single(list).Capabilities!!.Supports!!.AdaptiveThinking)
-        Assert.Equal(AdaptiveThinking.Required, entry.Capabilities!!.Supports!!.AdaptiveThinking)
+        let adaptive = Enum.Parse[AdaptiveThinking](expected)
+        Assert.Equal(adaptive, Assert.Single(list).Capabilities!!.Supports!!.AdaptiveThinking)
+        Assert.Equal(adaptive, entry.Capabilities!!.Supports!!.AdaptiveThinking)
     }
 
     @Fact

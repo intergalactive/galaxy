@@ -51,6 +51,26 @@ public class SendQueueTests {
     }
 
     @Theory
+    @InlineData("\"mode\":\"Immediate\"")
+    @InlineData("\"prepend\":0")
+    @InlineData("\"agentMode\":\"Plan\"")
+    @InlineData("\"requestHeaders\":{\"x\":1}")
+    @InlineData("\"mode\":\"interrupt\",\"responseFormat\":{\"type\":\"json_schema\",\"jsonSchema\":{}}")
+    @InlineData("\"reasoningEffort\":\"High\"")
+    @InlineData("\"traceparent\":false")
+    @InlineData("\"tracestate\":null")
+    @InlineData("\"clientTurnId\":[]")
+    @InlineData("\"wait\":\"yes\"")
+    public func BatchRejectsInvalidTurnControlsLikeSingleSend(fields string) {
+        let single = Assert.Throws[StructuredRequestException](() -> { let _ = Single(fields) })
+        let batch = Assert.Throws[StructuredRequestException](() -> {
+            let _ = SendRequests.ReadBatch(JsonElement.Parse("{\"sessionId\":\"queue\",\"messages\":[],$fields}"))
+        })
+        Assert.Equal(single.Error.Code, batch.Error.Code)
+        Assert.Equal(single.Message, batch.Message)
+    }
+
+    @Theory
     @InlineData("github_file_diff", ",\"base\":[]", false)
     @InlineData("github_file_diff", ",\"head\":1", false)
     @InlineData("github_tree_comparison", ",\"base\":null", false)
@@ -115,10 +135,25 @@ public class SendQueueTests {
     @InlineData("agent-a1")
     public func ValidSourcesSurviveValidation(source string) {
         let send = Single("\"source\":\"$source\",\"agentMode\":\"shell\",\"reasoningEffort\":\"xhigh\"")
+        let batch = SendRequests.ReadBatch(JsonElement.Parse(
+            "{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":\"\",\"source\":\"$source\"}]}"))
         Assert.Equal("", send.Message.Prompt)
         Assert.Equal(source, send.Message.Source)
+        Assert.Equal(source, Assert.Single(batch.Messages).Source)
         Assert.Equal(SendAgentMode.Shell, send.Options.AgentMode)
         Assert.Equal(CatalogEffort.XHigh, send.Options.ReasoningEffort)
+    }
+
+    @Theory
+    @InlineData("schedule-abc")
+    @InlineData("automation-")
+    @InlineData("user\\n")
+    public func BatchRejectsInvalidSources(source string) {
+        let error = Assert.Throws[StructuredRequestException](() -> {
+            let _ = SendRequests.ReadBatch(JsonElement.Parse(
+                "{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":\"\",\"source\":\"$source\"}]}"))
+        })
+        Assert.Equal("Invalid send source.", error.Message)
     }
 
     @Fact
@@ -186,7 +221,7 @@ public class SendQueueTests {
         let batch = await fixture.Queue.EnqueueMessagesAsync(SendRequests.ReadBatch(JsonElement.Parse(
             "{\"sessionId\":\"queue\",\"prepend\":true,\"messages\":[{\"prompt\":\"context\"},{\"prompt\":\"primary\"}]}")))
         let empty = await fixture.Queue.EnqueueMessagesAsync(SendRequests.ReadBatch(JsonElement.Parse(
-            "{\"sessionId\":\"queue\",\"messages\":[],\"reasoningEffort\":\"max\"}")))
+            "{\"sessionId\":\"queue\",\"messages\":[]}")))
         Assert.Equal("assigned", first.MessageId)
         Assert.Equal("primary", batch.Primary!!.Options.Prompt)
         Assert.Equal("context", Assert.Single(batch.Preceding).Options.Prompt)
@@ -200,11 +235,47 @@ public class SendQueueTests {
         for next in []FifoItem{batch, first, empty} {
             let work = (await fixture.Queue.TryStartFifoItemAsync())!!
             Assert.Same(next, work.Item)
-            if next == empty { Assert.Equal(CatalogEffort.Max, work.TurnOptions?.ReasoningEffort) }
             Assert.Null(await fixture.Queue.TryStartFifoItemAsync())
             Assert.True(await fixture.Queue.FinishFifoItemAsync(next.Order))
         }
         Assert.Null(await fixture.Queue.TryStartFifoItemAsync())
+    }
+
+    @Theory
+    @InlineData("[]", true)
+    @InlineData("[{\"prompt\":\"context\"},{\"prompt\":\"primary\"}]", false)
+    public async func BatchTurnControlsStayOnTheirOwnFifoItem(messages string, empty bool) Task {
+        using let fixture = QueueFixture()
+        let request = SendRequests.ReadBatch(JsonElement.Parse(
+            "{\"sessionId\":\"queue\",\"messages\":$messages,\"mode\":\"enqueue\",\"prepend\":false,\"wait\":true," +
+            "\"requestHeaders\":{\"x-turn\":\"first\"},\"responseFormat\":{\"type\":\"json_schema\",\"jsonSchema\":false}," +
+            "\"reasoningEffort\":\"max\",\"agentMode\":\"plan\",\"traceparent\":\"parent\",\"tracestate\":\"state\",\"clientTurnId\":\"turn\"}"))
+        Assert.True(request.Options.Wait)
+        let _ = await fixture.Queue.EnqueueMessagesAsync(request)
+        let _ = await fixture.Queue.EnqueueMessagesAsync(SendRequests.ReadBatch(JsonElement.Parse(
+            "{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":\"next\"}]}")))
+
+        let item = Assert.IsType[FifoItem.Messages]((await fixture.Queue.TryStartFifoItemAsync())!!.Item)
+        Assert.Equal(empty, item.IsContinuation)
+        Assert.Equal("first", item.TurnRequestHeaders!!["x-turn"])
+        Assert.Equal(JsonValueKind.False, item.TurnResponseFormat!!.GetProperty("jsonSchema").ValueKind)
+        Assert.Equal(CatalogEffort.Max, item.TurnReasoningEffort)
+        Assert.Equal(SendAgentMode.Plan, item.TurnAgentMode)
+        Assert.Equal("parent", item.TurnTraceparent)
+        Assert.Equal("state", item.TurnTracestate)
+        Assert.Equal("turn", item.TurnClientTurnId)
+        Assert.True(await fixture.Queue.FinishFifoItemAsync(item.Order))
+
+        let next = Assert.IsType[FifoItem.Messages]((await fixture.Queue.TryStartFifoItemAsync())!!.Item)
+        Assert.Equal("next", next.Primary!!.Options.Prompt)
+        Assert.Null(next.TurnRequestHeaders)
+        Assert.Null(next.TurnResponseFormat)
+        Assert.Null(next.TurnReasoningEffort)
+        Assert.Null(next.TurnAgentMode)
+        Assert.Null(next.TurnTraceparent)
+        Assert.Null(next.TurnTracestate)
+        Assert.Null(next.TurnClientTurnId)
+        Assert.True(await fixture.Queue.FinishFifoItemAsync(next.Order))
     }
 
     @Fact

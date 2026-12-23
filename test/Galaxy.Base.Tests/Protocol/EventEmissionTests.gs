@@ -87,12 +87,15 @@ public class EventEmissionTests {
             stamp: input -> if input.Type == "test.stamp" { JsonElement.Parse("{\"stamped\":true}") } else { input.Data })
         clock.Advance(TimeSpan.FromSeconds(1))
         let user = await EmitAsync(core, "user.message",
-            "{\"messageId\":\"steered\",\"delivery\":\"steering\",\"__galaxyNonObjectiveContinuationCount\":2,\"__galaxyContinuationLease\":\"lease\",\"__galaxyOriginatingMessageId\":\"origin\"}")
+            "{\"content\":\"draft\",\"messageId\":\"steered\",\"delivery\":\"steering\",\"__galaxyNonObjectiveContinuationCount\":2,\"__galaxyContinuationLease\":\"lease\",\"__galaxyOriginatingMessageId\":\"origin\"}")
         Assert.Equal(clock.GetUtcNow(), core.ModifiedAt())
         Assert.Equal("steered", core.LastSteeringMessageId())
         Assert.Equal("origin", user.Controls!!.OriginatingMessageId)
         Assert.Equal(2, user.Controls!!.ContinuationCount.GetInt32())
         Assert.Equal("lease", user.Controls!!.ContinuationLease.GetString())
+        Assert.Equal("draft", user.Snapshot().Data.GetProperty("transformedContent").GetString())
+        Assert.Equal(0, user.Snapshot().Data.GetProperty("supportedNativeDocumentMimeTypes").GetArrayLength())
+        Assert.Equal(0, user.Snapshot().Data.GetProperty("nativeDocumentPathFallbackPaths").GetArrayLength())
         Assert.DoesNotContain("__galaxy", user.Snapshot().Data.GetRawText())
         let resume = await EmitAsync(core, "session.resume",
             "{\"resumeTime\":\"2026-12-22T06:00:00Z\",\"eventCount\":2,\"selectedModel\":\"stale\",\"sessionWasActive\":false}")
@@ -111,7 +114,7 @@ public class EventEmissionTests {
     @InlineData("__galaxyOriginatingMessageId", "\"origin\"")
     public async func EachPrivateControlCanAppearAlone(field string, value string) Task {
         using let core = CreateCore()
-        let record = await EmitAsync(core, "user.message", "{\"" + field + "\":" + value + "}")
+        let record = await EmitAsync(core, "user.message", "{\"content\":\"\",\"" + field + "\":" + value + "}")
         Assert.False(record.Snapshot().Data.TryGetProperty(field, out _))
         let controls = record.Controls!!
         Assert.Equal(if field == "__galaxyNonObjectiveContinuationCount" { 2 } else { 0 },
@@ -173,13 +176,13 @@ public class EventEmissionTests {
         core.AcceptMessage("second")
         let first = core.WaitForMessageAsync("first", CancellationToken.None)
         let second = core.WaitForMessageAsync("second", CancellationToken.None)
-        let _ = await EmitAsync(core, "user.message", "{\"messageId\":\"first\"}")
+        let _ = await EmitAsync(core, "user.message", "{\"content\":\"\",\"messageId\":\"first\"}")
         let _ = await core.EmitErrorAsync("model_output", "first failed", "first", CancellationToken.None)
         let error = await Assert.ThrowsAsync[MessageCompletionException](() -> first.WaitAsync(timeout))
         Assert.Equal("first failed", error.Message)
         let _ = await core.EmitSessionIdleAsync(nil, nil, CancellationToken.None)
         Assert.False(second.IsCompleted)
-        let _ = await EmitAsync(core, "assistant.message", "{\"originatingMessageId\":\"second\"}")
+        let _ = await EmitAsync(core, "assistant.message", "{\"content\":\"\",\"messageId\":\"reply\",\"originatingMessageId\":\"second\"}")
         let late = core.WaitForMessageAsync("second", CancellationToken.None)
         let _ = await core.EmitSessionIdleAsync(nil, "autopilot", CancellationToken.None)
         Assert.False(second.IsCompleted)

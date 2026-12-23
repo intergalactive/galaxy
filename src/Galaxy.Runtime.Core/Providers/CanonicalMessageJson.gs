@@ -23,8 +23,8 @@ internal class CanonicalMessageJson {
             }
             let reasoning = if let envelope = ReadObject(value, "reasoningBlocks") {
                 ReasoningEnvelope(ReadRequiredString(envelope, "provider"),
-                    ReadArray(envelope, "blocks") ?? throw JsonException("Reasoning envelope requires blocks."),
-                    ReadArray(envelope, "orderedBlocks"))
+                    ReadArray(envelope, "blocks") ?? Array.Empty[JsonElement](),
+                    ReadArray(envelope, "orderedBlocks"), envelope.Clone())
             } else { nil }
             let serverTools = if let envelope = ReadObject(value, "serverTools") {
                 let provider = ReadRequiredString(envelope, "provider")
@@ -34,10 +34,22 @@ internal class CanonicalMessageJson {
                 ServerToolsEnvelope(provider, ReadRequiredString(envelope, "model"),
                     ReadArray(envelope, "items"), ReadArray(envelope, "rawContentBlocks"))
             } else { nil }
+            let baseline = if let details = ReadObject(value, "responsesReasoning") {
+                ResponsesReasoningBaseline(ReadRequiredString(details, "model"), ReadRequiredString(details, "initialEffort"),
+                    ReadRequiredString(details, "effort"))
+            } else { nil }
+            let source = if let attribution = ReadObject(value, "__galaxyMessageSource") {
+                MessageSource(ReadRequiredString(attribution, "kind"), ReadString(attribution, "name"), ReadString(attribution, "pluginName"))
+            } else { nil }
+            let tokens = if value.TryGetProperty("outputTokens", out let count) && count.ValueKind == JsonValueKind.Number &&
+                count.TryGetInt32(out let parsed) { parsed } else { nil }
             return CanonicalMessage(role, content, ReadString(value, "name"), ReadToolCalls(value),
                 toolCallId, ReadString(value, "reasoning_text"), ReadString(value, "reasoning_opaque"),
                 reasoning, serverTools, ReadString(value, "apiCallId"), ReadString(value, "providerId"),
-                ReadString(value, "phase"), ReadString(value, "responses_message_status"), ReadString(value, "refusal"))
+                ReadString(value, "phase"), ReadString(value, "responses_message_status"), ReadString(value, "refusal"),
+                EncryptedContent: ReadString(value, "encrypted_content"), ReasoningWireField: ReadString(value, "reasoningWireField"),
+                Citations: ReadObject(value, "citations")?.Clone(), OutputTokens: tokens,
+                GalaxyInterruptedSeparator: ReadString(value, "galaxyInterruptedSeparator"), ResponsesReasoning: baseline, Source: source)
         }
 
         internal func Write(writer Utf8JsonWriter, message CanonicalMessage) {
@@ -68,11 +80,16 @@ internal class CanonicalMessageJson {
             WriteString(writer, "reasoning_text", message.ReasoningText)
             WriteString(writer, "reasoning_opaque", message.ReasoningOpaque)
             if let envelope = message.ReasoningBlocks {
-                writer.WriteStartObject("reasoningBlocks")
-                writer.WriteString("provider", envelope.Provider)
-                WriteArray(writer, "blocks", envelope.Blocks)
-                WriteArray(writer, "orderedBlocks", envelope.OrderedBlocks)
-                writer.WriteEndObject()
+                if let raw = envelope.Raw {
+                    writer.WritePropertyName("reasoningBlocks")
+                    writer.WriteRawValue(raw.GetRawText(), skipInputValidation: true)
+                } else {
+                    writer.WriteStartObject("reasoningBlocks")
+                    writer.WriteString("provider", envelope.Provider)
+                    WriteArray(writer, "blocks", envelope.Blocks)
+                    WriteArray(writer, "orderedBlocks", envelope.OrderedBlocks)
+                    writer.WriteEndObject()
+                }
             }
             if let tools = message.ServerTools {
                 writer.WriteStartObject("serverTools")
@@ -87,6 +104,28 @@ internal class CanonicalMessageJson {
             if message.Phase != "" { WriteString(writer, "phase", message.Phase) }
             WriteString(writer, "responses_message_status", message.ResponsesMessageStatus)
             WriteString(writer, "refusal", message.Refusal)
+            WriteString(writer, "encrypted_content", message.EncryptedContent)
+            WriteString(writer, "reasoningWireField", message.ReasoningWireField)
+            WriteString(writer, "galaxyInterruptedSeparator", message.GalaxyInterruptedSeparator)
+            if let citations = message.Citations {
+                writer.WritePropertyName("citations")
+                writer.WriteRawValue(citations.GetRawText(), skipInputValidation: true)
+            }
+            if let tokens = message.OutputTokens { writer.WriteNumber("outputTokens", tokens) }
+            if let baseline = message.ResponsesReasoning {
+                writer.WriteStartObject("responsesReasoning")
+                writer.WriteString("model", baseline.Model)
+                writer.WriteString("initialEffort", baseline.InitialEffort)
+                writer.WriteString("effort", baseline.Effort)
+                writer.WriteEndObject()
+            }
+            if let attribution = message.Source {
+                writer.WriteStartObject("__galaxyMessageSource")
+                writer.WriteString("kind", attribution.Kind)
+                WriteString(writer, "name", attribution.Name)
+                WriteString(writer, "pluginName", attribution.PluginName)
+                writer.WriteEndObject()
+            }
             writer.WriteEndObject()
         }
 
@@ -124,7 +163,8 @@ internal class CanonicalMessageJson {
                 case JsonValueKind.String: TextContent(content.GetString()!!)
                 case JsonValueKind.Array: ReadParts(content)
                 case JsonValueKind.Object:
-                    if role == MessageRole.System { ReadSystemBlocks(content) } else { throw JsonException("Invalid canonical message content.") }
+                    if role == MessageRole.System || role == MessageRole.Developer { ReadSystemBlocks(content) }
+                    else { throw JsonException("Invalid canonical message content.") }
                 default: throw JsonException("Invalid canonical message content.")
             }
         }
@@ -133,8 +173,9 @@ internal class CanonicalMessageJson {
             let blocks = List[SystemBlock]()
             let values = content.GetProperty("blocks")
             for block in values.EnumerateArray() {
-                let _ = ReadRequiredString(block, "content")
-                blocks.Add(SystemBlock(block.Clone()))
+                let normalized = SystemBlock.FromJson(block)
+                let _ = ReadRequiredString(normalized.Raw, "content")
+                blocks.Add(normalized)
             }
             return SegmentedSystemContent(blocks.AsReadOnly())
         }
@@ -171,7 +212,7 @@ internal class CanonicalMessageJson {
                 case system is SegmentedSystemContent: {
                     writer.WriteStartObject()
                     writer.WriteStartArray("blocks")
-                    for block in system.Blocks { block.Raw.WriteTo(writer) }
+                    for block in system.Blocks { writer.WriteRawValue(block.Raw.GetRawText(), skipInputValidation: true) }
                     writer.WriteEndArray()
                     writer.WriteEndObject()
                 }
@@ -234,7 +275,7 @@ internal class CanonicalMessageJson {
         private func WriteArray(writer Utf8JsonWriter, key string, values IReadOnlyList[JsonElement]?) {
             if values == nil { return }
             writer.WriteStartArray(key)
-            for value in values { value.WriteTo(writer) }
+            for value in values { writer.WriteRawValue(value.GetRawText(), skipInputValidation: true) }
             writer.WriteEndArray()
         }
     }

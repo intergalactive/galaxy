@@ -261,6 +261,28 @@ public shared class InterfaceStrings {
             "Model \"<model>\" works best with wireApi: \"responses\". Set wireApi to \"responses\" to enable full model capabilities.",
             "Model \"<model>\" works best with wireApi: \"responses\". Set GALAXY_PROVIDER_WIRE_API=responses to enable full model capabilities."
         }, "", []SlotBinding{SlotBinding("type", "type"), SlotBinding("name", "name value"), SlotBinding("model", "model")}),
+        StringEntry("SX-021",
+            "Use view_range=[<next>, ...] to continue reading. In your next response, you may batch this with other view calls. File has at least <n> lines.",
+            "", []SlotBinding{SlotBinding("n", "n"), SlotBinding("next", "next")}),
+        StringEntry("SX-022", "Line <k> truncated after <b> bytes. Use other tools to examine the rest of this line.",
+            "", []SlotBinding{SlotBinding("b", "b"), SlotBinding("k", "k")}),
+        StringEntry("SX-023",
+            "External tool \"<name>\" conflicts with a built-in tool of the same name. Set overridesBuiltInTool: true to explicitly override it.",
+            "", []SlotBinding{SlotBinding("name", "name value")}),
+        StringEntry("SX-025", []string{
+            "Disabled tools: <names>",
+            "Unknown tool name in the <list>: \"<entry>\"",
+            "Unknown tool name in defaultAgent.excludedTools: \"<entry>\""
+        }, "", []SlotBinding{SlotBinding("entry", "entry"), SlotBinding("list", "list"), SlotBinding("names", "names")}),
+        StringEntry.Literal("SX-027", "Tool call has no resolvable name (missing function.name / custom.name)."),
+        StringEntry("SX-028", "Expected JSON object but got <kind>", "", []SlotBinding{SlotBinding("kind", "kind")}),
+        StringEntry("SX-029", "Waiting up to <seconds> second<s> for command output", "",
+            []SlotBinding{SlotBinding("s", "s"), SlotBinding("seconds", "seconds")}),
+        StringEntry("SX-060", []string{
+            "\"<field>\": Required",
+            "\"<field>\": Expected <type>, received <type>",
+            "input: Expected object, received <type>"
+        }, "", []SlotBinding{SlotBinding("field", "field"), SlotBinding("type", "type", "received type")}),
         StringEntry("SX-076", "Invalid sessionId in <method> request: <id>", "",
             []SlotBinding{SlotBinding("method", "method"), SlotBinding("id", "id")})
     }

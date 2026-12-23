@@ -38,7 +38,8 @@ public class RepositoryTests {
             Assert.Empty(LayeringRules.Check(assembly))
             lint.Check(assembly)
         }
-        for required in []string{"Galaxy.Base", "Galaxy.Contracts", "Galaxy.Runtime.Core", "Galaxy.Runtime", "galaxy-runtime", "galaxy"} {
+        for required in []string{"Galaxy.Base", "Galaxy.Contracts", "Galaxy.Runtime.Core", "Galaxy.Runtime.Tools",
+                                 "Galaxy.Runtime", "galaxy-runtime", "galaxy"} {
             Assert.Contains(required, products)
         }
     }

@@ -13,6 +13,9 @@ import System.Threading.Tasks
 
 internal class SessionEventCore : IDisposable {
     private data class Prepared(Input EventEmission, Envelope SessionEventEnvelope, Controls UserMessageControls?)
+    shared {
+        private let noPaths JsonElement = JsonElement.Parse("[]")
+    }
     private let key RegistryKey
     private let writeLock RecursiveReadWriteLock
     private let publicationLock object = Object()
@@ -25,6 +28,7 @@ internal class SessionEventCore : IDisposable {
     private let stamp Func[EventEmission, JsonElement]?
     private let applyProjection Action[RecordedSessionEvent]?
     private let durable List[RecordedSessionEvent] = List[RecordedSessionEvent]()
+    private var conversation ConversationProjection = ConversationProjection.Empty
     private let positions Dictionary[string, int32] = Dictionary[string, int32](StringComparer.Ordinal)
     private let ephemeralById Dictionary[string, RecordedSessionEvent] =
         Dictionary[string, RecordedSessionEvent](StringComparer.Ordinal)
@@ -80,6 +84,10 @@ internal class SessionEventCore : IDisposable {
         RejectListenerReentry()
         let admission = admit?.Invoke()
         return if admit != nil && admission == nil { nil } else { RunWriter(this, admission) }
+    }
+
+    internal func ReadConversation() ConversationProjection {
+        lock stateLock { return conversation }
     }
 
     internal sealed class RunWriter(core SessionEventCore, admission AdmissionLease?) : IDisposable {
@@ -153,24 +161,33 @@ internal class SessionEventCore : IDisposable {
                 recordReceipt = prior == nil && next.Envelope.Id != envelope.Id
             }
             let count = if recordReceipt { 2L } else { 1L }
-            modifiedAt = clock.GetUtcNow()
             if existing != nil {
+                modifiedAt = clock.GetUtcNow()
                 return (existing, []RecordedSessionEvent{})
             }
             if ordinal > int64.MaxValue - count { throw OverflowException("Session event sequence exhausted.") }
+            let projected = Project(ReadConversation(), trigger)
+            let afterReceipt = if next != nil && recordReceipt { Project(projected, next) } else { projected }
             let ticket = sequencer.Reserve()
             reservation = ticket
+            modifiedAt = clock.GetUtcNow()
             let records = List[RecordedSessionEvent]()
-            let record = Record(trigger, ticket)
+            let record = Record(trigger, ticket, projected)
             records.Add(record)
             if next != nil && recordReceipt {
-                records.Add(Record(next, ticket))
+                records.Add(Record(next, ticket, afterReceipt))
             }
             return (record, records.ToArray())
         }
     }
 
-    private func Record(prepared Prepared, ticket PublicationTicket) RecordedSessionEvent {
+    private func Project(state ConversationProjection, prepared Prepared) ConversationProjection {
+        try { return ConversationReducer.Apply(state, prepared.Envelope, rejectRenderedAttachments: true) }
+        catch (error JsonException) { throw EventEmissionException("Cannot project event data.", error) }
+        catch (error InvalidOperationException) { throw EventEmissionException("Cannot project event data.", error) }
+    }
+
+    private func Record(prepared Prepared, ticket PublicationTicket, projected ConversationProjection) RecordedSessionEvent {
         let input = prepared.Input
         let envelope = prepared.Envelope
         if envelope.AgentId == nil && input.Type == "user.message" {
@@ -187,10 +204,11 @@ internal class SessionEventCore : IDisposable {
                     if evicted.Publication.IsCompleted { let _ = ephemeralById.Remove(evicted.Id) }
                 }
                 ephemeralEvents.Enqueue(record)
-                ephemeralById.Add(record.Id, record)
+                ephemeralById[record.Id] = record
             } else {
                 positions.Add(record.Id, durable.Count)
                 durable.Add(record)
+                conversation = projected
             }
             ordinal = record.Ordinal
         }
@@ -211,7 +229,6 @@ internal class SessionEventCore : IDisposable {
             if positions.TryGetValue(id, out let position) { return durable[position] }
             if !ephemeralById.TryGetValue(id, out let record) { return nil }
             if record.Ordinal > evictedThrough || !record.Publication.IsCompleted { return record }
-            let _ = ephemeralById.Remove(id)
             return nil
         }
     }
@@ -303,6 +320,13 @@ internal class SessionEventCore : IDisposable {
             if hadCount || hadLease || hadOrigin {
                 controls = UserMessageControls(if hadCount { count.Clone() } else { default(JsonElement) },
                     if hadLease { lease.Clone() } else { default(JsonElement) }, origin)
+            }
+            if String.IsNullOrEmpty(emission.AgentId) {
+                if fields.TryGetValue("content", out let content) {
+                    let _ = fields.TryAdd("transformedContent", content)
+                }
+                let _ = fields.TryAdd("supportedNativeDocumentMimeTypes", noPaths)
+                let _ = fields.TryAdd("nativeDocumentPathFallbackPaths", noPaths)
             }
         }
         if rootLifecycle {

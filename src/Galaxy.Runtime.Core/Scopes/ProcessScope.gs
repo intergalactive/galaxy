@@ -75,7 +75,7 @@ public class ProcessScope {
                              startupProxy FetchProxyEnvironment? = nil, knobs EnvironmentKnobRegistry? = nil,
                              openPersistentSecrets Func[SecretStoreKind, ISecretStore]? = nil) EngineScope {
         ArgumentNullException.ThrowIfNull(launch)
-        let secrets = RuntimeSecrets.Open(launch, openPersistentSecrets)
+        let secrets = RuntimeSecrets.Open(launch, Redaction, openPersistentSecrets)
         let settings = prepared ?? PrepareSettings(launch)
         let providerGates = FeatureFlagResolver.ResolveProviderGates(
             FeatureFlagResolver.CombineSettings(settings.Snapshot, flagSettings))

@@ -113,6 +113,8 @@ public shared class InterfaceStrings {
         StringEntry("S01-064", []string{"Cannot open the encrypted secret store in <data-dir>/secrets: <reason>.",
             "no key source given", "the key does not open the store", "the key file is not private"},
             bindings: []SlotBinding{SlotBinding("data-dir", "data-dir"), SlotBinding("reason", "reason")}),
+        StringEntry("S01-065", "invalid <flag> '<value>'; expected dpapi, fd:<n> or file:<absolute path>, together with --secret-store encrypted-file",
+            bindings: []SlotBinding{SlotBinding("flag", "flag"), SlotBinding("value", "value")}),
         StringEntry("S01-074", "invalid --log-level '<value>'; expected none, error, warn, info, debug or trace",
             "", []SlotBinding{SlotBinding("value", "value")}),
         StringEntry("S01-075", "--log-dir requires an absolute path"),

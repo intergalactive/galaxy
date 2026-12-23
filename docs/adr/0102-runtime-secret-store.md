@@ -16,8 +16,11 @@ runtime needs a storage seam before provider and sign-in consumers adopt it.
   or probe any persistent backend. Unsupported store kinds fail startup
   with a catalog diagnostic instead of silently falling back to memory.
 - Cache both values and misses. A bypass reads the selected backend and
-  updates the cache on success, including on a miss. A backend failure
-  leaves the cache unchanged and propagates to the caller.
+  updates the cache on success, including on a miss. A per-item read sequence
+  prevents an older read from overwriting a newer successful refresh.
+- Register read and saved values with the process redactor before exposing them.
+  A backend failure leaves the cache unchanged and returns a fixed error
+  without the backend's message or inner exception.
 - Serialize writes and removals with a per-item mutex. Reads can run in
   parallel with backend mutations, but an odd generation marks a removal in
   progress and a changed generation discards an in-flight read. Publish
@@ -28,6 +31,7 @@ runtime needs a storage seam before provider and sign-in consumers adopt it.
 
 ## Consequences
 
-Secrets saved in memory do not survive a runtime restart. Persistent store
-backends, their key sources, provider credential routing, and SDK network
-callbacks remain deferred.
+Secrets saved in memory do not survive a runtime restart. The wrapper validates
+encrypted-store key-source syntax without opening a source while that backend
+is unavailable. Persistent store backends, provider credential routing, and SDK
+network callbacks remain deferred.

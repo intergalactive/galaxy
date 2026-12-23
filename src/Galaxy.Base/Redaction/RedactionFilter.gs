@@ -70,6 +70,7 @@ public class RedactionFilter {
     private let compileGate object = Object()
     private let clock TimeProvider
     private let entries Dictionary[Lease, Entry] = Dictionary[Lease, Entry]()
+    private let storedValues HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let providers Dictionary[string, List[Entry]] = Dictionary[string, List[Entry]](StringComparer.Ordinal)
     private let clients List[Entry] = List[Entry]()
     private var nextExpiry DateTimeOffset? = nil
@@ -84,6 +85,13 @@ public class RedactionFilter {
 
     public func Register(value string, expiry DateTimeOffset? = nil) IDisposable {
         return Add(nil, value, expiry)
+    }
+
+    internal func RegisterStoredValue(value string) {
+        if value.Length == 0 { return }
+        lock gate {
+            if storedValues.Add(value) { AttachLease(Entry(value, nil), Lease(this, nil)) }
+        }
     }
 
     public func RegisterProviderKey(provider string, value string, expiry DateTimeOffset? = nil) IDisposable {
@@ -190,13 +198,15 @@ public class RedactionFilter {
                 }
                 rotation.Add(entry)
             }
-            if entry.Leases.Count == 0 {
-                InvalidateRotation()
-            }
-            let _ = entry.Leases.Add(lease)
-            entries.Add(lease, entry)
+            AttachLease(entry, lease)
         }
         return lease
+    }
+
+    private func AttachLease(entry Entry, lease Lease) {
+        if entry.Leases.Count == 0 { InvalidateRotation() }
+        let _ = entry.Leases.Add(lease)
+        entries.Add(lease, entry)
     }
 
     private func Remove(lease Lease) {

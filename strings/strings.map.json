@@ -263,6 +263,12 @@
     "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
     "testMethod": "ExecutableRejectsFutureSecretStores"
   },
+  "S01-065": {
+    "sliceId": "P03.69",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "InvalidSecretKeySourcesFailBeforeBackendAvailability"
+  },
   "S01-074": {
     "sliceId": "P02.12",
     "testAssembly": "Galaxy.Base.Tests",

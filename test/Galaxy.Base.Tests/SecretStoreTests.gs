@@ -1,6 +1,7 @@
 package Galaxy.Base.Tests
 
 import Galaxy.Base.Configuration
+import Galaxy.Base.Redaction
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import System
@@ -37,7 +38,7 @@ public class SecretStoreTests {
     @Fact
     public async func CachedMissIsReplacedOnlyBySuccessfulBypass() Task {
         let backend = Backend()
-        let secrets = RuntimeSecrets(backend)
+        let secrets = RuntimeSecrets(backend, RedactionFilter(TimeProvider.System))
         Assert.Null(await secrets.ReadAsync(item))
         backend.Value = "fresh"
         Assert.Null(await secrets.ReadAsync(item))
@@ -48,13 +49,66 @@ public class SecretStoreTests {
         Assert.Equal(2, backend.Reads)
         Assert.Null(await secrets.ReadAsync(SecretItem("other-service", item.Account)))
 
-        backend.ReadFailure = IOException("backend unavailable")
+        backend.Failure = IOException("backend unavailable")
         let _ = await Assert.ThrowsAsync[IOException](() -> secrets.ReadAsync(item, bypassCache: true))
         Assert.Equal("fresh", await secrets.ReadAsync(item))
-        backend.ReadFailure = nil
+        backend.Failure = nil
         backend.Value = nil
         Assert.Null(await secrets.ReadAsync(item, bypassCache: true))
         Assert.Null(await secrets.ReadAsync(item))
+    }
+
+    @Fact
+    public async func OlderReadCannotOverwriteRefreshedMiss() Task {
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        let token = deadline.Token
+        let backend = Backend()
+        let secrets = RuntimeSecrets(backend, RedactionFilter(TimeProvider.System))
+        backend.Value = "stale"
+        let captured = Gate()
+        let release = Gate()
+        backend.BeforeReadReturns = readToken -> {
+            captured.SetResult()
+            return release.Task.WaitAsync(readToken)
+        }
+        let older = secrets.ReadAsync(item, token: token)
+        await captured.Task.WaitAsync(token)
+        backend.BeforeReadReturns = nil
+        backend.Value = nil
+        let refreshed = await secrets.ReadAsync(item, bypassCache: true, token: token)
+        release.SetResult()
+        Assert.Null(refreshed)
+        Assert.Null(await older)
+        Assert.Null(await secrets.ReadAsync(item, token: token))
+        Assert.Equal(2, backend.Reads)
+    }
+
+    @Fact
+    public async func StoredSecretsAreRedactedAndBackendFailuresDoNotEscape() Task {
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        let backend = Backend()
+        let canary = "test-stored-credential-canary"
+        backend.Value = canary
+        await using let engine = process.OpenEngine(LaunchConfiguration(secretStore: SecretStoreKind.File),
+            startupProxy: FetchProxyEnvironment(nil, nil, nil), openPersistentSecrets: _ -> backend)
+        using let output = StringWriter()
+        Assert.True(process.Logging.TryRegisterStderr(output))
+
+        let value = await engine.Secrets.ReadAsync(item)
+        Assert.Equal(canary, value)
+        process.Logging.Write(RuntimeLogLevel.Info, "test", "value: $value")
+        backend.Failure = IOException("backend exposed $canary")
+        let read = await Assert.ThrowsAsync[IOException](() -> engine.Secrets.ReadAsync(item, bypassCache: true))
+        let save = await Assert.ThrowsAsync[IOException](() -> engine.Secrets.SaveAsync(item, canary))
+        let remove = await Assert.ThrowsAsync[IOException](() -> engine.Secrets.RemoveAsync(item))
+        for error in []IOException{read, save, remove} {
+            Assert.Null(error.InnerException)
+            Assert.DoesNotContain(canary, error.ToString())
+        }
+
+        await process.Logging.StopStderrAsync().WaitAsync(TimeSpan.FromSeconds(15))
+        Assert.Contains("value: ******", output.ToString())
+        Assert.DoesNotContain(canary, output.ToString())
     }
 
     @Fact
@@ -62,7 +116,7 @@ public class SecretStoreTests {
         using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(15))
         let token = deadline.Token
         let backend = Backend()
-        let secrets = RuntimeSecrets(backend)
+        let secrets = RuntimeSecrets(backend, RedactionFilter(TimeProvider.System))
         let changed = List[SecretItem]()
         using let observation = secrets.ObserveChanges(changed.Add)
         await secrets.SaveAsync(item, "removed", token)
@@ -99,24 +153,26 @@ public class SecretStoreTests {
     private sealed class Backend : ISecretStore {
         internal var Reads int32 = 0
         internal var Value string? = nil
-        internal var ReadFailure Exception? = nil
+        internal var Failure Exception? = nil
         internal var BeforeReadReturns Func[CancellationToken, Task]? = nil
         internal var BeforeRemove Func[CancellationToken, Task]? = nil
 
         public async func ReadAsync(item SecretItem, token CancellationToken) Task[string?] {
             Reads += 1
-            if let error = ReadFailure { throw error }
+            if let error = Failure { throw error }
             let value = if item.Service == "example-service" && item.Account == "account" { Value } else { nil }
             if let pause = BeforeReadReturns { await pause(token) }
             return value
         }
 
         public func SaveAsync(item SecretItem, value string, token CancellationToken) Task {
+            if let error = Failure { throw error }
             Value = value
             return Task.CompletedTask
         }
 
         public async func RemoveAsync(item SecretItem, token CancellationToken) Task {
+            if let error = Failure { throw error }
             if let pause = BeforeRemove { await pause(token) }
             Value = nil
         }

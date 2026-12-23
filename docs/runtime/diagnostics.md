@@ -53,6 +53,10 @@ runtime restart. Selecting `file`, `encrypted-file`, or `os-keychain` fails
 startup in this build; no store falls back to `memory`. The `environment` and
 `ambient` proxy modes are supported.
 
+The wrapper checks the syntax of `--secret-store-key` and
+`--secret-store-new-key` before reporting that `encrypted-file` is unavailable.
+It does not open a file or read a descriptor for an unavailable backend.
+
 Use `--model-family SLOT` to set the fallback model-policy slot for the
 launch. It overrides `service.agent.modelFamily` from configuration files,
 but an eligible behavior model ID still takes precedence.

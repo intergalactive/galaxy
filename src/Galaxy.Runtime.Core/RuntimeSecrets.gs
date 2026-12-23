@@ -1,8 +1,10 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Configuration
+import Galaxy.Base.Redaction
 import System
 import System.Collections.Concurrent
+import System.IO
 import System.Threading
 import System.Threading.Tasks
 
@@ -35,11 +37,13 @@ internal sealed class MemorySecretStore : ISecretStore {
     }
 }
 
-internal sealed class RuntimeSecrets(store ISecretStore) {
+internal sealed class RuntimeSecrets(store ISecretStore, redaction RedactionFilter) {
     private sealed class ItemState {
         internal let Gate object = Object()
         internal let Mutations SemaphoreSlim = SemaphoreSlim(1, 1)
         internal var Generation int64 = 0
+        internal var ReadsStarted int64 = 0
+        internal var LastReadApplied int64 = 0
         internal var Cached bool = false
         internal var Value string? = nil
     }
@@ -54,9 +58,13 @@ internal sealed class RuntimeSecrets(store ISecretStore) {
     private let observers ConcurrentDictionary[Observation, bool] = ConcurrentDictionary[Observation, bool]()
 
     shared {
-        internal func Open(launch LaunchConfiguration, openPersistent Func[SecretStoreKind, ISecretStore]? = nil) RuntimeSecrets {
-            if launch.SecretStore == SecretStoreKind.Memory { return RuntimeSecrets(MemorySecretStore()) }
-            if openPersistent != nil { return RuntimeSecrets(openPersistent(launch.SecretStore)) }
+        internal func Open(launch LaunchConfiguration, redaction RedactionFilter,
+                           openPersistent Func[SecretStoreKind, ISecretStore]? = nil) RuntimeSecrets {
+            if launch.SecretStore == SecretStoreKind.Memory { return RuntimeSecrets(MemorySecretStore(), redaction) }
+            if openPersistent != nil {
+                try { return RuntimeSecrets(openPersistent(launch.SecretStore), redaction) }
+                catch (Exception) { throw IOException("The secret store could not be opened.") }
+            }
             let failure = LaunchArguments.UnavailableSecretStore(launch.SecretStore, launch.DataDirectory ?? "")!!
             throw InvalidOperationException(failure.Format(LaunchDiagnostic.Escape))
         }
@@ -73,18 +81,32 @@ internal sealed class RuntimeSecrets(store ISecretStore) {
         token.ThrowIfCancellationRequested()
         let state = items.GetOrAdd(item, _ -> ItemState())
         var generation int64
+        var readNumber int64
         lock state.Gate {
             generation = state.Generation
             if (generation & 1L) != 0L { return nil }
             if !bypassCache && state.Cached { return state.Value }
+            state.ReadsStarted += 1L
+            readNumber = state.ReadsStarted
         }
-        let value = await store.ReadAsync(item, token).ConfigureAwait(false)
+        let value = await ReadStoreAsync(item, token).ConfigureAwait(false)
         lock state.Gate {
             // A successful backend read can finish after the item's lifetime ended.
             if generation != state.Generation { return nil }
+            if readNumber < state.LastReadApplied { return state.Value }
+            if value != nil { redaction.RegisterStoredValue(value) }
+            state.LastReadApplied = readNumber
             state.Value = value
             state.Cached = true
             return value
+        }
+    }
+
+    private async func ReadStoreAsync(item SecretItem, token CancellationToken) Task[string?] {
+        try { return await store.ReadAsync(item, token).ConfigureAwait(false) }
+        catch (Exception) {
+            token.ThrowIfCancellationRequested()
+            throw IOException("The secret store could not read the item.")
         }
     }
 
@@ -97,7 +119,8 @@ internal sealed class RuntimeSecrets(store ISecretStore) {
 
     private async func SaveHeldAsync(state ItemState, item SecretItem, value string, token CancellationToken) Task {
         try {
-            await store.SaveAsync(item, value, token).ConfigureAwait(false)
+            redaction.RegisterStoredValue(value)
+            await SaveStoreAsync(item, value, token).ConfigureAwait(false)
             lock state.Gate {
                 state.Generation += 2L
                 state.Value = value
@@ -105,6 +128,14 @@ internal sealed class RuntimeSecrets(store ISecretStore) {
             }
         } finally {
             let _ = state.Mutations.Release()
+        }
+    }
+
+    private async func SaveStoreAsync(item SecretItem, value string, token CancellationToken) Task {
+        try { await store.SaveAsync(item, value, token).ConfigureAwait(false) }
+        catch (Exception) {
+            token.ThrowIfCancellationRequested()
+            throw IOException("The secret store could not save the item.")
         }
     }
 
@@ -119,7 +150,7 @@ internal sealed class RuntimeSecrets(store ISecretStore) {
         lock state.Gate { state.Generation += 1L }
         var removed = false
         try {
-            await store.RemoveAsync(item, token).ConfigureAwait(false)
+            await RemoveStoreAsync(item, token).ConfigureAwait(false)
             removed = true
         } finally {
             lock state.Gate {
@@ -130,6 +161,14 @@ internal sealed class RuntimeSecrets(store ISecretStore) {
                 state.Generation += 1L
             }
             let _ = state.Mutations.Release()
+        }
+    }
+
+    private async func RemoveStoreAsync(item SecretItem, token CancellationToken) Task {
+        try { await store.RemoveAsync(item, token).ConfigureAwait(false) }
+        catch (Exception) {
+            token.ThrowIfCancellationRequested()
+            throw IOException("The secret store could not remove the item.")
         }
     }
 

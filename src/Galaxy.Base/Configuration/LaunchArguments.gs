@@ -55,7 +55,7 @@ public data class LaunchDiagnostic(Id string, SlotName string? = nil, SlotValue 
 
 public shared class LaunchArguments {
     public func TakesValue(flag string) bool ->
-        flag is "--data-dir" or "--config-source" or "--secret-store" or "--proxy-mode" or
+        flag is "--data-dir" or "--config-source" or "--secret-store" or "--secret-store-key" or "--secret-store-new-key" or "--proxy-mode" or
             "--log-level" or "--log-dir" or "--offline-allow-host" or "--model-family"
 
     public func ReadValue(args IReadOnlyList[string], ref index int32, equalsAt int32, flag string) string? {
@@ -77,6 +77,8 @@ public shared class LaunchArguments {
         var dataDir string? = nil
         var malformedDataDir string? = nil
         var secretStore string? = nil
+        var secretStoreKey string? = nil
+        var secretStoreNewKey string? = nil
         var proxyMode string? = nil
         var logLevel string? = nil
         var logDir string? = nil
@@ -102,6 +104,8 @@ public shared class LaunchArguments {
                 }
                 case "--config-source": configs.Add(value)
                 case "--secret-store": secretStore = value
+                case "--secret-store-key": secretStoreKey = value
+                case "--secret-store-new-key": secretStoreNewKey = value
                 case "--proxy-mode": proxyMode = value
                 case "--log-level": logLevel = value
                 case "--log-dir": logDir = value
@@ -140,6 +144,16 @@ public shared class LaunchArguments {
         if store == nil {
             return (nil, LaunchDiagnostic("S01-040", "value", secretStore!!), nil)
         }
+        if let key = secretStoreKey {
+            if !ValidSecretStoreKey(store.Value, key) {
+                return (nil, LaunchDiagnostic("S01-065", "flag", "--secret-store-key", "value", key), nil)
+            }
+        }
+        if let key = secretStoreNewKey {
+            if !ValidSecretStoreKey(store.Value, key) {
+                return (nil, LaunchDiagnostic("S01-065", "flag", "--secret-store-new-key", "value", key), nil)
+            }
+        }
         if let unavailable = UnavailableSecretStore(store.Value, absoluteData) { return (nil, unavailable, nil) }
         if proxyMode != nil && proxyMode != "environment" && proxyMode != "ambient" {
             return (nil, LaunchDiagnostic("S01-047", "value", proxyMode), nil)
@@ -162,6 +176,17 @@ public shared class LaunchArguments {
             logLevel: level, logDirectory: logDir, offline: offline, offlineAllowedHosts: allowedHosts)
         launch.ModelFamily = modelFamily
         return (launch, nil, level)
+    }
+
+    private func ValidSecretStoreKey(store SecretStoreKind, value string) bool {
+        if store != SecretStoreKind.EncryptedFile { return false }
+        if value == "dpapi" { return OperatingSystem.IsWindows() }
+        if value.StartsWith("fd:", StringComparison.Ordinal) {
+            return !OperatingSystem.IsWindows() &&
+                int32.TryParse(value.AsSpan(3), NumberStyles.None, CultureInfo.InvariantCulture, out let _)
+        }
+        return value.StartsWith("file:", StringComparison.Ordinal) && value.IndexOf('\0') < 0 &&
+            Path.IsPathFullyQualified(value.AsSpan(5))
     }
 
     internal func UnavailableSecretStore(store SecretStoreKind, dataDirectory string) LaunchDiagnostic? {

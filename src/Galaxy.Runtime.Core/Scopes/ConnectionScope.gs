@@ -41,6 +41,17 @@ internal class SessionAttachment : IDisposable {
 
     internal prop IsAttached bool -> Connection.IsAttached(this)
 
+    internal func IncludesEvent(envelope SessionEventEnvelope, owner SessionAttachment?) bool {
+        if envelope.Type == "external_tool.requested" {
+            return owner != nil && Object.ReferenceEquals(owner.Session, Session) &&
+                (!owner.Connection.IsExtension || Object.ReferenceEquals(owner, this))
+        }
+        if envelope.Type is "assistant.message_delta" or "assistant.reasoning_delta" {
+            return if envelope.AgentId != nil { IncludeSubAgentStreamingEvents } else { !Connection.IsExtension || Streaming }
+        }
+        return true
+    }
+
     public func Dispose() -> Connection.DetachSession(Session, this)
 }
 
@@ -626,7 +637,7 @@ internal class ConnectionScope : IDisposable {
         lock Engine.SessionGate {
             if expected == nil || (attachments.TryGetValue(session, out let current) && Object.ReferenceEquals(current, expected)) {
                 if attachments.Remove(session, out let removed) {
-                    session.EventDelivery.WithdrawLocked(removed)
+                    WithdrawSessionEventsLocked(removed)
                     session.Attachments.Remove(this)
                     session.HostEvents.RoutingChanged()
                     if !removed.Borrowed && (CanOwnForCleanupLocked() || couldOwnAtClose) && IsOrphanedLocked(session) {
@@ -672,17 +683,15 @@ internal class ConnectionScope : IDisposable {
            !attachments.TryGetValue(session, out let target) || record.Ordinal <= target.LastDeliveredSequence {
             return nil
         }
-        if envelope.Type == "external_tool.requested" {
-            if owner == nil || !Object.ReferenceEquals(owner.Session, session) ||
-               !owner.Connection.IsEventRecipientLocked(owner) ||
-               (owner.Connection.IsExtension && !Object.ReferenceEquals(owner, target)) { return nil }
-        }
-        if envelope.Type is "assistant.message_delta" or "assistant.reasoning_delta" {
-            if envelope.AgentId != nil {
-                if !target.IncludeSubAgentStreamingEvents { return nil }
-            } else if IsExtension && !target.Streaming { return nil }
+        if !target.IncludesEvent(envelope, owner) ||
+           (envelope.Type == "external_tool.requested" && (owner == nil || !owner.Connection.IsEventRecipientLocked(owner))) {
+            return nil
         }
         return target
+    }
+
+    private func WithdrawSessionEventsLocked(target SessionAttachment) {
+        if closeReason == nil && PassesTokenGateLocked { target.Session.EventDelivery.WithdrawLocked(target) }
     }
 
     private func IsEventRecipientLocked(target SessionAttachment) bool ->
@@ -805,8 +814,8 @@ internal class ConnectionScope : IDisposable {
     private func ClaimCloseLocked(reason ConnectionCloseReason) bool {
         if closeReason != nil { return false }
         // Fence registrations without closing request admission during fatal drain.
+        for attachment in attachments.Values { WithdrawSessionEventsLocked(attachment) }
         closeReason = reason
-        for attachment in attachments.Values { attachment.Session.EventDelivery.WithdrawLocked(attachment) }
         couldOwnAtClose = CanOwnForCleanupLocked()
         Engine.TrackConnectionDrainLocked(closeDrain)
         return true

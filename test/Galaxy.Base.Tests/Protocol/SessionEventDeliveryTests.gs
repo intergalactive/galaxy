@@ -198,6 +198,113 @@ public class SessionEventDeliveryTests {
         }
     }
 
+    @Theory
+    @InlineData(119, false, false)
+    @InlineData(120, false, true)
+    @InlineData(120, true, false)
+    public async func WithdrawalBeforeSelectionKeepsItsPublicationDeadline(seconds int32, filtered bool, expired bool) Task {
+        let clock = ManualTimeProvider()
+        await using let engine = Open(clock)
+        using let withdrawing = engine.OpenConnection(extension: filtered)
+        using let ready = engine.OpenConnection()
+        let frames = Capture(ready)
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        using let _ = withdrawing.AttachSession(session, borrowed: true)
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        session.EventDelivery.BeforeSelectionForTest = () -> {
+            let _ = entered.TrySetResult()
+            Assert.True(release.Task.Wait(watchdog))
+        }
+        try {
+            let _ = if filtered {
+                await Emit(session, "assistant.message_delta", "{\"messageId\":\"fixture\",\"deltaContent\":\"text\"}", true)
+            } else { await Emit(session, "fixture.unselected") }
+            await entered.Task.WaitAsync(watchdog)
+            let _ = ready.AttachSession(session)
+            clock.Advance(TimeSpan.FromSeconds(seconds))
+            withdrawing.Dispose()
+            clock.Advance(TimeSpan.FromSeconds(120 - seconds))
+        } finally { release.SetResult() }
+        if expired {
+            await session.CloseCompletion.WaitAsync(watchdog)
+            Assert.True(session.EventDelivery.HasFailed)
+        } else {
+            let _ = await Emit(session, "fixture.after_withdrawal")
+            Assert.Equal("fixture.after_withdrawal", (await NextEvent(frames)).GetProperty("type").GetString())
+            Assert.False(session.EventDelivery.HasFailed)
+        }
+    }
+
+    @Fact
+    public async func OldestDeadlineStopsYoungerHandoffsMidBatch() Task {
+        let clock = ManualTimeProvider()
+        await using let engine = Open(clock)
+        using let ready = engine.OpenConnection()
+        let frames = Capture(ready)
+        using let stalled = engine.OpenConnection()
+        using let delayed = engine.OpenConnection()
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        using let _ = ready.AttachSession(session)
+        using let _ = stalled.AttachSession(session)
+        let _ = await Emit(session, "fixture.oldest")
+        Assert.Equal("fixture.oldest", (await NextEvent(frames)).GetProperty("type").GetString())
+        clock.Advance(TimeSpan.FromSeconds(119))
+        using let delayedAttachment = delayed.AttachSession(session)
+        let _ = await Emit(session, "fixture.first")
+        let _ = await Emit(session, "fixture.second")
+        Assert.Equal("fixture.first", (await NextEvent(frames)).GetProperty("type").GetString())
+        Assert.Equal("fixture.second", (await NextEvent(frames)).GetProperty("type").GetString())
+        var attempts = 0
+        let delayedFrames = StartMidBatchWriter(session, delayedAttachment, clock, () -> {
+            attempts++
+            return attempts == 2
+        })
+        Assert.Equal("fixture.first", (await NextEvent(delayedFrames)).GetProperty("type").GetString())
+        await session.CloseCompletion.WaitAsync(watchdog)
+        Assert.True(session.EventDelivery.HasFailed)
+        Assert.True(delayed.RequestOutput.Complete())
+        await delayed.RequestOutput.Completion.WaitAsync(watchdog)
+        Assert.False(delayedFrames.TryRead(out _))
+    }
+
+    private func StartMidBatchWriter(session SessionScope, target SessionAttachment, clock ManualTimeProvider,
+                                    atDeadline Func[bool]) ChannelReader[ReadOnlyMemory[uint8]] {
+        lock session.Engine.SessionGate {
+            session.EventDelivery.BeforeHandoffForTest = attachment -> {
+                if Object.ReferenceEquals(attachment, target) && atDeadline() { clock.Advance(TimeSpan.FromSeconds(1)) }
+            }
+            return Capture(target.Connection)
+        }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func RetainedBacklogOverflowFailsClosed(countBytes bool) Task {
+        await using let engine = Open(ManualTimeProvider())
+        using let ready = engine.OpenConnection()
+        let frames = Capture(ready)
+        using let stalled = engine.OpenConnection()
+        using let alsoStalled = engine.OpenConnection()
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        using let _ = ready.AttachSession(session)
+        using let _ = stalled.AttachSession(session)
+        using let _ = alsoStalled.AttachSession(session)
+        let data = "{\"text\":\"" + String('x', 1_400) + "\"}"
+        if countBytes { session.EventDelivery.MaxPendingBytes = 2_400 }
+        else { session.EventDelivery.MaxPendingEntries = 4 }
+        let _ = await Emit(session, "fixture.shared", data)
+        Assert.Equal("fixture.shared", (await NextEvent(frames)).GetProperty("type").GetString())
+        let _ = await Emit(session, "fixture.fits")
+        Assert.Equal("fixture.fits", (await NextEvent(frames)).GetProperty("type").GetString())
+        Assert.False(session.EventDelivery.HasFailed)
+        let _ = await Emit(session, "fixture.overflow", data)
+        await session.CloseCompletion.WaitAsync(watchdog)
+        Assert.True(session.EventDelivery.HasFailed)
+        Assert.Null(engine.FindSession(session.PublicId))
+    }
+
     @Fact
     public async func ReplayDrainStopsWaitingAtFiveSecondsWithoutSkipping() Task {
         let clock = ManualTimeProvider()

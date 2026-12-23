@@ -61,9 +61,11 @@
   ],
   "testCoverage": {
     "01-U027@P03": [
+      "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.OldestDeadlineStopsYoungerHandoffsMidBatch",
       "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.SlowSinkDoesNotConsumeTheHandoffBudget",
-      "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WriterUnavailableAtDeadlineFailsClosedWithoutSkipping",
-      "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WithdrawalUsesTheDeadlineEvenBeforeTheWorkerCanRecheck"
+      "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WithdrawalBeforeSelectionKeepsItsPublicationDeadline",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WithdrawalUsesTheDeadlineEvenBeforeTheWorkerCanRecheck",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WriterUnavailableAtDeadlineFailsClosedWithoutSkipping"
     ],
     "02-U046": ["xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WireGoldenAndEightRecipientFanoutEncodeOnce"],
     "02-U047": ["xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.FiltersStreamingAndExternalizesReferences"],
@@ -71,6 +73,7 @@
       "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.ProvisionalSubscriptionOpensAfterItsOwnResponse",
       "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.ReplacementDoesNotInheritSubscribers",
       "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.ReplayDrainStopsWaitingAtFiveSecondsWithoutSkipping",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.RetainedBacklogOverflowFailsClosed",
       "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WireGoldenAndEightRecipientFanoutEncodeOnce"
     ],
     "03-U007": ["EventEmissionTests.EphemeralityIsOverriddenByEmissionSite"],

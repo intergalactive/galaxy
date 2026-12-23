@@ -22,7 +22,13 @@ public class ExecutionTests {
         using let engine = process.OpenEngine(LaunchConfiguration(), executionLaunchers: LocalLaunchers())
         let local = engine.Execution.Bind(ExecutionPlacement.Workspace)
         let args = []string{Dotnet(), Fixture(), "execution", "one \"quoted\" argument"}
-        let environment = []KeyValuePair[string, string]{KeyValuePair[string, string]("GALAXY_EXECUTION_TEST", "explicit")}
+        let environment = List[KeyValuePair[string, string]]{KeyValuePair[string, string]("GALAXY_EXECUTION_TEST", "explicit")}
+        var systemRoot string? = nil
+        if OperatingSystem.IsWindows() {
+            // Supply the Windows loader's system directory explicitly, not the runner's environment.
+            systemRoot = Path.GetDirectoryName(Environment.SystemDirectory)!!
+            environment.Add(KeyValuePair[string, string]("SystemRoot", systemRoot))
+        }
         let child = await local.SpawnAsync(ExecutionSpawn(args, cwd.Path, environment), deadline.Token)
         try {
             using let stdout = StreamReader(child.StandardOutput)
@@ -34,7 +40,12 @@ public class ExecutionTests {
             await input.FlushAsync(deadline.Token)
             let lines = (await output).TrimEnd('\r', '\n').Split('\n')
             Assert.Equal(3, lines.Length)
-            Assert.Equal("1:explicit", lines[0].TrimEnd('\r'))
+            let observed = lines[0].TrimEnd('\r').Split('\t')
+            Assert.Equal(3, observed.Length)
+            let expectedNames = if systemRoot == nil { "GALAXY_EXECUTION_TEST" } else { "GALAXY_EXECUTION_TEST,SystemRoot" }
+            Assert.Equal(expectedNames, observed[0], ignoreCase: OperatingSystem.IsWindows())
+            Assert.Equal("explicit", observed[1])
+            Assert.Equal(systemRoot ?? "", observed[2])
             let canonicalCwd = await local.Files().RealPathAsync(cwd.Path, deadline.Token)
             Assert.Equal(canonicalCwd, lines[1].TrimEnd('\r'), ignoreCase: OperatingSystem.IsWindows())
             Assert.Equal("stdin", lines[2].TrimEnd('\r'))

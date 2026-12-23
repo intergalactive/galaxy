@@ -28,7 +28,12 @@ async func Main(args []string) Task[int32] {
     }
     if args[0] == "execution" {
         let environment = Environment.GetEnvironmentVariables()
-        Console.WriteLine("${environment.Count}:${environment["GALAXY_EXECUTION_TEST"]}")
+        let names = List[string]()
+        for key in environment.Keys {
+            if let name = key as string { names.Add(name) }
+        }
+        names.Sort(StringComparer.OrdinalIgnoreCase)
+        Console.WriteLine("${String.Join(',', names)}\t${environment["GALAXY_EXECUTION_TEST"]}\t${environment["SystemRoot"]}")
         Console.WriteLine(Environment.CurrentDirectory)
         Console.WriteLine(await Console.In.ReadLineAsync())
         Console.Error.WriteLine(args[1])

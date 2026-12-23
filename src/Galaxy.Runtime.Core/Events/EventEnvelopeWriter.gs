@@ -18,7 +18,7 @@ public class EventEnvelopeWriter {
             "system.message", "user.message", "assistant.message", "tool.execution_start",
             "tool.execution_complete", "skill.invoked", "skill.invoked_ref",
             "skill.context_delivered", "skill.context_delivered_ref", "hook.start", "hook.end",
-            "session.binary_asset", "subagent.selected", "subagent.deselected", "subagent.started",
+            "session.binary_asset", "session.permission_recovery", "subagent.selected", "subagent.deselected", "subagent.started",
             "subagent.configured", "subagent.completed", "subagent.failed", "session.info",
             "session.warning", "session.error", "assistant.reasoning", "session.model_change",
             "session.truncation", "assistant.turn_start", "assistant.turn_end",

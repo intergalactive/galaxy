@@ -20,13 +20,16 @@ internal class AssistantChunkCoalescer {
                 var phase = PhaseOrAbsent(first)
                 var status = first.ResponsesMessageStatus
                 // Ordered blocks describe the entire chunk's replay sequence.
-                if key != nil && first.ReasoningBlocks?.OrderedBlocks == nil && !(first.Content is SegmentedSystemContent) {
+                if key != nil && first.ReasoningBlocks?.OrderedBlocks == nil && !(first.Content is SegmentedSystemContent) &&
+                   first.GalaxyInterruptedSeparator == nil {
                     while end < messages.Count {
                         let next = messages[end]
                         let nextPhase = PhaseOrAbsent(next)
                         if next.Role != MessageRole.Assistant || key.ApiCallId != next.ApiCallId ||
                            key.ProviderId != next.ProviderId || first.Name != next.Name || next.Content is SegmentedSystemContent ||
-                           IsSigned(next) || (hosted != nil && next.ServerTools != nil) ||
+                           IsSigned(next) || next.GalaxyInterruptedSeparator != nil || next.EncryptedContent != nil ||
+                           next.Citations != nil || next.OutputTokens != nil || next.ReasoningWireField != nil ||
+                           (hosted != nil && next.ServerTools != nil) ||
                            Conflicts(reasoningText, next.ReasoningText) || Conflicts(phase, nextPhase) ||
                            Conflicts(status, next.ResponsesMessageStatus) || EnvelopesConflict(reasoning, next.ReasoningBlocks) {
                             break
@@ -103,7 +106,8 @@ internal class AssistantChunkCoalescer {
 
         private func EnvelopesConflict(first ReasoningEnvelope?, next ReasoningEnvelope?) bool ->
             first != nil && next != nil && !System.Object.ReferenceEquals(first, next) &&
-            (first.Provider != next.Provider || !SameBlocks(first.Blocks, next.Blocks) ||
+            (first.Provider != next.Provider || first.Raw?.GetRawText() != next.Raw?.GetRawText() ||
+                !SameBlocks(first.Blocks, next.Blocks) ||
                 !SameBlocks(first.OrderedBlocks, next.OrderedBlocks))
 
         private func SameBlocks(first IReadOnlyList[JsonElement]?, next IReadOnlyList[JsonElement]?) bool {

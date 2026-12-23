@@ -96,16 +96,16 @@ internal class ToolRecords {
                     writer.WriteString("type", "function")
                     writer.WriteStartObject("function")
                     WriteName(writer, function)
-                    WriteValue(writer, "parameters", function.Parameters)
+                    WriteCanonicalValue(writer, "parameters", function.Parameters)
                     if let strict = function.Strict { writer.WriteBoolean("strict", strict) }
-                    WriteValue(writer, "output_schema", function.OutputSchema)
+                    WriteCanonicalValue(writer, "output_schema", function.OutputSchema)
                     writer.WriteEndObject()
                 }
                 case custom is CustomTool: {
                     writer.WriteString("type", "custom")
                     writer.WriteStartObject("custom")
                     WriteName(writer, custom)
-                    WriteValue(writer, "format", custom.Format)
+                    WriteCanonicalValue(writer, "format", custom.Format)
                     writer.WriteEndObject()
                 }
             }
@@ -116,7 +116,7 @@ internal class ToolRecords {
                 writer.WriteEndObject()
             }
             if let deferred = definition.Deferred { writer.WriteBoolean("defer_loading", deferred) }
-            WriteValue(writer, "cache_control", definition.CacheControl)
+            WriteCanonicalValue(writer, "cache_control", definition.CacheControl)
             writer.WriteEndObject()
         }
 
@@ -129,6 +129,13 @@ internal class ToolRecords {
             if let item = value {
                 writer.WritePropertyName(key)
                 item.WriteTo(writer)
+            }
+        }
+
+        private func WriteCanonicalValue(writer Utf8JsonWriter, key string, value JsonElement?) {
+            if let item = value {
+                writer.WritePropertyName(key)
+                writer.WriteRawValue(item.GetRawText(), skipInputValidation: true)
             }
         }
 

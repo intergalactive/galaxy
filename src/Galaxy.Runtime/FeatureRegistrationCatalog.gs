@@ -12,6 +12,7 @@ public shared class FeatureRegistrationCatalog {
         registry.MethodInvocation.Register(sessions)
         registry.LifecycleProvider.Register(sessions)
         registry.HostProtocolEngine.Register(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        registry.ExecutionTargets.Register(RuntimeCore.CreateLocalExecutionTarget())
         registry.Build()
         return registry
     }

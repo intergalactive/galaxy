@@ -95,11 +95,11 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                                 verbosity string?, hostedWebSearch bool, effort CatalogEffort?,
                                 summary ReasoningSummary?, generation bool) JsonElement {
         let chat = Route.ClientKind == ClientKind.Chat
-        let request = ChatRequestOptions.Prepare(canonicalRequest, chat, MaxOutputTokens, allowedTools)
+        let anthropic = Route.ClientKind == ClientKind.Anthropic
+        let request = ChatRequestOptions.Prepare(canonicalRequest, chat, MaxOutputTokens, allowedTools, anthropic)
         let reasoning = Policy.Reasoning
         let resolved = if generation { reasoning.ResolveEffort(effort) } else { nil }
         let disablesThinking = resolved == CatalogEffort.None
-        let anthropic = Route.ClientKind == ClientKind.Anthropic
         let wire = Converter.ToWireRequest(request, ProviderWireOptions(MaxOutputTokens,
             if disablesThinking && anthropic { nil } else { AnthropicThinkingBudget }, Policy.Capabilities,
             if disablesThinking { nil } else { resolved }, reasoning.ResolveSummary(summary),

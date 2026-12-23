@@ -22,7 +22,7 @@ internal class AnthropicResponse {
             for block in blocks {
                 if !block.Interruption { terminal = block }
             }
-            let salvagedId = if terminal != nil && (terminal.Unclosed || terminal.Salvaged) { terminal.Tool?.Id } else { nil }
+            let salvagedIds = List[string]()
             let text = StringBuilder()
             let reasoning = StringBuilder()
             let thinking = List[JsonElement]()
@@ -39,7 +39,11 @@ internal class AnthropicResponse {
                 wireBlocks.Add(wireBlock)
                 var canonicalBlock = wireBlock
                 if call != nil {
-                    if reason == "max_tokens" && block == terminal && salvagedId != nil {
+                    let atLimit = reason == "max_tokens"
+                    let incomplete = (block.Unclosed && atLimit) || (block == terminal &&
+                        (block.Unclosed || block.MissingInput || call.Status == ToolArgumentStatus.Repaired))
+                    if incomplete { salvagedIds.Add(call.Call.Id) }
+                    if atLimit && incomplete {
                         call = ToolArguments.Check(call.Call, ClientKind.Anthropic, true)
                         canonicalBlock = WriteBlock(block, call)
                     }
@@ -59,7 +63,7 @@ internal class AnthropicResponse {
                         if block.Kind == "thinking" && !block.Interruption { let _ = reasoning.Append(block.Text) }
                         native = true
                     }
-                    case "tool_use": {}
+                    case "tool_use": native = true
                     default: native = true
                 }
             }
@@ -85,9 +89,9 @@ internal class AnthropicResponse {
                     for entry in usage { WriteProperty(writer, entry.Key, entry.Value) }
                     writer.WriteEndObject()
                 }
-                if salvagedId != nil {
+                if salvagedIds.Count != 0 {
                     writer.WriteStartArray(SalvagedIds)
-                    writer.WriteStringValue(salvagedId)
+                    for id in salvagedIds { writer.WriteStringValue(id) }
                     writer.WriteEndArray()
                 }
                 writer.WriteEndObject()
@@ -174,23 +178,26 @@ internal class AnthropicResponse {
                 for property in block.Raw.EnumerateObject() {
                     let key = property.Name
                     if block.Changed && key == textKey {
-                        writer.WriteString(key, block.Text.ToString())
+                        WriteBlockText(writer, key, block)
                         textWritten = true
                     } else if key == "input" && arguments != nil {
                         WriteToolInput(writer, arguments)
                         inputWritten = true
-                    } else if (key == "citations" && block.Citations.Count != 0) ||
-                              (key == "signature" && block.Signature != nil) {
+                    } else if key == "signature" && block.Signature != nil {
+                        WriteRawString(writer, "signature", block.Signature!!)
+                    } else if key == "citations" && block.Citations.Count != 0 {
                         continue
                     } else {
                         WriteProperty(writer, key, property.Value)
                     }
                 }
                 if block.Changed && !textWritten && (block.Text.Length != 0 || block.Kind == "thinking") {
-                    writer.WriteString(textKey, block.Text.ToString())
+                    WriteBlockText(writer, textKey, block)
                 }
                 if arguments != nil && !inputWritten { WriteToolInput(writer, arguments) }
-                WriteProperty(writer, "signature", block.Signature)
+                if block.Signature != nil && !block.Raw.TryGetProperty("signature", out _) {
+                    WriteRawString(writer, "signature", block.Signature!!)
+                }
                 if block.Citations.Count != 0 {
                     writer.WriteStartArray("citations")
                     if let citations = Property(block.Raw, "citations") {
@@ -201,6 +208,16 @@ internal class AnthropicResponse {
                 }
                 writer.WriteEndObject()
             })
+        }
+
+        private func WriteBlockText(writer Utf8JsonWriter, key string, block AnthropicStreamBlock) {
+            if block.Kind == "thinking" { WriteRawString(writer, key, block.RawThinking) }
+            else { writer.WriteString(key, block.Text.ToString()) }
+        }
+
+        private func WriteRawString(writer Utf8JsonWriter, key string, escaped StringBuilder) {
+            writer.WritePropertyName(key)
+            writer.WriteRawValue("\"" + escaped.ToString() + "\"", skipInputValidation: true)
         }
 
         private func WriteToolInput(writer Utf8JsonWriter, arguments string) {

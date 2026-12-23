@@ -9,7 +9,7 @@ import System.Text.Json.Nodes
 internal class ChatRequestOptions {
     shared {
         internal func Prepare(canonicalRequest JsonElement, chat bool, maxOutputTokens float64?,
-                              allowedTools IReadOnlySet[string]?) JsonElement {
+                              allowedTools IReadOnlySet[string]?, anthropic bool = false) JsonElement {
             if !chat && allowedTools == nil { return canonicalRequest }
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer)
@@ -40,7 +40,8 @@ internal class ChatRequestOptions {
                 }
                 if chat && filter && tools.Count == 0 && property.NameEquals("parallel_tool_calls") { continue }
                 writer.WritePropertyName(property.Name)
-                ProviderRequestJson.Write(writer, property.Value)
+                if anthropic && property.NameEquals("messages") { AnthropicResponse.Raw(writer, property.Value) }
+                else { ProviderRequestJson.Write(writer, property.Value) }
             }
             if chat {
                 if let limit = maxOutputTokens {

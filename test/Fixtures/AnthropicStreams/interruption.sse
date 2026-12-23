@@ -5,19 +5,25 @@ event: content_block_start
 data: {"index":0,"content_block":{"type":"tool_use","id":"call_read","name":"read","input":{}}}
 
 event: content_block_delta
-data: {"index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"tes"}}
+data: {"index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"test\""}}
+
+event: content_block_stop
+data: {"index":0}
 
 event: content_block_start
 data: {"index":1,"content_block":{"type":"thinking","thinking":"","signature":"", "provider_binding": { "nonce": "\u0061" }}}
 
 event: content_block_delta
-data: {"index":1,"delta":{"type":"thinking_delta","thinking":"This part of the response "}}
+data: {"index":1,"delta":{"type":"thinking_delta","thinking":"This p\u0061rt of the response "}}
 
 event: content_block_delta
 data: {"index":1,"delta":{"type":"thinking_delta","thinking":"was interrupted before it finished."}}
 
 event: content_block_delta
-data: {"index":1,"delta":{"type":"signature_delta","signature":"sig/+"}}
+data: {"index":1,"delta":{"type":"signature_delta","signature":"sig\/"}}
+
+event: content_block_delta
+data: {"index":1,"delta":{"type":"signature_delta","signature":"+"}}
 
 event: content_block_stop
 data: {"index":1}

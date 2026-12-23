@@ -86,9 +86,11 @@ public class AnthropicStreamTests {
         Assert.Equal("B", block.GetProperty("citations")[1].GetProperty("cited_text").GetString())
     }
 
-    @Fact
-    public func InterruptedProgressNeverDisplaysAndReplaysByteForByte() {
-        let (chunks, result) = Read("interruption", ProgressPolicy())
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public func InterruptedProgressNeverDisplaysAndReplaysByteForByte(updates bool) {
+        let (chunks, result) = Read("interruption", ProgressPolicy(updates))
         for chunk in chunks {
             Assert.Null(chunk.Content)
             Assert.Null(chunk.ReasoningContent)
@@ -106,7 +108,8 @@ public class AnthropicStreamTests {
         Assert.Equal("call_read", wire.GetProperty("galaxy_salvaged_tool_input_ids")[0].GetString())
         let original = wire.GetProperty("content")[1]
         Assert.Equal(AnthropicThinkingPolicy.InterruptionSentinel, original.GetProperty("thinking").GetString())
-        Assert.Contains("\"\\u0061\"", original.GetRawText())
+        Assert.Equal("\"This p\\u0061rt of the response was interrupted before it finished.\"", original.GetProperty("thinking").GetRawText())
+        Assert.Equal("\"sig\\/+\"", original.GetProperty("signature").GetRawText())
         let canonical = Render(writer -> result.Completion.Write(writer))
         let assistant = CanonicalMessageJson.Read(canonical.GetProperty("choices")[0].GetProperty("message"))
         let next = Render(writer -> {
@@ -126,6 +129,27 @@ public class AnthropicStreamTests {
     }
 
     @Fact
+    public func ReplaysRawThinkingFragmentsAcrossSplitSurrogates() {
+        let reducer = AnthropicStreamReducer("stream")
+        let _ = Start(reducer)
+        let _ = Event(reducer, "content_block_start", "{\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\\u0061\\/\"}}")
+        let first = Event(reducer, "content_block_delta", "{\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"\\uD83D\"}}")
+        Assert.Null(Assert.Single(first).ReasoningContent)
+        let second = Event(reducer, "content_block_delta", "{\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"\\uDE00\"}}")
+        Assert.Equal("😀", Assert.Single(second).ReasoningContent)
+        let _ = Event(reducer, "content_block_stop", "{\"index\":0}")
+        let _ = Event(reducer, "message_stop", "{}")
+        let assistant = reducer.Finish().Completion.Choices[0].Message
+        Assert.Equal("a/😀", assistant.ReasoningText)
+        let replay = Render(writer -> {
+            writer.WriteStartObject()
+            Assert.True(AnthropicResponse.TryWriteReplayContent(writer, assistant))
+            writer.WriteEndObject()
+        })
+        Assert.Equal("\"\\u0061\\/\\uD83D\\uDE00\"", replay.GetProperty("content")[0].GetProperty("thinking").GetRawText())
+    }
+
+    @Fact
     public func ProgressIsSeparatedFromVisibleTextWhenEnabled() {
         let (chunks, _) = Read("thinking-tool", ProgressPolicy())
         Assert.Equal("Check it.", chunks[1].Content)
@@ -138,7 +162,9 @@ public class AnthropicStreamTests {
     @InlineData("{\"path\":\"test\",", true, "length", true, true)
     @InlineData("{\"path\":\"test\",", true, "stop", false, true)
     @InlineData("{\"path\":\"test\"}", false, "length", false, false)
+    @InlineData("{\"path\":\"test\"", false, "length", true, false)
     @InlineData("x", true, "stop", false, false)
+    @InlineData("x", true, "length", false, false)
     public func OnlyRunnableCallsCanReachTheExecutor(raw string, closeBlock bool, finish string, laterText bool, runnable bool) {
         let reducer = AnthropicStreamReducer("stream")
         let _ = Start(reducer)
@@ -167,6 +193,11 @@ public class AnthropicStreamTests {
             Assert.Equal("{\"path\":\"test\"}", Assert.IsType[FunctionInput](Assert.Single(result.RunnableTools).Input).Arguments)
             Assert.Empty(result.ToolFailures)
             Assert.Equal(!laterText, result.WireResponse.TryGetProperty("galaxy_salvaged_tool_input_ids", out let _))
+            if laterText {
+                let ordered = result.Completion.Choices[0].Message.ReasoningBlocks!!.OrderedBlocks!!
+                Assert.Equal("tool_use", ordered[0].GetProperty("type").GetString())
+                Assert.Equal("later", ordered[1].GetProperty("text").GetString())
+            }
         } else {
             Assert.Empty(result.RunnableTools)
             let failure = Assert.IsType[TextContent](Assert.Single(result.ToolFailures).Content).Value
@@ -176,12 +207,37 @@ public class AnthropicStreamTests {
                     error + ". JSON: x"
                 Assert.Equal(expected, InterfaceStrings.Format("SX-013", []StringSlot{StringSlot("parse error", error), StringSlot("raw json", raw)}))
                 Assert.Equal(expected, failure)
+                Assert.False(result.WireResponse.TryGetProperty("galaxy_salvaged_tool_input_ids", out _))
             } else {
                 Assert.Contains("**The tool call did not run, and nothing changed.**", failure)
+                Assert.Equal("t", result.WireResponse.GetProperty("galaxy_salvaged_tool_input_ids")[0].GetString())
                 Assert.Equal("test", result.WireResponse.GetProperty("content")[0].GetProperty("input").GetProperty("path").GetString())
                 Assert.Equal("{}", Assert.IsType[FunctionInput](result.Completion.Choices[0].Message.ToolCalls!![0].Input).Arguments)
             }
         }
+    }
+
+    @Fact
+    public func RejectsOutOfOrderBlockStarts() {
+        let reducer = AnthropicStreamReducer("stream")
+        let _ = Start(reducer)
+        let _ = Event(reducer, "content_block_start", "{\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"later\"}}")
+        let error = Assert.Throws[JsonException](() -> {
+            let _ = Event(reducer, "content_block_start", "{\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"first\"}}")
+        })
+        Assert.Contains("ascending index", error.Message)
+    }
+
+    @Theory
+    @InlineData("{}", "[1]")
+    @InlineData("{\"input_transformations\":[]}", "[]")
+    @InlineData("{\"input_transformations\":[2]}", "[2]")
+    public func ReplacesTransformationsOnlyWhenPresent(delta string, expected string) {
+        let reducer = AnthropicStreamReducer("stream")
+        let _ = Event(reducer, "message_start", "{\"message\":{},\"input_transformations\":[1]}")
+        let _ = Event(reducer, "message_delta", "{\"delta\":" + delta + "}")
+        let _ = Event(reducer, "message_stop", "{}")
+        Assert.Equal(expected, reducer.Finish().WireResponse.GetProperty("input_transformations").GetRawText())
     }
 
     @Theory
@@ -232,8 +288,8 @@ public class AnthropicStreamTests {
         Assert.Equal(hasTtl, details != nil && details.Value.TryGetProperty("cache_creation_ttl", out let _))
     }
 
-    private func ProgressPolicy() AnthropicThinkingPolicy {
-        let flags = FeatureFlagSnapshot(ImmutableDictionary[string, bool].Empty.Add("THINKING_DISPLAY_UPDATES", true))
+    private func ProgressPolicy(updates bool = true) AnthropicThinkingPolicy {
+        let flags = FeatureFlagSnapshot(ImmutableDictionary[string, bool].Empty.Add("THINKING_DISPLAY_UPDATES", updates))
         return AnthropicThinkingPolicy.Resolve("claude-opus-5-5", JsonElement(), ModelUpdateEncoding.Anthropic, flags)
     }
 

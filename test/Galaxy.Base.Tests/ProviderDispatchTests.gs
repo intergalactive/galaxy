@@ -209,6 +209,46 @@ public class ProviderDispatchTests {
         Assert.False(body.TryGetProperty("parallel_tool_calls", out _))
     }
 
+    @Fact
+    public async func FilteredMessagesAttemptReplaysNativeThinkingBytes() Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
+            ModelCapabilities: JsonElement.Parse("{\"supports\":{\"reasoning_effort\":[\"none\",\"low\"]}}")})
+        let converter = RecordingConverter((request JsonElement) -> {
+            let assistant = CanonicalMessageJson.Read(request.GetProperty("messages")[0])
+            using let buffer = MemoryStream()
+            using let writer = Utf8JsonWriter(buffer)
+            writer.WriteStartObject()
+            writer.WritePropertyName("tools")
+            request.GetProperty("tools").WriteTo(writer)
+            writer.WriteStartArray("messages")
+            writer.WriteStartObject()
+            writer.WriteString("role", "assistant")
+            Assert.True(AnthropicResponse.TryWriteReplayContent(writer, assistant))
+            writer.WriteEndObject()
+            writer.WriteEndArray()
+            writer.WriteEndObject()
+            writer.Flush()
+            return JsonElement.Parse(buffer.ToArray())
+        })
+        using let turn = fetch.CreateProviderTurn(registry, key, "fixture/gpt-5.2", "gpt-5.2",
+            "gpt-5.2", 42.0, _ -> converter, userAgent: fixtureAgent)
+        let block = "{ \"type\":\"thinking\", \"thinking\":\"\\u0061\\/\", \"signature\":\"s\\/\" }"
+        let request = JsonElement.Parse("{\"messages\":[{\"role\":\"assistant\",\"reasoningBlocks\":" +
+            "{\"provider\":\"anthropic-messages\",\"blocks\":[],\"orderedBlocks\":[" + block + "]}}]," +
+            "\"tools\":[{\"function\":{\"name\":\"keep\"}},{\"function\":{\"name\":\"drop\"}}]}")
+        let allowed = HashSet[string](StringComparer.Ordinal){"keep"}
+        let attempt = turn.PrepareAttempt(request, nil, allowed, nil, ProviderAttemptMode.Generation,
+            nil, false, CatalogEffort.None, nil)
+        using let response = await attempt.OpenAsync(CancellationToken.None)
+        let sent = JsonElement.Parse(Assert.Single(handler.Requests).Body)
+        Assert.Equal("disabled", sent.GetProperty("thinking").GetProperty("type").GetString())
+        Assert.Equal("keep", Assert.Single(sent.GetProperty("tools").EnumerateArray()).GetProperty("function").GetProperty("name").GetString())
+        Assert.Equal(block, sent.GetProperty("messages")[0].GetProperty("content")[0].GetRawText())
+    }
+
     @Theory
     @InlineData("{}", true, "text/event-stream")
     @InlineData("{\"stream\":false,\"system\":[{\"type\":\"text\",\"text\":\"fixture\",\"cache_control\":{\"type\":\"ephemeral\"}}]}", true, "text/event-stream")
@@ -501,12 +541,12 @@ public class ProviderDispatchTests {
         EngineFetch(LaunchConfiguration(), TimeProvider.System, _ -> nil, _ -> {},
             buildClient: _ -> HttpMessageInvoker(handler))
 
-    private sealed class RecordingConverter : IProviderConverter {
+    private sealed class RecordingConverter(convert Func[JsonElement, JsonElement]? = nil) : IProviderConverter {
         internal let RequestOptions List[ProviderWireOptions] = List[ProviderWireOptions]()
 
         public func ToWireRequest(canonicalRequest JsonElement, options ProviderWireOptions) JsonElement {
             RequestOptions.Add(options)
-            return canonicalRequest
+            return convert?.Invoke(canonicalRequest) ?? canonicalRequest
         }
 
         public func FromWireResponse(wireResponse JsonElement) CanonicalCompletion -> throw NotSupportedException()

@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core.Providers
 import Galaxy.Base.Network
 import System
 import System.Collections.Generic
+import System.Globalization
 import System.Text
 import System.Text.Json
 
@@ -18,6 +19,7 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
     private var inputTransformations JsonElement?
     private var stopped bool
     private var previousProgress bool?
+    private var lastBlockIndex int32 = -1
 
     internal func Push(frame SseEvent) IReadOnlyList[StreamingChunk] {
         let name = frame.Name
@@ -55,6 +57,11 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
                 if delta.TryGetProperty("stop_reason", out let reason) { stopReason = reason }
                 if delta.TryGetProperty("stop_sequence", out let stopText) { stopSequence = stopText }
                 if delta.TryGetProperty("stop_details", out let details) { stopDetails = details }
+                if data.TryGetProperty("input_transformations", out let transformations) {
+                    inputTransformations = transformations
+                } else if delta.TryGetProperty("input_transformations", out let update) {
+                    inputTransformations = update
+                }
                 MergeUsage(AnthropicResponse.Property(data, "usage"), false)
             }
             case "message_stop": {
@@ -80,14 +87,18 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
 
     private func StartBlock(data JsonElement) IReadOnlyList[StreamingChunk] {
         let index = data.GetProperty("index").GetInt32()
+        if index <= lastBlockIndex { throw JsonException("Anthropic content blocks must start in ascending index order.") }
         let block = AnthropicStreamBlock(data.GetProperty("content_block"))
-        if index < 0 || !indexed.TryAdd(index, block) { throw JsonException("Invalid or repeated Anthropic content block index.") }
+        lastBlockIndex = index
+        indexed.Add(index, block)
         blocks.Add(block)
         switch block.Kind {
             case "text": { return []StreamingChunk{Visible(block.Text.ToString(), false)} }
             case "thinking": {
-                let initial = block.Text.ToString()
-                if initial != "" { return []StreamingChunk{Thinking(block, initial)} }
+                if let initial = AnthropicResponse.Property(block.Raw, "thinking") {
+                    let text = block.AppendThinking(initial)
+                    if text != "" { return []StreamingChunk{Thinking(block, text)} }
+                }
             }
             case "tool_use": { return []StreamingChunk{chunks.Build(true)} }
         }
@@ -108,13 +119,18 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
                 return []StreamingChunk{Visible(text, false)}
             }
             case "thinking_delta" when block.Kind == "thinking" {
-                let text = delta.GetProperty("thinking").GetString()!!
-                let _ = block.Text.Append(text)
+                let text = block.AppendThinking(delta.GetProperty("thinking"))
                 block.Changed = true
                 return []StreamingChunk{Thinking(block, text)}
             }
             case "signature_delta" when block.Kind == "thinking" {
-                block.Signature = delta.GetProperty("signature")
+                if block.Signature == nil {
+                    block.Signature = StringBuilder()
+                    if let initial = AnthropicResponse.Property(block.Raw, "signature") {
+                        let _ = block.AppendRawString(block.Signature!!, initial)
+                    }
+                }
+                let _ = block.AppendRawString(block.Signature!!, delta.GetProperty("signature"))
                 block.Changed = true
             }
             case "citations_delta" when block.Kind == "text" {
@@ -138,36 +154,39 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
     private func CloseBlock(block AnthropicStreamBlock) IReadOnlyList[StreamingChunk] {
         block.Closed = true
         if let tool = block.Tool {
+            block.MissingInput = block.Input.Length == 0 && (block.InitialInput == nil ||
+                (block.InitialInput?.ValueKind == JsonValueKind.Object && block.InitialInput?.GetPropertyCount() == 0))
             let raw = if block.HasInputDelta { block.Input.ToString() } else { block.InitialInput?.GetRawText() ?? "" }
             let checked = ToolArguments.Check(tool with { Input = FunctionInput(tool.Input.Name, raw) }, ClientKind.Anthropic)
             block.Checked = checked
-            block.Salvaged = checked.Status != ToolArgumentStatus.Ready || (!block.HasInputDelta &&
-                (block.InitialInput == nil || block.InitialInput?.GetPropertyCount() == 0))
         } else if block.Kind == "server_tool_use" && block.HasInputDelta {
             let checked = ToolArguments.Check(ToolCall("", FunctionInput("", block.Input.ToString())), ClientKind.Anthropic)
             if checked.Failure == nil && checked.Call.Input is FunctionInput function {
                 block.ServerInput = function.Arguments
             }
         }
-        if block.Kind == "thinking" && thinking?.DisplayUpdates == true {
+        if block.Kind == "thinking" {
             let text = block.Text.ToString()
-            block.Interruption = thinking?.IsInterruption(text) == true
-            if !block.Interruption && !block.ShowingProgress && text != "" {
-                return []StreamingChunk{Visible(text, true, tokenEvent: false)}
+            block.Interruption = text == AnthropicThinkingPolicy.InterruptionSentinel
+            if !block.Interruption && !block.ShowingThinking && text != "" {
+                return []StreamingChunk{DisplayThinking(text, false)}
             }
         }
         return Array.Empty[StreamingChunk]()
     }
 
     private func Thinking(block AnthropicStreamBlock, fragment string) StreamingChunk {
-        if thinking?.DisplayUpdates != true { return chunks.Build(true, reasoningContent: fragment) }
-        if block.ShowingProgress { return Visible(fragment, true) }
+        if block.ShowingThinking { return DisplayThinking(fragment, true) }
         // Only a prefix of the sentinel needs buffering. A mismatch releases the whole prefix once.
         let text = block.Text.ToString()
         if AnthropicThinkingPolicy.InterruptionSentinel.StartsWith(text, StringComparison.Ordinal) { return chunks.Build(true) }
-        block.ShowingProgress = true
-        return Visible(text, true)
+        block.ShowingThinking = true
+        return DisplayThinking(text, true)
     }
+
+    private func DisplayThinking(text string, tokenEvent bool) StreamingChunk ->
+        if thinking?.DisplayUpdates == true { Visible(text, true, tokenEvent) }
+        else { chunks.Build(tokenEvent, reasoningContent: text) }
 
     private func Visible(text string, progress bool, tokenEvent bool = true) StreamingChunk {
         if text == "" { return chunks.Build(tokenEvent) }
@@ -194,9 +213,11 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
 internal sealed class AnthropicStreamBlock(raw JsonElement) {
     internal let Raw JsonElement = raw
     internal let Kind string = raw.GetProperty("type").GetString()!!
-    internal let Text StringBuilder = StringBuilder(AnthropicResponse.StringValue(raw, "thinking") ??
-        AnthropicResponse.StringValue(raw, "text") ?? "")
-    internal let InitialInput JsonElement? = AnthropicResponse.Property(raw, "input")
+    internal let Text StringBuilder = StringBuilder(if raw.GetProperty("type").ValueEquals("text") {
+        AnthropicResponse.StringValue(raw, "text")
+    } else { nil })
+    internal let RawThinking StringBuilder = StringBuilder()
+    internal let InitialInput JsonElement? = if raw.TryGetProperty("input", out let input) { input } else { nil }
     internal let Input StringBuilder = StringBuilder()
     internal let Citations List[JsonElement] = List[JsonElement]()
     internal let Tool ToolCall? = if AnthropicResponse.StringValue(raw, "type") == "tool_use" {
@@ -204,12 +225,49 @@ internal sealed class AnthropicStreamBlock(raw JsonElement) {
     } else { nil }
     internal var Checked CheckedToolCall?
     internal var ServerInput string?
-    internal var Signature JsonElement?
+    internal var Signature StringBuilder?
     internal var Changed bool
     internal var HasInputDelta bool
     internal var Closed bool
     internal var Unclosed bool
-    internal var Salvaged bool
-    internal var ShowingProgress bool
+    internal var MissingInput bool
+    internal var ShowingThinking bool
     internal var Interruption bool
+
+    internal func AppendRawString(target StringBuilder, fragment JsonElement) string {
+        if fragment.ValueKind != JsonValueKind.String { throw JsonException("Invalid Anthropic string fragment.") }
+        let json = fragment.GetRawText()
+        let _ = target.Append(json, 1, json.Length - 2)
+        return json
+    }
+
+    internal func AppendThinking(fragment JsonElement) string {
+        let json = AppendRawString(RawThinking, fragment)
+        let decoded = StringBuilder()
+        // Decode UTF-16 code units independently; the chunk builder joins split surrogate pairs.
+        for var i = 1; i < json.Length - 1; i++ {
+            if json[i] != '\\' {
+                let _ = decoded.Append(json[i])
+                continue
+            }
+            i++
+            let ch = switch json[i] {
+                case 'u': {
+                    let unit = int32.Parse(json.Substring(i + 1, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture)
+                    i += 4
+                    char(unit)
+                }
+                case 'n': '\n'
+                case 'r': '\r'
+                case 't': '\t'
+                case 'b': '\b'
+                case 'f': '\f'
+                default: json[i]
+            }
+            let _ = decoded.Append(ch)
+        }
+        let text = decoded.ToString()
+        let _ = Text.Append(text)
+        return text
+    }
 }

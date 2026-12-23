@@ -14,17 +14,23 @@ even when the user should not see the thinking text.
 
 - Reduce the six message and block events from the shared parser. Require
   `message_start` and `message_stop`, and resolve deltas against open provider
-  block indexes. Merge reported usage separately from canonical token arithmetic.
+  block indexes. Block starts must be in ascending index order; gaps are
+  allowed. Merge reported usage separately from canonical token arithmetic.
 - Buffer tool input until block stop and use the shared argument checker.
   Keep failed calls in the assistant history with cleared arguments and a
   precomputed tool result; only the separately returned runnable calls can be
-  dispatched. A terminal repaired, missing-input, or unclosed call at the
-  output limit always becomes a truncation failure. Ignore only the exact
-  progress interruption block when finding that terminal call ([#331](https://github.com/intergalactive/galaxy/issues/331)).
-- Delay visible progress only while it could still be the interruption
-  sentinel. Keep the sentinel in the native ordered content but omit it from
-  display and the derived reasoning text. Preserve signed blocks as raw JSON
-  in canonical history and on Anthropic request serialization.
+  dispatched. At the output limit, every unclosed call and any terminal
+  repaired or missing-input call becomes a truncation failure. A closed
+  call whose input could not be repaired keeps its parse failure. Read
+  [#331](https://github.com/intergalactive/galaxy/issues/331) conservatively:
+  for terminal-call detection, ignore the exact interruption sentinel even
+  if progress display is disabled.
+- Delay thinking output only while it could still be the interruption
+  sentinel. Keep the sentinel in native ordered content but omit it from
+  display and the derived reasoning text. Assemble thinking and signatures
+  from raw JSON fragments and decode thinking separately for display.
+  Preserve signed bytes during history and request serialization, and
+  retain ordinary tool placement in the ordered content.
 - Assume a five-minute cache lifetime on reported cache creation. Do not
   infer missing provider counts or include advisor iteration accounting
   ([#332](https://github.com/intergalactive/galaxy/issues/332)).
@@ -38,6 +44,6 @@ the interruption sentinel impossible to suppress without retracting output.
 ## Consequences
 
 EOF cannot promote a partial response to a completion. Text and tool deltas
-remain incremental; progress matching the sentinel prefix is briefly delayed.
+remain incremental; thinking is delayed only while it could still be the sentinel.
 Advisor lifecycle, pause/resume, and finer cache lifetime accounting are
 separate work.

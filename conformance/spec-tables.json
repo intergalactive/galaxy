@@ -232,6 +232,17 @@
       "xunit:Galaxy.Base.Tests.UnifiedDiffTests.StopsTokenizingTooManySmallLines",
       "xunit:Galaxy.Base.Tests.UnifiedDiffTests.UnterminatedFinalLineCountsOncePerSide"
     ],
+    "13-U035": [
+      "xunit:Galaxy.Architecture.Tests.FetchTests.NoProxyIpRulesBypassWithoutResolvingNames",
+      "xunit:Galaxy.Architecture.Tests.FetchTests.OfflineGatesRequestsRedirectsAndRedialsBeforeResolutionOrProxy",
+      "xunit:Galaxy.Base.Tests.EmbeddedHostStartTests.DefaultAndExplicitEnvironmentModeRouteBySchemeAndBypass",
+      "xunit:Galaxy.Base.Tests.StandaloneStdioTests.AmbientProxyModeFailsBeforeWritingStartupState",
+      "xunit:Galaxy.Base.Tests.StandaloneStdioTests.NamedProxySettingRespectsEnvironmentAndLogsOnlyRedactedOrigin"
+    ],
+    "13-U036": [
+      "xunit:Galaxy.Architecture.Tests.FetchTests.AuthenticatedConnectAfterKeepAliveFailureDoesNotLeakHeaderIntoTunnel",
+      "xunit:Galaxy.Architecture.Tests.FetchTests.EnvironmentProxySendsBasicBeforeAnyChallengeAndRegistersLogSecrets"
+    ],
     "13-U039": [
       "xunit:Galaxy.Architecture.Tests.FetchTests.PendingBodyReadDistinguishesIdleTimeoutFromRequestCancellation",
       "xunit:Galaxy.Base.Tests.WireTransportTests.BackoffSleepCancelsWithoutAdvancingClock",

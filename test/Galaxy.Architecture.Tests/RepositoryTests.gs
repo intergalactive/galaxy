@@ -176,6 +176,36 @@ public class RepositoryTests {
     }
 
     @Fact
+    public func AdrFilesCarryNumberTitleStatusAndDate() {
+        let numbered = Regex("^(\\d{4})-[a-z0-9]+(-[a-z0-9]+)*\\.md$", RegexOptions.CultureInvariant)
+        let status = Regex("^- \\*\\*Status:\\*\\* (Proposed|Accepted|Deprecated|Superseded by (ADR-\\d{4}|\\[ADR-\\d{4}\\]\\(\\d{4}-[a-z0-9-]+\\.md\\)))(; .+)?$",
+            RegexOptions.CultureInvariant | RegexOptions.Multiline)
+        let date = Regex("^- \\*\\*Date:\\*\\* \\d{4}-\\d{2}-\\d{2}$", RegexOptions.CultureInvariant | RegexOptions.Multiline)
+        let seen = HashSet[string](StringComparer.Ordinal)
+        let errors = List[string]()
+        for path in Directory.GetFiles(Path.Combine(root, "docs", "adr"), "*.md") {
+            let name = Path.GetFileName(path)
+            if name == "README.md" { continue }
+            let match = numbered.Match(name)
+            if !match.Success {
+                errors.Add("$name: expected NNNN-kebab-case-title.md")
+                continue
+            }
+            let number = match.Groups[1].Value
+            if !seen.Add(number) { errors.Add("$name: duplicate ADR number $number") }
+            let lines = File.ReadAllLines(path)
+            if lines.Length == 0 || !lines[0].StartsWith("# ADR-$number: ", StringComparison.Ordinal) {
+                errors.Add("$name: first line must be '# ADR-$number: Title'")
+            }
+            let header = string.Join("\n", ArraySegment[string](lines, 0, Math.Min(lines.Length, 8)))
+            if !status.IsMatch(header) { errors.Add("$name: missing or invalid Status line") }
+            if !date.IsMatch(header) { errors.Add("$name: missing or invalid Date line") }
+        }
+        Assert.True(seen.Count > 0)
+        Assert.True(errors.Count == 0, string.Join("\n", errors))
+    }
+
+    @Fact
     public func PullRequestTemplateRequiresR3ChoiceAndRationale() {
         let path = Path.Combine(root, ".github", "pull_request_template.md")
         Assert.True(File.Exists(path), "Missing pull request template: $path")

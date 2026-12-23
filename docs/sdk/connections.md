@@ -44,8 +44,9 @@ cleanup. Once connected, a timeout ends the wait without cancelling runtime work
 
 `RuntimeFraming.ContentLength` is the default. Set `RuntimeFraming.Ndjson`
 explicitly when needed; an external listener must already use the selected
-framing. TCP does not encrypt the token or traffic; use a trusted network.
-WebSocket and local-socket connections are not supported here.
+framing. Plain TCP does not encrypt the token or traffic. Galaxy's standalone
+plain TCP listener is loopback-only. WebSocket and local-socket connections
+are not supported by this SDK.
 
 For an owned runtime, specify an absolute executable path with
 `RuntimeConnection.ForStdio(path: runtimePath)` or
@@ -56,10 +57,11 @@ available yet. With no executable for the running target, launch fails before
 spawn and names the target in `GalaxyStartupException`. The SDK does not search
 `PATH` or read `GALAXY_RUNTIME_PATH`.
 Extra arguments are passed before the SDK-generated launch flags. Owned TCP
-accepts `--host value` or `--host=value` to select the bind address. The
-explicit SDK framing selection takes precedence over any extra `--framing`
-flag. Only the `memory` secret store is currently accepted by the standalone
-wrapper.
+accepts `--host value` or `--host=value` to select the loopback bind address.
+A non-loopback address produces `GalaxyStartupException` with the runtime's
+S01-015 diagnostic, even when the SDK supplies a connection token. The explicit
+SDK framing selection takes precedence over any extra `--framing` flag. Only the
+`memory` secret store is currently accepted by the standalone wrapper.
 
 An owned runtime starts without sharing the application's terminal signals.
 Stdio uses three pipes; owned TCP uses stdout and stderr and starts with EOF

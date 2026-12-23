@@ -106,6 +106,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0086](0086-request-goldens-and-prompt-contracts.md) | Request goldens and prompt-contract checks | Accepted | 2026-12-22 |
 | [0088](0088-reasoning-effort-and-adaptive-thinking.md) | Reasoning effort and adaptive thinking | Accepted | 2026-12-22 |
 | [0089](0089-shared-provider-transport.md) | Shared provider transport primitives | Accepted | 2026-12-22 |
+| [0097](0097-session-directory-and-loopback-tcp.md) | Session directory terminology and loopback-only plain TCP | Accepted | 2026-12-22 |
 
 ## Template
 

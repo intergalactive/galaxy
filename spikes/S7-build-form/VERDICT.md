@@ -4,14 +4,17 @@
 - **Overall Verdict:** `pass` on all eight native RIDs for both builds and
   the measured stdio workload. This is report-only, not a P00 exit decision.
 - **Recommended Form:** aot
-- **Owner Decision:** Open before P09: confirm the build form and choose the
-  package names, feeds/channels and platform asset layout. P12
-  bundling and P25 packaging follow that decision.
+- **Owner Decision:** Decided 2026-12-22: ship NativeAOT; do not ship ReadyToRun.
 
-Recommend NativeAOT. On every tested RID it shipped a smaller S8–S11
+On every tested RID NativeAOT shipped a smaller S8–S11
 package, reached the first response sooner, and used less resident memory
-than self-contained ReadyToRun. Keep ReadyToRun as the fallback if a
-production workload or release environment exposes an incompatibility.
+than self-contained ReadyToRun. ReadyToRun remains an unshipped contingency.
+The decision covers `galaxy-runtime`, the CLI, `galaxyd`, and the C ABI
+library. Sandboxing uses MXC via `Microsoft.Mxc.Sdk`, with native `mxc_ffi`
+beside the executable and no Galaxy backend. See the
+[package and platform decisions](../../docs/adr/0038-s7-sidecar-build-form-measurements.md#owner-decisions-2026-12-22)
+for the package names, native asset layout, wheel tags, and unsupported
+sandbox behavior.
 
 The [S11/S7 run 50228041097, attempt 1][s7-run], is the source for this
 comparison. It ran for [PR head `258d3d9`][head] and checked out GitHub's

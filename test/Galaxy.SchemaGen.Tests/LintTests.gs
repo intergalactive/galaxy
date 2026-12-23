@@ -334,7 +334,7 @@ public class LintTests {
         using let fixture = SchemaFixture()
         let definitions = fixture.Api["definitions"]!!.AsObject()
         definitions["Option"] = JsonNode.Parse("{\"x-feature\":\"session.github\"}")
-        definitions["Future"] = JsonNode.Parse("{\"x-feature\":\"session.canvas\"}")
+        definitions["Future"] = JsonNode.Parse("{\"x-feature\":\"session.directory\"}")
         fixture.Save()
         Assert.Empty(fixture.ProtocolErrors())
         definitions["Unknown"] = JsonNode.Parse("{\"x-feature\":\"bogus.feature\"}")
@@ -377,7 +377,7 @@ public class LintTests {
     @InlineData("connect", "result", "contractDigest")
     @InlineData("session.create", "params", "name")
     @InlineData("session.resume", "params", "continuePendingWork")
-    @InlineData("session.resume", "result", "workspacePath")
+    @InlineData("session.resume", "result", "sessionDirectory")
     @InlineData("session.send", "params", "clientTurnId")
     @InlineData("session.send", "result", "messageId")
     public func StableMembersCannotBeDemoted(method string, part string, name string) {

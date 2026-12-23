@@ -1,6 +1,6 @@
 # ADR-0038: Measure both S11 build forms on the same runner
 
-- **Status:** Accepted (measurement design only)
+- **Status:** Accepted
 - **Date:** 2026-12-17
 
 ## Context
@@ -77,5 +77,19 @@ The [S7 verdict](../../spikes/S7-build-form/VERDICT.md) must link the exact
 native run that supplied each completed inventory and record any target gap.
 This composition is a P00 measurement fixture, not the final product package.
 The prototype cannot measure session resumption, per-session memory, sockets
-or in-process calls. The ADR does not make the owner's build-form or package
-decision.
+or in-process calls.
+
+## Owner decisions (2026-12-22)
+
+Ship `galaxy-runtime`, the CLI, `galaxyd`, and the C ABI library as NativeAOT.
+Self-contained ReadyToRun remains an unshipped contingency.
+
+| Feed | Packages and layout |
+| --- | --- |
+| PyPI | `galaxy-sdk` and `galaxy-sdk-testing`; platform wheels use `py3-none-<platform>`. |
+| npm | `@intergalactive/galaxy-sdk`, `@intergalactive/galaxy-sdk-testing`, and `@intergalactive/galaxy-runtime-<rid>`. |
+| NuGet | `Galaxy.Sdk`, `Galaxy.Sdk.Testing`, and `Galaxy.Runtime.<rid>`. Each RID package puts the executable, C ABI library, and sibling native libraries under `runtimes/<rid>/native/`. `Galaxy.Runtime` is the meta-package over all eight RIDs. `Galaxy.Runtime.Library` is for in-process embedders. `Galaxy.Sdk` requires neither runtime package. |
+
+Use MXC through `Microsoft.Mxc.Sdk` for sandboxing. Ship its native `mxc_ffi`
+beside the executable. Galaxy does not implement a sandbox backend; if MXC
+cannot serve a host, report that sandboxing is unsupported there.

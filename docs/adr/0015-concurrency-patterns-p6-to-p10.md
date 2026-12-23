@@ -3,6 +3,12 @@
 - **Status:** Accepted
 - **Date:** 2026-12-17
 
+## Terminology update (2026-12-22)
+
+The workspace lock described below is now `SessionDirectoryLock`, the
+session-directory creation mutex. Its lock order and timeout are unchanged.
+See [ADR-0097](0097-session-directory-and-loopback-tcp.md).
+
 ## Context
 
 Beyond generation fencing, epochs, identity slots, admission leases, and commit

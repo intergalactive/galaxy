@@ -1,72 +1,65 @@
 [
   {
-    "type": "session.info",
     "data": {
       "infoType": "test",
       "message": "recording"
     },
-    "id": "__id__",
-    "timestamp": "__id__",
-    "parentId": null
+    "id": "__id_1__",
+    "parentId": null,
+    "type": "session.info"
   },
   {
-    "type": "assistant.turn_start",
     "data": {
-      "turnId": "__id__",
-      "phase": "turnStart"
+      "phase": "turnStart",
+      "turnId": "__id_2__"
     },
-    "id": "__id__",
-    "timestamp": "__id__",
-    "parentId": "__id__"
+    "id": "__id_3__",
+    "parentId": "__id_1__",
+    "type": "assistant.turn_start"
   },
   {
-    "type": "assistant.turn_end",
     "data": {
-      "turnId": "__id__"
+      "turnId": "__id_2__"
     },
-    "id": "__id__",
-    "timestamp": "__id__",
-    "parentId": "__id__"
+    "id": "__id_4__",
+    "parentId": "__id_3__",
+    "type": "assistant.turn_end"
   },
   {
-    "type": "assistant.turn_start",
     "data": {
-      "turnId": "__id__",
-      "phase": "toolFollowUp"
+      "phase": "toolFollowUp",
+      "turnId": "__id_5__"
     },
-    "id": "__id__",
-    "timestamp": "__id__",
-    "parentId": "__id__"
+    "id": "__id_6__",
+    "parentId": "__id_4__",
+    "type": "assistant.turn_start"
   },
   {
-    "type": "model.call_failure",
     "data": {
-      "source": "top_level",
-      "errorMessage": "scripted failure"
+      "errorMessage": "scripted failure",
+      "source": "top_level"
     },
     "ephemeral": true,
-    "id": "__id__",
-    "timestamp": "__id__",
-    "parentId": "__id__"
+    "id": "__id_7__",
+    "parentId": "__id_6__",
+    "type": "model.call_failure"
   },
   {
-    "type": "assistant.turn_end",
     "data": {
-      "turnId": "__id__"
+      "turnId": "__id_5__"
     },
-    "id": "__id__",
-    "timestamp": "__id__",
-    "parentId": "__id__"
+    "id": "__id_8__",
+    "parentId": "__id_6__",
+    "type": "assistant.turn_end"
   },
   {
-    "type": "session.info",
     "data": {
       "infoType": "test",
       "message": "publication"
     },
     "ephemeral": true,
-    "id": "__id__",
-    "timestamp": "__id__",
-    "parentId": "__id__"
+    "id": "__id_9__",
+    "parentId": "__id_8__",
+    "type": "session.info"
   }
 ]

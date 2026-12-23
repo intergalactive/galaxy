@@ -1,0 +1,149 @@
+package Galaxy.Base.Tests
+
+import Galaxy.Base.Redaction
+import Galaxy.Contracts
+import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Providers
+import System
+import System.Collections.Generic
+import System.Linq
+import System.Text.Json
+import Xunit
+
+public class ModelCatalogEntryTests {
+    @Fact
+    public func ListSkipsMalformedEntriesAndKeepsValidSubobjects() {
+        using let doc = JsonDocument.Parse("[{\"id\":\"claude-opus-5.5\",\"name\":\"Opus\",\"unknown\":true," +
+            "\"capabilities\":{\"family\":\"opus\",\"supports\":{\"adaptive_thinking\":true,\"toolCalls\":true}," +
+            "\"limits\":{\"max_output_tokens\":64,\"vision\":{\"supported_media_types\":[\"\\uD800\"]}}}," +
+            "\"billing\":{\"multiplier\":0,\"restricted_to\":[\"pro\"]}," +
+            "\"policy\":{\"state\":\"disabled\",\"terms\":\"Test terms\"},\"metadata\":{\"key\":\"value\"}}," +
+            "{\"id\":\"broken\",\"name\":\"\\uD800\"}," +
+            "{\"id\":\"other\",\"name\":\"Other\",\"capabilities\":{\"supports\":{\"vision\":7}," +
+            "\"limits\":{\"max_context_window_tokens\":128}},\"billing\":{\"multiplier\":-1}," +
+            "\"policy\":[],\"prices\":{\"input\":1.25,\"output\":2.5,\"cacheWrite1h\":3}}]")
+        let list = ModelCatalogEntryReader.ReadList(doc.RootElement, ProviderType.GitHubCopilot)
+        Assert.Equal([]string{"claude-opus-5.5", "other"}, list.Select(entry -> entry.Id))
+        let first = list[0]
+        Assert.Equal("opus", first.Capabilities!!.Family)
+        Assert.Equal(AdaptiveThinking.AdaptiveOnly, first.Capabilities!!.Supports!!.AdaptiveThinking)
+        Assert.True(first.Capabilities!!.Supports!!.ToolCalls)
+        Assert.Equal(64L, first.Capabilities!!.Limits!!.MaxOutputTokens)
+        Assert.Null(first.Capabilities!!.Limits!!.Vision)
+        Assert.Equal(0.0, first.Billing!!.Multiplier)
+        Assert.Equal("pro", Assert.Single(first.Billing!!.RestrictedTo))
+        Assert.Equal(ModelCatalogProviderPolicy("disabled", "Test terms"), first.Policy)
+        Assert.Equal("value", first.Metadata.GetProperty("key").GetString())
+        let second = list[1]
+        Assert.Null(second.Capabilities!!.Supports)
+        Assert.Equal(128L, second.Capabilities!!.Limits!!.MaxContextWindowTokens)
+        Assert.Null(second.Policy)
+        Assert.Null(second.Billing)
+        Assert.Null(second.Prices)
+        let ordinary = ModelCatalogEntryReader.ReadList(doc.RootElement, ProviderType.OpenAi)
+        Assert.Null(ordinary[0].Policy)
+        Assert.Null(ordinary[0].Billing)
+        Assert.Equal(ModelCatalogPrices(1.25, 2.5, nil, nil, 3.0), ordinary[1].Prices)
+    }
+
+    @Theory
+    @InlineData("gpt-oss:20b", nil, nil, "gpt-oss:20b", nil, 131072L, 131072L, 117964L, "o-series-text", false, nil)
+    @InlineData("gpt-unlisted", nil, nil, "gpt-unlisted", nil, 200000L, nil, nil, "local", false, "small")
+    @InlineData("configured", "gpt-6.1-sol", "provider-native", "configured", 97L, 1050000L, 922000L, 97L, nil, true, "frontier")
+    @InlineData("gpt-6.1-sol", "gpt-6.1-sol", "provider-native", "provider-native", 97L, 1050000L, 922000L, 97L, nil, true, "frontier")
+    public func ProviderMetadataUsesBehaviorRowAndDeclaredLimits(
+        native string, behavior string?, wire string?, expectedWire string, limit int64?,
+        context int64, prompt int64?, output int64?, profile string?, vision bool, tier string?) {
+        let caps = if behavior == nil { default(JsonElement) }
+                   else { JsonElement.Parse("{\"supports\":{\"vision\":true},\"limits\":{\"max_output_tokens\":3}}") }
+        let config = ProviderConfiguration.Validate(ProviderConfig{
+            BaseUrl: "http://localhost:11434/v1", ServerKind: ProviderConfigServerKind("ollama"),
+            ModelId: behavior, WireModel: wire, MaxOutputTokens: limit, ModelCapabilities: caps
+        }, RedactionFilter(TimeProvider.System), _ -> {})
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance("ollama", config, native)})
+        let model = Assert.Single(registry.ListModels())
+        Assert.Equal("ollama/" + native, model.Entry.Id)
+        Assert.Equal(behavior ?? native, model.Identity.BehaviorId)
+        Assert.Equal(expectedWire, model.Identity.WireModel)
+        Assert.Equal(tier, model.Entry.Tier)
+        if profile != nil { Assert.Equal(profile, model.Profile) }
+        let actual = model.Entry.Capabilities!!
+        Assert.Equal(context, actual.Limits!!.MaxContextWindowTokens)
+        Assert.Equal(prompt, actual.Limits!!.MaxPromptTokens)
+        Assert.Equal(output, actual.Limits!!.MaxOutputTokens)
+        Assert.Equal(vision, actual.Supports!!.Vision)
+    }
+
+    @Fact
+    public func ListSkipsUndecodablePropertyNameAndKeepsSibling() {
+        let list = ModelCatalogEntryReader.ReadList(JsonElement.Parse(
+            "[{\"id\":\"bad\",\"name\":\"Bad\",\"\\uD800\":null},{\"id\":\"good\",\"name\":\"Good\"}]"))
+        Assert.Equal("good", Assert.Single(list).Id)
+    }
+
+    @Theory
+    @InlineData("claude-sonnet-5.7", "openrouter", "Required")
+    @InlineData("claude-opus:5.5", "openai", "AdaptiveOnly")
+    public func AdaptiveDefaultUsesRequestedVersionOrSuccessfulOllamaRewrite(
+        native string, listProvider string, expected string) {
+        let caps = "{\"supports\":{\"adaptive_thinking\":true}}"
+        let gateway = listProvider == ProviderType.OpenRouter
+        let listedId = if gateway { "anthropic/" + native } else { native }
+        let list = ModelCatalogEntryReader.ReadList(JsonElement.Parse(
+            "[{\"id\":\"" + listedId + "\",\"name\":\"Claude\",\"capabilities\":" + caps + "}]"), listProvider)
+        let config = ProviderConfiguration.Validate(ProviderConfig{
+            Type: ProviderConfigType(if gateway { ProviderType.Anthropic } else { ProviderType.OpenAi }),
+            BaseUrl: if gateway { nil } else { "http://localhost:11434/v1" },
+            ServerKind: if gateway { nil } else { ProviderConfigServerKind("ollama") },
+            ModelCapabilities: JsonElement.Parse(caps)
+        }, RedactionFilter(TimeProvider.System), _ -> {})
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance("provider", config, native)})
+        let entry = Assert.Single(registry.ListModels()).Entry
+        let adaptive = Enum.Parse[AdaptiveThinking](expected)
+        Assert.Equal(adaptive, Assert.Single(list).Capabilities!!.Supports!!.AdaptiveThinking)
+        Assert.Equal(adaptive, entry.Capabilities!!.Supports!!.AdaptiveThinking)
+    }
+
+    @Fact
+    public func UncataloguedModelUsesConfiguredFamilyPolicy() {
+        let config = ProviderConfiguration.Validate(ProviderConfig{BaseUrl: "http://localhost:11434/v1"},
+            RedactionFilter(TimeProvider.System), _ -> {}, modelFamily: "gpt-6.1-sol")
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance("local", config, "gpt-7")})
+        let model = Assert.Single(registry.ListModels())
+        Assert.Equal("gpt56", model.Profile)
+        Assert.Contains("high", model.Entry.Capabilities!!.Supports!!.ReasoningEffort)
+        Assert.Null(model.Entry.Capabilities!!.Limits!!.MaxPromptTokens)
+    }
+
+    @Fact
+    public func ExplicitSelectionIgnoresUnnamedModelWithSameSelectionId() {
+        let native = "gpt-oss:20b"
+        let id = "b/" + native
+        let unnamed = CataloguedProviderModel(id, ModelIdentity(id, id, id),
+            ModelCatalogEntry(id, id, ModelProviderId: "unnamed", ModelProviderOrdering: 0), "local")
+        let target = Candidate("b", native, 1)
+        let named = HashSet[string]([]string{"b"}, StringComparer.Ordinal)
+        Assert.Same(target, ModelCatalogSynthesis.Select([]CataloguedProviderModel{unnamed, target}, id, named))
+        Assert.Null(ModelCatalogSynthesis.Select([]CataloguedProviderModel{unnamed}, id, named))
+    }
+
+    @Theory
+    @InlineData("openai/gpt-oss-20b", "first/openai/gpt-oss-20b")
+    @InlineData("second/openai/gpt-oss-20b", "second/openai/gpt-oss-20b")
+    @InlineData("first/missing", nil)
+    public func SelectionUsesProviderOrderUnlessProviderIsExplicit(id string, expected string?) {
+        let named = HashSet[string](StringComparer.Ordinal)
+        named.Add("first")
+        named.Add("second")
+        let native = "openai/gpt-oss-20b"
+        let models = []CataloguedProviderModel{Candidate("second", native, 9), Candidate("first", native, 3),
+            Candidate("second", "first/missing", 0)}
+        Assert.Equal(expected, ModelCatalogSynthesis.Select(models, id, named)?.Entry.Id)
+    }
+
+    private func Candidate(provider string, native string, order int32) CataloguedProviderModel {
+        let identity = ModelIdentity.Resolve(provider, native, nil, nil)
+        return CataloguedProviderModel(native, identity, ModelCatalogEntry(identity.SelectionId, native,
+            ModelProviderId: provider, ModelProviderOrdering: order), "local")
+    }
+}

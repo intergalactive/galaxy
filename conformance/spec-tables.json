@@ -111,6 +111,10 @@
       "xunit:Galaxy.Base.Tests.WireTransportTests.WireCategoryTable",
       "xunit:Galaxy.Base.Tests.WireTransportTests.WireErrorsPreserveCauseAndExactMessages"
     ],
+    "06-1-U009": [
+      "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ListSkipsMalformedEntriesAndKeepsValidSubobjects",
+      "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.SelectionUsesProviderOrderUnlessProviderIsExplicit"
+    ],
     "06-1-U066": ["xunit:Galaxy.Base.Tests.ProviderDispatchTests.DispatchMatrixRefusesAllOtherPairs"],
     "06-1-U067": ["xunit:Galaxy.Base.Tests.ProviderDispatchTests.SessionsOwnTheirCredentialsAndTurnsReleaseClients"],
     "06-1-U069": [
@@ -156,6 +160,9 @@
       "xunit:Galaxy.Base.Tests.ReasoningPolicyTests.CliDefaultsCoverEverySupportedModel",
       "xunit:Galaxy.Base.Tests.ReasoningPolicyTests.ReasoningDefaultsDistinguishExplicitNoneFromDefaultAndUseFamilyBeforeLookup",
       "xunit:Galaxy.Base.Tests.ReasoningPolicyTests.SummaryWireDefaultAndVisibilityAreIndependent"
+    ],
+    "06-3-U006": [
+      "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ProviderMetadataUsesBehaviorRowAndDeclaredLimits"
     ],
     "08a-U002": ["xunit:Galaxy.Base.Tests.ToolVocabularyTests.EditClassExcludesNonRuntimeEffects"],
     "08a-U003": ["xunit:Galaxy.Architecture.Tests.ToolPlanningTests.ToolPlanningHasNoFileNetworkOrClockAccess"],

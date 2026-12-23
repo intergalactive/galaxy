@@ -7,6 +7,25 @@ import System.Text.Json
 import Xunit
 
 public class EventOrderGoldenTests {
+    @Theory
+    @InlineData("root", "turn-a", false, true)
+    @InlineData("child", "turn-a", false, false)
+    @InlineData("root", "turn-b", false, false)
+    @InlineData("root", "turn-a", true, false)
+    public func ComparesLinksAndOrderAfterRenumbering(parent string, turn string, swap bool, matches bool) {
+        let expected = JsonElement.Parse("[" +
+            "{\"type\":\"assistant.turn_start\",\"id\":\"one\",\"timestamp\":\"then\",\"parentId\":null,\"data\":{\"turnId\":\"old-turn\"}}," +
+            "{\"type\":\"assistant.turn_end\",\"id\":\"two\",\"timestamp\":\"later\",\"parentId\":\"one\",\"data\":{\"turnId\":\"old-turn\"}}]")
+        let first = "{\"type\":\"assistant.turn_start\",\"id\":\"root\",\"parentId\":null,\"data\":{\"turnId\":\"turn-a\"}}"
+        let second = "{\"type\":\"assistant.turn_end\",\"id\":\"child\",\"timestamp\":\"now\",\"parentId\":\"$parent\",\"data\":{\"turnId\":\"$turn\"}}"
+        let actual = Events(if swap { "[$second,$first]" } else { "[$first,$second]" })
+        if matches {
+            EventOrderGolden.Matches("linked sequence", expected, actual)
+        } else {
+            Assert.Throws[InvalidDataException](() -> EventOrderGolden.Matches("linked sequence", expected, actual))
+        }
+    }
+
     @Fact
     public func IgnoresDynamicIdsAndTimestampsButRetainsPayload() {
         let expected = JsonElement.Parse("[{\"type\":\"assistant.message\",\"id\":\"one\",\"timestamp\":\"then\",\"parentId\":\"old\",\"data\":{\"messageId\":\"a\",\"content\":\"hello\"}}]")
@@ -40,6 +59,22 @@ public class EventOrderGoldenTests {
     }
 
     @Fact
+    public func RenumbersSharedInteractionIdsAcrossMessageTypesWithoutLosingTheirLinks() {
+        let captured = "[" +
+            "{\"type\":\"session.run_started\",\"data\":{\"interactionId\":\"original\"}}," +
+            "{\"type\":\"user.message\",\"data\":{\"interactionId\":\"original\"}}," +
+            "{\"type\":\"system.message\",\"data\":{\"interactionId\":\"original\"}}," +
+            "{\"type\":\"assistant.turn_start\",\"data\":{\"interactionId\":\"original\"}}," +
+            "{\"type\":\"assistant.message\",\"data\":{\"interactionId\":\"original\"}}]"
+        let expected = JsonElement.Parse(captured)
+        let renamed = captured.Replace("original", "renamed")
+        EventOrderGolden.Matches("renamed interaction", expected, Events(renamed))
+        Assert.Throws[InvalidDataException](() -> EventOrderGolden.Matches("broken interaction link", expected,
+            Events(renamed.Replace("\"assistant.message\",\"data\":{\"interactionId\":\"renamed\"",
+                "\"assistant.message\",\"data\":{\"interactionId\":\"unrelated\""))))
+    }
+
+    @Fact
     public func UnknownEventPayloadIdsRemainSignificant() {
         let expected = JsonElement.Parse("[{\"type\":\"custom.record\",\"id\":\"envelope-a\",\"data\":{\"id\":\"payload-a\"}}]")
         let actual = Events("[{\"type\":\"custom.record\",\"id\":\"envelope-b\",\"data\":{\"id\":\"payload-b\"}}]")
@@ -58,12 +93,36 @@ public class EventOrderGoldenTests {
 
     @Fact
     public func OptionalBracketsCanBeMissingOrPresentButNotPartial() {
-        let expected = JsonElement.Parse("[{\"type\":\"start\"},{\"optional\":[{\"type\":\"delta\"},{\"type\":\"delta_end\"}]},{\"type\":\"delta\"}]")
-        EventOrderGolden.Matches("absent", expected, Events("[{\"type\":\"start\"},{\"type\":\"delta\"}]"))
+        let expected = JsonElement.Parse("[{\"type\":\"start\",\"id\":\"a\"},{\"optional\":[" +
+            "{\"type\":\"delta\",\"id\":\"b\",\"parentId\":\"a\"},{\"type\":\"delta_end\",\"id\":\"c\",\"parentId\":\"b\"}]}," +
+            "{\"type\":\"delta\",\"id\":\"d\",\"parentId\":\"a\"}]")
+        EventOrderGolden.Matches("absent", expected, Events("[{\"type\":\"start\",\"id\":\"1\"},{\"type\":\"delta\",\"id\":\"4\",\"parentId\":\"1\"}]"))
         EventOrderGolden.Matches("present", expected,
-            Events("[{\"type\":\"start\"},{\"type\":\"delta\"},{\"type\":\"delta_end\"},{\"type\":\"delta\"}]"))
+            Events("[{\"type\":\"start\",\"id\":\"1\"},{\"type\":\"delta\",\"id\":\"2\",\"parentId\":\"1\"}," +
+                "{\"type\":\"delta_end\",\"id\":\"3\",\"parentId\":\"2\"},{\"type\":\"delta\",\"id\":\"4\",\"parentId\":\"1\"}]"))
         Assert.Throws[InvalidDataException](() -> EventOrderGolden.Matches("partial", expected,
-            Events("[{\"type\":\"start\"},{\"type\":\"delta\"},{\"type\":\"delta\"}]")))
+            Events("[{\"type\":\"start\",\"id\":\"1\"},{\"type\":\"delta\",\"id\":\"2\",\"parentId\":\"1\"}," +
+                "{\"type\":\"delta\",\"id\":\"4\",\"parentId\":\"1\"}]")))
+    }
+
+    @Fact
+    public func IdenticalOptionalPathsCoalesceEvenWithBindings() {
+        let bracket = "{\"optional\":[{\"type\":\"delta\",\"id\":\"expected\"}]}"
+        let expected = JsonElement.Parse("[" + string.Join(",", Enumerable.Repeat(bracket, 22)) + "]")
+        let actual = Events("[" + string.Join(",", Enumerable.Repeat("{\"type\":\"delta\",\"id\":\"actual\"}", 11)) + "]")
+        EventOrderGolden.Matches("equivalent optional paths", expected, actual)
+    }
+
+    @Theory
+    @InlineData("left")
+    @InlineData("right")
+    public func OptionalPathsAtTheSameIndexKeepDifferentParentBindings(parent string) {
+        let expected = JsonElement.Parse("[" +
+            "{\"optional\":[{\"type\":\"delta\",\"id\":\"left\"}]}," +
+            "{\"optional\":[{\"type\":\"delta\",\"id\":\"right\"}]}," +
+            "{\"type\":\"end\",\"id\":\"end\",\"parentId\":\"$parent\"}]")
+        let actual = Events("[{\"type\":\"delta\",\"id\":\"root\"},{\"type\":\"end\",\"id\":\"tail\",\"parentId\":\"root\"}]")
+        EventOrderGolden.Matches("different optional bindings", expected, actual)
     }
 
     @Fact

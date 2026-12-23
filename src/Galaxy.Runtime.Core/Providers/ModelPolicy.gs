@@ -145,13 +145,13 @@ internal sealed class ModelPolicyCatalog(
         if providerType is ProviderType.OpenRouter or ProviderType.GitHubCopilot {
             let catalogVendor = (explicit ?? nearest ?? claude)?.Line ?? CatalogVendor.Unknown
             let vendor = if providerType == ProviderType.GitHubCopilot { reportedVendor }
-                         else if catalogVendor == CatalogVendor.Unknown { InferVendor(id) }
+                         else if catalogVendor == CatalogVendor.Unknown { catalog.InferVendor(id) }
                          else { catalogVendor }
             if vendor != CatalogVendor.Unknown {
                 return ConfigurationSlot(ConfigurationSlotKind.VendorDefault, Vendor: vendor)
             }
         } else {
-            let vendor = InferVendor(id)
+            let vendor = catalog.InferVendor(id)
             if hostedVendor != CatalogVendor.Unknown && vendor == hostedVendor {
                 return ConfigurationSlot(ConfigurationSlotKind.VendorDefault, Vendor: hostedVendor)
             }
@@ -186,13 +186,6 @@ internal sealed class ModelPolicyCatalog(
         case CatalogVendor.XAi: ResolveProfile("grok")
         case CatalogVendor.MoonshotAi: ResolveProfile("kimi")
         default: ResolveProfile("default")
-    }
-
-    private func InferVendor(id string) CatalogVendor {
-        for rule in catalog.VendorRules {
-            if id.StartsWith(rule.Prefix, StringComparison.Ordinal) { return rule.Vendor }
-        }
-        return CatalogVendor.Unknown
     }
 
     internal func Build(key string, flags FeatureFlagSnapshot? = nil, hostedVendor CatalogVendor? = nil) ModelPolicy {

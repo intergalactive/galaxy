@@ -41,6 +41,18 @@ public class RegistrationTests {
     }
 
     @Fact
+    public func StoredValuesKeepOnlyTheNewestSixteenPerItem() {
+        let filter = RedactionFilter(clock)
+        filter.RegisterStoredValue("svc", "other", "other-item")
+        using let provider = filter.RegisterProviderKey("svc", "provider-key")
+        for i in 0 ... 17 {
+            filter.RegisterStoredValue("svc", "acct", "value-${i:D2}")
+        }
+        Assert.Equal("value-00 ****** ****** ****** ******",
+            filter.Redact("value-00 value-01 value-16 other-item provider-key"))
+    }
+
+    @Fact
     public func DuplicateProviderLeasesShareOneSlotWithIndependentLifetimes() {
         let filter = RedactionFilter(clock)
         using let first = filter.RegisterProviderKey("host", "first-key")

@@ -70,7 +70,6 @@ public class RedactionFilter {
     private let compileGate object = Object()
     private let clock TimeProvider
     private let entries Dictionary[Lease, Entry] = Dictionary[Lease, Entry]()
-    private let storedValues HashSet[string] = HashSet[string](StringComparer.Ordinal)
     private let providers Dictionary[string, List[Entry]] = Dictionary[string, List[Entry]](StringComparer.Ordinal)
     private let clients List[Entry] = List[Entry]()
     private var nextExpiry DateTimeOffset? = nil
@@ -87,11 +86,10 @@ public class RedactionFilter {
         return Add(nil, value, expiry)
     }
 
-    internal func RegisterStoredValue(value string) {
+    // Each secret-store item rotates like a provider key: its 16 newest values stay registered.
+    internal func RegisterStoredValue(service string, account string, value string) {
         if value.Length == 0 { return }
-        lock gate {
-            if storedValues.Add(value) { AttachLease(Entry(value, nil), Lease(this, nil)) }
-        }
+        let _ = Add("\u0000secret-store\u0000" + service + "\u0000" + account, value, nil)
     }
 
     public func RegisterProviderKey(provider string, value string, expiry DateTimeOffset? = nil) IDisposable {

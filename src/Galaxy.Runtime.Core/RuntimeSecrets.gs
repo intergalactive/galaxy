@@ -94,7 +94,7 @@ internal sealed class RuntimeSecrets(store ISecretStore, redaction RedactionFilt
             // A successful backend read can finish after the item's lifetime ended.
             if generation != state.Generation { return nil }
             if readNumber < state.LastReadApplied { return state.Value }
-            if value != nil { redaction.RegisterStoredValue(value) }
+            if value != nil { redaction.RegisterStoredValue(item.Service, item.Account, value) }
             state.LastReadApplied = readNumber
             state.Value = value
             state.Cached = true
@@ -119,7 +119,7 @@ internal sealed class RuntimeSecrets(store ISecretStore, redaction RedactionFilt
 
     private async func SaveHeldAsync(state ItemState, item SecretItem, value string, token CancellationToken) Task {
         try {
-            redaction.RegisterStoredValue(value)
+            redaction.RegisterStoredValue(item.Service, item.Account, value)
             await SaveStoreAsync(item, value, token).ConfigureAwait(false)
             lock state.Gate {
                 state.Generation += 2L

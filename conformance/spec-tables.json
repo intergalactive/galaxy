@@ -107,12 +107,30 @@
       "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.ScriptedChunksAndDelayUseOnlyTheManualClock",
       "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.UserAbortReportsMainSourceAndLetsTheAttemptFinish"
     ],
+    "06-1-U008": [
+      "xunit:Galaxy.Base.Tests.WireTransportTests.WireCategoryTable",
+      "xunit:Galaxy.Base.Tests.WireTransportTests.WireErrorsPreserveCauseAndExactMessages"
+    ],
     "06-1-U066": ["xunit:Galaxy.Base.Tests.ProviderDispatchTests.DispatchMatrixRefusesAllOtherPairs"],
     "06-1-U067": ["xunit:Galaxy.Base.Tests.ProviderDispatchTests.SessionsOwnTheirCredentialsAndTurnsReleaseClients"],
     "06-1-U069": [
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.AttemptsUseFreshIdsAndApplyChatRules",
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ChatCannotSelectBufferedCacheKeepAliveMode",
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.MessagesAttemptSetsBodyAndAcceptFromDispatchMode"
+    ],
+    "06-1-U071": [
+      "xunit:Galaxy.Architecture.Tests.FetchTests.ProviderSeparatesBufferedCompletionAndWireErrors",
+      "xunit:Galaxy.Base.Tests.WireTransportTests.MidStreamErrorEndsTheStream",
+      "xunit:Galaxy.Base.Tests.WireTransportTests.SseFinalizationRequiresWireEvidence",
+      "xunit:Galaxy.Base.Tests.WireTransportTests.SseIsInvariantAtEveryChunkBoundary"
+    ],
+    "06-1-U072": [
+      "xunit:Galaxy.Base.Tests.WireTransportTests.CapturesResponseMetadata",
+      "xunit:Galaxy.Base.Tests.WireTransportTests.TransportRecognizesErrnoAndConnectStage"
+    ],
+    "06-1-U073": [
+      "xunit:Galaxy.Architecture.Tests.FetchTests.CancellationBeforeDispatchSendsNoBytes",
+      "xunit:Galaxy.Architecture.Tests.FetchTests.ClosingConnectionCancelsOnlyItsRequests"
     ],
     "06-1-U087": ["xunit:Galaxy.Base.Tests.ProviderDispatchTests.RequestHeadersMatchGolden"],
     "06-1-U088": [
@@ -142,6 +160,12 @@
     "08b-U001": [
       "xunit:Galaxy.Runtime.Replay.Tests.PromptContractTests.AppliesInclusiveWordCountBounds",
       "xunit:Galaxy.Runtime.Replay.Tests.PromptContractTests.NamesTheMissingDirective"
+    ],
+    "13-U039": [
+      "xunit:Galaxy.Architecture.Tests.FetchTests.PendingBodyReadDistinguishesIdleTimeoutFromRequestCancellation",
+      "xunit:Galaxy.Base.Tests.WireTransportTests.BackoffSleepCancelsWithoutAdvancingClock",
+      "xunit:Galaxy.Base.Tests.WireTransportTests.ExponentialBackoffBounds",
+      "xunit:Galaxy.Base.Tests.WireTransportTests.RetryAfterUsesInjectedClockAndRefusesExcessiveDelay"
     ]
   }
 }

@@ -13,6 +13,7 @@ import System.IO
 import System.Linq
 import System.Net
 import System.Net.Http
+import System.Net.Sockets
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
@@ -378,7 +379,8 @@ public class ProviderDispatchTests {
         Assert.Same(context.Continuation, result.Continuation)
         Assert.True(body.Closed)
         if failRead {
-            Assert.IsType[AttemptOutcome.NonRetryableError](result.Outcome)
+            let error = Assert.IsType[AttemptOutcome.NonApiRetry](result.Outcome)
+            Assert.Equal("connection", error.ResultClass)
             Assert.True(reader.Entered)
         } else {
             let error = Assert.IsType[AttemptOutcome.ApiError](result.Outcome)
@@ -389,12 +391,14 @@ public class ProviderDispatchTests {
 
     @Theory
     @InlineData("transport")
+    @InlineData("timeout")
     @InlineData("unrelated")
     @InlineData("supplied")
     public async func ModelAdapterOnlyPropagatesCancellationOfTheSuppliedToken(kind string) Task {
         using let cancel = CancellationTokenSource()
         using let fetch = FixtureFetch(CaptureHandler(() -> {
             if kind == "transport" { throw HttpRequestException("Fixture request failed.") }
+            if kind == "timeout" { throw TimeoutException() }
             if kind == "supplied" { cancel.Cancel() }
             throw OperationCanceledException()
         }))
@@ -407,13 +411,63 @@ public class ProviderDispatchTests {
             let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](pending)
         } else {
             let result = await pending()
-            Assert.IsType[AttemptOutcome.NonRetryableError](result.Outcome)
+            if kind == "unrelated" {
+                let aborted = Assert.IsType[AttemptOutcome.UserAbort](result.Outcome)
+                Assert.Equal("Request was aborted.", aborted.ErrorText)
+            } else {
+                let failure = Assert.IsType[AttemptOutcome.NonApiRetry](result.Outcome)
+                Assert.Equal(if kind == "timeout" { "connection_timeout" } else { "connection" }, failure.ResultClass)
+            }
             Assert.Same(context.Continuation, result.Continuation)
         }
     }
 
     private func ModelContext() TurnAttemptContext ->
         TurnAttemptContext("0", ScriptedModelClient.Config(), ContinuationState(ConsecutiveEmptyResponses: 2U), "turnStart")
+
+    @Theory
+    @InlineData(429, SocketError.ConnectionReset, false, "rate_limit")
+    @InlineData(429, SocketError.TimedOut, false, "rate_limit")
+    @InlineData(429, SocketError.ConnectionReset, true, "user_abort")
+    @InlineData(200, SocketError.ConnectionReset, false, "connection")
+    @InlineData(200, SocketError.TimedOut, false, "connection_timeout")
+    public async func BodyReadFailurePreservesStatusOrSocketKind(status int32, socket SocketError,
+                                                               cancelled bool, category string) Task {
+        let failure Exception = if cancelled { OperationCanceledException() }
+            else { IOException("private fixture text", SocketException(int32(socket))) }
+        using let fetch = FixtureFetch(CaptureHandler(status: HttpStatusCode(status),
+            responseContent: () -> StreamContent(InterruptedBody(failure)), responseRequestId: "provider-id"))
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"), BodyReader())
+        let result = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+        Assert.Equal(category, result.Outcome.ResultClass)
+        if cancelled {
+            Assert.Equal("Request was aborted.", Assert.IsType[AttemptOutcome.UserAbort](result.Outcome).ErrorText)
+        } else if status == 429 {
+            let error = Assert.IsType[AttemptOutcome.ApiError](result.Outcome)
+            Assert.Equal("429 status code (no body) (Request ID: provider-id)", error.Message)
+            Assert.Equal("provider-id", error.LastRequestId)
+        } else {
+            let error = Assert.IsType[AttemptOutcome.NonApiRetry](result.Outcome)
+            let errno = if socket == SocketError.TimedOut { "ETIMEDOUT" } else { "ECONNRESET" }
+            Assert.Equal("Provider HTTP body read failed. [$errno]", error.LastErrorMessage)
+        }
+    }
+
+    private sealed class BodyReader : IProviderStreamReader {
+        public async func ReadAsync(attempt ProviderAttemptMetadata, response ProviderHttpResponse, context TurnAttemptContext,
+                                   onChunk Func[StreamingChunk, ValueTask], httpToken CancellationToken) Task[ModelAttemptResult] {
+            let _ = await response.ReadErrorBodyAsync(httpToken)
+            throw InvalidOperationException("The fixture body should fail.")
+        }
+    }
+
+    private sealed class InterruptedBody(failure Exception) : MemoryStream([]uint8{123}, false) {
+        public override func ReadAsync(buffer Memory[uint8], cancellationToken CancellationToken) ValueTask[int32] ->
+            if Position == 0 { base.ReadAsync(buffer, cancellationToken) }
+            else { ValueTask[int32](Task.FromException[int32](failure)) }
+    }
 
     private sealed class FailingReader : IProviderStreamReader {
         internal var Entered bool
@@ -461,7 +515,7 @@ public class ProviderDispatchTests {
     private data class Captured(Method HttpMethod, Url Uri, Headers Dictionary[string, string], Body string)
 
     private sealed class CaptureHandler(beforeResponse Action? = nil, status HttpStatusCode = HttpStatusCode.OK,
-                                        responseContent Func[HttpContent]? = nil) : HttpMessageHandler {
+                                        responseContent Func[HttpContent]? = nil, responseRequestId string? = nil) : HttpMessageHandler {
         internal let Requests List[Captured] = List[Captured]()
 
         protected override async func SendAsync(message HttpRequestMessage, token CancellationToken) Task[HttpResponseMessage] {
@@ -473,6 +527,7 @@ public class ProviderDispatchTests {
             Requests.Add(Captured(message.Method, message.RequestUri!!, headers, body))
             beforeResponse?.Invoke()
             let response = HttpResponseMessage(status)
+            if responseRequestId != nil { response.Headers.Add("x-request-id", responseRequestId) }
             response.Content = responseContent?.Invoke() ?? StringContent("{}")
             return response
         }

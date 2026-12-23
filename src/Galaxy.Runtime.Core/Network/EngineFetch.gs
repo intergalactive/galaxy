@@ -41,7 +41,7 @@ internal sealed class FetchRequest(url Uri) {
     internal prop ProxyPolicy ProxyMode?
     internal var PinnedAddresses []IPAddress = Array.Empty[IPAddress]()
     internal prop AllowLocalhost bool
-    internal prop RequestId int64?
+    internal prop Registration FetchCancellation.Registration?
     internal var Owner FetchOwner = FetchOwner(FetchOwnerKind.None)
 }
 
@@ -122,7 +122,17 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         lock gate { let _ = activeResponses.Remove(response) }
     }
 
+    internal prop ActiveResponseCount int32 {
+        get { lock gate { return activeResponses.Count } }
+    }
+
     internal func CancelAsync(requestId int64) Task -> pending.CancelAsync(requestId)
+
+    internal func CancelAsync(cancellationId string) Task -> pending.CancelAsync(cancellationId)
+
+    internal func Reserve(cancellationId string? = nil, owner ConnectionScope? = nil,
+                          run CancellationTokenSource? = nil) FetchCancellation.Registration ->
+        pending.Register(cancellationId: cancellationId, ownerToken: owner?.LifetimeToken ?? CancellationToken.None, run: run)
 
     internal func CreateProviderClient() ProviderHttpClient ->
         ProviderHttpClient(this, captureProviderProxy(), trust.Fingerprint, readEnvironment)
@@ -165,7 +175,9 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         ValidateTarget(request.Url)
         let headers = request.Headers.ToArray()
         ValidateHeaders(request.Url, headers)
-        let registration = pending.Register(request.RequestId)
+        let ownerToken = request.Owner.Connection?.LifetimeToken ?? CancellationToken.None
+        let registration = request.Registration ?? pending.Register(ownerToken: ownerToken)
+        registration.Dispatch(pending)
         var deadline CancellationTokenSource? = nil
         var lifetime CancellationTokenSource? = nil
         var transferred = false
@@ -179,28 +191,30 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                 shutdown.ThrowIfCancellationRequested()
                 linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation,
                     if request.HeadersTimeoutOnly { CancellationToken.None } else { timer.Token },
-                    registration?.Token ?? CancellationToken.None, shutdown)
+                    registration.Token, ownerToken, shutdown)
             }
             lifetime = linked
             using let headerLifetime = if request.HeadersTimeoutOnly {
                 CancellationTokenSource.CreateLinkedTokenSource(linked.Token, timer.Token)
             } else { nil }
-            let pending = SendHopsAsync(request, headers, headerLifetime?.Token ?? linked.Token)
+            let dispatchToken = headerLifetime?.Token ?? linked.Token
+            let pending = SendHopsAsync(request, headers, dispatchToken)
             let response = await pending.ConfigureAwait(false)
-            if headerLifetime?.IsCancellationRequested == true {
+            if dispatchToken.IsCancellationRequested {
                 response.Dispose()
-                headerLifetime.Token.ThrowIfCancellationRequested()
+                dispatchToken.ThrowIfCancellationRequested()
             }
             if request.HeadersTimeoutOnly {
                 timer.Dispose()
                 deadline = nil
             }
-            response.SetLifetime(clock, deadline, linked, cancellation, shutdown, registration, request.ReadTimeoutMs,
+            response.SetLifetime(clock, deadline, linked, cancellation, ownerToken, shutdown, registration, request.ReadTimeoutMs,
                 request.BodyLimitBytes, Untrack)
             transferred = true
             lock gate {
                 if !shutdown.IsCancellationRequested {
                     let _ = activeResponses.Add(response)
+                    response.CloseOnCancellation()
                     return response
                 }
             }
@@ -209,7 +223,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         } catch (error Exception) {
             if error is OperationCanceledException && !cancellation.IsCancellationRequested &&
                 !shutdown.IsCancellationRequested &&
-                registration?.Token.IsCancellationRequested != true &&
+                !registration.Token.IsCancellationRequested && !ownerToken.IsCancellationRequested &&
                 (deadline?.IsCancellationRequested == true || error.InnerException is TimeoutException) {
                 throw TimeoutException("HTTP request deadline expired.", error)
             }
@@ -218,7 +232,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
             if !transferred {
                 lifetime?.Dispose()
                 deadline?.Dispose()
-                registration?.Dispose()
+                registration.Dispose()
             }
         }
     }

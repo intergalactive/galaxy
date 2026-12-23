@@ -1,9 +1,92 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 
-from classify_changes import classify, toolchain_spikes
+import classify_changes
+from classify_changes import DEFAULT_PR_RIDS, RIDS, classify, expected_rids, select_rids, toolchain_spikes
 
 
 class ClassifyChangesTests(unittest.TestCase):
+    def test_selects_defaults_only_for_reviewed_low_risk_paths(self):
+        self.assertEqual(DEFAULT_PR_RIDS, select_rids([
+            "src/Galaxy.Base/Ids/IdTable.gs", "docs/adr/example.md",
+            "test/Galaxy.Base.Tests/FeatureFlagCatalogTests.gs",
+        ], []))
+        for path in (
+            "src/Galaxy.Base/Network/IByteStream.gs", "src/Galaxy.Base/IO/Atomics.gs",
+            "src/Galaxy.Base/Processes/Command.gs", "src/Galaxy.Base/Ids/WindowsToken.gs",
+            "src/Galaxy.Base/Ids/NewSubtree/Interop.gs", "src/New/Unmapped.gs",
+            "src/Galaxy.Base/Ids/Directory.Config", "src/Galaxy.Base/Ids/Compile.targets",
+            "tools/Package/README.md", ".github/workflows/toolchain-checks.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(RIDS, select_rids(["src/Galaxy.Base/Ids/IdTable.gs", path], []))
+        self.assertEqual(RIDS, select_rids([], []))
+
+    def test_docs_and_exact_maintainer_labels(self):
+        docs = ["docs/adr/example.md", "README.md"]
+        self.assertEqual((), select_rids(docs, ["ci:unknown", "CI:full", "ci:osx-arm64-extra"]))
+        self.assertEqual(("linux-x64", "linux-musl-arm64", "osx-arm64", "win-x64", "win-arm64"),
+                         select_rids(docs, ["ci:win-arm64", "ci:osx-arm64", "ci:win-x64"]))
+        self.assertEqual(RIDS, select_rids(docs, ["ci:full"]))
+
+    def test_gate_expects_full_coverage_outside_prs_or_after_classifier_failure(self):
+        subset = json.dumps(DEFAULT_PR_RIDS)
+        self.assertEqual(DEFAULT_PR_RIDS, expected_rids("pull_request", subset))
+        self.assertEqual(RIDS, expected_rids("pull_request", ""))
+        for event in ("merge_group", "push", "workflow_dispatch", "schedule"):
+            self.assertEqual(RIDS, expected_rids(event, subset))
+        with self.assertRaises(ValueError):
+            expected_rids("pull_request", '["linux-x64"]')
+
+    def test_diff_includes_rename_sources_and_removed_platform_tags(self):
+        classifier = Path(classify_changes.__file__).resolve()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+
+            def commit():
+                git("add", ".")
+                git("-c", "user.name=Test", "-c", "user.email=test@example.com",
+                    "-c", "commit.gpgsign=false", "commit", "-qm", "test")
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q")
+            directory = root / "src/Galaxy.Base/Ids"
+            directory.mkdir(parents=True)
+            gated = directory / "IdTable.gs"
+            gated.write_text("@OsFact(TestOs.MacOS, \"example\")\n")
+            risky = root / "unknown.gs"
+            risky.write_text("test bytes\n")
+            base = commit()
+            gated.write_text("example\n")
+            untagged = commit()
+            risky.rename(directory / "Moved.gs")
+            renamed = commit()
+            gated.write_text("example edit\n")
+            head = commit()
+            event = root / "event.json"
+            event.write_text('{"pull_request":{"labels":[{"name":"ci:osx-x64"}]}}')
+            output = root / "output"
+            for before, after, expected in (
+                (base, untagged, RIDS), (untagged, renamed, RIDS),
+                (renamed, head, ("linux-x64", "linux-musl-arm64", "osx-x64", "win-x64")),
+            ):
+                output.write_text("")
+                subprocess.run([sys.executable, classifier], cwd=root, check=True, env={
+                    **os.environ, "GITHUB_EVENT_NAME": "pull_request",
+                    "BASE_SHA": before, "HEAD_SHA": after,
+                    "GITHUB_EVENT_PATH": str(event), "GITHUB_OUTPUT": str(output),
+                })
+                results = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(list(expected), json.loads(results["selected_rids"]))
+
     def test_required_markdown_fixture_deletion_runs_tests_without_publishing(self):
         # A deletion is reported by git diff --name-only as the fixture's path.
         self.assertEqual((True, False, False), classify(["test/Fixtures/Architecture/missing-r3.md"]))

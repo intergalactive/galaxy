@@ -18,6 +18,10 @@ This decision narrows PR work, not the release checks on `main`.
 separate group that also includes the spike ID. Only a newer PR run cancels
 an in-progress run. A push to `main` never cancels a running build.
 
+**2026-12-23:** [ADR-0114](0114-pr-rid-selection.md) supersedes the product
+RID selection and lightweight PR scope below. Recognized maintainer labels
+can add legs, and merge-queue runs use the full catalog.
+
 | Event or PR change | Build, test, TRX and OS coverage | Publish, verify and upload executables | SpikeCheck |
 | --- | --- | --- | --- |
 | Push to `main`, manual dispatch, or any future scheduled run | All 8 | All 8 | Yes |

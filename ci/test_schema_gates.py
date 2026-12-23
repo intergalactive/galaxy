@@ -31,7 +31,8 @@ class SchemaGatePushTests(unittest.TestCase):
         self.before = self.git(self.origin, "rev-parse", "HEAD")
         (self.checkout / "README.md").write_text("Only docs changed since the rewritten tip's parent.")
         (self.checkout / "ci").mkdir()
-        (self.checkout / "ci/classify_changes.py").write_bytes((ROOT / "ci/classify_changes.py").read_bytes())
+        for script in ("classify_changes.py", "checkpoint_p02.py"):
+            (self.checkout / "ci" / script).write_bytes((ROOT / "ci" / script).read_bytes())
         self.commit(self.checkout)
         self.git(self.checkout, "remote", "add", "origin", self.origin.as_uri())
 
@@ -43,11 +44,11 @@ class SchemaGatePushTests(unittest.TestCase):
         self.git(repo, "-c", "user.name=Schema Test", "-c", "user.email=schema@example.invalid",
                  "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Test commit")
 
-    def detect(self, before, checkpoint=False, event="push", pr_base=""):
+    def detect(self, before, checkpoint=False, event="push", pr_base="", merge_group_base=""):
         self.output.write_text("")
         env = dict(os.environ, EVENT_NAME=event, GITHUB_REF_NAME_FULL="refs/heads/main",
                    PUSH_BEFORE=before, PR_BASE_SHA=pr_base, GITHUB_OUTPUT=str(self.output),
-                   CHECKPOINT=str(checkpoint).lower())
+                   MERGE_GROUP_BASE_SHA=merge_group_base, CHECKPOINT=str(checkpoint).lower())
         return subprocess.run(["bash", "-c", self.script], cwd=self.checkout, env=env,
                               capture_output=True, text=True, timeout=30)
 
@@ -82,6 +83,14 @@ class SchemaGatePushTests(unittest.TestCase):
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual(f"base_ref={parent}\nrun=true\n", self.output.read_text())
 
+    def test_merge_group_checkpoint_uses_queue_base_instead_of_parent(self):
+        baseline = self.git(self.checkout, "rev-parse", "HEAD^")
+        (self.checkout / "queued.txt").write_text("another queued change")
+        self.commit(self.checkout)
+        result = self.detect("", checkpoint=True, event="merge_group", merge_group_base=baseline)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(f"base_ref={baseline}\nrun=true\n", self.output.read_text())
+
     def test_each_settings_schema_input_alone_requires_schema_checks(self):
         for path in ("src/Galaxy.Base/Configuration/SettingsMetadata.gs",
                      "src/Galaxy.Base.Strings/SettingsStrings.gs",
@@ -103,11 +112,13 @@ class CheckpointSchemaEvidenceTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         gate = workflow.split("      - name: Require CI results\n", 1)[1]
         script = dedent(gate.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0])
-        env = dict(os.environ, CHANGES_RESULT="success", BUILD_RESULT="success",
+        env = dict(os.environ, GITHUB_EVENT_NAME="pull_request", SELECTED_RIDS="",
+                   CHANGES_RESULT="success", BUILD_RESULT="success",
                    SCHEMA_RESULT="success", RUN_PRODUCT_MATRIX="true", OS_RESULT="success",
                    VERDICTS_RESULT="success", WIRE_RESULT="success", RUN_WIRE="true",
                    RELEASE_TAG="false", SCHEMA_CHECKPOINT_VERIFIED="true")
-        return subprocess.run(["bash", "-e", "-c", script], env=env | overrides, timeout=30).returncode == 0
+        return subprocess.run(["bash", "-e", "-c", script], env=env | overrides, timeout=30,
+                              capture_output=True).returncode == 0
 
     def test_successful_schema_job_without_evidence_cannot_pass_full_checkpoint(self):
         for verified in ("", "false", "true"):
@@ -121,10 +132,12 @@ class CheckpointSchemaEvidenceTests(unittest.TestCase):
                     self.assertFalse(self.require_results(**{job: result}))
 
     def test_gate_allows_classified_docs_only_skips_but_requires_verdicts(self):
-        docs = dict(RUN_PRODUCT_MATRIX="false", BUILD_RESULT="skipped", OS_RESULT="skipped",
+        docs = dict(SELECTED_RIDS="[]", RUN_PRODUCT_MATRIX="false", BUILD_RESULT="skipped", OS_RESULT="skipped",
                     SCHEMA_RESULT="skipped", RUN_WIRE="false", WIRE_RESULT="skipped")
         self.assertTrue(self.require_results(**docs))
         self.assertFalse(self.require_results(**docs, VERDICTS_RESULT="failure"))
+        self.assertFalse(self.require_results(**(docs | {"SELECTED_RIDS": ""})))
+        self.assertFalse(self.require_results(**docs, GITHUB_EVENT_NAME="merge_group"))
 
 
 class SchemaWaiverTests(unittest.TestCase):

@@ -4,10 +4,10 @@ import Galaxy.Base.Protocol
 import Galaxy.Runtime.Core.Events
 import System
 import System.Buffers
+import System.Collections.Generic
 import System.Globalization
 import System.Text
 import System.Text.Json
-import System.Collections.Generic
 
 internal class ProviderRequestJson {
     shared {
@@ -18,13 +18,17 @@ internal class ProviderRequestJson {
                 writer.WriteStartObject()
                 for property in body.EnumerateObject() {
                     if stream != nil && property.NameEquals("stream") { continue }
-                    writer.WritePropertyName(property.Name)
-                    if property.NameEquals("tools") { WriteToolTokens(writer, property.Value) }
-                    else if modelVisible && (property.NameEquals("messages") || property.NameEquals("input")) &&
+                    let name = property.Name
+                    writer.WritePropertyName(name)
+                    if name == "tools" { WriteToolTokens(writer, property.Value) }
+                    else if modelVisible && name is ("messages" or "input") &&
                             property.Value.ValueKind == JsonValueKind.Array {
                         WriteModelMessages(writer, property.Value)
                     }
-                    else if modelVisible && property.Value.ValueKind != JsonValueKind.Number {
+                    else if name is ("messages" or "input" or "system" or "instructions" or "metadata" or
+                                     "text" or "output_config" or "response_format") ||
+                            (modelVisible && property.Value.ValueKind != JsonValueKind.Number) {
+                        // History and provider-owned payloads can contain opaque JSON tokens.
                         writer.WriteRawValue(property.Value.GetRawText(), skipInputValidation: true)
                     }
                     else { Write(writer, property.Value) }
@@ -37,18 +41,24 @@ internal class ProviderRequestJson {
         }
 
         private func WriteModelMessages(writer Utf8JsonWriter, messages JsonElement) {
-            writer.WriteStartArray()
             for message in messages.EnumerateArray() {
-                if message.ValueKind == JsonValueKind.Object && message.TryGetProperty("role", out let role) &&
-                   role.ValueKind == JsonValueKind.String && role.ValueEquals(MessageRole.ResponsesReasoningBoundary) { continue }
-                ModelVisibleJson.Write(writer, message)
+                if !IsReasoningBoundary(message) { continue }
+                writer.WriteStartArray()
+                for item in messages.EnumerateArray() {
+                    if !IsReasoningBoundary(item) { ModelVisibleJson.Write(writer, item) }
+                }
+                writer.WriteEndArray()
+                return
             }
-            writer.WriteEndArray()
+            ModelVisibleJson.Write(writer, messages)
         }
 
-        // Rewrites top-level members of a request object. Untouched members are copied as raw
-        // text, so deep or opaque values never pass through a depth-limited or decoding parser.
+        private func IsReasoningBoundary(message JsonElement) bool ->
+            message.ValueKind == JsonValueKind.Object && message.TryGetProperty("role", out let role) &&
+            role.ValueKind == JsonValueKind.String && role.ValueEquals(MessageRole.ResponsesReasoningBoundary)
+
         // A nil replacement removes the member; replacements for absent members are appended.
+        // Untouched values are copied raw rather than decoded by an intermediate DOM.
         internal func RewriteMembers(wire JsonElement, replacements []KeyValuePair[string, string?]) JsonElement {
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer)
@@ -104,7 +114,7 @@ internal class ProviderRequestJson {
             }
         }
 
-        internal func Write(writer Utf8JsonWriter, value JsonElement) {
+        private func Write(writer Utf8JsonWriter, value JsonElement) {
             switch value.ValueKind {
                 case JsonValueKind.Object: {
                     writer.WriteStartObject()

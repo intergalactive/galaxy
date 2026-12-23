@@ -5,7 +5,6 @@ import System
 import System.Buffers
 import System.Collections.Generic
 import System.Text.Json
-import System.Text.Json.Nodes
 
 internal class ChatRequestOptions {
     shared {
@@ -76,48 +75,57 @@ internal class ChatRequestOptions {
                 if oSeries && property.NameEquals("max_tokens") {
                     if !explicitLimit {
                         writer.WritePropertyName("max_completion_tokens")
-                        ProviderRequestJson.Write(writer, property.Value)
+                        writer.WriteRawValue(property.Value.GetRawText(), skipInputValidation: true)
                     }
-                } else if property.NameEquals("messages") && property.Value.ValueKind == JsonValueKind.Array {
-                    writer.WriteStartArray("messages")
-                    for message in property.Value.EnumerateArray() { WriteMessage(writer, message) }
-                    writer.WriteEndArray()
-                } else {
-                    writer.WritePropertyName(property.Name)
-                    writer.WriteRawValue(property.Value.GetRawText(), skipInputValidation: true)
+                    continue
                 }
+                writer.WritePropertyName(property.Name)
+                if property.NameEquals("messages") && property.Value.ValueKind == JsonValueKind.Array {
+                    WriteMessages(writer, property.Value)
+                } else { writer.WriteRawValue(property.Value.GetRawText(), skipInputValidation: true) }
             }
             if thinkingOffServer == "ollama" { writer.WriteBoolean("think", false) }
             if thinkingOffServer == "llama-server" {
-                let kwargs = if wire.TryGetProperty("chat_template_kwargs", out let value) &&
-                    value.ValueKind == JsonValueKind.Object { JsonObject.Create(value) ?? JsonObject() } else { JsonObject() }
-                kwargs["enable_thinking"] = JsonValue.Create(false)
+                let _ = wire.TryGetProperty("chat_template_kwargs", out let value)
+                let kwargs = ProviderRequestJson.RewriteMembers(value, []KeyValuePair[string, string?]{
+                    KeyValuePair[string, string?]("enable_thinking", "false")
+                })
                 writer.WritePropertyName("chat_template_kwargs")
-                kwargs.WriteTo(writer)
+                writer.WriteRawValue(kwargs.GetRawText(), skipInputValidation: true)
             }
             writer.WriteEndObject()
             writer.Flush()
             return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
         }
 
-        private func WriteMessage(writer Utf8JsonWriter, message JsonElement) {
-            if message.ValueKind != JsonValueKind.Object || !message.TryGetProperty("role", out let role) ||
-                role.ValueKind != JsonValueKind.String || !role.ValueEquals("assistant") ||
-                (message.TryGetProperty("content", out let content) && content.ValueKind != JsonValueKind.Null) ||
-                (message.TryGetProperty("tool_calls", out let calls) && calls.ValueKind != JsonValueKind.Null &&
-                    (calls.ValueKind != JsonValueKind.Array || calls.GetArrayLength() != 0)) {
-                writer.WriteRawValue(message.GetRawText(), skipInputValidation: true)
+        private func WriteMessages(writer Utf8JsonWriter, messages JsonElement) {
+            var needsRepair = false
+            for message in messages.EnumerateArray() {
+                if NeedsContent(message) {
+                    needsRepair = true
+                    break
+                }
+            }
+            if !needsRepair {
+                writer.WriteRawValue(messages.GetRawText(), skipInputValidation: true)
                 return
             }
-            writer.WriteStartObject()
-            for property in message.EnumerateObject() {
-                if property.NameEquals("content") { continue }
-                writer.WritePropertyName(property.Name)
-                writer.WriteRawValue(property.Value.GetRawText(), skipInputValidation: true)
+            let replacement = []KeyValuePair[string, string?]{KeyValuePair[string, string?]("content", "\"\"")}
+            writer.WriteStartArray()
+            for message in messages.EnumerateArray() {
+                let output = if NeedsContent(message) { ProviderRequestJson.RewriteMembers(message, replacement) }
+                             else { message }
+                writer.WriteRawValue(output.GetRawText(), skipInputValidation: true)
             }
-            writer.WriteString("content", "")
-            writer.WriteEndObject()
+            writer.WriteEndArray()
         }
+
+        private func NeedsContent(message JsonElement) bool ->
+            message.ValueKind == JsonValueKind.Object && message.TryGetProperty("role", out let role) &&
+            role.ValueKind == JsonValueKind.String && role.ValueEquals("assistant") &&
+            (!message.TryGetProperty("content", out let content) || content.ValueKind == JsonValueKind.Null) &&
+            (!message.TryGetProperty("tool_calls", out let calls) || calls.ValueKind == JsonValueKind.Null ||
+                (calls.ValueKind == JsonValueKind.Array && calls.GetArrayLength() == 0))
 
         private func ToolName(tool JsonElement) string? {
             if tool.ValueKind != JsonValueKind.Object { return nil }

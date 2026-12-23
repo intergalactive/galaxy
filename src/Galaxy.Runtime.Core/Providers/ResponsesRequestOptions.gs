@@ -1,10 +1,10 @@
 package Galaxy.Runtime.Core.Providers
 
+import Galaxy.Runtime.Core.Events
 import System
 import System.Buffers
 import System.Collections.Generic
 import System.Text
-import Galaxy.Runtime.Core.Events
 import System.Text.Json
 
 internal shared class ResponsesRequestOptions {
@@ -25,7 +25,7 @@ internal shared class ResponsesRequestOptions {
         return ProviderRequestJson.RewriteMembers(wire, replacements.ToArray())
     }
 
-    // Profile options come first; request values win except over profile keys other than format.
+    // Profile keys win conflicts except for format; explicit verbosity wins over both.
     private func TextOptions(wire JsonElement, profileText JsonElement?, verbosity string?) string {
         let names = List[string]()
         let values = Dictionary[string, string](StringComparer.Ordinal)

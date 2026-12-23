@@ -1,0 +1,37 @@
+{
+  "full": [
+    ".github/workflows/*",
+    "ci/*",
+    "tools/*",
+    "*.props",
+    "*.targets",
+    "*.gsproj",
+    "*.csproj",
+    "*.slnx",
+    "global.json",
+    "*/global.json",
+    "Directory.*",
+    "*/Directory.*",
+    "src/Galaxy.Base/IO/*",
+    "src/Galaxy.Base/Network/*",
+    "src/Galaxy.Base/Processes/*",
+    "src/Galaxy.Runtime.Core/Hosting/*",
+    "src/Galaxy.Runtime.Core/Network/*",
+    "src/Galaxy.Sdk/Connection/*",
+    "src/galaxy-runtime/*",
+    "test/Fixtures/*"
+  ],
+  "reduced": [
+    "src/Galaxy.Base/Ids/*.gs",
+    "src/Galaxy.Base.Strings/*.gs",
+    "src/Galaxy.Runtime.Core/FeatureFlags/*.gs",
+    "src/Galaxy.Runtime.Core/FeatureFlags/catalog.txt",
+    "src/Galaxy.Sdk/Errors/*.gs",
+    "test/Galaxy.Base.Tests/IdTableTests.gs",
+    "test/Galaxy.Base.Tests/FeatureFlagCatalogTests.gs",
+    "strings/strings.index.json",
+    "strings/strings.map.json",
+    "strings/pending-ids.txt",
+    "strings/literal-lint-allowlist.txt"
+  ]
+}

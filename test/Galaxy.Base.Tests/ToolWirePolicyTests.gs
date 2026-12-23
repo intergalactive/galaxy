@@ -1,7 +1,9 @@
 package Galaxy.Base.Tests
 
+import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Core.Providers
+import System
 import System.Buffers
 import System.Collections.Generic
 import System.Linq
@@ -121,6 +123,38 @@ public class ToolWirePolicyTests {
         Assert.Equal("[\"\\uD800\"]", tool.GetProperty(schemaKey).GetProperty("examples").GetRawText())
         Assert.Equal("{\"\\uD800\":1}", tool.GetProperty(schemaKey).GetProperty("const").GetRawText())
         Assert.Equal[uint8](bytes, ProviderRequestJson.Serialize(sent, true))
+    }
+
+    @Theory
+    @InlineData("responses", "input")
+    @InlineData("websocket_responses", "input")
+    @InlineData("anthropic", "messages")
+    public func ProviderOptionRewritesKeepDeepHistoryRaw(client string, historyName string) {
+        let history = "[ { \"payload\" : " + String('[', 70) + "1e0" + String(']', 70) + " } ]"
+        let options = if client == ClientKind.Anthropic {
+            ",\"output_config\":{\"effort\":\"low\",\"\\uD800\" : { \"value\" : \"\\uDC00\" }}," +
+            "\"reasoning_effort\":\"low\""
+        } else {
+            ",\"text\":{\"format\":{ \"label\" : \"\\uD800\" }},\"tools\":[{\"type\":\"function\"}]"
+        }
+        let request = JsonElement.Parse("{\"$historyName\":$history$options}",
+            JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+        let rewritten = if client == ClientKind.Anthropic {
+            ReasoningRequestOptions.DisableAnthropicThinking(request)
+        } else {
+            ResponsesRequestOptions.Apply(request, client, ModelClientCapabilities(
+                false, false, false, false, false, ToolCallIdStyle.Standard, true, false, nil), "low", true)
+        }
+        Assert.Equal(history, rewritten.GetProperty(historyName).GetRawText())
+        if client == ClientKind.Anthropic {
+            Assert.Equal("disabled", rewritten.GetProperty("thinking").GetProperty("type").GetString())
+            Assert.False(rewritten.TryGetProperty("reasoning_effort", out _))
+            Assert.Equal("{\"\\uD800\" : { \"value\" : \"\\uDC00\" }}", rewritten.GetProperty("output_config").GetRawText())
+        } else {
+            Assert.Equal("low", rewritten.GetProperty("text").GetProperty("verbosity").GetString())
+            Assert.Equal("{ \"label\" : \"\\uD800\" }", rewritten.GetProperty("text").GetProperty("format").GetRawText())
+            Assert.Equal("web_search", rewritten.GetProperty("tools")[1].GetProperty("type").GetString())
+        }
     }
 
     @Theory

@@ -175,9 +175,9 @@ internal class CanonicalMessageJson {
             let blocks = List[SystemBlock]()
             let values = content.GetProperty("blocks")
             for block in values.EnumerateArray() {
-                let normalized = SystemBlock.FromJson(block)
-                let _ = ReadRequiredString(normalized.Raw, "content")
-                blocks.Add(normalized)
+                let parsed = SystemBlock.FromJson(block)
+                let _ = parsed.Content
+                blocks.Add(parsed)
             }
             return SegmentedSystemContent(blocks.AsReadOnly())
         }

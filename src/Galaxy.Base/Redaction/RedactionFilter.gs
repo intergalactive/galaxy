@@ -87,9 +87,22 @@ public class RedactionFilter {
     }
 
     // Each secret-store item rotates like a provider key: its 16 newest values stay registered.
+    // Re-registering a retained value only refreshes its rotation position, without another lease.
     internal func RegisterStoredValue(service string, account string, value string) {
         if value.Length == 0 { return }
-        let _ = Add("\u0000secret-store\u0000" + service + "\u0000" + account, value, nil)
+        let key = "\u0000secret-store\u0000" + service + "\u0000" + account
+        lock gate {
+            if providers.TryGetValue(key, out let rotation) {
+                for existing in rotation {
+                    if existing.Matches(value) {
+                        let _ = rotation.Remove(existing)
+                        rotation.Add(existing)
+                        return
+                    }
+                }
+            }
+            let _ = Add(key, value, nil)
+        }
     }
 
     public func RegisterProviderKey(provider string, value string, expiry DateTimeOffset? = nil) IDisposable {

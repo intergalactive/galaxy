@@ -53,6 +53,22 @@ public class RegistrationTests {
     }
 
     @Fact
+    public func RepeatedStoredValuesRefreshOneSlotWithoutNewLeases() {
+        let filter = RedactionFilter(clock)
+        let entries = typeof(RedactionFilter).GetField("entries", BindingFlags.Instance | BindingFlags.NonPublic)!!
+        for _ in 0 ... 50 {
+            filter.RegisterStoredValue("svc", "acct", "kept")
+        }
+        Assert.Equal(1, (entries.GetValue(filter) as System.Collections.ICollection)!!.Count)
+        for i in 0 ... 15 {
+            filter.RegisterStoredValue("svc", "acct", "value-${i:D2}")
+        }
+        filter.RegisterStoredValue("svc", "acct", "kept")
+        filter.RegisterStoredValue("svc", "acct", "newest")
+        Assert.Equal("****** value-00 ******", filter.Redact("kept value-00 newest"))
+    }
+
+    @Fact
     public func DuplicateProviderLeasesShareOneSlotWithIndependentLifetimes() {
         let filter = RedactionFilter(clock)
         using let first = filter.RegisterProviderKey("host", "first-key")

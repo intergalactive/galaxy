@@ -112,6 +112,20 @@ public class SecretStoreTests {
     }
 
     @Fact
+    public async func FailedSavesKeepTheCachedValueRedacted() Task {
+        let backend = Backend()
+        let redaction = RedactionFilter(TimeProvider.System)
+        let secrets = RuntimeSecrets(backend, redaction)
+        await secrets.SaveAsync(item, "active-credential")
+        backend.Failure = IOException("unavailable")
+        for i in 0 ... 20 {
+            let _ = await Assert.ThrowsAsync[IOException](() -> secrets.SaveAsync(item, "attempt-${i:D2}"))
+        }
+        Assert.Equal("active-credential", await secrets.ReadAsync(item))
+        Assert.Equal("******", redaction.Redact("active-credential"))
+    }
+
+    @Fact
     public async func ReadRacingRemovalDoesNotReturnRemovedValue() Task {
         using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(15))
         let token = deadline.Token

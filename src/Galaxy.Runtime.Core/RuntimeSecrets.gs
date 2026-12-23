@@ -118,6 +118,7 @@ internal sealed class RuntimeSecrets(store ISecretStore, redaction RedactionFilt
     }
 
     private async func SaveHeldAsync(state ItemState, item SecretItem, value string, token CancellationToken) Task {
+        var saved = false
         try {
             redaction.RegisterStoredValue(item.Service, item.Account, value)
             await SaveStoreAsync(item, value, token).ConfigureAwait(false)
@@ -126,7 +127,16 @@ internal sealed class RuntimeSecrets(store ISecretStore, redaction RedactionFilt
                 state.Value = value
                 state.Cached = true
             }
+            saved = true
         } finally {
+            if !saved {
+                // Failed attempts must not rotate the still-cached value out of the redactor.
+                var cached string? = nil
+                lock state.Gate {
+                    if state.Cached { cached = state.Value }
+                }
+                if let current = cached { redaction.RegisterStoredValue(item.Service, item.Account, current) }
+            }
             let _ = state.Mutations.Release()
         }
     }

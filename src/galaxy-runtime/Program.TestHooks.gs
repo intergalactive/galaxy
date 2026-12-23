@@ -249,6 +249,10 @@ internal shared class WrapperProbe {
     }
 
     internal func TcpConnectionCheckpoint(stage string, id int64) {
+        if Fails("tcp-peer-reset") {
+            if id == 1L && stage == "tcp-disconnected" { Stage("tcp-disconnected") }
+            if id == 2L && stage == "tcp-open" { throw IOException("injected open failure") }
+        }
         if id == 1L && Fails("tcp-full-stderr") && stage == "tcp-read" {
             FillStderrPipe()
             Stage("tcp-stderr-full")

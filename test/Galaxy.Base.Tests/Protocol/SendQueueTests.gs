@@ -88,6 +88,22 @@ public class SendQueueTests {
     }
 
     @Theory
+    @InlineData(false, "[{\"type\":\"file\",\"path\":\"a\",\"path\":\"b\"}]")
+    @InlineData(true, "[{\"type\":\"file\",\"path\":\"a\"},{\"type\":\"extension_context\",\"payload\":[{\"id\":1,\"id\":2}]}]")
+    public func DuplicateAttachmentMembersAreRejected(batch bool, attachments string) {
+        let error = Assert.Throws[StructuredRequestException](() -> {
+            if batch {
+                let _ = SendRequests.ReadBatch(JsonElement.Parse(
+                    "{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":\"\",\"attachments\":$attachments}]}"))
+            } else {
+                let _ = Single("\"attachments\":$attachments")
+            }
+        })
+        Assert.Equal(-32602, error.Error.Code)
+        Assert.Equal("attachments must not contain duplicate object members.", error.Message)
+    }
+
+    @Theory
     @InlineData("user")
     @InlineData("system")
     @InlineData("recovery")

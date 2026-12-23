@@ -13,7 +13,8 @@ core ([ADR-0098](0098-live-session-state-and-lifecycle.md)).
 
 - Validate send parameters before queue admission. Use closed, case-sensitive
   vocabularies and a field allowlist, including an owning-host check for
-  `actor`. Decode each attachment with the generated variant codec before
+  `actor`. Reject duplicate members anywhere in the attachments array,
+  then decode each attachment with the generated variant codec before
   retaining the original attachment JSON. Check that optional comparison
   sides (`base` and `head`) are objects; their contents remain opaque.
   Measure the compact UTF-8 serialization of `jsonSchema`, excluding

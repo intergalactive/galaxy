@@ -73,6 +73,9 @@ internal shared class SendRequests {
         let attachments = Field(args, "attachments")
         if attachments.ValueKind != JsonValueKind.Undefined {
             if attachments.ValueKind != JsonValueKind.Array { throw Invalid("attachments must be an array.") }
+            if ContractValidation.HasDuplicateMembers(attachments) {
+                throw Invalid("attachments must not contain duplicate object members.")
+            }
             for item in attachments.EnumerateArray() {
                 let kind = Text(item, "type")
                 if kind == nil || !MessageAttachment.IsKnownType(kind) {

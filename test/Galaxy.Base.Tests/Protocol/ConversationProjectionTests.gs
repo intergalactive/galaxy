@@ -101,7 +101,8 @@ public class ConversationProjectionTests {
                 let message = Assert.Single(next.ChatMessages)
                 Assert.Equal(MessageRole.ResponsesReasoningBoundary, message.Role)
                 Assert.Equal(ResponsesReasoningBaseline("m", "low", "medium"), message.ResponsesReasoning)
-                Assert.Equal(1, JsonElement.Parse(ModelBytes(next)).GetArrayLength())
+                let conversionInput = JsonElement.Parse(ModelBytes(next))[1]
+                Assert.Equal(message, CanonicalMessageJson.Read(conversionInput))
             }
             case "turn" {
                 Assert.Equal("t2", next.TurnOutput!!.TurnId)
@@ -164,6 +165,38 @@ public class ConversationProjectionTests {
         for field in model.EnumerateObject() {
             Assert.False(field.Name.StartsWith("__galaxy", StringComparison.Ordinal))
         }
+    }
+
+    @Fact
+    public func ModelMessagesStripNestedPrivateMembersWithoutRewritingRetainedValues() {
+        let retained = "{ \"number\" : 1.00, \"text\" : \"\\u0041\" }"
+        let payload = "{\"__galaxyLeading\":0,\"\\u005f_galaxySecond\":true," +
+            "\"items\":[{\"keep\":$retained,\"__galaxyTrailing\":null,\"__galaxyLast\":{}}]}"
+        let expected = "{\"items\":[{\"keep\":$retained}]}"
+        let system = Apply(ConversationProjection.Empty, "system.message",
+            "{\"role\":\"system\",\"content\":\"system\",\"contentBlocks\":[{\"content\":\"system\",\"metadata\":$payload}]}")
+        let state = Apply(system, "assistant.message", "{\"content\":\"reply\",\"reasoningBlocks\":" +
+            "{\"provider\":\"anthropic-messages\",\"extra\":$payload},\"citations\":$payload," +
+            "\"serverTools\":{\"provider\":\"anthropic-messages\",\"model\":\"m\",\"items\":[$payload]}}")
+        let model = JsonElement.Parse(ModelBytes(state))
+        Assert.Equal(expected, model[0].GetProperty("content").GetProperty("blocks")[0].GetProperty("metadata").GetRawText())
+        Assert.Equal(expected, model[1].GetProperty("reasoningBlocks").GetProperty("extra").GetRawText())
+        Assert.Equal(expected, model[1].GetProperty("citations").GetRawText())
+        Assert.Equal(expected, model[1].GetProperty("serverTools").GetProperty("items")[0].GetRawText())
+        let stored = Assert.Single(state.ChatMessages)
+        Assert.Equal(payload, stored.Citations!!.GetRawText())
+        Assert.Equal(payload, stored.ReasoningBlocks!!.Raw!!.GetProperty("extra").GetRawText())
+    }
+
+    @Fact
+    public func ProgramOwnedCallsDoNotTakeNativeResultsOrGeneratePlaceholders() {
+        let state = Apply(ConversationProjection.Empty, "assistant.message", "{\"content\":\"\",\"toolRequests\":[" +
+            "{\"toolCallId\":\"same\",\"name\":\"program\",\"caller\":{\"callerId\":\"p\"}}," +
+            "{\"toolCallId\":\"same\",\"name\":\"native\"},{\"toolCallId\":\"program-only\",\"name\":\"program\",\"caller\":{\"callerId\":\"p\"}}]}")
+        let result = CanonicalMessage(MessageRole.Tool, TextContent("native result"), ToolCallId: "same")
+        let messages = ModelConversation.RepairToolPairs(state.ChatMessages.Add(result))
+        Assert.Equal(3, messages[0].ToolCalls!!.Count)
+        Assert.Same(result, Assert.Single(messages.RemoveAt(0)))
     }
 
     @Fact

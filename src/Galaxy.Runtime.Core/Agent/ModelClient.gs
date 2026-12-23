@@ -65,19 +65,24 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         }
     }
 
-    private func WithConversation(body JsonElement, conversation SessionEventCore.RunConversation?) JsonElement {
-        if conversation == nil || body.ValueKind != JsonValueKind.Object || body.TryGetProperty("messages", out _) {
-            return body
+    shared {
+        internal func WithConversation(body JsonElement, conversation SessionEventCore.RunConversation?) JsonElement {
+            if conversation == nil || body.ValueKind != JsonValueKind.Object || body.TryGetProperty("messages", out _) {
+                return body
+            }
+            let buffer = ArrayBufferWriter[uint8]()
+            using let writer = Utf8JsonWriter(buffer)
+            writer.WriteStartObject()
+            for field in body.EnumerateObject() {
+                writer.WritePropertyName(field.Name)
+                writer.WriteRawValue(field.Value.GetRawText(), skipInputValidation: true)
+            }
+            writer.WritePropertyName("messages")
+            conversation.WriteModelMessages(writer)
+            writer.WriteEndObject()
+            writer.Flush()
+            return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
         }
-        let buffer = ArrayBufferWriter[uint8]()
-        using let writer = Utf8JsonWriter(buffer)
-        writer.WriteStartObject()
-        for field in body.EnumerateObject() { field.WriteTo(writer) }
-        writer.WritePropertyName("messages")
-        conversation.WriteModelMessages(writer)
-        writer.WriteEndObject()
-        writer.Flush()
-        return JsonElement.Parse(buffer.WrittenSpan)
     }
 
     private func NetworkFailure(context TurnAttemptContext, error Exception, fallback string) ModelAttemptResult ->

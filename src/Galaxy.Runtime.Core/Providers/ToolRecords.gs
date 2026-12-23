@@ -89,23 +89,23 @@ internal class ToolRecords {
                 Optional(value, "cache_control")?.Clone())
         }
 
-        internal func WriteDefinition(writer Utf8JsonWriter, definition ToolDefinition) {
+        internal func WriteDefinition(writer Utf8JsonWriter, definition ToolDefinition, modelVisible bool = false) {
             writer.WriteStartObject()
             switch definition.Shape {
                 case function is FunctionTool: {
                     writer.WriteString("type", "function")
                     writer.WriteStartObject("function")
                     WriteName(writer, function)
-                    WriteCanonicalValue(writer, "parameters", function.Parameters)
+                    WriteCanonicalValue(writer, "parameters", function.Parameters, modelVisible)
                     if let strict = function.Strict { writer.WriteBoolean("strict", strict) }
-                    WriteCanonicalValue(writer, "output_schema", function.OutputSchema)
+                    WriteCanonicalValue(writer, "output_schema", function.OutputSchema, modelVisible)
                     writer.WriteEndObject()
                 }
                 case custom is CustomTool: {
                     writer.WriteString("type", "custom")
                     writer.WriteStartObject("custom")
                     WriteName(writer, custom)
-                    WriteCanonicalValue(writer, "format", custom.Format)
+                    WriteCanonicalValue(writer, "format", custom.Format, modelVisible)
                     writer.WriteEndObject()
                 }
             }
@@ -116,7 +116,7 @@ internal class ToolRecords {
                 writer.WriteEndObject()
             }
             if let deferred = definition.Deferred { writer.WriteBoolean("defer_loading", deferred) }
-            WriteCanonicalValue(writer, "cache_control", definition.CacheControl)
+            WriteCanonicalValue(writer, "cache_control", definition.CacheControl, modelVisible)
             writer.WriteEndObject()
         }
 
@@ -132,10 +132,10 @@ internal class ToolRecords {
             }
         }
 
-        private func WriteCanonicalValue(writer Utf8JsonWriter, key string, value JsonElement?) {
+        private func WriteCanonicalValue(writer Utf8JsonWriter, key string, value JsonElement?, modelVisible bool) {
             if let item = value {
                 writer.WritePropertyName(key)
-                writer.WriteRawValue(item.GetRawText(), skipInputValidation: true)
+                ModelVisibleJson.Write(writer, item, modelVisible)
             }
         }
 

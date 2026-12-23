@@ -24,6 +24,32 @@ internal class ProviderRequestJson {
             return buffer.WrittenSpan.ToArray()
         }
 
+        internal func SerializeModel(body JsonElement, stream bool? = nil) []uint8 {
+            if body.ValueKind != JsonValueKind.Object { return Serialize(body, stream) }
+            let buffer = ArrayBufferWriter[uint8]()
+            using let writer = Utf8JsonWriter(buffer)
+            writer.WriteStartObject()
+            for field in body.EnumerateObject() {
+                if stream != nil && field.NameEquals("stream") { continue }
+                writer.WritePropertyName(field.Name)
+                if (field.NameEquals("messages") || field.NameEquals("input")) && field.Value.ValueKind == JsonValueKind.Array {
+                    writer.WriteStartArray()
+                    for message in field.Value.EnumerateArray() {
+                        if message.ValueKind == JsonValueKind.Object && message.TryGetProperty("role", out let role) &&
+                           role.ValueKind == JsonValueKind.String && role.ValueEquals(MessageRole.ResponsesReasoningBoundary) { continue }
+                        ModelVisibleJson.Write(writer, message)
+                    }
+                    writer.WriteEndArray()
+                } else if field.Value.ValueKind == JsonValueKind.Number || field.NameEquals("tools") {
+                    Write(writer, field.Value)
+                } else { writer.WriteRawValue(field.Value.GetRawText(), skipInputValidation: true) }
+            }
+            if let streaming = stream { writer.WriteBoolean("stream", streaming) }
+            writer.WriteEndObject()
+            writer.Flush()
+            return buffer.WrittenSpan.ToArray()
+        }
+
         internal func Write(writer Utf8JsonWriter, value JsonElement) {
             switch value.ValueKind {
                 case JsonValueKind.Object: {

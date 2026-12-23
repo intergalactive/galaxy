@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core.Providers
 
+import Galaxy.Runtime.Core.Events
 import System
 import System.Buffers
 import System.Collections.Generic
@@ -40,7 +41,7 @@ internal class ChatRequestOptions {
                 }
                 if chat && filter && tools.Count == 0 && property.NameEquals("parallel_tool_calls") { continue }
                 writer.WritePropertyName(property.Name)
-                ProviderRequestJson.Write(writer, property.Value)
+                writer.WriteRawValue(property.Value.GetRawText(), skipInputValidation: true)
             }
             if chat {
                 if let limit = maxOutputTokens {
@@ -49,7 +50,7 @@ internal class ChatRequestOptions {
             }
             writer.WriteEndObject()
             writer.Flush()
-            return JsonElement.Parse(buffer.WrittenSpan)
+            return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
         }
 
         private func IsOSeries(model string) bool {
@@ -82,7 +83,10 @@ internal class ChatRequestOptions {
                     writer.WriteStartArray("messages")
                     for message in property.Value.EnumerateArray() { WriteMessage(writer, message) }
                     writer.WriteEndArray()
-                } else { property.WriteTo(writer) }
+                } else {
+                    writer.WritePropertyName(property.Name)
+                    writer.WriteRawValue(property.Value.GetRawText(), skipInputValidation: true)
+                }
             }
             if thinkingOffServer == "ollama" { writer.WriteBoolean("think", false) }
             if thinkingOffServer == "llama-server" {
@@ -94,7 +98,7 @@ internal class ChatRequestOptions {
             }
             writer.WriteEndObject()
             writer.Flush()
-            return JsonElement.Parse(buffer.WrittenSpan)
+            return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
         }
 
         private func WriteMessage(writer Utf8JsonWriter, message JsonElement) {
@@ -103,12 +107,14 @@ internal class ChatRequestOptions {
                 (message.TryGetProperty("content", out let content) && content.ValueKind != JsonValueKind.Null) ||
                 (message.TryGetProperty("tool_calls", out let calls) && calls.ValueKind != JsonValueKind.Null &&
                     (calls.ValueKind != JsonValueKind.Array || calls.GetArrayLength() != 0)) {
-                ProviderRequestJson.Write(writer, message)
+                writer.WriteRawValue(message.GetRawText(), skipInputValidation: true)
                 return
             }
             writer.WriteStartObject()
             for property in message.EnumerateObject() {
-                if !property.NameEquals("content") { property.WriteTo(writer) }
+                if property.NameEquals("content") { continue }
+                writer.WritePropertyName(property.Name)
+                writer.WriteRawValue(property.Value.GetRawText(), skipInputValidation: true)
             }
             writer.WriteString("content", "")
             writer.WriteEndObject()

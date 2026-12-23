@@ -58,7 +58,7 @@ internal class CanonicalMessageJson {
             if message.Role == MessageRole.SdkToolUpdate {
                 let update = message.ToolSetUpdate ?? throw JsonException("Canonical tool-set update requires additions and removals.")
                 writer.WriteStartArray("additions")
-                for definition in update.Additions { ToolRecords.WriteDefinition(writer, definition) }
+                for definition in update.Additions { ToolRecords.WriteDefinition(writer, definition, modelVisible) }
                 writer.WriteEndArray()
                 writer.WriteStartArray("removals")
                 for name in update.Removals { writer.WriteStringValue(name) }
@@ -68,7 +68,7 @@ internal class CanonicalMessageJson {
             }
             if let content = message.Content {
                 writer.WritePropertyName("content")
-                WriteContent(writer, content)
+                WriteContent(writer, content, modelVisible)
             }
             WriteString(writer, "name", message.Name)
             if let calls = message.ToolCalls {
@@ -82,12 +82,12 @@ internal class CanonicalMessageJson {
             if let envelope = message.ReasoningBlocks {
                 if let raw = envelope.Raw {
                     writer.WritePropertyName("reasoningBlocks")
-                    writer.WriteRawValue(raw.GetRawText(), skipInputValidation: true)
+                    ModelVisibleJson.Write(writer, raw, modelVisible)
                 } else {
                     writer.WriteStartObject("reasoningBlocks")
                     writer.WriteString("provider", envelope.Provider)
-                    WriteArray(writer, "blocks", envelope.Blocks)
-                    WriteArray(writer, "orderedBlocks", envelope.OrderedBlocks)
+                    WriteArray(writer, "blocks", envelope.Blocks, modelVisible)
+                    WriteArray(writer, "orderedBlocks", envelope.OrderedBlocks, modelVisible)
                     writer.WriteEndObject()
                 }
             }
@@ -95,8 +95,8 @@ internal class CanonicalMessageJson {
                 writer.WriteStartObject("serverTools")
                 writer.WriteString("provider", tools.Provider)
                 writer.WriteString("model", tools.Model)
-                WriteArray(writer, "items", tools.Items)
-                WriteArray(writer, "rawContentBlocks", tools.RawContentBlocks)
+                WriteArray(writer, "items", tools.Items, modelVisible)
+                WriteArray(writer, "rawContentBlocks", tools.RawContentBlocks, modelVisible)
                 writer.WriteEndObject()
             }
             WriteString(writer, "apiCallId", message.ApiCallId)
@@ -109,7 +109,7 @@ internal class CanonicalMessageJson {
             WriteString(writer, "galaxyInterruptedSeparator", message.GalaxyInterruptedSeparator)
             if let citations = message.Citations {
                 writer.WritePropertyName("citations")
-                writer.WriteRawValue(citations.GetRawText(), skipInputValidation: true)
+                ModelVisibleJson.Write(writer, citations, modelVisible)
             }
             if let tokens = message.OutputTokens { writer.WriteNumber("outputTokens", tokens) }
             if let baseline = message.ResponsesReasoning {
@@ -202,7 +202,7 @@ internal class CanonicalMessageJson {
         private func ReadFile(value JsonElement) FilePart ->
             FilePart(ReadRequiredString(value, "filename"), ReadRequiredString(value, "file_data"))
 
-        private func WriteContent(writer Utf8JsonWriter, content MessageContent) {
+        private func WriteContent(writer Utf8JsonWriter, content MessageContent, modelVisible bool) {
             switch content {
                 case _ is NullContent: writer.WriteNullValue()
                 case text is TextContent: writer.WriteStringValue(text.Value)
@@ -214,7 +214,7 @@ internal class CanonicalMessageJson {
                 case system is SegmentedSystemContent: {
                     writer.WriteStartObject()
                     writer.WriteStartArray("blocks")
-                    for block in system.Blocks { writer.WriteRawValue(block.Raw.GetRawText(), skipInputValidation: true) }
+                    for block in system.Blocks { ModelVisibleJson.Write(writer, block.Raw, modelVisible) }
                     writer.WriteEndArray()
                     writer.WriteEndObject()
                 }
@@ -274,10 +274,10 @@ internal class CanonicalMessageJson {
             if value != nil { writer.WriteString(key, value) }
         }
 
-        private func WriteArray(writer Utf8JsonWriter, key string, values IReadOnlyList[JsonElement]?) {
+        private func WriteArray(writer Utf8JsonWriter, key string, values IReadOnlyList[JsonElement]?, modelVisible bool) {
             if values == nil { return }
             writer.WriteStartArray(key)
-            for value in values { writer.WriteRawValue(value.GetRawText(), skipInputValidation: true) }
+            for value in values { ModelVisibleJson.Write(writer, value, modelVisible) }
             writer.WriteEndArray()
         }
     }

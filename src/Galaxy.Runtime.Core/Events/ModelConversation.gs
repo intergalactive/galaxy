@@ -43,6 +43,7 @@ internal class ModelConversation {
                 if message.Role == MessageRole.Assistant {
                     if let calls = message.ToolCalls {
                         for call in calls {
+                            if call.Caller != nil { continue }
                             if !pending.TryGetValue(call.Id, out var queue) {
                                 queue = Queue[int32]()
                                 pending.Add(call.Id, queue)
@@ -68,6 +69,7 @@ internal class ModelConversation {
                 if message.Role == MessageRole.Assistant {
                     if let calls = message.ToolCalls {
                         for call in calls {
+                            if call.Caller != nil { continue }
                             repaired.Add(if matches.TryGetValue(occurrence, out let result) { result } else {
                                 CanonicalMessage(MessageRole.Tool, TextContent(InterfaceStrings.Format(StringKeys.S03_001)),
                                     ToolCallId: call.Id, Durability: MessageDurability.RequestOnly)
@@ -92,9 +94,7 @@ internal class ModelConversation {
                 CanonicalMessageJson.Write(writer, slot.Value.Message, modelVisible: true)
             }
             for message in RepairToolPairs(history) {
-                if message.Role != MessageRole.ResponsesReasoningBoundary {
-                    CanonicalMessageJson.Write(writer, message, modelVisible: true)
-                }
+                CanonicalMessageJson.Write(writer, message, modelVisible: true)
             }
             writer.WriteEndArray()
         }

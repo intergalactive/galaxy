@@ -73,14 +73,16 @@ confirms the defaults above, with these clarifications:
   keywords only at schema nodes. This replaces the earlier rejection of
   `$dynamicRef` and `$dynamicAnchor` with omission. Names in schema maps and
   literal values such as `const` and `examples` are not filtered. A dangling
-  local `$ref` still fails.
-  Responses uses the first emitted definition's namespace description, not
-  that of a skipped deferred definition. The default description applies
-  when none is supplied.
+  local `$ref` still fails. Opaque schema strings and object keys are copied
+  without decoding, including during request serialization.
+  Responses uses the first explicit description among emitted definitions.
+  A skipped deferred definition cannot supply a description. The default
+  applies only when none of the emitted definitions supplies one.
 - Repair makes only the two allowed text edits: close open objects and
   arrays, and remove trailing commas. An unclosed object can be closed;
   an unterminated string cannot. SX-013 keeps the original text and
-  diagnostic. For `[1,2]`, the diagnostic is exactly `Expected a JSON object`.
+  diagnostic, including when a repair candidate fails decoding. For `[1,2]`,
+  the diagnostic is exactly `Expected a JSON object`.
 - Keep numeric text unless a fraction or exponent represents a whole value.
   Write that value as plain digits through 1,024 trailing zeros, then use an
   integer significand and exponent. No binary floating-point conversion is

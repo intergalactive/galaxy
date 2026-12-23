@@ -57,7 +57,7 @@ internal class ToolSchemas {
                             case "properties" or "patternProperties" or "$$defs" or "definitions" or
                                  "dependentSchemas" or "dependencies": {
                                 if child.ValueKind != JsonValueKind.Object {
-                                    child.WriteTo(writer)
+                                    writer.WriteRawValue(child.GetRawText(), skipInputValidation: true)
                                     continue
                                 }
                                 writer.WriteStartObject()
@@ -76,19 +76,19 @@ internal class ToolSchemas {
                                  "unevaluatedProperties" or "contains" or "propertyNames" or "contentSchema" or
                                  "not" or "if" or "then" or "else":
                                 WriteSchema(writer, child, anthropic, path + "/" + name, currentResource, references, anchors)
-                            default: child.WriteTo(writer)
+                            default: writer.WriteRawValue(child.GetRawText(), skipInputValidation: true)
                         }
                     }
                     writer.WriteEndObject()
                 }
-                default: value.WriteTo(writer)
+                default: writer.WriteRawValue(value.GetRawText(), skipInputValidation: true)
             }
         }
 
         private func WriteSchemaArray(writer Utf8JsonWriter, value JsonElement, anthropic bool, path string, resource string,
                                       references List[SchemaFragment], anchors HashSet[SchemaFragment]) {
             if value.ValueKind != JsonValueKind.Array {
-                value.WriteTo(writer)
+                writer.WriteRawValue(value.GetRawText(), skipInputValidation: true)
                 return
             }
             writer.WriteStartArray()

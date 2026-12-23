@@ -127,7 +127,8 @@ internal class ToolArguments {
                 }
                 let _ = repaired.Append(text, start, text.Length - start)
                 return repaired.ToString()
-            } catch (JsonException) {
+            } catch (exception Exception) when (exception is JsonException or InvalidOperationException ||
+                (exception is ArgumentException && exception.InnerException is EncoderFallbackException)) {
                 return nil
             }
         }

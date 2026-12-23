@@ -92,6 +92,36 @@ public class ToolWirePolicyTests {
             allOf + ",\"examples\":[{\"x-extra\":{}}]}", actual.GetRawText())
     }
 
+    @Theory
+    @InlineData("chat", "parameters")
+    @InlineData("responses", "parameters")
+    @InlineData("anthropic", "input_schema")
+    public func SendsOpaqueSchemaLiteralsInCompleteRequests(wire string, schemaKey string) {
+        let schema = JsonElement.Parse("{\"type\":\"object\",\"examples\":[\"\\uD800\"],\"const\":{\"\\uD800\":1.0}}")
+        let definition = ToolDefinition(FunctionTool("read", nil, schema, nil, nil), nil, nil, nil)
+        let request = JsonElement.Parse(Render(writer -> {
+            writer.WriteStartObject()
+            writer.WriteString("model", "fixture")
+            writer.WritePropertyName("tools")
+            ProviderToolDefinitions.Write(writer, []ToolDefinition{definition}, wire)
+            writer.WriteEndObject()
+        }))
+        let body = switch wire {
+            case ClientKind.Chat: ChatRequestOptions.FinalizeWireBody(
+                ChatRequestOptions.Prepare(request, true, nil, HashSet[string](){"read"}), "o3", false, nil)
+            case ClientKind.Anthropic: ReasoningRequestOptions.DisableAnthropicThinking(request)
+            default: ResponsesRequestOptions.Apply(request, wire, ModelClientCapabilities(
+                false, false, false, false, false, ToolCallIdStyle.Standard, true, false, nil), "low", true)
+        }
+        let bytes = ProviderRequestJson.Serialize(body, true)
+        let sent = JsonElement.Parse(bytes)
+        let definitionOnWire = sent.GetProperty("tools")[0]
+        let tool = if wire == ClientKind.Chat { definitionOnWire.GetProperty("function") } else { definitionOnWire }
+        Assert.Equal("[\"\\uD800\"]", tool.GetProperty(schemaKey).GetProperty("examples").GetRawText())
+        Assert.Equal("{\"\\uD800\":1}", tool.GetProperty(schemaKey).GetProperty("const").GetRawText())
+        Assert.Equal[uint8](bytes, ProviderRequestJson.Serialize(sent, true))
+    }
+
     @Fact
     public func RejectsLocalReferencesToPrunedSchemas() {
         let valid = "{\"type\":\"object\",\"properties\":{\"item\":{\"$$ref\":\"#/patternProperties/child~1a~0\"}}," +
@@ -144,16 +174,20 @@ public class ToolWirePolicyTests {
     @Theory
     @InlineData(false, "first visible")
     @InlineData(true, "first deferred")
-    public func UsesTheNamespaceDescriptionOfTheFirstEmittedDefinition(search bool, description string) {
-        let shape = CustomTool("edit", nil, nil)
+    public func UsesTheFirstExplicitNamespaceDescriptionAmongEmittedDefinitions(search bool, description string) {
+        let missing = ToolRecords.ReadDefinition(JsonElement.Parse("{\"type\":\"custom\",\"custom\":{\"name\":\"edit\"}," +
+            "\"galaxy_tool_namespace\":{\"name\":\"files\"}}"))
+        let stored = JsonElement.Parse(Render(writer -> ToolRecords.WriteDefinition(writer, missing)))
+        Assert.False(stored.GetProperty("galaxy_tool_namespace").TryGetProperty("description", out _))
         let tools = []ToolDefinition{
-            ToolDefinition(shape, ToolNamespace("files", "first deferred"), true, nil),
-            ToolDefinition(shape, ToolNamespace("files", "first visible"), false, nil),
-            ToolDefinition(shape, ToolNamespace("files", "later visible"), false, nil)
+            ToolRecords.ReadDefinition(stored),
+            ToolDefinition(CustomTool("search", nil, nil), ToolNamespace("files", "first deferred"), true, nil),
+            ToolDefinition(CustomTool("read", nil, nil), ToolNamespace("files", "first visible"), false, nil),
+            ToolDefinition(CustomTool("write", nil, nil), ToolNamespace("files", "later visible"), false, nil)
         }
         let responses = JsonElement.Parse(Render(writer -> ProviderToolDefinitions.Write(writer, tools, ClientKind.Responses, search)))
         Assert.Equal(description, responses[0].GetProperty("description").GetString())
-        Assert.Equal(if search { 3 } else { 2 }, responses[0].GetProperty("tools").GetArrayLength())
+        Assert.Equal(if search { 4 } else { 3 }, responses[0].GetProperty("tools").GetArrayLength())
     }
 
     @Theory
@@ -202,6 +236,8 @@ public class ToolWirePolicyTests {
     @InlineData("{\"x\":\"unfinished", nil)
     @InlineData("{\"x\":", nil)
     @InlineData("{\"x\":[,]}", nil)
+    @InlineData("{\"x\":\"\\uD800\",}", nil)
+    @InlineData("{\"\\uD800\":1,}", nil)
     @InlineData("[1,2]", nil)
     public func RepairsOnlyContainerClosuresAndTrailingCommas(raw string, repaired string?) {
         let result = ToolArguments.Check(ToolCall("call", FunctionInput("read", raw)), ClientKind.Anthropic)

@@ -73,6 +73,13 @@
       "EventEmissionTests.DuplicateIdsPublishOnceAndUnknownCategoriesSurvive",
       "EventEmissionTests.EnvelopeValidationKeepsRecordingAtomic"
     ],
+    "04a-U008": [
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.StateGroupsMarkDurabilityAndCredentialsRejectSerialization"
+    ],
+    "04a-U009": [
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.ConstructingRoutesStayHiddenAndFailuresRollBack",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.LifecycleTransitionTable"
+    ],
     "05a-U007": [
       "xunit:Galaxy.Base.Tests.LaunchAndFeatureFlagTests.BlankCliRetryStatusesLeaveTheSettingInEffect",
       "xunit:Galaxy.Base.Tests.LaunchAndFeatureFlagTests.RuntimeDoesNotReadTheCliRetryStatusesVariable",

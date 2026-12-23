@@ -23,14 +23,13 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let FeatureFlags SessionFeatureFlags
     internal let Settings SettingsSnapshot
     internal let Repository RepositorySettings
-    internal let State ScopeSlots = ScopeSlots()
     internal let Providers ProviderRegistry
     internal let TurnLoop TurnLoopConfig
     internal let TurnCancellation SessionTurnCancellation = SessionTurnCancellation()
     internal let Tasks OwnedTaskScope
     internal let MirroredState JsonElement
     internal let LocalContext LocalSessionContext?
-    internal var Route SessionRoute? = nil
+    internal var Route LiveSession? = nil
     internal let StateLock RecursiveReadWriteLock
     internal let ManagedSettingsMutex OrderedMutex
     internal let PublicId string
@@ -183,10 +182,13 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         return nil
     }
 
-    internal func AbortUnpublished() {
-        BeginClose()
-        // No callback, attachment, or admission has seen this registration.
-        Engine.Routes.CompleteDisposal(Route!!.Key)
+    internal func AbortUnpublished(constructionGuard WriteLockGuard) {
+        var start bool
+        lock Engine.SessionGate { start = TryClaimCloseLocked() }
+        // The closing reservation protects both IDs while staged work uses the lifecycle lock.
+        constructionGuard.Dispose()
+        if start { StartClose() }
+        CloseCompletion.GetAwaiter().GetResult()
     }
 
     private async func ShutdownUnderLifecycleAsync(kind SessionShutdownKind, token CancellationToken, checkActive Action?,
@@ -274,7 +276,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
 
     private func TryClaimCloseLocked() bool {
         if Interlocked.Exchange(ref closing, 1) != 0 { return false }
-        Route!!.TurnDriver.StopAccepting()
+        Route?.TurnDriver.StopAccepting()
         return true
     }
 
@@ -289,17 +291,22 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             }
         } finally {
             using let independent = LockOwnerScope.ResetForIndependentWork()
-            drained.SetResult(FinishCloseAsync(Route!!, completion))
+            // A synchronous rollback may be blocking the caller's synchronization context.
+            drained.SetResult(Task.Run(() -> FinishCloseAsync(Route, completion)))
         }
     }
 
-    private async func FinishCloseAsync(route SessionRoute, completion Task) Task {
+    private async func FinishCloseAsync(route LiveSession?, completion Task) Task {
         await completion.ConfigureAwait(false)
+        if route == nil {
+            Providers.Dispose()
+            return
+        }
         await route.Lifetime.RetireWhenIdleAsync(CancellationToken.None).ConfigureAwait(false)
         try {
             await route.Events.DrainAsync().ConfigureAwait(false)
         } finally {
-            Engine.Routes.CompleteDisposal(route.Key)
+            await Engine.Routes.CompleteDisposalAsync(route.Key).ConfigureAwait(false)
         }
     }
 }

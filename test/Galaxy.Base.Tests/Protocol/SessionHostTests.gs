@@ -52,7 +52,7 @@ public class SessionHostTests {
     public async func HostEmitRepairsLoneSurrogatesAndForwardingJoinsTheOriginalPublication() Task {
         let process = RuntimeHost.Process
         await using let engine = process.OpenEngine(LaunchConfiguration())
-        using let session = engine.OpenSession(CancellationToken.None, publicId: "bridge")
+        using let session = engine.OpenSession(CancellationToken.None, publicId: "bridge", suppressStart: true)
         let route = session.Route!!
         using let subscription = route.Events.SubscribeRecorded()
         let args = JsonElement.Parse("{\"sessionId\":\"bridge\",\"eventType\":\"session.info\",\"data\":{\"infoType\":\"test\",\"message\":\"\\uD800\\uD83D\\uDE00\\\\uDC00\"}}")
@@ -110,7 +110,7 @@ public class SessionHostTests {
         } else {
             Assert.Equal(RequestErrorCode.InvalidParams, error.Error.Code)
         }
-        Assert.Empty(core.Tail(1))
+        Assert.Equal("session.start", Assert.Single(core.Tail(2)).Type)
         Assert.Empty(core.TailEphemeral())
     }
 
@@ -123,7 +123,7 @@ public class SessionHostTests {
             "extension"))
         let core = session.Route!!.Events
         let record = Assert.Single(core.TailEphemeral())
-        Assert.Empty(core.Tail(1))
+        Assert.Equal("session.start", Assert.Single(core.Tail(2)).Type)
         Assert.Equal("session.custom_notification", record.Type)
         Assert.Equal(record.Id, result.Value.GetProperty("id").GetString())
     }

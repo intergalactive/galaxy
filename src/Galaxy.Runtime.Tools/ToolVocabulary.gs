@@ -22,7 +22,17 @@ public data class BuiltinToolDescriptor(Name string, Description string, IsTermi
                                         Title string? = nil, InputSchema JsonElement? = nil, Instructions string? = nil,
                                         IsCustom bool = false, Grammar ToolGrammar? = nil)
 
-public data class ToolMetadataEntry(Name string, Source ToolSource, Value JsonElement)
+public class ToolMetadataEntry {
+    public let Name string
+    public let Source ToolSource
+    public let Value JsonElement
+
+    internal init(name string, source ToolSource, value JsonElement) {
+        Name = name
+        Source = source
+        Value = value
+    }
+}
 
 public sealed class ToolInput(Name string?) {}
 
@@ -39,8 +49,8 @@ public data class ToolCall(Id string, Input ToolInput, Caller ProgramCaller? = n
             let payload = if value.TryGetProperty(kind, out let input) { input } else { default(JsonElement) }
             let name = Text(payload, "name")
             let toolInput ToolInput = switch kind {
-                case "function": FunctionInput(name, Text(payload, "arguments") ?? "")
-                case "custom": CustomInput(name, Text(payload, "input") ?? "")
+                case "function": FunctionInput(name, ReadInput(payload, "arguments", name))
+                case "custom": CustomInput(name, ReadInput(payload, "input", name))
                 default: throw JsonException("Unknown tool call type.")
             }
             let caller = if value.TryGetProperty("caller", out let program) && program.ValueKind != JsonValueKind.Null {
@@ -49,6 +59,9 @@ public data class ToolCall(Id string, Input ToolInput, Caller ProgramCaller? = n
             } else { nil }
             return ToolCall(RequiredText(value, "id"), toolInput, caller)
         }
+
+        private func ReadInput(payload JsonElement, propertyName string, name string?) string ->
+            if string.IsNullOrWhiteSpace(name) { "" } else { RequiredText(payload, propertyName) }
 
         private func RequiredText(value JsonElement, propertyName string) string ->
             Text(value, propertyName) ?? throw JsonException("Expected $propertyName to be a string.")

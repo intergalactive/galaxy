@@ -12,15 +12,42 @@ import Xunit
 public class ToolVocabularyTests {
     @Theory
     @InlineData("{\"name\":\"sample\",\"runtimeManagedDefer\":true}", "{\"type\":\"object\",\"properties\":{}}")
-    @InlineData("{\"name\":\"sample\",\"source\":\"builtin\",\"runtimeManagedDefer\":false,\"parameters\":{\"properties\":{\"z\":{},\"a\":{}},\"type\":\"object\"}}",
+    @InlineData("{\"name\":\"sample\",\"parameters\":null}", "{\"type\":\"object\",\"properties\":{}}")
+    @InlineData("{\"name\":\"sample\",\"parameters\":\"not a schema\"}", nil)
+    @InlineData("{\"name\":\"sample\",\"parameters\":[]}", nil)
+    @InlineData("{\"name\":\"sample\",\"parameters\":{\"properties\":{\"z\":{},\"a\":{}},\"type\":\"object\"}}",
                 "{\"properties\":{\"z\":{},\"a\":{}},\"type\":\"object\"}")
-    public func ExternalProjectionDefaultsSchemaAndDoesNotTrustClientDeferral(definition string, schema string) {
+    public func ExternalProjectionDefaultsSchemaAndDoesNotTrustClientDeferral(definition string, schema string?) {
         using let json = JsonDocument.Parse(definition)
+        if schema == nil {
+            let error = Assert.Throws[JsonException](() -> ToolMetadata.FromExternal(json.RootElement))
+            Assert.Equal("Tool parameters must be a JSON object.", error.Message)
+            return
+        }
         let entry = ToolMetadata.FromExternal(json.RootElement)
         Assert.Equal(ToolSource.External, entry.Source)
         Assert.Equal("external", entry.Value.GetProperty("source").GetString())
         Assert.Equal(schema, entry.Value.GetProperty("input_schema").GetRawText())
         Assert.False(entry.Value.TryGetProperty("runtimeManagedDefer", out let _))
+    }
+
+    @Fact
+    public func OnlyTrustedRuntimeEntriesPreserveRuntimeDeferral() {
+        using let json = JsonDocument.Parse(
+            "{\"name\":\"sample\",\"source\":\"external\",\"runtimeManagedDefer\":true,\"RuntimeManagedDefer\":false," +
+            "\"metadata\":{\"runtimeManagedDefer\":true,\"RuntimeManagedDefer\":false,\"keep\":[{\"RUNTIMEMANAGEDDEFER\":true,\"value\":1}]}," +
+            "\"parameters\":{\"properties\":{\"runtimeManagedDefer\":{\"type\":\"boolean\"}},\"type\":\"object\"}}")
+        let client = ToolMetadata.FromExternal(json.RootElement).Value
+        Assert.False(client.TryGetProperty("runtimeManagedDefer", out let _lower))
+        Assert.False(client.TryGetProperty("RuntimeManagedDefer", out let _upper))
+        Assert.Equal("{\"keep\":[{\"value\":1}]}", client.GetProperty("metadata").GetRawText())
+        Assert.Equal("boolean", client.GetProperty("input_schema").GetProperty("properties")
+            .GetProperty("runtimeManagedDefer").GetProperty("type").GetString())
+
+        using let stored = JsonDocument.Parse("{\"name\":\"sample\",\"source\":\"external\",\"runtimeManagedDefer\":true}")
+        let runtime = ToolMetadata.RehydrateTrustedRuntime(stored.RootElement)
+        Assert.Equal(ToolSource.External, runtime.Source)
+        Assert.True(runtime.Value.GetProperty("runtimeManagedDefer").GetBoolean())
     }
 
     @Fact
@@ -36,7 +63,7 @@ public class ToolVocabularyTests {
         Assert.Equal("start: /.+/", grammar.GetProperty("definition").GetString())
         Assert.False(entry.Value.TryGetProperty("input_schema", out let _))
         using let runtime = JsonDocument.Parse("{\"name\":\"view\"}")
-        Assert.Equal("builtin", ToolMetadata.FromRuntime(runtime.RootElement).Value.GetProperty("source").GetString())
+        Assert.Equal("builtin", ToolMetadata.RehydrateTrustedRuntime(runtime.RootElement).Value.GetProperty("source").GetString())
     }
 
     @Theory
@@ -75,8 +102,8 @@ public class ToolVocabularyTests {
     }
 
     @Theory
-    @InlineData("{\"id\":\"call\",\"type\":\"function\",\"function\":{\"arguments\":\"{}\"}}")
-    @InlineData("{\"id\":\"call\",\"type\":\"custom\",\"custom\":{\"name\":\"\",\"input\":\"raw\"}}")
+    @InlineData("{\"id\":\"call\",\"type\":\"function\",\"function\":{\"arguments\":{}}}")
+    @InlineData("{\"id\":\"call\",\"type\":\"custom\",\"custom\":{\"name\":\" \",\"input\":null}}")
     @InlineData("{\"id\":\"call\",\"type\":\"function\"}")
     public func UnresolvableNameFailsWithoutDispatching(input string) {
         using let json = JsonDocument.Parse(input)
@@ -87,6 +114,18 @@ public class ToolVocabularyTests {
         Assert.Equal(ToolResultType.Failure, result.ResultType)
         Assert.Equal("Tool call has no resolvable name (missing function.name / custom.name).", result.TextResultForLlm)
         Assert.Equal(InterfaceStrings.Format("SX-027"), result.TextResultForLlm)
+    }
+
+    @Theory
+    @InlineData("function", "arguments", "\"arguments\":{},")
+    @InlineData("function", "arguments", "")
+    @InlineData("custom", "input", "\"input\":null,")
+    @InlineData("custom", "input", "\"input\":42,")
+    public func NamedCallsRejectMalformedInputBeforeDispatch(kind string, field string, payload string) {
+        using let json = JsonDocument.Parse("{\"id\":\"call\",\"type\":\"" + kind + "\",\"" + kind +
+            "\":{" + payload + "\"name\":\"edit\"}}")
+        let error = Assert.Throws[JsonException](() -> ToolCall.Read(json.RootElement))
+        Assert.Equal("Expected $field to be a string.", error.Message)
     }
 
     @Fact

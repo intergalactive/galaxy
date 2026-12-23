@@ -1,10 +1,14 @@
 package Galaxy.Runtime.Tools
 
+import System
 import System.Buffers
 import System.Text.Json
 
+@assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Base.Tests")
+
 public shared class ToolMetadata {
-    public func FromRuntime(value JsonElement) ToolMetadataEntry {
+    // Only the runtime leaf may rehydrate entries it previously produced.
+    internal func RehydrateTrustedRuntime(value JsonElement) ToolMetadataEntry {
         let name = value.GetProperty("name").GetString() ?? throw JsonException("Tool name must be a string.")
         if value.TryGetProperty("source", out let source) {
             let origin = switch source.GetString() {
@@ -58,7 +62,8 @@ public shared class ToolMetadata {
         writer.WriteString("name", name)
         writer.WriteString("source", "external")
         writer.WritePropertyName("input_schema")
-        if definition.TryGetProperty("parameters", out let parameters) {
+        if definition.TryGetProperty("parameters", out let parameters) && parameters.ValueKind != JsonValueKind.Null {
+            if parameters.ValueKind != JsonValueKind.Object { throw JsonException("Tool parameters must be a JSON object.") }
             parameters.WriteTo(writer)
         } else {
             writer.WriteStartObject()
@@ -69,14 +74,38 @@ public shared class ToolMetadata {
         }
         // Only client-owned fields are projected; runtime deferral state is never trusted.
         for field in []string{"title", "description", "isTerminal", "idempotent", "defer", "namespace",
-                              "metadata", "skipPermission", "overridesBuiltInTool", "hasHandler"} {
-            if definition.TryGetProperty(field, out let value) &&
-                (field != "metadata" || value.ValueKind == JsonValueKind.Object) {
+                              "skipPermission", "overridesBuiltInTool", "hasHandler"} {
+            if definition.TryGetProperty(field, out let value) {
                 writer.WritePropertyName(field)
                 value.WriteTo(writer)
             }
         }
+        if definition.TryGetProperty("metadata", out let metadata) && metadata.ValueKind == JsonValueKind.Object {
+            writer.WritePropertyName("metadata")
+            WriteClientMetadata(writer, metadata)
+        }
         return Complete(writer, buffer, name, ToolSource.External)
+    }
+
+    private func WriteClientMetadata(writer Utf8JsonWriter, value JsonElement) {
+        switch value.ValueKind {
+            case JsonValueKind.Object: {
+                writer.WriteStartObject()
+                for field in value.EnumerateObject() {
+                    if !string.Equals(field.Name, "runtimeManagedDefer", StringComparison.OrdinalIgnoreCase) {
+                        writer.WritePropertyName(field.Name)
+                        WriteClientMetadata(writer, field.Value)
+                    }
+                }
+                writer.WriteEndObject()
+            }
+            case JsonValueKind.Array: {
+                writer.WriteStartArray()
+                for item in value.EnumerateArray() { WriteClientMetadata(writer, item) }
+                writer.WriteEndArray()
+            }
+            default: value.WriteTo(writer)
+        }
     }
 
     private func Complete(writer Utf8JsonWriter, buffer ArrayBufferWriter[byte], name string,

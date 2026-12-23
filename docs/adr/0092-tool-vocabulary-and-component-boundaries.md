@@ -18,7 +18,7 @@ leaf. The initial leaf depends only on the interface string catalog.
 | Component | Boundary |
 | --- | --- |
 | Built-in catalog and policy | Descriptors declare tools; policy selects eligible descriptors and variants from explicit session facts. |
-| External and MCP metadata | Source adapters project definitions to session entries. External projection defaults an absent parameters schema to an empty object schema and does not accept runtime deferral state. |
+| External and MCP metadata | Source adapters project definitions to session entries. External projection defaults an absent or null parameters schema to an empty object schema, rejects non-objects, and removes runtime deferral state from client metadata. Trusted rehydration stays internal to the runtime leaf. |
 | Session planning and tool search | Compose, filter and plan deferral from explicit inputs. Search execution is separate from the pure planning step. |
 | Phase sequencer and session invoker | The sequencer coordinates call occurrences and results. The invoker is the effect boundary for gates, hooks, dispatch, and output processing. |
 | File, shell, search, and large-output drivers | Own effectful operations behind the invoker. The verifier consumes committed edits. |
@@ -28,8 +28,8 @@ This foundation provides descriptor and metadata projection, call preparation,
 and callback dispatch. Each occurrence of a repeated provider ID reaches the
 invoker independently; neither occurrence is eligible for hook preapproval.
 Nameless calls produce the catalogued invalid-input failure without invoking a
-handler. Production scheduling, backend registration, and provider integration
-are separate from this foundation.
+handler. Named calls must carry a string payload. Production scheduling, backend
+registration, and provider integration are separate from this foundation.
 
 ## Alternatives considered
 
@@ -39,7 +39,7 @@ Keying execution by tool-call ID would lose calls when a provider repeats an ID.
 
 ## Consequences
 
-Planning can be tested without adapters. The architecture harness scans the
-leaf for ambient effects and checks its dependencies. The interface catalog
-records planned owners for future emissions without introducing those
-emissions now.
+Planning can be tested without adapters. The architecture harness checks the
+leaf's dependencies and rejects calls outside a reviewed allowlist. The
+interface catalog records planned owners for future emissions without
+introducing those emissions now.

@@ -217,7 +217,7 @@ public class AnthropicStreamTests {
             Assert.Empty(result.RunnableTools)
             let failure = Assert.IsType[TextContent](Assert.Single(result.ToolFailures).Content).Value
             if raw == "x" {
-                let error = "'x' is an invalid start of a value. LineNumber: 0 | BytePositionInLine: 0"
+                let error = "'x' is an invalid start of a value. LineNumber: 0 | BytePositionInLine: 0."
                 let expected = "Unable to parse tool parameter JSON from model. Please retry your request or adjust your prompt. Error: " +
                     error + ". JSON: x"
                 Assert.Equal(expected, InterfaceStrings.Format("SX-013", []StringSlot{StringSlot("parse error", error), StringSlot("raw json", raw)}))

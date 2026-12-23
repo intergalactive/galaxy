@@ -1,9 +1,11 @@
 package Galaxy.Runtime.Core.Providers
 
+import Galaxy.Base.Protocol
 import System
 import System.Buffers
 import System.Collections.Generic
 import System.Globalization
+import System.Text
 import System.Text.Json
 
 internal data class SchemaFragment(Resource string, Fragment string)
@@ -21,7 +23,7 @@ internal class ToolSchemas {
             let anchors = HashSet[SchemaFragment]()
             WriteSchema(writer, schema, anthropic, "", "", references, anchors)
             writer.Flush()
-            let sanitized = JsonElement.Parse(buffer.WrittenSpan)
+            let sanitized = JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
             for reference in references {
                 let fragment = Uri.UnescapeDataString(reference.Fragment.Substring(1))
                 let resolves = if fragment == "" || fragment.StartsWith("/", StringComparison.Ordinal) {
@@ -38,61 +40,108 @@ internal class ToolSchemas {
                                  references List[SchemaFragment], anchors HashSet[SchemaFragment]) {
             switch value.ValueKind {
                 case JsonValueKind.Object: {
-                    let currentResource = if value.TryGetProperty("$$id", out let id) && id.ValueKind == JsonValueKind.String &&
+                    let currentResource = if Keyword(value, "$$id") is JsonElement id && id.ValueKind == JsonValueKind.String &&
                                              !id.ValueEquals("") { path } else { resource }
-                    if value.TryGetProperty("$$ref", out let reference) && reference.ValueKind == JsonValueKind.String {
+                    if Keyword(value, "$$ref") is JsonElement reference && reference.ValueKind == JsonValueKind.String {
                         let text = reference.GetString()!!
                         if text.StartsWith("#", StringComparison.Ordinal) { references.Add(SchemaFragment(currentResource, text)) }
                     }
-                    if value.TryGetProperty("$$anchor", out let anchor) && anchor.ValueKind == JsonValueKind.String {
+                    if Keyword(value, "$$anchor") is JsonElement anchor && anchor.ValueKind == JsonValueKind.String {
                         let _ = anchors.Add(SchemaFragment(currentResource, anchor.GetString()!!))
                     }
                     writer.WriteStartObject()
                     for property in value.EnumerateObject() {
-                        let name = property.Name
+                        // Every allowed keyword is ASCII, so an undecodable name is never one.
+                        let name = KeywordName(property)
                         let child = property.Value
-                        if name == "$$dynamicRef" || name == "$$dynamicAnchor" {
-                            throw JsonException("Tool schema keyword '$name' is not supported.")
-                        }
-                        if IsUnsupported(name, anthropic) { continue }
+                        if name == nil || !IsAllowed(name, anthropic) { continue }
                         writer.WritePropertyName(name)
                         switch name {
                             case "properties" or "patternProperties" or "$$defs" or "definitions" or
                                  "dependentSchemas" or "dependencies": {
                                 if child.ValueKind != JsonValueKind.Object {
-                                    child.WriteTo(writer)
+                                    writer.WriteRawValue(child.GetRawText(), skipInputValidation: true)
                                     continue
                                 }
-                                writer.WriteStartObject()
+                                // Map keys are opaque: copy their raw tokens and sanitize only the values.
+                                let keys = RawKeys(child)
+                                let mapped = ArrayBufferWriter[uint8]()
+                                mapped.Write(Encoding.UTF8.GetBytes("{"))
+                                var index = 0
                                 for item in child.EnumerateObject() {
-                                    writer.WritePropertyName(item.Name)
-                                    if item.Value.ValueKind == JsonValueKind.Array { item.Value.WriteTo(writer) }
-                                    else {
-                                        WriteSchema(writer, item.Value, anthropic, path + "/" + name + "/" + EscapeToken(item.Name),
-                                            currentResource, references, anchors)
-                                    }
+                                    if index > 0 { mapped.Write(Encoding.UTF8.GetBytes(",")) }
+                                    let key = keys[index]
+                                    mapped.Write(Encoding.UTF8.GetBytes("\"" + key + "\":"))
+                                    let entry = ArrayBufferWriter[uint8]()
+                                    using let entryWriter = Utf8JsonWriter(entry)
+                                    WriteSchema(entryWriter, item.Value, anthropic, path + "/" + name + "/" + EscapeToken(PointerKey(item, key)),
+                                        currentResource, references, anchors)
+                                    entryWriter.Flush()
+                                    mapped.Write(entry.WrittenSpan)
+                                    index++
                                 }
-                                writer.WriteEndObject()
+                                mapped.Write(Encoding.UTF8.GetBytes("}"))
+                                writer.WriteRawValue(mapped.WrittenSpan, skipInputValidation: true)
                             }
-                            case "items" or "prefixItems" or "additionalItems" or "additionalProperties" or
-                                 "unevaluatedItems" or "unevaluatedProperties" or "contains" or "propertyNames" or "contentSchema" or
-                                 "allOf" or "anyOf" or "oneOf" or "not" or "if" or "then" or "else":
+                            case "items" when child.ValueKind == JsonValueKind.Array:
+                                WriteSchemaArray(writer, child, anthropic, path + "/" + name, currentResource, references, anchors)
+                            case "prefixItems" or "allOf" or "anyOf" or "oneOf":
+                                WriteSchemaArray(writer, child, anthropic, path + "/" + name, currentResource, references, anchors)
+                            case "items" or "additionalItems" or "additionalProperties" or "unevaluatedItems" or
+                                 "unevaluatedProperties" or "contains" or "propertyNames" or "contentSchema" or
+                                 "not" or "if" or "then" or "else":
                                 WriteSchema(writer, child, anthropic, path + "/" + name, currentResource, references, anchors)
-                            default: child.WriteTo(writer)
+                            default: writer.WriteRawValue(child.GetRawText(), skipInputValidation: true)
                         }
                     }
                     writer.WriteEndObject()
                 }
-                case JsonValueKind.Array: {
-                    writer.WriteStartArray()
-                    for i in 0 ... value.GetArrayLength() {
-                        WriteSchema(writer, value[i], anthropic, path + "/" + i.ToString(CultureInfo.InvariantCulture),
-                            resource, references, anchors)
-                    }
-                    writer.WriteEndArray()
-                }
-                default: value.WriteTo(writer)
+                default: writer.WriteRawValue(value.GetRawText(), skipInputValidation: true)
             }
+        }
+
+        private func WriteSchemaArray(writer Utf8JsonWriter, value JsonElement, anthropic bool, path string, resource string,
+                                      references List[SchemaFragment], anchors HashSet[SchemaFragment]) {
+            if value.ValueKind != JsonValueKind.Array {
+                writer.WriteRawValue(value.GetRawText(), skipInputValidation: true)
+                return
+            }
+            writer.WriteStartArray()
+            for i in 0 ... value.GetArrayLength() {
+                WriteSchema(writer, value[i], anthropic, path + "/" + i.ToString(CultureInfo.InvariantCulture),
+                    resource, references, anchors)
+            }
+            writer.WriteEndArray()
+        }
+
+        // Like TryGetProperty (the last duplicate wins), without decoding other names.
+        private func Keyword(value JsonElement, name string) JsonElement? {
+            var found JsonElement? = nil
+            for property in value.EnumerateObject() {
+                if KeywordName(property) == name { found = property.Value }
+            }
+            return found
+        }
+
+        private func KeywordName(property JsonProperty) string? {
+            try { return property.Name } catch (InvalidOperationException) { return nil }
+        }
+
+        private func PointerKey(item JsonProperty, raw string) string {
+            try { return item.Name } catch (InvalidOperationException) { return raw }
+        }
+
+        // The escaped source text of each property name of an object, in order.
+        private func RawKeys(value JsonElement) List[string] {
+            let keys = List[string]()
+            let bytes = Encoding.UTF8.GetBytes(value.GetRawText())
+            var reader = Utf8JsonReader(bytes, JsonReaderOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+            let _ = reader.Read()
+            while reader.Read() && reader.TokenType == JsonTokenType.PropertyName {
+                keys.Add(Encoding.UTF8.GetString(reader.ValueSpan))
+                reader.Skip()
+            }
+            return keys
         }
 
         private func EscapeToken(name string) string -> name.Replace("~", "~0").Replace("/", "~1")
@@ -120,13 +169,18 @@ internal class ToolSchemas {
                 value.ValueKind == JsonValueKind.False
         }
 
-        private func IsUnsupported(name string, anthropic bool) bool -> switch name {
-            case "$$schema" or "$$comment" or "default" or "examples": true
+        private func IsAllowed(name string, anthropic bool) bool -> switch name {
+            case "$$id" or "id" or "$$anchor" or "$$ref" or "$$defs" or "definitions" or
+                 "title" or "description" or "examples" or "deprecated" or "readOnly" or "writeOnly" or
+                 "type" or "enum" or "const" or "required" or "properties" or "additionalProperties" or
+                 "propertyNames" or "dependencies" or "items" or "prefixItems" or "additionalItems" or
+                 "contains" or "minContains" or "maxContains" or "unevaluatedItems" or "unevaluatedProperties" or
+                 "anyOf" or "oneOf" or "contentEncoding" or "contentMediaType" or "contentSchema": true
             case "allOf" or "not" or "dependentRequired" or "dependentSchemas" or "if" or "then" or "else":
-                !anthropic
+                anthropic
             case "minimum" or "maximum" or "exclusiveMinimum" or "exclusiveMaximum" or "multipleOf" or
                  "minLength" or "maxLength" or "pattern" or "format" or "minItems" or "maxItems" or
-                 "uniqueItems" or "minProperties" or "maxProperties" or "patternProperties": anthropic
+                 "uniqueItems" or "minProperties" or "maxProperties" or "patternProperties": !anthropic
             default: false
         }
     }

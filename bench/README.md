@@ -182,8 +182,10 @@ fences in `spikes/S7-build-form/VERDICT.md`:
 
 The S11 entry in [Toolchain checks](../.github/workflows/toolchain-checks.yml)
 collects S7 evidence on the same native RIDs, separate from the startup benchmark. See the
-[verdict](../spikes/S7-build-form/VERDICT.md) for reproduction, limitations,
-current evidence and the open build-form and packaging decision.
+[verdict](../spikes/S7-build-form/VERDICT.md) for reproduction, limitations
+and evidence. NativeAOT is the shipping form; ReadyToRun is an unshipped
+contingency. See the [recorded release decisions](../docs/adr/0038-s7-sidecar-build-form-measurements.md#owner-decisions-2026-12-22)
+for package names, native asset layout, wheel tags, and MXC sandbox deployment.
 Use the S7 artifact's `completion.json` for combined S8–S11 deployment sizes;
 the v1 benchmark report records timings and memory, not package bytes.
 

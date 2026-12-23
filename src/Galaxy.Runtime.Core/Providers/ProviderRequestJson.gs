@@ -1,23 +1,27 @@
 package Galaxy.Runtime.Core.Providers
 
+import Galaxy.Base.Protocol
 import System
 import System.Buffers
 import System.Globalization
+import System.Text
 import System.Text.Json
+import System.Text.Json.Nodes
 
 internal class ProviderRequestJson {
     shared {
         internal func Serialize(body JsonElement, stream bool? = nil, preserveAnthropicThinking bool = false) []uint8 {
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer)
-            if stream != nil || preserveAnthropicThinking {
+            if body.ValueKind == JsonValueKind.Object || stream != nil || preserveAnthropicThinking {
                 writer.WriteStartObject()
                 for property in body.EnumerateObject() {
                     if stream != nil && property.NameEquals("stream") { continue }
                     writer.WritePropertyName(property.Name)
                     if preserveAnthropicThinking && property.NameEquals("messages") && property.Value.ValueKind == JsonValueKind.Array {
                         WriteAnthropicMessages(writer, property.Value)
-                    } else { Write(writer, property.Value) }
+                    } else if property.NameEquals("tools") { WriteToolTokens(writer, property.Value) }
+                    else { Write(writer, property.Value) }
                 }
                 if let streaming = stream { writer.WriteBoolean("stream", streaming) }
                 writer.WriteEndObject()
@@ -51,6 +55,54 @@ internal class ProviderRequestJson {
             writer.WriteEndArray()
         }
 
+        internal func FinishOptions(body JsonObject, tools JsonElement?) JsonElement {
+            let raw = tools?.GetRawText()
+            if raw == nil { return JsonElement.Parse(body.ToJsonString()) }
+            let buffer = ArrayBufferWriter[uint8]()
+            using let writer = Utf8JsonWriter(buffer)
+            writer.WriteStartObject()
+            var emittedTools = false
+            for property in body {
+                writer.WritePropertyName(property.Key)
+                let value JsonNode? = property.Value
+                if property.Key == "tools" {
+                    writer.WriteRawValue(raw, skipInputValidation: true)
+                    emittedTools = true
+                } else if value != nil { value.WriteTo(writer) }
+                else { writer.WriteNullValue() }
+            }
+            if !emittedTools {
+                writer.WritePropertyName("tools")
+                writer.WriteRawValue(raw, skipInputValidation: true)
+            }
+            writer.WriteEndObject()
+            writer.Flush()
+            return JsonElement.Parse(buffer.WrittenSpan)
+        }
+
+        private func WriteToolTokens(writer Utf8JsonWriter, value JsonElement) {
+            // Normalize numbers without decoding opaque schema strings or object keys.
+            let raw = Encoding.UTF8.GetBytes(value.GetRawText())
+            var reader = Utf8JsonReader(raw, JsonReaderOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+            let normalized = ArrayBufferWriter[uint8]()
+            var start = 0
+            while reader.Read() {
+                if reader.TokenType != JsonTokenType.Number { continue }
+                let text = Encoding.UTF8.GetString(reader.ValueSpan)
+                let whole = WholeNumber(text)
+                if text == whole { continue }
+                let index = int32(reader.TokenStartIndex)
+                normalized.Write(raw.AsSpan(start, index - start))
+                normalized.Write(Encoding.UTF8.GetBytes(whole))
+                start = int32(reader.BytesConsumed)
+            }
+            if start == 0 { writer.WriteRawValue(raw, skipInputValidation: true) }
+            else {
+                normalized.Write(raw.AsSpan(start))
+                writer.WriteRawValue(normalized.WrittenSpan, skipInputValidation: true)
+            }
+        }
+
         internal func Write(writer Utf8JsonWriter, value JsonElement) {
             switch value.ValueKind {
                 case JsonValueKind.Object: {
@@ -76,6 +128,9 @@ internal class ProviderRequestJson {
             let normalized = WholeNumber(value.GetRawText())
             return normalized == "0" || normalized == "-0"
         }
+
+        internal func IsOneNumber(value JsonElement) bool ->
+            value.ValueKind == JsonValueKind.Number && WholeNumber(value.GetRawText()) == "1"
 
         private func WholeNumber(raw string) string {
             let e = raw.IndexOf('e', StringComparison.OrdinalIgnoreCase)

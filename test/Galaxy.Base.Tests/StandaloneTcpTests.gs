@@ -74,12 +74,12 @@ public class StandaloneTcpTests {
     public async func StartupDiagnosticsAreExactWithoutStdout() Task {
         using let dir = TestTempDirectory("tcp-startup")
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
+        let refusal = "refusing to bind the plain TCP server to non-loopback host 0.0.0.0: plain TCP has no TLS; bind a loopback address such as 127.0.0.1, or use --ws-port with --tls-cert and --tls-key"
         let rows = []([]string, string, string){
             ([]string{"--port", "70000"}, "S01-004", "invalid port '70000'; expected an integer from 0 through 65535"),
             ([]string{"--stdio", "--port", "1"}, "S01-005", "--stdio cannot be combined with --port"),
             ([]string{"--host", "127.0.0.1"}, "S01-006", "--host requires --port or --ws-port"),
-            ([]string{"--port=0", "--host=0.0.0.0"}, "S01-015",
-                "refusing to bind the runtime server to non-loopback host 0.0.0.0 without a connection token; set GALAXY_CONNECTION_TOKEN to a non-empty value, or bind a loopback address such as 127.0.0.1"),
+            ([]string{"--port=0", "--host=0.0.0.0"}, "S01-015", refusal),
             ([]string{"--port=0", "--test-wrapper-fault=tcp-inspect"}, "S01-014",
                 "failed to inspect the bound TCP port: injected tcp-inspect failure"),
             ([]string{"--port=0", "--test-wrapper-fault=tcp-configure"}, "S01-016",
@@ -98,6 +98,9 @@ public class StandaloneTcpTests {
         let port = endpoint.Port.ToString(CultureInfo.InvariantCulture)
         await AssertStartupFailureAsync(data, []string{"--port=" + port}, "S01-013",
             "failed to bind TCP server at 127.0.0.1:$port: " + LaunchDiagnostic.Escape(reason))
+        // The occupied port proves the policy is checked before binding.
+        await AssertStartupFailureAsync(data, []string{"--port=" + port, "--host=0.0.0.0"}, "S01-015", refusal,
+            token: "tcp-secret")
     }
 
     @Fact
@@ -317,10 +320,10 @@ public class StandaloneTcpTests {
         return port
     }
 
-    private async func AssertStartupFailureAsync(data string, args []string, id string, text string) Task {
+    private async func AssertStartupFailureAsync(data string, args []string, id string, text string, token string? = nil) Task {
         let argv = List[string]([]string{"--data-dir", data})
         argv.AddRange(args)
-        using let tcp = StdioChild.Start(argv.ToArray(), connectionToken: nil)
+        using let tcp = StdioChild.Start(argv.ToArray(), connectionToken: token)
         await tcp.AssertDiagnosticAsync(id, text)
         Assert.Empty(await tcp.ReadUnframedAsync())
     }

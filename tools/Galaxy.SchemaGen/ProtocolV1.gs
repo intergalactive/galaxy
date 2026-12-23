@@ -32,7 +32,7 @@ internal shared class ProtocolV1 {
         "codeIndex", "decisions", "remoteGateway", "sessionExport", "sessionIndex", "sessionUsage",
         "session.mcp", "session.canvas", "session.tools", "session.permissions", "session.ui",
         "session.eventLog", "session.model", "session.mode", "session.plan", "session.fleet",
-        "session.compaction", "session.history", "session.workspace", "session.options", "session.settings",
+        "session.compaction", "session.history", "session.directory", "session.options", "session.settings",
         "session.plugins", "session.extensions", "session.customizations", "session.commands", "session.skills",
         "session.hooks", "session.lsp", "session.completions", "session.sandbox", "session.usage",
         "session.agents", "session.tasks", "session.workflows", "session.schedules", "session.rewind",
@@ -104,7 +104,7 @@ internal shared class ProtocolV1 {
         let resumeParams = HashSet[string](common, StringComparer.Ordinal) {
             "allowTranscriptRecovery", "disableResume", "continuePendingWork"
         }
-        let sessionResult = HashSet[string](StringComparer.Ordinal) { "sessionId", "workspacePath", "sessionConfiguration" }
+        let sessionResult = HashSet[string](StringComparer.Ordinal) { "sessionId", "sessionDirectory", "sessionConfiguration" }
         surfaces.Add((RpcDirection.Incoming, "session.create"), StableSurface("core", createParams, sessionResult))
         surfaces.Add((RpcDirection.Incoming, "session.resume"), StableSurface("core", resumeParams, sessionResult))
 

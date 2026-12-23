@@ -109,6 +109,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0089](0089-shared-provider-transport.md) | Shared provider transport primitives | Accepted | 2026-12-22 |
 | [0092](0092-tool-vocabulary-and-component-boundaries.md) | Tool vocabulary and component boundaries | Accepted | 2026-12-22 |
 | [0094](0094-anthropic-stream-reducer.md) | Anthropic Messages stream reduction | Accepted | 2026-12-22 |
+| [0097](0097-session-directory-and-loopback-tcp.md) | Session directory terminology and loopback-only plain TCP | Accepted | 2026-12-22 |
 
 ## Template
 

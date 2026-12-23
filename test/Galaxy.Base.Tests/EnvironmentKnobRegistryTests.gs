@@ -42,6 +42,7 @@ public class EnvironmentKnobRegistryTests {
             ("https_proxy", EnvironmentKnobQualifier.StandardNetwork, "unset", "HTTPS_PROXY"),
             ("http_proxy", EnvironmentKnobQualifier.StandardNetwork, "unset", "HTTP_PROXY"),
             ("no_proxy", EnvironmentKnobQualifier.StandardNetwork, "unset", "NO_PROXY"),
+            ("GALAXY_SYSTEM_PROXY", EnvironmentKnobQualifier.StandardNetwork, "on", nil),
             ("NODE_EXTRA_CA_CERTS", EnvironmentKnobQualifier.StandardNetwork, "unset", nil),
             ("SSL_CERT_FILE", EnvironmentKnobQualifier.StandardNetwork, "unset", nil),
             ("SSL_CERT_DIR", EnvironmentKnobQualifier.StandardNetwork, "unset", nil),

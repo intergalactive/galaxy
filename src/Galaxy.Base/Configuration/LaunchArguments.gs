@@ -129,7 +129,7 @@ public shared class LaunchArguments {
         if secretStore != nil && secretStore != "memory" {
             return (nil, LaunchDiagnostic("S01-040", "value", secretStore), nil)
         }
-        if proxyMode != nil && proxyMode != "environment" && proxyMode != "ambient" {
+        if proxyMode != nil && proxyMode != "environment" {
             return (nil, LaunchDiagnostic("S01-047", "value", proxyMode), nil)
         }
         for i in 0 ... allowedHosts.Count {
@@ -146,7 +146,6 @@ public shared class LaunchArguments {
             return (nil, LaunchDiagnostic("S01-075"), nil)
         }
         let launch = LaunchConfiguration(absoluteData, configs,
-            proxyMode: if proxyMode == "ambient" { ProxyMode.Ambient } else { ProxyMode.Environment },
             logLevel: level, logDirectory: logDir, offline: offline, offlineAllowedHosts: allowedHosts)
         launch.ModelFamily = modelFamily
         return (launch, nil, level)

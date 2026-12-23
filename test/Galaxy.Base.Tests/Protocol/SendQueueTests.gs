@@ -1,0 +1,190 @@
+package Galaxy.Base.Tests.Protocol
+
+import Galaxy.Base.Concurrency
+import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.Providers
+import System
+import System.Collections.Generic
+import System.Linq
+import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
+import Xunit
+
+public class SendQueueTests {
+    @Theory
+    @InlineData("{\"sessionId\":\"queue\"}", false)
+    @InlineData("{\"sessionId\":\"queue\",\"prompt\":42}", false)
+    @InlineData("{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":null}]}", true)
+    public func PromptErrorUsesExactInterfaceText(json string, batch bool) {
+        let error = Assert.Throws[StructuredRequestException](() -> {
+            let args = JsonElement.Parse(json)
+            if batch { let _ = SendRequests.ReadBatch(args) } else { let _ = SendRequests.ReadSingle(args) }
+        })
+        Assert.Equal(-32602, error.Error.Code)
+        Assert.Equal("send requires a string 'prompt'", error.Message)
+    }
+
+    @Theory
+    @InlineData("\"mode\":\"Immediate\"", "Invalid mode 'Immediate'. Supported values are: enqueue, immediate, interrupt.")
+    @InlineData("\"mode\":\"immediate\",\"responseFormat\":{\"type\":\"json_schema\",\"jsonSchema\":{}}", "responseFormat requires enqueue mode.")
+    @InlineData("\"mode\":\"interrupt\",\"responseFormat\":{\"type\":\"json_schema\",\"jsonSchema\":{}}", "responseFormat requires enqueue mode.")
+    @InlineData("\"agentMode\":\"Plan\"", "Invalid agentMode 'Plan'.")
+    @InlineData("\"reasoningEffort\":\"High\"", "Invalid reasoningEffort 'High'.")
+    @InlineData("\"source\":\"schedule-abc\"", "Invalid send source.")
+    @InlineData("\"source\":\"automation-\"", "Invalid send source.")
+    @InlineData("\"source\":\"user\\n\"", "Invalid send source.")
+    @InlineData("\"attachments\":[{\"type\":\"unknown\"}]", "attachments must have a supported type.")
+    @InlineData("\"sendAdmissionId\":\"fake\"", "Unknown send field 'sendAdmissionId'.")
+    @InlineData("\"actor\":{\"id\":\"a\",\"name\":\"A\",\"kind\":\"guest\"}", "Unknown send field 'actor'.")
+    public func InvalidOptionsAreRejected(fields string, message string) {
+        let error = Assert.Throws[StructuredRequestException](() -> { let _ = Single(fields) })
+        Assert.Equal(-32602, error.Error.Code)
+        Assert.StartsWith(message, error.Message)
+    }
+
+    @Theory
+    @InlineData("user")
+    @InlineData("system")
+    @InlineData("recovery")
+    @InlineData("autopilot")
+    @InlineData("autopilot-objective")
+    @InlineData("automation-nightly")
+    @InlineData("schedule-42")
+    @InlineData("command-review")
+    @InlineData("agent-a1")
+    public func ValidSourcesSurviveValidation(source string) {
+        let send = Single("\"source\":\"$source\",\"agentMode\":\"shell\",\"reasoningEffort\":\"xhigh\"")
+        Assert.Equal("", send.Message.Prompt)
+        Assert.Equal(source, send.Message.Source)
+        Assert.Equal(SendAgentMode.Shell, send.Options.AgentMode)
+        Assert.Equal(CatalogEffort.XHigh, send.Options.ReasoningEffort)
+    }
+
+    @Fact
+    public func SchemaOneByteOverLimitIsRejected() {
+        // The serialized schema is {"x":"..."}: eight ASCII bytes plus the string contents.
+        let value = String('a', 32 * 1024 * 1024 + 1 - 8)
+        let args = JsonElement.Parse("{\"sessionId\":\"queue\",\"prompt\":\"\",\"responseFormat\":{\"type\":\"json_schema\",\"jsonSchema\":{\"x\":\"$value\"}}}")
+        let error = Assert.Throws[StructuredRequestException](() -> { let _ = SendRequests.ReadSingle(args) })
+        Assert.Equal(-32602, error.Error.Code)
+        Assert.Equal("responseFormat JSON schema exceeds 32 MiB.", error.Message)
+    }
+
+    @Fact
+    public async func ConcurrentEnqueuesShareOneIncreasingOrder() Task {
+        using let fixture = QueueFixture()
+        let ordinals = List[int64]()
+        using let listener = fixture.Events.Listen(record -> ordinals.Add(record.Ordinal))
+        let start = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let send = Single()
+        let tasks = Enumerable.Range(0, 1000).Select(index -> EnqueueAfterAsync(start.Task, fixture.Queue, send, index)).ToArray()
+        start.SetResult(true)
+        let orders = await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(15))
+        let snapshot = await fixture.Queue.SnapshotAsync()
+        Assert.Equal(1000L, snapshot.LastOrder)
+        Assert.Equal(500, snapshot.Items.Length)
+        Assert.Equal(500, snapshot.Immediate.Length)
+        Assert.Equal(Enumerable.Range(1, 1000).Select(index -> int64(index)), orders.Order())
+        Assert.Equal(Enumerable.Range(1, 1000).Select(index -> int64(index)), ordinals)
+        Assert.True(snapshot.Items.Select(work -> work.Item.Order).SequenceEqual(snapshot.Items.Select(work -> work.Item.Order).Order()))
+        Assert.True(snapshot.Immediate.Select(entry -> entry.Order).SequenceEqual(snapshot.Immediate.Select(entry -> entry.Order).Order()))
+    }
+
+    @Fact
+    public async func ChangesEmitOneEphemeralEventAndNoOpsEmitNone() Task {
+        using let fixture = QueueFixture()
+        let records = List[RecordedSessionEvent]()
+        using let listener = fixture.Events.Listen(record -> records.Add(record))
+        let send = Single()
+        let first = await fixture.Queue.EnqueueMessageAsync(send)
+        Assert.Equal(1, records.Count)
+        let memory = await fixture.Queue.EnqueueImmediateAsync(send, ImmediateClass.Memory)
+        Assert.Equal(2, records.Count)
+        let later = await fixture.Queue.EnqueueMessageAsync(Single("\"prepend\":true"))
+        Assert.Equal(3, records.Count)
+        Assert.Equal(2, await fixture.Queue.ClearThroughAsync(memory.Order))
+        Assert.Equal(4, records.Count)
+        Assert.Equal(later.Order, Assert.Single((await fixture.Queue.SnapshotAsync()).Items).Item.Order)
+        Assert.Equal(0, await fixture.Queue.RemoveAsync(first.Order))
+        Assert.Equal(0, await fixture.Queue.ClearThroughAsync(memory.Order))
+        Assert.Equal(4, records.Count)
+        Assert.Equal(1, await fixture.Queue.RemoveAsync(later.Order))
+        Assert.Equal(5, records.Count)
+        Assert.Empty(fixture.Events.Tail(10))
+        for record in records {
+            Assert.Equal("pending_messages.modified", record.Type)
+            Assert.True(record.Ephemeral)
+            Assert.Equal(0, record.Snapshot().Data.GetPropertyCount())
+        }
+    }
+
+    @Fact
+    public async func FifoPrependBatchAndPausesPreserveOneItemPerRun() Task {
+        using let fixture = QueueFixture()
+        let first = await fixture.Queue.EnqueueMessageAsync(Single(), messageId: "assigned")
+        let batch = await fixture.Queue.EnqueueMessagesAsync(SendRequests.ReadBatch(JsonElement.Parse(
+            "{\"sessionId\":\"queue\",\"prepend\":true,\"messages\":[{\"prompt\":\"context\"},{\"prompt\":\"primary\"}]}")))
+        let empty = await fixture.Queue.EnqueueMessagesAsync(SendRequests.ReadBatch(JsonElement.Parse(
+            "{\"sessionId\":\"queue\",\"messages\":[],\"reasoningEffort\":\"max\"}")))
+        Assert.Equal("assigned", first.MessageId)
+        Assert.Equal("primary", batch.Primary!!.Options.Prompt)
+        Assert.Equal("context", Assert.Single(batch.Preceding).Options.Prompt)
+        Assert.True(empty.IsContinuation)
+        Assert.Null(empty.Primary)
+        let _ = await fixture.Queue.SetPauseAsync(QueuePause.ManualCompaction, true)
+        let _ = await fixture.Queue.SetPauseAsync(QueuePause.Budget, true)
+        let _ = await fixture.Queue.SetPauseAsync(QueuePause.ManualCompaction, false)
+        Assert.Null(await fixture.Queue.TryStartFifoItemAsync())
+        let _ = await fixture.Queue.SetPauseAsync(QueuePause.Budget, false)
+        for next in []FifoItem{batch, first, empty} {
+            let work = (await fixture.Queue.TryStartFifoItemAsync())!!
+            Assert.Same(next, work.Item)
+            if next == empty { Assert.Equal(CatalogEffort.Max, work.TurnOptions?.ReasoningEffort) }
+            Assert.Null(await fixture.Queue.TryStartFifoItemAsync())
+            Assert.True(await fixture.Queue.FinishFifoItemAsync(next.Order))
+        }
+        Assert.Null(await fixture.Queue.TryStartFifoItemAsync())
+    }
+
+    @Fact
+    public async func PreRequestLeavesMemoryAndWaitForNextTurnInOrder() Task {
+        using let fixture = QueueFixture()
+        let send = Single()
+        let visible = await fixture.Queue.EnqueueImmediateAsync(send, ImmediateClass.Visible)
+        let memory = await fixture.Queue.EnqueueImmediateAsync(send, ImmediateClass.Memory)
+        let waiting = await fixture.Queue.EnqueueImmediateAsync(send, ImmediateClass.Passive, waitForNextTurn: true)
+        let hidden = await fixture.Queue.EnqueueImmediateAsync(send, ImmediateClass.Hidden)
+        let ready = await fixture.Queue.TakeReadyImmediateAsync()
+        Assert.Equal([]ImmediateEntry{visible, hidden}, ready)
+        Assert.Equal([]ImmediateEntry{memory, waiting}, (await fixture.Queue.SnapshotAsync()).Immediate)
+        Assert.Empty(await fixture.Queue.TakeReadyImmediateAsync())
+        Assert.Equal(5, fixture.Events.TailEphemeral().Length)
+    }
+
+    private async func EnqueueAfterAsync(start Task, queue SessionQueue, request ValidatedSend, index int32) Task[int64] {
+        await start.ConfigureAwait(false)
+        return if index % 2 == 0 { (await queue.EnqueueMessageAsync(request)).Order }
+            else { (await queue.EnqueueImmediateAsync(request, ImmediateClass.Visible)).Order }
+    }
+
+    private func Single(fields string = "") ValidatedSend {
+        let extra = if fields == "" { "" } else { "," + fields }
+        return SendRequests.ReadSingle(JsonElement.Parse("{\"sessionId\":\"queue\",\"prompt\":\"\"$extra}"))
+    }
+
+    private class QueueFixture : IDisposable {
+        internal let Events SessionEventCore
+        internal let Queue SessionQueue
+
+        internal init() {
+            let clock = TimeProvider.System
+            let gate = RecursiveReadWriteLock.CreateSessionLock(clock)
+            Events = SessionEventCore(RegistryKey.Issue("queue"), gate, clock, () -> true)
+            Queue = SessionQueue(Events, gate)
+        }
+
+        public func Dispose() { Events.Dispose() }
+    }
+}

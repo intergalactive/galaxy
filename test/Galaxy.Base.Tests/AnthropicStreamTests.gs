@@ -1,6 +1,7 @@
 package Galaxy.Base.Tests
 
 import Galaxy.Base.Network
+import Galaxy.Base.Strings
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Providers
 import System
@@ -95,11 +96,12 @@ public class AnthropicStreamTests {
         Assert.Empty(result.RunnableTools)
         let failure = Assert.Single(result.ToolFailures)
         Assert.Equal("call_read", failure.ToolCallId)
-        Assert.Equal("The output-token budget ran out while generating the arguments for 'read', so the incomplete arguments were discarded. " +
+        let expected = "The output-token budget ran out while generating the arguments for 'read', so the incomplete arguments were discarded. " +
             "**The tool call did not run, and nothing changed.** " +
             "Do not repeat the identical call, because it would be cut off again. " +
-            "Instead, break the work into several smaller calls, for example by writing an initial portion and adding the remainder through later edits.",
-            Assert.IsType[TextContent](failure.Content).Value)
+            "Instead, break the work into several smaller calls, for example by writing an initial portion and adding the remainder through later edits."
+        Assert.Equal(expected, InterfaceStrings.Format("S18-021", []StringSlot{StringSlot("tool name", "read")}))
+        Assert.Equal(expected, Assert.IsType[TextContent](failure.Content).Value)
         let wire = result.WireResponse
         Assert.Equal("call_read", wire.GetProperty("galaxy_salvaged_tool_input_ids")[0].GetString())
         let original = wire.GetProperty("content")[1]
@@ -169,8 +171,11 @@ public class AnthropicStreamTests {
             Assert.Empty(result.RunnableTools)
             let failure = Assert.IsType[TextContent](Assert.Single(result.ToolFailures).Content).Value
             if raw == "x" {
-                Assert.Equal("Unable to parse tool parameter JSON from model. Please retry your request or adjust your prompt. Error: " +
-                    "'x' is an invalid start of a value. LineNumber: 0 | BytePositionInLine: 0. JSON: x", failure)
+                let error = "'x' is an invalid start of a value. LineNumber: 0 | BytePositionInLine: 0"
+                let expected = "Unable to parse tool parameter JSON from model. Please retry your request or adjust your prompt. Error: " +
+                    error + ". JSON: x"
+                Assert.Equal(expected, InterfaceStrings.Format("SX-013", []StringSlot{StringSlot("parse error", error), StringSlot("raw json", raw)}))
+                Assert.Equal(expected, failure)
             } else {
                 Assert.Contains("**The tool call did not run, and nothing changed.**", failure)
                 Assert.Equal("test", result.WireResponse.GetProperty("content")[0].GetProperty("input").GetProperty("path").GetString())

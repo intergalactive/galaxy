@@ -8,6 +8,7 @@ import System.Text.Json
 internal shared class StartupComparison {
     private const Cold string = "startup.cold_to_connect"
     private const First string = "startup.time_to_first_response"
+    private let DiffMetrics []string = []string{DiffWorkload.Id, DiffWorkload.AllocatedId, DiffWorkload.ColdId}
 
     internal func Record(reportPath string, baselineDir string, output TextWriter) {
         let json = File.ReadAllText(reportPath)
@@ -16,6 +17,7 @@ internal shared class StartupComparison {
         let rid = ReadHeader(root)
         let _ = ReadStats(root, Cold)
         let _ = ReadStats(root, First)
+        let _ = ReadDiff(root)
         let _ = Directory.CreateDirectory(baselineDir)
         let path = Path.Combine(baselineDir, "$rid.json")
         File.WriteAllText(path, json)
@@ -28,10 +30,17 @@ internal shared class StartupComparison {
         let rid = ReadHeader(candidate)
         let cold = ReadStats(candidate, Cold)
         let first = ReadStats(candidate, First)
+        let diff = ReadDiff(candidate)
         output.WriteLine("## SDK stdio startup ($rid)")
         output.WriteLine()
         output.WriteLine("- `$Cold`: p50 ${Ms(cold.P50)}, p95 ${Ms(cold.P95)}")
         output.WriteLine("- `$First`: p50 ${Ms(first.P50)}, p95 ${Ms(first.P95)} (report only)")
+        if let values = diff {
+            for i in 0 ... DiffMetrics.Length {
+                let unit = DiffUnit(DiffMetrics[i])
+                output.WriteLine("- `${DiffMetrics[i]}`: p50 ${Format(values[i].P50, unit)}, p95 ${Format(values[i].P95, unit)}")
+            }
+        }
         output.WriteLine()
 
         let path = Path.Combine(baselineDir, "$rid.json")
@@ -53,6 +62,10 @@ internal shared class StartupComparison {
         }
         let reference = ReadStats(previous, Cold)
         let _ = ReadStats(previous, First)
+        let previousDiff = ReadDiff(previous)
+        if enforce && previousDiff != nil && diff == nil {
+            throw InvalidDataException("Candidate report is missing the measured diff benchmark.")
+        }
         for field in []string{"form", "warmup"} {
             if previous.GetProperty(field).GetRawText() != candidate.GetProperty(field).GetRawText() {
                 let message = "The startup baseline and candidate differ in '$field'."
@@ -78,19 +91,30 @@ internal shared class StartupComparison {
         if setup.GetProperty("schemaVersion").GetInt32() != 1 {
             throw InvalidDataException("Unsupported startup tolerances version.")
         }
-        let limits = setup.GetProperty(Cold).GetProperty(OsOf(rid))
+        let os = OsOf(rid)
+        let limits = setup.GetProperty(Cold).GetProperty(os)
         let commit = previous.GetProperty("commit").GetString()
         output.WriteLine("Baseline commit: `$commit`")
         output.WriteLine()
-        let p50 = Check("p50", reference.P50, cold.P50, ReadValue(limits, "p50Percent"), output)
         let tail = candidateCount < baselineCount ? "p95 (low confidence: fewer candidate samples make the tail estimate noisy)" : "p95"
-        let p95 = Check(tail, reference.P95, cold.P95, ReadValue(limits, "p95Percent"), output)
+        var regressed = CheckMetric(Cold, "ms", reference, cold, limits, tail, output)
+        if let measured = diff {
+            let diffLimits = setup.GetProperty(DiffWorkload.Id).GetProperty(os)
+            if let prior = previousDiff {
+                for i in 0 ... DiffMetrics.Length {
+                    let metric = DiffMetrics[i]
+                    regressed = CheckMetric(metric, DiffUnit(metric), prior[i], measured[i], diffLimits, tail, output) || regressed
+                }
+            } else {
+                output.WriteLine("No recorded diff baseline for $rid; diff is report only.")
+            }
+        }
         output.WriteLine()
-        if p50 || p95 {
+        if regressed {
             output.WriteLine(enforce ? "REGRESSION (enforced)." : "REGRESSION (report only).")
             return enforce ? 1 : 0
         }
-        output.WriteLine("PASS: cold startup is within tolerance.")
+        output.WriteLine("PASS: compared metrics are within tolerance.")
         return 0
     }
 
@@ -116,10 +140,25 @@ internal shared class StartupComparison {
         throw InvalidDataException("Unsupported startup benchmark RID '$rid'.")
     }
 
-    private func ReadStats(root JsonElement, metric string) SamplePercentiles {
-        let value = root.GetProperty("metrics").GetProperty(metric)
-        if value.GetProperty("status").GetString() != "ok" || value.GetProperty("unit").GetString() != "ms" {
-            throw InvalidDataException("Expected measured milliseconds for '$metric'.")
+    private func ReadDiff(root JsonElement) []?SamplePercentiles {
+        if !root.TryGetProperty("hotPath", out let paths) ||
+           (!paths.TryGetProperty(DiffWorkload.AllocatedId, out _) && !paths.TryGetProperty(DiffWorkload.ColdId, out _)) {
+            return nil
+        }
+        let values = [DiffMetrics.Length]SamplePercentiles
+        for i in 0 ... DiffMetrics.Length {
+            let metric = DiffMetrics[i]
+            values[i] = ReadStats(root, metric, "hotPath", DiffUnit(metric))
+        }
+        return values
+    }
+
+    private func DiffUnit(metric string) string -> metric == DiffWorkload.AllocatedId ? "bytes" : "ms"
+
+    private func ReadStats(root JsonElement, metric string, group string = "metrics", unit string = "ms") SamplePercentiles {
+        let value = root.GetProperty(group).GetProperty(metric)
+        if value.GetProperty("status").GetString() != "ok" || value.GetProperty("unit").GetString() != unit {
+            throw InvalidDataException("Expected measured $unit for '$metric'.")
         }
         let count = root.GetProperty("n").GetInt32()
         if !value.TryGetProperty("samples", out let samples) ||
@@ -150,13 +189,22 @@ internal shared class StartupComparison {
         return number
     }
 
-    private func Check(name string, baseline float64, current float64, percent float64, output TextWriter) bool {
+    private func CheckMetric(metric string, unit string, baseline SamplePercentiles, current SamplePercentiles,
+                             limits JsonElement, tail string, output TextWriter) bool {
+        let p50 = Check("$metric p50", unit, baseline.P50, current.P50, ReadValue(limits, "p50Percent"), output)
+        let p95 = Check("$metric $tail", unit, baseline.P95, current.P95, ReadValue(limits, "p95Percent"), output)
+        return p50 || p95
+    }
+
+    private func Check(name string, unit string, baseline float64, current float64, percent float64, output TextWriter) bool {
         let limit = baseline + baseline * (percent / 100.0)
         let regression = current > limit
         let result = regression ? "REGRESSION" : "ok"
-        output.WriteLine("- $name: ${Ms(current)} vs ${Ms(baseline)} baseline; limit ${Ms(limit)} (+$percent%): $result")
+        output.WriteLine("- $name: ${Format(current, unit)} vs ${Format(baseline, unit)} baseline; limit ${Format(limit, unit)} (+$percent%): $result")
         return regression
     }
 
-    private func Ms(value float64) string -> value.ToString("F3", CultureInfo.InvariantCulture) + " ms"
+    private func Ms(value float64) string -> Format(value, "ms")
+
+    private func Format(value float64, unit string) string -> value.ToString("F3", CultureInfo.InvariantCulture) + " " + unit
 }

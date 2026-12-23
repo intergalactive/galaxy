@@ -6,16 +6,34 @@ import System.Text
 
 // Forward-only epsilon transitions and consuming loops avoid recursive matching and backtracking.
 internal class GlobProgram {
-    private enum Op { Literal, Any, Set, Star, DeepStar, Directories, Fork, Jump }
+    private enum Op { Literal, Any, Set, Star, DeepStar, Directories, OptionalDirectories, Fork, Jump }
     private data class Step(Kind Op, Value char = '\0', Target int32 = 0, Characters CharacterSet? = nil)
     private class Branch(start int32) {
         internal var Fork int32 = start
         internal let Exits List[int32] = List[int32]()
     }
 
+    private class Frontier {
+        private let seen HashSet[int32] = HashSet[int32]()
+        internal let States List[int32] = List[int32]()
+
+        internal func Add(index int32, boundary bool) {
+            let state = index * 2 + (boundary ? 1 : 0)
+            if seen.Add(state) { States.Add(state) }
+        }
+
+        internal func Clear() {
+            // Recycle only occupied entries, even if an earlier frontier grew much larger.
+            for state in States { let _ = seen.Remove(state) }
+            States.Clear()
+        }
+    }
+
+    private const WorkBudget int32 = 1_000_000
     private let steps []Step
     private let fold bool
     private let fixedWidth bool
+    private let minimumWidth int32
 
     private init(steps []Step, fold bool) {
         this.steps = steps
@@ -28,10 +46,13 @@ internal class GlobProgram {
             }
         }
         fixedWidth = linear
+        minimumWidth = linear ? steps.Length : MinimumWidth(steps)
     }
 
-    internal func Matches(path ReadOnlySpan[char]) bool {
+    // Null represents an undecided match; callers must not invert it or skip to a lower-priority rule.
+    internal func Matches(path ReadOnlySpan[char], workBudget int32 = WorkBudget) bool? {
         let end = steps.Length
+        if path.Length < minimumWidth { return false }
         if fixedWidth {
             if path.Length != end { return false }
             for var index = 0; index < end; index++ {
@@ -40,53 +61,83 @@ internal class GlobProgram {
             }
             return true
         }
-        var current = [end + 1]bool
-        var next = [end + 1]bool
-        current[0] = true
+        var current = Frontier()
+        var next = Frontier()
+        var remaining = workBudget
+        current.Add(0, true)
         for var offset = 0; offset <= path.Length; offset++ {
             let hasChar = offset < path.Length
             let raw = hasChar ? path[offset] : '\0'
             let ch = fold ? Lower(raw) : raw
-            var consumed = false
-            for var index = 0; index < end; index++ {
-                if !current[index] { continue }
+            for var slot = 0; slot < current.States.Count; slot++ {
+                if remaining <= 0 { return nil }
+                remaining--
+                let state = current.States[slot]
+                let index = state / 2
+                let boundary = state % 2 != 0
+                if index == end {
+                    if !hasChar { return true }
+                    continue
+                }
                 let step = steps[index]
                 switch step.Kind {
                     case Op.Fork {
-                        current[step.Target] = true
-                        current[index + 1] = true
+                        current.Add(step.Target, boundary)
+                        current.Add(index + 1, boundary)
                     }
-                    case Op.Jump { current[step.Target] = true }
+                    case Op.Jump { current.Add(step.Target, boundary) }
+                    case Op.OptionalDirectories {
+                        // The boundary belongs to this branch's previous token, not to the
+                        // character before the stars in the source or the matched text.
+                        if boundary { current.Add(index + 2, true) }
+                        current.Add(index + 1, false)
+                    }
                     case Op.Star, Op.DeepStar {
-                        current[index + 1] = true
+                        current.Add(index + 1, false)
                         if hasChar && (step.Kind == Op.DeepStar || ch != '/') {
-                            next[index] = true
-                            consumed = true
+                            next.Add(index, false)
                         }
                     }
                     case Op.Directories {
                         if hasChar {
-                            next[index] = true
-                            if ch == '/' { next[index + 1] = true }
-                            consumed = true
+                            next.Add(index, false)
+                            if ch == '/' { next.Add(index + 1, true) }
                         }
                     }
                     default {
                         if hasChar && Consumes(step, ch) {
-                            next[index + 1] = true
-                            consumed = true
+                            next.Add(index + 1, step.Kind == Op.Literal && step.Value == '/')
                         }
                     }
                 }
             }
-            if !hasChar { return current[end] }
-            if !consumed { return false }
+            if next.States.Count == 0 { return false }
             let previous = current
             current = next
             next = previous
-            Array.Clear(next)
+            next.Clear()
         }
         return false
+    }
+
+    private func MinimumWidth(code []Step) int32 {
+        let widths = [code.Length + 1](int32, int32)
+        // The loop edges can only add characters, so shortest paths use forward edges.
+        for var index = code.Length - 1; index >= 0; index-- {
+            let step = code[index]
+            let (atBoundary, midSegment) = widths[index + 1]
+            widths[index] = switch step.Kind {
+                case Op.Fork: (Math.Min(atBoundary, widths[step.Target].Item1),
+                               Math.Min(midSegment, widths[step.Target].Item2))
+                case Op.Jump: widths[step.Target]
+                case Op.OptionalDirectories: (Math.Min(widths[index + 2].Item1, midSegment), midSegment)
+                case Op.Star, Op.DeepStar: (midSegment, midSegment)
+                case Op.Directories: (1 + atBoundary, 1 + atBoundary)
+                default: step.Kind == Op.Literal && step.Value == '/' ?
+                    (1 + atBoundary, 1 + atBoundary) : (1 + midSegment, 1 + midSegment)
+            }
+        }
+        return widths[0].Item1
     }
 
     private func Consumes(step Step, ch char) bool {
@@ -112,15 +163,14 @@ internal class GlobProgram {
                     case '*' {
                         let start = index - 1
                         while index < pattern.Length && pattern[index] == '*' { index++ }
-                        let left = start == 0 || pattern[start - 1] == '/' ||
-                            (!git && branches.Count != 0 && (pattern[start - 1] == '{' || pattern[start - 1] == ','))
+                        let left = start == 0 || pattern[start - 1] == '/'
                         let slash = index < pattern.Length && pattern[index] == '/'
                         let right = index == pattern.Length || slash ||
                             (index + 1 < pattern.Length && pattern[index] == '\\' && pattern[index + 1] == '/')
                         let deep = index - start >= 2 && (!git || (left && right))
-                        if deep && left && slash {
+                        if deep && slash {
                             index++
-                            code.Add(Step(Op.Fork, Target: code.Count + 2))
+                            code.Add(git ? Step(Op.Fork, Target: code.Count + 2) : Step(Op.OptionalDirectories))
                             code.Add(Step(Op.Directories))
                         } else {
                             code.Add(Step(deep ? Op.DeepStar : Op.Star))

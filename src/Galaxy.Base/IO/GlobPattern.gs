@@ -3,10 +3,10 @@ package Galaxy.Base.IO
 import System
 import System.Diagnostics
 
-// Paths, not patterns, use backslash as an alternative separator.
+// Only paths explicitly identified as Windows spellings use backslash as a separator.
 public shared class GlobPath {
-    public func Normalize(path string) string {
-        let normalized = path.Replace('\\', '/')
+    public func Normalize(path string, windowsSeparators bool = false) string {
+        let normalized = windowsSeparators ? path.Replace('\\', '/') : path
         return normalized.StartsWith("./", StringComparison.Ordinal) ? normalized.Substring(2) : normalized
     }
 }
@@ -22,13 +22,15 @@ public class GlobPattern {
     }
 
     // A negated pattern inverts the combined path/basename result, but never an invalid pattern.
-    public func IsMatch(path string) bool {
+    public func IsMatch(path string, windowsSeparators bool = false) bool {
         if let compiled = program {
-            let normalized = GlobPath.Normalize(path)
+            let normalized = GlobPath.Normalize(path, windowsSeparators)
+            let full = compiled.Matches(normalized.AsSpan())
+            if full == true { return !IsNegated }
             let slash = normalized.LastIndexOf('/')
-            let matched = compiled.Matches(normalized.AsSpan()) ||
-                (slash >= 0 && compiled.Matches(normalized.AsSpan(slash + 1)))
-            return matched != IsNegated
+            let basename = slash < 0 ? false : compiled.Matches(normalized.AsSpan(slash + 1))
+            if basename == true { return !IsNegated }
+            return full == false && basename == false && IsNegated
         }
         return false
     }

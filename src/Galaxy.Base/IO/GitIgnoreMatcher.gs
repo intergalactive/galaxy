@@ -4,7 +4,7 @@ import System
 import System.Collections.Generic
 import System.Text
 
-// Directory is repository-relative (empty for the repository root).
+// Directory is canonical and repository-relative (empty for the repository root).
 public data class GitIgnoreFile(Directory string, Contents string)
 
 // Matches supplied repository rules only. The caller owns discovery, tracked-file
@@ -29,8 +29,8 @@ public class GitIgnoreMatcher {
         }
     }
 
-    public func IsIgnored(path string, isDirectory bool = false) bool {
-        let relative = GlobPath.Normalize(path)
+    public func IsIgnored(path string, isDirectory bool = false, windowsSeparators bool = false) bool {
+        let relative = GlobPath.Normalize(path, windowsSeparators)
         if relative.Length == 0 || relative == "/" { return false }
         let units = GlobProgram.Utf8Units(relative)
         let active = List[Scope]()
@@ -46,7 +46,8 @@ public class GitIgnoreMatcher {
             let unitEnd = units == relative ? end : (slash < 0 ? units.Length : units.IndexOf('/', unitStart))
             // An explicit trailing slash also lets rules such as dir/** match dir/.
             let directory = slash >= 0 || isDirectory || start == relative.Length
-            if IsExcluded(active, units.AsSpan(0, unitEnd), unitStart, directory) { return true }
+            let excluded = IsExcluded(active, units.AsSpan(0, unitEnd), unitStart, directory)
+            if excluded != false { return excluded == true }
             if slash < 0 { return false }
             if layers.TryGetValue(ScopeKey(relative.Substring(0, slash)), out let rules) {
                 active.Add(Scope(unitEnd + 1, rules))
@@ -57,15 +58,14 @@ public class GitIgnoreMatcher {
     }
 
     private func IsExcluded(active List[Scope], path ReadOnlySpan[char], basename int32,
-                                   directory bool) bool {
+                                   directory bool) bool? {
         for var layer = active.Count - 1; layer >= 0; layer-- {
             let current = active[layer]
             for var index = current.Rules.Count - 1; index >= 0; index-- {
                 let rule = current.Rules[index]
-                if (!rule.DirectoryOnly || directory) && rule.Pattern.Matches(
-                    path.Slice(rule.Basename ? basename : current.Offset)) {
-                    return !rule.Include
-                }
+                if rule.DirectoryOnly && !directory { continue }
+                let matched = rule.Pattern.Matches(path.Slice(rule.Basename ? basename : current.Offset))
+                if matched != false { return matched == true ? !rule.Include : nil }
             }
         }
         return false

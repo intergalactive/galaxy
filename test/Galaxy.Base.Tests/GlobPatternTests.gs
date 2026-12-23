@@ -18,13 +18,20 @@ public class GlobPatternTests {
         let cases = [](string, string, bool){
             ("src/*.ts", "src/a/b.ts", false),
             ("src/*.ts", "src/a.ts", true),
-            ("src/*.ts", "src\\a.ts", true),
+            ("src/*.ts", "src\\a.ts", false),
+            ("src\\\\a.ts", "src\\a.ts", true),
             ("**/*.ts", "root.ts", true),
             ("**/*.ts", "src/a/b.ts", true),
             ("**/*.ts", "src/a/b.TS", false),
             ("src/**/b.ts", "src/b.ts", true),
             ("src/**/b.ts", "src/a/b.ts", true),
             ("src/**/b.ts", "src/ab.ts", false),
+            ("{src/,lib/}**/*.ts", "src/main.ts", true),
+            ("{src/,lib/}**/*.ts", "lib/nested/main.ts", true),
+            ("{src/,pre}**/foo", "src/foo", true),
+            ("{src/,pre}**/foo", "prefoo", false),
+            ("{pre\\,**/foo,other}", "pre,foo", false),
+            ("{pre\\,**/foo,other}", "pre,/foo", true),
             ("pre**post", "pre/a/post", true),
             ("x", "nested/x", true),
             ("!!x", "nested/x", true),
@@ -42,6 +49,7 @@ public class GlobPatternTests {
             ("src/[!a-c]?.ts", "src/b1.ts", false),
             ("src/?.ts", "src/.ts", false)
         }
+        Assert.True(GlobPattern.Compile("src/*.ts").IsMatch(".\\src\\a.ts", windowsSeparators: true))
         for (pattern, path, expected) in cases {
             let compiled = GlobPattern.Compile(pattern)
             Assert.True(compiled.IsValid, pattern)
@@ -56,6 +64,19 @@ public class GlobPatternTests {
             Assert.False(malformed.IsMatch(pattern))
             Assert.Equal(count + 1, warnings.Count)
         }
+    }
+
+    @Fact
+    public func ImpossibleWidthsAvoidWorkAndAmbiguousMatchesHaveABudget() {
+        let compiled = GlobPattern.Compile("**/" + String.Empty.PadLeft(8192, 'a') + ".json")
+        Assert.False(compiled.IsMatch("tiny.json"))
+        let before = GC.GetAllocatedBytesForCurrentThread()
+        for _ in 0 ... 256 { Assert.False(compiled.IsMatch("tiny.json")) }
+        Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 128 * 1024)
+
+        let ambiguous = GlobProgram.Compile("src/**/{a*,b*}/end", false)!!
+        Assert.Null(ambiguous.Matches("src/dir/a1/end".AsSpan(), workBudget: 8))
+        Assert.True(ambiguous.Matches("src/dir/a1/end".AsSpan()) == true)
     }
 
     @SkippableFact
@@ -74,7 +95,7 @@ public class GlobPatternTests {
             "!from-info\r\nwalk/**/secret\r\nonce/*/secret\r\ntrailing/**\r\n" +
             "**/cache/x\r\n\\#hash\r\n\\!bang\r\n!!literal\r\n" +
             "spaces   \r\nescaped\\ \r\nbrace{a,b}\r\nposix[[:digit:]]\r\n" +
-            "u?\r\ntwo??\r\nchild-only/\r\nopened/*\r\n!opened/sub/\r\n!malformed[\r\n"
+            "u?\r\ntwo??\r\nchild-only/\r\nopened/*\r\n!opened/sub/\r\n!malformed[\r\n/a/b\r\n"
         let nested = "!keep.tmp\nignore.tmp\n/only\nlocal/file\n!x\n"
         let deeper = "*.tmp\n!keep.tmp\n"
         let exclude = "info-only\nfrom-info\n"
@@ -93,11 +114,12 @@ public class GlobPatternTests {
         File.WriteAllText(work.ChildPath("nest/dir"), "")
 
         let warnings = List[string]()
-        let matcher = GitIgnoreMatcher([]GitIgnoreFile{
-            GitIgnoreFile("dir", "!keep.tmp\n"), GitIgnoreFile("nest\\deep", deeper),
+        let files = List[GitIgnoreFile]([]GitIgnoreFile{
+            GitIgnoreFile("dir", "!keep.tmp\n"),
+            GitIgnoreFile(GlobPath.Normalize("nest\\deep", windowsSeparators: true), deeper),
             GitIgnoreFile("nest", nested), GitIgnoreFile("", root)
-        }, exclude, warn: warnings.Add)
-        let paths = []string{
+        })
+        let paths = List[string]([]string{
             "loose.tmp", "loose.TMP", "dir/", "dir/keep.tmp", "nest/dir", "x", "nest/x",
             "only", "nest/only", "nest/deep/only", "nest/local/file", "outside/local/file",
             "nest/keep.tmp", "nest/ignore.tmp", "nest/deep/keep.tmp", "nest/deep/other.tmp",
@@ -105,21 +127,33 @@ public class GlobPatternTests {
             "once/a/secret", "once/a/b/secret", "trailing", "trailing/", "trailing/a", "cache/x", "a/cache/x",
             "#hash", "!bang", "!literal", "spaces", "escaped ", "bracea", "brace{a,b}",
             "posix4", "posixx", "ué", "twoé", "é/nested/x", "nest/child-only/file", "child-only",
-            "opened/sub/keep", "opened/other/keep", "malformed["
+            "opened/sub/keep", "opened/other/keep", "malformed[", "a/b"
+        })
+        if !OperatingSystem.IsWindows() {
+            let _ = Directory.CreateDirectory(work.ChildPath("scope\\name"))
+            File.WriteAllText(work.ChildPath("a\\b"), "")
+            File.WriteAllText(work.ChildPath("scope\\name/.gitignore"), "/private\n")
+            files.Add(GitIgnoreFile("scope\\name", "/private\n"))
+            paths.AddRange([]string{"a\\b", "scope\\name/private", "scope/name/private"})
         }
-        let start = GitStart(work, []string{"-c", "core.ignoreCase=false", "check-ignore", "--stdin",
-                             "-v", "--non-matching", "-z"})
+        let matcher = GitIgnoreMatcher(files, exclude, warn: warnings.Add)
+        let emptyExcludes = work.ChildPath("unused-global-excludes")
+        let start = GitStart(work, []string{"-c", "core.ignoreCase=false", "-c", "core.excludesFile=$emptyExcludes",
+                             "check-ignore", "--stdin", "-v", "--non-matching", "-z"})
         let output = await RunGitAsync(start, string.Join("\0", paths) + "\0", token, 0)
         let records = output.Split('\0')
-        Assert.Equal(paths.Length * 4 + 1, records.Length)
-        for var index = 0; index < paths.Length; index++ {
+        Assert.Equal(paths.Count * 4 + 1, records.Length)
+        for var index = 0; index < paths.Count; index++ {
             let path = paths[index]
             let pattern = records[index * 4 + 2]
             Assert.Equal(path, records[index * 4 + 3])
             let expected = pattern.Length != 0 && !pattern.StartsWith('!')
             let directory = Directory.Exists(work.ChildPath(path))
             Assert.True(expected == matcher.IsIgnored(path, directory), "Git rule '$pattern' for '$path'")
-            Assert.True(expected == matcher.IsIgnored(path.Replace('/', '\\'), directory), "Windows spelling of '$path'")
+            if !path.Contains('\\') {
+                Assert.True(expected == matcher.IsIgnored(path.Replace('/', '\\'), directory, windowsSeparators: true),
+                    "Windows spelling of '$path'")
+            }
         }
         Assert.Single(warnings)
     }

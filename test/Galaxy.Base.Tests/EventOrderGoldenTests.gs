@@ -59,6 +59,22 @@ public class EventOrderGoldenTests {
     }
 
     @Fact
+    public func RenumbersSharedInteractionIdsAcrossMessageTypesWithoutLosingTheirLinks() {
+        let captured = "[" +
+            "{\"type\":\"session.run_started\",\"data\":{\"interactionId\":\"original\"}}," +
+            "{\"type\":\"user.message\",\"data\":{\"interactionId\":\"original\"}}," +
+            "{\"type\":\"system.message\",\"data\":{\"interactionId\":\"original\"}}," +
+            "{\"type\":\"assistant.turn_start\",\"data\":{\"interactionId\":\"original\"}}," +
+            "{\"type\":\"assistant.message\",\"data\":{\"interactionId\":\"original\"}}]"
+        let expected = JsonElement.Parse(captured)
+        let renamed = captured.Replace("original", "renamed")
+        EventOrderGolden.Matches("renamed interaction", expected, Events(renamed))
+        Assert.Throws[InvalidDataException](() -> EventOrderGolden.Matches("broken interaction link", expected,
+            Events(renamed.Replace("\"assistant.message\",\"data\":{\"interactionId\":\"renamed\"",
+                "\"assistant.message\",\"data\":{\"interactionId\":\"unrelated\""))))
+    }
+
+    @Fact
     public func UnknownEventPayloadIdsRemainSignificant() {
         let expected = JsonElement.Parse("[{\"type\":\"custom.record\",\"id\":\"envelope-a\",\"data\":{\"id\":\"payload-a\"}}]")
         let actual = Events("[{\"type\":\"custom.record\",\"id\":\"envelope-b\",\"data\":{\"id\":\"payload-b\"}}]")

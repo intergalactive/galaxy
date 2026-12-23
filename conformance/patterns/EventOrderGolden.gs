@@ -262,6 +262,11 @@ public shared class EventOrderGolden {
     }
 
     private func IsCorrelationField(tag string, name string) bool {
+        // Only schema-defined interaction IDs are links, not arbitrary event data.
+        if name == "interactionId" {
+            return tag is "assistant.message" or "user.message" or "system.message" or
+                "assistant.turn_start" or "session.run_started"
+        }
         return switch tag {
             case "assistant.message": name == "messageId" || name == "originatingMessageId" ||
                 name == "apiCallId" || name == "turnId" || name == "requestId"
@@ -271,11 +276,10 @@ public shared class EventOrderGolden {
             case "assistant.message_start", "session.remote_send": name == "messageId"
             case "assistant.message_delta": name == "messageId" || name == "parentToolCallId"
             case "user.message": name == "messageId" || name == "turnId"
-            case "assistant.turn_start": name == "turnId" || name == "interactionId"
-            case "assistant.turn_retry", "assistant.model_routed", "model.call_finished": name == "turnId"
+            case "assistant.turn_start", "assistant.turn_retry", "assistant.model_routed", "model.call_finished":
+                name == "turnId"
             case "assistant.turn_end", "model.call_start": name == "turnId" || name == "parentToolCallId"
-            case "session.warning", "session.run_ended": name == "originatingMessageId"
-            case "session.run_started": name == "originatingMessageId" || name == "interactionId"
+            case "session.warning", "session.run_started", "session.run_ended": name == "originatingMessageId"
             case "session.error": name == "originatingMessageId" || name == "providerCallId"
             case "session.start":
                 name == "sessionId" || name == "runtimeInstanceId" || name == "detachedFromSpawningParentSessionId"

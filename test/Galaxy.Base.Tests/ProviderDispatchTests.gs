@@ -27,7 +27,7 @@ public class ProviderDispatchTests {
         using let directory = TestTempDirectory()
         let recording = directory.ChildPath("recording.json")
         File.WriteAllText(recording, "{}")
-        let (launch, error, _) = LaunchArguments.Parse([]string{"--data-dir", directory.Path, "--replay", recording})
+        let (launch, error, _) = LaunchArguments.Parse([]string{"--data-dir", WrapperArgumentTests.PrivateDataDirectory(directory), "--replay", recording})
         Assert.Null(error)
         let handler = CaptureHandler()
         using let fetch = EngineFetch(launch!!, TimeProvider.System, _ -> nil, _ -> {},

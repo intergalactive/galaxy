@@ -51,8 +51,8 @@ relative to the directory that declares them.
 Using Git as the runtime matcher would require subprocesses and a repository
 for every consumer. Translating both languages to unrestricted backtracking
 regular expressions could make repeated matching expensive on hostile inputs.
-Instead, the test suite uses Git as an oracle in a single batched comparison
-with user-level excludes disabled.
+Instead, the test suite uses Git as an oracle in one batched comparison per
+`core.ignoreCase` setting, with user-level excludes disabled.
 
 ## Consequences
 

@@ -116,9 +116,12 @@ public class GlobPatternTests {
             "!from-info\r\nwalk/**/secret\r\nonce/*/secret\r\ntrailing/**\r\n" +
             "**/cache/x\r\n\\#hash\r\n\\!bang\r\n!!literal\r\n" +
             "spaces   \r\nescaped\\ \r\nbrace{a,b}\r\nposix[[:digit:]]\r\n" +
-            "u?\r\ntwo??\r\nchild-only/\r\nopened/*\r\n!opened/sub/\r\n!malformed[\r\n/a/b\r\n"
+            "u?\r\ntwo??\r\nchild-only/\r\nopened/*\r\n!opened/sub/\r\n!malformed[\r\n/a/b\r\n" +
+            "/RoOt-MiXeD\r\n*.LoG\r\n/CaSe/**/FiLe\r\n"
         let nested = "!keep.tmp\nignore.tmp\n/only\nlocal/file\n!x\n"
         let deeper = "*.tmp\n!keep.tmp\n"
+        let mixedScope = "MiX/Inner"
+        let mixedRules = "/SeCrEt?.DaT\n!/SeCrEt2.DaT\n"
         let exclude = "info-only\nfrom-info\n"
         let _ = Directory.CreateDirectory(work.ChildPath(".git/info"))
         let _ = Directory.CreateDirectory(work.ChildPath("nest/deep"))
@@ -127,14 +130,15 @@ public class GlobPatternTests {
         let _ = Directory.CreateDirectory(work.ChildPath("opened/sub"))
         let _ = Directory.CreateDirectory(work.ChildPath("opened/other"))
         let _ = Directory.CreateDirectory(work.ChildPath("trailing"))
+        let _ = Directory.CreateDirectory(work.ChildPath(mixedScope))
         File.WriteAllText(work.ChildPath(".git/info/exclude"), exclude)
         File.WriteAllText(work.ChildPath(".gitignore"), root)
         File.WriteAllText(work.ChildPath("nest/.gitignore"), nested)
         File.WriteAllText(work.ChildPath("nest/deep/.gitignore"), deeper)
         File.WriteAllText(work.ChildPath("dir/.gitignore"), "!keep.tmp\n")
         File.WriteAllText(work.ChildPath("nest/dir"), "")
+        File.WriteAllText(work.ChildPath("$mixedScope/.gitignore"), mixedRules)
 
-        let warnings = List[string]()
         let files = List[GitIgnoreFile]([]GitIgnoreFile{
             GitIgnoreFile("dir", "!keep.tmp\n"),
             GitIgnoreFile(GlobPath.Normalize("nest\\deep", windowsSeparators: true), deeper),
@@ -148,7 +152,9 @@ public class GlobPatternTests {
             "once/a/secret", "once/a/b/secret", "trailing", "trailing/", "trailing/a", "cache/x", "a/cache/x",
             "#hash", "!bang", "!literal", "spaces", "escaped ", "bracea", "brace{a,b}",
             "posix4", "posixx", "ué", "twoé", "é/nested/x", "nest/child-only/file", "child-only",
-            "opened/sub/keep", "opened/other/keep", "malformed[", "a/b"
+            "opened/sub/keep", "opened/other/keep", "malformed[", "a/b",
+            "root-mixed", "RoOt-MiXeD", "Example.log", "cAsE/child/FILE",
+            "$mixedScope/SeCrEt1.DaT", "$mixedScope/secret1.dat", "$mixedScope/SECRET2.DAT"
         })
         if !OperatingSystem.IsWindows() {
             let _ = Directory.CreateDirectory(work.ChildPath("scope\\name"))
@@ -157,26 +163,37 @@ public class GlobPatternTests {
             files.Add(GitIgnoreFile("scope\\name", "/private\n"))
             paths.AddRange([]string{"a\\b", "scope\\name/private", "scope/name/private"})
         }
-        let matcher = GitIgnoreMatcher(files, exclude, warn: warnings.Add)
         let emptyExcludes = work.ChildPath("unused-global-excludes")
-        let start = GitStart(work, []string{"-c", "core.ignoreCase=false", "-c", "core.excludesFile=$emptyExcludes",
-                             "check-ignore", "--stdin", "-v", "--non-matching", "-z"})
-        let output = await RunGitAsync(start, string.Join("\0", paths) + "\0", token, 0)
-        let records = output.Split('\0')
-        Assert.Equal(paths.Count * 4 + 1, records.Length)
-        for var index = 0; index < paths.Count; index++ {
-            let path = paths[index]
-            let pattern = records[index * 4 + 2]
-            Assert.Equal(path, records[index * 4 + 3])
-            let expected = pattern.Length != 0 && !pattern.StartsWith('!')
-            let directory = Directory.Exists(work.ChildPath(path))
-            Assert.True(expected == matcher.IsIgnored(path, directory), "Git rule '$pattern' for '$path'")
-            if !path.Contains('\\') {
-                Assert.True(expected == matcher.IsIgnored(path.Replace('/', '\\'), directory, windowsSeparators: true),
-                    "Windows spelling of '$path'")
+        let input = string.Join("\0", paths) + "\0"
+        let scopeIndex = files.Count
+        files.Add(GitIgnoreFile(mixedScope, mixedRules))
+        for ignoreCase in []bool{false, true} {
+            let mode = ignoreCase ? "true" : "false"
+            // Send Git the on-disk spelling on every filesystem, but exercise the
+            // matcher's folded scope lookup with a differently cased key.
+            if ignoreCase { files[scopeIndex] = GitIgnoreFile("mIx/iNNER", mixedRules) }
+            let warnings = List[string]()
+            let matcher = GitIgnoreMatcher(files, exclude, ignoreCase: ignoreCase, warn: warnings.Add)
+            let start = GitStart(work, []string{"-c", "core.ignoreCase=$mode", "-c", "core.excludesFile=$emptyExcludes",
+                                 "check-ignore", "--stdin", "-v", "--non-matching", "-z"})
+            let output = await RunGitAsync(start, input, token, 0)
+            let records = output.Split('\0')
+            Assert.Equal(paths.Count * 4 + 1, records.Length)
+            for var index = 0; index < paths.Count; index++ {
+                let path = paths[index]
+                let pattern = records[index * 4 + 2]
+                Assert.Equal(path, records[index * 4 + 3])
+                let expected = pattern.Length != 0 && !pattern.StartsWith('!')
+                let directory = Directory.Exists(work.ChildPath(path))
+                Assert.True(expected == matcher.IsIgnored(path, directory),
+                    "core.ignoreCase=$mode: Git rule '$pattern' for '$path'")
+                if !path.Contains('\\') {
+                    Assert.True(expected == matcher.IsIgnored(path.Replace('/', '\\'), directory, windowsSeparators: true),
+                        "core.ignoreCase=$mode: Windows spelling of '$path'")
+                }
             }
+            Assert.Single(warnings)
         }
-        Assert.Single(warnings)
     }
 
     private func GitStart(work TestTempDirectory, args []string) ProcessStartInfo {

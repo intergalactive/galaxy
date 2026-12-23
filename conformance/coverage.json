@@ -1,4 +1,11 @@
 {
+  "01-U001@P03": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateRejectsInvalidOptionsWithoutBuilding"
+  ],
+  "01-U025@P03": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateAdoptsLiveDescriptorAndRecordsOneRootStart",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.FailedCreateReleasesAliasedWriterBeforeJoiningRetirement"
+  ],
   "02-U041": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsStayOutOfLogsEventsAndSettings",
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.SessionsOwnTheirCredentialsAndTurnsReleaseClients"
@@ -61,6 +68,11 @@
   "04a-U009": [
     "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.ConstructingRoutesStayHiddenAndFailuresRollBack",
     "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.LifecycleTransitionTable"
+  ],
+  "04a-U011": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateAdoptsLiveDescriptorAndRecordsOneRootStart",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateRejectsInvalidOptionsWithoutBuilding",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.FailedCreateReleasesAliasedWriterBeforeJoiningRetirement"
   ],
   "05a-U007": [
     "xunit:Galaxy.Base.Tests.LaunchAndFeatureFlagTests.BlankCliRetryStatusesLeaveTheSettingInEffect",

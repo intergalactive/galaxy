@@ -113,6 +113,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0098](0098-live-session-state-and-lifecycle.md) | Live session state and lifecycle | Accepted | 2026-12-22 |
 | [0100](0100-tool-results-and-permission-gate.md) | Tool results and the permission gate | Accepted | 2026-12-22 |
 | [0105](0105-unified-diff.md) | Unified diff | Accepted | 2026-12-23 |
+| [0110](0110-kernel-session-construction.md) | Session construction in the kernel | Accepted | 2026-12-23 |
 
 ## Template
 

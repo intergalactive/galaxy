@@ -77,6 +77,8 @@ method Public Galaxy.Runtime.Core.IFeatureHook::get_FeatureId():String
 method Public Galaxy.Runtime.Core.IHostProtocolEngine::CreateSessionHost():Galaxy.Runtime.Core.SessionHost
 method Public Galaxy.Runtime.Core.INativeHandlerRegistrar::RegisterNativeHandlers(Galaxy.Runtime.Core.NativeHandlerRegistry):Void
 method Public Galaxy.Runtime.Core.IRepositorySettingsReader::ReadSettings(String, Int32):[System.Runtime]System.Nullable`1<[System.Runtime]System.ReadOnlyMemory`1<Byte>>
+method Public Galaxy.Runtime.Core.IToolHandlers::BuildSessionToolSurface(String, [System.Runtime]System.Collections.Generic.IReadOnlyList`1<String>, [System.Runtime]System.Collections.Generic.IReadOnlyList`1<String>, [System.Text.Json]System.Text.Json.JsonElement):[System.Runtime]System.Collections.Generic.IReadOnlyList`1<String>
+method Public Galaxy.Runtime.Core.IToolHandlers::ValidateSessionTools([System.Runtime]System.Collections.Generic.IReadOnlyList`1<String>, [System.Runtime]System.Collections.Generic.IReadOnlyList`1<String>, [System.Text.Json]System.Text.Json.JsonElement):Void
 method Public Galaxy.Runtime.Core.Many`1::Lookup():[System.Runtime]System.Collections.Generic.IReadOnlyList`1<!0>
 method Public Galaxy.Runtime.Core.Many`1::Register(!0):Void
 method Public Galaxy.Runtime.Core.NativeHandlerRegistry::DeclareLeafProvided(String, String):Void

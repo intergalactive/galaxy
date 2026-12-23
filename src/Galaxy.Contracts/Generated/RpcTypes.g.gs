@@ -1105,6 +1105,196 @@ public partial class SecretsAddFilterValuesResult {
     }
 }
 
+@JsonConverter(typeof(OptionalSessionCreateParamsSessionIdConverter))
+public struct OptionalSessionCreateParamsSessionId {
+    public let Present bool
+    public let Value string?
+    public init(value string?) {
+        Present = true
+        Value = value
+    }
+}
+
+public class OptionalSessionCreateParamsSessionIdConverter : JsonConverter[OptionalSessionCreateParamsSessionId] {
+    public override prop HandleNull bool -> true
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) OptionalSessionCreateParamsSessionId {
+        if reader.TokenType == JsonTokenType.Null { return OptionalSessionCreateParamsSessionId(nil) }
+        return OptionalSessionCreateParamsSessionId(JsonSerializer.Deserialize(ref reader, ContractWire.Info[string](options)))
+    }
+    public override func Write(writer Utf8JsonWriter, value OptionalSessionCreateParamsSessionId, options JsonSerializerOptions) {
+        if let item = value.Value {
+            JsonSerializer.Serialize(writer, item, ContractWire.Info[string](options))
+        } else {
+            writer.WriteNullValue()
+        }
+    }
+}
+
+@JsonConverter(typeof(SessionCreateParamsPermissionModeConverter))
+public partial class SessionCreateParamsPermissionMode {
+    public const Manual string = "manual"
+    public const Assisted string = "assisted"
+    public const AllowAll string = "allow-all"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class SessionCreateParamsPermissionModeConverter : JsonConverter[SessionCreateParamsPermissionMode] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SessionCreateParamsPermissionMode {
+        return SessionCreateParamsPermissionMode(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value SessionCreateParamsPermissionMode, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class SessionCreateParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop SessionId OptionalSessionCreateParamsSessionId
+
+    @JsonPropertyName("availableTools")
+    @JsonPropertyOrder(1)
+    public prop AvailableTools List[string]?
+
+    @JsonPropertyName("excludedTools")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ExcludedTools List[string]?
+
+    @JsonPropertyName("tools")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Tools List[JsonElement]?
+
+    @JsonPropertyName("workingDirectory")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop WorkingDirectory string?
+
+    @JsonPropertyName("model")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Model string?
+
+    @JsonPropertyName("reasoningEffort")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ReasoningEffort string?
+
+    @JsonPropertyName("permissionMode")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop PermissionMode SessionCreateParamsPermissionMode?
+
+    @JsonPropertyName("includedBuiltinAgents")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop IncludedBuiltinAgents List[string]?
+
+    @JsonPropertyName("excludedBuiltinAgents")
+    @JsonPropertyOrder(9)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ExcludedBuiltinAgents List[string]?
+
+    @JsonPropertyName("enableConfigDiscovery")
+    @JsonPropertyOrder(10)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop EnableConfigDiscovery bool?
+
+    @JsonPropertyName("skipCustomInstructions")
+    @JsonPropertyOrder(11)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SkipCustomInstructions bool?
+
+    @JsonPropertyName("skipEmbeddingRetrieval")
+    @JsonPropertyOrder(12)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SkipEmbeddingRetrieval bool?
+
+    @JsonPropertyName("trustWorkingDirectory")
+    @JsonPropertyOrder(13)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop TrustWorkingDirectory bool?
+
+    public init() {
+        SessionId = default(OptionalSessionCreateParamsSessionId)
+        AvailableTools = nil
+        ExcludedTools = nil
+        Tools = nil
+        WorkingDirectory = nil
+        Model = nil
+        ReasoningEffort = nil
+        PermissionMode = nil
+        IncludedBuiltinAgents = nil
+        ExcludedBuiltinAgents = nil
+        EnableConfigDiscovery = nil
+        SkipCustomInstructions = nil
+        SkipEmbeddingRetrieval = nil
+        TrustWorkingDirectory = nil
+    }
+}
+
+@JsonConverter(typeof(SessionCreateResultConventionsConverter))
+public partial class SessionCreateResultConventions {
+    public const Windows string = "windows"
+    public const Posix string = "posix"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class SessionCreateResultConventionsConverter : JsonConverter[SessionCreateResultConventions] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SessionCreateResultConventions {
+        return SessionCreateResultConventions(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value SessionCreateResultConventions, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class SessionCreateResult {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("startTime")
+    @JsonPropertyOrder(1)
+    public prop StartTime string
+
+    @JsonPropertyName("summary")
+    @JsonPropertyOrder(2)
+    public prop Summary string
+
+    @JsonPropertyName("sessionStatePath")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop SessionStatePath string?
+
+    @JsonPropertyName("conventions")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Conventions SessionCreateResultConventions?
+
+    @JsonPropertyName("capabilities")
+    @JsonPropertyOrder(5)
+    public prop Capabilities JsonElement
+
+    @JsonPropertyName("sessionConfiguration")
+    @JsonPropertyOrder(6)
+    public prop SessionConfiguration JsonElement
+
+    public init() {
+        SessionId = ""
+        StartTime = ""
+        Summary = ""
+        SessionStatePath = nil
+        Conventions = nil
+        Capabilities = default(JsonElement)
+        SessionConfiguration = default(JsonElement)
+    }
+}
+
 public partial class StatusGetParams {
     @JsonExtensionData
     public prop AdditionalProperties Dictionary[string, JsonElement]
@@ -1129,6 +1319,13 @@ public partial class StatusGetResult {
     }
 }
 
+public partial class RpcJsonContextCollections {
+    public prop Item0 string?
+    public init() {
+        Item0 = nil
+    }
+}
+
 @JsonSourceGenerationOptions(AllowOutOfOrderMetadataProperties = true,
     MaxDepth = 1000,
     GenerationMode = JsonSourceGenerationMode.Metadata, Converters = []Type{typeof(ContractRawJsonConverter), typeof(ContractInt64Converter)})
@@ -1149,6 +1346,7 @@ public partial class StatusGetResult {
 @JsonSerializable(typeof(LifecycleDiagnostic))
 @JsonSerializable(typeof(ManagedPolicySource))
 @JsonSerializable(typeof(ManagedPolicySourceKind))
+@JsonSerializable(typeof(OptionalSessionCreateParamsSessionId))
 @JsonSerializable(typeof(PingParams))
 @JsonSerializable(typeof(PingResult))
 @JsonSerializable(typeof(ProviderAwsConfig))
@@ -1162,6 +1360,7 @@ public partial class StatusGetResult {
 @JsonSerializable(typeof(ProviderManagedIdentityClient))
 @JsonSerializable(typeof(ProviderVertexConfig))
 @JsonSerializable(typeof(RequestId))
+@JsonSerializable(typeof(RpcJsonContextCollections))
 @JsonSerializable(typeof(RuntimeConfiguration))
 @JsonSerializable(typeof(RuntimeConfigurationProxyMode))
 @JsonSerializable(typeof(RuntimeConfigurationSecretStore))
@@ -1177,6 +1376,10 @@ public partial class StatusGetResult {
 @JsonSerializable(typeof(RuntimeShutdownResult))
 @JsonSerializable(typeof(SecretsAddFilterValuesParams))
 @JsonSerializable(typeof(SecretsAddFilterValuesResult))
+@JsonSerializable(typeof(SessionCreateParams))
+@JsonSerializable(typeof(SessionCreateParamsPermissionMode))
+@JsonSerializable(typeof(SessionCreateResult))
+@JsonSerializable(typeof(SessionCreateResultConventions))
 @JsonSerializable(typeof(SessionId))
 @JsonSerializable(typeof(SessionProviderOptions))
 @JsonSerializable(typeof(StatusGetParams))

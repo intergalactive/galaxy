@@ -60,6 +60,13 @@
     "16 §11.11", "16 §11.12"
   ],
   "testCoverage": {
+    "01-U001@P03": [
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateRejectsInvalidOptionsWithoutBuilding"
+    ],
+    "01-U025@P03": [
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateAdoptsLiveDescriptorAndRecordsOneRootStart",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.FailedCreateReleasesAliasedWriterBeforeJoiningRetirement"
+    ],
     "03-U007": ["EventEmissionTests.EphemeralityIsOverriddenByEmissionSite"],
     "03-U011@P03": ["EventSubscriptionTests.LifecycleIdleMatchesEventOrderGolden"],
     "03-U047": ["EventEmissionTests.ErrorsAreScopedAndIdleRequiresStartEvidence"],
@@ -79,6 +86,11 @@
     "04a-U009": [
       "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.ConstructingRoutesStayHiddenAndFailuresRollBack",
       "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.LifecycleTransitionTable"
+    ],
+    "04a-U011": [
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateAdoptsLiveDescriptorAndRecordsOneRootStart",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.CreateRejectsInvalidOptionsWithoutBuilding",
+      "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.FailedCreateReleasesAliasedWriterBeforeJoiningRetirement"
     ],
     "05a-U007": [
       "xunit:Galaxy.Base.Tests.LaunchAndFeatureFlagTests.BlankCliRetryStatusesLeaveTheSettingInEffect",

@@ -88,6 +88,7 @@ public class ProcessScope {
         if queries != nil {
             Handshake.Register(registry, Redaction)
             ServerShutdown.Register(registry)
+            SessionCreate.Register(registry)
         }
         for route in routes {
             if route.EngineHandled && route.Scope == "clientGlobal" && route.WireName == HostEventWire.Method {

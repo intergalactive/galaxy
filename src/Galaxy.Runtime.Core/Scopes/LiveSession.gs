@@ -5,6 +5,7 @@ import Galaxy.Base.Configuration
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System
+import System.Collections.Immutable
 import System.Threading.Tasks
 
 @Flags
@@ -44,6 +45,7 @@ internal sealed class SessionModelState(providers ProviderRegistry, selectedMode
     // Providers own the runtime-only ProviderCredential, never the incoming JSON.
     internal let Providers ProviderRegistry = providers
     internal let SelectedModel string? = selectedModel
+    internal var InitialSelection EventModelSelection? = nil
     internal let Slots ScopeSlots = ScopeSlots()
 }
 
@@ -53,16 +55,27 @@ internal sealed class SessionSettingsState(settings SettingsSnapshot, repository
     internal let Repository RepositorySettings = repository
     internal let FeatureFlags SessionFeatureFlags = flags
     internal let SessionDirectory LocalSessionContext? = directory
+    internal var SkipCustomInstructions bool = true
+    internal var SkipEmbeddingRetrieval bool = true
+    internal var InfiniteSessions bool = true
 }
 
-internal sealed class SessionToolState { internal let Slots ScopeSlots = ScopeSlots() }
-internal sealed class SessionPermissionState { internal let Slots ScopeSlots = ScopeSlots() }
+internal sealed class SessionToolState {
+    internal let Slots ScopeSlots = ScopeSlots()
+    internal var Policy SessionToolPolicy = SessionToolPolicy.Empty
+    internal var Active ImmutableArray[string] = ImmutableArray[string].Empty
+}
+internal sealed class SessionPermissionState {
+    internal let Slots ScopeSlots = ScopeSlots()
+    internal var Initial InitialPermissionMode = InitialPermissionMode.Manual
+}
 
 // The workspace slice supplies the resolved model; no workspace is inferred here.
 internal interface IResolvedSessionWorkspace {}
 
 internal sealed class SessionWorkingDirectoryState(cwd string?) {
     internal let Cwd string? = cwd
+    internal var Trusted bool
     internal let Workspace SetOnce[IResolvedSessionWorkspace] = SetOnce[IResolvedSessionWorkspace]()
 }
 
@@ -74,7 +87,10 @@ internal sealed class SessionQueueAndTurnState(config TurnLoopConfig, cancellati
     internal let Slots ScopeSlots = ScopeSlots()
 }
 
-internal sealed class SessionAgentTreeState { internal let Slots ScopeSlots = ScopeSlots() }
+internal sealed class SessionAgentTreeState {
+    internal let Slots ScopeSlots = ScopeSlots()
+    internal var Depth int32
+}
 internal sealed class SessionPendingRequestState { internal let Slots ScopeSlots = ScopeSlots() }
 
 internal sealed class SessionServicesState(hostEvents SessionHostEvents, tasks OwnedTaskScope) {
@@ -157,11 +173,11 @@ internal sealed class LiveSession : IDisposable {
             reportFault: error -> logging.ReportDeliveryError("Galaxy.Runtime.Core.Events", error, engine.Clock),
             admit: () -> engine.Routes.TryAdmit(key), isRegistered: () -> engine.Routes.IsRegistered(key),
             workerScope: engine.CreateOwnedTaskScope(), redaction: engine.Process.Redaction,
-            selection: () -> if let selected = Model.SelectedModel {
+            selection: () -> Model.InitialSelection ?? (if let selected = Model.SelectedModel {
                 EventModelSelection(selected, nil, nil, nil, nil, nil)
             } else {
                 nil
-            })
+            }))
         Identity = SessionIdentityState(key, session.NativeId, startedAt, metadata, Conversation, creatingClientName)
         Settings = SessionSettingsState(session.Settings, session.Repository, session.FeatureFlags, session.LocalContext)
         WorkingDirectory = SessionWorkingDirectoryState(cwd)

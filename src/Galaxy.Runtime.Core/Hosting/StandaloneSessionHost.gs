@@ -25,6 +25,16 @@ internal sealed class StandaloneSessionHost : SessionHost, IHostProtocolEngine {
     public prop FeatureId string -> "standalone"
     public func CreateSessionHost() SessionHost -> this
 
+    internal override func ValidateCreateHandoff(connection ConnectionScope, options JsonElement) {
+        if connection.SupervisedHost {
+            throw SessionCreate.Invalid("Session creation through a supervised host handoff is not supported.")
+        }
+    }
+
+    internal override func CreateSession(connection ConnectionScope, settings SessionCreatePlan,
+                                         operation SessionConstructionOperation, token CancellationToken) SessionScope ->
+        SessionCreate.Construct(connection, settings, operation, token)
+
     internal override func PrepareSessionRoute(session SessionScope) {
         // The per-engine pump already drains both P02.09 queues. Register its push handoff, not another worker.
         try {

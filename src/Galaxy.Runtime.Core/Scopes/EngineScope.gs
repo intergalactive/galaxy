@@ -249,7 +249,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                               includeClaudeSettings bool = true, clientManagedSettings JsonElement? = nil,
                               enforceManagedModelDefaults bool = false, settingsOptions JsonElement? = nil,
                               allowNativeAlias bool = false, routeMetadata SessionRouteMetadata? = nil,
-                              sessionOptions JsonElement? = nil, suppressStart bool = false) SessionScope {
+                              sessionOptions JsonElement? = nil, suppressStart bool = false,
+                              operation SessionConstructionOperation? = nil,
+                              construction SessionCreatePlan? = nil) SessionScope {
         caller.ThrowIfCancellationRequested()
         let provider = SessionProviderOptions.Read(sessionOptions)
         let id = publicId ?? nativeId ?? SessionId.Mint()
@@ -285,7 +287,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             let loop = TurnLoopConfig.Resolve(resolved, sessionOptions, plan?.WireApi)
             let creatingClientName = if let options = sessionOptions { EventEmissionFields.Text(options, "clientName") } else { nil }
             let session = PublishSession(caller, owner, mirroredState, localContext, id, native, disposeResource, routeMetadata,
-                flags, resolved, repo, loop, provider?.Model, cwd, creatingClientName, suppressStart, ref plan)
+                flags, resolved, repo, loop, provider?.Model ?? construction?.Model, cwd, creatingClientName, suppressStart,
+                operation, construction, ref plan)
             WriteProviderWarnings(warnings, session.PublicId)
             return session
         } catch (Exception) {
@@ -319,16 +322,20 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                                 routeMetadata SessionRouteMetadata?, flags SessionFeatureFlags,
                                 resolved SettingsSnapshot, repo RepositorySettings, loop TurnLoopConfig,
                                 providerModel string?, cwd string?, creatingClientName string?, suppressStart bool,
+                                operation SessionConstructionOperation?, construction SessionCreatePlan?,
                                 ref plan ProviderConfiguration?) SessionScope {
         let startedAt = Clock.GetUtcNow()
         using let work = EnterWork()
         using let lockOwner = LockOwnerScope.Enter()
         using let pin = Routes.Lifecycle.PinSession(id)
-        if pin.Locks.Lifecycle.IsWriteLockHeldByCurrentFlow {
+        if operation == nil && pin.Locks.Lifecycle.IsWriteLockHeldByCurrentFlow {
             throw InvalidOperationException("Cannot construct a session inside its lifecycle operation.")
         }
-        using let lifecycle = pin.Locks.Lifecycle.TryAcquireWrite("construct session") ??
-            throw InvalidOperationException("The session id already has a lifecycle operation.")
+        operation?.RequireWriter(pin.Locks)
+        using let lifecycle = if operation != nil { nil } else {
+            pin.Locks.Lifecycle.TryAcquireWrite("construct session") ??
+                throw InvalidOperationException("The session id already has a lifecycle operation.")
+        }
         var session SessionScope? = nil
         try {
             {
@@ -336,7 +343,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                 lock SessionGate {
                     RequireSessionConstructionLocked(owner, caller)
                     Routes.RequireAvailable(id, native)
-                    session = SessionScope(this, flags, caller, mirroredState, localContext, id, native, disposeResource,
+                    session = SessionScope(this, flags, if operation == nil { caller } else { CancellationToken.None },
+                        mirroredState, localContext, id, native, disposeResource,
                         resolved, repo, loop, plan, providerModel)
                     plan = nil
                     let route = Routes.Reserve(session, startedAt, routeMetadata ?? SessionRouteMetadata(), cwd, providerModel,
@@ -346,6 +354,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                 }
                 // This lease protects host setup from teardown without making the route admissible.
                 using let preparing = preparation
+                construction?.Apply(session!!)
                 Process.SessionHost.PrepareSessionRoute(session!!)
             }
             let staged = session!!
@@ -360,12 +369,21 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                     SessionStartEventBuilder(id, 1, "galaxy", BuildIdentity.Version,
                         startedAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture))
                 }
+                if start != nil && construction != nil { construction.ConfigureStart(start) }
                 Routes.Activate(route.Key, start, caller)
             }
             return staged
         } catch (error Exception) {
-            try { session?.AbortUnpublished(lifecycle) }
-            catch (cleanup Exception) { throw AggregateException("Session construction and rollback failed.", error, cleanup) }
+            if session != nil {
+                if operation != nil {
+                    operation.Rollback = session.ClaimConstructionRollback()
+                } else {
+                    try { session.AbortUnpublished(lifecycle!!) }
+                    catch (cleanup Exception) {
+                        throw AggregateException("Session construction and rollback failed.", error, cleanup)
+                    }
+                }
+            }
             rethrow
         }
     }
@@ -384,6 +402,23 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
 
     internal func FindSession(publicId string) SessionScope? {
         lock SessionGate { return FindSessionLocked(publicId) }
+    }
+
+    internal func AdoptCreatedSession(id string, owner ConnectionScope, trust bool, token CancellationToken,
+                                     ceiling SessionToolPolicy?) JsonElement? {
+        lock SessionGate {
+            RequireSessionConstructionLocked(owner, token)
+            let session = FindSessionLocked(id)
+            if session == nil { return nil }
+            if trust { throw SessionCreate.Invalid("trustWorkingDirectory cannot be set on an already-live session.") }
+            let route = session.Route!!
+            if ceiling != nil && !route.Tools.Policy.IsWithin(ceiling) {
+                throw SessionCreate.Invalid("The live session's tool policy exceeds the creator's policy.")
+            }
+            let descriptor = route.Metadata.Descriptor
+            if !owner.IsDirect { owner.AttachCreatedSessionLocked(session) }
+            return if descriptor.ValueKind == JsonValueKind.Undefined { SessionCreatePlan.Describe(route) } else { descriptor }
+        }
     }
 
     internal func TryOfferSessionLog(publicId string, mailbox HostLogMailbox, safeId string, payload []uint8) bool {

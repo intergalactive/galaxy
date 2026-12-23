@@ -1,0 +1,46 @@
+# ADR-0110: Session construction in the kernel
+
+- **Status:** Accepted
+- **Date:** 2026-12-23
+
+## Context
+
+The kernel must create an in-memory session without exposing an incomplete
+route or a start event that may still roll back. The lifecycle writer must
+cover the ID check and reservation, but cleanup must be able to acquire it.
+This extends [ADR-0098](0098-live-session-state-and-lifecycle.md).
+
+## Decision
+
+- `session.create` enters one core create operation. Later entry points can
+  supply normalized options to that operation. Standalone prepares the
+  configured session; core owns its registry entry, attachment, and response.
+- Validate the options before taking the request writer. `availableTools` is
+  required; `[]` chooses an empty tool surface. The optional tool-handler seam
+  rejects requests for unavailable tools until the tool-policy implementation
+  is installed. Runtime children inherit the creator's policy and may narrow
+  it; adopting a live session cannot bypass that ceiling.
+- Alias the connection/request lock to a new session ID before reserving it.
+  When an ID already has a canonical writer, pin that writer before releasing
+  the request writer. Under the canonical writer, adopt an existing live
+  descriptor without emitting a start or granting folder trust.
+- An operation with the matching writer may construct the live session. On
+  failure, mark the reservation closing under the writer, release the
+  writer, then await rollback. The closing reservation protects both IDs
+  until the event core, host work, and registration are retired. Direct
+  construction without an operation still rejects inherited writers.
+- Commit `session.start` as the first root event with the runtime identity and
+  the authoritative initial selection. Keep the event core in memory; no
+  event writer or session directory is created.
+
+## Consequences
+
+Cold resume can use the same operation-owned construction with the canonical
+writer. It does not need to release that writer between checking and reserving
+the ID. The close-side lifecycle hooks do not add close RPCs in this slice.
+SessionFs association, durable history and in-use locks remain separate.
+
+The specification orders a supervised-host handoff check without defining the
+handoff inputs or consistency rule. Standalone refuses supervised creation
+rather than assuming ownership. See [intergalactive/galaxy#369](https://github.com/intergalactive/galaxy/issues/369).
+The operation does not infer a working directory when none was supplied.

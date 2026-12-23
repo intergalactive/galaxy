@@ -2,18 +2,24 @@ package Galaxy.Base.Tests.Protocol
 
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
+import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import SessionStartEventBuilder = Galaxy.Contracts.SessionStartEventBuilder
+import SessionEventsJsonContext = Galaxy.Contracts.SessionEventsJsonContext
 import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
+import System.IO.Pipelines
 import System.Linq
 import System.Reflection
+import System.Text
 import System.Text.Json
 import System.Text.Json.Serialization.Metadata
 import System.Threading
+import System.Threading.Channels
 import System.Threading.Tasks
 import Xunit
 
@@ -27,6 +33,138 @@ public class SessionKernelTests {
         // Fetch startup reads proxy and trust settings even in tests that never use the network.
         let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
         return process.OpenEngine(LaunchConfiguration(), clock: clock, knobs: knobs)
+    }
+
+    @Theory
+    @InlineData("{\"sessionId\":\"create-test\"}", "availableTools")
+    @InlineData("{\"sessionId\":\"create-test\",\"availableTools\":[\"builtin:view\"]}", "Unsupported value for 'availableTools'")
+    @InlineData("{\"sessionId\":\"create-test\",\"availableTools\":[],\"tools\":[{\"name\":\"custom\"}]}", "Unsupported value for 'tools'")
+    @InlineData("{\"permissionMode\":\"unknown\",\"sessionId\":\"invalid/id\"}", "permissionMode")
+    public async func CreateRejectsInvalidOptionsWithoutBuilding(body string, field string) Task {
+        using let host = GatedConstructionHost(false)
+        await using let engine = OpenTestEngine(host)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let pipe = Pipe()
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let sink = InProcessFrameSink(frame -> { let _ = replies.Writer.TryWrite(JsonElement.Parse(frame.Span)) })
+        let serving = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, sink, engine.Clock, () -> {}, CancellationToken.None)
+        try {
+            let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session.create\",\"params\":$body}\n"
+            let _ = await pipe.Writer.WriteAsync(Encoding.UTF8.GetBytes(request)).AsTask().WaitAsync(watchdog)
+            let response = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            let error = response.GetProperty("error")
+            Assert.Equal(-32602, error.GetProperty("code").GetInt32())
+            Assert.Contains(field, error.GetProperty("message").GetString())
+            Assert.False(host.Constructing.Task.IsCompleted)
+            Assert.Empty(engine.SnapshotSessionsForShutdown())
+        } finally {
+            host.Release.TrySetResult()
+            pipe.Writer.Complete()
+            await serving.WaitAsync(watchdog)
+        }
+    }
+
+    @Fact
+    public async func CreateAdoptsLiveDescriptorAndRecordsOneRootStart() Task {
+        let clock = ManualTimeProvider()
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), clock)
+        using let first = engine.OpenConnection(authenticated: true)
+        using let second = engine.OpenConnection(authenticated: true)
+        let cwd = System.IO.Path.GetFullPath("create-test")
+        let parameters = JsonSerializer.SerializeToElement(Dictionary[string, object]{
+            ["sessionId"] = "create-test", ["availableTools"] = Array.Empty[string](),
+            ["workingDirectory"] = cwd, ["model"] = "test-model", ["reasoningEffort"] = "high"
+        })
+        let descriptor = await CreateAsync(first, parameters.GetRawText())
+        clock.Advance(TimeSpan.FromSeconds(1))
+        let live = engine.FindSession("create-test")!!
+        Assert.Equal(live.PublicId, live.NativeId)
+        Assert.True(first.HasOwningAttachment(live))
+        let events = live.Route!!.Events
+        let _ = await events.EmitAsync(live.PublicId,
+            EventEmission("session.info", JsonElement.Parse("{\"infoType\":\"notification\",\"message\":\"ready\"}")), CancellationToken.None)
+        let adopted = await CreateAsync(second, "{\"sessionId\":\"create-test\",\"availableTools\":[]}")
+        Assert.True(second.HasOwningAttachment(live))
+        Assert.Equal(descriptor.GetRawText(), adopted.GetRawText())
+        Assert.Empty(adopted.GetProperty("sessionConfiguration").GetProperty("availableTools").EnumerateArray())
+        let trust = SessionPreparation.WithoutMember(parameters, "model").GetRawText()
+        let trusted = trust.Substring(0, trust.Length - 1) + ",\"trustWorkingDirectory\":true}"
+        let error = await Assert.ThrowsAsync[StructuredRequestException](() -> CreateAsync(second, trusted))
+        Assert.Contains("trustWorkingDirectory", error.Error.Message)
+
+        let history = events.Tail(3)
+        Assert.Equal(2, history.Length)
+        let start = history[0].Snapshot()
+        Assert.Equal("session.start", start.Type)
+        let wire = JsonSerializer.SerializeToElement(start, SessionEventsJsonContext.Default.SessionEventEnvelope)
+        Assert.Equal(JsonValueKind.Null, wire.GetProperty("parentId").ValueKind)
+        let data = start.Data
+        Assert.Equal("galaxy", data.GetProperty("producer").GetString())
+        Assert.Equal(1, data.GetProperty("version").GetInt32())
+        Assert.False(String.IsNullOrEmpty(data.GetProperty("galaxyVersion").GetString()))
+        Assert.Equal(descriptor.GetProperty("startTime").GetString(), data.GetProperty("startTime").GetString())
+        Assert.Equal(engine.RuntimeInstanceId.ToString("D"), data.GetProperty("runtimeInstanceId").GetString())
+        Assert.Equal(cwd, data.GetProperty("context").GetProperty("cwd").GetString())
+        Assert.Equal("test-model", data.GetProperty("selectedModel").GetString())
+        Assert.Equal("high", data.GetProperty("reasoningEffort").GetString())
+    }
+
+    @Fact
+    public async func FailedCreateReleasesAliasedWriterBeforeJoiningRetirement() Task {
+        let host = GatedConstructionHost(true)
+        await using let engine = OpenTestEngine(host)
+        using let releaseOnExit = host
+        let connection = engine.OpenDirectConnection()
+        let body = "{\"sessionId\":\"create-test\",\"availableTools\":[]}"
+        let pending = TestLiveness.RunDedicated[JsonElement](() -> CreateAsync(connection, body).GetAwaiter().GetResult())
+        let staged = await host.Constructing.Task.WaitAsync(watchdog)
+        let lifecycle = engine.Routes.Lifecycle
+        let cleanupEntered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let cleanupRelease = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        using let stop = CancellationTokenSource()
+        let _ = staged.Tasks.Spawn(async (token) -> {
+            let closing = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            using let registration = token.Register(() -> closing.TrySetResult())
+            started.SetResult()
+            await closing.Task
+            let _ = await lifecycle.RunSessionAsync[bool]("create-test", false, false, _ -> {
+                cleanupEntered.SetResult()
+                return Task.FromResult(true)
+            }, stop.Token)
+            await cleanupRelease.Task
+        })
+        try {
+            await started.Task.WaitAsync(watchdog)
+            using let owner = LockOwnerScope.Enter()
+            using let canonical = lifecycle.PinSession("create-test")
+            using let competing = canonical.Locks.Lifecycle.TryAcquireWrite("competing create")
+            Assert.Null(competing)
+            Assert.Null(engine.FindSession("create-test"))
+            host.Release.TrySetResult()
+            await cleanupEntered.Task.WaitAsync(watchdog)
+            Assert.True(staged.IsClosing)
+            Assert.False(pending.IsCompleted)
+            Assert.Null(engine.Routes.FindByNative("create-test"))
+            let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> CreateAsync(connection, body).WaitAsync(watchdog))
+            Assert.Empty(staged.Route!!.Events.Tail(1))
+        } finally {
+            host.Release.TrySetResult()
+            stop.Cancel()
+            cleanupRelease.TrySetResult()
+        }
+        let error = await Assert.ThrowsAsync[InvalidOperationException](() -> pending.WaitAsync(watchdog))
+        Assert.Equal("Host setup failed.", error.Message)
+        Assert.True(staged.CloseCompletion.IsCompletedSuccessfully)
+        Assert.Equal(LiveSessionPhase.Disposed, staged.Route!!.Phase)
+        let retry = await CreateAsync(connection, body).WaitAsync(watchdog)
+        Assert.Equal("create-test", retry.GetProperty("sessionId").GetString())
+        Assert.NotSame(staged, engine.FindSession("create-test"))
+    }
+
+    private async func CreateAsync(connection ConnectionScope, body string) Task[JsonElement] {
+        let pending = connection.Dispatch("session.create", JsonElement.Parse(body), nil, CancellationToken.None)
+        return await Assert.IsType[NativeResult](pending).Response.WaitAsync(watchdog)
     }
 
     @Fact
@@ -324,6 +462,10 @@ public class SessionKernelTests {
         public prop FeatureId string -> "construction-test"
         public func CreateSessionHost() SessionHost -> this
         public func Dispose() { Release.TrySetResult() }
+
+        internal override func CreateSession(connection ConnectionScope, settings SessionCreatePlan,
+                                             operation SessionConstructionOperation, token CancellationToken) SessionScope ->
+            SessionCreate.Construct(connection, settings, operation, token)
 
         internal override func PrepareSessionRoute(session SessionScope) {
             if !Constructing.TrySetResult(session) { return }

@@ -36,6 +36,7 @@ internal class RequestDispatch {
     private var sealedDispatch bool
     internal prop HandshakeReply PreparedHandshake?
     internal prop SessionLease IDisposable?
+    internal prop RequestKey string? { get; init; }
 
     internal init(preserveResultBytes bool = false) {
         this.preserveResultBytes = preserveResultBytes
@@ -137,9 +138,11 @@ internal class RequestPipeline {
     // The classified message transfers to this task; the writer owns its encoded copies.
     internal func Start(connection ConnectionScope, request Request, outbound OutboundFrameWriter,
                         token CancellationToken = default(CancellationToken), retained InboundJsonRpcMessage? = nil) OwnedTaskHandle {
-        let dispatch = RequestDispatch(engine.Queries != nil && request.Method == ServerQueries.SchemaMethod)
-        let lifetime = InboundRequestLifetime()
         let id = InboundRequestId.Read(request.Message.Id) ?? throw InvalidOperationException("Request has no valid id.")
+        let dispatch = RequestDispatch(engine.Queries != nil && request.Method == ServerQueries.SchemaMethod) {
+            RequestKey = "${id.Item1}:${id.Item2}"
+        }
+        let lifetime = InboundRequestLifetime()
         let own = Object.ReferenceEquals(connection.Engine, engine)
         try {
             if own && !connection.TryRegisterInbound(id, lifetime) {
@@ -348,6 +351,9 @@ internal class RequestPipeline {
             if method == Handshake.Method && engine.Queries != nil && router.HasInboundBinding(method) {
                 dispatch.HandshakeReply = Handshake.Connect(connection, parameters, token)
                 return Task.FromResult(default(JsonElement))
+            }
+            if method == SessionCreate.Method && engine.Queries != nil && router.HasInboundBinding(method) {
+                return InvokeBodyAsync(connection, method, parameters, token)
             }
             if let lifecycle = hooks.DispatchLifecycle {
                 return engine.InvokeWorkAsync[JsonElement](() -> {

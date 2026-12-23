@@ -1,7 +1,6 @@
 package Galaxy.Architecture.Tests
 
 import Galaxy.Architecture.Metadata
-import Galaxy.Contracts
 import System
 import System.Collections.Generic
 import System.IO
@@ -24,7 +23,7 @@ public class ToolPlanningTests {
     }
 
     @Fact
-    public func FixtureGateIsAbsentFromProductAndSessionCreate() {
+    public func FixtureGateIsAbsentFromProduct() {
         let paths = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "registration-guard-products.txt"))
         Assert.NotEmpty(paths)
         for path in paths {
@@ -32,8 +31,6 @@ public class ToolPlanningTests {
             Assert.DoesNotContain(image.Metadata.TypeDefinitions, handle ->
                 image.Metadata.GetString(image.Metadata.GetTypeDefinition(handle).Name) == "AllowAllFixtureGate")
         }
-        // The reserved method has no active route or parameters in this build.
-        Assert.DoesNotContain(NativeRouterTable.All, route -> route.WireName == "session.create")
     }
 
     private func Check(image ManagedAssembly) []string {

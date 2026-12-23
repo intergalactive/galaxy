@@ -489,6 +489,9 @@ internal class ConnectionScope : IDisposable {
             }
         }
         if let route = Engine.Router.Resolve(this, method, session) {
+            if method == SessionCreate.Method && route.Metadata?.EngineHandled == true && Engine.Queries != nil {
+                return NativeResult(Engine.InvokeWorkAsync[JsonElement](() -> SessionCreate.CreateAsync(this, args, token)))
+            }
             return route.Invoke(this, session, args, token)
         }
         return NativeUnknown(RequestErrorCode.MethodNotFound)
@@ -574,6 +577,10 @@ internal class ConnectionScope : IDisposable {
     }
 
     internal func HasOwningAttachment(session SessionScope) bool -> FindOwningAttachment(session) != nil
+
+    internal func AttachCreatedSessionLocked(session SessionScope) {
+        if !attachments.ContainsKey(session) { let _ = AddAttachmentLocked(session, false) }
+    }
 
     internal func FindOwningAttachment(session SessionScope) SessionAttachment? {
         lock Engine.SessionGate {

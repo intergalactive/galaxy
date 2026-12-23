@@ -3,6 +3,8 @@ package Galaxy.Runtime.Core
 import Galaxy.Base.Concurrency
 import System
 import System.Collections.Generic
+import System.Runtime.ExceptionServices
+import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
@@ -20,6 +22,9 @@ internal class SessionLifecyclePin(table SessionLifecycleTable, locks SessionLif
 
     public func Dispose() { Interlocked.Exchange(ref owner, nil)?.Release(Locks) }
 }
+
+internal data class SessionConstructionAttempt(Value JsonElement, Canonical SessionLifecyclePin? = nil,
+    Failure ExceptionDispatchInfo? = nil, Rollback Func[Task]? = nil)
 
 internal class SessionLifecycleTable(clock TimeProvider) {
     private let gate object = Object()
@@ -47,8 +52,84 @@ internal class SessionLifecycleTable(clock TimeProvider) {
                 if current != locks { throw InvalidOperationException("The session id already has a lifecycle operation.") }
                 return
             }
+
             keys.Add(key, locks)
             locks.Keys.Add(key)
+        }
+    }
+
+    private func AliasOrPin(locks SessionLifecycleLocks, id string) SessionLifecyclePin? {
+        lock gate {
+            if keys.TryGetValue("session:" + id, out let current) && current != locks {
+                current.Pins++
+                return SessionLifecyclePin(this, current)
+            }
+            Alias(locks, id)
+            return nil
+        }
+    }
+
+    internal async func RunConstructionAsync(id string, requestKey string?,
+        construct Func[SessionConstructionOperation, JsonElement], token CancellationToken) Task[JsonElement] {
+        let pending = if requestKey == nil { ConstructCanonicalAsync(id, construct, token) } else {
+            RunCreateAsync[SessionConstructionAttempt](requestKey, operation -> {
+                let result = AttemptConstruction(id, operation.Locks, true, construct)
+                return Task.FromResult(result)
+            }, token)
+        }
+        let first = await pending.ConfigureAwait(false)
+        let completed = await ReuseCanonicalAsync(first, id, construct, token).ConfigureAwait(false)
+        let rollback = completed.Rollback
+        if rollback != nil {
+            let cleanup = await RestoreAsync(rollback).ConfigureAwait(false)
+            if cleanup != nil {
+                throw AggregateException("Session construction and rollback failed.", completed.Failure!!.SourceException, cleanup)
+            }
+        }
+        completed.Failure?.Throw()
+        return completed.Value
+    }
+
+    private func ConstructCanonicalAsync(id string, construct Func[SessionConstructionOperation, JsonElement],
+                                         token CancellationToken) Task[SessionConstructionAttempt] {
+        return RunSessionAsync[SessionConstructionAttempt](id, false, false, operation -> {
+            let result = AttemptConstruction(id, operation.Locks, false, construct)
+            return Task.FromResult(result)
+        }, token)
+    }
+
+    private async func ReuseCanonicalAsync(attempt SessionConstructionAttempt, id string,
+        construct Func[SessionConstructionOperation, JsonElement], token CancellationToken) Task[SessionConstructionAttempt] {
+        // The first pass pins an existing canonical writer before releasing the request writer.
+        using let existing = attempt.Canonical
+        if existing == nil { return attempt }
+        let pending = ConstructCanonicalAsync(id, construct, token)
+        return await pending.ConfigureAwait(false)
+    }
+
+    private func AttemptConstruction(id string, locks SessionLifecycleLocks, aliasRequest bool,
+        construct Func[SessionConstructionOperation, JsonElement]) SessionConstructionAttempt {
+        if aliasRequest {
+            if let existing = AliasOrPin(locks, id) {
+                return SessionConstructionAttempt(default(JsonElement), Canonical: existing)
+            }
+        }
+        let operation = SessionConstructionOperation(locks)
+        try {
+            return SessionConstructionAttempt(construct(operation))
+        } catch (error Exception) {
+            return SessionConstructionAttempt(default(JsonElement), Failure: ExceptionDispatchInfo.Capture(error),
+                Rollback: operation.Rollback)
+        }
+    }
+
+    private async func RestoreAsync(rollback Func[Task]) Task[Exception?] {
+        try {
+            let pending = rollback()
+            await pending.ConfigureAwait(false)
+            return nil
+        } catch (error Exception) {
+            return error
         }
     }
 
@@ -117,8 +198,19 @@ internal class SessionLifecycleTable(clock TimeProvider) {
     }
 }
 
+internal sealed class SessionConstructionOperation(locks SessionLifecycleLocks) {
+    internal prop Rollback Func[Task]? { get; set; }
+
+    internal func RequireWriter(expected SessionLifecycleLocks) {
+        if expected != locks || !locks.Lifecycle.IsWriteLockHeldByCurrentFlow {
+            throw InvalidOperationException("The construction operation does not own this session's lifecycle writer.")
+        }
+    }
+}
+
 // Only an authorized holder of this operation may bypass the outer lifecycle acquisition.
 internal class SessionLifecycleOperation(table SessionLifecycleTable, locks SessionLifecycleLocks, exclusive bool) {
+    internal let Locks SessionLifecycleLocks = locks
     private let gate object = Object()
     private let drained TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
     private var children int32

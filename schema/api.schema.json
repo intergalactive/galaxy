@@ -36,6 +36,47 @@
         }
       }
     },
+    "session.create": {
+      "rpcMethod": "session.create",
+      "description": "Construct or adopt an in-memory session.",
+      "stability": "stable",
+      "feature": "core",
+      "handling": "engine",
+      "access": { "noExtension": true },
+      "params": {
+        "type": "object",
+        "required": ["availableTools"],
+        "properties": {
+          "sessionId": { "type": ["string", "null"] },
+          "availableTools": { "type": "array", "items": { "type": "string" } },
+          "excludedTools": { "type": "array", "items": { "type": "string" } },
+          "tools": { "type": "array", "items": { "type": "object", "x-raw-json": true } },
+          "workingDirectory": { "type": "string" },
+          "model": { "type": "string" },
+          "reasoningEffort": { "type": "string" },
+          "permissionMode": { "type": "string", "enum": ["manual", "assisted", "allow-all"] },
+          "includedBuiltinAgents": { "type": "array", "items": { "type": "string" }, "x-stability": "experimental" },
+          "excludedBuiltinAgents": { "type": "array", "items": { "type": "string" }, "x-stability": "experimental" },
+          "enableConfigDiscovery": { "type": "boolean", "x-stability": "experimental" },
+          "skipCustomInstructions": { "type": "boolean", "x-stability": "experimental" },
+          "skipEmbeddingRetrieval": { "type": "boolean", "x-stability": "experimental" },
+          "trustWorkingDirectory": { "type": "boolean", "x-stability": "experimental" }
+        }
+      },
+      "result": {
+        "type": "object",
+        "required": ["sessionId", "startTime", "summary", "capabilities", "sessionConfiguration"],
+        "properties": {
+          "sessionId": { "type": "string" },
+          "startTime": { "type": "string", "format": "date-time", "x-stability": "experimental" },
+          "summary": { "type": "string", "x-stability": "experimental" },
+          "sessionStatePath": { "type": "string", "x-stability": "experimental" },
+          "conventions": { "type": "string", "enum": ["windows", "posix"], "x-stability": "experimental" },
+          "capabilities": { "type": "object", "x-raw-json": true, "x-stability": "experimental" },
+          "sessionConfiguration": { "type": "object", "x-raw-json": true }
+        }
+      }
+    },
     "ping": {
       "rpcMethod": "ping",
       "description": "Check runtime liveness and optionally echo a message.",

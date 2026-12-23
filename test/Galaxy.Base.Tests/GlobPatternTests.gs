@@ -37,14 +37,25 @@ public class GlobPatternTests {
             ("{**,src}{/foo,bar}", "xfoo", false),
             ("{pre\\,**/foo,other}", "pre,foo", false),
             ("{pre\\,**/foo,other}", "pre,/foo", true),
+            ("pre**post", "prepost", true),
+            ("pre**post", "pre-x-post", true),
             ("pre**post", "pre/a/post", true),
             ("x", "nested/x", true),
             ("!!x", "nested/x", true),
             ("!!x", "y", false),
+            ("!!!x", "nested/x", false),
+            ("!!!x", "y", true),
             ("!x", "nested/x", false),
             ("!x", "y", true),
             ("!./src/x", "./src/x", false),
+            ("./!file", "file", false),
+            ("./!file", "other", true),
             ("./src/x", "src/x", true),
+            ("{a,b}", "b", true),
+            ("{a,}", "a", true),
+            ("{a,}", "", true),
+            ("{name}", "{name}", true),
+            ("{name}", "name", false),
             ("name{,s}.ts", "name.ts", true),
             ("{a,{b,c},}", "", true),
             ("{a,{b,c},}", "c", true),
@@ -62,9 +73,10 @@ public class GlobPatternTests {
         }
         Assert.False(GlobPattern.Compile("!!x").IsNegated)
         let warnings = List[string]()
-        for pattern in []string{"!{a,b", "{name}", "[a", "trailing\\", "[z-a]"} {
+        for pattern in []string{"!{a,b", "[a", "trailing\\", "[z-a]"} {
             let count = warnings.Count
             let malformed = GlobPattern.Compile(pattern, warnings.Add)
+            Assert.False(malformed.IsValid, pattern)
             Assert.False(malformed.IsMatch("a"))
             Assert.False(malformed.IsMatch(pattern))
             Assert.Equal(count + 1, warnings.Count)

@@ -214,7 +214,12 @@ internal class GlobProgram {
                         code.Add(Step(Op.Fork, Target: code.Count + 1))
                     }
                     case '}' when !git {
-                        if !branches.TryPop(out let branch) || branch.Exits.Count == 0 { return nil }
+                        if !branches.TryPop(out let branch) { return nil }
+                        if branch.Exits.Count == 0 {
+                            code[branch.Fork] = Step(Op.Literal, '{')
+                            code.Add(Step(Op.Literal, '}'))
+                            continue
+                        }
                         for exit in branch.Exits { code[exit] = Step(Op.Jump, Target: code.Count) }
                     }
                     default { code.Add(Step(Op.Literal, fold ? Lower(ch) : ch)) }

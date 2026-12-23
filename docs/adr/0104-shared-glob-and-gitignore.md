@@ -26,9 +26,10 @@ relative to the directory that declares them.
   boolean APIs throw `GlobMatchBudgetExceededException` when they cannot
   decide, so negation, ancestor checks, and lower-priority rules cannot hide
   exhaustion. A definite basename match can still settle a glob whose full
-  path attempt ran out of work. Malformed patterns never match, even when
-  negated. Compilation reports a warning once per malformed pattern via a
-  caller-provided sink or `Trace.TraceWarning`; matching never warns.
+  path attempt ran out of work. Patterns that remain malformed after parsing
+  fallbacks never match, even when negated. Compilation reports one warning per
+  such pattern via a caller-provided sink or `Trace.TraceWarning`; matching
+  never warns.
 - `GitIgnoreMatcher` consumes `info/exclude` and `.gitignore` contents as a
   snapshot. It applies the last matching line from the highest-precedence
   applicable file: the deepest `.gitignore` first and `info/exclude` last.
@@ -36,15 +37,15 @@ relative to the directory that declares them.
   Git syntax, byte-oriented wildcards, anchoring and directory-only rules are
   separate from generic glob syntax. Callers may pass Git's `core.ignoreCase`
   setting.
-- The generic grammar does not fully specify recursive-star placement, singleton
-  brace groups, or the order of the negation and `./` prefixes
-  ([#354](https://github.com/intergalactive/galaxy/issues/354)). Until clarified,
-  two or more stars can cross separators; a segment-leading `**/` may match zero
-  directories. Both the preceding segment boundary and the following slash
-  follow parsed tokens through brace branches, without expanding alternatives;
-  for example, `{**,src}/foo` matches `foo`. An escaped comma is literal.
-  Brace groups require a comma, and a single `./` can appear on either side of
-  the leading `!` run.
+- In the generic grammar ([#354](https://github.com/intergalactive/galaxy/issues/354)),
+  one star never crosses a separator, but runs of two or more can, even within
+  a segment. A segment-leading `**/` may match zero directories. Both the
+  preceding segment boundary and the following slash follow parsed tokens
+  through brace branches, without expanding alternatives; for example,
+  `{**,src}/foo` matches `foo`. A brace group needs a top-level comma to
+  alternate (empty alternatives are allowed); otherwise its braces are
+  literal. An escaped comma is literal. A single `./` can appear on either
+  side of the leading `!` run and is stripped. An odd count of `!` negates.
 
 ## Alternatives considered
 

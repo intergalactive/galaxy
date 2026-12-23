@@ -279,6 +279,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                     throw SessionProviderOptions.Invalid(error.Message)
                 }
             }
+            SessionProviderOptions.RequireTopLevelModel(sessionOptions, provider, plan, Process.Catalog)
             let loop = TurnLoopConfig.Resolve(resolved, sessionOptions, plan?.WireApi)
             let session = PublishSession(caller, owner, mirroredState, localContext, id, native, disposeResource, routeMetadata,
                 flags, resolved, repo, loop, provider?.Model, ref plan)

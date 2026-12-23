@@ -7,6 +7,7 @@ import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
 import System
+import System.Collections.Immutable
 import System.IO
 import System.Text
 import System.Text.Json
@@ -54,6 +55,36 @@ public class ProviderContextTests {
         Assert.Equal("settings-model", configured.Settings.Get("model")!!.GetString())
         using let unconfigured = engine.OpenSession(CancellationToken.None, sessionOptions: JsonElement.Parse("{\"model\":\"explicit\"}"))
         AssertNoProvider(unconfigured)
+    }
+
+    @Fact
+    public func SessionCreateRejectsSubagentOnlyModelAndFiltersPickerRows() {
+        let builtIn = ModelCatalog.BuiltIn
+        let lists = builtIn.Lists
+            .SetItem(CatalogList.SubagentOnly, ImmutableArray.Create("claude-sonnet-5.5"))
+            .SetItem(CatalogList.Hidden, ImmutableArray.Create("claude-sonnet-5"))
+            .SetItem(CatalogList.Excluded, ImmutableArray.Create("claude-fable-5"))
+        let catalog = ModelCatalog(builtIn.Rows, builtIn.EffortSets, builtIn.EndpointSets, lists,
+            builtIn.VendorRules, ImmutableDictionary[string, string].Empty)
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry(), nil, catalog)
+        using let engine = process.OpenEngine(LaunchConfiguration())
+        let options = JsonElement.Parse("{\"provider\":{},\"model\":\"claude-sonnet-5-5\"}")
+        let failure = Assert.Throws[StructuredRequestException](() ->
+            engine.OpenSession(CancellationToken.None, publicId: "not-published", sessionOptions: options))
+        Assert.Equal(-32602, failure.Error.Code)
+        Assert.Contains("subagents", failure.Error.Message)
+        Assert.Null(engine.FindSession("not-published"))
+
+        let config = ProviderConfiguration.Read(JsonElement.Parse("{}"), process.Redaction, _ -> {})
+        using let registry = ProviderRegistry([]ProviderInstance{
+            ProviderInstance("helper", config, "claude-sonnet-5-5"),
+            ProviderInstance("hidden", config, "claude-sonnet-5"),
+            ProviderInstance("excluded", config, "claude-fable-5")
+        }, catalog: catalog)
+        Assert.Empty(registry.ListModels())
+        Assert.Equal("hidden/claude-sonnet-5", Assert.Single(registry.ListModels(includeHidden: true)).Entry.Id)
+        Assert.Null(registry.ResolveModel("helper/claude-sonnet-5-5"))
+        Assert.NotNull(registry.ResolveModel("hidden/claude-sonnet-5"))
     }
 
     @Theory

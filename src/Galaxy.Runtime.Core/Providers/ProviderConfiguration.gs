@@ -65,12 +65,14 @@ internal sealed class ProviderConfiguration : IDisposable {
     internal func PlanModel(selectionId string, behaviorId string, sessionModelId string) ModelIdentity ->
         ModelIdentity(selectionId, behaviorId, ProviderPlanning.WireModel(sessionModelId, DeclaredModelId, wireModel))
 
-    internal func CatalogModel(providerId string, nativeId string, ordering int32, named bool) CataloguedProviderModel {
+    internal func CatalogModel(providerId string, nativeId string, ordering int32, named bool,
+                               catalog ModelCatalog, admission NetworkAdmission?) CataloguedProviderModel {
         let selectionId = if named { providerId + "/" + nativeId } else { nativeId }
-        let behaviorId = ModelCatalog.BuiltIn.ConfiguredBehaviorId(nativeId, DeclaredModelId, Type)
+        let behaviorId = catalog.ConfiguredBehaviorId(nativeId, DeclaredModelId, Type)
         let identity = PlanModel(selectionId, behaviorId, nativeId)
         return ModelCatalogSynthesis.Create(identity, nativeId, providerId, ordering, Type, HostedVendor, Origin,
-            limits: catalogLimits, declaredCapabilities: modelCapabilities, modelFamily: modelFamily)
+            limits: catalogLimits, declaredCapabilities: modelCapabilities, modelFamily: modelFamily, sourceCatalog: catalog,
+            unavailableReason: if admission?.RefusedHost(origin) != nil { "offline" } else { nil })
     }
 
     internal func ResolvePolicy(behaviorId string, toolConfigOverrides ImmutableDictionary[string, JsonElement]?) ResolvedModelPolicy ->

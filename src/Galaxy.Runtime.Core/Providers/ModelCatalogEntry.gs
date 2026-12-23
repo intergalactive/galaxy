@@ -34,7 +34,11 @@ internal data class ModelCatalogBilling(Multiplier float64?, RestrictedTo Immuta
 internal data class ModelCatalogPrices(Input float64, Output float64, CacheRead float64?, CacheWrite float64?, CacheWrite1h float64?)
 
 internal data class CataloguedProviderModel(
-    NativeId string, Identity ModelIdentity, Entry ModelCatalogEntry, Profile string)
+    NativeId string, Identity ModelIdentity, Entry ModelCatalogEntry, Profile string,
+    UnavailableReason string? = nil, SubagentOnly bool = false, Excluded bool = false) {
+    internal prop Executable bool -> UnavailableReason == nil
+    internal prop PromptLimit int64 -> Entry.Capabilities?.Limits?.MaxPromptTokens ?? 128000L
+}
 
 internal shared class ModelCatalogSynthesis {
     internal func Select(models IEnumerable[CataloguedProviderModel], id string,
@@ -63,8 +67,9 @@ internal shared class ModelCatalogSynthesis {
                          name string? = nil, limits ModelCatalogLimits? = nil,
                          declaredCapabilities JsonElement = default(JsonElement), tier string? = nil,
                          prices ModelCatalogPrices? = nil, metadata JsonElement = default(JsonElement),
-                         planUsage bool = false, modelFamily string? = nil) CataloguedProviderModel {
-        let catalog = ModelCatalog.BuiltIn
+                         planUsage bool = false, modelFamily string? = nil, sourceCatalog ModelCatalog? = nil,
+                         unavailableReason string? = nil) CataloguedProviderModel {
+        let catalog = sourceCatalog ?? ModelCatalog.BuiltIn
         let (row, match) = catalog.FindBehaviorMatch(model.BehaviorId, providerType)
         let policies = ModelPolicyCatalog.BuiltIn
         let policy = policies.Resolve(model.BehaviorId, providerType, hostedVendor, modelFamily)
@@ -84,19 +89,24 @@ internal shared class ModelCatalogSynthesis {
                 visionLimits?.MaxPromptImages ?? (if providerType is ProviderType.Google or ProviderType.GoogleVertex {
                     3600L
                 } else { 50L }), visionLimits?.MaxPromptImageSize))
-        let staticEfforts = ReasoningPolicy.Names(policy.Reasoning.AllowedEfforts)
+        let rowEfforts = row?.Efforts
+        let fallbackEfforts = if rowEfforts != nil && rowEfforts.Kind != CatalogEffortKind.Vendor {
+            rowEfforts.Levels
+        } else if origin.Class == ProviderOriginClass.Local {
+            ImmutableArray[CatalogEffort].Empty
+        } else { catalog.VendorEfforts(model.BehaviorId, providerType, hostedVendor, CatalogVendor.Unknown).Levels }
         let efforts = declaredSupports?.ReasoningEffort ?? default(ImmutableArray[string])
         let effectiveSupports = ModelCatalogSupports(
             declaredSupports?.Streaming ?? ReadBool(supports, "streaming"),
             declaredSupports?.ToolCalls ?? ReadBool(supports, "tool_calls"),
             declaredSupports?.Vision ?? ReadBool(supports, "vision") ?? false,
             declaredSupports?.AdaptiveThinking ?? adaptive,
-            if efforts.IsDefaultOrEmpty { staticEfforts } else { efforts })
+            if efforts.IsDefault { ReasoningPolicy.Names(fallbackEfforts) } else { efforts })
         let vendor = row?.Line ?? CatalogVendor.Unknown
-        let hidden = if let known = row {
-            catalog.Lists[CatalogList.Hidden].Contains(known.Id) || catalog.Lists[CatalogList.Excluded].Contains(known.Id) ||
-            catalog.Lists[CatalogList.SubagentOnly].Contains(known.Id)
-        } else { false }
+        let subagentOnly = catalog.InList(CatalogList.SubagentOnly, model.BehaviorId, row) ||
+            (nativeId != model.BehaviorId && catalog.IsSubagentOnly(nativeId, providerType))
+        let excluded = catalog.InList(CatalogList.Excluded, model.BehaviorId, row)
+        let hidden = subagentOnly || excluded || catalog.InList(CatalogList.Hidden, model.BehaviorId, row)
         let entry = ModelCatalogEntry(model.SelectionId, name ?? nativeId,
             VendorName(if vendor == CatalogVendor.Unknown { catalog.InferVendor(row?.Id ?? model.BehaviorId) } else { vendor }),
             Capabilities: ModelCatalogCapabilities(declared?.Family, effectiveSupports, effectiveLimits),
@@ -108,7 +118,7 @@ internal shared class ModelCatalogSynthesis {
                            else if origin.Class == ProviderOriginClass.Local { ModelTier.Small }
                            else { nil }),
             ModelProviderId: providerId, ModelProviderOrdering: ordering)
-        return CataloguedProviderModel(nativeId, model, entry, policy.Policy.Profile)
+        return CataloguedProviderModel(nativeId, model, entry, policy.Policy.Profile, unavailableReason, subagentOnly, excluded)
     }
 
     internal func AdaptiveDefault(behaviorId string, row CatalogRow?, match ModelCatalog.MatchKind) AdaptiveThinking {

@@ -6,6 +6,7 @@ import Galaxy.Base.Ids
 import Galaxy.Base.Protocol
 import Galaxy.Base.Redaction
 import Galaxy.Contracts
+import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Concurrent
 import System.Collections.Generic
@@ -30,6 +31,8 @@ public class ProcessScope {
     internal let Registries ScopeSlots = ScopeSlots()
     internal let HostEvents HostEventBus = HostEventBus()
     internal let SessionHost SessionHost
+    internal prop Catalog ModelCatalog -> catalog ?? ModelCatalog.BuiltIn
+    private let catalog ModelCatalog?
     private let gate object = Object()
     private let servers IdTable[EngineScope] = IdTable[EngineScope]()
     private let hosts IdTable[EngineScope] = IdTable[EngineScope]()
@@ -44,7 +47,7 @@ public class ProcessScope {
         init(featureHooks, nil)
     }
 
-    internal init(featureHooks SeamRegistry, beforeClosingConnections Action?) {
+    internal init(featureHooks SeamRegistry, beforeClosingConnections Action?, catalog ModelCatalog? = nil) {
         ArgumentNullException.ThrowIfNull(featureHooks)
         let _ = featureHooks.Registrations()
         FeatureHooks = featureHooks
@@ -52,6 +55,7 @@ public class ProcessScope {
         let protocol = featureHooks.HostProtocolEngine.Lookup()
         SessionHost = if protocol.IsCompiledOut { SessionHost() } else { protocol.Provider.CreateSessionHost() }
         this.beforeClosingConnections = beforeClosingConnections
+        this.catalog = catalog
     }
 
     internal func PrepareSettings(launch LaunchConfiguration) EngineSettings {

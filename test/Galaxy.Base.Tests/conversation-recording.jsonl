@@ -4,3 +4,4 @@
 {"type":"assistant.turn_start","data":{"turnId":"t1"},"id":"00000000-0000-4000-8000-000000000004","timestamp":"2026-12-22T00:00:00.003Z","parentId":"00000000-0000-4000-8000-000000000003"}
 {"type":"assistant.message","data":{"messageId":"m2","content":"Only three  \n","turnId":"t1","interrupted":true},"id":"00000000-0000-4000-8000-000000000005","timestamp":"2026-12-22T00:00:00.004Z","parentId":"00000000-0000-4000-8000-000000000004"}
 {"type":"assistant.message","data":{"messageId":"child","content":"Not part of root history."},"agentId":"worker","id":"00000000-0000-4000-8000-000000000006","timestamp":"2026-12-22T00:00:00.005Z","parentId":"00000000-0000-4000-8000-000000000005"}
+{"type":"assistant.message","data":{"messageId":"m3","content":"","turnId":"t1","toolRequests":[{"toolCallId":"orphan","name":"read"}]},"id":"00000000-0000-4000-8000-000000000007","timestamp":"2026-12-22T00:00:00.006Z","parentId":"00000000-0000-4000-8000-000000000006"}

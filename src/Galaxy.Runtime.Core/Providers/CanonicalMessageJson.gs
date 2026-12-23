@@ -52,7 +52,7 @@ internal class CanonicalMessageJson {
                 GalaxyInterruptedSeparator: ReadString(value, "galaxyInterruptedSeparator"), ResponsesReasoning: baseline, Source: source)
         }
 
-        internal func Write(writer Utf8JsonWriter, message CanonicalMessage) {
+        internal func Write(writer Utf8JsonWriter, message CanonicalMessage, modelVisible bool = false) {
             writer.WriteStartObject()
             writer.WriteString("role", message.Role)
             if message.Role == MessageRole.SdkToolUpdate {
@@ -119,12 +119,14 @@ internal class CanonicalMessageJson {
                 writer.WriteString("effort", baseline.Effort)
                 writer.WriteEndObject()
             }
-            if let attribution = message.Source {
-                writer.WriteStartObject("__galaxyMessageSource")
-                writer.WriteString("kind", attribution.Kind)
-                WriteString(writer, "name", attribution.Name)
-                WriteString(writer, "pluginName", attribution.PluginName)
-                writer.WriteEndObject()
+            if !modelVisible {
+                if let attribution = message.Source {
+                    writer.WriteStartObject("__galaxyMessageSource")
+                    writer.WriteString("kind", attribution.Kind)
+                    WriteString(writer, "name", attribution.Name)
+                    WriteString(writer, "pluginName", attribution.PluginName)
+                    writer.WriteEndObject()
+                }
             }
             writer.WriteEndObject()
         }

@@ -1,8 +1,10 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Network
+import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System
+import System.Buffers
 import System.Globalization
 import System.IO
 import System.Net.Http
@@ -10,7 +12,8 @@ import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
-internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Continuation ContinuationState, Phase string)
+internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Continuation ContinuationState, Phase string,
+                                       Conversation SessionEventCore.RunConversation? = nil)
 internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState)
 
 internal interface IModelClient {
@@ -31,7 +34,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         try {
             httpToken.ThrowIfCancellationRequested()
             using let turn = openTurn(context)
-            let attempt = turn.PrepareAttempt(request(context))
+            let attempt = turn.PrepareAttempt(WithConversation(request(context), context.Conversation))
             let pendingResponse = attempt.OpenAsync(httpToken)
             using let response = await pendingResponse.ConfigureAwait(false)
             if response.Status < 200 || response.Status >= 300 {
@@ -60,6 +63,21 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             let abort = WireError(nil, nil, nil, transport: TransportFailure.Classify("", cancelled: true))
             return ModelAttemptResult(AttemptOutcome.UserAbort(abort.Category, abort.Message), context.Continuation)
         }
+    }
+
+    private func WithConversation(body JsonElement, conversation SessionEventCore.RunConversation?) JsonElement {
+        if conversation == nil || body.ValueKind != JsonValueKind.Object || body.TryGetProperty("messages", out _) {
+            return body
+        }
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartObject()
+        for field in body.EnumerateObject() { field.WriteTo(writer) }
+        writer.WritePropertyName("messages")
+        conversation.WriteModelMessages(writer)
+        writer.WriteEndObject()
+        writer.Flush()
+        return JsonElement.Parse(buffer.WrittenSpan)
     }
 
     private func NetworkFailure(context TurnAttemptContext, error Exception, fallback string) ModelAttemptResult ->

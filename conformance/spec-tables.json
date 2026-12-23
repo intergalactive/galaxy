@@ -178,6 +178,24 @@
       "xunit:Galaxy.Base.Tests.WireTransportTests.ExponentialBackoffBounds",
       "xunit:Galaxy.Base.Tests.WireTransportTests.RetryAfterUsesInjectedClockAndRefusesExcessiveDelay"
     ],
+    "18-U005": [
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RunRetainedMessagesSurviveTheNextRunButNotDurableReplay"
+    ],
+    "18-U016": [
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ModelMessagesOmitPrivateAttribution",
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RecordedLogReplaysLiveChatByteForByte"
+    ],
+    "18-U017": [
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ProjectionRows",
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ToolCompletionTextHonorsResultErrorAndCatalogFallback"
+    ],
+    "18-U024": [
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.PersistentInstructionRoles"
+    ],
+    "19-U005": [
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RecordedLogReplaysLiveChatByteForByte",
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ToolCompletionTextHonorsResultErrorAndCatalogFallback"
+    ],
     "19-U012@P03": [
       "xunit:Galaxy.Base.Tests.ToolVocabularyTests.ToolCatalogUsesExactTextsAndNamesTheirOwners",
       "xunit:Galaxy.Base.Tests.ToolVocabularyTests.UnresolvableNameFailsWithoutDispatching"

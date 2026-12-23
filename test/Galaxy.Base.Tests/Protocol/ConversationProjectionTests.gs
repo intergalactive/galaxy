@@ -1,6 +1,7 @@
 package Galaxy.Base.Tests.Protocol
 
 import Galaxy.Base.Concurrency
+import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
@@ -32,11 +33,20 @@ public class ConversationProjectionTests {
                 AgentId: envelope.AgentId, Id: envelope.Id, Timestamp: envelope.Timestamp,
                 ParentId: envelope.ParentId, HasParent: true), CancellationToken.None)
         }
-        let live = Bytes(core.ReadConversation())
-        let replayed = Bytes(ConversationReducer.Replay(recorded))
-        Assert.Equal[uint8](live, replayed)
+        let live = core.ReadConversation()
+        let replayed = ConversationReducer.Replay(recorded)
+        Assert.Equal[uint8](Bytes(live), Bytes(replayed))
+        let model = ModelBytes(live)
+        Assert.Equal[uint8](model, ModelBytes(replayed))
         Assert.Equal("[{\"role\":\"user\",\"content\":\"Summarize the attached file.\\n\\n\\n\\n\\u003Ctagged_files\\u003E\\n* missing.txt (3 lines)\\n\\u003C/tagged_files\\u003E\"}," +
-            "{\"role\":\"assistant\",\"content\":\"Only three\",\"galaxyInterruptedSeparator\":\"  \\n\"}]", Encoding.UTF8.GetString(live))
+            "{\"role\":\"assistant\",\"content\":\"Only three\",\"galaxyInterruptedSeparator\":\"  \\n\"}," +
+            "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"orphan\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}]", Encoding.UTF8.GetString(Bytes(live)))
+        let orphan = JsonElement.Parse(model)[4]
+        Assert.Equal("tool", orphan.GetProperty("role").GetString())
+        Assert.Equal("orphan", orphan.GetProperty("tool_call_id").GetString())
+        let text = orphan.GetProperty("content").GetString()
+        Assert.Equal("The execution of this tool, or a previous tool was interrupted.", text)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S03_001), text)
     }
 
     @Theory
@@ -45,6 +55,10 @@ public class ConversationProjectionTests {
     @InlineData("system.message", "{\"role\":\"developer\",\"name\":\"slot\",\"content\":\"new\"}", "system")
     @InlineData("assistant.turn_start", "{\"turnId\":\"t2\"}", "turn")
     @InlineData("assistant.message", "{\"messageId\":\"m2\",\"content\":\"\",\"toolRequests\":[{\"name\":\"read\",\"toolCallId\":\"a\"},{\"name\":\"render\",\"toolCallId\":\"b\",\"type\":\"custom\",\"arguments\":\"diagram\"}]}", "assistant")
+    @InlineData("user.message", "{\"content\":\"\",\"transformedContent\":\"\",\"attachments\":[{\"type\":\"file\",\"path\":\"missing.txt\"}]}", "emptyPrompt")
+    @InlineData("session.info", "{\"infoType\":\"tip\",\"message\":\"not visible\",\"responsesReasoning\":{\"model\":\"m\",\"initialEffort\":\"low\",\"effort\":\"medium\"}}", "reasoning")
+    @InlineData("session.info", "{\"infoType\":\"tip\",\"message\":\"not visible\"}", "skip")
+    @InlineData("participant.chat", "{\"content\":\"not visible\"}", "skip")
     @InlineData("session.run_settled", "{}", "skip")
     @InlineData("session.holder_registered", "{}", "skip")
     @InlineData("attention.opened", "{}", "skip")
@@ -77,6 +91,18 @@ public class ConversationProjectionTests {
                 Assert.Equal("new", Assert.IsType[TextContent](message.Content).Value)
                 Assert.Empty(next.ChatMessages)
             }
+            case "emptyPrompt" {
+                let message = Assert.Single(next.ChatMessages)
+                Assert.Equal(MessageRole.User, message.Role)
+                Assert.Equal("\n\n<tagged_files>\n* missing.txt\n</tagged_files>", Assert.IsType[TextContent](message.Content).Value)
+                Assert.Empty(next.OriginalUserMessages)
+            }
+            case "reasoning" {
+                let message = Assert.Single(next.ChatMessages)
+                Assert.Equal(MessageRole.ResponsesReasoningBoundary, message.Role)
+                Assert.Equal(ResponsesReasoningBaseline("m", "low", "medium"), message.ResponsesReasoning)
+                Assert.Equal(1, JsonElement.Parse(ModelBytes(next)).GetArrayLength())
+            }
             case "turn" {
                 Assert.Equal("t2", next.TurnOutput!!.TurnId)
                 Assert.False(next.TurnOutput!!.HasText)
@@ -90,6 +116,88 @@ public class ConversationProjectionTests {
             }
             default { Assert.Same(initial, next) }
         }
+    }
+
+    @Theory
+    @InlineData("sandbox-guidance", "runtime", "persistent", "guidance", "user", true, true)
+    @InlineData("sandbox-guidance", "host", "persistent", "guidance", "developer", false, false)
+    @InlineData("security-review-reporting", "runtime", "persistent", "guidance", "user", true, false)
+    @InlineData("security-review-reporting", "host", "persistent", "guidance", "user", true, false)
+    @InlineData("security-review-reporting", "managedPolicy", "persistent", "guidance", "user", true, false)
+    @InlineData("mode-state", "runtime", "persistent", "guidance", "developer", false, false)
+    @InlineData("custom", "managedPolicy", "persistent", "guidance", "developer", false, false)
+    @InlineData("custom", "user", "persistent", "guidance", nil, false, false)
+    @InlineData("custom", "runtime", "turn", "guidance", nil, false, false)
+    @InlineData("custom", "runtime", "persistent", " \t", nil, false, false)
+    public func PersistentInstructionRoles(name string, authority string, lifetime string, content string,
+                                           role string?, persistentUser bool, sandbox bool) {
+        let projected = ModelConversation.InstructionRole(name, authority, lifetime, content)
+        Assert.Equal(if role == nil { nil } else { InstructionProjection(role, persistentUser, sandbox) }, projected)
+    }
+
+    @Theory
+    @InlineData(true, "result", "error", "result")
+    @InlineData(false, "result", "error", "result")
+    @InlineData(false, "", "error", "error")
+    @InlineData(false, nil, "", nil)
+    @InlineData(false, "", nil, nil)
+    public func ToolCompletionTextHonorsResultErrorAndCatalogFallback(success bool, result string?, error string?, expected string?) {
+        let text = ModelConversation.ToolResultText(success, result, error)
+        if expected != nil { Assert.Equal(expected, text) }
+        else {
+            Assert.Equal("Tool execution failed", text)
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S03_004), text)
+        }
+    }
+
+    @Theory
+    @InlineData("skill-example", "skill")
+    @InlineData("memory", "memory")
+    @InlineData("agent-example", "agent")
+    @InlineData("automation-example", "automation")
+    public func ModelMessagesOmitPrivateAttribution(source string, kind string) {
+        let state = Apply(ConversationProjection.Empty, "user.message",
+            "{\"content\":\"display\",\"transformedContent\":\"prompt\",\"source\":\"$source\",\"__galaxyExtra\":true}")
+        Assert.Equal(kind, Assert.Single(state.ChatMessages).Source!!.Kind)
+        let model = JsonElement.Parse(ModelBytes(state))[0]
+        Assert.Equal("prompt", model.GetProperty("content").GetString())
+        for field in model.EnumerateObject() {
+            Assert.False(field.Name.StartsWith("__galaxy", StringComparison.Ordinal))
+        }
+    }
+
+    @Fact
+    public async func RunRetainedMessagesSurviveTheNextRunButNotDurableReplay() Task {
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let _ = await Emit(core, key, "system.message", "{\"role\":\"system\",\"content\":\"prefix\"}")
+        let _ = await Emit(core, key, "user.message", "{\"content\":\"first\",\"source\":\"memory\"}")
+        {
+            using let writer = core.AdmitRun()!!
+            using let run = writer.BeginConversation()
+            run.AddRetained(CanonicalMessage(MessageRole.User, TextContent("hint")))
+            let _ = await Emit(core, key, "assistant.message", "{\"messageId\":\"a\",\"content\":\"answer\"}")
+            using let stream = MemoryStream()
+            using let model = Utf8JsonWriter(stream)
+            run.WriteModelMessages(model, []CanonicalMessage{CanonicalMessage(MessageRole.User, TextContent("temporary"))})
+            model.Flush()
+            let request = JsonElement.Parse(stream.ToArray())
+            Assert.Equal("prefix", request[0].GetProperty("content").GetString())
+            Assert.Equal("temporary", request[4].GetProperty("content").GetString())
+        }
+        {
+            using let writer = core.AdmitRun()!!
+            using let run = writer.BeginConversation()
+            let chat = core.ReadConversation().ChatMessages
+            Assert.Equal(3, chat.Count)
+            Assert.Equal("memory", chat[0].Source!!.Kind)
+            Assert.Equal(MessageDurability.Durable, chat[0].Durability)
+            Assert.Equal("hint", Assert.IsType[TextContent](chat[1].Content).Value)
+            Assert.Equal(MessageDurability.RunRetained, chat[1].Durability)
+            Assert.Equal("answer", Assert.IsType[TextContent](chat[2].Content).Value)
+        }
+        Assert.Equal(2, ReplayLiveLog(core).ChatMessages.Count)
     }
 
     @Fact
@@ -379,6 +487,14 @@ public class ConversationProjectionTests {
         using let stream = MemoryStream()
         using let writer = Utf8JsonWriter(stream)
         state.WriteChatMessages(writer)
+        writer.Flush()
+        return stream.ToArray()
+    }
+
+    private func ModelBytes(state ConversationProjection) []uint8 {
+        using let stream = MemoryStream()
+        using let writer = Utf8JsonWriter(stream)
+        ModelConversation.Write(writer, state)
         writer.Flush()
         return stream.ToArray()
     }

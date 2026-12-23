@@ -20,11 +20,13 @@ loss.
   together. The caller publishes the requested event, then awaits the response,
   even if an answer arrived before it began waiting. The caller publishes the
   completion event from the response, which includes the original request ID.
-  Listing takes a per-kind snapshot in insertion order.
+  Listing takes a per-kind snapshot in insertion order. A linked list and an
+  ID index allow constant-time removal and linear bulk cancellation.
 - Validation runs outside the store lock. Under the lock, removal and completion
   are one settlement step shared by answers, cancellation and drain.
   Continuations are asynchronous. Invalid answers leave the request pending;
-  an unknown or already-settled request maps to `{success:false}` under
+  an explicitly null external-tool result settles the request with empty
+  output. An unknown or already-settled request maps to `{success:false}` under
   protocol §8.2, not a second completion.
 - No request timer is started. Explicit responder and connection loss cancel
   only matching requests, including broadcast tools that depend on the owning

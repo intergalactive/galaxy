@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Strings
+import Galaxy.Runtime.Core.Events
 import System
 import System.Buffers
 import System.Collections.Generic
@@ -20,7 +21,8 @@ internal enum PendingRequestAnswer { Accepted, NotPending, Invalid }
 
 internal sealed class PendingRequestStore : IDisposable {
     private class KindState(Kind PendingRequestKind) {
-        internal let Entries OrderedDictionary[Guid, Entry] = OrderedDictionary[Guid, Entry]()
+        internal let Entries Dictionary[Guid, LinkedListNode[Entry]] = Dictionary[Guid, LinkedListNode[Entry]]()
+        internal let Order LinkedList[Entry] = LinkedList[Entry]()
     }
 
     private class Entry(Info PendingRequestInfo, Responder PendingRequestResponder?, OwnerSessionId string?,
@@ -63,7 +65,9 @@ internal sealed class PendingRequestStore : IDisposable {
             let state = kinds[kind]
             let entry = Entry(PendingRequestInfo(id, toolCallId, fields, hasDirectResponder), responder, ownerSessionId,
                 PendingRequestEvent(state.Kind.CompletedEvent, completed))
-            state.Entries.Add(id, entry)
+            let node = LinkedListNode[Entry](entry)
+            state.Entries.Add(id, node)
+            state.Order.AddLast(node)
             return PendingRequestOpening(PendingRequestPlan(id, false, PendingRequestEvent(state.Kind.RequestedEvent, fields)),
                 entry.Response.Task)
         }
@@ -85,13 +89,13 @@ internal sealed class PendingRequestStore : IDisposable {
         }
         writer.WriteEndObject()
         writer.Flush()
-        return JsonElement.Parse(buffer.WrittenSpan)
+        return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
     }
 
     internal func ListPending(kind string) IReadOnlyList[PendingRequestInfo] {
         lock gate {
             let snapshot = List[PendingRequestInfo]()
-            for entry in kinds[kind].Entries.Values { snapshot.Add(entry.Info) }
+            for entry in kinds[kind].Order { snapshot.Add(entry.Info) }
             return snapshot.AsReadOnly()
         }
     }
@@ -108,9 +112,9 @@ internal sealed class PendingRequestStore : IDisposable {
         let valid = state.Kind.ValidateAnswer(answer)
         let snapshot = if valid { answer.Clone() } else { default(JsonElement) }
         lock gate {
-            if !state.Entries.TryGetValue(id, out let entry) { return PendingRequestAnswer.NotPending }
+            if !state.Entries.TryGetValue(id, out let node) { return PendingRequestAnswer.NotPending }
             if !valid { return PendingRequestAnswer.Invalid }
-            FinishLocked(state, entry, snapshot, nil)
+            FinishLocked(state, node, snapshot, nil)
             return PendingRequestAnswer.Accepted
         }
     }
@@ -145,16 +149,23 @@ internal sealed class PendingRequestStore : IDisposable {
     }
 
     private func CancelLocked(state KindState, matches Func[Entry, bool], reason string) int32 {
-        let entries = List[Entry]()
-        for entry in state.Entries.Values {
-            if matches(entry) { entries.Add(entry) }
+        var count = 0
+        var node = state.Order.First
+        while node != nil {
+            let next = node.Next
+            if matches(node.Value) {
+                FinishLocked(state, node, nil, reason)
+                count++
+            }
+            node = next
         }
-        for entry in entries { FinishLocked(state, entry, nil, reason) }
-        return entries.Count
+        return count
     }
 
-    private func FinishLocked(state KindState, entry Entry, answer JsonElement?, reason string?) {
+    private func FinishLocked(state KindState, node LinkedListNode[Entry], answer JsonElement?, reason string?) {
+        let entry = node.Value
         let _ = state.Entries.Remove(entry.Info.RequestId)
+        state.Order.Remove(node)
         entry.Response.SetResult(PendingRequestCompletion(answer, reason, entry.CompletedEvent))
     }
 
@@ -178,7 +189,7 @@ internal shared class ExternalToolPendingRequest {
         let hasError = answer.TryGetProperty("error", out let error)
         if hasResult == hasError { return false }
         if hasError { return error.ValueKind == JsonValueKind.String && error.GetRawText().Length > 2 }
-        return result.ValueKind == JsonValueKind.String ||
+        return result.ValueKind == JsonValueKind.String || result.ValueKind == JsonValueKind.Null ||
             (result.ValueKind == JsonValueKind.Object && result.TryGetProperty("textResultForLlm", out let text) &&
                 text.ValueKind == JsonValueKind.String)
     }

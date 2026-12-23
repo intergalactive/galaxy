@@ -47,6 +47,32 @@ public class PendingRequestStoreTests {
     }
 
     @Fact
+    public func DeepArgumentsSurviveInRequestEventAndListing() {
+        let nested = String('[', 70) + "42" + String(']', 70)
+        let deepPayload = JsonElement.Parse("{\"arguments\":$nested}", JsonDocumentOptions{MaxDepth: 1000})
+        using let store = PendingRequestStore()
+        let request = store.Open(External, "tool-call", deepPayload)
+
+        Assert.Equal(nested, request.Plan.Event.Data.GetProperty("arguments").GetRawText())
+        Assert.Equal(nested, Assert.Single(store.ListPending(External)).Payload.GetProperty("arguments").GetRawText())
+    }
+
+    @Fact
+    public async func ExplicitNullSettlesButMissingResultDoesNot() Task {
+        using let store = PendingRequestStore()
+        let request = store.Open(External, "tool-call", payload)
+        let id = request.Plan.RequestId
+        Assert.Equal(PendingRequestAnswer.Invalid, store.TryAnswer(AnswerMethod, id, JsonElement.Parse("{}")))
+        Assert.False(request.Response.IsCompleted)
+
+        Assert.Equal(PendingRequestAnswer.Accepted, store.TryAnswer(AnswerMethod, id, JsonElement.Parse("{\"result\":null}")))
+        let completion = await request.Response.WaitAsync(TestLiveness.Watchdog)
+        Assert.Null(completion.CancellationReason)
+        Assert.Equal(JsonValueKind.Null, completion.Answer!!.GetProperty("result").ValueKind)
+        Assert.Empty(store.ListPending(External))
+    }
+
+    @Fact
     public async func TenMinutesDoesNotExpireAnOpenRequest() Task {
         let clock = ManualTimeProvider()
         let process = ProcessScope(HostScopeFixture.CreateRegistry())
@@ -60,21 +86,50 @@ public class PendingRequestStoreTests {
 
         Assert.False(request.Response.IsCompleted)
         Assert.Equal(request.Plan.RequestId, Assert.Single(store.ListPending(External)).RequestId)
-        await session.DisposeAsync(clock).AsTask().WaitAsync(TestLiveness.Watchdog)
-        let closed = await request.Response.WaitAsync(TestLiveness.Watchdog)
-        Assert.NotNull(closed.CancellationReason)
+    }
+
+    @Fact
+    public async func CloseCancelsPendingRequestsBeforeJoiningOwnedWorker() Task {
+        let clock = ManualTimeProvider()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry())
+        await using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        let session = engine.OpenSession(CancellationToken.None)
+        let request = session.PendingRequests.Open(External, "tool-call", payload)
+        let waiting = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let cleanup = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let observed = TaskCompletionSource[PendingRequestCompletion](TaskCreationOptions.RunContinuationsAsynchronously)
+        let worker = session.Tasks.Spawn(async (_ CancellationToken) -> {
+            let race = Task.WhenAny(request.Response, cleanup.Task)
+            waiting.SetResult()
+            if await race == request.Response {
+                observed.SetResult(await request.Response)
+                await cleanup.Task
+            }
+        })
+        try {
+            await waiting.Task.WaitAsync(TestLiveness.Watchdog)
+            let close = session.DisposeAsync(clock).AsTask()
+            let settled = await observed.Task.WaitAsync(TestLiveness.Watchdog)
+            Assert.Equal("Session closed", settled.CancellationReason)
+            Assert.False(close.IsCompleted)
+            cleanup.SetResult()
+            await close.WaitAsync(TestLiveness.Watchdog)
+            await worker.Completion.WaitAsync(TestLiveness.Watchdog)
+        } finally {
+            cleanup.TrySetResult()
+        }
     }
 
     @Fact
     public async func ConnectionLossCancelsOnlyItsRequests() Task {
         using let store = PendingRequestStore()
         let gone = store.Open(External, "first", payload, true, PendingRequestResponder(1U, "direct"))
-        let owned = store.Open(External, "second", payload, responder: PendingRequestResponder(1U))
-        let remaining = store.Open(External, "third", payload, true, PendingRequestResponder(2U))
+        let remaining = store.Open(External, "second", payload, true, PendingRequestResponder(2U))
+        let owned = store.Open(External, "third", payload, responder: PendingRequestResponder(1U))
         let broadcast = store.Open(External, "fourth", payload)
         let direct = store.Open(External, "fifth", payload, true, PendingRequestResponder(2U, "direct"))
         Assert.True(store.ListPending(External)[0].HasDirectResponder)
-        Assert.False(store.ListPending(External)[1].HasDirectResponder)
+        Assert.False(store.ListPending(External)[2].HasDirectResponder)
 
         Assert.Equal(2, store.CancelConnection(1U, "Connection lost"))
         Assert.False(direct.Response.IsCompleted)
@@ -90,6 +145,13 @@ public class PendingRequestStoreTests {
         Assert.Equal(2, listed.Count)
         Assert.Equal(remaining.Plan.RequestId, listed[0].RequestId)
         Assert.Equal(broadcast.Plan.RequestId, listed[1].RequestId)
+
+        let appended = store.Open(External, "sixth", payload)
+        Assert.Equal(PendingRequestAnswer.Accepted, store.TryAnswer(AnswerMethod, broadcast.Plan.RequestId, answer))
+        let afterAnswer = store.ListPending(External)
+        Assert.Equal(2, afterAnswer.Count)
+        Assert.Equal(remaining.Plan.RequestId, afterAnswer[0].RequestId)
+        Assert.Equal(appended.Plan.RequestId, afterAnswer[1].RequestId)
     }
 
     @Fact

@@ -20,10 +20,12 @@ full-matrix check and a clear signal for failures outside the PR matrix.
   reporter has issue-write permission. File `P0` by workflow, RID or job, and
   failed test (from TRX or VSTest logs), falling back to the failing step.
   Suppress aggregate failures explained by an upstream failure.
-- Preserve the first bad SHA, link the failing job and logs, and compare the
-  bad SHA with the last observed green SHA of the same nightly leg, if
-  available. Comment once per run attempt and reopen the same issue on
-  recurrence.
+- Preserve the first bad SHA and link the failing job and logs. Compare the
+  bad SHA with the last observed green SHA of the same nightly leg, including
+  executions not repeated in a partial rerun. Report the failure even if that
+  history is unavailable. Comment once per product attempt and reopen the
+  same issue on recurrence. A reporter-only rerun retries the original
+  failure report without contributing recovery evidence.
 - Close an issue only after that leg completes successfully in a newer
   nightly or equivalent dispatch. For `flaky` issues, require two
   consecutive clean runs after the last failure. Missing, skipped and

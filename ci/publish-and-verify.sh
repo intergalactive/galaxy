@@ -164,6 +164,11 @@ publish_one() {
   fi
   cp -p "$r2r_src" "$r2r_dst"
   chmod +x "$r2r_dst"
+
+  if [ "$assembly_name" = "galaxy-runtime" ]; then
+    cp -p "$aot_out/QuickJS-LICENSE.txt" "artifacts/bin/${TARGET_RID}/aot/"
+    cp -p "$r2r_out/QuickJS-LICENSE.txt" "artifacts/bin/${TARGET_RID}/r2r/"
+  fi
 }
 
 publish_one "src/galaxy-runtime/galaxy-runtime.gsproj" "galaxy-runtime" "galaxy-runtime"

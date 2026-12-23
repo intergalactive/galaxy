@@ -173,6 +173,11 @@ function Publish-Executable {
     $r2rDst = Join-Path $R2rDir "$AssemblyName-$TargetRid-r2r.exe"
     if (-not (Test-Path $r2rSrc)) { throw "Expected ReadyToRun executable at $r2rSrc" }
     Copy-Item -Path $r2rSrc -Destination $r2rDst -Force
+
+    if ($AssemblyName -eq "galaxy-runtime") {
+        Copy-Item -Path (Join-Path $aotOut "QuickJS-LICENSE.txt") -Destination $AotDir -Force -ErrorAction Stop
+        Copy-Item -Path (Join-Path $r2rOut "QuickJS-LICENSE.txt") -Destination $R2rDir -Force -ErrorAction Stop
+    }
 }
 
 Publish-Executable -ProjectPath "src\galaxy-runtime\galaxy-runtime.gsproj" -ProjectDirName "galaxy-runtime" -AssemblyName "galaxy-runtime"

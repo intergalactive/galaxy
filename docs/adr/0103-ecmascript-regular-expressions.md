@@ -1,0 +1,61 @@
+# ADR-0103: ECMAScript regular expressions
+
+- **Status:** Accepted
+- **Date:** 2026-12-23
+
+## Context
+
+Shell output matching and later policy and evaluation callers need the same
+ECMAScript parser and matcher. Invalid input must be reported before waiting for
+output; a slow match must not extend that wait indefinitely.
+
+## Decision
+
+Use the regex VM and Unicode tables from QuickJS-NG v0.18.0 in `Galaxy.Base`.
+Build those two translation units, not the JavaScript interpreter. Use the
+[verified archive pin](../../spikes/S9-quickjs/native/UPSTREAM.md) from the
+[QuickJS spike](../../spikes/S9-quickjs/VERDICT.md), which proved shared-library
+loading and static NativeAOT linking on all eight native targets. CLR builds
+copy the native library; NativeAOT links it into the executable. The bridge
+uses fixed P/Invoke entry points, no dynamic managed code or reflection.
+Additional NativeAOT test entry points can opt in with `GalaxyLinkEcmaRegex`.
+The Linux x64 Release shared library is about 133 KiB. If a later component
+links the full interpreter into the same executable, it must isolate the
+native symbols: the two builds use different allocator and interrupt contexts.
+
+`TryCompile` checks flags and returns immutable bytecode or a stable error kind
+and message. `MatchAsync` reports match, no match, budget exceeded, cancellation,
+or a resource limit. Its monotonic budget includes worker scheduling. The
+worker polls the same deadline and cancellation token through QuickJS's regex
+interrupt callback. The caller also bounds its wait independently because the
+engine does not poll inside every operation. If that wait wins, the worker
+releases its state on exit, with no shared match state to mutate.
+
+The match is a stateless boolean test from index zero. The `y` flag anchors the
+test there; `d` and `g` are accepted but do not expose indices or a mutable
+`lastIndex`. The `i` flag or a case-insensitive caller setting enables the
+engine's locale-independent fold. `u` and `v` are mutually exclusive. Input and
+pattern transport preserve UTF-16 code units, including NUL and lone surrogates.
+
+## Alternatives and trade-offs
+
+A translation to interpreted .NET Regex would avoid native build tooling.
+Its match timeout would not add cancellation or fix semantics. The ECMAScript
+option does not implement the ECMAScript grammar: it accepts non-JavaScript
+groups, and lacks Unicode code-point escapes and Unicode-set rules. Translation
+would also have to preserve lookbehind direction, unmatched backreferences,
+line terminators, escape rules, and case folding across modes. The shared test
+table checks those behaviors without duplicating a grammar.
+
+The native engine follows the pinned QuickJS Unicode tables and its supported
+ECMAScript features, not a particular browser release or future language
+edition. Resource limits are deliberate differences from unbounded language
+semantics: a pattern can use up to 16,384 UTF-16 code units, compilation has
+a native stack bound, and the engine's working allocations are bounded to
+16 MiB per invocation. Engine capture and register limits also apply.
+
+## Verification
+
+The existing JIT/NativeAOT architecture probe runs the same conformance table
+as the Base tests. There is no new CI job. The Base tests also verify stable
+diagnostics, catastrophic-backtracking budget results, and cancellation.

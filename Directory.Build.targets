@@ -1,5 +1,12 @@
 <Project>
 
+  <!-- CLR builds copy the library from Base. Native linking belongs to the entry point. -->
+  <Import Project="src/Galaxy.Base/Patterns/native/EcmaRegex.targets"
+          Condition="'$(TargetFramework)' == 'net11.0' and
+                     (('$(MSBuildProjectName)' == 'Galaxy.Base' and '$(PublishAot)' != 'true') or
+                      ('$(PublishAot)' == 'true' and '$(OutputType)' == 'Exe' and
+                       ('$(_GalaxyIsProductProject)' == 'true' or '$(GalaxyLinkEcmaRegex)' == 'true')))" />
+
   <!-- NuGet records RIDs per project, not per framework. Scope the RID restore
        graph to the entry point's framework without changing build references. -->
   <Target Name="_GalaxyScopeNativeEntryPointRidRestore"

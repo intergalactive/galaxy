@@ -19,54 +19,6 @@ internal data class SessionRouteMetadata(
 
 internal enum SessionRetirement { Stale, Referenced, AdmissionBusy, Started }
 
-internal class SessionRoute : IDisposable {
-    internal let Key RegistryKey
-    internal let Scope SessionScope
-    internal let StartedAt DateTimeOffset
-    internal let Lifetime AdmissionGate = AdmissionGate()
-    internal let Events SessionEventCore
-    internal let TurnDriver TurnLoopDriver
-    private let lifecycle SessionLifecyclePin
-    internal prop NativeId string -> Scope.NativeId
-    internal prop LocalContext LocalSessionContext? -> Scope.LocalContext
-    internal prop LastActivity int64 -> Scope.LastActivity
-    internal prop Locks SessionLifecycleLocks -> lifecycle.Locks
-    internal prop Metadata SessionRouteMetadata { get; set; }
-    // Guarded by the registry map write lock.
-    internal var ActiveReferences int32
-    internal var Retentions int32
-    internal var Retiring bool
-
-    internal init(key RegistryKey, session SessionScope, lifecycle SessionLifecyclePin,
-                  startedAt DateTimeOffset, metadata SessionRouteMetadata,
-                  publisher RecordedEventPublisher) {
-        Key = key
-        Scope = session
-        this.lifecycle = lifecycle
-        StartedAt = startedAt
-        Metadata = metadata
-        let engine = session.Engine
-        let logging = engine.Process.Logging
-        Events = SessionEventCore(key, session.StateLock, engine.Clock, () -> engine.Routes.IsCurrent(key),
-            publisher,
-            queueWarning: queued -> logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.Events",
-                "Recorded event subscriber backlog: $queued.", clock: engine.Clock),
-            reportFault: error -> logging.ReportDeliveryError("Galaxy.Runtime.Core.Events", error, engine.Clock),
-            admit: () -> engine.Routes.TryAdmit(key), isRegistered: () -> engine.Routes.IsRegistered(key),
-            workerScope: engine.CreateOwnedTaskScope(), redaction: engine.Process.Redaction)
-        TurnDriver = TurnLoopDriver(Events, session.TurnCancellation)
-    }
-
-    public func Dispose() {
-        try {
-            Events.Dispose()
-            lifecycle.Dispose()
-        } finally {
-            Scope.Providers.Dispose()
-        }
-    }
-}
-
 internal class SessionRouteReference(release Action) : IDisposable {
     private var onRelease Action? = release
     public func Dispose() { Interlocked.Exchange(ref onRelease, nil)?.Invoke() }
@@ -79,7 +31,7 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
     internal let Lifecycle SessionLifecycleTable = SessionLifecycleTable(clock)
     private let publisher RecordedEventPublisher = RecordedEventPublisher(store, observe)
     private let mapLock RecursiveReadWriteLock = RecursiveReadWriteLock.CreateRegistryMapLock(clock)
-    private let routes Dictionary[string, SessionRoute] = Dictionary[string, SessionRoute](StringComparer.Ordinal)
+    private let routes Dictionary[string, LiveSession] = Dictionary[string, LiveSession](StringComparer.Ordinal)
     private let publicByNative Dictionary[string, string] = Dictionary[string, string](StringComparer.Ordinal)
 
     internal func RequireAvailable(publicId string, nativeId string) {
@@ -101,28 +53,47 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
         }
     }
 
-    internal func Insert(session SessionScope, startedAt DateTimeOffset, metadata SessionRouteMetadata) SessionRoute {
+    internal func Reserve(session SessionScope, startedAt DateTimeOffset, metadata SessionRouteMetadata,
+                          cwd string?, providerModel string?, creatingClientName string?) LiveSession {
         lock transaction {
             using let owner = LockOwnerScope.Enter()
             using let write = mapLock.TryAcquireWrite("register session")!!
             CheckAvailable(session.PublicId, session.NativeId)
             let key = RegistryKey.Issue(session.PublicId)
-            let entry = SessionRoute(key, session, Lifecycle.PinSession(session.PublicId), startedAt, metadata.Snapshot(), publisher)
-            routes.Add(key.Id, entry)
-            publicByNative.Add(session.NativeId, key.Id)
-            return entry
+            let pin = Lifecycle.PinSession(session.PublicId)
+            try {
+                let entry = LiveSession(key, session, pin, startedAt, metadata.Snapshot(), publisher, cwd, providerModel,
+                    creatingClientName)
+                routes.Add(key.Id, entry)
+                publicByNative.Add(session.NativeId, key.Id)
+                return entry
+            } catch (Exception) {
+                pin.Dispose()
+                rethrow
+            }
         }
     }
 
-    internal func Find(id string) SessionRoute? {
+    internal func Activate(expected RegistryKey) {
+        lock transaction {
+            using let owner = LockOwnerScope.Enter()
+            using let write = mapLock.TryAcquireWrite("activate session")!!
+            let entry = Match(expected) ?? throw InvalidOperationException("Session generation does not match.")
+            if entry.Scope.IsClosing { throw ObjectDisposedException(nameof(SessionScope)) }
+            entry.Transition(expected, LiveSessionTransition.Activate)
+        }
+    }
+
+    internal func Find(id string) LiveSession? {
         lock transaction {
             using let owner = LockOwnerScope.Enter()
             using let read = mapLock.TryAcquireRead()!!
-            return if routes.TryGetValue(id, out let entry) && !entry.Retiring && !entry.Scope.IsClosing { entry } else { nil }
+            return if routes.TryGetValue(id, out let entry) && entry.Phase == LiveSessionPhase.LiveUnsaved &&
+                !entry.Retiring && !entry.Scope.IsClosing { entry } else { nil }
         }
     }
 
-    internal func FindByNative(id string) SessionRoute? {
+    internal func FindByNative(id string) LiveSession? {
         lock transaction {
             using let owner = LockOwnerScope.Enter()
             using let read = mapLock.TryAcquireRead()!!
@@ -130,12 +101,14 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
         }
     }
 
-    internal func SnapshotScopes() List[SessionScope] {
+    internal func SnapshotScopes(includeConstructing bool = false) List[SessionScope] {
         lock transaction {
             using let owner = LockOwnerScope.Enter()
             using let read = mapLock.TryAcquireRead()!!
             let snapshot = List[SessionScope](routes.Count)
-            for entry in routes.Values { snapshot.Add(entry.Scope) }
+            for entry in routes.Values {
+                if includeConstructing || entry.Phase == LiveSessionPhase.LiveUnsaved { snapshot.Add(entry.Scope) }
+            }
             return snapshot
         }
     }
@@ -146,7 +119,7 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
         lock transaction {
             using let owner = LockOwnerScope.Enter()
             using let read = mapLock.TryAcquireRead()!!
-            return Match(expected) != nil
+            return Match(expected)?.Phase == LiveSessionPhase.LiveUnsaved
         }
     }
 
@@ -175,19 +148,17 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
         lock transaction {
             using let admission = TryAdmit(expected)
             if admission == nil { return false }
-            using let owner = LockOwnerScope.Enter()
-            using let write = mapLock.TryAcquireWrite("replace session route")!!
-            routes[expected.Id].Metadata = metadata.Snapshot()
-            return true
+            return routes[expected.Id].TryReplaceMetadata(metadata)
         }
     }
 
-    internal func TryReference(expected RegistryKey, retain bool = false) SessionRouteReference? {
+    internal func TryReference(expected RegistryKey, retain bool = false, constructing bool = false) SessionRouteReference? {
         lock transaction {
             using let owner = LockOwnerScope.Enter()
             using let write = mapLock.TryAcquireWrite("reference session")!!
             let entry = Match(expected)
-            if entry == nil || entry.Retiring || entry.Scope.IsClosing { return nil }
+            if entry == nil || entry.Retiring || entry.Scope.IsClosing ||
+                entry.Phase != (if constructing { LiveSessionPhase.Constructing } else { LiveSessionPhase.LiveUnsaved }) { return nil }
             if retain { entry.Retentions++ } else { entry.ActiveReferences++ }
             return SessionRouteReference(() -> ReleaseReference(expected, retain))
         }
@@ -220,7 +191,9 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
             using let write = mapLock.TryAcquireWrite("retire session")!!
             nextRelease = nil
             let entry = Match(expected)
-            if entry == nil || entry.Retiring || entry.Scope.IsClosing { return SessionRetirement.Stale }
+            if entry == nil || entry.Phase != LiveSessionPhase.LiveUnsaved || entry.Retiring || entry.Scope.IsClosing {
+                return SessionRetirement.Stale
+            }
             if entry.ActiveReferences != 0 || entry.Retentions != 0 { return SessionRetirement.Referenced }
             if !entry.Lifetime.TryRetireIfIdle(out nextRelease) { return SessionRetirement.AdmissionBusy }
             entry.Retiring = true
@@ -246,12 +219,17 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
             if !entry.Lifetime.TryRetireIfIdle() {
                 throw InvalidOperationException("Registration admissions must drain before removing a route.")
             }
-            entry.Dispose()
-            let _ = publicByNative.Remove(entry.NativeId)
-            let _ = routes.Remove(expected.Id)
+            entry.Transition(expected, if entry.Phase == LiveSessionPhase.Constructing {
+                LiveSessionTransition.Rollback
+            } else { LiveSessionTransition.Dispose })
+            try { entry.Dispose() }
+            finally {
+                let _ = publicByNative.Remove(entry.NativeId)
+                let _ = routes.Remove(expected.Id)
+            }
         }
     }
 
-    private func Match(expected RegistryKey) SessionRoute? ->
+    private func Match(expected RegistryKey) LiveSession? ->
         if routes.TryGetValue(expected.Id, out let entry) && entry.Key.Generation == expected.Generation { entry } else { nil }
 }

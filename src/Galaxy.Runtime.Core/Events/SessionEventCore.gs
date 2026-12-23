@@ -90,6 +90,23 @@ internal class SessionEventCore : IDisposable {
         lock stateLock { return conversation }
     }
 
+    // The registry supplies the only pre-admission writer. Release the ticket
+    // only after the generation is routable, outside the session write guard.
+    internal func CommitStart(start SessionStartEventBuilder, activate Action, token CancellationToken) {
+        let emission = EventEmission(start.EventType, start.BuildRawData())
+        using let owner = LockOwnerScope.Enter()
+        let write = writeLock.TryAcquireWrite("record session start") ??
+            throw InvalidOperationException("Session state is busy.")
+        var reservation PublicationTicket? = nil
+        try {
+            let (_, batch) = RecordAndRelease(write, emission, nil, token, ref reservation)
+            activate()
+            reservation?.Release(batch)
+        } finally {
+            reservation?.Dispose()
+        }
+    }
+
     internal sealed class RunWriter(core SessionEventCore, admission AdmissionLease?) : IDisposable {
         private var disposed int32
 

@@ -1,0 +1,50 @@
+# ADR-0098: Live session state and lifecycle
+
+- **Status:** Accepted
+- **Date:** 2026-12-22
+
+## Context
+
+One live session needs a single source of state without exposing partial setup
+to clients. Routing already owns generation fencing and the engine transaction
+gate ([ADR-0065](0065-session-routing-and-lock-ownership.md)). The event core
+already owns the conversation reducer
+([ADR-0087](0087-conversation-event-projection.md)), and the turn driver owns
+run admission ([ADR-0085](0085-turn-loop-and-cancellation.md)).
+
+## Decision
+
+- The routing registry owns one `LiveSession` per generation, using the
+  existing session state reader/writer lock. Its fifteen named state groups
+  declare their owner and intended durability in code. These declarations do
+  not write state to disk. The conversation group uses the event core's
+  existing projection; the queue and turn group uses the existing turn driver.
+- Construction reserves both IDs under the lifecycle lock. Public and native
+  lookup and request/event admission ignore the reservation. Host preparation
+  runs outside the registry transaction gate so another lookup can return
+  immediately. Commit makes the session live and releases publication of
+  `session.start` (unless suppressed). The start is recorded before releasing
+  the transaction gate; the publication ticket is released after activation and
+  outside the state write guard.
+- The only transitions are `Constructing → LiveUnsaved`,
+  `Constructing → Disposed` (rollback), and `LiveUnsaved → Disposed`. Mutation
+  requires the matching registry key and generation. Rollback closes staged
+  resources and removes both ID mappings without publishing a start. Normal
+  disposal still waits for admitted work and publication to drain.
+- A typed service key represents an optional contribution. Looking it up
+  before installation returns the same compiled-out result as an absent
+  runtime feature; lookup never creates an implementation. The session
+  directory context is distinct from the reserved slot for a resolved
+  workspace.
+- The provider owns its credentials in an in-memory marker type. The marker's
+  converter rejects reads and writes, including when nested in a JSON value.
+  The provider unwraps credentials only to build outbound request headers.
+
+## Consequences
+
+The in-memory registry is a routing index, not a session listing. No unsaved
+session is a listing candidate, and this decision adds no persisted, cold, or
+deleted state. Session record writing and replay are separate work. Mixed
+durability flags describe group-level possibilities; unclassified identity
+fields remain transient pending
+[intergalactive/galaxy#341](https://github.com/intergalactive/galaxy/issues/341).

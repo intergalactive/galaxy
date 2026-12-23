@@ -4,6 +4,7 @@ import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
 import Galaxy.Base.Strings
 import Galaxy.Base.Time
+import SessionStartEventBuilder = Galaxy.Contracts.SessionStartEventBuilder
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Providers
 import System
@@ -50,6 +51,9 @@ public class SessionKernelTests {
         let staged = await host.Constructing.Task.WaitAsync(watchdog)
         let route = staged.Route!!
         using let events = route.Events.SubscribeRecorded()
+        using let broadcast = route.Events.SubscribeBroadcast()
+        let notices = List[LiveSessionPhase]()
+        using let listener = route.Events.Listen(_ -> notices.Add(route.Phase))
         try {
             Assert.Equal(LiveSessionPhase.Constructing, route.Phase)
             Assert.Null(engine.FindSession("public"))
@@ -58,7 +62,19 @@ public class SessionKernelTests {
             Assert.False(engine.Routes.IsRegistered(route.Key))
             Assert.Empty(route.Events.Tail(1))
             Assert.False(events.Reader.TryRead(out _))
+            Assert.False(broadcast.TryRead(out _))
             Assert.Empty(engine.SnapshotSessionsForShutdown())
+            if fail {
+                let start = SessionStartEventBuilder("public", 1, "galaxy", "0.1.0", "2026-12-22T00:00:00Z")
+                let failure = InvalidOperationException("Activation failed.")
+                let error = Assert.Throws[InvalidOperationException](() -> route.Events.CommitStart(start, () -> {
+                    Assert.Empty(route.Events.Tail(1))
+                    Assert.Empty(notices)
+                    Assert.False(broadcast.TryRead(out _))
+                    throw failure
+                }, CancellationToken.None))
+                Assert.Same(failure, error)
+            }
         } finally {
             host.Release.Set()
         }
@@ -70,6 +86,8 @@ public class SessionKernelTests {
             Assert.Empty(engine.SnapshotSessionsForShutdown())
             await staged.CloseCompletion.WaitAsync(watchdog)
             Assert.False(events.Reader.TryRead(out _))
+            Assert.False(broadcast.TryRead(out _))
+            Assert.Empty(notices)
             await using let retry = engine.OpenSession(CancellationToken.None, publicId: "public",
                 nativeId: "native", allowNativeAlias: true)
             let retryRoute = retry.Route!!
@@ -82,15 +100,102 @@ public class SessionKernelTests {
             await route.Events.DrainAsync().WaitAsync(watchdog)
             if suppressStart {
                 Assert.Empty(route.Events.Tail(1))
+                Assert.Empty(notices)
             } else {
                 let start = Assert.Single(route.Events.Tail(1))
                 Assert.Equal("session.start", start.Type)
                 Assert.Same(start, await events.Reader.ReadAsync().AsTask().WaitAsync(watchdog))
+                Assert.Equal(LiveSessionPhase.LiveUnsaved, Assert.Single(notices))
+                Assert.True(broadcast.TryRead(out let offered))
+                Assert.Same(start, offered)
             }
             Assert.False(events.Reader.TryRead(out _))
+            Assert.False(broadcast.TryRead(out _))
             await live.DisposeAsync().AsTask().WaitAsync(watchdog)
             Assert.Equal(LiveSessionPhase.Disposed, route.Phase)
         }
+    }
+
+    @Fact
+    public async func DisposingWaitsForStateReadersBeforeReleasingBothIds() Task {
+        let process = ProcessScope(HostScopeFixture.CreateRegistry())
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        let session = engine.OpenSession(CancellationToken.None, publicId: "public", nativeId: "native", allowNativeAlias: true)
+        let rw = session.StateLock
+        {
+            using let owner = LockOwnerScope.Enter()
+            using let read = rw.TryAcquireRead()!!
+            session.Dispose()
+            Assert.True(SpinWait.SpinUntil(() -> rw.WaitingWriterCount != 0 || session.CloseCompletion.IsCompleted, watchdog))
+            Assert.False(session.CloseCompletion.IsCompleted)
+        }
+        await session.CloseCompletion.WaitAsync(watchdog)
+        await using let replacement = engine.OpenSession(CancellationToken.None, publicId: "public",
+            nativeId: "native", allowNativeAlias: true)
+        Assert.Same(replacement, engine.FindSession("public"))
+        Assert.Same(replacement, engine.Routes.FindByNative("native")!!.Scope)
+    }
+
+    @Fact
+    public async func FailedConstructionKeepsBothIdsAndProvidersUntilOwnedWorkDrains() Task {
+        using let host = GatedConstructionHost(true)
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        let options = JsonElement.Parse("{\"model\":\"gpt-4o\",\"provider\":{\"type\":\"openai\",\"wireApi\":\"completions\",\"apiKey\":\"test-only\"}}")
+        let opening = Task.Run[SessionScope](() -> engine.OpenSession(CancellationToken.None,
+            publicId: "public", nativeId: "native", allowNativeAlias: true, sessionOptions: options))
+        let staged = await host.Constructing.Task.WaitAsync(watchdog)
+        let started = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let canceling = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let finish = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let _ = staged.Tasks.Spawn(async (token) -> {
+            using let registration = token.Register(() -> canceling.SetResult())
+            started.SetResult()
+            await finish.Task
+        })
+        try {
+            await started.Task.WaitAsync(watchdog)
+            host.Release.Set()
+            await canceling.Task.WaitAsync(watchdog)
+            Assert.False(opening.IsCompleted)
+            Assert.Null(engine.FindSession("public"))
+            Assert.Null(engine.Routes.FindByNative("native"))
+            let _ = staged.Providers.Resolve(ProviderKey("openai", ProviderKind.OpenAi))
+            let _ = Assert.Throws[InvalidOperationException](() -> engine.OpenSession(CancellationToken.None,
+                publicId: "other", nativeId: "native", allowNativeAlias: true))
+        } finally {
+            host.Release.Set()
+            finish.TrySetResult()
+        }
+        let error = await Assert.ThrowsAsync[InvalidOperationException](() -> opening.WaitAsync(watchdog))
+        Assert.Equal("Host setup failed.", error.Message)
+        Assert.True(staged.CloseCompletion.IsCompletedSuccessfully)
+        await using let retry = engine.OpenSession(CancellationToken.None, publicId: "public",
+            nativeId: "native", allowNativeAlias: true)
+        Assert.Same(retry, engine.Routes.FindByNative("native")!!.Scope)
+    }
+
+    @Fact
+    public async func HostCannotEmitASecondRootStart() Task {
+        let process = ProcessScope(HostScopeFixture.CreateRegistry(RuntimeCore.CreateStandaloneHostProtocolEngine()))
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        await using let session = engine.OpenSession(CancellationToken.None, publicId: "start-once")
+        let core = session.Route!!.Events
+        let original = Assert.Single(core.Tail(2))
+        let projection = core.ReadConversation()
+        let args = JsonSerializer.SerializeToElement(Dictionary[string, object]{
+            ["sessionId"] = "start-once",
+            ["eventType"] = "session.start",
+            ["id"] = "eaf93866-3cfa-41c5-8061-9ae50f3d16af",
+            ["data"] = SessionStartEventBuilder("start-once", 1, "galaxy", "0.1.0", "2026-12-22T00:00:00Z")
+                .WithSelectedModel("spoof").BuildRawData()
+        })
+        let error = await Assert.ThrowsAsync[StructuredRequestException](
+            () -> session.InvokeHostEffectAsync("emit_event", args, CancellationToken.None))
+        Assert.Equal(RequestErrorCode.InvalidParams, error.Error.Code)
+        Assert.Contains("reserved for lifecycle activation", error.Error.Message)
+        Assert.Same(original, Assert.Single(core.Tail(2)))
+        Assert.Same(projection, core.ReadConversation())
     }
 
     private sealed class GatedConstructionHost(fail bool) : SessionHost, IHostProtocolEngine, IDisposable {
@@ -217,7 +322,7 @@ public class SessionKernelTests {
         await disposal.WaitAsync(TimeSpan.FromSeconds(15))
         using let replacement = engine.OpenSession(CancellationToken.None, publicId: "Public")
         Assert.True(replacement.Route!!.Key.Generation > distinct.Route!!.Key.Generation)
-        routes.CompleteDisposal(original)
+        await routes.CompleteDisposalAsync(original)
         Assert.Equal(SessionRetirement.Stale, routes.TryBeginRetirement(original, out _))
         Assert.False(routes.TryReplace(original, SessionRouteMetadata(Summary: "stale")))
         Assert.Same(replacement, engine.FindSession("Public"))

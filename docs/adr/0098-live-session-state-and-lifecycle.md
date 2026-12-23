@@ -22,15 +22,19 @@ run admission ([ADR-0085](0085-turn-loop-and-cancellation.md)).
 - Construction reserves both IDs under the lifecycle lock. Public and native
   lookup and request/event admission ignore the reservation. Host preparation
   runs outside the registry transaction gate so another lookup can return
-  immediately. Commit makes the session live and releases publication of
-  `session.start` (unless suppressed). The start is recorded before releasing
-  the transaction gate; the publication ticket is released after activation and
-  outside the state write guard.
+  immediately. Commit stages `session.start` (unless suppressed) without
+  exposing it to history, listeners, or either event feed. After activation,
+  commit updates history, calls listeners, and offers the start to broadcast
+  subscribers before releasing the transaction gate. It releases the recorded
+  feed's publication ticket outside the state write guard. Normal emission
+  cannot write a root `session.start`.
 - The only transitions are `Constructing → LiveUnsaved`,
   `Constructing → Disposed` (rollback), and `LiveUnsaved → Disposed`. Mutation
-  requires the matching registry key and generation. Rollback closes staged
-  resources and removes both ID mappings without publishing a start. Normal
-  disposal still waits for admitted work and publication to drain.
+  requires the matching registry key and generation. Rollback drains staged
+  owned work before disposing providers and releasing both IDs, and completes
+  before returning the construction error. Disposal waits for admitted work,
+  publication, and state readers to drain. It waits for the session write
+  guard outside the transaction gate.
 - A typed service key represents an optional contribution. Looking it up
   before installation returns the same compiled-out result as an absent
   runtime feature; lookup never creates an implementation. The session

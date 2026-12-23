@@ -183,11 +183,10 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     }
 
     internal func AbortUnpublished() {
-        lock Engine.SessionGate {
-            BeginClose()
-            // No routed request or event admission has seen this reservation.
-            if let route = Route { Engine.Routes.CompleteDisposal(route.Key) }
-        }
+        // OpenSession is synchronous. Join the independently scheduled close outside the
+        // routing gate so staged work finishes before the caller can reuse either ID.
+        BeginClose()
+        CloseCompletion.GetAwaiter().GetResult()
     }
 
     private async func ShutdownUnderLifecycleAsync(kind SessionShutdownKind, token CancellationToken, checkActive Action?,
@@ -304,7 +303,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         try {
             await route.Events.DrainAsync().ConfigureAwait(false)
         } finally {
-            Engine.Routes.CompleteDisposal(route.Key)
+            await Engine.Routes.CompleteDisposalAsync(route.Key).ConfigureAwait(false)
         }
     }
 }

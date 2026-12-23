@@ -349,17 +349,16 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                 if owner != nil && !owner.IsDirect {
                     let _ = owner.AddAttachmentLocked(staged, false, constructing: true)
                 }
-                if suppressStart {
-                    Routes.Activate(route.Key)
-                } else {
-                    let start = SessionStartEventBuilder(id, 1, "galaxy", BuildIdentity.Version,
+                let start = if suppressStart { nil } else {
+                    SessionStartEventBuilder(id, 1, "galaxy", BuildIdentity.Version,
                         startedAt.UtcDateTime.ToString("O", CultureInfo.InvariantCulture))
-                    route.Events.CommitStart(start, () -> Routes.Activate(route.Key), caller)
                 }
+                Routes.Activate(route.Key, start, caller)
             }
             return staged
-        } catch (Exception) {
-            session?.AbortUnpublished()
+        } catch (error Exception) {
+            try { session?.AbortUnpublished() }
+            catch (cleanup Exception) { throw AggregateException("Session construction and rollback failed.", error, cleanup) }
             rethrow
         }
     }

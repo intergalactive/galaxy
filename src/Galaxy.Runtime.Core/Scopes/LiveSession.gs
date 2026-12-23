@@ -187,11 +187,8 @@ internal sealed class LiveSession : IDisposable {
         return true
     }
 
-    // Registry callers hold the engine transaction gate. Use the session lock for the state mutation.
-    internal func Transition(expected RegistryKey, transition LiveSessionTransition) {
-        using let owner = LockOwnerScope.Enter()
-        using let write = StateLock.TryAcquireWrite("transition session") ??
-            throw InvalidOperationException("Session state is busy.")
+    internal func TransitionLocked(expected RegistryKey, transition LiveSessionTransition) {
+        if !StateLock.IsWriteLockHeldByCurrentFlow { throw InvalidOperationException("Session write lock required.") }
         if expected != Key { throw InvalidOperationException("Session generation does not match.") }
         LifecycleFlags.Phase = NextPhase(Phase, transition)
     }

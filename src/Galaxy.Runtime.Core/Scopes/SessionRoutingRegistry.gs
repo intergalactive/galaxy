@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core
 
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
+import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
 import System
 import System.Collections.Generic
@@ -74,13 +75,20 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
         }
     }
 
-    internal func Activate(expected RegistryKey) {
+    internal func Activate(expected RegistryKey, start SessionStartEventBuilder? = nil,
+                           token CancellationToken = default(CancellationToken)) {
         lock transaction {
             using let owner = LockOwnerScope.Enter()
-            using let write = mapLock.TryAcquireWrite("activate session")!!
-            let entry = Match(expected) ?? throw InvalidOperationException("Session generation does not match.")
+            let entry = FindGeneration(expected) ?? throw InvalidOperationException("Session generation does not match.")
             if entry.Scope.IsClosing { throw ObjectDisposedException(nameof(SessionScope)) }
-            entry.Transition(expected, LiveSessionTransition.Activate)
+            if start != nil {
+                entry.Events.CommitStart(start, () -> entry.TransitionLocked(expected, LiveSessionTransition.Activate), token)
+            } else {
+                token.ThrowIfCancellationRequested()
+                using let write = entry.StateLock.TryAcquireWrite("activate session") ??
+                    throw InvalidOperationException("Session state is busy.")
+                entry.TransitionLocked(expected, LiveSessionTransition.Activate)
+            }
         }
     }
 
@@ -206,28 +214,56 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
         if entry?.Key.Generation == expected.Generation { entry!!.Scope.Attachments.PruneCollected() }
     }
 
-    // Scope disposal is explicit and may override retention, but never outstanding admissions.
-    internal func CompleteDisposal(expected RegistryKey) {
+    internal async func CompleteDisposalAsync(expected RegistryKey) Task {
+        let entry = FindDisposalCandidate(expected)
+        if entry == nil { return }
+        using let owner = LockOwnerScope.Enter()
+        // State readers need not hold an admission. Never wait for them under the routing gate.
+        let state = await entry.StateLock.AcquireWriteAsync(Timeout.InfiniteTimeSpan, "dispose session",
+            CancellationToken.None).ConfigureAwait(false)
+        if TransitionToDisposed(entry, expected, state) { RemoveClosedEntry(entry, expected) }
+    }
+
+    private func FindDisposalCandidate(expected RegistryKey) LiveSession? {
         lock transaction {
             using let owner = LockOwnerScope.Enter()
-            using let write = mapLock.TryAcquireWrite("unregister session")!!
-            let entry = Match(expected)
-            if entry == nil { return }
+            let entry = FindGeneration(expected)
+            if entry == nil { return nil }
             if !entry.Retiring && !entry.Scope.IsClosing {
                 throw InvalidOperationException("The session must be retiring before removing its route.")
             }
             if !entry.Lifetime.TryRetireIfIdle() {
                 throw InvalidOperationException("Registration admissions must drain before removing a route.")
             }
-            entry.Transition(expected, if entry.Phase == LiveSessionPhase.Constructing {
-                LiveSessionTransition.Rollback
-            } else { LiveSessionTransition.Dispose })
+            return entry
+        }
+    }
+
+    private func TransitionToDisposed(entry LiveSession, expected RegistryKey, state WriteLockGuard) bool {
+        using let held = state
+        // Retirement prevents activation. Only the caller that changes the phase removes this generation.
+        if entry.Phase == LiveSessionPhase.Disposed { return false }
+        entry.TransitionLocked(expected, if entry.Phase == LiveSessionPhase.Constructing {
+            LiveSessionTransition.Rollback
+        } else { LiveSessionTransition.Dispose })
+        return true
+    }
+
+    private func RemoveClosedEntry(entry LiveSession, expected RegistryKey) {
+        lock transaction {
+            if FindGeneration(expected) != entry { return }
             try { entry.Dispose() }
             finally {
+                using let write = mapLock.TryAcquireWrite("unregister session")!!
                 let _ = publicByNative.Remove(entry.NativeId)
                 let _ = routes.Remove(expected.Id)
             }
         }
+    }
+
+    private func FindGeneration(expected RegistryKey) LiveSession? {
+        using let read = mapLock.TryAcquireRead()!!
+        return Match(expected)
     }
 
     private func Match(expected RegistryKey) LiveSession? ->

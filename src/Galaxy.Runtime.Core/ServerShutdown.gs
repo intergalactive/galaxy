@@ -422,6 +422,9 @@ internal sealed class ServerShutdown {
         let hostFailure = await CaptureFailureAsync(InvokeStage(() -> host.ShutdownServerAsync(engine, token), attempt, token)).ConfigureAwait(false)
         first ??= hostFailure
         attempt.CheckActive(token)
+        let executionFailure = await CaptureFailureAsync(engine.Execution.CloseAsync().WaitAsync(token)).ConfigureAwait(false)
+        first ??= executionFailure
+        attempt.CheckActive(token)
         let flushFailure = await CaptureFailureAsync(engine.HostEvents.DrainPendingAsync(token)).ConfigureAwait(false)
         first ??= flushFailure
         attempt.CheckActive(token)

@@ -179,8 +179,15 @@ internal class ContainmentSupervisor : ContainmentBackend {
         internal const PreLaunchFailure int32 = 20
 
         internal func StartAsync(driver ContainmentLaunch, hostStart ContainmentLaunch,
-                                      token CancellationToken) Task[ContainmentBackend] {
-            let pipeName = "gx-pc-${Convert.ToHexString(RandomNumberGenerator.GetBytes(12))}"
+                                 token CancellationToken, unixPipeDirectory string?) Task[ContainmentBackend] {
+            let name = "gx-pc-${Convert.ToHexString(RandomNumberGenerator.GetBytes(12))}"
+            var pipeName = name
+            if unixPipeDirectory != nil && !OperatingSystem.IsWindows() {
+                if !Path.IsPathFullyQualified(unixPipeDirectory) {
+                    throw ArgumentException("The containment socket directory must be absolute.", nameof(unixPipeDirectory))
+                }
+                pipeName = Path.Combine(unixPipeDirectory, name)
+            }
             let launch = PrepareHost(hostStart, pipeName)
             let pipes = SupervisorChannels.Create(pipeName)
             let deadline = CancellationTokenSource.CreateLinkedTokenSource(token)

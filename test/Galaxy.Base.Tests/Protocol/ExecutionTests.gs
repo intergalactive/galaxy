@@ -1,0 +1,304 @@
+package Galaxy.Base.Tests.Protocol
+
+import Galaxy.Base.Configuration
+import Galaxy.Base.Processes
+import Galaxy.Runtime.Core
+import Galaxy.Testing.Common
+import System
+import System.Collections.Generic
+import System.Diagnostics
+import System.IO
+import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
+import Xunit
+
+public class ExecutionTests {
+    @Fact
+    public async func LocalSpawnPreservesArgvCwdEnvironmentAndPipes() Task {
+        using let cwd = TestTempDirectory("execution")
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(40))
+        let process = ProcessScope(HostScopeFixture.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(), executionLaunchers: LocalLaunchers())
+        let local = engine.Execution.Bind(ExecutionPlacement.Workspace)
+        let args = []string{Dotnet(), Fixture(), "execution", "one \"quoted\" argument"}
+        let environment = []KeyValuePair[string, string]{KeyValuePair[string, string]("GALAXY_EXECUTION_TEST", "explicit")}
+        let child = await local.SpawnAsync(ExecutionSpawn(args, cwd.Path, environment), deadline.Token)
+        try {
+            using let stdout = StreamReader(child.StandardOutput)
+            using let stderr = StreamReader(child.StandardError)
+            let output = stdout.ReadToEndAsync(deadline.Token)
+            let error = stderr.ReadToEndAsync(deadline.Token)
+            using let input = StreamWriter(child.StandardInput)
+            await input.WriteLineAsync("stdin".AsMemory(), deadline.Token)
+            await input.FlushAsync(deadline.Token)
+            let lines = (await output).TrimEnd('\r', '\n').Split('\n')
+            Assert.Equal(3, lines.Length)
+            Assert.Equal("1:explicit", lines[0].TrimEnd('\r'))
+            let canonicalCwd = await local.Files().RealPathAsync(cwd.Path, deadline.Token)
+            Assert.Equal(canonicalCwd, lines[1].TrimEnd('\r'), ignoreCase: OperatingSystem.IsWindows())
+            Assert.Equal("stdin", lines[2].TrimEnd('\r'))
+            Assert.Equal("one \"quoted\" argument", (await error).TrimEnd('\r', '\n'))
+            Assert.Equal(17, await child.WaitForExitAsync(deadline.Token))
+        } finally { await child.DisposeAsync() }
+    }
+
+    @Fact
+    public async func ShutdownJoinsTerminalLaunchReservedBeforeClose() Task {
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(5))
+        let canceled = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let ready = TaskCompletionSource[IExecutionProcess](TaskCreationOptions.RunContinuationsAsynchronously)
+        let expected = ExecutionTerminal(80, 24)
+        let launchers = ExecutionLaunchers(terminal: async (request, token) -> {
+            Assert.Same(expected, request.Terminal)
+            using let cancellation = token.Register(() -> canceled.SetResult())
+            return await ready.Task.WaitAsync(deadline.Token)
+        })
+        let router = ExecutionRouter(HostScopeFixture.CreateRegistry(), launchers)
+        let local = router.Bind(ExecutionPlacement.Workspace)
+        let launching = local.SpawnAsync(ExecutionSpawn([]string{Dotnet()}, AppContext.BaseDirectory, EmptyEnvironment(),
+                                                        terminal: expected), deadline.Token)
+        let close = router.CloseAsync()
+        await canceled.Task.WaitAsync(deadline.Token)
+        Assert.False(close.IsCompleted)
+        let calls = List[string]()
+        ready.SetResult(RecordingExecutionProcess(calls))
+        let child = await launching.WaitAsync(deadline.Token)
+        await close.WaitAsync(deadline.Token)
+        await child.DisposeAsync()
+        Assert.Equal("dispose", Assert.Single(calls))
+    }
+
+    @Fact
+    public async func RuntimeShutdownKillsAnUnreleasedChildAndRejectsLateSpawns() Task {
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(40))
+        let process = ProcessScope(HostScopeFixture.CreateRegistry())
+        using let engine = process.OpenEngine(LaunchConfiguration(), executionLaunchers: LocalLaunchers())
+        let host = engine.Execution.Bind(ExecutionPlacement.Host)
+        let request = ExecutionSpawn([]string{Dotnet(), Fixture(), "execution-hold"}, AppContext.BaseDirectory, EmptyEnvironment())
+        let child = await host.SpawnAsync(request, deadline.Token)
+        using let stdout = StreamReader(child.StandardOutput)
+        let ready = await stdout.ReadLineAsync(deadline.Token)
+        using let handle = Process.GetProcessById(int32.Parse(ready!!))
+        Assert.False(handle.HasExited)
+        let direct = engine.OpenDirectConnection()
+        let reply = Assert.IsType[NativeResult](direct.Dispatch("runtime.shutdown", default(JsonElement), nil, deadline.Token))
+        let _ = await reply.Response.WaitAsync(deadline.Token)
+        Assert.True(handle.HasExited)
+        let _ = await Assert.ThrowsAsync[InvalidOperationException](() -> host.SpawnAsync(request, deadline.Token))
+    }
+
+    @Fact
+    public async func LocalFileOperationsAndChangeProbeRoundTrip() Task {
+        using let dir = TestTempDirectory("execution-files")
+        let router = ExecutionRouter(HostScopeFixture.CreateRegistry(), ExecutionLaunchers())
+        let files = router.Bind(ExecutionPlacement.Workspace).Files()
+        let token = CancellationToken.None
+        let original = dir.ChildPath("original")
+        let renamed = dir.ChildPath("renamed")
+        Assert.Null(await files.StatAsync(original, token))
+        Assert.Null(await files.ProbeChangeAsync(original, token))
+        await WriteByteAsync(files, original, false, 42, token)
+        let before = await files.ProbeChangeAsync(original, token)
+        Assert.NotNull(before)
+        Assert.Equal(before, await files.ProbeChangeAsync(original, token))
+        let stat = (await files.StatAsync(original, token))!!
+        Assert.Equal(WorkspaceEntryKind.File, stat.Kind)
+        Assert.Equal(1L, stat.Length!!)
+        await WriteByteAsync(files, original, true, 43, token)
+        File.SetLastWriteTimeUtc(original, stat.LastWriteUtc.UtcDateTime)
+        Assert.NotEqual(before, await files.ProbeChangeAsync(original, token))
+        Assert.Equal(43, await ReadByteAsync(files, original, token))
+        Assert.Equal("original", Assert.Single(await files.ListAsync(dir.Path, token)))
+        await files.RenameAsync(original, renamed, false, token)
+        Assert.Null(await files.StatAsync(original, token))
+        Assert.Equal("renamed", Assert.Single(await files.ListAsync(dir.Path, token)))
+        await files.DeleteAsync(renamed, token)
+        Assert.Empty(await files.ListAsync(dir.Path, token))
+    }
+
+    @OsFact(TestOs.Unix, "Creating symbolic links on Windows can require developer mode or elevated privileges.")
+    public async func LinkReadsResolveRelativeTargetsAndPhysicalParents() Task {
+        using let dir = TestTempDirectory("execution-links")
+        let files = ExecutionRouter(HostScopeFixture.CreateRegistry(), ExecutionLaunchers()).Bind(ExecutionPlacement.Workspace).Files()
+        let _ = Directory.CreateDirectory(dir.ChildPath("real/child"))
+        File.WriteAllText(dir.ChildPath("real/file"), "contents")
+        let _ = Directory.CreateSymbolicLink(dir.ChildPath("alias"), "real/child")
+        let _ = File.CreateSymbolicLink(dir.ChildPath("link"), "alias/../file")
+        let token = CancellationToken.None
+        Assert.Equal(WorkspaceEntryKind.Link, (await files.StatAsync(dir.ChildPath("link"), token))!!.Kind)
+        Assert.Equal("alias/../file", await files.ReadLinkAsync(dir.ChildPath("link"), token))
+        let root = await files.RealPathAsync(dir.Path, token)
+        Assert.Equal(Path.Combine(root, "real", "file"), await files.RealPathAsync(dir.ChildPath("link"), token))
+    }
+
+    @Fact
+    public async func ExplicitPlacementRoutesWorkspaceAndHostOperationsSeparately() Task {
+        let fake = RecordingExecutionTarget()
+        let registry = SeamRegistry()
+        let hooks = ExecutionSessionHooks()
+        registry.SessionConstruction.Register(hooks)
+        registry.SessionControl.Register(hooks)
+        registry.NativeSessionExecution.Register(hooks)
+        registry.MethodInvocation.Register(hooks)
+        registry.LifecycleProvider.Register(hooks)
+        registry.ExecutionTargets.Register(RuntimeCore.CreateLocalExecutionTarget())
+        registry.ExecutionTargets.Register(fake)
+        registry.Build()
+        let router = ExecutionRouter(registry, ExecutionLaunchers())
+        let descriptor = ExecutionTargetDescriptor("container", "test-engine", "test-container", workdir: "/work")
+        let argv = ExecutionSpawn([]string{"/test/command", "literal"}, "/work", EmptyEnvironment())
+        let token = CancellationToken.None
+        let table = [](string, ExecutionPlacement){
+            ("view", ExecutionPlacement.Workspace), ("edit", ExecutionPlacement.Workspace),
+            ("shell", ExecutionPlacement.Workspace), ("grep", ExecutionPlacement.Workspace),
+            ("git", ExecutionPlacement.Workspace), ("attachment", ExecutionPlacement.Workspace),
+            ("language server", ExecutionPlacement.Workspace), ("verifier", ExecutionPlacement.Workspace),
+            ("rewind", ExecutionPlacement.Workspace), ("spill", ExecutionPlacement.Workspace),
+            ("workspace process", ExecutionPlacement.Workspace), ("apiKeyCommand", ExecutionPlacement.Host),
+            ("plan", ExecutionPlacement.Host), ("managed hook", ExecutionPlacement.Host),
+            ("session MCP", ExecutionPlacement.Host)
+        }
+        for (name, placement) in table {
+            let chosen = router.Bind(placement, descriptor)
+            if placement == ExecutionPlacement.Workspace {
+                Assert.Same(descriptor, chosen.Descriptor)
+                Assert.Same(fake, chosen.Files())
+            } else {
+                Assert.Same(ExecutionTargetDescriptor.Local, chosen.Descriptor)
+                let _ = Assert.IsType[LocalWorkspaceFiles](chosen.Files())
+            }
+            switch name {
+                case "view": { using let input = await chosen.Files().OpenReadAsync("/work/virtual", token) }
+                case "edit": { using let output = await chosen.Files().OpenWriteAsync("/work/virtual", false, token) }
+                case "shell": {
+                    let child = await chosen.SpawnAsync(argv, token)
+                    await child.DisposeAsync()
+                }
+                case "grep": { let _ = await chosen.Files().ListAsync("/work", token) }
+            }
+        }
+        let selected = router.Bind(ExecutionPlacement.Workspace, descriptor).Files()
+        Assert.Equal("relative", await selected.ReadLinkAsync("/work/virtual", token))
+        Assert.Equal("/work/canonical", await selected.RealPathAsync("/work/virtual", token))
+        let _ = await selected.StatAsync("/work/virtual", token)
+        await selected.RenameAsync("/work/virtual", "/work/new", true, token)
+        let _ = await selected.ProbeChangeAsync("/work/new", token)
+        await selected.DeleteAsync("/work/new", token)
+        Assert.Equal([]string{"read:/work/virtual", "write:/work/virtual:False", "spawn", "dispose", "list:/work",
+            "readlink:/work/virtual", "realpath:/work/virtual", "stat:/work/virtual", "rename:/work/virtual:/work/new:True",
+            "probe:/work/new", "delete:/work/new"}, fake.Calls.ToArray())
+        Assert.Same(argv, Assert.Single(fake.Requests))
+        Assert.All(fake.Descriptors, chosen -> Assert.Same(descriptor, chosen))
+        let unknown = Assert.Throws[StructuredRequestException](() -> {
+            let _ = router.Bind(ExecutionPlacement.Workspace, ExecutionTargetDescriptor("unregistered"))
+        })
+        Assert.Equal(-32602, unknown.Error.Code)
+        await router.CloseAsync()
+    }
+
+    shared {
+        private async func WriteByteAsync(files IWorkspaceFiles, path string, overwrite bool, value uint8,
+                                         token CancellationToken) Task {
+            using let output = await files.OpenWriteAsync(path, overwrite, token)
+            output.WriteByte(value)
+        }
+
+        private async func ReadByteAsync(files IWorkspaceFiles, path string, token CancellationToken) Task[int32] {
+            using let input = await files.OpenReadAsync(path, token)
+            return input.ReadByte()
+        }
+
+        private func Fixture() string -> Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll")
+        private func EmptyEnvironment() []KeyValuePair[string, string] -> Array.Empty[KeyValuePair[string, string]]()
+        private func LocalLaunchers() ExecutionLaunchers ->
+            ExecutionLaunchers(ContainmentLaunch(Dotnet(), []string{Path.Combine(AppContext.BaseDirectory, "galaxy-runtime.dll")}),
+                               unixPipeDirectory: Path.GetFullPath(Path.GetTempPath()))
+
+        private func Dotnet() string {
+            let path = RepoPaths.ResolveDotnetPath()
+            if Path.IsPathFullyQualified(path) { return path }
+            let name = if OperatingSystem.IsWindows() { "dotnet.exe" } else { "dotnet" }
+            for entry in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries) {
+                let candidate = Path.GetFullPath(Path.Combine(entry, name))
+                if File.Exists(candidate) { return candidate }
+            }
+            throw FileNotFoundException("Could not resolve the absolute dotnet fixture host.")
+        }
+    }
+}
+
+internal sealed class ExecutionSessionHooks : ISessionConstruction, ISessionControl, INativeSessionExecution, IMethodInvocation, ILifecycleProvider {
+    public prop FeatureId string -> "execution-tests"
+}
+
+internal sealed class RecordingExecutionTarget : IExecutionTarget, IWorkspaceFiles {
+    internal let Calls List[string] = List[string]()
+    internal let Descriptors List[ExecutionTargetDescriptor] = List[ExecutionTargetDescriptor]()
+    internal let Requests List[ExecutionSpawn] = List[ExecutionSpawn]()
+    public prop Kind string -> "container"
+    public prop FeatureId string -> "recording-execution"
+
+    public func Files(descriptor ExecutionTargetDescriptor) IWorkspaceFiles {
+        Descriptors.Add(descriptor)
+        return this
+    }
+    public func SpawnAsync(descriptor ExecutionTargetDescriptor, request ExecutionSpawn,
+                           launchers ExecutionLaunchers, token CancellationToken) Task[IExecutionProcess] {
+        Descriptors.Add(descriptor)
+        Requests.Add(request)
+        Calls.Add("spawn")
+        return Task.FromResult[IExecutionProcess](RecordingExecutionProcess(Calls))
+    }
+    public func StatAsync(path string, token CancellationToken) ValueTask[WorkspaceStat?] {
+        Calls.Add("stat:$path")
+        return ValueTask.FromResult[WorkspaceStat?](nil)
+    }
+    public func OpenReadAsync(path string, token CancellationToken) ValueTask[Stream] {
+        Calls.Add("read:$path")
+        return ValueTask.FromResult[Stream](Stream.Null)
+    }
+    public func OpenWriteAsync(path string, overwrite bool, token CancellationToken) ValueTask[Stream] {
+        Calls.Add("write:$path:$overwrite")
+        return ValueTask.FromResult[Stream](Stream.Null)
+    }
+    public func ListAsync(path string, token CancellationToken) ValueTask[IReadOnlyList[string]] {
+        Calls.Add("list:$path")
+        return ValueTask.FromResult[IReadOnlyList[string]](Array.Empty[string]())
+    }
+    public func RenameAsync(source string, destination string, overwrite bool, token CancellationToken) ValueTask {
+        Calls.Add("rename:$source:$destination:$overwrite")
+        return ValueTask.CompletedTask
+    }
+    public func DeleteAsync(path string, token CancellationToken) ValueTask {
+        Calls.Add("delete:$path")
+        return ValueTask.CompletedTask
+    }
+    public func ReadLinkAsync(path string, token CancellationToken) ValueTask[string?] {
+        Calls.Add("readlink:$path")
+        return ValueTask.FromResult[string?]("relative")
+    }
+    public func RealPathAsync(path string, token CancellationToken) ValueTask[string] {
+        Calls.Add("realpath:$path")
+        return ValueTask.FromResult("/work/canonical")
+    }
+    public func ProbeChangeAsync(path string, token CancellationToken) ValueTask[string?] {
+        Calls.Add("probe:$path")
+        return ValueTask.FromResult[string?]("changed")
+    }
+}
+
+internal sealed class RecordingExecutionProcess(calls List[string]) : IExecutionProcess {
+    public prop StandardInput Stream -> Stream.Null
+    public prop StandardOutput Stream -> Stream.Null
+    public prop StandardError Stream -> Stream.Null
+    public func WaitForExitAsync(token CancellationToken) Task[int32] -> Task.FromResult(0)
+    public func KillTreeAsync() Task {
+        calls.Add("kill")
+        return Task.CompletedTask
+    }
+    public func DisposeAsync() ValueTask {
+        calls.Add("dispose")
+        return ValueTask.CompletedTask
+    }
+}

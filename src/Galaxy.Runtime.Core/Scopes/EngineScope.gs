@@ -38,6 +38,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     internal let Router NativeRouter
     internal let Requests RequestPipeline
     internal let Shutdown ServerShutdown
+    internal let Execution ExecutionRouter
     internal let Queries ServerQueries?
     internal let Token ConnectionToken?
     private var requestShutdown int32 = 0
@@ -126,9 +127,10 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                   environment EnvironmentSnapshot?, runtimeInstanceId Guid, completeHostLaunch bool,
                   settingsResolution SettingsResolution, runtimeSettings SettingsSnapshot,
                   policySources ImmutableArray[(string?, string)], connectionToken ConnectionToken?, fetch EngineFetch,
-                  thinkingDisplayUpdates bool?) {
+                  thinkingDisplayUpdates bool?, executionLaunchers ExecutionLaunchers?) {
         Process = process
         Fetch = fetch
+        Execution = ExecutionRouter(process.FeatureHooks, executionLaunchers ?? ExecutionLaunchers())
         this.completeHostLaunch = completeHostLaunch
         if !completeHostLaunch { SetLaunchConfiguration(launch) }
         RuntimeInstanceId = runtimeInstanceId
@@ -552,11 +554,12 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                                                        draining Task) Task[ExceptionDispatchInfo?] {
         let drainFailure = CaptureCloseFailureAsync(draining)
         let failure = await CaptureCloseFailureAsync(finalizing).ConfigureAwait(false)
+        let executionFailure = await CaptureCloseFailureAsync(Execution.CloseAsync().WaitAsync(Limits.ServerShutdownTimeout, Clock)).ConfigureAwait(false)
         let fetchFailure = await CaptureCloseFailureAsync(Fetch.DisposeAsync().AsTask()).ConfigureAwait(false)
-        if !flushHostEvents { return failure ?? fetchFailure }
+        if !flushHostEvents { return failure ?? executionFailure ?? fetchFailure }
         let flushFailure = await CaptureCloseFailureAsync(ReleaseHostEventsAsync(StartHostEventsFlush())).ConfigureAwait(false)
         let publicationFailure = await drainFailure.ConfigureAwait(false)
-        return failure ?? fetchFailure ?? flushFailure ?? publicationFailure
+        return failure ?? executionFailure ?? fetchFailure ?? flushFailure ?? publicationFailure
     }
 
     private func StartHostEventsFlush() Task {

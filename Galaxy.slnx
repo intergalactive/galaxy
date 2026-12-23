@@ -43,6 +43,7 @@
   <Folder Name="/test/">
     <Project Path="test/Fixtures/ConformanceDriver/ConformanceDriver.gsproj" Type="C#" />
     <Project Path="test/Fixtures/DotnetDriver/DotnetDriver.gsproj" Type="C#" />
+    <Project Path="test/Fixtures/Architecture/ExecutionBypassFixture/ExecutionBypassFixture.csproj" />
     <Project Path="test/Fixtures/Architecture/NetworkDialFixture/NetworkDialFixture.csproj" />
     <Project Path="test/Galaxy.Architecture.Metadata/Galaxy.Architecture.Metadata.gsproj" Type="C#" />
     <Project Path="test/Galaxy.Architecture.Tests/Galaxy.Architecture.Tests.gsproj" Type="C#" />

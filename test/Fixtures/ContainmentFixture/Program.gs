@@ -26,6 +26,19 @@ async func Main(args []string) Task[int32] {
         Console.Error.WriteLine("stderr")
         return 17
     }
+    if args[0] == "execution" {
+        let environment = Environment.GetEnvironmentVariables()
+        Console.WriteLine("${environment.Count}:${environment["GALAXY_EXECUTION_TEST"]}")
+        Console.WriteLine(Environment.CurrentDirectory)
+        Console.WriteLine(await Console.In.ReadLineAsync())
+        Console.Error.WriteLine(args[1])
+        return 17
+    }
+    if args[0] == "execution-hold" {
+        Console.WriteLine(Environment.ProcessId)
+        let _ = await Console.In.ReadLineAsync()
+        return 0
+    }
     if args[0] == "exit" {
         return 42
     }

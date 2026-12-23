@@ -74,6 +74,10 @@
     "xunit:Galaxy.Base.Tests.ProviderPlanningTests.PreservesTheConvertersWireBody"
   ],
   "06-1-U006": [],
+  "06-1-U008": [
+    "xunit:Galaxy.Base.Tests.WireTransportTests.WireCategoryTable",
+    "xunit:Galaxy.Base.Tests.WireTransportTests.WireErrorsPreserveCauseAndExactMessages"
+  ],
   "06-1-U009": [
     "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ListSkipsMalformedEntriesAndKeepsValidSubobjects",
     "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.SelectionUsesProviderOrderUnlessProviderIsExplicit"
@@ -104,6 +108,20 @@
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.AttemptsUseFreshIdsAndApplyChatRules",
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ChatCannotSelectBufferedCacheKeepAliveMode",
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.MessagesAttemptSetsBodyAndAcceptFromDispatchMode"
+  ],
+  "06-1-U071": [
+    "xunit:Galaxy.Architecture.Tests.FetchTests.ProviderSeparatesBufferedCompletionAndWireErrors",
+    "xunit:Galaxy.Base.Tests.WireTransportTests.MidStreamErrorEndsTheStream",
+    "xunit:Galaxy.Base.Tests.WireTransportTests.SseFinalizationRequiresWireEvidence",
+    "xunit:Galaxy.Base.Tests.WireTransportTests.SseIsInvariantAtEveryChunkBoundary"
+  ],
+  "06-1-U072": [
+    "xunit:Galaxy.Base.Tests.WireTransportTests.CapturesResponseMetadata",
+    "xunit:Galaxy.Base.Tests.WireTransportTests.TransportRecognizesErrnoAndConnectStage"
+  ],
+  "06-1-U073": [
+    "xunit:Galaxy.Architecture.Tests.FetchTests.CancellationBeforeDispatchSendsNoBytes",
+    "xunit:Galaxy.Architecture.Tests.FetchTests.ClosingConnectionCancelsOnlyItsRequests"
   ],
   "06-1-U086": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.NormalizesOnlyHttpBaseUrls"
@@ -243,6 +261,12 @@
   "13-U022": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsStayOutOfLogsEventsAndSettings",
     "xunit:Galaxy.Base.Tests.ProviderContextTests.ProviderVariablesAreNotReadOrUsed"
+  ],
+  "13-U039": [
+    "xunit:Galaxy.Architecture.Tests.FetchTests.PendingBodyReadDistinguishesIdleTimeoutFromRequestCancellation",
+    "xunit:Galaxy.Base.Tests.WireTransportTests.BackoffSleepCancelsWithoutAdvancingClock",
+    "xunit:Galaxy.Base.Tests.WireTransportTests.ExponentialBackoffBounds",
+    "xunit:Galaxy.Base.Tests.WireTransportTests.RetryAfterUsesInjectedClockAndRefusesExcessiveDelay"
   ],
   "16 §1": [],
   "16 §10": [],

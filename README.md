@@ -16,6 +16,10 @@ Galaxy Agent Runtime.
 - `tools/` — NativeAOT-compatible tooling (`IdentityProbe`, `Galaxy.OsCoverage`, `Galaxy.SchemaGen`, `Galaxy.SpikeCheck`, `Galaxy.StringCatalog`).
 - [`strings/`](strings/README.md) — Tier-2 interface string index, pending IDs, and compiled test mappings.
 - `ci/` — CI runner record (`ci/runners.md`) and cross-platform publish/verification scripts.
+
+The shared provider transport primitives in `Galaxy.Base.Network` cover SSE
+framing, response metadata, wire errors, request IDs, and retry timing.
+See [ADR-0089](docs/adr/0089-shared-provider-transport.md).
 - `version.props` — Single central version source (`VersionPrefix`).
 - `schema/` — Protocol version and draft 2019-09 contract schemas.
 - `conformance/` — SDK scenarios, recordings, manifests, shared patterns, coverage map, test-only runner, scripted wire peer, and isolated suite self-tests.

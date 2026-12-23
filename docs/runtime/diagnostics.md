@@ -14,6 +14,12 @@ and report diagnostics on stderr. `--print-schema <name>` instead writes the
 embedded schema bytes and exits without starting a server. Names are `api`,
 `session-events`, `lifecycle-diagnostics` and `bundle`.
 
+## Standalone TCP
+
+A peer reset while the runtime is reading is treated like EOF. It closes only
+that connection and does not produce a diagnostic for the disconnect. Other
+peer I/O or drain failures can still be reported on stderr.
+
 ## Logging
 
 Runtime log records are redacted before delivery. Registered secrets and URL

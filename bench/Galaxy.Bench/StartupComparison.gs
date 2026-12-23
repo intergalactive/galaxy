@@ -44,14 +44,15 @@ internal shared class StartupComparison {
         output.WriteLine()
 
         let path = Path.Combine(baselineDir, "$rid.json")
+        let notConfigured = enforce ? " Enforcement is not configured." : ""
         var baselineJson string
         try {
             baselineJson = File.ReadAllText(path)
         } catch (FileNotFoundException) {
-            output.WriteLine("No recorded baseline for $rid; report only.")
+            output.WriteLine("No recorded baseline for $rid; report only.$notConfigured")
             return 0
         } catch (DirectoryNotFoundException) {
-            output.WriteLine("No recorded baseline for $rid; report only.")
+            output.WriteLine("No recorded baseline for $rid; report only.$notConfigured")
             return 0
         }
 
@@ -106,7 +107,7 @@ internal shared class StartupComparison {
                     regressed = CheckMetric(metric, DiffUnit(metric), prior[i], measured[i], diffLimits, tail, output) || regressed
                 }
             } else {
-                output.WriteLine("No recorded diff baseline for $rid; diff is report only.")
+                output.WriteLine("No recorded diff baseline for $rid; diff is report only.$notConfigured")
             }
         }
         output.WriteLine()

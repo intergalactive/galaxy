@@ -2,6 +2,7 @@ package Galaxy.Base.Tests
 
 import Galaxy.Base.IO
 import System
+import System.Linq
 import Xunit
 
 public class UnifiedDiffTests {
@@ -45,6 +46,45 @@ public class UnifiedDiffTests {
     }
 
     @Fact
+    public func DistinguishesLiteralBackslashFromPathSeparator() {
+        let literal = UnifiedDiff.Create("dir\\file", "before\n", "after\n").Patch!!
+        let nested = UnifiedDiff.Create("dir/file", "before\n", "after\n").Patch!!
+        Assert.StartsWith("diff --git \"a/dir\\\\file\" \"b/dir\\\\file\"\n", literal, StringComparison.Ordinal)
+        Assert.StartsWith("diff --git a/dir/file b/dir/file\n", nested, StringComparison.Ordinal)
+        Assert.Contains("--- \"a/dir\\\\file\"\n+++ \"b/dir\\\\file\"\n", literal, StringComparison.Ordinal)
+    }
+
+    @Fact
+    public func StopsMyersSearchWithinWorkBudgetEvenWhenPatchWouldFit() {
+        let before = String.Concat(Enumerable.Repeat("a\n", 50_000))
+        let after = String.Concat(Enumerable.Repeat("b\n", 50_000))
+        let result = UnifiedDiff.Create("file", before, after)
+        Assert.Equal(UnifiedDiffLimit.Work, result.Limit)
+        Assert.Null(result.Patch)
+        Assert.Equal(0, result.AddedLines)
+        Assert.Equal(0, result.RemovedLines)
+    }
+
+    @Fact
+    public func StopsTokenizingTooManySmallLines() {
+        let result = UnifiedDiff.Create("file", nil, String('\n', 300_000))
+        Assert.Equal(UnifiedDiffLimit.Work, result.Limit)
+        Assert.Null(result.Patch)
+        Assert.Equal(0, result.AddedLines)
+        Assert.Equal(0, result.RemovedLines)
+    }
+
+    @Fact
+    public func LargeOneSidedChangeDoesNotRequireQuadraticSearch() {
+        let before = "head\ntail\n"
+        let after = "head\n" + String('\n', 50_000) + "tail\n"
+        let result = UnifiedDiff.Create("file", before, after)
+        Assert.Equal(UnifiedDiffLimit.None, result.Limit)
+        Assert.Equal(50_000, result.AddedLines)
+        Assert.Equal(0, result.RemovedLines)
+    }
+
+    @Fact
     public func RejectsOversizedInputsAndRenderedPatch() {
         let tooLong = String('x', 5 * 1024 * 1024 + 1)
         let beyondUtf8Limit = String('é', (5 * 1024 * 1024 / 2) + 1)
@@ -63,8 +103,8 @@ public class UnifiedDiffTests {
     }
 
     private func Matches(before string?, after string?, added int32, removed int32, body string) {
-        let actual = UnifiedDiff.Create("dir\\file", before, after)
-        Assert.False(actual.SizeExceeded)
+        let actual = UnifiedDiff.Create("dir/file", before, after)
+        Assert.Equal(UnifiedDiffLimit.None, actual.Limit)
         Assert.Equal("diff --git a/dir/file b/dir/file\n" + body, actual.Patch)
         Assert.Equal(added, actual.AddedLines)
         Assert.Equal(removed, actual.RemovedLines)

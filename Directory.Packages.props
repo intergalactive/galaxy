@@ -5,7 +5,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageVersion Include="DiffPlex" Version="1.9.0" />
     <PackageVersion Include="JsonSchema.Net" Version="9.7.3" />
     <PackageVersion Include="Markdig" Version="1.6.0" />
     <PackageVersion Include="System.IO.Pipelines" Version="10.0.16" />

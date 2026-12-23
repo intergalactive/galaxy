@@ -28,19 +28,27 @@ raw inputs without attributes: converting two CRLF lines to LF reports
 LF reports 1 added and 1 removed; creating or deleting an unterminated
 single-line file reports exactly one changed line on the appropriate side.
 
-Use DiffPlex Myers blocks with an LF-preserving chunker and render three
-context lines. Use forward slashes and synthetic headers; creation retains
-the product's `create file mode` and `--- a/dev/null` convention, while
-deletion uses `deleted file mode` and `+++ /dev/null`. The generated text
-uses LF for its own syntax and preserves supplied line content.
+Use a bounded, in-tree Myers search and render three context lines. Callers
+convert actual separators to forward slashes using the source filesystem's
+path flavor. The renderer quotes and escapes literal backslashes; it does
+not reinterpret them as separators. Creation retains the product's
+`create file mode` and `--- a/dev/null` convention, while deletion uses
+`deleted file mode` and `+++ /dev/null`. The patch uses LF for its own
+syntax and preserves supplied line content.
 
-[DiffPlex 1.9.0](https://www.nuget.org/packages/DiffPlex/1.9.0) is Apache-2.0
-and has no transitive dependencies. The custom chunker API uses static .NET
-calls without reflection or code generation. A .NET 11 Linux x64 NativeAOT
-publish with trim/AOT warnings treated as errors ran that API successfully.
+Limit each input and the rendered patch to 5 MiB of UTF-8. Independently,
+allow up to 256 Ki line offsets per side, one million combined diagonal
+visits and line equality checks, and 32 Mi UTF-16 code units budgeted for
+equality comparisons. Reserve diagonal work before allocating each trace
+row. The search stops at its budget rather than depending on elapsed time
+or the rendered size. Report `Size` for the byte cap and `Work` for a
+token or search cap; neither returns a patch or partial counts.
 
-Limit each input and the rendered patch to 5 MiB of UTF-8. An exceeded
-limit returns no patch or counts rather than reporting a partial change.
+DiffPlex was initially selected and verified for trimming and NativeAOT,
+but its search does not expose a work budget. Running it with only a byte
+cap or abandoning a timed-out background task would leave the expensive
+search running. The replacement uses only the .NET base libraries and was
+verified with a warning-free Linux x64 NativeAOT publish and round-trip run.
 
 ## Consequences
 

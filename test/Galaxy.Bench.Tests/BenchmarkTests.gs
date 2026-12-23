@@ -274,6 +274,7 @@ public class BenchmarkTests {
         using let summary = StringWriter()
         Assert.Equal(0, StartupComparison.Compare(candidate, baselines, "", true, summary))
         Assert.Contains("No recorded baseline for linux-x64; report only.", summary.ToString())
+        Assert.Contains("Enforcement is not configured.", summary.ToString())
     }
 
     @Fact

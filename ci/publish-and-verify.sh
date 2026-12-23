@@ -311,13 +311,6 @@ if [ "$RUNNER_MODE" = "native" ]; then
   done
 fi
 
-for form in aot r2r; do
-  archive_dir="artifacts/bin/${TARGET_RID}/${form}"
-  mkdir -p "$archive_dir/docs/licenses"
-  cp NOTICE "$archive_dir/"
-  cp docs/licenses/diffplex-apache-2.0.txt "$archive_dir/docs/licenses/"
-done
-
 echo "==> Packaging tar.gz archives preserving Unix executable permissions"
 tar -czf "artifacts/bin/${TARGET_RID}/galaxy-${TARGET_RID}-aot.tar.gz" -C "artifacts/bin/${TARGET_RID}/aot" .
 tar -czf "artifacts/bin/${TARGET_RID}/galaxy-${TARGET_RID}-r2r.tar.gz" -C "artifacts/bin/${TARGET_RID}/r2r" .

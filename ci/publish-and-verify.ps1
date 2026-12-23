@@ -272,11 +272,4 @@ if ($RunnerMode -eq "native") {
     if ($LASTEXITCODE -ne 0) { throw "galaxy r2r failed with $LASTEXITCODE" }
 }
 
-foreach ($dir in @($AotDir, $R2rDir)) {
-    $licenses = Join-Path $dir "docs\licenses"
-    New-Item -ItemType Directory -Force -Path $licenses | Out-Null
-    Copy-Item -Path NOTICE -Destination $dir
-    Copy-Item -Path "docs\licenses\diffplex-apache-2.0.txt" -Destination $licenses
-}
-
 Write-Host "==> Completed $TargetRid ($RunnerMode) successfully."

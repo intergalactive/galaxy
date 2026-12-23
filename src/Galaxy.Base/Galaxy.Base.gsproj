@@ -47,7 +47,6 @@
   </ItemGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
     <Compile Include="../Shared/WindowsProcessStructures.gs" Link="Processes/WindowsProcessStructures.gs" />
-    <PackageReference Include="DiffPlex" />
   </ItemGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0' or '$(TargetFramework)' == 'net8.0'">
     <PackageReference Include="System.IO.Pipelines" />

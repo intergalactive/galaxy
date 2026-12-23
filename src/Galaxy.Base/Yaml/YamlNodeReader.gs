@@ -218,16 +218,19 @@ public sealed class YamlNodeReader {
                    ch == ',' || ch == '[' || ch == ']' || ch == '{' || ch == '}'
         }
 
+        // YAML separation is only space, tab and line breaks; other Unicode spaces are scalar content.
+        private func IsYamlSpace(ch char) bool -> ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r'
+
         private func IsFlowColonFollowChar(ch char) bool {
-            return char.IsWhiteSpace(ch) || ch == ',' || ch == '[' || ch == ']' || ch == '{' || ch == '}'
+            return IsYamlSpace(ch) || ch == ',' || ch == '[' || ch == ']' || ch == '{' || ch == '}'
         }
 
         private func IsAnchorNameChar(ch char) bool {
-            return !char.IsWhiteSpace(ch) && ch != ',' && ch != '[' && ch != ']' && ch != '{' && ch != '}'
+            return !IsYamlSpace(ch) && ch != ',' && ch != '[' && ch != ']' && ch != '{' && ch != '}'
         }
 
         private func IsTagChar(ch char) bool {
-            return !char.IsWhiteSpace(ch) && ch != ',' && ch != '[' && ch != ']' && ch != '{' && ch != '}'
+            return !IsYamlSpace(ch) && ch != ',' && ch != '[' && ch != ']' && ch != '{' && ch != '}'
         }
 
         private func IsPlainNull(value string) bool {

@@ -36,6 +36,8 @@ internal shared class YamlReaderFixtures {
             Case("empty-flow-entry", "key: {,}\n", "Syntax@1:7"),
             Case("block-value-separator", "key: a: b\n", "Syntax@1:7"),
             Case("flow-value-separator", "{key: a: b}\n", "Syntax@1:8"),
+            Case("flow-colon-before-nbsp", "{message: Note:\u00A0done}\n",
+                "M@1:1{Plain:String@1:2=message:Plain:String@1:11=Note:\u00A0done}"),
             Case("plain-urls", "block: https://example.com\nflow: {url: https://example.com}\n",
                 "M@1:1{Plain:String@1:1=block:Plain:String@1:8=https://example.com,Plain:String@2:1=flow:M@2:7{Plain:String@2:8=url:Plain:String@2:13=https://example.com}}"),
             Case("root-literal-comment", "|\n# trailing comment\n", "Literal:String@1:1="),

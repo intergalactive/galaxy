@@ -4,6 +4,7 @@ import Galaxy.Base.Strings
 import Galaxy.Runtime.Core.Providers
 import System.Buffers
 import System.Collections.Generic
+import System.Linq
 import System.Text
 import System.Text.Json
 import Xunit
@@ -120,6 +121,25 @@ public class ToolWirePolicyTests {
         Assert.Equal("[\"\\uD800\"]", tool.GetProperty(schemaKey).GetProperty("examples").GetRawText())
         Assert.Equal("{\"\\uD800\":1}", tool.GetProperty(schemaKey).GetProperty("const").GetRawText())
         Assert.Equal[uint8](bytes, ProviderRequestJson.Serialize(sent, true))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func KeepsOpaqueSchemaMapKeysWhileSanitizingTheirValues(anthropic bool) {
+        let schema = JsonElement.Parse("{\"properties\":{\"\\uD800\":{\"type\":\"string\",\"x-extra\":true}},\"\\uDC00\":1}")
+        let actual = if anthropic { ToolSchemas.Anthropic(schema) } else { ToolSchemas.OpenAi(schema) }
+        Assert.Equal("{\"properties\":{\"\\uD800\":{\"type\":\"string\"}}}", actual.GetRawText())
+    }
+
+    @Fact
+    public func SerializesToolsNestedBeyondTheReaderDefaultDepth() {
+        let opening = string.Concat(Enumerable.Repeat("[", 100))
+        let closing = string.Concat(Enumerable.Repeat("]", 100))
+        let nested = opening + "1.0" + closing
+        let body = JsonElement.Parse("{\"tools\":" + nested + "}", JsonDocumentOptions{MaxDepth: 200})
+        Assert.Equal("{\"tools\":" + opening + "1" + closing + "}",
+            Encoding.UTF8.GetString(ProviderRequestJson.Serialize(body)))
     }
 
     @Fact

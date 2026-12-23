@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core.Providers
 
+import Galaxy.Base.Protocol
 import System
 import System.Buffers
 import System.Globalization
@@ -55,7 +56,7 @@ internal class ProviderRequestJson {
         private func WriteToolTokens(writer Utf8JsonWriter, value JsonElement) {
             // Normalize numbers without decoding opaque schema strings or object keys.
             let raw = Encoding.UTF8.GetBytes(value.GetRawText())
-            var reader = Utf8JsonReader(raw)
+            var reader = Utf8JsonReader(raw, JsonReaderOptions{MaxDepth: Limits.MaxJsonNestingDepth})
             let normalized = ArrayBufferWriter[uint8]()
             var start = 0
             while reader.Read() {

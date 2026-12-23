@@ -125,14 +125,8 @@ internal sealed class ModelTokenEstimator(cache SessionTokenCounts, provider Pro
             }
             return if padding <= 2L && symbols % 4L == 0L { symbols / 4L * 3L - padding } else { payload.Length }
         }
-        var units = 0L
-        for var i = delimiter + 1; i < payload.Length; i++ {
-            if payload[i] == '%' && i < payload.Length - 2 && Uri.IsHexDigit(payload[i + 1]) && Uri.IsHexDigit(payload[i + 2]) {
-                i += 2
-            }
-            units++
-        }
-        return units
+        let (_, length) = DecodeDataUrlBytes(payload.AsSpan(delimiter + 1))
+        return length
     }
 
     private func DataUrlCharset(parameters ReadOnlySpan[char]) string {

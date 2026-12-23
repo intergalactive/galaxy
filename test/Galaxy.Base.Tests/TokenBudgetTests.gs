@@ -71,7 +71,9 @@ public class TokenBudgetTests {
             ("data:text/plain;charset=unsupported;base64,5ryi", 5.75m),
             ("data:application/octet-stream;base64,5ryi", 5.75m),
             ("data:application/octet-stream;base64,YQ%3D%3D", 5.25m),
-            ("data:application/octet-stream,%C3%A9", 5.5m)
+            ("data:application/octet-stream,%C3%A9", 5.5m),
+            ("data:application/octet-stream,é", 5.5m),
+            ("data:application/octet-stream,漢", 5.75m)
         } {
             let request = JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":[" +
                 "{\"type\":\"file\",\"file\":{\"filename\":\"file\",\"file_data\":\"$encoded\"}}]}]}")

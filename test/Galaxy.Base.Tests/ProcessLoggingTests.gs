@@ -116,7 +116,8 @@ public class ProcessLoggingTests {
         }
 
         await using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock, captureHostLogs: sink == "host")
-        using let session = engine.OpenSession(CancellationToken.None)
+        // This sink test needs a live session, but not a competing session-start publication.
+        using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
         using let overlap = process.Redaction.Register("overlap-pass@overlap-host")
         RedactionCanary.AssertSink(process.Redaction, secret -> {
             let value = JsonEncodedText.Encode(secret).ToString()
@@ -350,7 +351,7 @@ public class ProcessLoggingTests {
         Assert.True(logger.TryRegisterStderr(stderr))
         Assert.True(logger.TryRegisterHostSink())
         await using let engine = process.OpenEngine(LaunchConfiguration(), captureHostLogs: true)
-        using let session = engine.OpenSession(CancellationToken.None)
+        using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
         let fields = SessionFields(session.PublicId)
         let logs = engine.HostEvents.LogRecords!!
         logger.Write(RuntimeLogLevel.Info, "test", "before escaped-log\nsecret after", fields, engine)
@@ -619,7 +620,7 @@ public class ProcessLoggingTests {
         using let absence = process.Redaction.Register("null")
         Assert.True(logger.TryRegisterHostSink())
         await using let engine = process.OpenEngine(LaunchConfiguration(), captureHostLogs: true)
-        using let session = engine.OpenSession(CancellationToken.None)
+        using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
         let id = JsonEncodedText.Encode(session.PublicId).ToString()
         let fields = JsonElement.Parse("{\"session_id\":\"$id\",\"session_event\":true,\"session_persist\":false,\"optional\":null}")
         logger.Write(RuntimeLogLevel.Info, "test", "scalars", fields, engine)
@@ -640,7 +641,7 @@ public class ProcessLoggingTests {
         using let lease = process.Redaction.Register("depth-canary")
         Assert.True(logger.TryRegisterHostSink())
         await using let engine = process.OpenEngine(LaunchConfiguration(), captureHostLogs: true)
-        using let session = engine.OpenSession(CancellationToken.None)
+        using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
         let id = JsonEncodedText.Encode(session.PublicId).ToString()
         let logs = engine.HostEvents.LogRecords!!
         for depth in []int32{64, 65} {
@@ -660,7 +661,7 @@ public class ProcessLoggingTests {
         let logger = process.Logging
         Assert.True(logger.TryRegisterHostSink())
         await using let engine = process.OpenEngine(LaunchConfiguration(), captureHostLogs: true)
-        using let session = engine.OpenSession(CancellationToken.None)
+        using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
         let fields = SessionFields(session.PublicId)
         let logs = engine.HostEvents.LogRecords!!
         logger.Write(RuntimeLogLevel.Info, "test", String('x', 64 * 1024), fields, engine)

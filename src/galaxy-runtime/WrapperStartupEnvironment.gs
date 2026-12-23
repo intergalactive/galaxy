@@ -53,7 +53,8 @@ internal shared class WrapperStartupEnvironment {
             return (StartupEnvironmentFailure.Rejected, nil)
         }
         if let proxy = changes.AppliedProxyForLog {
-            return (nil, WrapperDiagnostic.QueueAppliedProxy(proxy, stderr))
+            let configured = if values.TryGetValue("HTTPS_PROXY", out let value) { value } else { nil }
+            return (nil, WrapperDiagnostic.QueueAppliedProxy(proxy, configured, stderr))
         }
         return (nil, nil)
     }

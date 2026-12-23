@@ -12,6 +12,6 @@ internal shared class ReasoningRequestOptions {
             if output.Count == 0 { let _ = body.Remove("output_config") }
         }
         let _ = body.Remove("reasoning_effort")
-        return JsonElement.Parse(body.ToJsonString())
+        return ProviderRequestJson.FinishOptions(body, if wire.TryGetProperty("tools", out let tools) { tools } else { nil })
     }
 }

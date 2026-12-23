@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core
 
+import Galaxy.Base.Network
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Globalization
@@ -28,33 +29,48 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
     public async func AttemptAsync(context TurnAttemptContext, onChunk Func[StreamingChunk, ValueTask],
                                    httpToken CancellationToken) Task[ModelAttemptResult] {
         try {
+            httpToken.ThrowIfCancellationRequested()
             using let turn = openTurn(context)
             let attempt = turn.PrepareAttempt(request(context))
             let pendingResponse = attempt.OpenAsync(httpToken)
             using let response = await pendingResponse.ConfigureAwait(false)
             if response.Status < 200 || response.Status >= 300 {
+                let pendingError = response.ReadWireErrorAsync(httpToken)
+                let error = await pendingError.ConfigureAwait(false)
                 let status = response.Status.ToString(CultureInfo.InvariantCulture)
                 let payload = JsonElement.Parse("{\"status\":$status}")
-                return ModelAttemptResult(AttemptOutcome.ApiError(nil, payload, nil, nil, false, false, false,
-                    attempt.Metadata.RequestId, "Provider returned HTTP status $status."), context.Continuation)
+                return ModelAttemptResult(AttemptOutcome.ApiError(error.Category, payload, nil, nil, false, false, false,
+                    error.RequestId ?? attempt.Metadata.RequestId, error.Message), context.Continuation)
             }
             let pendingResult = reader.ReadAsync(attempt.Metadata, response, context, onChunk, httpToken)
             let result = await pendingResult.ConfigureAwait(false)
             return result
         } catch (error ProviderHttpConfigurationException) {
-            return Failure(context, error.Message)
-        } catch (HttpRequestException) {
-            return Failure(context, "Provider HTTP request failed.")
-        } catch (IOException) {
-            return Failure(context, "Provider HTTP response read failed.")
+            return Failure(context, TransportFailure.Classify(error.Message, configuration: true))
+        } catch (error SseLimitException) {
+            return Failure(context, TransportFailure.Classify(error.Message, configuration: true))
+        } catch (error HttpRequestException) {
+            return NetworkFailure(context, error, "Provider HTTP request failed.")
+        } catch (error IOException) {
+            return NetworkFailure(context, error, "Provider HTTP response read failed.")
         } catch (TimeoutException) {
-            return Failure(context, "Provider HTTP request timed out.")
+            return Failure(context, TransportFailure.Classify("Provider HTTP request timed out.", timeout: true))
         } catch (OperationCanceledException) {
             if httpToken.IsCancellationRequested { rethrow }
-            return Failure(context, "Provider HTTP request was cancelled by the transport.")
+            let abort = WireError(nil, nil, nil, transport: TransportFailure.Classify("", cancelled: true))
+            return ModelAttemptResult(AttemptOutcome.UserAbort(abort.Category, abort.Message), context.Continuation)
         }
     }
 
-    private func Failure(context TurnAttemptContext, message string) ModelAttemptResult ->
-        ModelAttemptResult(AttemptOutcome.NonRetryableError(nil, message), context.Continuation)
+    private func NetworkFailure(context TurnAttemptContext, error Exception, fallback string) ModelAttemptResult ->
+        Failure(context, error.Data[typeof(TransportFailure)] as TransportFailure ?? TransportFailure.Classify(fallback))
+
+    private func Failure(context TurnAttemptContext, error TransportFailure) ModelAttemptResult {
+        if error.Kind == TransportFailureKind.Configuration {
+            return ModelAttemptResult(AttemptOutcome.NonRetryableError("configuration_failure", error.Message), context.Continuation)
+        }
+        let category = if error.Kind == TransportFailureKind.Timeout { "connection_timeout" } else { "connection" }
+        let reason = if error.ConnectStage { "connect-stage" } else { "streaming_error" }
+        return ModelAttemptResult(AttemptOutcome.NonApiRetry(category, 1, reason, error.Message), context.Continuation)
+    }
 }

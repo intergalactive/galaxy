@@ -371,6 +371,12 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "OmissionProseIsLiteral"
   },
+  "S06-087": {
+    "sliceId": "P03.22",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WireTransportTests",
+    "testMethod": "WireErrorsPreserveCauseAndExactMessages"
+  },
   "S07-001": {
     "sliceId": "P01.14",
     "testAssembly": "Galaxy.Runtime.Replay.Tests",

@@ -1,0 +1,227 @@
+package Galaxy.Base.Tests
+
+import Galaxy.Base.Network
+import Galaxy.Base.Strings
+import Galaxy.Base.Time
+import System
+import System.Collections.Generic
+import System.Globalization
+import System.Linq
+import System.Text
+import System.Threading
+import System.Threading.Tasks
+import Xunit
+
+public class WireTransportTests {
+    @Fact
+    public func SseIsInvariantAtEveryChunkBoundary() {
+        let bytes = Encoding.UTF8.GetBytes("\ufeff:keep-alive\r\nevent: delta\r\ndata: café 🚀\r\ndata: exact\r\n\r\ndata: [DONE] ignored\r\n\r\ndata: late\n\n")
+        for split in 0 ... bytes.Length + 1 {
+            using let parser = SseParser()
+            let result = parser.Push(bytes.AsSpan(0, split)).Concat(parser.Push(bytes.AsSpan(split))).ToArray()
+            Assert.Equal(2, result.Length)
+            Assert.Equal(SseEventKind.Data, result[0].Kind)
+            Assert.Equal("delta", result[0].Name)
+            Assert.Equal("café 🚀\nexact", result[0].Data)
+            Assert.Equal(SseEventKind.Done, result[1].Kind)
+            Assert.True(parser.Complete(false).DoneSeen)
+        }
+    }
+
+    @Theory
+    @InlineData("{\"error\":{\"message\":\"failed\"}}")
+    @InlineData(" \t{\"error\":{\"message\":\"failed\"}}")
+    @InlineData(" \t{\"error\":{\"message\":\"failed\"}}\r\n")
+    @InlineData(" {\n  \"error\": {\"message\": \"escaped \\\" } [\"}\n}\n")
+    @InlineData("{\n  \"error\": {\"message\": \"failed\"}\n}")
+    @InlineData("data: {\"error\":{\"message\":\"failed\"},\"choices\":[{\"finish_reason\":\"error\"}]}\n\n")
+    public func MidStreamErrorEndsTheStream(frame string) {
+        using let parser = SseParser()
+        let events = parser.Push(Encoding.UTF8.GetBytes(frame))
+        let error = if events.Count == 0 { parser.EndInput()!! } else { Assert.Single(events) }
+        Assert.Equal(SseEventKind.ApiError, error.Kind)
+        Assert.True(parser.IsStopped)
+    }
+
+    @Theory
+    @InlineData("xxxxxxxxx", 8, 24, SseLimit.Line)
+    @InlineData("data: é\ndata: é\n", 9, 4, SseLimit.Event)
+    @InlineData("{\n  \"error\":\n  {}\n}", 16, 12, SseLimit.Event)
+    public func LimitsRejectBeforeUnterminatedBuffersGrow(input string, lineBytes int32, eventBytes int32, limit SseLimit) {
+        using let parser = SseParser(lineBytes, eventBytes)
+        let bytes = Encoding.UTF8.GetBytes(input)
+        let failure = Assert.Throws[SseLimitException](() -> { let _ = parser.Push(bytes) })
+        Assert.Equal(limit, failure.Limit)
+        Assert.True(parser.IsStopped)
+    }
+
+    @Fact
+    public func ExactLimitsAcceptUtf8PayloadWithoutTrimmingSseFields() {
+        using let parser = SseParser(8, 5)
+        let result = parser.Push(Encoding.UTF8.GetBytes(" data:x\ndata: é\ndata: é\n\n"))
+        Assert.Equal("é\né", Assert.Single(result).Data)
+    }
+
+    @Fact
+    public func PendingSseFrameKeepsItsDispatchBoundary() {
+        using let parser = SseParser()
+        let events = parser.Push(Encoding.UTF8.GetBytes("data: {}\n{ignored\n\ndata: [DONE]\n\n"))
+        Assert.Equal(2, events.Count)
+        Assert.Equal(SseEventKind.Data, events[0].Kind)
+        Assert.Equal("{}", events[0].Data)
+        Assert.Equal(SseEventKind.Done, events[1].Kind)
+    }
+
+    @Theory
+    @InlineData(false, "xxxxxxxxx", SseLimit.Line)
+    @InlineData(true, "xxxxxxxxx", SseLimit.Line)
+    @InlineData(false, "data: toolong\n", SseLimit.Event)
+    @InlineData(true, "data: toolong\n", SseLimit.Event)
+    public func LimitFailurePreservesCompletedFrames(split bool, overflow string, limit SseLimit) {
+        using let parser = SseParser(if limit == SseLimit.Line { 8 } else { 16 }, 2)
+        let delivered = List[SseEvent]()
+        let valid = "data: ok\n\n"
+        if split { delivered.AddRange(parser.Push(Encoding.UTF8.GetBytes(valid))) }
+        let bytes = Encoding.UTF8.GetBytes(if split { overflow } else { valid + overflow })
+        let failure = Assert.Throws[SseLimitException](() -> { let _ = parser.Push(bytes) })
+        delivered.AddRange(failure.CompletedFrames)
+        Assert.Equal(limit, failure.Limit)
+        Assert.Equal("ok", Assert.Single(delivered).Data)
+    }
+
+    @Theory
+    @InlineData(false, false, false, SseCloseNotify.Unknown, SseEnd.NoChunks)
+    @InlineData(true, false, false, SseCloseNotify.Unknown, SseEnd.MissingFinishReason)
+    @InlineData(true, true, true, SseCloseNotify.Received, SseEnd.MissingToolCallId)
+    @InlineData(true, true, false, SseCloseNotify.Missing, SseEnd.UnverifiedClose)
+    @InlineData(true, true, false, SseCloseNotify.Received, SseEnd.Complete)
+    public func SseFinalizationRequiresWireEvidence(hasChunk bool, finalizable bool, missingId bool,
+                                                   close SseCloseNotify, reason SseEnd) {
+        using let parser = SseParser()
+        if hasChunk { let _ = parser.Push(Encoding.UTF8.GetBytes("data: {}\n\n")) }
+        let result = parser.Complete(finalizable, missingId, responses: true, closeNotify: close)
+        Assert.Equal(reason, result.Reason)
+        Assert.Equal(close, result.CloseNotify)
+        Assert.False(result.DoneSeen)
+    }
+
+    @Theory
+    @InlineData(0, true, "connection")
+    @InlineData(500, false, "connection")
+    @InlineData(400, true, "bad_request")
+    @InlineData(401, true, "authentication")
+    @InlineData(403, true, "permission_denied")
+    @InlineData(404, true, "not_found")
+    @InlineData(409, true, "conflict")
+    @InlineData(422, true, "unprocessable_entity")
+    @InlineData(429, true, "rate_limit")
+    @InlineData(529, true, "internal_server")
+    @InlineData(418, true, "other")
+    public func WireCategoryTable(status int32, hasHeaders bool, category string) {
+        Assert.Equal(category, WireError.Categorize(status, hasHeaders))
+    }
+
+    @Fact
+    public func WireErrorsPreserveCauseAndExactMessages() {
+        let headers = Dictionary[string, []string]()
+        headers.Add("X-Request-Id", []string{"abc"})
+        let cause = WireCause("reset", "ECONNRESET")
+        let error = WireError(429, headers, "{\"error\":{\"message\":\"busy (Request ID: abc)\",\"code\":\"busy\",\"param\":\"input\",\"type\":\"limit\"}}", cause)
+        Assert.Equal("429 busy (Request ID: abc)", error.Message)
+        Assert.Equal("429 busy (Request ID: abc)", WireError(429, headers, "busy").Message)
+        Assert.Equal("busy", error.Code)
+        Assert.Equal("input", error.Param)
+        Assert.Equal("limit", error.Type)
+        Assert.Same(cause, error.Cause)
+        Assert.Equal("503 status code (no body)", WireError(503, nil, nil).Message)
+        let noStatus = WireError(0, nil, "").Message
+        Assert.Equal("(no status code or body)", noStatus)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S06_087, 1), noStatus)
+        let cancelled = WireError(nil, nil, nil, transport: TransportFailure.Classify("", cancelled: true))
+        Assert.Equal("user_abort", cancelled.Category)
+        Assert.Equal("Request was aborted.", cancelled.Message)
+        Assert.Equal("Error: Request was aborted.", InterfaceStrings.Format(StringKeys.S05_006, 1))
+    }
+
+    @Theory
+    @InlineData("Request-ID", false)
+    @InlineData("X-GitHub-Request-Id", true)
+    @InlineData("X-Request-Id", true)
+    public func CapturesResponseMetadata(idHeader string, github bool) {
+        let headers = Dictionary[string, []string]()
+        headers.Add(idHeader, []string{"abc"})
+        headers.Add("Retry-After", []string{"2"})
+        headers.Add("Retry-After-Ms", []string{"250"})
+        headers.Add("X-Should-Retry", []string{"true"})
+        headers.Add("X-Quota-Snapshot-Chat", []string{"remaining=1"})
+        let result = ResponseMetadata(headers, github)
+        Assert.Equal("abc", result.Get("x-request-id"))
+        Assert.Equal("2", result.Get("retry-after"))
+        Assert.Equal("250", result.Get("retry-after-ms"))
+        Assert.Equal("true", result.Get("x-should-retry"))
+        Assert.Equal(if github { "remaining=1" } else { nil }, result.Get("x-quota-snapshot-chat"))
+    }
+
+    @Theory
+    @InlineData("Timeout", "ETIMEDOUT", TransportFailureKind.Timeout, false)
+    @InlineData("tcp bind local error: EADDRINUSE", "EADDRINUSE", TransportFailureKind.Connection, true)
+    @InlineData("ENOBUFS", "ENOBUFS", TransportFailureKind.Connection, true)
+    @InlineData("client error (connect): ECONNREFUSED", "ECONNREFUSED", TransportFailureKind.Connection, true)
+    @InlineData("tcp connect error: ENOTFOUND", "ENOTFOUND", TransportFailureKind.Connection, true)
+    @InlineData("connect-stage ECONNRESET", "ECONNRESET", TransportFailureKind.Connection, true)
+    public func TransportRecognizesErrnoAndConnectStage(message string, errno string,
+                                                        kind TransportFailureKind, connect bool) {
+        let result = TransportFailure.Classify(message)
+        Assert.Equal(kind, result.Kind)
+        Assert.Equal(connect, result.ConnectStage)
+        Assert.EndsWith("[$errno]", result.Message)
+        Assert.Equal(result.Message, TransportFailure.Classify(result.Message).Message)
+        Assert.Equal(TransportFailureKind.Configuration, TransportFailure.Classify(message, configuration: true).Kind)
+    }
+
+    @Fact
+    public func RetryAfterUsesInjectedClockAndRefusesExcessiveDelay() {
+        let clock = ManualTimeProvider(DateTimeOffset(2026, 12, 22, 12, 0, 0, TimeSpan.Zero))
+        let date = clock.GetUtcNow().AddSeconds(3).ToString("R", CultureInfo.InvariantCulture)
+        let cap = TimeSpan.FromSeconds(4)
+        Assert.Equal[TimeSpan?](TimeSpan.FromSeconds(3), RetryDelay.RetryAfter(nil, date, 503, clock, cap, cap))
+        Assert.Equal[TimeSpan?](TimeSpan.FromMilliseconds(250), RetryDelay.RetryAfter("250", date, 503, clock, cap, cap))
+        Assert.Equal[TimeSpan?](TimeSpan.FromSeconds(1), RetryDelay.RetryAfter(nil, "0", 429, clock, cap, cap))
+        Assert.Equal[TimeSpan?](cap, RetryDelay.RetryAfter(nil, "4", 503, clock, cap, cap, 1))
+        Assert.Null(RetryDelay.RetryAfter(nil, "5", 503, clock, cap, TimeSpan.FromSeconds(6)))
+        Assert.Null(RetryDelay.RetryAfter(nil, date, 503, clock, cap, TimeSpan.FromSeconds(2)))
+    }
+
+    @Theory
+    @InlineData("4294967.294", 0.0, true)
+    @InlineData("4294967.295", 0.0, false)
+    @InlineData("4320000", 0.0, false)
+    @InlineData("4000000", 1.0, false)
+    public func RetryAfterHonorsSchedulerRange(seconds string, sample float64, accepted bool) {
+        let clock = ManualTimeProvider()
+        let cap = TimeSpan.FromDays(60)
+        let delay = RetryDelay.RetryAfter(nil, seconds, 503, clock, cap, cap, sample)
+        Assert.Equal(accepted, delay.HasValue)
+    }
+
+    @Theory
+    @InlineData(0, 0.0, 800)
+    @InlineData(0, 1.0, 1200)
+    @InlineData(2, 0.5, 4000)
+    @InlineData(40, 1.0, 5000)
+    public func ExponentialBackoffBounds(attempt int32, sample float64, milliseconds int32) {
+        Assert.Equal(TimeSpan.FromMilliseconds(milliseconds),
+            RetryDelay.Exponential(attempt, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5), sample))
+    }
+
+    @Fact
+    public async func BackoffSleepCancelsWithoutAdvancingClock() Task {
+        let clock = ManualTimeProvider()
+        using let stop = CancellationTokenSource()
+        let sleeping = RetryDelay.SleepAsync(TimeSpan.FromSeconds(5), clock, stop.Token)
+        Assert.False(sleeping.IsCompleted)
+        stop.Cancel()
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> sleeping)
+        Assert.True(sleeping.IsCanceled)
+    }
+}

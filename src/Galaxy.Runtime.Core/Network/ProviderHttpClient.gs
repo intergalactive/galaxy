@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Configuration
+import Galaxy.Base.Network
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
@@ -9,12 +10,14 @@ import System.IO
 import System.Linq
 import System.Net.Http
 import System.Net.Http.Headers
+import System.Net.Sockets
 import System.Security.Cryptography
 import System.Text
 import System.Threading
 import System.Threading.Tasks
 
 internal sealed class ProviderHttpConfigurationException(message string) : Exception(message)
+internal data class ProviderWireRead(BufferedJson string?, Error WireError?, CloseNotify SseCloseNotify)
 
 // A turn snapshots networking settings; the engine owns the lazy client pool.
 internal sealed class ProviderHttpClient {
@@ -45,11 +48,12 @@ internal sealed class ProviderHttpClient {
         OpenRegisteredAsync(config, url, method, config.BuildHeaders(url, headers), body, cancellation)
 
     internal async func OpenRegisteredAsync(config ProviderConfiguration, url Uri, method HttpMethod, headers []FetchHeader,
-                                           body ReadOnlyMemory[uint8]?, token CancellationToken) Task[ProviderHttpResponse] {
+                                           body ReadOnlyMemory[uint8]?, token CancellationToken,
+                                           requestRegistration FetchCancellation.Registration? = nil) Task[ProviderHttpResponse] {
         config.RequireRequestOrigin(url)
         let registration = config.RegisterRequestCredentials(headers)
         try {
-            let pending = OpenAsync(url, method, headers, body, token)
+            let pending = OpenAsync(url, method, headers, body, token, requestRegistration)
             let response = await pending.ConfigureAwait(false)
             response.RetainCredentials(registration)
             return response
@@ -61,7 +65,8 @@ internal sealed class ProviderHttpClient {
 
     // The caller owns credential acquisition and its redaction leases.
     internal async func OpenAsync(url Uri, method HttpMethod, headers IEnumerable[FetchHeader],
-                                  body ReadOnlyMemory[uint8]?, cancellation CancellationToken) Task[ProviderHttpResponse] {
+                                  body ReadOnlyMemory[uint8]?, cancellation CancellationToken,
+                                  registration FetchCancellation.Registration? = nil) Task[ProviderHttpResponse] {
         let normalized = Dictionary[string, FetchHeader](StringComparer.OrdinalIgnoreCase)
         ProviderHeaders.Apply(normalized, headers)
         let request = FetchRequest(url)
@@ -78,6 +83,7 @@ internal sealed class ProviderHttpClient {
         request.Decompress = true
         request.NetworkingId = NetworkingId
         request.ProxyEnv = proxy
+        request.Registration = registration
         try {
             let pending = fetch.OpenAsync(request, cancellation)
             let response = await pending.ConfigureAwait(false)
@@ -90,11 +96,31 @@ internal sealed class ProviderHttpClient {
             throw ProviderHttpConfigurationException(error.Message)
         } catch (error HttpRequestException) {
             // Platform exception text can include invalid wire data. Keep the error code, not that text.
-            throw HttpRequestException(error.HttpRequestError, "Provider HTTP request failed.", nil, error.StatusCode)
+            let failure = ClassifyHttp(error, error.HttpRequestError, "Provider HTTP request failed.")
+            let sanitized = HttpRequestException(error.HttpRequestError, failure.Message, nil, error.StatusCode)
+            sanitized.Data[typeof(TransportFailure)] = failure
+            throw sanitized
         } catch (error OperationCanceledException) {
-            throw OperationCanceledException("Provider HTTP request canceled.", error.CancellationToken)
+            throw OperationCanceledException(TransportFailure.Classify("", cancelled: true).Message, error.CancellationToken)
         } catch (TimeoutException) {
             throw TimeoutException("Provider HTTP request timed out.")
+        }
+    }
+
+    internal func Reserve(cancellationId string? = nil, owner ConnectionScope? = nil,
+                          run CancellationTokenSource? = nil) FetchCancellation.Registration ->
+        fetch.Reserve(cancellationId, owner, run)
+
+    shared {
+        internal func ClassifyHttp(error Exception, kind HttpRequestError, message string) TransportFailure {
+            var inner Exception? = error
+            while inner != nil && !(inner is SocketException) { inner = inner.InnerException }
+            let socket = if inner is SocketException failure { failure.SocketErrorCode }
+                else if kind == HttpRequestError.NameResolutionError { SocketError.HostNotFound } else { nil }
+            return TransportFailure.Classify(message, configuration: kind == HttpRequestError.SecureConnectionError ||
+                kind == HttpRequestError.ConfigurationLimitExceeded ||
+                kind == HttpRequestError.VersionNegotiationError, socket: socket,
+                connect: kind == HttpRequestError.NameResolutionError || kind == HttpRequestError.ConnectionError)
         }
     }
 
@@ -112,6 +138,8 @@ internal sealed class ProviderHttpResponse : IDisposable {
     private var credentials IDisposable? = nil
     internal let Status int32
     internal let Headers IReadOnlyDictionary[string, []string]
+    internal prop RequestId int64 -> stream.RequestId
+    internal prop Metadata ResponseMetadata -> ResponseMetadata(Headers)
 
     internal init(stream FetchStream) {
         if stream.HasContentEncoding {
@@ -141,13 +169,22 @@ internal sealed class ProviderHttpResponse : IDisposable {
         catch (FetchBodyLimitException) {
             throw ProviderHttpConfigurationException("Provider response exceeds GALAXY_LLM_RESPONSE_MAX_BYTES.")
         } catch (error HttpRequestException) {
-            throw HttpRequestException(error.HttpRequestError, "Provider HTTP body read failed.", nil, error.StatusCode)
+            let failure = ProviderHttpClient.ClassifyHttp(error, error.HttpRequestError, "Provider HTTP body read failed.")
+            let sanitized = HttpRequestException(error.HttpRequestError, failure.Message, nil, error.StatusCode)
+            sanitized.Data[typeof(TransportFailure)] = failure
+            throw sanitized
         } catch (error HttpIOException) {
-            throw HttpIOException(error.HttpRequestError, "Provider HTTP body read failed.", nil)
-        } catch (IOException) {
-            throw IOException("Provider HTTP body read failed.")
+            let failure = ProviderHttpClient.ClassifyHttp(error, error.HttpRequestError, "Provider HTTP body read failed.")
+            let sanitized = HttpIOException(error.HttpRequestError, failure.Message, nil)
+            sanitized.Data[typeof(TransportFailure)] = failure
+            throw sanitized
+        } catch (error IOException) {
+            let failure = ProviderHttpClient.ClassifyHttp(error, HttpRequestError.Unknown, "Provider HTTP body read failed.")
+            let sanitized = IOException(failure.Message)
+            sanitized.Data[typeof(TransportFailure)] = failure
+            throw sanitized
         } catch (error OperationCanceledException) {
-            throw OperationCanceledException("Provider HTTP body read canceled.", error.CancellationToken)
+            throw OperationCanceledException(TransportFailure.Classify("", cancelled: true).Message, error.CancellationToken)
         } catch (TimeoutException) {
             throw TimeoutException("Provider HTTP response body deadline expired.")
         }
@@ -162,6 +199,65 @@ internal sealed class ProviderHttpResponse : IDisposable {
             body.Write(bytes, 0, count)
         }
         return DecodeErrorBody(body.GetBuffer(), int32(body.Length))
+    }
+
+    internal async func ReadWireErrorAsync(cancellation CancellationToken) Task[WireError] {
+        var body string? = nil
+        try {
+            let pending = ReadErrorBodyAsync(cancellation)
+            body = await pending.ConfigureAwait(false)
+        } catch (IOException) { }
+          catch (HttpRequestException) { }
+          catch (TimeoutException) { }
+          catch (ProviderHttpConfigurationException) { }
+        cancellation.ThrowIfCancellationRequested()
+        return WireError(Status, Headers, body)
+    }
+
+    internal async func ReadWireAsync(parser SseParser, onEvent Func[SseEvent, ValueTask],
+                                      cancellation CancellationToken) Task[ProviderWireRead] {
+        let successful = Status >= 200 && Status < 300
+        let contentType = if Headers.TryGetValue("content-type", out let field) { field[0] } else { nil }
+        if !successful {
+            let pending = ReadWireErrorAsync(cancellation)
+            let error = await pending.ConfigureAwait(false)
+            return ProviderWireRead(nil, error, SseCloseNotify.Unknown)
+        }
+        if ResponseMetadata.IsBufferedCompletion(Status, contentType) {
+            let pending = ReadErrorBodyAsync(cancellation)
+            let body = await pending.ConfigureAwait(false)
+            return ProviderWireRead(body, nil, SseCloseNotify.Unknown)
+        }
+        let bytes = [8192]uint8
+        while !parser.IsStopped {
+            let pending = ReadAsync(bytes.AsMemory(), cancellation)
+            let count = await pending.ConfigureAwait(false)
+            if count == 0 {
+                if let error = parser.EndInput() {
+                    return ProviderWireRead(nil, WireError(Status, Headers, error.Data, midStream: true), SseCloseNotify.Unknown)
+                }
+                break
+            }
+            let (frames, overflow) = ParseChunk(parser, bytes.AsSpan(0, count))
+            for frame in frames {
+                cancellation.ThrowIfCancellationRequested()
+                if frame.Kind == SseEventKind.ApiError {
+                    return ProviderWireRead(nil, WireError(Status, Headers, frame.Data, midStream: true), SseCloseNotify.Unknown)
+                }
+                let delivery = onEvent(frame)
+                await delivery.ConfigureAwait(false)
+            }
+            if overflow != nil {
+                cancellation.ThrowIfCancellationRequested()
+                throw overflow
+            }
+        }
+        return ProviderWireRead(nil, nil, SseCloseNotify.Unknown)
+    }
+
+    private func ParseChunk(parser SseParser, bytes ReadOnlySpan[uint8]) (IReadOnlyList[SseEvent], SseLimitException?) {
+        try { return (parser.Push(bytes), nil) }
+        catch (error SseLimitException) { return (error.CompletedFrames, error) }
     }
 
     private func DecodeErrorBody(bytes []uint8, length int32) string {

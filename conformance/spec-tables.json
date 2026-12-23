@@ -169,11 +169,33 @@
     "08a-U004": ["xunit:Galaxy.Base.Tests.ToolVocabularyTests.BuiltinFreeformProjectsGrammarWithoutParameters"],
     "08a-U005": [
       "xunit:Galaxy.Base.Tests.ToolVocabularyTests.BuiltinFreeformProjectsGrammarWithoutParameters",
-      "xunit:Galaxy.Base.Tests.ToolVocabularyTests.ExternalProjectionDefaultsSchemaAndDoesNotTrustClientDeferral"
+      "xunit:Galaxy.Base.Tests.ToolVocabularyTests.ExternalProjectionDefaultsSchemaAndDoesNotTrustClientDeferral",
+      "xunit:Galaxy.Base.Tests.ToolVocabularyTests.ExternalProjectionPreservesEscapedCodeUnitsInSchemaAndMetadata"
     ],
     "08a-U007": [
       "xunit:Galaxy.Base.Tests.ToolVocabularyTests.DuplicateIdsDispatchEveryOccurrenceWithoutPreapproval",
       "xunit:Galaxy.Base.Tests.ToolVocabularyTests.UnresolvableNameFailsWithoutDispatching"
+    ],
+    "08a-U008": [
+      "xunit:Galaxy.Base.Tests.ToolResultTests.NormalizesBackendResults",
+      "xunit:Galaxy.Base.Tests.ToolResultTests.PreservesLoneSurrogatesInBackendText"
+    ],
+    "08a-U009": [
+      "xunit:Galaxy.Base.Tests.ToolResultTests.OnlyRejectedHaltsAfterPhase",
+      "xunit:Galaxy.Base.Tests.ToolResultTests.WriteWithoutGateDoesNotDispatch"
+    ],
+    "08a-U010": [
+      "xunit:Galaxy.Base.Tests.ToolResultTests.GateRefusalPreservesMessageWithoutDispatching",
+      "xunit:Galaxy.Base.Tests.ToolResultTests.OnlyRejectedHaltsAfterPhase"
+    ],
+    "08a-U011": [
+      "xunit:Galaxy.Architecture.Tests.ToolPlanningTests.FixtureGateIsAbsentFromProductAndSessionCreate",
+      "xunit:Galaxy.Base.Tests.ToolResultTests.PermissionBuildersCarryKindSpecificFields",
+      "xunit:Galaxy.Base.Tests.ToolResultTests.WriteWithoutGateDoesNotDispatch"
+    ],
+    "08a-U012": [
+      "xunit:Galaxy.Base.Tests.ToolResultTests.ResolvesSearchAliasOnlyForBuiltin",
+      "xunit:Galaxy.Base.Tests.ToolResultTests.ValidatesModelNamesAndExternalDefinitions"
     ],
     "08b-U001": [
       "xunit:Galaxy.Runtime.Replay.Tests.PromptContractTests.AppliesInclusiveWordCountBounds",

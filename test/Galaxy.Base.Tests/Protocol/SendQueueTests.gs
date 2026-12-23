@@ -50,6 +50,25 @@ public class SendQueueTests {
         Assert.StartsWith(message, error.Message)
     }
 
+    @Theory
+    @InlineData("github_file_diff", ",\"base\":[]", false)
+    @InlineData("github_file_diff", ",\"head\":1", false)
+    @InlineData("github_tree_comparison", ",\"base\":null", false)
+    @InlineData("github_tree_comparison", ",\"head\":\"main\"", false)
+    @InlineData("github_file_diff", ",\"base\":{},\"head\":{\"ref\":\"main\"}", true)
+    @InlineData("github_tree_comparison", ",\"base\":{\"ref\":\"main\"},\"head\":{}", true)
+    @InlineData("github_tree_comparison", "", true)
+    public func ComparisonAttachmentSidesMustBeObjectsWhenPresent(kind string, sides string, valid bool) {
+        let attachment = "{\"type\":\"$kind\"$sides}"
+        let fields = "\"attachments\":[$attachment]"
+        if valid {
+            Assert.Equal(attachment, Single(fields).Message.Attachments!![0].GetRawText())
+        } else {
+            let error = Assert.Throws[StructuredRequestException](() -> { let _ = Single(fields) })
+            Assert.Equal(-32602, error.Error.Code)
+        }
+    }
+
     @Fact
     public func ExplicitNullModeUsesEnqueueForSingleAndBatch() {
         let send = Single("\"mode\":null,\"responseFormat\":{\"type\":\"json_schema\",\"jsonSchema\":{}}")

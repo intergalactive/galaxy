@@ -14,9 +14,10 @@ core ([ADR-0098](0098-live-session-state-and-lifecycle.md)).
 - Validate send parameters before queue admission. Use closed, case-sensitive
   vocabularies and a field allowlist, including an owning-host check for
   `actor`. Decode each attachment with the generated variant codec before
-  retaining the original attachment JSON. Measure the compact UTF-8
-  serialization of `jsonSchema`, excluding surrounding whitespace and the
-  enclosing response-format object.
+  retaining the original attachment JSON. Check that optional comparison
+  sides (`base` and `head`) are objects; their contents remain opaque.
+  Measure the compact UTF-8 serialization of `jsonSchema`, excluding
+  surrounding whitespace and the enclosing response-format object.
   Keep the raw root assistant event in a send-and-wait result so the exact
   event can be returned. Add the contract definitions without method entries.
   The event compatibility check accepts appending a disjoint record reference

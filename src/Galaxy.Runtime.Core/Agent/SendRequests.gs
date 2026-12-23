@@ -79,7 +79,11 @@ internal shared class SendRequests {
                     throw Invalid("attachments must have a supported type.")
                 }
                 try {
-                    let _ = ContractWire.Read(item, SessionEventsJsonContext.Default.MessageAttachment)
+                    let attachment = ContractWire.Read(item, SessionEventsJsonContext.Default.MessageAttachment)
+                    switch attachment {
+                        case diff is MessageAttachmentGithubFileDiff { CheckComparisonSides(diff.Data.Base, diff.Data.Head) }
+                        case comparison is MessageAttachmentGithubTreeComparison { CheckComparisonSides(comparison.Data.Base, comparison.Data.Head) }
+                    }
                 } catch (JsonException) {
                     throw Invalid("Invalid attachment fields.")
                 }
@@ -88,6 +92,16 @@ internal shared class SendRequests {
         return SendMessageOptions(prompt.GetString()!!, Text(args, "displayPrompt"),
             if attachments.ValueKind == JsonValueKind.Undefined { nil } else { attachments.Clone() },
             Text(args, "requiredTool"), source)
+    }
+
+    private func CheckComparisonSides(baseSide JsonElement, headSide JsonElement) {
+        // The codec preserves these opaque values; the schema still requires objects when they are present.
+        let baseKind = baseSide.ValueKind
+        let headKind = headSide.ValueKind
+        if (baseKind != JsonValueKind.Undefined && baseKind != JsonValueKind.Object) ||
+           (headKind != JsonValueKind.Undefined && headKind != JsonValueKind.Object) {
+            throw Invalid("Invalid attachment fields.")
+        }
     }
 
     private func ReadTurn(args JsonElement) SendTurnOptions {

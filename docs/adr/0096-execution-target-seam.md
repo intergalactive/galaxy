@@ -24,9 +24,11 @@ policies need a single integration point that does not change callers.
   | Host | Always local | Runtime-owned commands such as `apiKeyCommand`, plan file, hooks and stdio MCP servers from managed policy, the session, its config sources, the user, and plugins |
 
 - Spawn takes argv (no implicit shell), cwd, and an owned environment
-  snapshot with no inherited child variables. On the local target the
-  executable and cwd must be absolute. The piped launcher uses the
-  [existing process-group and Job Object primitive](0040-launch-time-process-containment.md).
+  snapshot with no inherited child variables. The launcher passes that
+  snapshot to the OS; the OS or executable can add its own startup
+  entries (for example, Windows ARM64 can add `PROCESSOR_ARCHITECTURE`).
+  For the local target, the executable and cwd must be absolute. The piped
+  launcher uses the [existing process-group and Job Object primitive](0040-launch-time-process-containment.md).
   A supervised child has independent input, output, error, root-exit and
   whole-tree cleanup operations. Terminal and detached launch have distinct
   launcher hooks; when no launcher is installed, reject rather than

@@ -33,7 +33,8 @@ async func Main(args []string) Task[int32] {
             if let name = key as string { names.Add(name) }
         }
         names.Sort(StringComparer.OrdinalIgnoreCase)
-        Console.WriteLine("${String.Join(',', names)}\t${environment["GALAXY_EXECUTION_TEST"]}\t${environment["SystemRoot"]}")
+        Console.WriteLine("${String.Join(',', names)}\t${environment["GALAXY_EXECUTION_TEST"]}\t" +
+            "${environment["SystemRoot"]}\t${environment["PROCESSOR_ARCHITECTURE"]}")
         Console.WriteLine(Environment.CurrentDirectory)
         Console.WriteLine(await Console.In.ReadLineAsync())
         Console.Error.WriteLine(args[1])

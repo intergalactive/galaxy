@@ -24,10 +24,14 @@ public class ExecutionTests {
         let args = []string{Dotnet(), Fixture(), "execution", "one \"quoted\" argument"}
         let environment = List[KeyValuePair[string, string]]{KeyValuePair[string, string]("GALAXY_EXECUTION_TEST", "explicit")}
         var systemRoot string? = nil
+        var processorArchitecture string? = nil
         if OperatingSystem.IsWindows() {
-            // Supply the Windows loader's system directory explicitly, not the runner's environment.
+            // Windows ARM64 adds processor architecture at startup; supply it explicitly along with SystemRoot.
             systemRoot = Path.GetDirectoryName(Environment.SystemDirectory)!!
+            processorArchitecture = Environment.GetEnvironmentVariable("PROCESSOR_ARCHITECTURE") ??
+                                    throw InvalidOperationException("The Windows test host did not report its processor architecture.")
             environment.Add(KeyValuePair[string, string]("SystemRoot", systemRoot))
+            environment.Add(KeyValuePair[string, string]("PROCESSOR_ARCHITECTURE", processorArchitecture))
         }
         let child = await local.SpawnAsync(ExecutionSpawn(args, cwd.Path, environment), deadline.Token)
         try {
@@ -41,11 +45,13 @@ public class ExecutionTests {
             let lines = (await output).TrimEnd('\r', '\n').Split('\n')
             Assert.Equal(3, lines.Length)
             let observed = lines[0].TrimEnd('\r').Split('\t')
-            Assert.Equal(3, observed.Length)
-            let expectedNames = if systemRoot == nil { "GALAXY_EXECUTION_TEST" } else { "GALAXY_EXECUTION_TEST,SystemRoot" }
+            Assert.Equal(4, observed.Length)
+            let expectedNames = if systemRoot == nil { "GALAXY_EXECUTION_TEST" }
+                                else { "GALAXY_EXECUTION_TEST,PROCESSOR_ARCHITECTURE,SystemRoot" }
             Assert.Equal(expectedNames, observed[0], ignoreCase: OperatingSystem.IsWindows())
             Assert.Equal("explicit", observed[1])
             Assert.Equal(systemRoot ?? "", observed[2])
+            Assert.Equal(processorArchitecture ?? "", observed[3])
             let canonicalCwd = await local.Files().RealPathAsync(cwd.Path, deadline.Token)
             Assert.Equal(canonicalCwd, lines[1].TrimEnd('\r'), ignoreCase: OperatingSystem.IsWindows())
             Assert.Equal("stdin", lines[2].TrimEnd('\r'))

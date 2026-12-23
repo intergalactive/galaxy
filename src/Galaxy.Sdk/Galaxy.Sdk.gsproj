@@ -26,6 +26,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../Shared/JsonStringCodeUnits.gs" Link="Rpc/JsonStringCodeUnits.gs" />
     <Compile Include="../Shared/WindowsArgumentEscaper.gs" Link="Connection/WindowsArgumentEscaper.gs" />
     <Compile Include="../Shared/WindowsProcessStructures.gs" Link="Connection/WindowsProcessStructures.gs" />
     <ProjectReference Include="../Galaxy.Base/Galaxy.Base.gsproj" />

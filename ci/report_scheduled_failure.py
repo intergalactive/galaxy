@@ -463,9 +463,9 @@ def nightly_plan(repo, run, ref):
     previous, previous_jobs, last_green, history_unavailable = nightly_evidence(
         repo, run, need_green, bool(flaky_issues))
     single, double = {}, {}
-    if replay and failures:
-        flaky_replays = {failure[0] for key, failure in failures.items() if issue_is_flaky(issues.get(key))}
-        single, double = newer_recoveries(repo, run, {failure[0] for failure in failures.values()}, flaky_replays)
+    if failures:
+        flaky_legs = {failure[0] for key, failure in failures.items() if issue_is_flaky(issues.get(key))}
+        single, double = newer_recoveries(repo, run, {failure[0] for failure in failures.values()}, flaky_legs)
 
     writes = []
     for key, (leg, job, kind, display, alias_key, error) in failures.items():
@@ -487,7 +487,7 @@ def nightly_plan(repo, run, ref):
             clean_run, clean_job = proved[1:]
             details += f"\n\nRecovered in [run {clean_run['run_number']}]({clean_job['html_url']})."
         if issue:
-            if not replay and (recorded or later):
+            if not replay and (recorded or later) and not (recovered and issue["state"] == "open"):
                 continue
             number = issue["number"]
             if not (recorded or later or recovered) and issue["state"] == "closed":

@@ -27,9 +27,10 @@ full-matrix check and a clear signal for failures outside the PR matrix.
   executions not repeated in a partial rerun. Report the failure even if that
   history is unavailable. Comment once per product attempt and reopen the
   same issue on recurrence. A reporter-only rerun retries the original
-  failure report without contributing recovery evidence. If newer runs
-  already prove recovery after the latest observed failure, record the old
-  failure and the verifying run attempt without leaving a P0 open.
+  failure report without contributing recovery evidence. For any historical
+  failure report, including a product rerun, if newer runs prove recovery
+  after the latest observed failure, record the old failure and the verifying
+  run attempt without leaving a P0 open.
 - Close an issue only after that leg completes successfully in a newer
   nightly or equivalent dispatch. For `flaky` issues, require two
   consecutive clean runs after the last failure. Missing, skipped and

@@ -216,6 +216,21 @@ class ProductNightlyTests(unittest.TestCase):
         self.move(51, [job("linux-x64 (native)", "failure")], attempt=3)
         self.assertEqual([], self.plan())
 
+    def test_stale_product_failure_is_recorded_without_leaving_a_p0_open(self):
+        self.history = [run(51), run(50)]
+        self.jobs[(51, 1)] = [job("linux-x64 (native)", "success", job_id=511)]
+        for attempt in (1, 2):
+            with self.subTest(product_attempt=attempt):
+                self.move(50, [job("linux-x64 (native)", "failure")], attempt=attempt)
+                [(path, payload)] = self.plan()
+                self.assertEqual("issues", path)
+                self.assertTrue(payload["_close_on_create"])
+                self.assertIn(f"<!-- galaxy-nightly-bad:50:{attempt} -->", payload["body"])
+                self.assertIn("<!-- galaxy-nightly-clean:51:1 -->", payload["body"])
+                self.assertIn("Recovered in [run 51]", payload["body"])
+        self.issues = [{"number": 12, "state": "open", "body": payload["body"], "user": BOT, "labels": []}]
+        self.assertEqual([("issues/12", {"state": "closed", "state_reason": "completed"})], self.plan())
+
     def test_stale_replay_requires_two_consecutive_greens_to_close_an_existing_flaky_issue(self):
         self.open_issue(flaky=True)
         self.move(50, [], attempt=2)

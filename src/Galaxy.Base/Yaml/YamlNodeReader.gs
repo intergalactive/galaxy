@@ -81,7 +81,13 @@ public sealed class YamlNodeReader {
         public func Parse(text string, maxBytes int32, profile YamlConstructs) YamlNode {
             ArgumentNullException.ThrowIfNull(text)
             ArgumentOutOfRangeException.ThrowIfNegative(maxBytes)
-            CheckInputLength(Encoding.UTF8.GetByteCount(text), maxBytes)
+            var length int32
+            try {
+                length = UTF8Encoding(false, true).GetByteCount(text)
+            } catch (EncoderFallbackException) {
+                throw YamlParseException("Input is not valid UTF-16.", 1, 1, YamlErrorKind.Encoding)
+            }
+            CheckInputLength(length, maxBytes)
             return ParseCore(text, profile, false, nil).Root
         }
 

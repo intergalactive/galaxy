@@ -1,5 +1,6 @@
 package Galaxy.Base.Tests
 
+import Galaxy.Base.Yaml
 import Galaxy.Testing.Common
 import Galaxy.Testing.Yaml
 import System
@@ -12,6 +13,14 @@ public class YamlReaderTests {
     @Fact
     public func RecordingAndConsumerProfilesProduceExpectedTreesAndErrors() {
         let _ = EvaluateFixtures()
+    }
+
+    @Fact
+    public func StringInputRejectsLoneSurrogates() {
+        let error = Assert.Throws[YamlParseException](() -> {
+            let _ = YamlNodeReader.Parse("key: a\uD800b\n", 64, YamlConstructs.Recordings)
+        })
+        Assert.Equal(YamlErrorKind.Encoding, error.Kind)
     }
 
     @SkippableFact

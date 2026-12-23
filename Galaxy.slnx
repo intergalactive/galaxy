@@ -19,6 +19,7 @@
     <Project Path="src/Galaxy.Contracts/Galaxy.Contracts.gsproj" Type="C#" />
     <Project Path="src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj" Type="C#" />
     <Project Path="src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj" Type="C#" />
+    <Project Path="src/Galaxy.Runtime.Tools/Galaxy.Runtime.Tools.gsproj" Type="C#" />
     <Project Path="src/Galaxy.Runtime/Galaxy.Runtime.gsproj" Type="C#" />
     <Project Path="src/Galaxy.Sdk/Galaxy.Sdk.gsproj" Type="C#" />
     <Project Path="src/galaxy-runtime/galaxy-runtime.gsproj" Type="C#" />

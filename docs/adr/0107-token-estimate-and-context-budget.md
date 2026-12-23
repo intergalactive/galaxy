@@ -17,6 +17,8 @@ SX-019, and the token-count rule of 16 §12.5.1.
   has not finished; callers can start warmup earlier with `WarmUp()`.
   Loading reads an embedded gzip resource by a fixed name. It needs no
   network, runtime code generation, or reflection-based discovery.
+  The build marks the resource as culture-neutral because MSBuild can
+  interpret the `.bin` in `o200k_base.bin.gz` as a culture suffix.
 - A session-owned LRU memoizes up to 256 text counts. Exact and sampled
   counts have separate keys; sampling is opt-in. It extrapolates from four
   evenly spaced windows and does not split UTF-16 surrogate pairs.

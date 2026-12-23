@@ -10,6 +10,11 @@ import Xunit
 
 public class TokenBudgetTests {
     @Fact
+    public func TokenRanksAreEmbeddedInTheBaseAssembly() {
+        Assert.Contains("Galaxy.Tokens.o200k_base", typeof(O200kTokenizer).Assembly.GetManifestResourceNames())
+    }
+
+    @Fact
     public func SharedTokenizerMatchesGoldenWithoutProvider() {
         Assert.Equal(13, O200kTokenizer.Count("Hello, 世界! 𐐀𐐨"))
     }

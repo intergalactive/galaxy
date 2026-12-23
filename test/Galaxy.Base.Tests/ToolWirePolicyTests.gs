@@ -36,16 +36,27 @@ public class ToolWirePolicyTests {
     }
 
     @Theory
+    @InlineData(64, "-", true)
+    @InlineData(65, "-", false)
+    @InlineData(64, ".", false)
+    public func LimitsStandardIdsToSafeAscii(length int32, last string, expectedKept bool) {
+        let id = System.String('x', length - 1) + last
+        let message = CanonicalMessage(MessageRole.Assistant, ToolCalls: []ToolCall{ToolCall(id, FunctionInput("read", "{}"))})
+        let mapped = ToolCallIds.Remap([]CanonicalMessage{message}, ClientKind.Chat)[0].ToolCalls!![0].Id
+        Assert.Equal(if expectedKept { id } else { "call_0" }, mapped)
+    }
+
+    @Theory
     @InlineData(1, "functions.", 28, 27)
     @InlineData(2, "", 38, 37)
     public func BudgetsForTheEntireIndexedId(style int32, prefix string, firstNameLength int32, lastNameLength int32) {
-        let call = ToolCall("raw", FunctionInput(System.String('x', 40), "{}"))
+        let call = ToolCall("raw", FunctionInput("a+é" + System.String('x', 40), "{}"))
         let calls = List[ToolCall]()
         for i in 0 ... 11 { calls.Add(call) }
         let message = CanonicalMessage(MessageRole.Assistant, ToolCalls: calls.AsReadOnly())
         let mapped = ToolCallIds.Remap([]CanonicalMessage{message}, ClientKind.Chat, ToolCallIdStyle(style))[0].ToolCalls!!
-        Assert.Equal(prefix + System.String('x', firstNameLength) + ":0", mapped[0].Id)
-        Assert.Equal(prefix + System.String('x', lastNameLength) + ":10", mapped[10].Id)
+        Assert.Equal(prefix + "a__" + System.String('x', firstNameLength - 3) + ":0", mapped[0].Id)
+        Assert.Equal(prefix + "a__" + System.String('x', lastNameLength - 3) + ":10", mapped[10].Id)
     }
 
     @Fact
@@ -67,18 +78,18 @@ public class ToolWirePolicyTests {
         Assert.Equal("p1", caller.GetProperty("callerId").GetString())
     }
 
-    @Fact
-    public func SanitizesOnlySchemaNodesWithProviderSpecificKeywords() {
+    @Theory
+    @InlineData(false, ",\"minLength\":1", ",\"maximum\":4", "")
+    @InlineData(true, "", "", ",\"allOf\":[{\"required\":[\"item\"]}]")
+    public func SanitizesOnlySchemaNodesWithProviderSpecificKeywords(anthropic bool, length string, maximum string, allOf string) {
         let schema = JsonElement.Parse("{\"$$schema\":\"draft\",\"type\":\"object\",\"properties\":{" +
-            "\"default\":{\"type\":\"string\",\"default\":\"x\",\"minLength\":1}," +
-            "\"item\":{\"anyOf\":[{\"type\":\"integer\",\"maximum\":4},{\"const\":{\"examples\":true}}]}}," +
-            "\"allOf\":[{\"required\":[\"item\"]}],\"examples\":[{}]}")
-        Assert.Equal("{\"type\":\"object\",\"properties\":{\"default\":{\"type\":\"string\",\"minLength\":1}," +
-            "\"item\":{\"anyOf\":[{\"type\":\"integer\",\"maximum\":4},{\"const\":{\"examples\":true}}]}}}",
-            ToolSchemas.OpenAi(schema).GetRawText())
-        Assert.Equal("{\"type\":\"object\",\"properties\":{\"default\":{\"type\":\"string\"}," +
-            "\"item\":{\"anyOf\":[{\"type\":\"integer\"},{\"const\":{\"examples\":true}}]}}," +
-            "\"allOf\":[{\"required\":[\"item\"]}]}", ToolSchemas.Anthropic(schema).GetRawText())
+            "\"x-extra\":{\"type\":\"string\",\"default\":\"x\",\"minLength\":1}," +
+            "\"item\":{\"anyOf\":[{\"type\":\"integer\",\"maximum\":4,\"x-extra\":{}},{\"const\":{\"x-extra\":true}}]}}," +
+            "\"allOf\":[{\"required\":[\"item\"]}],\"examples\":[{\"x-extra\":{}}],\"x-extra\":true}")
+        let actual = if anthropic { ToolSchemas.Anthropic(schema) } else { ToolSchemas.OpenAi(schema) }
+        Assert.Equal("{\"type\":\"object\",\"properties\":{\"x-extra\":{\"type\":\"string\"" + length + "}," +
+            "\"item\":{\"anyOf\":[{\"type\":\"integer\"" + maximum + "},{\"const\":{\"x-extra\":true}}]}}" +
+            allOf + ",\"examples\":[{\"x-extra\":{}}]}", actual.GetRawText())
     }
 
     @Fact
@@ -103,11 +114,11 @@ public class ToolWirePolicyTests {
     @Theory
     @InlineData("$$dynamicRef", "#payload")
     @InlineData("$$dynamicAnchor", "payload")
-    public func RejectsDynamicSchemaKeywords(keyword string, value string) {
-        let schema = JsonElement.Parse("{\"properties\":{\"item\":{\"$keyword\":\"$value\"}}}")
-        let expected = "Tool schema keyword '$keyword' is not supported."
-        Assert.Equal(expected, Assert.Throws[JsonException](() -> ToolSchemas.OpenAi(schema)).Message)
-        Assert.Equal(expected, Assert.Throws[JsonException](() -> ToolSchemas.Anthropic(schema)).Message)
+    public func OmitsUnsupportedDynamicKeywordsOnlyAtSchemaNodes(keyword string, value string) {
+        let schema = JsonElement.Parse("{\"properties\":{\"$keyword\":{\"$keyword\":\"$value\"}}}")
+        let expected = "{\"properties\":{\"$keyword\":{}}}"
+        Assert.Equal(expected, ToolSchemas.OpenAi(schema).GetRawText())
+        Assert.Equal(expected, ToolSchemas.Anthropic(schema).GetRawText())
     }
 
     @Fact
@@ -130,11 +141,35 @@ public class ToolWirePolicyTests {
             .GetProperty("properties").GetProperty("input").GetProperty("description").GetString())
     }
 
-    @Fact
-    public func ReserializesRequestExactlyWithoutRounding() {
-        let json = JsonElement.Parse("{\"max_tokens\":32768.0,\"numbers\":[1.25,1.20e2,9007199254740993.0,0.000e-9,1.2e10000]}")
+    @Theory
+    @InlineData(false, "first visible")
+    @InlineData(true, "first deferred")
+    public func UsesTheNamespaceDescriptionOfTheFirstEmittedDefinition(search bool, description string) {
+        let shape = CustomTool("edit", nil, nil)
+        let tools = []ToolDefinition{
+            ToolDefinition(shape, ToolNamespace("files", "first deferred"), true, nil),
+            ToolDefinition(shape, ToolNamespace("files", "first visible"), false, nil),
+            ToolDefinition(shape, ToolNamespace("files", "later visible"), false, nil)
+        }
+        let responses = JsonElement.Parse(Render(writer -> ProviderToolDefinitions.Write(writer, tools, ClientKind.Responses, search)))
+        Assert.Equal(description, responses[0].GetProperty("description").GetString())
+        Assert.Equal(if search { 3 } else { 2 }, responses[0].GetProperty("tools").GetArrayLength())
+    }
+
+    @Theory
+    @InlineData("32768.0", "32768")
+    @InlineData("1.5e3", "1500")
+    @InlineData("1.5e2000", "15e1999")
+    @InlineData("0.1", "0.1")
+    @InlineData("12345678901234567890", "12345678901234567890")
+    @InlineData("9007199254740993.0", "9007199254740993")
+    @InlineData("0.000e-9", "0")
+    @InlineData("1.5e9223372036854775808", "15e9223372036854775807")
+    public func ReserializesRequestExactlyWithoutRounding(raw string, expected string) {
+        let json = JsonElement.Parse("{\"numbers\":[" + raw + "]}")
+        Assert.Equal(raw, json.GetProperty("numbers")[0].GetRawText())
         let bytes = ProviderRequestJson.Serialize(json)
-        Assert.Equal("{\"max_tokens\":32768,\"numbers\":[1.25,120,9007199254740993,0,12e9999]}", Encoding.UTF8.GetString(bytes))
+        Assert.Equal("{\"numbers\":[" + expected + "]}", Encoding.UTF8.GetString(bytes))
         Assert.Equal[uint8](bytes, ProviderRequestJson.Serialize(JsonElement.Parse(bytes)))
     }
 
@@ -150,7 +185,7 @@ public class ToolWirePolicyTests {
     public func MalformedAnthropicArgumentsProduceExactFailure() {
         let raw = "x"
         let checked = ToolArguments.Check(ToolCall("call", FunctionInput("read", raw)), ClientKind.Anthropic)
-        let error = "'x' is an invalid start of a value. LineNumber: 0 | BytePositionInLine: 0"
+        let error = "'x' is an invalid start of a value. LineNumber: 0 | BytePositionInLine: 0."
         let expected = "Unable to parse tool parameter JSON from model. Please retry your request or adjust your prompt. Error: " +
             error + ". JSON: x"
         Assert.Equal(expected, InterfaceStrings.Format("SX-013", []StringSlot{StringSlot("parse error", error), StringSlot("raw json", raw)}))
@@ -158,6 +193,29 @@ public class ToolWirePolicyTests {
         let failure = checked.Failure!!
         Assert.Equal("call", failure.ToolCallId)
         Assert.Equal(expected, Assert.IsType[TextContent](failure.Content).Value)
+    }
+
+    @Theory
+    @InlineData("{\"x\":32768.0", "{\"x\":32768.0}")
+    @InlineData("{ \"x\" : [1, \t],\n ", "{ \"x\" : [1 \t]\n }")
+    @InlineData("{\"x\":\"[,\",}", "{\"x\":\"[,\"}")
+    @InlineData("{\"x\":\"unfinished", nil)
+    @InlineData("{\"x\":", nil)
+    @InlineData("{\"x\":[,]}", nil)
+    @InlineData("[1,2]", nil)
+    public func RepairsOnlyContainerClosuresAndTrailingCommas(raw string, repaired string?) {
+        let result = ToolArguments.Check(ToolCall("call", FunctionInput("read", raw)), ClientKind.Anthropic)
+        if repaired != nil {
+            Assert.Equal(ToolArgumentStatus.Repaired, result.Status)
+            Assert.Equal(repaired, Assert.IsType[FunctionInput](result.Call.Input).Arguments)
+            Assert.Null(result.Failure)
+        } else {
+            Assert.Equal(ToolArgumentStatus.Failed, result.Status)
+            let error = if raw == "[1,2]" { "Expected a JSON object" }
+                else { Assert.ThrowsAny[JsonException](() -> JsonElement.Parse(raw)).Message }
+            Assert.Equal(InterfaceStrings.Format("SX-013", []StringSlot{StringSlot("parse error", error), StringSlot("raw json", raw)}),
+                Assert.IsType[TextContent](result.Failure!!.Content).Value)
+        }
     }
 
     @Theory

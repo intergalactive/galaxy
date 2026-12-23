@@ -51,10 +51,7 @@ internal class ToolSchemas {
                     for property in value.EnumerateObject() {
                         let name = property.Name
                         let child = property.Value
-                        if name == "$$dynamicRef" || name == "$$dynamicAnchor" {
-                            throw JsonException("Tool schema keyword '$name' is not supported.")
-                        }
-                        if IsUnsupported(name, anthropic) { continue }
+                        if !IsAllowed(name, anthropic) { continue }
                         writer.WritePropertyName(name)
                         switch name {
                             case "properties" or "patternProperties" or "$$defs" or "definitions" or
@@ -66,33 +63,40 @@ internal class ToolSchemas {
                                 writer.WriteStartObject()
                                 for item in child.EnumerateObject() {
                                     writer.WritePropertyName(item.Name)
-                                    if item.Value.ValueKind == JsonValueKind.Array { item.Value.WriteTo(writer) }
-                                    else {
-                                        WriteSchema(writer, item.Value, anthropic, path + "/" + name + "/" + EscapeToken(item.Name),
-                                            currentResource, references, anchors)
-                                    }
+                                    WriteSchema(writer, item.Value, anthropic, path + "/" + name + "/" + EscapeToken(item.Name),
+                                        currentResource, references, anchors)
                                 }
                                 writer.WriteEndObject()
                             }
-                            case "items" or "prefixItems" or "additionalItems" or "additionalProperties" or
-                                 "unevaluatedItems" or "unevaluatedProperties" or "contains" or "propertyNames" or "contentSchema" or
-                                 "allOf" or "anyOf" or "oneOf" or "not" or "if" or "then" or "else":
+                            case "items" when child.ValueKind == JsonValueKind.Array:
+                                WriteSchemaArray(writer, child, anthropic, path + "/" + name, currentResource, references, anchors)
+                            case "prefixItems" or "allOf" or "anyOf" or "oneOf":
+                                WriteSchemaArray(writer, child, anthropic, path + "/" + name, currentResource, references, anchors)
+                            case "items" or "additionalItems" or "additionalProperties" or "unevaluatedItems" or
+                                 "unevaluatedProperties" or "contains" or "propertyNames" or "contentSchema" or
+                                 "not" or "if" or "then" or "else":
                                 WriteSchema(writer, child, anthropic, path + "/" + name, currentResource, references, anchors)
                             default: child.WriteTo(writer)
                         }
                     }
                     writer.WriteEndObject()
                 }
-                case JsonValueKind.Array: {
-                    writer.WriteStartArray()
-                    for i in 0 ... value.GetArrayLength() {
-                        WriteSchema(writer, value[i], anthropic, path + "/" + i.ToString(CultureInfo.InvariantCulture),
-                            resource, references, anchors)
-                    }
-                    writer.WriteEndArray()
-                }
                 default: value.WriteTo(writer)
             }
+        }
+
+        private func WriteSchemaArray(writer Utf8JsonWriter, value JsonElement, anthropic bool, path string, resource string,
+                                      references List[SchemaFragment], anchors HashSet[SchemaFragment]) {
+            if value.ValueKind != JsonValueKind.Array {
+                value.WriteTo(writer)
+                return
+            }
+            writer.WriteStartArray()
+            for i in 0 ... value.GetArrayLength() {
+                WriteSchema(writer, value[i], anthropic, path + "/" + i.ToString(CultureInfo.InvariantCulture),
+                    resource, references, anchors)
+            }
+            writer.WriteEndArray()
         }
 
         private func EscapeToken(name string) string -> name.Replace("~", "~0").Replace("/", "~1")
@@ -120,13 +124,18 @@ internal class ToolSchemas {
                 value.ValueKind == JsonValueKind.False
         }
 
-        private func IsUnsupported(name string, anthropic bool) bool -> switch name {
-            case "$$schema" or "$$comment" or "default" or "examples": true
+        private func IsAllowed(name string, anthropic bool) bool -> switch name {
+            case "$$id" or "id" or "$$anchor" or "$$ref" or "$$defs" or "definitions" or
+                 "title" or "description" or "examples" or "deprecated" or "readOnly" or "writeOnly" or
+                 "type" or "enum" or "const" or "required" or "properties" or "additionalProperties" or
+                 "propertyNames" or "dependencies" or "items" or "prefixItems" or "additionalItems" or
+                 "contains" or "minContains" or "maxContains" or "unevaluatedItems" or "unevaluatedProperties" or
+                 "anyOf" or "oneOf" or "contentEncoding" or "contentMediaType" or "contentSchema": true
             case "allOf" or "not" or "dependentRequired" or "dependentSchemas" or "if" or "then" or "else":
-                !anthropic
+                anthropic
             case "minimum" or "maximum" or "exclusiveMinimum" or "exclusiveMaximum" or "multipleOf" or
                  "minLength" or "maxLength" or "pattern" or "format" or "minItems" or "maxItems" or
-                 "uniqueItems" or "minProperties" or "maxProperties" or "patternProperties": anthropic
+                 "uniqueItems" or "minProperties" or "maxProperties" or "patternProperties": !anthropic
             default: false
         }
     }

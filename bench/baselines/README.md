@@ -1,7 +1,7 @@
-# SDK stdio startup baselines
+# SDK stdio startup and diff baselines
 
 A baseline is an unmodified [v1 report](../report.schema.json) collected with
-`--runtime`, named `<rid>.json`. Keeping the whole report preserves the source
+`--runtime` and `--diff true`, named `<rid>.json`. Keeping the whole report preserves the source
 commit, runner label, build form, sampling settings and individual samples.
 There are no seed measurements. Record the first suitable CI artifacts using
 the [baseline procedure](../README.md#record-baselines-and-compare).

@@ -55,6 +55,13 @@
     "EventEmissionTests.DuplicateIdsPublishOnceAndUnknownCategoriesSurvive",
     "EventEmissionTests.EnvelopeValidationKeepsRecordingAtomic"
   ],
+  "04a-U008": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.StateGroupsMarkDurabilityAndCredentialsRejectSerialization"
+  ],
+  "04a-U009": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.ConstructingRoutesStayHiddenAndFailuresRollBack",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.LifecycleTransitionTable"
+  ],
   "05a-U007": [
     "xunit:Galaxy.Base.Tests.LaunchAndFeatureFlagTests.BlankCliRetryStatusesLeaveTheSettingInEffect",
     "xunit:Galaxy.Base.Tests.LaunchAndFeatureFlagTests.RuntimeDoesNotReadTheCliRetryStatusesVariable",
@@ -328,6 +335,18 @@
   "08b-U001": [
     "xunit:Galaxy.Runtime.Replay.Tests.PromptContractTests.AppliesInclusiveWordCountBounds",
     "xunit:Galaxy.Runtime.Replay.Tests.PromptContractTests.NamesTheMissingDirective"
+  ],
+  "08c-U019": [
+    "xunit:Galaxy.Base.Tests.UnifiedDiffTests.Creation",
+    "xunit:Galaxy.Base.Tests.UnifiedDiffTests.Deletion",
+    "xunit:Galaxy.Base.Tests.UnifiedDiffTests.DistinguishesLiteralBackslashFromPathSeparator",
+    "xunit:Galaxy.Base.Tests.UnifiedDiffTests.EditMergesNearbyChangesAndSeparatesDistantHunks",
+    "xunit:Galaxy.Base.Tests.UnifiedDiffTests.LargeOneSidedChangeDoesNotRequireQuadraticSearch",
+    "xunit:Galaxy.Base.Tests.UnifiedDiffTests.PreservesCarriageReturnsWithoutSplittingOnThem",
+    "xunit:Galaxy.Base.Tests.UnifiedDiffTests.RejectsOversizedInputsAndRenderedPatch",
+    "xunit:Galaxy.Base.Tests.UnifiedDiffTests.StopsMyersSearchWithinWorkBudgetEvenWhenPatchWouldFit",
+    "xunit:Galaxy.Base.Tests.UnifiedDiffTests.StopsTokenizingTooManySmallLines",
+    "xunit:Galaxy.Base.Tests.UnifiedDiffTests.UnterminatedFinalLineCountsOncePerSide"
   ],
   "13-U022": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsStayOutOfLogsEventsAndSettings",

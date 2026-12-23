@@ -25,8 +25,8 @@ internal sealed class ProviderConfiguration : IDisposable {
     private let wireModel string?
     private let origin Uri
     internal let HostedVendor CatalogVendor
-    private let configuredHeaders []FetchHeader
-    private let credential FetchHeader?
+    private let configuredHeaders []ProviderCredential
+    private let credential ProviderCredential?
     private let credentialHeader string
     private let registration CredentialRegistration
     private let modelFamily string?
@@ -37,7 +37,7 @@ internal sealed class ProviderConfiguration : IDisposable {
     private var disposed int32
 
     private init(config ProviderConfig, binding ProviderBinding, baseUrl string, origin Uri,
-                 configuredHeaders []FetchHeader, credential FetchHeader?, credentialHeader string,
+                 configuredHeaders []ProviderCredential, credential ProviderCredential?, credentialHeader string,
                  registration CredentialRegistration, warnRequest Action[string],
                  modelFamily string?, policyFlags SessionFeatureFlags?) {
         Binding = binding
@@ -111,10 +111,16 @@ internal sealed class ProviderConfiguration : IDisposable {
         RequireRequestOrigin(target)
         let headers = Dictionary[string, FetchHeader](StringComparer.OrdinalIgnoreCase)
         if defaults != nil { ProviderHeaders.Apply(headers, defaults) }
-        if let active = credential { headers[active.Name] = active }
+        if let active = credential {
+            let header = active.ForRequest()
+            headers[header.Name] = header
+        }
         if wire != nil { ProviderHeaders.Apply(headers, wire) }
         if requestId != nil { headers["X-Request-Id"] = FetchHeader("X-Request-Id", requestId) }
-        ProviderHeaders.Apply(headers, configuredHeaders)
+        for configured in configuredHeaders {
+            let header = configured.ForRequest()
+            if !ProviderHeaders.IsForbidden(header.Name) { headers[header.Name] = header }
+        }
         for header in extras {
             if let name = ProviderHeaders.RuntimeOwnedName(header.Name, credentialHeader) {
                 warnRequest("Provider request header \"$name\" conflicts with a runtime-owned header and was dropped.")
@@ -285,7 +291,7 @@ internal sealed class ProviderConfiguration : IDisposable {
             let dispatch = ProviderDispatcher.Require(binding, ProviderPlanning.Route(binding).ClientKind)
             let credential = dispatch.Credential(apiKey, token)
             let credentialHeader = credential?.Name ?? dispatch.ApiKeyHeader
-            let configured = List[FetchHeader]()
+            let configured = List[ProviderCredential]()
             let conflicts = HashSet[string](StringComparer.Ordinal)
             var hostSeen = false
             for entry in headers {
@@ -297,7 +303,7 @@ internal sealed class ProviderConfiguration : IDisposable {
                     let name = JsonEncodedText.Encode(redaction.RedactLogText(entry.Key)).ToString()
                     throw ProviderHttpConfigurationException("Invalid headers[\"$name\"]: $error")
                 }
-                configured.Add(FetchHeader(entry.Key, entry.Value))
+                configured.Add(ProviderCredential(FetchHeader(entry.Key, entry.Value)))
             }
             if let current = credential {
                 if let error = EngineFetch.HeaderValidationError(origin, current.Name, current.Value, ref hostSeen) {
@@ -306,7 +312,8 @@ internal sealed class ProviderConfiguration : IDisposable {
                 }
             }
             return ProviderConfiguration(config, binding, baseUrl,
-                origin, configured.ToArray(), credential, credentialHeader, registration, warnRequest, modelFamily, flags)
+                origin, configured.ToArray(), if credential == nil { nil } else { ProviderCredential(credential) },
+                credentialHeader, registration, warnRequest, modelFamily, flags)
         }
 
         private func NormalizeBaseUrl(value string) string {

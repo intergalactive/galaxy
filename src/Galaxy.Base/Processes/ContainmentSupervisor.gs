@@ -179,8 +179,15 @@ internal class ContainmentSupervisor : ContainmentBackend {
         internal const PreLaunchFailure int32 = 20
 
         internal func StartAsync(driver ContainmentLaunch, hostStart ContainmentLaunch,
-                                      token CancellationToken) Task[ContainmentBackend] {
-            let pipeName = "gx-pc-${Convert.ToHexString(RandomNumberGenerator.GetBytes(12))}"
+                                 token CancellationToken, unixPipeDirectory string?) Task[ContainmentBackend] {
+            let name = "gx-pc-${Convert.ToHexString(RandomNumberGenerator.GetBytes(12))}"
+            var pipeName = name
+            if unixPipeDirectory != nil && !OperatingSystem.IsWindows() {
+                if !Path.IsPathFullyQualified(unixPipeDirectory) {
+                    throw ArgumentException("The containment socket directory must be absolute.", nameof(unixPipeDirectory))
+                }
+                pipeName = Path.Combine(unixPipeDirectory, name)
+            }
             let launch = PrepareHost(hostStart, pipeName)
             let pipes = SupervisorChannels.Create(pipeName)
             let deadline = CancellationTokenSource.CreateLinkedTokenSource(token)
@@ -276,22 +283,36 @@ internal class ContainmentSupervisor : ContainmentBackend {
             }
             // EOF forces cleanup if cancellation raced the actual driver spawn.
             pipes.Dispose()
-            let exit = WaitForSupervisorAsync(host)
-            return await RecoverStartAsync(failure, exit, pipes.StartMayHaveBeenSent)
+            // A launch may outlive the first deadline. Retain the handle, not an unbounded wait.
+            if pipes.StartMayHaveBeenSent {
+                return await RecoverStartAsync(failure, ObserveStartupExitAsync(host), true, host)
+            }
+            return await RecoverStartAsync(failure, WaitForSupervisorAsync(host), false)
         }
 
-        internal async func RecoverStartAsync(failure Exception, exit Task[int32], launchPossible bool) Task[ContainmentBackend] {
+        private func ObserveStartupExitAsync(host SupervisorHost) Task[int32] {
+            let timeout = CancellationTokenSource(TimeSpan.FromSeconds(6))
+            return FinishSupervisorExitAsync(host.WaitForExitCodeAsync(timeout.Token), nil, timeout)
+        }
+
+        internal async func RecoverStartAsync(failure Exception, exit Task[int32], launchPossible bool,
+                                              host SupervisorHost? = nil) Task[ContainmentBackend] {
             var code int32
+            var retained = false
             try {
                 code = await exit
             } catch (ex Exception) {
-                throw AggregateException(if launchPossible { "Containment startup failed and cleanup could not be confirmed." }
-                                         else { "Containment startup failed and the supervisor exit could not be observed." },
-                                         failure, ex)
+                if launchPossible {
+                    let retry Func[Task[int32]]? = if let pending = host { () -> WaitForSupervisorAsync(pending) } else { nil }
+                    retained = retry != nil
+                    throw ContainmentCleanupUnconfirmedException(failure, ex, retry)
+                }
+                throw AggregateException("Containment startup failed and the supervisor exit could not be observed.", failure, ex)
+            } finally {
+                if !retained { host?.Dispose() }
             }
             if launchPossible && code != 0 && code != PreLaunchFailure {
-                throw AggregateException("Containment startup failed and cleanup could not be confirmed.", failure,
-                                         CleanupFailure(code))
+                throw ContainmentCleanupUnconfirmedException(failure, CleanupFailure(code))
             }
             ExceptionDispatchInfo.Throw(failure)
             throw UnreachableException()
@@ -302,7 +323,7 @@ internal class ContainmentSupervisor : ContainmentBackend {
             return FinishSupervisorExitAsync(host.WaitForExitCodeAsync(timeout.Token), host, timeout)
         }
 
-        private async func FinishSupervisorExitAsync(exit Task[int32], host SupervisorHost,
+        private async func FinishSupervisorExitAsync(exit Task[int32], host SupervisorHost?,
                                                      timeout CancellationTokenSource) Task[int32] {
             using let process = host
             using let deadline = timeout
@@ -498,6 +519,25 @@ internal class ContainmentSupervisor : ContainmentBackend {
                 return "error:${ex.Message.Replace('\n', ' ').Replace('\r', ' ')}"
             }
         }
+    }
+}
+
+internal sealed class ContainmentCleanupUnconfirmedException : AggregateException {
+    private let retry Func[Task[int32]]?
+
+    internal init(startup Exception, cleanup Exception, retry Func[Task[int32]]? = nil)
+        : base("Containment startup failed and cleanup could not be confirmed.", startup, cleanup) {
+        this.retry = retry
+    }
+
+    internal async func ConfirmAsync() Task {
+        if let confirm = retry {
+            try {
+                let code = await confirm.Invoke()
+                if code == 0 || code == ContainmentSupervisor.PreLaunchFailure { return }
+            } catch (Exception) { }
+        }
+        throw this
     }
 }
 

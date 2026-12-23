@@ -659,12 +659,6 @@
     "testType": "Galaxy.Base.Tests.ToolWirePolicyTests",
     "testMethod": "MalformedAnthropicArgumentsProduceExactFailure"
   },
-  "SX-045": {
-    "sliceId": "P01.14",
-    "testAssembly": "Galaxy.Runtime.Replay.Tests",
-    "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
-    "testMethod": "ReadAgentStatusCatalogTextsAndRecognizerPreserveResponseBodies"
-  },
   "SX-017": {
     "sliceId": "P03.29",
     "testAssembly": "Galaxy.Base.Tests",
@@ -676,6 +670,60 @@
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.ProviderConfigurationTests",
     "testMethod": "UnknownTypeUsesExactCatalogText"
+  },
+  "SX-021": {
+    "sliceId": "P03.121",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ToolVocabularyTests",
+    "testMethod": "ToolCatalogUsesExactTextsAndNamesTheirOwners"
+  },
+  "SX-022": {
+    "sliceId": "P03.121",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ToolVocabularyTests",
+    "testMethod": "ToolCatalogUsesExactTextsAndNamesTheirOwners"
+  },
+  "SX-023": {
+    "sliceId": "P03.88",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ToolVocabularyTests",
+    "testMethod": "ToolCatalogUsesExactTextsAndNamesTheirOwners"
+  },
+  "SX-025": {
+    "sliceId": "P03.77",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ToolVocabularyTests",
+    "testMethod": "ToolCatalogUsesExactTextsAndNamesTheirOwners"
+  },
+  "SX-027": {
+    "sliceId": "P03.74",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ToolVocabularyTests",
+    "testMethod": "UnresolvableNameFailsWithoutDispatching"
+  },
+  "SX-028": {
+    "sliceId": "P03.83",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ToolVocabularyTests",
+    "testMethod": "ToolCatalogUsesExactTextsAndNamesTheirOwners"
+  },
+  "SX-029": {
+    "sliceId": "P03.115",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ToolVocabularyTests",
+    "testMethod": "ToolCatalogUsesExactTextsAndNamesTheirOwners"
+  },
+  "SX-045": {
+    "sliceId": "P01.14",
+    "testAssembly": "Galaxy.Runtime.Replay.Tests",
+    "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
+    "testMethod": "ReadAgentStatusCatalogTextsAndRecognizerPreserveResponseBodies"
+  },
+  "SX-060": {
+    "sliceId": "P03.83",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ToolVocabularyTests",
+    "testMethod": "ToolCatalogUsesExactTextsAndNamesTheirOwners"
   },
   "SX-076": {
     "sliceId": "P03.01",

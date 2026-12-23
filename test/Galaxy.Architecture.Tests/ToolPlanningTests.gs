@@ -1,0 +1,75 @@
+package Galaxy.Architecture.Tests
+
+import Galaxy.Architecture.Metadata
+import System
+import System.Collections.Generic
+import System.IO
+import System.Reflection
+import System.Reflection.Metadata
+import Xunit
+
+public class ToolPlanningTests {
+    @Fact
+    public func ToolPlanningHasNoFileNetworkOrClockAccess() {
+        using let image = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "Galaxy.Runtime.Tools.dll"))
+        let violations = Check(image)
+        Assert.True(violations.Length == 0, string.Join("\n", violations))
+    }
+
+    @Fact
+    public func RejectsFileReadsThroughAnUnreviewedFrameworkType() {
+        using let image = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "NetworkDialFixture.dll"))
+        Assert.Contains(Check(image), violation -> violation.Contains("::ReadXmlFile calls System.Xml.Linq.XDocument::Load("))
+    }
+
+    private func Check(image ManagedAssembly) []string {
+        let resolver = UninstantiatedTypeNames(image)
+        let violations = List[string]()
+        let localTypes = HashSet[string](StringComparer.Ordinal)
+        for handle in image.Metadata.TypeDefinitions {
+            let _ = localTypes.Add(image.TypeName(image.Metadata.GetTypeDefinition(handle)))
+        }
+        for handle in image.Metadata.MethodDefinitions {
+            let method = image.Metadata.GetMethodDefinition(handle)
+            let owner = image.TypeName(image.Metadata.GetTypeDefinition(method.GetDeclaringType()))
+            let origin = "$owner::${image.Metadata.GetString(method.Name)}"
+            if (method.Attributes & MethodAttributes.PinvokeImpl) != 0 {
+                violations.Add("$origin uses a native import")
+            }
+            if let body = ILDecoder.Decode(image, method) {
+                for instruction in body.Instructions {
+                    if !instruction.IsCall && instruction.OpCode != ILOpCode.Ldftn &&
+                        instruction.OpCode != ILOpCode.Ldvirtftn && instruction.OpCode != ILOpCode.Calli { continue }
+                    if let call = resolver.ResolveCallInfo(instruction.OpCode, instruction.Token) {
+                        if !IsAllowed(call.Target, localTypes, owner) {
+                            violations.Add("$origin calls ${call.Target.FullKey()}")
+                        }
+                    } else {
+                        violations.Add("$origin contains an unresolved call")
+                    }
+                }
+            }
+        }
+        return violations.ToArray()
+    }
+
+    private func IsAllowed(target CallTarget, localTypes HashSet[string], caller string) bool {
+        let owner = target.DeclaringType
+        if localTypes.Contains(owner) { return true }
+        if owner == "Galaxy.Base.Strings.InterfaceStrings" { return target.MethodName == "Format" }
+        if owner == "System.Type" { return target.MethodName == "GetTypeFromHandle" }
+        if owner == "System.Func`2" {
+            return caller == "Galaxy.Runtime.Tools.ToolPhaseSequencer" && target.MethodName == "Invoke"
+        }
+        if target.Signature.Contains("System.IO.", StringComparison.Ordinal) { return false }
+        return owner.StartsWith("System.Collections.Generic.", StringComparison.Ordinal) ||
+            (owner is "System.Object" or "System.Enum" or "System.String" or "System.Char" or "System.StringComparer" or
+                      "System.Array" or "System.IDisposable" or "System.HashCode" or "System.InvalidOperationException" or
+                      "System.Collections.IEnumerator" or
+                      "System.ReadOnlyMemory`1" or "System.Nullable`1" or "System.Buffers.ArrayBufferWriter`1" or
+                      "System.Text.StringBuilder" or "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler" or
+                      "System.Text.Json.JsonDocument" or "System.Text.Json.JsonElement" or "System.Text.Json.JsonProperty" or
+                      "System.Text.Json.JsonElement+ObjectEnumerator" or "System.Text.Json.JsonElement+ArrayEnumerator" or
+                      "System.Text.Json.Utf8JsonWriter" or "System.Text.Json.JsonException")
+    }
+}

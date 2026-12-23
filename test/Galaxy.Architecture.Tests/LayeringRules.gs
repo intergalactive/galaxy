@@ -39,6 +39,9 @@ internal shared class LayeringRules {
             if source == Tier.Base && target != Tier.Base && target != Tier.External {
                 violations.Add("R2: $edge")
             }
+            if assembly.Name == "Galaxy.Runtime.Tools" && target != Tier.External && name != "Galaxy.Base.Strings" {
+                violations.Add("Tool planning dependency: $edge")
+            }
             let client = name.ToLowerInvariant()
             if runtime && (client == "galaxy" || client == "galaxy.cli" || client == "galaxy.tui") {
                 violations.Add("R7: $edge")

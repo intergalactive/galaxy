@@ -11,6 +11,32 @@ import Xunit
 public class OsCoverageTests {
     private const TrxNs string = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"
 
+    @Theory
+    @InlineData("MacOS", true)
+    @InlineData("MacOS, Windows", false)
+    @InlineData("Unix", false)
+    @InlineData("Unknown", false)
+    public func DefersOnlyTestsWhoseEligibleFamiliesAreAllAbsent(tag string, deferred bool) {
+        using let temp = TestTempDirectory("os-cov-selection")
+        let trx = temp.ChildPath("results-linux-x64.trx")
+        File.WriteAllText(trx,
+            "<TestRun xmlns=\"$TrxNs\"><Results>" +
+            "<UnitTestResult testId=\"1\" testName=\"Galaxy.Tests.OsGate\" outcome=\"NotExecuted\">" +
+            "<Output><StdOut>[os-gated:$tag] Platform test.</StdOut></Output>" +
+            "</UnitTestResult></Results></TestRun>")
+
+        let strict = OsCoverageChecker.AnalyzePaths([]string{trx})
+        Assert.False(strict.IsSuccess)
+        let reduced = OsCoverageChecker.AnalyzePaths([]string{trx}, []string{"macos"})
+        Assert.Equal(deferred, reduced.IsSuccess)
+        if deferred {
+            Assert.Single(reduced.DeferredTests)
+            Assert.Contains("[DEFERRED]", OsCoverageChecker.FormatReport(reduced), StringComparison.Ordinal)
+        } else {
+            Assert.Single(reduced.UncoveredTests)
+        }
+    }
+
     @Fact
     public func FailsWhenLinuxOnlyTestIsOsGatedSkippedOnEveryLeg() {
         using let temp = TestTempDirectory("os-cov-uncovered")

@@ -8,6 +8,7 @@ import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
 import System.IO
+import System.Linq
 import System.Text
 import System.Text.Json
 import System.Threading
@@ -27,10 +28,18 @@ public class ConversationProjectionTests {
         let key = RegistryKey.Issue("projection")
         let clock = ManualTimeProvider()
         using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
-        for envelope in recorded {
+        let start = recorded[0]
+        Assert.Equal("session.start", start.Type)
+        let data = start.Data
+        core.CommitStart(SessionStartEventBuilder(key.Id, data.GetProperty("version").GetInt64(),
+            data.GetProperty("producer").GetString()!!, data.GetProperty("galaxyVersion").GetString()!!,
+            data.GetProperty("startTime").GetString()!!), () -> {}, CancellationToken.None)
+        let startId = Assert.Single(core.Tail(1)).Id
+        for envelope in recorded.Skip(1) {
             let _ = await core.EmitAsync(key.Id, EventEmission(envelope.Type, envelope.Data,
                 AgentId: envelope.AgentId, Id: envelope.Id, Timestamp: envelope.Timestamp,
-                ParentId: envelope.ParentId, HasParent: true), CancellationToken.None)
+                ParentId: if envelope.ParentId == start.Id { startId } else { envelope.ParentId }, HasParent: true),
+                CancellationToken.None)
         }
         let live = Bytes(core.ReadConversation())
         let replayed = Bytes(ConversationReducer.Replay(recorded))

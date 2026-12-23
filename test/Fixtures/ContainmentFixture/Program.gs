@@ -26,6 +26,25 @@ async func Main(args []string) Task[int32] {
         Console.Error.WriteLine("stderr")
         return 17
     }
+    if args[0] == "execution" {
+        let environment = Environment.GetEnvironmentVariables()
+        let names = List[string]()
+        for key in environment.Keys {
+            if let name = key as string { names.Add(name) }
+        }
+        names.Sort(StringComparer.OrdinalIgnoreCase)
+        Console.WriteLine("${String.Join(',', names)}\t${environment["GALAXY_EXECUTION_TEST"]}\t" +
+            "${environment["SystemRoot"]}\t${environment["PROCESSOR_ARCHITECTURE"]}")
+        Console.WriteLine(Environment.CurrentDirectory)
+        Console.WriteLine(await Console.In.ReadLineAsync())
+        Console.Error.WriteLine(args[1])
+        return 17
+    }
+    if args[0] == "execution-hold" {
+        Console.WriteLine(Environment.ProcessId)
+        let _ = await Console.In.ReadLineAsync()
+        return 0
+    }
     if args[0] == "exit" {
         return 42
     }

@@ -263,12 +263,13 @@ internal shared class UnixAtomicFile {
         let from = Marshal.StringToCoTaskMemUTF8(source)
         let to = Marshal.StringToCoTaskMemUTF8(target)
         try {
-            if DarwinRenameExclusive(directory, from, directory, to, 4) == 0 { return true } // RENAME_EXCL
+            if RenameExclusive(int32(directory.DangerousGetHandle()), from, to) == 0 { return true }
             if Marshal.GetLastPInvokeError() == 17 { return false } // EEXIST
             throw NativeFailure("Cannot publish the lock entry", target)
         } catch (e EntryPointNotFoundException) {
             throw IOException("The platform does not provide the required atomic rename operation.", e)
         } finally {
+            GC.KeepAlive(directory)
             Marshal.FreeCoTaskMem(to)
             Marshal.FreeCoTaskMem(from)
         }
@@ -280,15 +281,16 @@ internal shared class UnixAtomicFile {
         try {
             let result = if OperatingSystem.IsMacOS() {
                 if exists { DarwinRename(directory, from, directory, to) }
-                else { DarwinRenameExclusive(directory, from, directory, to, 4) } // RENAME_EXCL
+                else { RenameExclusive(int32(directory.DangerousGetHandle()), from, to) }
             } else {
                 if exists { LinuxRename(directory, from, directory, to) }
-                else { RenameExclusiveLinux(directory, from, to) }
+                else { RenameExclusive(int32(directory.DangerousGetHandle()), from, to) }
             }
             if result != 0 { throw NativeFailure("Cannot commit the atomic write", target) }
         } catch (e EntryPointNotFoundException) {
             throw IOException("The platform does not provide the required atomic rename operation.", e)
         } finally {
+            GC.KeepAlive(directory)
             Marshal.FreeCoTaskMem(to)
             Marshal.FreeCoTaskMem(from)
         }
@@ -310,7 +312,70 @@ internal shared class UnixAtomicFile {
         }
     }
 
-    private func RenameExclusiveLinux(directory SafeFileHandle, from nint, to nint) int32 {
+    internal func RenameWorkspaceEntry(source string, target string) {
+        let from = Marshal.StringToCoTaskMemUTF8(source)
+        let to = Marshal.StringToCoTaskMemUTF8(target)
+        try {
+            // Both paths are absolute; use the platform's AT_FDCWD value.
+            if RenameExclusive(if OperatingSystem.IsMacOS() { -2 } else { -100 }, from, to) != 0 {
+                throw NativeFailure("Cannot move the workspace entry without replacing its destination", target)
+            }
+        } catch (e EntryPointNotFoundException) {
+            throw IOException("The platform does not provide the required atomic no-replace rename.", e)
+        } finally {
+            Marshal.FreeCoTaskMem(to)
+            Marshal.FreeCoTaskMem(from)
+        }
+    }
+
+    internal func OpenWorkspaceFile(path string, access FileAccess, overwrite bool = false) FileStream {
+        let input = Marshal.StringToCoTaskMemUTF8(path)
+        try {
+            let darwin = OperatingSystem.IsMacOS()
+            let write = access == FileAccess.Write
+            let flags = (if darwin { DarwinBaselineFlags & ~0x100 } else { LinuxBaselineFlags }) | (if write { 1 } else { 0 })
+            var fd int32
+            for {
+                fd = if write && overwrite { OpenWorkspaceForOverwrite(input, flags, darwin) }
+                     // Exclusive creation never opens an existing FIFO; the PAL handles the native variadic ABI.
+                     else if write { int32(CreateFile(input, WriteOnly | Create | Exclusive | UnixFilePermissions.OpenCloseOnExec, 0x1B6)) }
+                     else if darwin { DarwinOpen(input, flags) } else { LinuxOpen(input, flags) }
+                if fd >= 0 { break }
+                let errno = Marshal.GetLastPInvokeError()
+                if errno == 4 { continue }
+                if errno == 2 { throw FileNotFoundException("Workspace file not found.", path) }
+                if errno == 20 { throw DirectoryNotFoundException(path) }
+                if errno is 6 or 21 { throw NonRegularWorkspaceFile(path) }
+                throw NativeFailure("Cannot open the workspace file", path)
+            }
+            let handle = SafeFileHandle(IntPtr(fd), true)
+            try {
+                if (UnixFilePermissions.Read(handle).Mode & 0xF000) != 0x8000 { throw NonRegularWorkspaceFile(path) }
+                // O_TRUNC would run before validating the descriptor.
+                if write && overwrite { RandomAccess.SetLength(handle, 0) }
+                return FileStream(handle, access)
+            } catch (Exception) {
+                handle.Dispose()
+                rethrow
+            }
+        } finally { Marshal.FreeCoTaskMem(input) }
+    }
+
+    private func OpenWorkspaceForOverwrite(path nint, flags int32, darwin bool) int32 {
+        let mode = 0x1B6 // 0666, filtered by umask.
+        if !darwin { return LinuxOpenWithMode(path, flags | 0x40, mode) } // O_CREAT
+        let createFlags = flags | 0x200 // O_CREAT
+        if RuntimeInformation.ProcessArchitecture == Architecture.Arm64 {
+            return DarwinOpenWithStackMode(path, createFlags, 0, 0, 0, 0, 0, 0, mode)
+        }
+        return DarwinOpenWithMode(path, createFlags, mode)
+    }
+
+    private func NonRegularWorkspaceFile(path string) IOException ->
+        IOException("Workspace file is not a regular file: '$path'.")
+
+    private func RenameExclusive(directory int32, from nint, to nint) int32 {
+        if OperatingSystem.IsMacOS() { return DarwinRenameExclusive(directory, from, directory, to, 4) } // RENAME_EXCL
         try {
             return LinuxRenameExclusive(directory, from, directory, to, 1) // RENAME_NOREPLACE
         } catch (EntryPointNotFoundException) {
@@ -346,10 +411,19 @@ internal shared class UnixAtomicFile {
 
     @DllImport("System.Native", EntryPoint: "SystemNative_OpenAt", SetLastError: true)
     private func OpenAt(dir SafeFileHandle, path nint, flags int32, mode int32) nint;
+    @DllImport("System.Native", EntryPoint: "SystemNative_Open", SetLastError: true)
+    private func CreateFile(path nint, flags int32, mode int32) nint;
     @DllImport("libc", EntryPoint: "open", SetLastError: true)
     private func LinuxOpen(path nint, flags int32) int32;
+    @DllImport("libc", EntryPoint: "open", SetLastError: true)
+    private func LinuxOpenWithMode(path nint, flags int32, mode int32) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "open", SetLastError: true)
     private func DarwinOpen(path nint, flags int32) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "open", SetLastError: true)
+    private func DarwinOpenWithMode(path nint, flags int32, mode int32) int32;
+    // Darwin arm64 passes variadic arguments on the stack, after the eight integer argument registers.
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "open", SetLastError: true)
+    private func DarwinOpenWithStackMode(path nint, flags int32, x2 nint, x3 nint, x4 nint, x5 nint, x6 nint, x7 nint, mode int32) int32;
     @DllImport("libc", EntryPoint: "openat", SetLastError: true)
     private func LinuxOpenAt(dir SafeFileHandle, path nint, flags int32) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "openat", SetLastError: true)
@@ -363,11 +437,11 @@ internal shared class UnixAtomicFile {
     @DllImport("libc", EntryPoint: "renameat", SetLastError: true)
     private func LinuxRename(fromDir SafeFileHandle, from nint, toDir SafeFileHandle, to nint) int32;
     @DllImport("libc", EntryPoint: "renameat2", SetLastError: true)
-    private func LinuxRenameExclusive(fromDir SafeFileHandle, from nint, toDir SafeFileHandle, to nint, flags uint32) int32;
+    private func LinuxRenameExclusive(fromDir int32, from nint, toDir int32, to nint, flags uint32) int32;
     @DllImport("libc", EntryPoint: "syscall", SetLastError: true)
-    private func LinuxRenameSyscall(number nint, fromDir SafeFileHandle, from nint, toDir SafeFileHandle, to nint, flags uint32) nint;
+    private func LinuxRenameSyscall(number nint, fromDir int32, from nint, toDir int32, to nint, flags uint32) nint;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "renameat", SetLastError: true)
     private func DarwinRename(fromDir SafeFileHandle, from nint, toDir SafeFileHandle, to nint) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "renameatx_np", SetLastError: true)
-    private func DarwinRenameExclusive(fromDir SafeFileHandle, from nint, toDir SafeFileHandle, to nint, flags uint32) int32;
+    private func DarwinRenameExclusive(fromDir int32, from nint, toDir int32, to nint, flags uint32) int32;
 }

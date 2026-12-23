@@ -3,14 +3,14 @@
 `galaxy-bench` measures both the real runtime through the .NET stdio SDK and
 the JIT echo fixture. Pull requests that already run the
 [product matrix](../.github/workflows/ci.yml) publish advisory
-`startup-probe-<rid>` reports from its existing Release outputs. There is no
+`startup-probe-<rid>` startup and diff reports from its existing Release outputs. There is no
 separate PR benchmark matrix. Probes run after required uploads, have a
 90-second process deadline, and skip when the product job is near its deadline.
 Manual runs (including the P02 phase exit) publish full advisory `bench-<rid>`
 reports and validated `startup-baseline/<rid>.json` snapshots for all eight
 native [targets](../ci/runners.md).
 The [nightly workflow](../.github/workflows/bench.yml) runs the full suite on
-pinned x64 hosts and enforces only the cold-start tolerance when a matching
+pinned x64 hosts and enforces startup and diff tolerances when a matching
 baseline exists.
 
 ## Run and compare
@@ -22,12 +22,12 @@ dotnet build Galaxy.slnx -c Release
 bench=bench/Galaxy.Bench/bin/Release/net11.0/galaxy-bench.dll
 runtime=src/galaxy-runtime/bin/Release/net11.0/galaxy-runtime # add .exe on Windows
 dotnet run --project bench/Galaxy.Bench/Galaxy.Bench.gsproj -c Release --no-build -- \
-  run bench/echo.json report.json --runtime "$runtime" --n 30 --commit "$(git rev-parse HEAD)"
+  run bench/echo.json report.json --runtime "$runtime" --diff true --n 30 --commit "$(git rev-parse HEAD)"
 dotnet "$bench" compare-startup report.json bench/baselines bench/tolerances.json --mode report
 
 # Lightweight PR-style measurement (no echo fixture)
 dotnet run --project bench/Galaxy.Bench/Galaxy.Bench.gsproj -c Release --no-build -- \
-  startup "$runtime" startup.json --n 3 --commit "$(git rev-parse HEAD)"
+  startup "$runtime" startup.json --diff true --n 3 --commit "$(git rev-parse HEAD)"
 
 # Standalone fixture comparison (unchanged, never gates)
 dotnet "$bench" run bench/echo.json baseline.json --commit "$(git rev-parse HEAD)"
@@ -108,10 +108,11 @@ enforced x64 baselines; the other targets can use their hosted artifacts for
 advisory comparison. Do not mix hosts for enforcement. Re-record after a
 deliberate change of hardware, runner image or methodology.
 
-The comparison reports p50 (the report's `median`) and p95 in milliseconds.
+The comparison reports p50 (the report's `median`) and p95 in each metric's unit.
 [Both startup metrics](report.schema.json) must have exactly `n` finite,
 nonnegative samples and summaries that agree with the recomputed percentiles.
-[Tolerances](tolerances.json) allow up to +10% p50 and +15% p95 on each OS.
+[Tolerances](tolerances.json) allow up to +10% p50 and +15% p95 on each OS
+for cold SDK startup and all three diff measurements.
 Exceeding either is a regression. The default `--mode report` prints findings
 and exits successfully; `--mode enforce` exits `1` for regressions and `2` for
 invalid comparison inputs. A missing baseline is report-only for a valid
@@ -126,11 +127,21 @@ nightly jobs cannot run until they are registered. Each runner needs Bash
 
 ## Hot paths
 
+The `--diff true` flag runs the shared unified diff on 1,024 lines with
+32 separated edits. The `diff` metric times generation in process; input
+construction is outside the warm samples. `diff.allocated_bytes` measures
+managed bytes allocated on that thread during the same invocation.
+`diff.cold_start` measures fresh benchmark process launch through fixture
+construction, first diff, and exit, without clearing the OS cache. The CI
+reports and baseline snapshots carry all three. A startup-only baseline
+continues to compare startup while reporting diff without enforcement until
+a pinned diff snapshot is recorded.
+
 Pass a [HotPathSuite](Galaxy.Bench/HotPathSuite.gs) to `BenchmarkRunner.Run`:
 
 ```text
 let suite = HotPathSuite()
-suite.Register("diff", () -> RunDiffFixture())
+suite.Register("image_stage", () -> StageImageFixture())
 let json = BenchmarkRunner.Run(target, options, suite).ToJson()
 ```
 

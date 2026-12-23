@@ -27,6 +27,7 @@
     <ProjectReference Include="..\..\src\Galaxy.Base\Galaxy.Base.gsproj" />
     <ProjectReference Include="..\..\src\Galaxy.Cli\Galaxy.Cli.gsproj" />
     <ProjectReference Include="..\..\src\Galaxy.Runtime.Core\Galaxy.Runtime.Core.gsproj" />
+    <ProjectReference Include="..\..\src\Galaxy.Runtime.Tools\Galaxy.Runtime.Tools.gsproj" />
     <ProjectReference Include="..\..\src\Galaxy.Runtime\Galaxy.Runtime.gsproj" />
     <ProjectReference Include="..\..\src\galaxy-runtime\galaxy-runtime.gsproj" />
     <ProjectReference Include="..\Galaxy.Testing.Common\Galaxy.Testing.Common.gsproj" />

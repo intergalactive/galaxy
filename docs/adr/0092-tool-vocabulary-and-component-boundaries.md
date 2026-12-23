@@ -1,0 +1,45 @@
+# ADR-0092: Tool vocabulary and component boundaries
+
+- **Status:** Accepted
+- **Date:** 2026-12-22
+
+## Context
+
+The runtime needs one vocabulary for the tools it offers and the calls it
+executes, independent of provider transport. Policy and session planning must
+be deterministic; access to files, the network, and clocks belongs to adapters.
+
+## Decision
+
+Put tool planning and invocation coordination in the `Galaxy.Runtime.Tools`
+runtime leaf. Keep provider wire codecs in Core. Do not have Core depend on the
+leaf. The initial leaf depends only on the interface string catalog.
+
+| Component | Boundary |
+| --- | --- |
+| Built-in catalog and policy | Descriptors declare tools; policy selects eligible descriptors and variants from explicit session facts. |
+| External and MCP metadata | Source adapters project definitions to session entries. External projection defaults an absent parameters schema to an empty object schema and does not accept runtime deferral state. |
+| Session planning and tool search | Compose, filter and plan deferral from explicit inputs. Search execution is separate from the pure planning step. |
+| Phase sequencer and session invoker | The sequencer coordinates call occurrences and results. The invoker is the effect boundary for gates, hooks, dispatch, and output processing. |
+| File, shell, search, and large-output drivers | Own effectful operations behind the invoker. The verifier consumes committed edits. |
+| Pending requests and host registry | Own external request/response lifetime and resolve session hosts outside planning. |
+
+This foundation provides descriptor and metadata projection, call preparation,
+and callback dispatch. Each occurrence of a repeated provider ID reaches the
+invoker independently; neither occurrence is eligible for hook preapproval.
+Nameless calls produce the catalogued invalid-input failure without invoking a
+handler. Production scheduling, backend registration, and provider integration
+are separate from this foundation.
+
+## Alternatives considered
+
+Reusing provider request DTOs as offered-tool entries would couple session
+policy to wire formatting and let client-only and runtime-only fields mix.
+Keying execution by tool-call ID would lose calls when a provider repeats an ID.
+
+## Consequences
+
+Planning can be tested without adapters. The architecture harness scans the
+leaf for ambient effects and checks its dependencies. The interface catalog
+records planned owners for future emissions without introducing those
+emissions now.

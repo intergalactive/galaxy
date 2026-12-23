@@ -229,6 +229,23 @@
     "xunit:Galaxy.Base.Tests.EnvironmentKnobRegistryTests.CatalogPinsOperationalKnobsAndKeepsTheExistingTestHookSeparate",
     "xunit:Galaxy.Base.Tests.ProviderContextTests.ProviderVariablesAreNotReadOrUsed"
   ],
+  "08a-U002": [
+    "xunit:Galaxy.Base.Tests.ToolVocabularyTests.EditClassExcludesNonRuntimeEffects"
+  ],
+  "08a-U003": [
+    "xunit:Galaxy.Architecture.Tests.ToolPlanningTests.ToolPlanningHasNoFileNetworkOrClockAccess"
+  ],
+  "08a-U004": [
+    "xunit:Galaxy.Base.Tests.ToolVocabularyTests.BuiltinFreeformProjectsGrammarWithoutParameters"
+  ],
+  "08a-U005": [
+    "xunit:Galaxy.Base.Tests.ToolVocabularyTests.BuiltinFreeformProjectsGrammarWithoutParameters",
+    "xunit:Galaxy.Base.Tests.ToolVocabularyTests.ExternalProjectionDefaultsSchemaAndDoesNotTrustClientDeferral"
+  ],
+  "08a-U007": [
+    "xunit:Galaxy.Base.Tests.ToolVocabularyTests.DuplicateIdsDispatchEveryOccurrenceWithoutPreapproval",
+    "xunit:Galaxy.Base.Tests.ToolVocabularyTests.UnresolvableNameFailsWithoutDispatching"
+  ],
   "08b-U001": [
     "xunit:Galaxy.Runtime.Replay.Tests.PromptContractTests.AppliesInclusiveWordCountBounds",
     "xunit:Galaxy.Runtime.Replay.Tests.PromptContractTests.NamesTheMissingDirective"
@@ -336,6 +353,10 @@
     "xunit:Galaxy.Runtime.Replay.Tests.RequestGoldenTests.NormalizedModeUsesEachCapturesCheckoutRoot",
     "xunit:Galaxy.Runtime.Replay.Tests.RequestGoldenTests.RawModeReportsMissingTrailingBytes",
     "xunit:Galaxy.Runtime.Replay.Tests.RequestGoldenTests.ReportsChangedUserTextWithItsJsonPath"
+  ],
+  "19-U012@P03": [
+    "xunit:Galaxy.Base.Tests.ToolVocabularyTests.ToolCatalogUsesExactTextsAndNamesTheirOwners",
+    "xunit:Galaxy.Base.Tests.ToolVocabularyTests.UnresolvableNameFailsWithoutDispatching"
   ],
   "S02-013": [
     "handshake-002"

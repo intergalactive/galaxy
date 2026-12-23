@@ -1,0 +1,89 @@
+package Galaxy.Runtime.Tools
+
+import System.Buffers
+import System.Text.Json
+
+public shared class ToolMetadata {
+    public func FromRuntime(value JsonElement) ToolMetadataEntry {
+        let name = value.GetProperty("name").GetString() ?? throw JsonException("Tool name must be a string.")
+        if value.TryGetProperty("source", out let source) {
+            let origin = switch source.GetString() {
+                case "builtin": ToolSource.Builtin
+                case "mcp": ToolSource.Mcp
+                case "external": ToolSource.External
+                default: throw JsonException("Unknown tool metadata source.")
+            }
+            return ToolMetadataEntry(name, origin, value.Clone())
+        }
+        let buffer = ArrayBufferWriter[byte]()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartObject()
+        for field in value.EnumerateObject() { field.WriteTo(writer) }
+        writer.WriteString("source", "builtin")
+        return Complete(writer, buffer, name, ToolSource.Builtin)
+    }
+
+    public func FromBuiltin(descriptor BuiltinToolDescriptor) ToolMetadataEntry {
+        let buffer = ArrayBufferWriter[byte]()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartObject()
+        writer.WriteString("name", descriptor.Name)
+        writer.WriteString("source", "builtin")
+        writer.WriteString("description", descriptor.Description)
+        writer.WriteBoolean("isTerminal", descriptor.IsTerminal)
+        if let title = descriptor.Title { writer.WriteString("title", title) }
+        if let schema = descriptor.InputSchema {
+            writer.WritePropertyName("input_schema")
+            schema.WriteTo(writer)
+        }
+        if let instructions = descriptor.Instructions { writer.WriteString("instructions", instructions) }
+        if descriptor.IsCustom {
+            writer.WriteString("type", "custom")
+            if let grammar = descriptor.Grammar {
+                writer.WriteStartObject("format")
+                writer.WriteString("type", "grammar")
+                writer.WriteString("syntax", "lark")
+                writer.WriteString("definition", grammar.Definition)
+                writer.WriteEndObject()
+            }
+        }
+        return Complete(writer, buffer, descriptor.Name, ToolSource.Builtin)
+    }
+
+    public func FromExternal(definition JsonElement) ToolMetadataEntry {
+        let name = definition.GetProperty("name").GetString() ?? throw JsonException("Tool name must be a string.")
+        let buffer = ArrayBufferWriter[byte]()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartObject()
+        writer.WriteString("name", name)
+        writer.WriteString("source", "external")
+        writer.WritePropertyName("input_schema")
+        if definition.TryGetProperty("parameters", out let parameters) {
+            parameters.WriteTo(writer)
+        } else {
+            writer.WriteStartObject()
+            writer.WriteString("type", "object")
+            writer.WriteStartObject("properties")
+            writer.WriteEndObject()
+            writer.WriteEndObject()
+        }
+        // Only client-owned fields are projected; runtime deferral state is never trusted.
+        for field in []string{"title", "description", "isTerminal", "idempotent", "defer", "namespace",
+                              "metadata", "skipPermission", "overridesBuiltInTool", "hasHandler"} {
+            if definition.TryGetProperty(field, out let value) &&
+                (field != "metadata" || value.ValueKind == JsonValueKind.Object) {
+                writer.WritePropertyName(field)
+                value.WriteTo(writer)
+            }
+        }
+        return Complete(writer, buffer, name, ToolSource.External)
+    }
+
+    private func Complete(writer Utf8JsonWriter, buffer ArrayBufferWriter[byte], name string,
+                          source ToolSource) ToolMetadataEntry {
+        writer.WriteEndObject()
+        writer.Flush()
+        using let document = JsonDocument.Parse(buffer.WrittenMemory)
+        return ToolMetadataEntry(name, source, document.RootElement.Clone())
+    }
+}

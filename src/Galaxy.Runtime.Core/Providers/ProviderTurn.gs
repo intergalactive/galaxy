@@ -51,8 +51,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
 
     internal func SerializeRequest(canonicalRequest JsonElement, verbosity string?, hostedWebSearch bool,
                                    effort CatalogEffort? = nil, summary ReasoningSummary? = nil) []uint8 ->
-        ProviderRequestJson.Serialize(ConvertRequest(canonicalRequest, nil, verbosity, hostedWebSearch, effort, summary, true),
-            preserveAnthropicThinking: Route.ClientKind == ClientKind.Anthropic)
+        ProviderRequestJson.Serialize(ConvertRequest(canonicalRequest, nil, verbosity, hostedWebSearch, effort, summary, true))
 
     internal func PrepareAttempt(canonicalRequest JsonElement, extras IEnumerable[FetchHeader]? = nil,
                                  allowedTools IReadOnlySet[string]? = nil,
@@ -87,19 +86,18 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         let headers = provider.ResolveHeaders(target, extras ?? Array.Empty[FetchHeader](),
             defaults, wireHeaders.ToArray(), requestId)
         let metadata = ProviderAttemptMetadata(callId, Guid.NewGuid().ToString("N"), requestId, endpoint.Path, "http")
-        return ProviderAttempt(metadata, target, endpoint.Method, headers,
-            ProviderRequestJson.Serialize(wire, stream, Route.ClientKind == ClientKind.Anthropic), SendAsync)
+        return ProviderAttempt(metadata, target, endpoint.Method, headers, ProviderRequestJson.Serialize(wire, stream), SendAsync)
     }
 
     private func ConvertRequest(canonicalRequest JsonElement, allowedTools IReadOnlySet[string]?,
                                 verbosity string?, hostedWebSearch bool, effort CatalogEffort?,
                                 summary ReasoningSummary?, generation bool) JsonElement {
         let chat = Route.ClientKind == ClientKind.Chat
-        let anthropic = Route.ClientKind == ClientKind.Anthropic
-        let request = ChatRequestOptions.Prepare(canonicalRequest, chat, MaxOutputTokens, allowedTools, anthropic)
+        let request = ChatRequestOptions.Prepare(canonicalRequest, chat, MaxOutputTokens, allowedTools)
         let reasoning = Policy.Reasoning
         let resolved = if generation { reasoning.ResolveEffort(effort) } else { nil }
         let disablesThinking = resolved == CatalogEffort.None
+        let anthropic = Route.ClientKind == ClientKind.Anthropic
         let wire = Converter.ToWireRequest(request, ProviderWireOptions(MaxOutputTokens,
             if disablesThinking && anthropic { nil } else { AnthropicThinkingBudget }, Policy.Capabilities,
             if disablesThinking { nil } else { resolved }, reasoning.ResolveSummary(summary),

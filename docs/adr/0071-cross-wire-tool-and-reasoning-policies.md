@@ -1,7 +1,7 @@
 # ADR-0071: Cross-wire tool and reasoning policies
 
-- Status: Accepted
-- Date: 2026-12-22
+- **Status:** Accepted
+- **Date:** 2026-12-22
 
 ## Context
 

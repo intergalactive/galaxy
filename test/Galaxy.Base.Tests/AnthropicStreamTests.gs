@@ -122,7 +122,7 @@ public class AnthropicStreamTests {
             writer.WriteEndArray()
             writer.WriteEndObject()
         })
-        let sent = JsonElement.Parse(ProviderRequestJson.Serialize(next, true, preserveAnthropicThinking: true))
+        let sent = JsonElement.Parse(ProviderRequestJson.Serialize(next, true))
         Assert.Equal(original.GetRawText(), sent.GetProperty("messages")[0].GetProperty("content")[1].GetRawText())
         Assert.Equal("{}", sent.GetProperty("messages")[0].GetProperty("content")[0].GetProperty("input").GetRawText())
         Assert.False(result.Completion.Usage.Value.TryGetProperty("prompt_tokens", out let _))

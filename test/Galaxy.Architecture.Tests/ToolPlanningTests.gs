@@ -79,6 +79,14 @@ public class ToolPlanningTests {
             return (caller is "Galaxy.Runtime.Tools.ToolPhaseSequencer" or "Galaxy.Runtime.Tools.SessionToolInvoker") &&
                 target.MethodName == "Invoke"
         }
+        if caller == "Galaxy.Runtime.Tools.ToolMetadata" {
+            if owner == "System.Runtime.InteropServices.JsonMarshal" {
+                return target.MethodName is "GetRawUtf8PropertyName" or "GetRawUtf8Value"
+            }
+            if owner == "System.Buffers.BuffersExtensions" { return target.MethodName == "Write" }
+            if owner == "System.Span`1" { return target.MethodName == "get_Item" }
+            if owner == "System.Text.Json.JsonDocumentOptions" { return target.MethodName == "set_MaxDepth" }
+        }
         if target.Signature.Contains("System.IO.", StringComparison.Ordinal) { return false }
         return owner.StartsWith("System.Collections.Generic.", StringComparison.Ordinal) ||
             (owner is "System.Object" or "System.Enum" or "System.String" or "System.Char" or "System.StringComparer" or

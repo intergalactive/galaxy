@@ -14,17 +14,19 @@ with accepted exceptions and outstanding decisions.
 The CI check is **`gate`**. It requires the selected product jobs and evidence
 from exited phases: structured verdicts, schema lint, compatibility, golden and
 byte-identical regeneration, passing `checkpoint-p01` wire self-test JUnit
-on `linux-x64`, `osx-arm64` and `win-x64`, and passing `checkpoint-p02` JUnit
-on all eight product RIDs. A lightweight PR can satisfy `gate` without the
-product matrix; that is not phase-exit evidence.
+for selected legs among `linux-x64`, `osx-arm64`, and `win-x64`, and passing
+`checkpoint-p02` JUnit on every selected product RID. Reduced and docs-only
+PRs can satisfy `gate` but are not full phase-exit evidence. See
+[ADR-0114](../adr/0114-pr-rid-selection.md) for selection and overrides.
 
-Adding or removing `schema-break-ok` runs only the isolated schema recheck
-and does not refresh `gate`.
-Once **CI** finishes for the PR's current head SHA, re-run that workflow.
-Use **Re-run failed jobs**
-(`gh run rerun <run-id> --failed`) if the schema job failed; otherwise use
-**Re-run all jobs** (`gh run rerun <run-id>`) so the schema job runs again.
-The compatibility gate reads the current PR labels on every attempt.
+To retry failures without repeating successful jobs, choose **Re-run failed
+jobs** (`gh run rerun <run-id> --failed`). The gate accepts successful job
+conclusions inherited from earlier attempts of the same workflow run and
+commit SHA. Artifacts alone do not satisfy the job conclusion check.
+
+Adding or removing `schema-break-ok` runs the isolated schema recheck and
+also triggers **CI**. The compatibility gate reads the current PR labels
+on every attempt.
 
 The workflow publishes the check; it does not change branch protection.
 See [the phase-exit policy issue](https://github.com/intergalactive/galaxy/issues/49).

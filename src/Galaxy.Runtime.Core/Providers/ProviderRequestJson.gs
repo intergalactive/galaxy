@@ -1,26 +1,31 @@
 package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Base.Protocol
+import Galaxy.Runtime.Core.Events
 import System
 import System.Buffers
+import System.Collections.Generic
 import System.Globalization
 import System.Text
 import System.Text.Json
-import System.Text.Json.Nodes
 
 internal class ProviderRequestJson {
     shared {
-        internal func Serialize(body JsonElement, stream bool? = nil, preserveAnthropicThinking bool = false) []uint8 {
+        internal func Serialize(body JsonElement, stream bool? = nil) []uint8 {
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer)
-            if body.ValueKind == JsonValueKind.Object || stream != nil || preserveAnthropicThinking {
+            if body.ValueKind == JsonValueKind.Object || stream != nil {
                 writer.WriteStartObject()
                 for property in body.EnumerateObject() {
                     if stream != nil && property.NameEquals("stream") { continue }
-                    writer.WritePropertyName(property.Name)
-                    if preserveAnthropicThinking && property.NameEquals("messages") && property.Value.ValueKind == JsonValueKind.Array {
-                        WriteAnthropicMessages(writer, property.Value)
-                    } else if property.NameEquals("tools") { WriteToolTokens(writer, property.Value) }
+                    let name = property.Name
+                    writer.WritePropertyName(name)
+                    if name == "tools" { WriteToolTokens(writer, property.Value) }
+                    else if name is ("messages" or "input" or "system" or "instructions" or "metadata" or
+                                     "text" or "output_config" or "response_format") {
+                        // History and provider-owned payloads can contain opaque JSON tokens.
+                        writer.WriteRawValue(property.Value.GetRawText(), skipInputValidation: true)
+                    }
                     else { Write(writer, property.Value) }
                 }
                 if let streaming = stream { writer.WriteBoolean("stream", streaming) }
@@ -30,54 +35,38 @@ internal class ProviderRequestJson {
             return buffer.WrittenSpan.ToArray()
         }
 
-        private func WriteAnthropicMessages(writer Utf8JsonWriter, messages JsonElement) {
-            writer.WriteStartArray()
-            for message in messages.EnumerateArray() {
-                if AnthropicResponse.StringValue(message, "role") != "assistant" {
-                    Write(writer, message)
-                    continue
-                }
-                writer.WriteStartObject()
-                for property in message.EnumerateObject() {
-                    writer.WritePropertyName(property.Name)
-                    if property.NameEquals("content") && property.Value.ValueKind == JsonValueKind.Array {
-                        writer.WriteStartArray()
-                        for block in property.Value.EnumerateArray() {
-                            if AnthropicResponse.StringValue(block, "type") is ("thinking" or "redacted_thinking") {
-                                AnthropicResponse.Raw(writer, block)
-                            } else { Write(writer, block) }
-                        }
-                        writer.WriteEndArray()
-                    } else { Write(writer, property.Value) }
-                }
-                writer.WriteEndObject()
-            }
-            writer.WriteEndArray()
-        }
-
-        internal func FinishOptions(body JsonObject, tools JsonElement?) JsonElement {
-            let raw = tools?.GetRawText()
-            if raw == nil { return JsonElement.Parse(body.ToJsonString()) }
+        // A nil replacement removes the member; replacements for absent members are appended.
+        // Untouched values are copied raw rather than decoded by an intermediate DOM.
+        internal func RewriteMembers(wire JsonElement, replacements []KeyValuePair[string, string?]) JsonElement {
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer)
             writer.WriteStartObject()
-            var emittedTools = false
-            for property in body {
-                writer.WritePropertyName(property.Key)
-                let value JsonNode? = property.Value
-                if property.Key == "tools" {
-                    writer.WriteRawValue(raw, skipInputValidation: true)
-                    emittedTools = true
-                } else if value != nil { value.WriteTo(writer) }
-                else { writer.WriteNullValue() }
+            let written = HashSet[string](StringComparer.Ordinal)
+            if wire.ValueKind == JsonValueKind.Object {
+                for property in wire.EnumerateObject() {
+                    var replaced = false
+                    for replacement in replacements {
+                        if !property.NameEquals(replacement.Key) { continue }
+                        replaced = true
+                        if written.Add(replacement.Key) && replacement.Value != nil {
+                            writer.WritePropertyName(replacement.Key)
+                            writer.WriteRawValue(replacement.Value!!, skipInputValidation: true)
+                        }
+                        break
+                    }
+                    if replaced { continue }
+                    writer.WritePropertyName(property.Name)
+                    writer.WriteRawValue(property.Value.GetRawText(), skipInputValidation: true)
+                }
             }
-            if !emittedTools {
-                writer.WritePropertyName("tools")
-                writer.WriteRawValue(raw, skipInputValidation: true)
+            for replacement in replacements {
+                if replacement.Value == nil || !written.Add(replacement.Key) { continue }
+                writer.WritePropertyName(replacement.Key)
+                writer.WriteRawValue(replacement.Value!!, skipInputValidation: true)
             }
             writer.WriteEndObject()
             writer.Flush()
-            return JsonElement.Parse(buffer.WrittenSpan)
+            return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
         }
 
         private func WriteToolTokens(writer Utf8JsonWriter, value JsonElement) {
@@ -103,7 +92,7 @@ internal class ProviderRequestJson {
             }
         }
 
-        internal func Write(writer Utf8JsonWriter, value JsonElement) {
+        private func Write(writer Utf8JsonWriter, value JsonElement) {
             switch value.ValueKind {
                 case JsonValueKind.Object: {
                     writer.WriteStartObject()

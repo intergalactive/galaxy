@@ -19,7 +19,7 @@ internal class FunctionTool(Name string, Description string?, Parameters JsonEle
 
 internal class CustomTool(Name string, Description string?, Format JsonElement?) : ToolShape(Name, Description) {}
 
-internal data class ToolNamespace(Name string, Description string)
+internal data class ToolNamespace(Name string, Description string?)
 
 internal data class ToolDefinition(Shape ToolShape, Namespace ToolNamespace?, Deferred bool?,
                                    CacheControl JsonElement?)
@@ -82,8 +82,7 @@ internal class ToolRecords {
             }
             let toolNamespace = if let marker = Optional(value, "galaxy_tool_namespace") {
                 let namespaceName = RequiredString(marker, "name")
-                ToolNamespace(namespaceName, Optional(marker, "description")?.GetString() ??
-                    "Tools in the \"${namespaceName}\" namespace.")
+                ToolNamespace(namespaceName, Optional(marker, "description")?.GetString())
             } else { nil }
             return ToolDefinition(shape, toolNamespace, Optional(value, "defer_loading")?.GetBoolean(),
                 Optional(value, "cache_control")?.Clone())
@@ -96,27 +95,27 @@ internal class ToolRecords {
                     writer.WriteString("type", "function")
                     writer.WriteStartObject("function")
                     WriteName(writer, function)
-                    WriteCanonicalValue(writer, "parameters", function.Parameters, modelVisible)
+                    WriteValue(writer, "parameters", function.Parameters, modelVisible)
                     if let strict = function.Strict { writer.WriteBoolean("strict", strict) }
-                    WriteCanonicalValue(writer, "output_schema", function.OutputSchema, modelVisible)
+                    WriteValue(writer, "output_schema", function.OutputSchema, modelVisible)
                     writer.WriteEndObject()
                 }
                 case custom is CustomTool: {
                     writer.WriteString("type", "custom")
                     writer.WriteStartObject("custom")
                     WriteName(writer, custom)
-                    WriteCanonicalValue(writer, "format", custom.Format, modelVisible)
+                    WriteValue(writer, "format", custom.Format, modelVisible)
                     writer.WriteEndObject()
                 }
             }
             if let toolNamespace = definition.Namespace {
                 writer.WriteStartObject("galaxy_tool_namespace")
                 writer.WriteString("name", toolNamespace.Name)
-                writer.WriteString("description", toolNamespace.Description)
+                if let description = toolNamespace.Description { writer.WriteString("description", description) }
                 writer.WriteEndObject()
             }
             if let deferred = definition.Deferred { writer.WriteBoolean("defer_loading", deferred) }
-            WriteCanonicalValue(writer, "cache_control", definition.CacheControl, modelVisible)
+            WriteValue(writer, "cache_control", definition.CacheControl, modelVisible)
             writer.WriteEndObject()
         }
 
@@ -125,14 +124,7 @@ internal class ToolRecords {
             if let description = shape.Description { writer.WriteString("description", description) }
         }
 
-        internal func WriteValue(writer Utf8JsonWriter, key string, value JsonElement?) {
-            if let item = value {
-                writer.WritePropertyName(key)
-                item.WriteTo(writer)
-            }
-        }
-
-        private func WriteCanonicalValue(writer Utf8JsonWriter, key string, value JsonElement?, modelVisible bool) {
+        internal func WriteValue(writer Utf8JsonWriter, key string, value JsonElement?, modelVisible bool = false) {
             if let item = value {
                 writer.WritePropertyName(key)
                 ModelVisibleJson.Write(writer, item, modelVisible)

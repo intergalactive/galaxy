@@ -213,6 +213,19 @@ public class ProviderDispatchTests {
     }
 
     @Theory
+    @InlineData("10e-1", false)
+    @InlineData("1.00000000000000001", true)
+    public func ChatDropsOnlyExactUnitTemperatureOnOSeries(temperature string, retained bool) {
+        using let fetch = FixtureFetch(CaptureHandler())
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        using let turn = Turn(fetch, registry, key, fixtureAgent, "o3-mini")
+        let body = JsonElement.Parse(turn.SerializeRequest(JsonElement.Parse("{\"temperature\":$temperature}")))
+        Assert.Equal(retained, body.TryGetProperty("temperature", out let value))
+        if retained { Assert.Equal(temperature, value.GetRawText()) }
+    }
+
+    @Theory
     @InlineData("{}", true, "text/event-stream")
     @InlineData("{\"stream\":false,\"system\":[{\"type\":\"text\",\"text\":\"fixture\",\"cache_control\":{\"type\":\"ephemeral\"}}]}", true, "text/event-stream")
     @InlineData("{\"max_tokens\":0}", false, "application/json")

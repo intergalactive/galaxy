@@ -201,7 +201,7 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
                 if key == "iterations" { continue }
                 if initial || key == "output_tokens" || (property.Value.ValueKind != JsonValueKind.Null &&
                     key is ("input_tokens" or "cache_creation_input_tokens" or "cache_read_input_tokens" or
-                            "server_tool_use" or "output_tokens_details")) {
+                            "cache_creation" or "server_tool_use" or "output_tokens_details")) {
                     usage[key] = property.Value
                 }
             }

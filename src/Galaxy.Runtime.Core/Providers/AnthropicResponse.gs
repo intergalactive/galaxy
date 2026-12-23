@@ -130,12 +130,13 @@ internal class AnthropicResponse {
             return true
         }
 
-        private func NormalizeUsage(message JsonElement) (JsonElement?, ProviderReportedUsage) {
+        internal func NormalizeUsage(message JsonElement) (JsonElement?, ProviderReportedUsage) {
             if Property(message, "usage") is not JsonElement usage { return (nil, ProviderReportedUsage()) }
             let input = Count(usage, "input_tokens")
             let output = Count(usage, "output_tokens")
             let read = Count(usage, "cache_read_input_tokens")
             let write = Count(usage, "cache_creation_input_tokens")
+            let ttl = CacheCreationTtl(usage, write)
             let reasoning = if let details = Property(usage, "output_tokens_details") {
                 Count(details, "thinking_tokens")
             } else { nil }
@@ -149,13 +150,11 @@ internal class AnthropicResponse {
                     writer.WriteNumber("prompt_tokens", count + cacheRead + cacheWrite)
                 }
                 if let count = output { writer.WriteNumber("completion_tokens", count) }
-                if read != nil || write != nil {
+                if read != nil || write != nil || ttl != nil {
                     writer.WriteStartObject("prompt_tokens_details")
                     if let count = read { writer.WriteNumber("cached_tokens", count) }
-                    if let count = write {
-                        writer.WriteNumber("cache_creation_tokens", count)
-                        if count > 0L { writer.WriteString("cache_creation_ttl", "5m") }
-                    }
+                    if let count = write { writer.WriteNumber("cache_creation_tokens", count) }
+                    if let lifetime = ttl { writer.WriteString("cache_creation_ttl", lifetime) }
                     writer.WriteEndObject()
                 }
                 if let count = reasoning {
@@ -166,6 +165,18 @@ internal class AnthropicResponse {
                 writer.WriteEndObject()
             })
             return (normalized, reported)
+        }
+
+        private func CacheCreationTtl(usage JsonElement, write int64?) string? {
+            if let breakdown = Property(usage, "cache_creation") {
+                let shortWrite = (Count(breakdown, "ephemeral_5m_input_tokens") ?? 0L) > 0L
+                let longWrite = (Count(breakdown, "ephemeral_1h_input_tokens") ?? 0L) > 0L
+                if shortWrite && longWrite { return "mixed" }
+                if shortWrite { return "5m" }
+                if longWrite { return "1h" }
+                return nil
+            }
+            return if (write ?? 0L) > 0L { "5m" } else { nil }
         }
 
         private func WriteBlock(block AnthropicStreamBlock, call CheckedToolCall?) JsonElement {

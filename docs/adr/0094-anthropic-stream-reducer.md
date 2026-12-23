@@ -33,8 +33,14 @@ even when the user should not see the thinking text.
   builder can join surrogate pairs across deltas.
   Preserve signed bytes during history and request serialization, and
   retain ordinary tool placement in the ordered content.
-- Assume a five-minute cache lifetime on reported cache creation. Do not
-  infer missing provider counts or include advisor iteration accounting
+- Derive the canonical cache creation lifetime (`5m`, `1h`, or `mixed`) from
+  positive counts in `usage.cache_creation`. Assume `5m` only when the
+  breakdown is absent and the aggregate cache creation count is positive.
+  Leave the lifetime absent when no cache was written; do not include it in
+  `providerReportedUsage`. Map `usage.output_tokens_details.thinking_tokens`
+  to canonical reasoning tokens and `providerReportedUsage.reasoningTokens`
+  without adding them to the reported output total. Do not infer missing
+  provider counts or include advisor iteration accounting
   ([#332](https://github.com/intergalactive/galaxy/issues/332)).
 
 ## Alternatives considered
@@ -47,5 +53,4 @@ the interruption sentinel impossible to suppress without retracting output.
 
 EOF cannot promote a partial response to a completion. Text and tool deltas
 remain incremental; thinking is delayed only while it could still be the sentinel.
-Advisor lifecycle, pause/resume, and finer cache lifetime accounting are
-separate work.
+Advisor lifecycle and pause/resume are separate work.

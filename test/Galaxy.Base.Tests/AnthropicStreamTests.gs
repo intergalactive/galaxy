@@ -128,6 +128,32 @@ public class AnthropicStreamTests {
         Assert.False(result.Completion.Usage.Value.TryGetProperty("prompt_tokens", out let _))
     }
 
+    @Theory
+    @InlineData("thinking", "", false, false)
+    @InlineData("thinking", " ", true, true)
+    @InlineData("text", "", true, true)
+    public func OnlyExactThinkingInterruptionIsSkipped(kind string, suffix string, closeTool bool, runnable bool) {
+        let reducer = AnthropicStreamReducer("stream", ProgressPolicy())
+        let _ = Start(reducer)
+        let _ = Event(reducer, "content_block_start", "{\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"read\",\"input\":{}}}")
+        let _ = Event(reducer, "content_block_delta", "{\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"test\\\",\"}}")
+        if closeTool { let _ = Event(reducer, "content_block_stop", "{\"index\":0}") }
+        let text = AnthropicThinkingPolicy.InterruptionSentinel + suffix
+        let _ = Event(reducer, "content_block_start", "{\"index\":1,\"content_block\":{\"type\":\"" + kind +
+            "\",\"" + kind + "\":\"" + text + "\"}}")
+        let _ = Event(reducer, "content_block_stop", "{\"index\":1}")
+        let _ = Event(reducer, "message_delta", "{\"delta\":{\"stop_reason\":\"max_tokens\"}}")
+        let _ = Event(reducer, "message_stop", "{}")
+        let result = reducer.Finish()
+        if runnable {
+            Assert.Single(result.RunnableTools)
+            Assert.Empty(result.ToolFailures)
+        } else {
+            Assert.Empty(result.RunnableTools)
+            Assert.Contains("The tool call did not run", Assert.IsType[TextContent](Assert.Single(result.ToolFailures).Content).Value)
+        }
+    }
+
     @Fact
     public func ReplaysRawThinkingFragmentsAcrossSplitSurrogates() {
         let reducer = AnthropicStreamReducer("stream")
@@ -269,6 +295,17 @@ public class AnthropicStreamTests {
         Assert.Contains(diagnostic, error.Message)
     }
 
+    @Fact
+    public func MaxTokensWithoutMessageStopDoesNotComplete() {
+        let reducer = AnthropicStreamReducer("stream")
+        let _ = Start(reducer)
+        let _ = Event(reducer, "content_block_start", "{\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"read\",\"input\":{\"path\":\"test\"}}}")
+        let _ = Event(reducer, "content_block_stop", "{\"index\":0}")
+        Assert.Empty(Event(reducer, "message_delta", "{\"delta\":{\"stop_reason\":\"max_tokens\"}}"))
+        let error = Assert.Throws[JsonException](func() { let _ = reducer.Finish() })
+        Assert.Contains("missing message_stop", error.Message)
+    }
+
     @Theory
     @InlineData("max_tokens", "length")
     @InlineData("model_context_window_exceeded", "length")
@@ -301,6 +338,44 @@ public class AnthropicStreamTests {
         Assert.Equal(prompt, AnthropicResponse.Property(usage, "prompt_tokens")?.GetRawText())
         let details = AnthropicResponse.Property(usage, "prompt_tokens_details")
         Assert.Equal(hasTtl, details != nil && details.Value.TryGetProperty("cache_creation_ttl", out let _))
+    }
+
+    @Theory
+    @InlineData("{\"cache_creation_input_tokens\":3,\"cache_creation\":{\"ephemeral_5m_input_tokens\":3,\"ephemeral_1h_input_tokens\":0}}", "5m", "3")
+    @InlineData("{\"cache_creation_input_tokens\":3,\"cache_creation\":{\"ephemeral_5m_input_tokens\":0,\"ephemeral_1h_input_tokens\":3}}", "1h", "3")
+    @InlineData("{\"cache_creation_input_tokens\":3,\"cache_creation\":{\"ephemeral_5m_input_tokens\":1,\"ephemeral_1h_input_tokens\":2}}", "mixed", "3")
+    @InlineData("{\"cache_creation_input_tokens\":3}", "5m", "3")
+    @InlineData("{\"cache_creation_input_tokens\":3,\"cache_creation\":{}}", nil, "3")
+    @InlineData("{\"cache_creation_input_tokens\":0,\"cache_creation\":{\"ephemeral_5m_input_tokens\":0,\"ephemeral_1h_input_tokens\":0}}", nil, "0")
+    @InlineData("{\"cache_creation\":{\"ephemeral_1h_input_tokens\":3}}", "1h", nil)
+    @InlineData("{}", nil, nil)
+    public func NormalizesCacheCreationLifetime(raw string, ttl string?, total string?) {
+        let message = "{\"usage\":" + raw + "}"
+        let (usage, reported) = AnthropicResponse.NormalizeUsage(JsonElement.Parse(message))
+        AssertCacheCreationLifetime(usage, reported, ttl, total)
+
+        for finalDelta in []bool{false, true} {
+            let reducer = AnthropicStreamReducer("stream")
+            let _ = Event(reducer, "message_start", "{\"message\":" + (if finalDelta { "{}" } else { message }) + "}")
+            let _ = Event(reducer, "message_delta", if finalDelta {
+                "{\"delta\":{},\"usage\":" + raw + "}"
+            } else { "{\"delta\":{},\"usage\":{\"output_tokens\":1}}" })
+            let _ = Event(reducer, "message_stop", "{}")
+            let completion = reducer.Finish().Completion
+            AssertCacheCreationLifetime(completion.Usage, completion.ProviderReportedUsage, ttl, total)
+        }
+    }
+
+    private func AssertCacheCreationLifetime(usage JsonElement?, reported ProviderReportedUsage, ttl string?, total string?) {
+        let details = if let value = usage { AnthropicResponse.Property(value, "prompt_tokens_details") } else { nil }
+        Assert.Equal(ttl, if let value = details { AnthropicResponse.StringValue(value, "cache_creation_ttl") } else { nil })
+        Assert.Equal(total, if let value = details { AnthropicResponse.Property(value, "cache_creation_tokens")?.GetRawText() } else { nil })
+        if let value = usage { Assert.False(value.TryGetProperty("completion_tokens_details", out let _)) }
+        let rawReported = Render(writer -> reported.Write(writer))
+        Assert.Equal(total, AnthropicResponse.Property(rawReported, "cacheWriteTokens")?.GetRawText())
+        Assert.All(rawReported.EnumerateObject(), property -> {
+            Assert.True(property.Name is ("cacheWriteTokens" or "outputTokens"), property.Name)
+        })
     }
 
     private func ProgressPolicy(updates bool = true) AnthropicThinkingPolicy {

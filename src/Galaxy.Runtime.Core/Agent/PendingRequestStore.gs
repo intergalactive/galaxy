@@ -1,0 +1,185 @@
+package Galaxy.Runtime.Core
+
+import Galaxy.Base.Strings
+import System
+import System.Buffers
+import System.Collections.Generic
+import System.Text.Json
+import System.Threading.Tasks
+
+internal data class PendingRequestKind(Name string, RequestedEvent string, CompletedEvent string,
+                                       AnswerMethod string, ValidateAnswer Func[JsonElement, bool])
+internal data class PendingRequestResponder(ConnectionId uint32, ResponderId string? = nil)
+internal data class PendingRequestEvent(Type string, Data JsonElement)
+internal data class PendingRequestPlan(RequestId Guid, Reused bool, Event PendingRequestEvent)
+internal data class PendingRequestOpening(Plan PendingRequestPlan, Response Task[PendingRequestCompletion])
+internal data class PendingRequestCompletion(Answer JsonElement?, CancellationReason string?, Event PendingRequestEvent)
+internal data class PendingRequestInfo(RequestId Guid, ToolCallId string?, Payload JsonElement, HasDirectResponder bool)
+
+internal enum PendingRequestAnswer { Accepted, NotPending, Invalid }
+
+internal sealed class PendingRequestStore : IDisposable {
+    private class KindState(Kind PendingRequestKind) {
+        internal let Entries OrderedDictionary[Guid, Entry] = OrderedDictionary[Guid, Entry]()
+    }
+
+    private class Entry(Info PendingRequestInfo, Responder PendingRequestResponder?, OwnerSessionId string?,
+                        CompletedEvent PendingRequestEvent) {
+        internal let Response TaskCompletionSource[PendingRequestCompletion] =
+            TaskCompletionSource[PendingRequestCompletion](TaskCreationOptions.RunContinuationsAsynchronously)
+    }
+
+    private let gate object = Object()
+    private let kinds Dictionary[string, KindState] = Dictionary[string, KindState](StringComparer.Ordinal)
+    private let answerMethods Dictionary[string, KindState] = Dictionary[string, KindState](StringComparer.Ordinal)
+    private var disposed bool
+
+    internal init() {
+        RegisterKind(ExternalToolPendingRequest.Kind)
+    }
+
+    internal func RegisterKind(kind PendingRequestKind) {
+        lock gate {
+            ObjectDisposedException.ThrowIf(disposed, this)
+            if kinds.ContainsKey(kind.Name) || answerMethods.ContainsKey(kind.AnswerMethod) {
+                throw ArgumentException("A pending request kind or its answer method is already registered.", nameof(kind))
+            }
+            let state = KindState(kind)
+            kinds.Add(kind.Name, state)
+            answerMethods.Add(kind.AnswerMethod, state)
+        }
+    }
+
+    internal func Open(kind string, toolCallId string?, payload JsonElement, hasDirectResponder bool = false,
+                       responder PendingRequestResponder? = nil, ownerSessionId string? = nil) PendingRequestOpening {
+        if hasDirectResponder && responder == nil {
+            throw ArgumentException("A direct responder needs an identity.", nameof(responder))
+        }
+        let id = Guid.NewGuid()
+        let fields = BuildRequestData(payload, id, toolCallId)
+        let completed = JsonElement.Parse("{\"requestId\":\"$id\"}")
+        lock gate {
+            ObjectDisposedException.ThrowIf(disposed, this)
+            let state = kinds[kind]
+            let entry = Entry(PendingRequestInfo(id, toolCallId, fields, hasDirectResponder), responder, ownerSessionId,
+                PendingRequestEvent(state.Kind.CompletedEvent, completed))
+            state.Entries.Add(id, entry)
+            return PendingRequestOpening(PendingRequestPlan(id, false, PendingRequestEvent(state.Kind.RequestedEvent, fields)),
+                entry.Response.Task)
+        }
+    }
+
+    private func BuildRequestData(payload JsonElement, id Guid, toolCallId string?) JsonElement {
+        if payload.ValueKind != JsonValueKind.Object {
+            throw ArgumentException("A request payload must be an object.", nameof(payload))
+        }
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartObject()
+        writer.WriteString("requestId", id)
+        if toolCallId != nil { writer.WriteString("toolCallId", toolCallId) }
+        for field in payload.EnumerateObject() {
+            if field.NameEquals("requestId") || field.NameEquals("toolCallId") { continue }
+            writer.WritePropertyName(field.Name)
+            writer.WriteRawValue(field.Value.GetRawText(), skipInputValidation: true)
+        }
+        writer.WriteEndObject()
+        writer.Flush()
+        return JsonElement.Parse(buffer.WrittenSpan)
+    }
+
+    internal func ListPending(kind string) IReadOnlyList[PendingRequestInfo] {
+        lock gate {
+            let snapshot = List[PendingRequestInfo]()
+            for entry in kinds[kind].Entries.Values { snapshot.Add(entry.Info) }
+            return snapshot.AsReadOnly()
+        }
+    }
+
+    internal func TryAnswer(answerMethod string, id Guid, answer JsonElement) PendingRequestAnswer {
+        var state KindState
+        lock gate {
+            if !answerMethods.TryGetValue(answerMethod, out let found) || !found.Entries.ContainsKey(id) {
+                return PendingRequestAnswer.NotPending
+            }
+            state = found
+        }
+        // A kind's validator never runs under the store monitor.
+        let valid = state.Kind.ValidateAnswer(answer)
+        let snapshot = if valid { answer.Clone() } else { default(JsonElement) }
+        lock gate {
+            if !state.Entries.TryGetValue(id, out let entry) { return PendingRequestAnswer.NotPending }
+            if !valid { return PendingRequestAnswer.Invalid }
+            FinishLocked(state, entry, snapshot, nil)
+            return PendingRequestAnswer.Accepted
+        }
+    }
+
+    internal func CancelResponder(responder PendingRequestResponder, reason string) int32 ->
+        CancelMatching(entry -> if let attached = entry.Responder {
+            attached.ConnectionId == responder.ConnectionId &&
+                String.Equals(attached.ResponderId, responder.ResponderId, StringComparison.Ordinal)
+        } else { false }, reason)
+
+    internal func CancelConnection(connectionId uint32, reason string) int32 ->
+        CancelMatching(entry -> entry.Responder?.ConnectionId == connectionId, reason)
+
+    // The caller supplies descendant identities; the store does not own the session tree.
+    internal func CancelDescendant(ownerSessionId string, reason string) int32 ->
+        CancelMatching(entry -> entry.OwnerSessionId == ownerSessionId, reason)
+
+    internal func DrainForAbort(kind string) int32 -> Drain(kind, InterfaceStrings.Format("S05-033"))
+
+    internal func Drain(kind string, reason string) int32 {
+        lock gate {
+            return CancelLocked(kinds[kind], _ -> true, reason)
+        }
+    }
+
+    private func CancelMatching(matches Func[Entry, bool], reason string) int32 {
+        lock gate {
+            var count = 0
+            for state in kinds.Values { count += CancelLocked(state, matches, reason) }
+            return count
+        }
+    }
+
+    private func CancelLocked(state KindState, matches Func[Entry, bool], reason string) int32 {
+        let entries = List[Entry]()
+        for entry in state.Entries.Values {
+            if matches(entry) { entries.Add(entry) }
+        }
+        for entry in entries { FinishLocked(state, entry, nil, reason) }
+        return entries.Count
+    }
+
+    private func FinishLocked(state KindState, entry Entry, answer JsonElement?, reason string?) {
+        let _ = state.Entries.Remove(entry.Info.RequestId)
+        entry.Response.SetResult(PendingRequestCompletion(answer, reason, entry.CompletedEvent))
+    }
+
+    public func Dispose() {
+        lock gate {
+            if disposed { return }
+            disposed = true
+            for state in kinds.Values { let _ = CancelLocked(state, _ -> true, "Session closed") }
+        }
+    }
+}
+
+internal shared class ExternalToolPendingRequest {
+    private let route HostRequestRoute = HostRequestRouting.Get(HostRequestKind.ExternalTool)
+    internal let Kind PendingRequestKind =
+        PendingRequestKind("external_tool", route.EventName, "external_tool.completed", route.Settlement, IsValidAnswer)
+
+    private func IsValidAnswer(answer JsonElement) bool {
+        if answer.ValueKind != JsonValueKind.Object { return false }
+        let hasResult = answer.TryGetProperty("result", out let result)
+        let hasError = answer.TryGetProperty("error", out let error)
+        if hasResult == hasError { return false }
+        if hasError { return error.ValueKind == JsonValueKind.String && error.GetRawText().Length > 2 }
+        return result.ValueKind == JsonValueKind.String ||
+            (result.ValueKind == JsonValueKind.Object && result.TryGetProperty("textResultForLlm", out let text) &&
+                text.ValueKind == JsonValueKind.String)
+    }
+}

@@ -75,7 +75,10 @@ internal sealed class SessionQueueAndTurnState(config TurnLoopConfig, cancellati
 }
 
 internal sealed class SessionAgentTreeState { internal let Slots ScopeSlots = ScopeSlots() }
-internal sealed class SessionPendingRequestState { internal let Slots ScopeSlots = ScopeSlots() }
+internal sealed class SessionPendingRequestState(store PendingRequestStore) {
+    internal let Store PendingRequestStore = store
+    internal let Slots ScopeSlots = ScopeSlots()
+}
 
 internal sealed class SessionServicesState(hostEvents SessionHostEvents, tasks OwnedTaskScope) {
     internal let HostEvents SessionHostEvents = hostEvents
@@ -114,7 +117,7 @@ internal sealed class LiveSession : IDisposable {
     @SessionStateGroup("Subagent coordinator", SessionDurability.Events)
     internal let AgentTree SessionAgentTreeState = SessionAgentTreeState()
     @SessionStateGroup("Host request router", SessionDurability.Events)
-    internal let PendingRequests SessionPendingRequestState = SessionPendingRequestState()
+    internal let PendingRequests SessionPendingRequestState
     @SessionStateGroup("Session host", SessionDurability.MemoryOnly)
     internal let Services SessionServicesState
     @SessionStateGroup("Session lifecycle", SessionDurability.MemoryOnly)
@@ -167,6 +170,7 @@ internal sealed class LiveSession : IDisposable {
         WorkingDirectory = SessionWorkingDirectoryState(cwd)
         QueueAndTurn = SessionQueueAndTurnState(session.TurnLoop, session.TurnCancellation,
             TurnLoopDriver(Conversation, session.TurnCancellation))
+        PendingRequests = SessionPendingRequestState(session.PendingRequests)
         Services = SessionServicesState(session.HostEvents, session.Tasks)
         LifecycleFlags = SessionLifecycleState(session)
     }

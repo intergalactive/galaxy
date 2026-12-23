@@ -103,6 +103,14 @@
       "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.SetupAndLifecycleCancellationAreIndependentOfTheRun",
       "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.UserAbortReportsMainSourceAndLetsTheAttemptFinish"
     ],
+    "05a-U055": [
+      "xunit:Galaxy.Base.Tests.Protocol.PendingRequestStoreTests.FirstValidAnswerWins"
+    ],
+    "05a-U056": [
+      "xunit:Galaxy.Base.Tests.Protocol.PendingRequestStoreTests.ConnectionLossCancelsOnlyItsRequests",
+      "xunit:Galaxy.Base.Tests.Protocol.PendingRequestStoreTests.DrainWinsAgainstUncommittedAnswerAndLeavesOtherKindsOpen",
+      "xunit:Galaxy.Base.Tests.Protocol.PendingRequestStoreTests.TenMinutesDoesNotExpireAnOpenRequest"
+    ],
     "05b-U028": [
       "xunit:Galaxy.Architecture.Tests.EventSubscriptionTests.RecordedSessionMatchesEventOrderGolden",
       "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.InterruptCancelsOnlyTheCurrentHttpRegistration"

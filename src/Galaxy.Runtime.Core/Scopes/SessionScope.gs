@@ -26,6 +26,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let Providers ProviderRegistry
     internal let TurnLoop TurnLoopConfig
     internal let TurnCancellation SessionTurnCancellation = SessionTurnCancellation()
+    internal let PendingRequests PendingRequestStore = PendingRequestStore()
     internal let Tasks OwnedTaskScope
     internal let MirroredState JsonElement
     internal let LocalContext LocalSessionContext?
@@ -282,6 +283,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
 
     private func StartClose() {
         let _ = registration.Unregister()
+        PendingRequests.Dispose()
         TurnCancellation.Dispose()
         let completion = Tasks.RequestDisposal()
         try {

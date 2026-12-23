@@ -30,22 +30,14 @@ public class ModelCatalogTests {
                 preference, expected[7], row.Efforts.Code, Effort(row.AgentDefault), Effort(row.CliDefault), row.Tier ?? "-"
             }))
             if let window = limits.Context, let output = limits.Output {
-                if row.Line != CatalogVendor.Unknown && limits.Prompt != window - output { exceptions.Add(row.Id) }
+                if row.Line is (CatalogVendor.Anthropic or CatalogVendor.OpenAI or CatalogVendor.Google) &&
+                    limits.Prompt != window - output { exceptions.Add(row.Id) }
             }
         }
         Assert.True(exceptions.SetEquals([]string{"gpt-oss-20b", "gpt-oss-120b"}))
         Assert.True(catalog.Rows["llama-3.3-70b-instruct"].Limits.HasLimits)
 
-        let lifecycle = Cases("lifecycle")
-        Assert.Equal(lifecycle.Length, catalog.Rows.Values.Count(row -> row.Lifecycle != nil))
-        for expected in lifecycle {
-            let item = catalog.Rows[expected[1]].Lifecycle!!
-            let status = if item.Status == CatalogLifecycleStatus.LimitedAvailability { "limited-availability" }
-                         else { item.Status.ToString().ToLowerInvariant() }
-            Assert.Equal(string.Join("|", expected), string.Join("|", []string{
-                "lifecycle", expected[1], status, DateText(item.Date), DateText(item.EndDate), item.RedirectTo ?? "-"
-            }))
-        }
+        Assert.All(catalog.Rows.Values, row -> Assert.Null(row.Lifecycle))
     }
 
     @Fact
@@ -87,6 +79,7 @@ public class ModelCatalogTests {
     @InlineData("claude-haiku:4-5-20251001", nil, "claude-haiku-4.5", nil, false)
     @InlineData("qwen3-coder:30b", nil, nil, nil, false)
     @InlineData("gpt-oss:latest", nil, nil, nil, false)
+    @InlineData("gpt-oss:", nil, nil, nil, false)
     @InlineData("chat:latest", nil, nil, nil, false)
     @InlineData("gpt-oss:20b:extra", nil, nil, nil, false)
     @InlineData("claude-sonnet-5:5", nil, nil, nil, false)
@@ -113,6 +106,9 @@ public class ModelCatalogTests {
     @InlineData("20261340", nil, nil, nil, false)
     @InlineData("~openai/gpt-6.3-sol:nitro", "openrouter", "gpt-6.2-sol", nil, false)
     @InlineData("anthropic/claude-sonnet-5-5:free", "openrouter", "claude-sonnet-5.5", nil, true)
+    @InlineData("anthropic.claude-opus-5-5-v1", "anthropic-bedrock", "claude-opus-5.5", nil, true)
+    @InlineData("us.anthropic.claude-haiku-4-5-20240229-v1:0", "anthropic-bedrock", "claude-haiku-4.5", nil, true)
+    @InlineData("claude-haiku-4-5@20240229", "anthropic-vertex", "claude-haiku-4.5", nil, true)
     @InlineData("openai/gpt-oss:20b", "openrouter", nil, nil, false)
     @InlineData("meta/muse-wonder", "openrouter", "muse-wonder-1.0", nil, false)
     @InlineData("meta/muse-glimmer-1.5", "openrouter", "meta/muse-glimmer-1.5", "meta/muse-glimmer-1.5", false)
@@ -131,10 +127,24 @@ public class ModelCatalogTests {
             "effort|(none)|\n" +
             "row|Anthropic|claude-fixture-9.2|-|100|10|-|-|(none)|-|-\n" +
             "row|Anthropic|claude-fixture-9-2|-|100|10|-|-|(none)|-|-\n" +
+            "row|Anthropic|claude-fixture-9.2-20241231|-|100|10|-|-|(none)|-|-\n" +
+            "row|Anthropic|claude-fixture-9.3-20241231|-|100|10|-|-|(none)|-|-\n" +
+            "row|Anthropic|claude-fixture-9.3-20240229|-|100|10|-|-|(none)|-|-\n" +
             "alias|claude-fixture-9-2-20251001|claude-fixture-9-2\n" +
+            "alias|claude-fixture-9-2-fast|claude-fixture-9-2\n" +
+            "alias|claude-9-2-fixture|claude-fixture-9-2\n" +
             "list|Supported|\nlist|Recommended|\nlist|New|\nlist|Hidden|\n" +
             "list|SubagentOnly|\nlist|Excluded|\nlist|NotAutomaticDefault|\n")
         let alias = "claude-fixture-9-2-20240229"
+        Assert.Equal("claude-fixture-9.2", fixture.Find(alias)?.Id)
+        Assert.Equal("claude-fixture-9-2", fixture.Find("claude-fixture-9-2-20251001")?.Id)
+        Assert.Equal("claude-fixture-9-2", fixture.Find("claude-9-2-fixture")?.Id)
+        Assert.Equal("claude-fixture-9.3-20240229", fixture.Find("claude-fixture-9-3-20241230")?.Id)
+        Assert.Null(fixture.Find("claude-9-2-fixture-20240229"))
+        Assert.Null(ModelCatalogLookup.ClaudeVersion("claude--9.2"))
+        Assert.Null(ModelCatalogLookup.ClaudeVersion("claude-two-families-9.2"))
+        Assert.Null(fixture.Find("claude-fixture-9-2-fast"))
+        Assert.Null(fixture.FindRefusalFallback("claude-fixture-9-2-fast", _ -> "fallback"))
         Assert.Equal("agreed", fixture.FindRefusalFallback(alias, _ -> "agreed"))
         Assert.Null(fixture.FindRefusalFallback(alias, row -> row.Id))
         Assert.Null(fixture.FindRefusalFallback(alias, row -> if row.Id == "claude-fixture-9.2" { "fallback" } else { nil }))
@@ -152,6 +162,9 @@ public class ModelCatalogTests {
             "row|OpenAI|gpt-9.1|-|100|10|-|-|(none)|-|-\n" +
             "row|OpenAI|gpt-9-nano|-|100|10|yes|CR|(none)|-|-\n" +
             "row|Anthropic|claude-fixture-9.2-fast|-|100|10|-|-|(none)|-|-\n" +
+            "row|Anthropic|claude-other-9.2|-|100|10|-|-|(none)|-|-\n" +
+            "alias|anthropic/claude-other-9.2-fast|claude-other-9.2\n" +
+            "alias|claude-fixture-9-2|claude-fixture-9.2-fast\n" +
             "list|Supported|\nlist|Recommended|\nlist|New|\nlist|Hidden|\n" +
             "list|SubagentOnly|\nlist|Excluded|gpt-9.1\nlist|NotAutomaticDefault|\n")
         Assert.True(fixture.HasCataloguedLimits("gpt-4"))
@@ -165,6 +178,8 @@ public class ModelCatalogTests {
         Assert.Null(fixture.FindNearest("claude-fixture-9-2-fast"))
         Assert.True(fixture.HasCataloguedLimits("claude-fixture-9-2-fast"))
         Assert.Null(fixture.Find("claude-fixture-9.2"))
+        Assert.Null(fixture.Find("claude-fixture-9-2"))
+        Assert.Null(fixture.Find("anthropic/claude-other-9.2-fast"))
     }
 
     @Fact
@@ -214,14 +229,59 @@ public class ModelCatalogTests {
 
     @Theory
     @InlineData("alias|old|missing", "no row: missing")
-    @InlineData("lifecycle|missing|retired|-|-|-", "no row: missing")
-    @InlineData("lifecycle|known|deprecated|-|-|missing", "no row: missing")
+    @InlineData("lifecycle|missing|retired|-|-", "no row: missing")
+    @InlineData("lifecycle|known|deprecated|-|-|redirect", "Invalid model catalog record")
     @InlineData("list|Supported|missing", "no row: missing")
     @InlineData("list|99|missing", "Unknown model list: 99")
     public func LoaderRejectsDanglingReferences(record string, message string) {
         using let reader = StringReader("row|Unknown|known|-|-|-|-|-|(none)|-|-\n" + record)
         let error = Assert.Throws[InvalidDataException](() -> { let _ = ModelCatalogReader.Read(reader) })
         Assert.Contains(message, error.Message)
+    }
+
+    @Fact
+    public func LoaderRejectsDuplicateVersionsEvenWhenOneRowIsExcluded() {
+        let error = Assert.Throws[InvalidDataException](() -> {
+            let _ = ReadFixture(
+                "effort|(none)|\n" +
+                "row|Unknown|x-5|-|-|-|-|-|(none)|-|-\n" +
+                "row|Unknown|x-5.0|-|-|-|-|-|(none)|-|-\n" +
+                "list|Supported|\nlist|Recommended|\nlist|New|\nlist|Hidden|\n" +
+                "list|SubagentOnly|\nlist|Excluded|x-5\nlist|NotAutomaticDefault|\n")
+        })
+        Assert.Contains("Duplicate model catalog version", error.Message)
+    }
+
+    @Fact
+    public func OverlayValidationChecksNewVersionsAgainstBuiltInRows() {
+        catalog.ValidateOverlayVersions([]string{"claude-opus-5"})
+        let error = Assert.Throws[InvalidDataException](() ->
+            catalog.ValidateOverlayVersions([]string{"claude-opus-5.0"}))
+        Assert.Contains("Duplicate model catalog version: claude-opus-5 and claude-opus-5.0.", error.Message)
+        let repeated = Assert.Throws[InvalidDataException](() ->
+            catalog.ValidateOverlayVersions([]string{"x-5", "x-5"}))
+        Assert.Contains("Duplicate model catalog overlay id: x-5.", repeated.Message)
+    }
+
+    @Theory
+    @InlineData("openai/gpt-6.1-sol", "gpt-6.1-sol")
+    @InlineData("meta/muse-glimmer-1.5", "meta/muse-glimmer-1.5")
+    public func QualifiedBehaviorBridgeRetainsExactRowsAndNormalizesUnmatchedIds(id string, expected string) {
+        let behavior = catalog.ConfiguredBehaviorId("native", id, ProviderType.OpenRouter)
+        let (row, _) = catalog.FindBehaviorMatch(behavior, ProviderType.OpenRouter)
+        Assert.Equal(expected, row?.Id)
+    }
+
+    @Theory
+    @InlineData("XAi", nil, 100, 10, nil)
+    @InlineData("MoonshotAi", 75, 100, nil, 75)
+    @InlineData("OpenAI", nil, 100, 10, 90)
+    public func LimitsDerivePromptOnlyForDesignatedVendors(
+        line string, prompt int32?, context int32?, output int32?, expected int32?) {
+        let limits = ModelCatalogRules.Limits("fixture", Enum.Parse[CatalogVendor](line), prompt, context, output)
+        Assert.Equal(expected, limits.Prompt)
+        Assert.Equal(context, limits.Context)
+        Assert.Equal(output, limits.Output)
     }
 
     @Fact
@@ -237,9 +297,9 @@ public class ModelCatalogTests {
             "row|Unknown|gpt-9-metadata-fixture|-|-|-|-|-|(none)|-|-\n" +
             "row|Unknown|grok-vendor-fixture|-|-|-|-|-|(from vendor)|-|-\n" +
             "row|Unknown|visible-fixture|-|-|-|-|-|(none)|-|-\n" +
-            "lifecycle|claude-retired-fixture|retired|2025-01-01|2025-02-01|visible-fixture\n" +
-            "lifecycle|partial-fixture|deprecated|-|-|visible-fixture\n" +
-            "lifecycle|grok-vendor-fixture|limited-availability|-|-|-\n" +
+            "lifecycle|claude-retired-fixture|retired|2099-01-01|2099-02-01\n" +
+            "lifecycle|partial-fixture|deprecated|-|-\n" +
+            "lifecycle|grok-vendor-fixture|limited-availability|-|-\n" +
             "alias|gpt-9-both-alias|gpt-9-both-fixture\n" +
             "alias|responses-alias|responses-fixture\n" +
             "list|Supported|visible-fixture,partial-fixture,gpt-9-both-fixture,responses-fixture\n" +
@@ -250,15 +310,14 @@ public class ModelCatalogTests {
         Assert.False(retired.Limits.HasLimits)
         Assert.Null(retired.Tier)
         Assert.Equal(CatalogLifecycleStatus.Retired, retired.Lifecycle!!.Status)
-        Assert.Equal("2025-01-01", DateText(retired.Lifecycle!!.Date))
-        Assert.Equal("2025-02-01", DateText(retired.Lifecycle!!.EndDate))
-        Assert.Equal("visible-fixture", retired.Lifecycle!!.RedirectTo)
+        Assert.Equal("2099-01-01", DateText(retired.Lifecycle!!.Date))
+        Assert.Equal("2099-02-01", DateText(retired.Lifecycle!!.EndDate))
+        Assert.Equal(retired.Id, fixture.Find(retired.Id)?.Id)
         let partial = fixture.Rows["partial-fixture"]
         Assert.True(partial.Limits.HasLimits)
         Assert.Null(partial.Limits.Output)
         Assert.Equal(CatalogLifecycleStatus.Deprecated, partial.Lifecycle!!.Status)
         Assert.Null(partial.Lifecycle!!.Date)
-        Assert.Equal("visible-fixture", partial.Lifecycle!!.RedirectTo)
         Assert.Equal(CatalogLifecycleStatus.LimitedAvailability, fixture.Rows["grok-vendor-fixture"].Lifecycle!!.Status)
         Assert.Equal("LMHX", fixture.ResolveEfforts("x-ai/grok-vendor-fixture:free", "openrouter").Code)
         Assert.Equal("visible-fixture", Assert.Single(fixture.DefaultCandidates))

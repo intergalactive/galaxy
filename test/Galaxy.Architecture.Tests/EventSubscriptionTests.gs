@@ -33,7 +33,7 @@ public class EventSubscriptionTests {
             Assert.Same(record, received)
         }
         let lag = await Assert.ThrowsAsync[BroadcastLagException](async () -> {
-            let _ = await slow.ReadAsync().WaitAsync(timeout)
+            let _ = await slow.ReadAsync().AsTask().WaitAsync(timeout)
         })
         Assert.Equal(7L, lag.SkippedCount)
         for i in 8 ... (EventCoreLimits.BroadcastCapacity + 8) {
@@ -42,6 +42,29 @@ public class EventSubscriptionTests {
         }
         Assert.False(slow.TryRead(out _))
         await core.DrainAsync().WaitAsync(timeout)
+    }
+
+    @Fact
+    public async func TypedSubscriberLagsOnlyOnMatchingLiveEventsWhileHandlerRetainsThem() Task {
+        using let core = CreateCore()
+        let prior = await EmitAsync(core)
+        using let typed = core.SubscribeTyped("session.info")
+        using let handler = core.SubscribeHandler("session.info", EventHandlerTarget.Host)
+        let capacity = EventCoreLimits.BroadcastCapacity
+        let events = List[RecordedSessionEvent]()
+        for _ in 0 ... (capacity + 3) {
+            events.Add(await EmitAsync(core, true))
+        }
+        let _ = await core.EmitAsync(key.Id, "test.ignored", JsonElement.Parse("{}"), true, nil, CancellationToken.None)
+        await core.DrainAsync().WaitAsync(timeout)
+
+        let lag = await Assert.ThrowsAsync[BroadcastLagException](async () -> {
+            let _ = await typed.Reader.ReadAsync().AsTask().WaitAsync(timeout)
+        })
+        Assert.Equal(3L, lag.SkippedCount)
+        Assert.Same(events[3], await typed.Reader.ReadAsync().AsTask().WaitAsync(timeout))
+        Assert.Equal[RecordedSessionEvent](events, ReadAvailable(handler.Reader))
+        Assert.Same(prior, Assert.Single(typed.Snapshot))
     }
 
     @Fact
@@ -60,7 +83,7 @@ public class EventSubscriptionTests {
         try {
             let _ = await EmitAsync(core)
             await publishing.Task.WaitAsync(timeout)
-            let _ = await EmitAsync(core, true)
+            let earlierEphemeral = await EmitAsync(core, true)
             let _ = await EmitAsync(core)
             let pending = List[Task[RecordedSessionEvent]]()
             let attempted = List[Task]()
@@ -89,6 +112,7 @@ public class EventSubscriptionTests {
             await core.DrainAsync().WaitAsync(timeout)
 
             Assert.Equal[int64]([]int64{1L, 3L}, typed.Snapshot.Select(record -> record.Ordinal))
+            Assert.Contains(earlierEphemeral, core.TailEphemeral())
             for record in emitted.OrderBy(record -> record.Ordinal) {
                 Assert.True(typed.Reader.TryRead(out let received))
                 Assert.Same(record, received)
@@ -171,6 +195,12 @@ public class EventSubscriptionTests {
         Assert.Equal[RecordedSessionEvent]([]RecordedSessionEvent{childWarning, rootWarning}, typedWithChildren.Snapshot)
         Assert.Same(liveRoot, Assert.Single(ReadAvailable(typed.Reader)))
         Assert.Equal[RecordedSessionEvent]([]RecordedSessionEvent{liveChild, liveRoot}, ReadAvailable(typedWithChildren.Reader))
+        primary.Dispose()
+        using let replaced = core.SubscribeHandler("subagent.started", EventHandlerTarget.Host)
+        using let overridden = core.SubscribeHandler("subagent.started", EventHandlerTarget.Host, false)
+        Assert.Equal("event-handler-5", replaced.Handle)
+        Assert.True(replaced.IncludeSubAgents)
+        Assert.False(overridden.IncludeSubAgents)
     }
 
     @Fact
@@ -181,12 +211,29 @@ public class EventSubscriptionTests {
     }
 
     @Fact
+    public async func GoldenCaptureKeepsAllLiveEventsPastTheBroadcastCapacity() Task {
+        using let core = CreateCore()
+        let prior = await EmitAsync(core)
+        let _ = await EmitAsync(core, true)
+        let (snapshot, feed) = core.SubscribeForGoldenTest()
+        using let lifetime = feed
+        let expected = List[string]{prior.Id}
+        let actual = await EventOrderGolden.CaptureAsync[RecordedSessionEvent](snapshot, feed.Reader, async () -> {
+            for _ in 0 ... 1_025 { expected.Add((await EmitAsync(core, true)).Id) }
+            await core.DrainAsync().WaitAsync(timeout)
+        }, record -> JsonSerializer.SerializeToElement(record.Snapshot(), SessionEventsJsonContext.Default.SessionEventEnvelope))
+
+        Assert.Equal[string](expected, actual.Select(item -> item.GetProperty("id").GetString()!!))
+    }
+
+    @Fact
     public async func RecordedSessionMatchesEventOrderGolden() Task {
         let clock = ManualTimeProvider()
         using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
         let _ = await EmitAsync(core)
-        using let typed = core.SubscribeTyped()
-        let actual = await EventOrderGolden.CaptureAsync[RecordedSessionEvent](typed.Snapshot, typed.Reader, async () -> {
+        let (snapshot, feed) = core.SubscribeForGoldenTest()
+        using let lifetime = feed
+        let actual = await EventOrderGolden.CaptureAsync[RecordedSessionEvent](snapshot, feed.Reader, async () -> {
             using let cancellation = SessionTurnCancellation()
             let driver = TurnLoopDriver(core, cancellation)
             let model = ScriptedModelClient(clock, []ModelScript{
@@ -208,8 +255,9 @@ public class EventSubscriptionTests {
     @Fact
     public async func LifecycleIdleMatchesEventOrderGolden() Task {
         using let core = CreateCore()
-        using let typed = core.SubscribeTyped()
-        let actual = await EventOrderGolden.CaptureAsync[RecordedSessionEvent](typed.Snapshot, typed.Reader, async () -> {
+        let (snapshot, feed) = core.SubscribeForGoldenTest()
+        using let lifetime = feed
+        let actual = await EventOrderGolden.CaptureAsync[RecordedSessionEvent](snapshot, feed.Reader, async () -> {
             let _ = await core.EmitAssistantIdleAsync(false, CancellationToken.None)
             let _ = await core.EmitSessionIdleAsync(false, "interactive", CancellationToken.None)
             await core.DrainAsync().WaitAsync(timeout)

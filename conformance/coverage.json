@@ -1,8 +1,8 @@
 {
   "01-U027@P03": [
     "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.SlowSinkDoesNotConsumeTheHandoffBudget",
-    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WriterUnavailableAtDeadlineFailsClosedWithoutSkipping",
-    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WithdrawalUsesTheDeadlineEvenBeforeTheWorkerCanRecheck"
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WithdrawalUsesTheDeadlineEvenBeforeTheWorkerCanRecheck",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WriterUnavailableAtDeadlineFailsClosedWithoutSkipping"
   ],
   "02-U041": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsStayOutOfLogsEventsAndSettings",

@@ -30,7 +30,7 @@ public class SessionHostTests {
         CheckDomain(routes, SessionHostEffectDomain.Lifecycle,
             "exit_plan_mode has_active_background_work managed_plugin_admission managed_plugin_retry permission_request_handler prepare_native_shutdown redeem_permission_recommendation schedule_resolve_command session_management_create session_management_close start_subagent")
         CheckDomain(routes, SessionHostEffectDomain.SessionFs,
-            "history_list_rewind_points history_preview_rewind history_rewind session_fs_call workspace_session_diff")
+            "history_list_rewind_points history_preview_rewind history_rewind session_fs_call session_directory_diff")
         CheckDomain(routes, SessionHostEffectDomain.Mcp,
             "mcp_elicitation mcp_reconcile_in_memory_bridges mcp_sampling oauth_authorization_url oauth_flow_status oauth_store_read oauth_store_write")
         CheckDomain(routes, SessionHostEffectDomain.Model, "agent_set_prompt model_list_refresh system_prompt_section_transform")

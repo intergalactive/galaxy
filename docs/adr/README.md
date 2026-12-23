@@ -108,6 +108,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0088](0088-reasoning-effort-and-adaptive-thinking.md) | Reasoning effort and adaptive thinking | Accepted | 2026-12-22 |
 | [0089](0089-shared-provider-transport.md) | Shared provider transport primitives | Accepted | 2026-12-22 |
 | [0092](0092-tool-vocabulary-and-component-boundaries.md) | Tool vocabulary and component boundaries | Accepted | 2026-12-22 |
+| [0097](0097-session-directory-and-loopback-tcp.md) | Session directory terminology and loopback-only plain TCP | Accepted | 2026-12-22 |
 | [0098](0098-live-session-state-and-lifecycle.md) | Live session state and lifecycle | Accepted | 2026-12-22 |
 
 ## Template

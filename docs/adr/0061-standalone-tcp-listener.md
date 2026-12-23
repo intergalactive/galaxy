@@ -3,6 +3,10 @@
 - **Status:** Accepted
 - **Date:** 2026-12-20
 
+**Policy update (2026-12-22):** [ADR-0097](0097-session-directory-and-loopback-tcp.md)
+supersedes non-loopback TCP admission below. A connection token no longer
+permits a non-loopback bind.
+
 ## Context
 
 The standalone executable serves the same engine over stdio and TCP. It

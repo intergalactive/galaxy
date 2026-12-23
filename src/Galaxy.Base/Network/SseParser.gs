@@ -1,5 +1,6 @@
 package Galaxy.Base.Network
 
+import Galaxy.Base.Strings
 import System
 import System.Collections.Generic
 import System.IO
@@ -13,7 +14,7 @@ public data class SseEvent(Kind SseEventKind, Name string?, Data string)
 public data class SseCompletion(Reason SseEnd, DoneSeen bool, CloseNotify SseCloseNotify)
 public enum SseLimit { Line, Event }
 public sealed class SseLimitException(limit SseLimit, completedFrames IReadOnlyList[SseEvent])
-    : IOException(if limit == SseLimit.Line { "SSE line byte limit exceeded." } else { "SSE event byte limit exceeded." }) {
+    : IOException(InterfaceStrings.Format(if limit == SseLimit.Line { StringKeys.S06_090 } else { StringKeys.S06_091 })) {
     public let Limit SseLimit = limit
     public let CompletedFrames IReadOnlyList[SseEvent] = completedFrames
 }
@@ -41,7 +42,9 @@ public sealed class SseParser : IDisposable {
 
     public prop IsStopped bool -> stopped
 
-    public init(maxLineBytes int32 = DefaultLineBytes, maxEventBytes int32 = DefaultEventBytes) {
+    public convenience init() { init(DefaultLineBytes, DefaultEventBytes) }
+
+    internal init(maxLineBytes int32, maxEventBytes int32) {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxLineBytes)
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxEventBytes)
         this.maxLineBytes = maxLineBytes
@@ -81,6 +84,8 @@ public sealed class SseParser : IDisposable {
 
     public func EndInput() SseEvent? {
         if stopped || line.Length == 0 { return nil }
+        // A line at the limit is valid only if a line ending follows, possibly in the next chunk.
+        if line.Length == maxLineBytes { FailLimit(SseLimit.Line) }
         let text = Encoding.UTF8.GetString(line.GetBuffer(), 0, int32(line.Length))
         let tail = if first && text.StartsWith("\ufeff", StringComparison.Ordinal) { text.Substring(1) } else { text }
         let events = List[SseEvent]()

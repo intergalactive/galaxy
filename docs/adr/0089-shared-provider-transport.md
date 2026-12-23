@@ -19,10 +19,12 @@ without duplicating HTTP behavior.
   enough semantic evidence to finalize and pass that evidence to the parser.
   Speculate about unframed JSON only outside a pending SSE event; a blank
   line must still dispatch that event even after an unknown field.
-- Limit each UTF-8 SSE line to 1 MiB and each accumulated event payload to
-  4 MiB including join newlines. The event limit also bounds multiline
-  unframed diagnostics. These parser limits are separate from the HTTP
-  response-wide limit and report line versus event overflow. A terminal
+- Use fixed limits: 1 MiB per UTF-8 SSE line before its line ending and
+  4 MiB per accumulated event payload including join newlines. An
+  unterminated line at the limit also fails. The event limit also bounds
+  multiline unframed diagnostics. These parser limits are separate from the
+  HTTP response-wide limit. Report either failure as an incomplete stream
+  with its own reason (S06-090 for lines, S06-091 for events). A terminal
   limit failure carries completed frames from the same chunk for delivery
   before the failure, unless the caller cancels during delivery. See
   [#323](https://github.com/intergalactive/galaxy/issues/323).

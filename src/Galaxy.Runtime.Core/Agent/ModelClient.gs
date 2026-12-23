@@ -48,7 +48,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         } catch (error ProviderHttpConfigurationException) {
             return Failure(context, TransportFailure.Classify(error.Message, configuration: true))
         } catch (error SseLimitException) {
-            return Failure(context, TransportFailure.Classify(error.Message, configuration: true))
+            return ModelAttemptResult(AttemptOutcome.NonRetryableError("incomplete_stream", error.Message), context.Continuation)
         } catch (error HttpRequestException) {
             return NetworkFailure(context, error, "Provider HTTP request failed.")
         } catch (error IOException) {

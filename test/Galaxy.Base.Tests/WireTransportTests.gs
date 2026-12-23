@@ -62,6 +62,45 @@ public class WireTransportTests {
         Assert.Equal("é\né", Assert.Single(result).Data)
     }
 
+    @Theory
+    @InlineData("\n\n")
+    @InlineData("\r\n\r\n")
+    @InlineData("")
+    @InlineData("x\n\n")
+    public func DefaultLineLimitRequiresATerminatorAtExactlyOneMiB(suffix string) {
+        using let parser = SseParser()
+        let payload = String('é', (1_048_576 - 6) / 2)
+        Assert.Empty(parser.Push(Encoding.UTF8.GetBytes("data: " + payload)))
+        if suffix == "" {
+            let failure = Assert.Throws[SseLimitException](() -> { let _ = parser.EndInput() })
+            Assert.Equal(SseLimit.Line, failure.Limit)
+        } else if suffix == "x\n\n" {
+            let failure = Assert.Throws[SseLimitException](() -> { let _ = parser.Push(Encoding.UTF8.GetBytes(suffix)) })
+            Assert.Equal(SseLimit.Line, failure.Limit)
+        } else {
+            let result = parser.Push(Encoding.UTF8.GetBytes(suffix))
+            Assert.Equal(payload, Assert.Single(result).Data)
+        }
+    }
+
+    @Theory
+    @InlineData(0)
+    @InlineData(1)
+    public func DefaultEventLimitIncludesJoinNewlines(extraBytes int32) {
+        using let parser = SseParser()
+        let payload = String('a', 1_048_576 - 6)
+        let line = Encoding.UTF8.GetBytes("data: " + payload + "\n")
+        for i in 0 ... 4 { Assert.Empty(parser.Push(line)) }
+        let tail = Encoding.UTF8.GetBytes("data: " + String('b', 20 + extraBytes) + "\n\n")
+        if extraBytes == 0 {
+            let result = parser.Push(tail)
+            Assert.Equal(4_194_304, Encoding.UTF8.GetByteCount(Assert.Single(result).Data))
+        } else {
+            let failure = Assert.Throws[SseLimitException](() -> { let _ = parser.Push(tail) })
+            Assert.Equal(SseLimit.Event, failure.Limit)
+        }
+    }
+
     @Fact
     public func PendingSseFrameKeepsItsDispatchBoundary() {
         using let parser = SseParser()

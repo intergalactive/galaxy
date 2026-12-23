@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from report_scheduled_failure import nightly_plan
+from report_scheduled_failure import nightly_plan, publish_write
 
 
 MAIN = "refs/heads/main"
@@ -34,11 +34,16 @@ def trx_upload(conclusion):
     return {"name": "Upload TRX and test hang diagnostics", "status": "completed", "conclusion": conclusion}
 
 
-def trx_archive(xml):
+def artifact_zip(files):
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as archive:
-        archive.writestr("results.trx", xml)
+        for name, content in files.items():
+            archive.writestr(name, content)
     return data.getvalue()
+
+
+def trx_archive(xml):
+    return artifact_zip({"results.trx": xml})
 
 
 class ProductNightlyTests(unittest.TestCase):
@@ -61,8 +66,9 @@ class ProductNightlyTests(unittest.TestCase):
             parts = path.split("/")
             jobs = self.jobs[(int(parts[2]), int(parts[4]))]
             return json.dumps([{"jobs": jobs}])
-        if path.startswith("actions/runs/50/artifacts?"):
-            return json.dumps([{"artifacts": [{"id": 13, "expired": False}] if self.trx is not None else []}])
+        if path.startswith("actions/runs/") and "/artifacts?" in path:
+            has_fixture = path.startswith("actions/runs/50/artifacts?name=trx-linux-x64&") and self.trx is not None
+            return json.dumps([{"artifacts": [{"id": 13, "expired": False}] if has_fixture else []}])
         if path == "actions/artifacts/13/zip":
             self.assertTrue(kwargs["binary"])
             return self.trx
@@ -118,6 +124,7 @@ class ProductNightlyTests(unittest.TestCase):
     def test_step_fallback_dedupes_changed_errors_and_ignores_aggregates(self):
         self.open_issue()
         self.logs[1] = "##[error]Unrelated wording in the same step"
+        self.logs[3] = "No artifacts found for workflow run 51."
         self.move(51, [
             job("linux-x64 (native)", "failure", steps=[trx_upload("failure")]),
             job("gate", "failure", job_id=2),
@@ -184,6 +191,38 @@ class ProductNightlyTests(unittest.TestCase):
         self.issues = [{"number": 12, "state": "open", "body": original[1]["body"], "user": BOT, "labels": []}]
         self.assertEqual([], self.plan())
 
+    def test_stale_replay_records_the_failure_and_closes_the_created_issue(self):
+        self.move(50, [], attempt=2)
+        self.jobs[(52, 1)] = [job("linux-x64 (native)", "skipped"), job("win-x64 (native)", "success")]
+        self.history = [run(52), run(50)]
+        self.assertNotIn("_close_on_create", self.plan()[0][1])
+        self.jobs[(51, 1)] = [job("linux-x64 (native)", "success", job_id=511)]
+        self.history = [run(52), run(51), run(50)]
+        [(path, payload)] = self.plan()
+        self.assertIn("galaxy-nightly-bad:50:1", payload["body"])
+        self.assertIn("Recovered in [run 51]", payload["body"])
+        with patch("report_scheduled_failure.gh", side_effect=['{"number": 12}', ""]) as api:
+            publish_write("example/galaxy", path, payload)
+        create, close = api.call_args_list
+        self.assertEqual(("example/galaxy", "issues"), create.args)
+        self.assertNotIn("_close_on_create", create.kwargs["payload"])
+        self.assertEqual(("example/galaxy", "issues/12"), close.args)
+        self.assertEqual("PATCH", close.kwargs["method"])
+        self.assertEqual("closed", close.kwargs["payload"]["state"])
+
+    def test_stale_replay_requires_two_consecutive_greens_to_close_an_existing_flaky_issue(self):
+        self.open_issue(flaky=True)
+        self.move(50, [], attempt=2)
+        self.history = [run(53), run(52), run(51), run(50)]
+        self.jobs[(51, 1)] = [job("linux-x64 (native)", "success")]
+        self.jobs[(52, 1)] = [job("linux-x64 (native)", "cancelled")]
+        self.jobs[(53, 1)] = [job("linux-x64 (native)", "success")]
+        self.assertEqual([], self.plan())
+        self.jobs[(52, 1)] = [job("linux-x64 (native)", "success")]
+        self.assertEqual([("issues/12", {"state": "closed", "state_reason": "completed"})], self.plan())
+        self.comments = [{"body": "<!-- galaxy-nightly-bad:53:1 -->", "user": BOT}]
+        self.assertEqual([], self.plan())
+
     def test_history_outage_still_files_p0_but_defers_flaky_closure(self):
         self.open_issue(flaky=True)
         self.move(53, [job("linux-x64 (native)", "success"), job("win-x64 (native)", "failure", job_id=2)])
@@ -239,15 +278,35 @@ class ProductNightlyTests(unittest.TestCase):
         self.logs[1] = '2026-12-23T06:35:12Z   Failed Galaxy.Tests.Suite.Case(row: "a b") [120 ms]'
         self.assertEqual(["issues/12/comments"], [path for path, _ in self.plan()])
 
-    def test_coverage_failure_is_independent_when_failed_rid_uploaded_trx(self):
-        for conclusion, expected in [("success", 2), (None, 2), ("skipped", 1), ("failure", 1)]:
-            with self.subTest(upload=conclusion):
-                self.jobs[(50, 1)] = [
-                    job("linux-x64 (native)", "failure", step="Publish",
-                        steps=[trx_upload(conclusion)] if conclusion else []),
-                    job("OS coverage", "failure", job_id=2, step="Verify every OS-gated test executed on at least one leg"),
-                ]
-                writes = self.plan()
-                self.assertEqual(expected, len(writes))
-                if expected == 2:
-                    self.assertIn("OS coverage failed", writes[-1][1]["title"])
+    def test_custom_display_collisions_across_trx_files_do_not_merge_methods(self):
+        def artifact(display):
+            return artifact_zip({f"{suite}.trx": f"""<TestRun><Results>
+                <UnitTestResult testId="case-1" testName="{display}" outcome="Failed" />
+                </Results><TestDefinitions><UnitTest id="case-1">
+                <TestMethod className="Galaxy.Tests.{suite}" name="Case" />
+                </UnitTest></TestDefinitions></TestRun>""" for suite in ("First", "Second")})
+
+        self.trx = artifact("Shared display")
+        original = [payload["body"] for _, payload in self.plan()]
+        self.assertEqual(2, len({body.partition("\n")[0] for body in original}))
+        self.assertTrue(any("Galaxy.Tests.First.Case" in body for body in original))
+        self.assertTrue(any("Galaxy.Tests.Second.Case" in body for body in original))
+        self.trx = artifact("Renamed display")
+        self.assertEqual({body.partition("\n")[0] for body in original},
+                         {payload["body"].partition("\n")[0] for _, payload in self.plan()})
+
+    def test_coverage_requires_missing_trx_and_a_missing_input_failure(self):
+        self.jobs[(50, 1)] = [
+            job("linux-x64 (native)", "failure", steps=[trx_upload("success")]),
+            job("OS coverage", "failure", job_id=2, step="Verify every OS-gated test executed on at least one leg"),
+        ]
+        self.trx = artifact_zip({"Galaxy.Tests-Sequence_abcd.xml": "<TestSequence />"})
+        self.logs[2] = "2026-12-23T06:35:12Z   [ERROR] No .trx files were found."
+        self.assertEqual(["Product CI nightly: linux-x64 failed"], [payload["title"] for _, payload in self.plan()])
+
+        self.logs[2] += "\n[ERROR] Failed to parse TRX file 'other.trx': malformed content"
+        self.assertIn("OS coverage failed", self.plan()[-1][1]["title"])
+
+        self.trx = trx_archive("<TestRun />")
+        self.logs[2] = "[ERROR] No .trx files were found."
+        self.assertIn("OS coverage failed", self.plan()[-1][1]["title"])

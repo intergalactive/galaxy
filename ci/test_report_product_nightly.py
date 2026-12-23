@@ -173,6 +173,40 @@ class ProductNightlyTests(unittest.TestCase):
         self.comments = [{"body": "<!-- galaxy-nightly-bad:52:1 -->", "user": BOT}]
         self.assertEqual([], self.plan())
 
+    def test_historical_green_cannot_close_past_a_newer_unreported_red(self):
+        self.open_issue()
+        nested_rid = "Build and test linux-x64 / linux-x64 (native)"
+        self.jobs[(51, 1)] = []
+        self.move(51, [job(nested_rid, "success")], attempt=2)
+        self.history = [run(52, attempt=2, conclusion="failure"), run(51), run(50)]
+        self.jobs[(52, 1)] = [job(nested_rid, "failure")]
+        self.jobs[(52, 2)] = []
+        self.assertEqual([], self.plan())
+
+        self.issues[0]["labels"] = [{"name": "flaky"}]
+        self.move(53, [job(nested_rid, "success")])
+        self.assertEqual([], self.plan())
+        self.history.insert(0, run(53))
+        self.move(54, [job(nested_rid, "success")])
+        self.assertEqual(("issues/12", {"state": "closed", "state_reason": "completed"}), self.plan()[-1])
+
+    def test_reporter_only_retry_finishes_close_with_original_clean_marker(self):
+        self.open_issue(flaky=True)
+        self.history = [run(51)]
+        self.jobs[(51, 1)] = [job("linux-x64 (native)", "success")]
+        self.move(52, [job("linux-x64 (native)", "success")])
+        [(path, clean), close] = self.plan()
+        self.assertEqual("issues/12/comments", path)
+        self.assertIn("<!-- galaxy-nightly-clean:52:1 -->", clean["body"])
+        self.move(52, [], attempt=2)
+        self.comments = [{"body": "<!-- galaxy-nightly-clean:52:2 -->", "user": BOT}]
+        self.assertEqual([], self.plan())
+        self.comments = [{**clean, "user": BOT}]
+        self.assertEqual([close], self.plan())
+        self.history.insert(0, run(53, conclusion="failure"))
+        self.jobs[(53, 1)] = [job("linux-x64 (native)", "failure")]
+        self.assertEqual([], self.plan())
+
     def test_untrusted_event_cannot_write(self):
         self.assertEqual([], self.plan("refs/heads/feature"))
         self.current["event"] = "pull_request"
@@ -345,7 +379,7 @@ class ProductNightlyTests(unittest.TestCase):
     def test_coverage_requires_missing_trx_and_a_missing_input_failure(self):
         self.jobs[(50, 1)] = [
             job("linux-x64 (native)", "failure", steps=[trx_upload("success")]),
-            job("OS coverage", "failure", job_id=2, step="Verify every OS-gated test executed on at least one leg"),
+            job("OS coverage", "failure", job_id=2, step="Verify OS-gated tests for the selected families"),
         ]
         self.trx = artifact_zip({"Galaxy.Tests-Sequence_abcd.xml": "<TestSequence />"})
         self.logs[2] = "2026-12-23T06:35:12Z   [ERROR] No .trx files were found."

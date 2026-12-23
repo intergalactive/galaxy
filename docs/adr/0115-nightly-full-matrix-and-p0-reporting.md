@@ -32,9 +32,11 @@ full-matrix check and a clear signal for failures outside the PR matrix.
   after the latest observed failure, record the old failure and the verifying
   run attempt without leaving a P0 open.
 - Close an issue only after that leg completes successfully in a newer
-  nightly or equivalent dispatch. For `flaky` issues, require two
-  consecutive clean runs after the last failure. Missing, skipped and
-  cancelled legs do not count as clean.
+  nightly or equivalent dispatch after the latest failure observed in
+  Actions. For `flaky` issues, require two consecutive clean runs after the
+  last failure. Missing, skipped and cancelled legs do not count as clean.
+  A reporter-only retry can finish a close backed by the original attempt's
+  recorded clean marker without counting another run.
 - `P0` takes precedence over all other work. The owner enforces stop-the-line.
   The nightly does not change required statuses, automatically block merges or
   revert commits. Other scheduled reporters retain the

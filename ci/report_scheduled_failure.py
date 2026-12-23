@@ -163,7 +163,7 @@ def collect(repo, run_id, ref):
 
 
 PRODUCT_PREFIX = "Full product CI / "
-RID_JOB = re.compile(r"([\w-]+-(?:x64|arm64)) \((?:native|cross-build-only)\)")
+RID_JOB = re.compile(r"(?:Build and test [\w-]+ / )?([\w-]+-(?:x64|arm64)) \((?:native|cross-build-only)\)")
 NIGHTLY_ISSUE = re.compile(r"<!-- galaxy-nightly:(\d+):([a-f0-9]{64}):([a-f0-9]{64}) -->")
 NIGHTLY_EVENT = re.compile(r"<!-- galaxy-nightly-(bad|clean):(\d+):(\d+) -->")
 CONSOLE_ALIAS = re.compile(r"<!-- galaxy-nightly-console:([a-f0-9]{64}) -->")
@@ -262,7 +262,8 @@ def missing_coverage_inputs(job, log):
     step = failed_step(job).get("name")
     if step == "Download all TRX artifacts":
         return "no artifacts found for workflow run" in log.lower()
-    if step == "Verify every OS-gated test executed on at least one leg":
+    if step in {"Verify every OS-gated test executed on at least one leg",
+                "Verify OS-gated tests for the selected families"}:
         errors = re.findall(r"\[ERROR\]\s*(.+)", ANSI.sub("", log))
         return bool(errors) and all(error.strip() in {
             "No .trx files were found.", "Input path does not exist: 'trx-results'.",
@@ -305,9 +306,9 @@ def last_executions(repo, run, jobs, legs, conclusions=None):
     return executions
 
 
-def nightly_evidence(repo, run, need_green, needs_previous):
+def nightly_evidence(repo, run, need_green, flaky_legs):
     previous, previous_jobs, last_green = None, {}, {}
-    if need_green or needs_previous:
+    if need_green or flaky_legs:
         try:
             for candidate in nightly_history(repo, run):
                 complete = candidate["status"] == "completed"
@@ -317,7 +318,11 @@ def nightly_evidence(repo, run, need_green, needs_previous):
                         if complete and (missing or (previous is None and clean_candidate)) else {})
                 if previous is None:
                     # The consecutive-clean rule uses only the actual latest attempt.
-                    previous, previous_jobs = candidate, jobs if clean_candidate else {}
+                    previous = candidate
+                    if clean_candidate:
+                        green = {leg for leg in flaky_legs if completed_green(jobs.get(leg))}
+                        red = last_executions(repo, candidate, jobs, green, conclusions=RED)
+                        previous_jobs = {leg: jobs[leg] for leg in green - red.keys()}
                 if complete and missing:
                     for leg, job in last_executions(repo, candidate, jobs, missing).items():
                         if completed_green(job):
@@ -330,16 +335,18 @@ def nightly_evidence(repo, run, need_green, needs_previous):
     return previous, previous_jobs, last_green, False
 
 
-def newer_recoveries(repo, run, legs, flaky_legs):
+def newer_evidence(repo, run, source_jobs, legs, flaky_legs, closing):
     single, double, next_greens = {}, {}, {}
     pending = set(legs)
+    eligible = set(closing)
     try:
         for candidate in nightly_history(repo, run, newer=True):
             jobs = (attempt_jobs(repo, candidate, candidate["run_attempt"])
                     if candidate["status"] in {"completed", "in_progress"} else {})
             # A red attempt rules out recovery in that run or any older run.
-            observed_red = last_executions(repo, candidate, jobs, pending, conclusions=RED)
+            observed_red = last_executions(repo, candidate, jobs, pending | eligible, conclusions=RED)
             pending -= observed_red.keys()
+            eligible -= observed_red.keys()
             greens = ({leg: (candidate, jobs[leg]) for leg in pending if completed_green(jobs.get(leg))}
                       if candidate["status"] == "completed" and candidate["conclusion"] != "cancelled" else {})
             for leg, evidence in greens.items():
@@ -347,12 +354,15 @@ def newer_recoveries(repo, run, legs, flaky_legs):
                 if leg in next_greens:
                     double.setdefault(leg, (candidate["run_number"], *next_greens[leg]))
             pending -= (single.keys() - flaky_legs) | double.keys()
-            if not pending:
+            if not pending and not eligible:
                 break
             next_greens = greens
+        # A rerun of the failing run is not recovery in a newer run.
+        eligible -= last_executions(repo, run, source_jobs, eligible, conclusions=RED).keys()
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
         print(f"Could not check newer product nightly recovery: {exc}", file=sys.stderr)
-    return single, double
+        eligible.clear()
+    return single, double, eligible
 
 
 def issue_event(kind, run):
@@ -405,7 +415,7 @@ def nightly_plan(repo, run, ref):
     run_number, attempt = run["run_number"], run["run_attempt"]
     sha, url = run["head_sha"], run["html_url"]
     base = url.partition("/actions/runs/")[0]
-    current_jobs = jobs = attempt_jobs(repo, run, attempt)
+    jobs = attempt_jobs(repo, run, attempt)
     # A reporter-only replay retries writes for the original product attempt.
     # Keep its failure identity without treating old greens as new evidence.
     while not jobs and attempt > 1:
@@ -454,18 +464,28 @@ def nightly_plan(repo, run, ref):
             failures.setdefault(key, (leg, job, kind, display, alias_key, job_error(job, log)[0]))
 
     need_green = {failure[0] for key, failure in failures.items() if key not in issues}
-    green_legs = {nightly_key(workflow, leg, "leg", ""): leg for leg, job in current_jobs.items()
+    green_legs = {nightly_key(workflow, leg, "leg", ""): leg for leg, job in jobs.items()
                   if completed_green(job)}
-    recovery = [(issue, green_legs[leg]) for (leg, _), issue in issues.items()
-                if issue["state"] == "open" and leg in green_legs]
-    flaky_issues = {issue["number"] for issue, _ in recovery
-                    if any(label["name"] == "flaky" for label in issue["labels"])}
+    recovery = []
+    for (leg_key, _), issue in issues.items():
+        if issue["state"] != "open" or leg_key not in green_legs:
+            continue
+        events = nightly_events(repo, issue)
+        recorded = ("clean", run_number, attempt) in events
+        last_bad = max((n for kind, n, _ in events if kind == "bad"), default=run_number)
+        # A reporter-only replay can finish a write, not contribute fresh recovery.
+        if last_bad < run_number and (recorded or not replay):
+            recovery.append((issue, green_legs[leg_key], last_bad, recorded))
+    flaky_legs = {leg for issue, leg, _, recorded in recovery if not recorded and issue_is_flaky(issue)}
     previous, previous_jobs, last_green, history_unavailable = nightly_evidence(
-        repo, run, need_green, bool(flaky_issues))
-    single, double = {}, {}
-    if failures:
-        flaky_legs = {failure[0] for key, failure in failures.items() if issue_is_flaky(issues.get(key))}
-        single, double = newer_recoveries(repo, run, {failure[0] for failure in failures.values()}, flaky_legs)
+        repo, run, need_green, flaky_legs)
+    single, double, eligible = {}, {}, set()
+    if failures or recovery:
+        flaky_failures = {failure[0] for key, failure in failures.items() if issue_is_flaky(issues.get(key))}
+        single, double, eligible = newer_evidence(
+            repo, product_run, jobs, {failure[0] for failure in failures.values()}, flaky_failures,
+            {leg for _, leg, _, _ in recovery},
+        )
 
     writes = []
     for key, (leg, job, kind, display, alias_key, error) in failures.items():
@@ -523,18 +543,16 @@ def nightly_plan(repo, run, ref):
                 **({"_close_on_create": True} if recovered else {}),
             }))
 
-    for issue, leg in recovery:
-        events = nightly_events(repo, issue)
-        last_bad = max((n for kind, n, _ in events if kind == "bad"), default=run_number)
-        if last_bad >= run_number:
+    for issue, leg, last_bad, recorded in recovery:
+        if leg not in eligible:
             continue
-        if issue["number"] in flaky_issues and not (
+        if not recorded and issue_is_flaky(issue) and not (
             previous and previous["run_number"] > last_bad and completed_green(previous_jobs.get(leg))
         ):
             continue
         number = issue["number"]
-        if ("clean", run_number, attempt) not in events:
-            writes.append((f"issues/{number}/comments", clean_comment(run, leg, current_jobs[leg])))
+        if not recorded:
+            writes.append((f"issues/{number}/comments", clean_comment(product_run, leg, jobs[leg])))
         writes.append((f"issues/{number}", {"state": "closed", "state_reason": "completed"}))
     return f"Product nightly: {len(failures)} failure fingerprint(s); {len(writes)} issue update(s).", writes
 

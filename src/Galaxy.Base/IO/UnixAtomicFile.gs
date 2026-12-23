@@ -334,19 +334,15 @@ internal shared class UnixAtomicFile {
             let darwin = OperatingSystem.IsMacOS()
             let write = access == FileAccess.Write
             let flags = (if darwin { DarwinBaselineFlags & ~0x100 } else { LinuxBaselineFlags }) | (if write { 1 } else { 0 })
-            var create = write
             var fd int32
             for {
-                // Exclusive creation never opens an existing FIFO; the PAL handles the native variadic ABI.
-                fd = if create { int32(CreateFile(input, WriteOnly | Create | Exclusive | UnixFilePermissions.OpenCloseOnExec, 0x1B6)) }
+                fd = if write && overwrite { OpenWorkspaceForOverwrite(input, flags, darwin) }
+                     // Exclusive creation never opens an existing FIFO; the PAL handles the native variadic ABI.
+                     else if write { int32(CreateFile(input, WriteOnly | Create | Exclusive | UnixFilePermissions.OpenCloseOnExec, 0x1B6)) }
                      else if darwin { DarwinOpen(input, flags) } else { LinuxOpen(input, flags) }
                 if fd >= 0 { break }
                 let errno = Marshal.GetLastPInvokeError()
                 if errno == 4 { continue }
-                if create && overwrite && errno == 17 {
-                    create = false
-                    continue
-                }
                 if errno == 2 { throw FileNotFoundException("Workspace file not found.", path) }
                 if errno == 20 { throw DirectoryNotFoundException(path) }
                 if errno is 6 or 21 { throw NonRegularWorkspaceFile(path) }
@@ -363,6 +359,16 @@ internal shared class UnixAtomicFile {
                 rethrow
             }
         } finally { Marshal.FreeCoTaskMem(input) }
+    }
+
+    private func OpenWorkspaceForOverwrite(path nint, flags int32, darwin bool) int32 {
+        let mode = 0x1B6 // 0666, filtered by umask.
+        if !darwin { return LinuxOpenWithMode(path, flags | 0x40, mode) } // O_CREAT
+        let createFlags = flags | 0x200 // O_CREAT
+        if RuntimeInformation.ProcessArchitecture == Architecture.Arm64 {
+            return DarwinOpenWithStackMode(path, createFlags, 0, 0, 0, 0, 0, 0, mode)
+        }
+        return DarwinOpenWithMode(path, createFlags, mode)
     }
 
     private func NonRegularWorkspaceFile(path string) IOException ->
@@ -409,8 +415,15 @@ internal shared class UnixAtomicFile {
     private func CreateFile(path nint, flags int32, mode int32) nint;
     @DllImport("libc", EntryPoint: "open", SetLastError: true)
     private func LinuxOpen(path nint, flags int32) int32;
+    @DllImport("libc", EntryPoint: "open", SetLastError: true)
+    private func LinuxOpenWithMode(path nint, flags int32, mode int32) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "open", SetLastError: true)
     private func DarwinOpen(path nint, flags int32) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "open", SetLastError: true)
+    private func DarwinOpenWithMode(path nint, flags int32, mode int32) int32;
+    // Darwin arm64 passes variadic arguments on the stack, after the eight integer argument registers.
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "open", SetLastError: true)
+    private func DarwinOpenWithStackMode(path nint, flags int32, x2 nint, x3 nint, x4 nint, x5 nint, x6 nint, x7 nint, mode int32) int32;
     @DllImport("libc", EntryPoint: "openat", SetLastError: true)
     private func LinuxOpenAt(dir SafeFileHandle, path nint, flags int32) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "openat", SetLastError: true)

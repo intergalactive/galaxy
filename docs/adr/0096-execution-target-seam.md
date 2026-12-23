@@ -51,15 +51,18 @@ policies need a single integration point that does not change callers.
   Directory moves require an absent destination. Unix no-replace moves are
   atomic and fail if the filesystem does not support them. Unix workspace
   streams open without waiting for a peer and must refer to a regular file
-  before a read or truncation can occur.
+  before a read or truncation can occur. Overwriting through a symbolic link
+  still creates a missing referent. Paths containing NUL are rejected before
+  filesystem access.
   The caller must pass its write gate before mutation. The probe returns
   an opaque fingerprint; it is not authorization or an atomic-write
   precondition. Container workspace spills and their cleanup must use
   target operations, not a local fallback.
 - An IL architecture test rejects direct process and filesystem access
   from runtime assemblies, including delegates, and pins the exceptions
-  to their existing adapters. Private persistence and logs are not
-  workspace accesses. Standalone `-C`, host settings bootstrap, and Linux
+  to their existing adapters. Private persistence, including the
+  [session directory](0097-session-directory-and-loopback-tcp.md), and
+  logs are not workspace accesses. Standalone `-C`, host settings bootstrap, and Linux
   containment's fixed `/proc` reads are explicit, narrow exceptions.
   Host trust bundle reads use the local file adapter during bootstrap.
 

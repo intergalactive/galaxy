@@ -58,8 +58,10 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles {
 
     public func RenameAsync(source string, destination string, overwrite bool, token CancellationToken) ValueTask {
         token.ThrowIfCancellationRequested()
-        let from = ResolveEntry(source, token, mutating: true)
-        let to = ResolveEntry(destination, token, mutating: true)
+        let absoluteSource = Absolute(source)
+        let absoluteDestination = Absolute(destination)
+        let from = ResolveAbsoluteEntry(absoluteSource, token, mutating: true)
+        let to = ResolveAbsoluteEntry(absoluteDestination, token, mutating: true)
         let directory = IsDirectory(File.GetAttributes(from))
         if !OperatingSystem.IsWindows() && (directory || !overwrite) { UnixAtomicFile.RenameWorkspaceEntry(from, to) }
         else if directory { Directory.Move(from, to) }
@@ -172,8 +174,10 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles {
         for var i = components.Length - 1; i >= 0; i-- { pending.Push(components[i]) }
     }
 
-    private func ResolveEntry(path string, token CancellationToken, mutating bool = false) string {
-        let absolute = Absolute(path)
+    private func ResolveEntry(path string, token CancellationToken, mutating bool = false) string ->
+        ResolveAbsoluteEntry(Absolute(path), token, mutating)
+
+    private func ResolveAbsoluteEntry(absolute string, token CancellationToken, mutating bool) string {
         var trimmed = absolute
         while Path.EndsInDirectorySeparator(trimmed) {
             let shorter = Path.TrimEndingDirectorySeparator(trimmed)
@@ -182,7 +186,7 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles {
         }
         let name = Path.GetFileName(trimmed)
         if mutating && (name is "." or "..") {
-            throw ArgumentException("A workspace mutation must name an entry.", nameof(path))
+            throw ArgumentException("A workspace mutation must name an entry.", "path")
         }
         if name is "." or ".." { return RealPath(absolute, token) }
         // Resolve parent navigation before .NET can collapse it lexically, without dereferencing the final entry.
@@ -197,6 +201,7 @@ internal sealed class LocalWorkspaceFiles : IWorkspaceFiles {
     }
 
     private func Absolute(path string) string {
+        if path.Contains('\0') { throw ArgumentException("A workspace path must not contain NUL.", nameof(path)) }
         if !Path.IsPathFullyQualified(path) { throw ArgumentException("Local execution requires an absolute path.", nameof(path)) }
         return path
     }

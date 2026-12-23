@@ -234,6 +234,33 @@ public class ExecutionTests {
         await check.WaitAsync(TimeSpan.FromSeconds(5))
     }
 
+    @Fact
+    public async func WorkspacePathsRejectNulInOpenAndBothRenameOperands() Task {
+        using let dir = TestTempDirectory("execution-nul")
+        let files = ExecutionRouter(HostScopeFixture.CreateRegistry(), ExecutionLaunchers()).Bind(ExecutionPlacement.Workspace).Files()
+        let token = CancellationToken.None
+        let source = dir.ChildPath("source")
+        let destination = dir.ChildPath("destination")
+        File.WriteAllText(source, "unchanged")
+        let _ = await Assert.ThrowsAsync[ArgumentException](() -> files.OpenWriteAsync(source + "\0suffix", true, token).AsTask())
+        let _ = await Assert.ThrowsAsync[ArgumentException](() -> files.RenameAsync(source + "\0suffix", destination, false, token).AsTask())
+        let _ = await Assert.ThrowsAsync[ArgumentException](() -> files.RenameAsync(source, destination + "\0suffix", false, token).AsTask())
+        Assert.Equal("unchanged", File.ReadAllText(source))
+        Assert.False(File.Exists(destination))
+    }
+
+    @OsFact(TestOs.Unix, "Creating symbolic links on Windows can require developer mode or elevated privileges.")
+    public async func WorkspaceOverwriteCreatesMissingLinkReferent() Task {
+        using let dir = TestTempDirectory("execution-dangling")
+        let files = ExecutionRouter(HostScopeFixture.CreateRegistry(), ExecutionLaunchers()).Bind(ExecutionPlacement.Workspace).Files()
+        let link = dir.ChildPath("link")
+        let referent = dir.ChildPath("referent")
+        let _ = File.CreateSymbolicLink(link, "referent")
+        await WriteByteAsync(files, link, true, 42, CancellationToken.None)
+        Assert.Equal(42, await ReadByteAsync(files, referent, CancellationToken.None))
+        Assert.Equal("referent", await files.ReadLinkAsync(link, CancellationToken.None))
+    }
+
     @OsFact(TestOs.Unix, "Exercises the atomic Unix no-replace modes.")
     public async func WorkspaceRenameDoesNotReplaceAnExistingFileOrDirectory() Task {
         using let dir = TestTempDirectory("execution-rename")

@@ -28,7 +28,7 @@ public class ExecutionBoundaryTests {
     public func DirectCallsAndMethodGroupsAreRejected() {
         using let image = ManagedAssembly(Path.Combine(AppContext.BaseDirectory, "ExecutionBypassFixture.dll"))
         let violations = Check(image)
-        Assert.Equal(8, violations.Count)
+        Assert.Equal(13, violations.Count)
         Assert.Contains(violations, violation -> violation.Contains("::Launch calls System.Diagnostics.Process::Start"))
         Assert.Contains(violations, violation -> violation.Contains("::View calls System.IO.File::OpenRead"))
         Assert.Contains(violations, violation -> violation.Contains("::DeferredView calls System.IO.File::OpenRead"))
@@ -37,12 +37,32 @@ public class ExecutionBoundaryTests {
         Assert.Contains(violations, violation -> violation.Contains("::DirectTarget calls Galaxy.Runtime.Core.LocalExecutionTarget::SpawnAsync"))
         Assert.Contains(violations, violation -> violation.Contains("::DirectLaunch calls Galaxy.Base.Processes.SupervisorHost::Start"))
         Assert.Contains(violations, violation -> violation.Contains("::DirectNative calls Galaxy.Base.Processes.WindowsNative::CreateProcess"))
+        Assert.Contains(violations, violation -> violation.Contains("::DirectBaseline calls Galaxy.Base.IO.UnixAtomicFile::CaptureBaseline"))
+        Assert.Contains(violations, violation -> violation.Contains("::NativeShell imports system"))
+        Assert.Contains(violations, violation -> violation.Contains("::NativePipe imports popen"))
+        Assert.Contains(violations, violation -> violation.Contains("::Shell calls Tool::NativeShell"))
+        Assert.Contains(violations, violation -> violation.Contains("::ShellPipe calls Tool::NativePipe"))
     }
 
     private func Check(image ManagedAssembly) List[string] {
         let violations = List[string]()
         let resolver = UninstantiatedTypeNames(image)
         let stateMachines = resolver.MapAsyncStateMachines(SignatureNames(image, true))
+        let forbiddenImports = HashSet[string](StringComparer.Ordinal)
+        for handle in image.Metadata.MethodDefinitions {
+            let method = image.Metadata.GetMethodDefinition(handle)
+            let native = method.GetImport()
+            if native.Name.IsNil { continue }
+            let entry = image.Metadata.GetString(native.Name)
+            let owner = image.TypeName(image.Metadata.GetTypeDefinition(method.GetDeclaringType()))
+            if IsNativeBoundary(entry) && !AllowedNative(image.Name, owner, entry) {
+                let name = image.Metadata.GetString(method.Name)
+                violations.Add("${image.Name}: $owner::$name imports $entry")
+                if let importCall = resolver.ResolveCallInfo(ILOpCode.Call, EntityHandle(handle)) {
+                    let _ = forbiddenImports.Add(importCall.Target.FullKey())
+                }
+            }
+        }
         for handle in image.Metadata.MethodDefinitions {
             let method = image.Metadata.GetMethodDefinition(handle)
             let owner = image.TypeName(image.Metadata.GetTypeDefinition(method.GetDeclaringType()))
@@ -51,20 +71,15 @@ public class ExecutionBoundaryTests {
                 site.TypeName
             } else { owner.Split('+', 2)[0] }
             let logicalName = if name == "MoveNext" && stateMachines.TryGetValue(owner, out let origin) { origin.MethodName } else { name }
-            let native = method.GetImport()
-            if !native.Name.IsNil {
-                let entry = image.Metadata.GetString(native.Name)
-                if IsNativeBoundary(entry) && !AllowedNative(image.Name, owner, entry) {
-                    violations.Add("${image.Name}: $owner::$name imports $entry")
-                }
-            }
             if let body = ILDecoder.Decode(image, method) {
                 for instruction in body.Instructions {
                     if !instruction.IsCall && instruction.OpCode != ILOpCode.Ldftn &&
                         instruction.OpCode != ILOpCode.Ldvirtftn { continue }
                     if let call = resolver.ResolveCallInfo(instruction.OpCode, instruction.Token) {
-                        if IsBoundary(call.Target) && !Allowed(image.Name, logicalOwner, logicalName, call.Target) {
-                            violations.Add("${image.Name}: $owner::$name calls ${call.Target.FullKey()}")
+                        let key = call.Target.FullKey()
+                        if forbiddenImports.Contains(key) ||
+                            (IsBoundary(image.Name, call.Target) && !Allowed(image.Name, logicalOwner, logicalName, call.Target)) {
+                            violations.Add("${image.Name}: $owner::$name calls $key")
                         }
                     }
                 }
@@ -73,7 +88,9 @@ public class ExecutionBoundaryTests {
         return violations
     }
 
-    private func IsBoundary(call CallTarget) bool {
+    private func IsBoundary(assembly string, call CallTarget) bool {
+        // A friend assembly must not gain a second route through Base's persistence helpers.
+        if assembly != "Galaxy.Base" && call.DeclaringType.StartsWith("Galaxy.Base.IO.", StringComparison.Ordinal) { return true }
         let name = call.MethodName
         return switch call.DeclaringType {
             case "System.Diagnostics.Process": name == "Start"
@@ -103,7 +120,8 @@ public class ExecutionBoundaryTests {
     }
 
     private func IsNativeBoundary(entry string) bool ->
-        entry is "posix_spawn" or "posix_spawnp" or "fork" or "execve" or "execvp" or "CreateProcessW" or
+        entry is "posix_spawn" or "posix_spawnp" or "fork" or "execve" or "execvp" or
+            "system" or "popen" or "_system" or "_wsystem" or "_popen" or "_wpopen" or "CreateProcessW" or
             "CreateProcessA" or "CreateFileW" or "CreateFileA" or "NtCreateFile" or "open" or "openat" or
             "fopen" or "opendir" or "realpath" or "readlink" or "renameat2" or "renameatx_np" or
             "SystemNative_Open" or "SystemNative_OpenAt"
@@ -140,6 +158,9 @@ public class ExecutionBoundaryTests {
                     (((method is "OpenRead" or "OpenWriteAsync") && call.MethodName == "OpenWorkspaceFile") ||
                      (method == "RenameAsync" && call.MethodName == "RenameWorkspaceEntry"))
             }
+            if call.DeclaringType == "Galaxy.Base.IO.ProcessLogFiles" {
+                return owner is "Galaxy.Runtime.Core.ProcessLogging" or "Galaxy.Runtime.Core.ProcessFileLogSink"
+            }
             return (owner == "Galaxy.Runtime.Core.LocalWorkspaceFiles" && call.DeclaringType.StartsWith("System.IO.")) ||
                 (owner == "Galaxy.Runtime.Core.LocalExecutionTarget" && method == "SpawnAsync" &&
                     call.DeclaringType == "Galaxy.Base.Processes.ProcessContainment" && call.MethodName == "StartAsync") ||
@@ -148,6 +169,11 @@ public class ExecutionBoundaryTests {
                      (owner == "Galaxy.Runtime.Core.BoundExecutionTarget" && method == "Files" && call.MethodName == "Files")))
         }
         if assembly == "galaxy-runtime" {
+            if call.DeclaringType == "Galaxy.Base.IO.StartupTempDirectory" {
+                return (owner == "Galaxy.Runtime.Host.WrapperStartupEnvironment" && method == "Start" &&
+                    (call.MethodName is ".ctor" or "get_Path" or "Dispose")) ||
+                    (owner == "Galaxy.Runtime.Host.WrapperCommand" && method == "Run" && call.MethodName == "Dispose")
+            }
             if call.DeclaringType == "Galaxy.Base.Processes.ProcessContainment" {
                 return method == "Main" && call.MethodName == "RunSupervisorAsync"
             }

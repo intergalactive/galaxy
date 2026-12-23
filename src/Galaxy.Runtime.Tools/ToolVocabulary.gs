@@ -72,8 +72,6 @@ public data class ToolCall(Id string, Input ToolInput, Caller ProgramCaller? = n
     }
 }
 
-public data class ToolResult(TextResultForLlm string, ResultType ToolResultType)
-
 public shared class EditClass {
     public func Contains(source ToolSource, name string, operation string? = nil) bool ->
         source == ToolSource.Builtin &&

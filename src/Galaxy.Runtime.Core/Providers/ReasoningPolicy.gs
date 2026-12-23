@@ -38,6 +38,13 @@ internal shared class ReasoningPolicy {
         default: nil
     }
 
+    internal func Names(efforts ImmutableArray[CatalogEffort]) ImmutableArray[string] {
+        if efforts.IsDefaultOrEmpty { return default(ImmutableArray[string]) }
+        let names = ImmutableArray.CreateBuilder[string](efforts.Length)
+        for effort in efforts { names.Add(effort.ToString().ToLowerInvariant()) }
+        return names.ToImmutable()
+    }
+
     internal func Allowed(staticEfforts CatalogEffortSet, local bool, declared JsonElement) ImmutableArray[CatalogEffort] {
         if staticEfforts.Kind == CatalogEffortKind.Fixed { return ImmutableArray[CatalogEffort].Empty }
         let hasDeclaration = declared.ValueKind == JsonValueKind.Array && declared.GetArrayLength() > 0

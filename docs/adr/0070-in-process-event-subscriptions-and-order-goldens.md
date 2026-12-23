@@ -42,10 +42,12 @@ lag at the expense of unbounded memory.
 ## Consequences
 
 The [shared golden harness](../../conformance/patterns/EventOrderGolden.gs)
-captures the snapshot and drains the live queue after a scenario's final
-publication. The comparison masks envelope IDs and timestamps and known payload
-correlation IDs at their event paths. It preserves field presence, nulls, and
-array lengths, and keeps tool arguments and other payload values exact.
+captures the snapshot and drains a lossless, test-only live feed after a
+scenario's final publication. The snapshot and feed register at the same
+recording boundary. Production typed subscriptions remain bounded.
+The comparison preserves field presence, nulls, and array lengths except
+for ignored timestamps, and keeps tool arguments and other payload values
+exact.
 A `{"optional":[...]}` bracket matches its entire contents in place or
 nothing; it does not permit arbitrary events.
 

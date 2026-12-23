@@ -90,6 +90,26 @@ public class EventOrderGoldenTests {
     }
 
     @Fact
+    public func IdenticalOptionalPathsCoalesceEvenWithBindings() {
+        let bracket = "{\"optional\":[{\"type\":\"delta\",\"id\":\"expected\"}]}"
+        let expected = JsonElement.Parse("[" + string.Join(",", Enumerable.Repeat(bracket, 22)) + "]")
+        let actual = Events("[" + string.Join(",", Enumerable.Repeat("{\"type\":\"delta\",\"id\":\"actual\"}", 11)) + "]")
+        EventOrderGolden.Matches("equivalent optional paths", expected, actual)
+    }
+
+    @Theory
+    @InlineData("left")
+    @InlineData("right")
+    public func OptionalPathsAtTheSameIndexKeepDifferentParentBindings(parent string) {
+        let expected = JsonElement.Parse("[" +
+            "{\"optional\":[{\"type\":\"delta\",\"id\":\"left\"}]}," +
+            "{\"optional\":[{\"type\":\"delta\",\"id\":\"right\"}]}," +
+            "{\"type\":\"end\",\"id\":\"end\",\"parentId\":\"$parent\"}]")
+        let actual = Events("[{\"type\":\"delta\",\"id\":\"root\"},{\"type\":\"end\",\"id\":\"tail\",\"parentId\":\"root\"}]")
+        EventOrderGolden.Matches("different optional bindings", expected, actual)
+    }
+
+    @Fact
     public func AnUnexpectedEventFailsEvenAfterTheEntireExpectedPrefix() {
         let expected = JsonElement.Parse("[{\"type\":\"session.idle\"}]")
         let actual = Events("[{\"type\":\"session.idle\"},{\"type\":\"session.run_settled\"}]")

@@ -211,12 +211,29 @@ public class EventSubscriptionTests {
     }
 
     @Fact
+    public async func GoldenCaptureKeepsAllLiveEventsPastTheBroadcastCapacity() Task {
+        using let core = CreateCore()
+        let prior = await EmitAsync(core)
+        let _ = await EmitAsync(core, true)
+        let (snapshot, feed) = core.SubscribeForGoldenTest()
+        using let lifetime = feed
+        let expected = List[string]{prior.Id}
+        let actual = await EventOrderGolden.CaptureAsync[RecordedSessionEvent](snapshot, feed.Reader, async () -> {
+            for _ in 0 ... 1_025 { expected.Add((await EmitAsync(core, true)).Id) }
+            await core.DrainAsync().WaitAsync(timeout)
+        }, record -> JsonSerializer.SerializeToElement(record.Snapshot(), SessionEventsJsonContext.Default.SessionEventEnvelope))
+
+        Assert.Equal[string](expected, actual.Select(item -> item.GetProperty("id").GetString()!!))
+    }
+
+    @Fact
     public async func RecordedSessionMatchesEventOrderGolden() Task {
         let clock = ManualTimeProvider()
         using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
         let _ = await EmitAsync(core)
-        using let typed = core.SubscribeTyped()
-        let actual = await EventOrderGolden.CaptureAsync[RecordedSessionEvent](typed.Snapshot, typed.Reader, async () -> {
+        let (snapshot, feed) = core.SubscribeForGoldenTest()
+        using let lifetime = feed
+        let actual = await EventOrderGolden.CaptureAsync[RecordedSessionEvent](snapshot, feed.Reader, async () -> {
             using let cancellation = SessionTurnCancellation()
             let driver = TurnLoopDriver(core, cancellation)
             let model = ScriptedModelClient(clock, []ModelScript{
@@ -238,8 +255,9 @@ public class EventSubscriptionTests {
     @Fact
     public async func LifecycleIdleMatchesEventOrderGolden() Task {
         using let core = CreateCore()
-        using let typed = core.SubscribeTyped()
-        let actual = await EventOrderGolden.CaptureAsync[RecordedSessionEvent](typed.Snapshot, typed.Reader, async () -> {
+        let (snapshot, feed) = core.SubscribeForGoldenTest()
+        using let lifetime = feed
+        let actual = await EventOrderGolden.CaptureAsync[RecordedSessionEvent](snapshot, feed.Reader, async () -> {
             let _ = await core.EmitAssistantIdleAsync(false, CancellationToken.None)
             let _ = await core.EmitSessionIdleAsync(false, "interactive", CancellationToken.None)
             await core.DrainAsync().WaitAsync(timeout)

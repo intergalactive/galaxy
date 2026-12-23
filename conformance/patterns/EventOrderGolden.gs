@@ -14,8 +14,8 @@ public shared class EventOrderGolden {
     private const GoldenDepthLimit int32 = 1_024
     private let documentOptions JsonDocumentOptions = JsonDocumentOptions{MaxDepth: GoldenDepthLimit}
 
-    // The scenario owns the typed subscription and stops emission before its
-    // publication drain returns. No polling, timeout-based settling or replay.
+    // The scenario owns a lossless test feed registered with the snapshot
+    // and stops emission before its publication drain returns.
     public async func CaptureAsync[T](snapshot IReadOnlyList[T], live ChannelReader[T],
                                       runAndDrain Func[Task], project Func[T, JsonElement]) Task[[]JsonElement] {
         let captured = List[JsonElement]()
@@ -76,15 +76,38 @@ public shared class EventOrderGolden {
 
     private data class MatchPosition(Index int32, Ids IdPlaceholders)
 
-    private class IdPlaceholders {
-        private let values Dictionary[string, string]
+    private let positionComparer MatchPositionComparer = MatchPositionComparer()
 
-        internal init() { values = Dictionary[string, string](StringComparer.Ordinal) }
-        private init(values Dictionary[string, string]) {
-            this.values = Dictionary[string, string](values, StringComparer.Ordinal)
+    private class MatchPositionComparer : IEqualityComparer[MatchPosition] {
+        public func Equals(left MatchPosition?, right MatchPosition?) bool {
+            if Object.ReferenceEquals(left, right) { return true }
+            return left != nil && right != nil && left.Index == right.Index && left.Ids.SameBindings(right.Ids)
         }
 
-        internal func Copy() IdPlaceholders -> IdPlaceholders(values)
+        public func GetHashCode(position MatchPosition) int32 ->
+            HashCode.Combine(position.Index, position.Ids.BindingHash)
+    }
+
+    private class IdPlaceholders {
+        private let values Dictionary[string, string]
+        private var bindingHash int32
+        internal prop BindingHash int32 -> bindingHash
+
+        internal init() { values = Dictionary[string, string](StringComparer.Ordinal) }
+        private init(source IdPlaceholders) {
+            values = Dictionary[string, string](source.values, StringComparer.Ordinal)
+            bindingHash = source.bindingHash
+        }
+
+        internal func Copy() IdPlaceholders -> IdPlaceholders(this)
+
+        internal func SameBindings(other IdPlaceholders) bool {
+            if values.Count != other.values.Count { return false }
+            for entry in values {
+                if !other.values.TryGetValue(entry.Key, out let value) || entry.Value != value { return false }
+            }
+            return true
+        }
 
         internal func Write(writer Utf8JsonWriter, field JsonProperty) {
             writer.WritePropertyName(field.Name)
@@ -98,6 +121,8 @@ public shared class EventOrderGolden {
             } else {
                 let next = "__id_" + (values.Count + 1).ToString(CultureInfo.InvariantCulture) + "__"
                 values.Add(id, next)
+                // Equal bindings first saw their IDs in the same order.
+                bindingHash = HashCode.Combine(bindingHash, StringComparer.Ordinal.GetHashCode(id))
                 writer.WriteStringValue(next)
             }
         }
@@ -153,6 +178,9 @@ public shared class EventOrderGolden {
                 }
                 positions = next
             }
+            // All states are at the same pattern position here. Coalesce only
+            // equal bindings, before the next entry can extend them.
+            if positions.Count > 1 { positions = positions.Distinct(positionComparer).ToList() }
         }
         return positions
     }

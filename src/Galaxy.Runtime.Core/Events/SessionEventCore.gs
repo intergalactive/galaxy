@@ -420,6 +420,14 @@ internal class SessionEventCore : IDisposable {
 
     internal func SubscribeRecorded() EventSubscription -> sequencer.Subscribe()
 
+    internal func SubscribeForGoldenTest() ([]RecordedSessionEvent, EventSubscription) {
+        RejectListenerReentry()
+        lock publicationLock {
+            if closed { throw ObjectDisposedException(nameof(SessionEventCore)) }
+            return (durable.ToArray(), sequencer.Subscribe(ordinal))
+        }
+    }
+
     internal func SubscribeTyped(eventType string = "*", includeSubAgents bool? = nil,
                                  afterSnapshotForTest Action[object]? = nil) TypedEventSubscription {
         RejectListenerReentry()

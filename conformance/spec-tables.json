@@ -163,7 +163,8 @@
     ],
     "06-2-U050": [
       "xunit:Galaxy.Base.Tests.TokenBudgetTests.CalibrationSharesRatiosAndRejectsUnusableUsage",
-      "xunit:Galaxy.Base.Tests.TokenBudgetTests.MessageToolImageAndFileBaseCounts"
+      "xunit:Galaxy.Base.Tests.TokenBudgetTests.MessageToolImageAndFileBaseCounts",
+      "xunit:Galaxy.Base.Tests.TokenBudgetTests.TextDataUrlsCountUtf16UnitsAndBinaryDataUrlsCountBytes"
     ],
     "06-3-U006": [
       "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ProviderMetadataUsesBehaviorRowAndDeclaredLimits"
@@ -173,7 +174,8 @@
       "xunit:Galaxy.Base.Tests.TokenBudgetTests.CalibrationSharesRatiosAndRejectsUnusableUsage",
       "xunit:Galaxy.Base.Tests.TokenBudgetTests.EmptyAndSampledTextDoNotPolluteExactCounts",
       "xunit:Galaxy.Base.Tests.TokenBudgetTests.MessageToolImageAndFileBaseCounts",
-      "xunit:Galaxy.Base.Tests.TokenBudgetTests.SharedTokenizerMatchesGoldenWithoutProvider"
+      "xunit:Galaxy.Base.Tests.TokenBudgetTests.SharedTokenizerMatchesGoldenWithoutProvider",
+      "xunit:Galaxy.Base.Tests.TokenBudgetTests.TextDataUrlsCountUtf16UnitsAndBinaryDataUrlsCountBytes"
     ],
     "06-4-U013": [
       "xunit:Galaxy.Base.Tests.TokenBudgetTests.AdvertisedLimitsHaveExactErrorsAndInvalidLimitsFail",

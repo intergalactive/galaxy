@@ -53,6 +53,23 @@ public class TokenBudgetTests {
     }
 
     @Fact
+    public func TextDataUrlsCountUtf16UnitsAndBinaryDataUrlsCountBytes() {
+        let estimator = Estimator("file-units")
+        for (encoded, expected) in [](string, decimal){
+            ("漢", 5.25m),
+            ("data:text/plain;charset=utf-8;base64,5ryi", 5.25m),
+            ("data:text/plain,%C3%A9", 5.25m),
+            ("data:text/plain,%F0%9F%98%BA", 5.5m),
+            ("data:application/octet-stream;base64,5ryi", 5.75m),
+            ("data:application/octet-stream,%C3%A9", 5.5m)
+        } {
+            let request = JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":[" +
+                "{\"type\":\"file\",\"file\":{\"filename\":\"file\",\"file_data\":\"$encoded\"}}]}]}")
+            Assert.Equal(TokenCount(expected), estimator.Count(request).BaseCount)
+        }
+    }
+
+    @Fact
     public func CalibrationSharesRatiosAndRejectsUnusableUsage() {
         let first = Estimator("calibration")
         let second = Estimator("calibration")

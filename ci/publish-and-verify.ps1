@@ -184,6 +184,31 @@ $outR2r = Join-Path (Get-Location).Path "out\publish-r2r-$TargetRid"
 if (Test-Path $outAot) { Remove-Item -Recurse -Force $outAot }
 if (Test-Path $outR2r) { Remove-Item -Recurse -Force $outR2r }
 
+Write-Host "==> Staging third-party notices for both published forms"
+$noticeFiles = @("NOTICE")
+if (Test-Path -LiteralPath "docs\licenses" -PathType Container) {
+    foreach ($license in (Get-ChildItem -LiteralPath "docs\licenses" -File)) {
+        $noticeFiles += Join-Path "docs\licenses" $license.Name
+    }
+}
+foreach ($dir in @($AotDir, $R2rDir)) {
+    foreach ($notice in $noticeFiles) {
+        $destination = Join-Path $dir $notice
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+        Copy-Item -LiteralPath $notice -Destination $destination -Force
+    }
+}
+
+Write-Host "==> Verifying third-party notices in both published forms"
+foreach ($dir in @($AotDir, $R2rDir)) {
+    foreach ($notice in $noticeFiles) {
+        $destination = Join-Path $dir $notice
+        if (-not (Test-Path -LiteralPath $destination -PathType Leaf)) {
+            throw "Missing third-party notice $destination"
+        }
+    }
+}
+
 Write-Host "==> Verifying Authenticode status is NotSigned for all published executables"
 $publishedExes = @(
     (Join-Path $AotDir "galaxy-runtime-$TargetRid-aot.exe"),

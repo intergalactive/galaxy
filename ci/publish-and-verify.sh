@@ -172,6 +172,32 @@ publish_one "tools/IdentityProbe/IdentityProbe.gsproj" "IdentityProbe" "Identity
 
 rm -rf "$PWD/out/publish-aot-${TARGET_RID}" "$PWD/out/publish-r2r-${TARGET_RID}"
 
+echo "==> Staging third-party notices for both published forms"
+notice_files=(NOTICE)
+for license in docs/licenses/*; do
+  if [ -f "$license" ]; then
+    notice_files+=("$license")
+  fi
+done
+for form in aot r2r; do
+  for notice in "${notice_files[@]}"; do
+    destination="artifacts/bin/${TARGET_RID}/${form}/${notice}"
+    mkdir -p "$(dirname "$destination")"
+    cp -p "$notice" "$destination"
+  done
+done
+
+echo "==> Verifying third-party notices in both published forms"
+for form in aot r2r; do
+  for notice in "${notice_files[@]}"; do
+    destination="artifacts/bin/${TARGET_RID}/${form}/${notice}"
+    if [ ! -f "$destination" ]; then
+      echo "ERROR: Missing third-party notice $destination" >&2
+      exit 1
+    fi
+  done
+done
+
 if [ "$(uname -s)" = "Darwin" ]; then
   echo "==> Verifying macOS codesign status (not OS-signed)"
   for exe in \

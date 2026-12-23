@@ -22,7 +22,8 @@ SX-019, and the token-count rule of 16 §12.5.1.
   evenly spaced windows and does not split UTF-16 surrogate pairs.
   The provider-independent tally adds message overhead, tool definitions
   and payloads, and reasoning. File estimates retain quarter tokens and
-  measure text in ASCII bytes or UTF-16 units, including the file name.
+  measure decoded text data URLs and file names in UTF-16 units and
+  binary payloads in bytes.
 - Resolve the counting policy by behavior model, but share calibration
   by provider and wire model. Serialize updates in memory. Report the
   calibrated estimate and the estimate at the starting ratio, both rounded
@@ -31,7 +32,9 @@ SX-019, and the token-count rule of 16 §12.5.1.
 - Zero represents an absent budget input. A known context window caps
   the prompt limit at the remaining space after output reservation. Use
   the exact SX-019 variants for an exhausted window and for an output
-  limit over the advertised maximum.
+  limit over the advertised maximum. The helper is not wired into the
+  provider request path in this slice. P06.02 (limit resolution and token
+  accounting) wires `effectivePromptLimit` and SX-019 into that path.
 - Select the estimate before reaching provider token-count dispatch
   whenever a replay recording is configured. This change does not add
   the provider count endpoint or implement replay generation; live
@@ -53,7 +56,8 @@ has SHA-256 `446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d`.
 To reproduce the resource, decode the first column as base64 and verify
 that the second column is the contiguous ascending rank (0–199997). Write
 each token as one byte of length followed by its decoded bytes, then gzip
-without a timestamp. See the [third-party notice](../../NOTICE).
+without a timestamp. Both published binary forms ship the
+[third-party notice](../../NOTICE) and any files under `docs/licenses/`.
 
 The Base tests cover the estimator, calibration and budget without live
 providers. The fully trimmed NativeAOT fixture counts the same multilingual

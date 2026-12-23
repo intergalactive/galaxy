@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core.Providers
 import Galaxy.Base.Tokens
 import System
 import System.Collections.Generic
+import System.Text
 import System.Text.Json
 
 internal data class ModelTokenPolicy(StartingRatio decimal, MessageOverhead decimal, Claude bool) {
@@ -93,7 +94,21 @@ internal sealed class ModelTokenEstimator(cache SessionTokenCounts, provider Pro
     private func FileUnits(payload string) int64 {
         let delimiter = payload.IndexOf(',')
         if delimiter < 5 || !payload.StartsWith("data:", StringComparison.OrdinalIgnoreCase) { return payload.Length }
-        if payload.AsSpan(0, delimiter).EndsWith(";base64".AsSpan(), StringComparison.OrdinalIgnoreCase) {
+        let header = payload.AsSpan(5, delimiter - 5)
+        let base64 = header.EndsWith(";base64".AsSpan(), StringComparison.OrdinalIgnoreCase)
+        let parameters = header.IndexOf(';')
+        let mediaType = if parameters < 0 { header } else { header.Slice(0, parameters) }
+        if mediaType.IsEmpty || mediaType.StartsWith("text/".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+            mediaType.Equals("application/json".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+            mediaType.Equals("application/xml".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+            mediaType.EndsWith("+json".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
+            mediaType.EndsWith("+xml".AsSpan(), StringComparison.OrdinalIgnoreCase) {
+            let decoded = Uri.UnescapeDataString(payload.Substring(delimiter + 1))
+            if !base64 { return decoded.Length }
+            try { return Encoding.UTF8.GetCharCount(Convert.FromBase64String(decoded)) }
+            catch (FormatException) { return payload.Length }
+        }
+        if base64 {
             var symbols = 0L
             var padding = 0L
             for i in delimiter + 1 ... payload.Length {

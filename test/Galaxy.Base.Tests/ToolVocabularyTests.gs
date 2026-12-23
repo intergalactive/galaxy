@@ -1,5 +1,6 @@
 package Galaxy.Base.Tests
 
+import Galaxy.Base.Protocol
 import Galaxy.Base.Strings
 import Galaxy.Runtime.Tools
 import Galaxy.Testing.Common
@@ -58,6 +59,27 @@ public class ToolVocabularyTests {
         let entry = ToolMetadata.FromExternal(json.RootElement).Value
         Assert.Equal("\"\\uD800\"", entry.GetProperty("input_schema").GetProperty("description").GetRawText())
         Assert.Equal("{\"keep\":[{\"value\":\"\\uDC00\"}]}", entry.GetProperty("metadata").GetRawText())
+    }
+
+    @Theory
+    @InlineData("{\"nested\":[{\"\\uD800\":\"kept\",\"RUNTIME\\u004DanagedDefer\":true,\"\\u0061\":1e0}]}",
+        "{\"nested\":[{\"\\uD800\":\"kept\",\"\\u0061\":1e0}]}")
+    @InlineData("{\"runtimeManagedDefer\":{\"\\uDC00\":true},\"nested\":[{\"\\udc00\\ud800\":null}]}",
+        "{\"nested\":[{\"\\udc00\\ud800\":null}]}")
+    public func ExternalProjectionCopiesRawMetadataKeysWhileRemovingDeferral(input string, expected string) {
+        using let json = JsonDocument.Parse("{\"name\":\"sample\",\"metadata\":" + input + "}")
+        let entry = ToolMetadata.FromExternal(json.RootElement).Value
+        Assert.Equal(expected, entry.GetProperty("metadata").GetRawText())
+    }
+
+    @Fact
+    public func ExternalProjectionAcceptsMetadataBeyondDefaultJsonDepth() {
+        let nested = String('[', 70) + "{\"RUNTIMEMANAGEDDEFER\":true,\"value\":\"\\uD800\"}" + String(']', 70)
+        using let json = JsonDocument.Parse("{\"name\":\"sample\",\"metadata\":{\"nested\":" + nested + "}}",
+            JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+        let entry = ToolMetadata.FromExternal(json.RootElement).Value
+        let expected = nested.Replace("\"RUNTIMEMANAGEDDEFER\":true,", "", StringComparison.Ordinal)
+        Assert.Equal(expected, entry.GetProperty("metadata").GetProperty("nested").GetRawText())
     }
 
     @Fact

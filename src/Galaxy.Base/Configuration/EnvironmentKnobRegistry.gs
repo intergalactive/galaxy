@@ -75,6 +75,7 @@ internal interface IEnvironmentKnobSource {
 }
 
 public class EnvironmentKnobRegistry {
+    internal const SystemProxyName string = "GALAXY_SYSTEM_PROXY"
     internal const NativeHttpTimeoutName string = "GALAXY_NATIVE_HTTP_TIMEOUT_MS"
     internal const LlmResponseMaxBytesName string = "GALAXY_LLM_RESPONSE_MAX_BYTES"
     internal const ThinkingDisplayUpdatesName string = "THINKING_DISPLAY_UPDATES"
@@ -119,6 +120,10 @@ public class EnvironmentKnobRegistry {
         )
         private let noProxy EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             "no_proxy", "unset", "Proxy bypass rules; lowercase wins.", EnvironmentKnobQualifier.StandardNetwork, "NO_PROXY"
+        )
+        private let systemProxy EnvironmentKnobDefinition = EnvironmentKnobDefinition(
+            SystemProxyName, "on", "Disable OS proxy discovery with 0 or false; environment proxies still apply.",
+            EnvironmentKnobQualifier.StandardNetwork
         )
         private let nodeExtraCerts EnvironmentKnobDefinition = EnvironmentKnobDefinition(
             "NODE_EXTRA_CA_CERTS", "unset", "Additional PEM trust bundle.", EnvironmentKnobQualifier.StandardNetwork
@@ -181,7 +186,7 @@ public class EnvironmentKnobRegistry {
 
         public let Entries ImmutableArray[EnvironmentKnobDefinition] = ImmutableArray.CreateRange(
             []EnvironmentKnobDefinition{connectionToken, fileLogging, processLogFile, debug, agentDebug,
-                httpsProxy, httpProxy, noProxy, nodeExtraCerts, sslCertFile, sslCertDir, curlCertBundle,
+                httpsProxy, httpProxy, noProxy, systemProxy, nodeExtraCerts, sslCertFile, sslCertDir, curlCertBundle,
                 tmpDir, proxySpn, nativeHttpTimeout, llmResponseMaxBytes, localServerPath, disableWebSocketResponses,
                 backgroundCompactionThreshold, bufferExhaustionThreshold, adaptivePromptCacheTtl, webSocketMaxConnectionAge,
                 disableWebSocketHttpFallback, disableResponsesReplaySanitation, termProgram, thinkingDisplayUpdates, testClock}

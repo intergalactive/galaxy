@@ -51,7 +51,7 @@ internal shared class StandaloneStartupEnvironment {
         return if string.IsNullOrWhiteSpace(text) { nil } else { text }
     }
 
-    private func ProxyForLog(proxy string) string {
+    internal func ProxyForLog(proxy string) string {
         for ch in proxy {
             if char.IsWhiteSpace(ch) || char.IsControl(ch) || ch == '\\' { return RedactionFilter.Marker }
         }

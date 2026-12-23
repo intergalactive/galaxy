@@ -25,6 +25,7 @@ public data class OsCoverageReport(
     TotalResultCount int32,
     CoveredTests []CoveredOsTest,
     UncoveredTests []UncoveredOsTest,
+    DeferredTests []UncoveredOsTest,
     Errors []string
 ) {
     public prop IsSuccess bool -> Errors.Length == 0 && UncoveredTests.Length == 0 && TrxFileCount > 0
@@ -53,11 +54,16 @@ public shared class OsCoverageChecker {
     private const OsGatedPrefix string = "[os-gated:"
 
     public func AnalyzePaths(inputPaths []string) OsCoverageReport {
+        return AnalyzePaths(inputPaths, Array.Empty[string]())
+    }
+
+    public func AnalyzePaths(inputPaths []string, absentFamilies []string) OsCoverageReport {
         if inputPaths.Length == 0 {
             return OsCoverageReport(
                 0,
                 0,
                 Array.Empty[CoveredOsTest](),
+                Array.Empty[UncoveredOsTest](),
                 Array.Empty[UncoveredOsTest](),
                 []string{"No input paths were specified."}
             )
@@ -90,20 +96,26 @@ public shared class OsCoverageChecker {
                 0,
                 Array.Empty[CoveredOsTest](),
                 Array.Empty[UncoveredOsTest](),
+                Array.Empty[UncoveredOsTest](),
                 errors.ToArray()
             )
         }
 
         let sortedFiles = discovered.OrderBy(p -> p, StringComparer.Ordinal).ToArray()
-        return AnalyzeTrxFiles(sortedFiles)
+        return AnalyzeTrxFiles(sortedFiles, absentFamilies)
     }
 
     public func AnalyzeTrxFiles(trxFiles []string) OsCoverageReport {
+        return AnalyzeTrxFiles(trxFiles, Array.Empty[string]())
+    }
+
+    private func AnalyzeTrxFiles(trxFiles []string, absentFamilies []string) OsCoverageReport {
         if trxFiles.Length == 0 {
             return OsCoverageReport(
                 0,
                 0,
                 Array.Empty[CoveredOsTest](),
+                Array.Empty[UncoveredOsTest](),
                 Array.Empty[UncoveredOsTest](),
                 []string{"No .trx files were found."}
             )
@@ -227,6 +239,8 @@ public shared class OsCoverageChecker {
 
         let covered = List[CoveredOsTest]()
         let uncovered = List[UncoveredOsTest]()
+        let deferred = List[UncoveredOsTest]()
+        let absent = HashSet[string](absentFamilies, StringComparer.OrdinalIgnoreCase)
 
         for key in osGated.Keys.OrderBy(k -> k, StringComparer.Ordinal) {
             let tracking = osGated[key]
@@ -236,6 +250,8 @@ public shared class OsCoverageChecker {
             if executed.TryGetValue(key, out let execFiles) && execFiles.Count > 0 {
                 let sortedExecuted = execFiles.OrderBy(f -> f, StringComparer.Ordinal).ToArray()
                 covered.Add(CoveredOsTest(key, sortedTags, sortedExecuted, sortedSkipped))
+            } else if sortedTags.All(tag -> OnlyAbsentFamilies(tag, absent)) {
+                deferred.Add(UncoveredOsTest(key, sortedTags, sortedSkipped))
             } else {
                 uncovered.Add(UncoveredOsTest(key, sortedTags, sortedSkipped))
             }
@@ -246,8 +262,31 @@ public shared class OsCoverageChecker {
             totalResults,
             covered.ToArray(),
             uncovered.ToArray(),
+            deferred.ToArray(),
             errors.ToArray()
         )
+    }
+
+    private func OnlyAbsentFamilies(tag string, absent HashSet[string]) bool {
+        if !tag.EndsWith("]", StringComparison.Ordinal) {
+            return false
+        }
+        let platforms = tag.Substring(OsGatedPrefix.Length, tag.Length - OsGatedPrefix.Length - 1)
+        for value in platforms.Split(',') {
+            let platform = value.Trim().ToLowerInvariant()
+            if platform == "unix" {
+                if !absent.Contains("linux") || !absent.Contains("macos") {
+                    return false
+                }
+            } else if platform == "linux" || platform == "macos" || platform == "windows" {
+                if !absent.Contains(platform) {
+                    return false
+                }
+            } else {
+                return false
+            }
+        }
+        return true
     }
 
     public func FormatReport(report OsCoverageReport) string {
@@ -256,7 +295,7 @@ public shared class OsCoverageChecker {
             "os-coverage: scanned ${report.TrxFileCount} TRX file(s), " +
             "${report.TotalResultCount} result(s), " +
             "${report.CoveredTests.Length} covered OS-gated test(s), " +
-            "${report.UncoveredTests.Length} uncovered OS-gated test(s)."
+            "${report.UncoveredTests.Length} uncovered, ${report.DeferredTests.Length} deferred OS-gated test(s)."
         )
 
         if report.CoveredTests.Length > 0 {
@@ -275,6 +314,14 @@ public shared class OsCoverageChecker {
                 let tags = string.Join(", ", item.SkipTags)
                 let skipList = string.Join(", ", item.SkippedInFiles)
                 let _ = sb.AppendLine("  [FAIL] ${item.TestKey} ($tags) — skipped in [$skipList], executed in []")
+            }
+        }
+
+        if report.DeferredTests.Length > 0 {
+            let _ = sb.AppendLine("Deferred OS-gated tests (no eligible OS family selected):")
+            for item in report.DeferredTests {
+                let tags = string.Join(", ", item.SkipTags)
+                let _ = sb.AppendLine("  [DEFERRED] ${item.TestKey} ($tags)")
             }
         }
 

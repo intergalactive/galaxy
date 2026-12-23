@@ -179,16 +179,15 @@ public class SettingsLayerTests {
     }
 
     @Theory
-    @InlineData(false, "warning", "environment")
-    @InlineData(true, "none", "ambient")
-    public func ExplicitStartupOptionsOverrideFileSettings(explicitOptions bool, level string, proxy string) {
+    @InlineData(false, "warning")
+    @InlineData(true, "none")
+    public func ExplicitStartupOptionsOverrideFileSettings(explicitOptions bool, level string) {
         using let dir = TestTempDirectory()
         let data = WrapperArgumentTests.PrivateDataDirectory(dir)
-        let fileProxy = if explicitOptions { "environment" } else { "ambient" }
-        File.WriteAllText(Path.Combine(data, "settings.json"), "{\"logLevel\":\"warning\",\"proxyMode\":\"" + fileProxy + "\"}")
+        File.WriteAllText(Path.Combine(data, "settings.json"), "{\"logLevel\":\"warning\",\"proxyMode\":\"ambient\"}")
         let host = Process(nil, nil)
         let argv = if explicitOptions {
-            []string{"--data-dir=" + data, "--config-source=" + data, "--log-level=none", "--proxy-mode=ambient"}
+            []string{"--data-dir=" + data, "--config-source=" + data, "--log-level=none", "--proxy-mode=environment"}
         } else {
             []string{"--data-dir=" + data, "--config-source=" + data}
         }
@@ -200,7 +199,7 @@ public class SettingsLayerTests {
         using let engine = host.FindServer(id)!!
         Assert.Equal(level, engine.RuntimeSettings.Get("logLevel")!!.GetString())
         Assert.Null(engine.RuntimeSettings.Get("proxyMode"))
-        Assert.Equal(proxy, engine.LaunchConfiguration.ProxyMode.ToString().ToLowerInvariant())
+        Assert.Equal(ProxyMode.Environment, engine.LaunchConfiguration.ProxyMode)
         Assert.Equal(if explicitOptions { RuntimeLogLevel.None } else { RuntimeLogLevel.Warn }, engine.LaunchConfiguration.LogLevel)
     }
 

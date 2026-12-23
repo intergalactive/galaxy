@@ -200,6 +200,15 @@ public class GenerationTests {
     }
 
     @Fact
+    public func SendContractsDecodeAndPreserveExplicitNullMode() {
+        let rpc = RpcJsonContext.Default
+        let single = JsonSerializer.Deserialize("{\"sessionId\":\"s\",\"prompt\":\"\",\"mode\":null}", rpc.SendRequest)!!
+        let batch = JsonSerializer.Deserialize("{\"sessionId\":\"s\",\"messages\":[],\"mode\":null}", rpc.SendMessagesRequest)!!
+        Assert.Equal(JsonValueKind.Null, JsonSerializer.SerializeToElement(single, rpc.SendRequest).GetProperty("mode").ValueKind)
+        Assert.Equal(JsonValueKind.Null, JsonSerializer.SerializeToElement(batch, rpc.SendMessagesRequest).GetProperty("mode").ValueKind)
+    }
+
+    @Fact
     public func HostEventProjectionCertifiesPairingAssertionsAndRawPayload() {
         using let schema = SchemaFixture()
         let parameters = schema.Api["clientGlobal"]!!["host.event"]!!["params"]!!

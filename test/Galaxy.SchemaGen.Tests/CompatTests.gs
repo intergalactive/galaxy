@@ -732,6 +732,27 @@ public class CompatTests {
         }
     }
 
+    @Theory
+    @InlineData("append", false)
+    @InlineData("prepend", true)
+    @InlineData("duplicate", true)
+    public func ComposedEventRecordsCanAppendOnlyDisjointTags(edit string, blocks bool) {
+        using let pair = CompatFixturePair()
+        let first = "{\"$$ref\":\"#/definitions/First\"}"
+        let second = "{\"$$ref\":\"#/definitions/Second\"}"
+        let branch = "{\"type\":\"object\",\"allOf\":[{\"$$ref\":\"#/definitions/Envelope\"}]," +
+            "\"properties\":{\"type\":{\"const\":\"first\"}}}"
+        let before = "{\"definitions\":{\"Envelope\":{\"type\":\"object\",\"required\":[\"type\"]}," +
+            "\"First\":$branch,\"SessionEvent\":{\"type\":\"object\",\"oneOf\":[$first]}}}"
+        let arms = if edit == "prepend" { "$second,$first" } else { "$first,$second" }
+        let next = if edit == "duplicate" { branch } else { branch.Replace("\"first\"", "\"second\"") }
+        let after = before.Replace("[$first]", "[$arms]").Replace("\"First\":", "\"Second\":$next,\"First\":")
+        pair.Change("session-events.schema.json", before, after)
+        let report = pair.Check()
+        Assert.Empty(report.Errors)
+        Assert.Equal(blocks, report.HasBlocking)
+    }
+
     @Fact
     public func AddingEventTagIsNotAdditiveThroughAnIncomingNegation() {
         using let pair = CompatFixturePair()

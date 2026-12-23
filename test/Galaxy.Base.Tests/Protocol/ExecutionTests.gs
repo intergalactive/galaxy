@@ -9,6 +9,7 @@ import System
 import System.Collections.Generic
 import System.Diagnostics
 import System.IO
+import System.Linq
 import System.Runtime.InteropServices
 import System.Text.Json
 import System.Threading
@@ -56,7 +57,10 @@ public class ExecutionTests {
             Assert.Equal(4, observed.Length)
             let expectedNames = if systemRoot == nil { "GALAXY_EXECUTION_TEST" }
                                 else { "GALAXY_EXECUTION_TEST,PROCESSOR_ARCHITECTURE,SystemRoot" }
-            Assert.Equal(expectedNames, observed[0], ignoreCase: OperatingSystem.IsWindows())
+            // CoreFoundation adds __CF_USER_TEXT_ENCODING to every macOS process at startup; the spawn did not pass it.
+            let names = string.Join(",", observed[0].Split(',').Where(name ->
+                !(OperatingSystem.IsMacOS() && name == "__CF_USER_TEXT_ENCODING")))
+            Assert.Equal(expectedNames, names, ignoreCase: OperatingSystem.IsWindows())
             Assert.Equal("explicit", observed[1])
             Assert.Equal(systemRoot ?? "", observed[2])
             Assert.Equal(processorArchitecture ?? "", observed[3])

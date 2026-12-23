@@ -33,7 +33,16 @@ internal shared class YamlReaderFixtures {
             YamlFixture("too-large-before-decoding", []byte{255}, 0, YamlConstructs.Recordings, "ByteLimit@1:1"),
             Case("tab-indentation", "key:\n \tvalue", "Syntax@2:2"),
             Case("empty-flow-item", "key: [0,,]\n", "Syntax@1:9"),
-            Case("empty-flow-entry", "key: {,}\n", "Syntax@1:7")
+            Case("empty-flow-entry", "key: {,}\n", "Syntax@1:7"),
+            Case("block-value-separator", "key: a: b\n", "Syntax@1:7"),
+            Case("flow-value-separator", "{key: a: b}\n", "Syntax@1:8"),
+            Case("plain-urls", "block: https://example.com\nflow: {url: https://example.com}\n",
+                "M@1:1{Plain:String@1:1=block:Plain:String@1:8=https://example.com,Plain:String@2:1=flow:M@2:7{Plain:String@2:8=url:Plain:String@2:13=https://example.com}}"),
+            Case("root-literal-comment", "|\n# trailing comment\n", "Literal:String@1:1="),
+            Case("root-literal-indented-hash", "|\n  # scalar content\n", "Literal:String@1:1=# scalar content\\n"),
+            Case("bad-escape", "name: \"bad\\q\"\n", "Syntax@1:11"),
+            Case("bad-escape-after-crlf-continuation", "name: \"start\\\r\n  🐈\\q\"\r\n", "Syntax@2:5"),
+            Case("bad-flow-key-escape", "map: {\"bad\\q\": value}\n", "Syntax@1:11")
         }
     }
 

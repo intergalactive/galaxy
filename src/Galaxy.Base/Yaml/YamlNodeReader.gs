@@ -995,7 +995,7 @@ public sealed class YamlNodeReader {
             }
 
             if blockIndent < 0 {
-                if candidate.Indent <= parentIndent {
+                if candidate.Indent <= minParentIndent {
                     break
                 }
                 if candidate.Indent < maxBlankIndent {
@@ -1124,7 +1124,7 @@ public sealed class YamlNodeReader {
     }
 
     private func ParseMultilinePlainScalar(firstLine YamlSourceLine, startPos int32, parentIndent int32) string {
-        let firstPart = firstLine.Raw.AsSpan(startPos, PlainScalarEnd(firstLine.Raw, startPos) - startPos)
+        let firstPart = ReadBlockPlainPart(firstLine, startPos)
         var scalarBytes = Encoding.UTF8.GetByteCount(firstPart)
         CheckScalarBytes(scalarBytes, firstLine.Number)
         CheckMinimumReplyBytes(scalarBytes)
@@ -1150,11 +1150,7 @@ public sealed class YamlNodeReader {
                 break
             }
             // Inside a plain scalar, leading '-' and '?' are content, but a mapping separator isn't.
-            let end = PlainScalarEnd(cur.Raw, cur.Indent)
-            let part = cur.Raw.AsSpan(cur.Indent, end - cur.Indent)
-            if ContainsPlainMappingSeparator(part) {
-                break
-            }
+            let part = ReadBlockPlainPart(cur, cur.Indent)
 
             scalarBytes += Math.Max(1, pendingBlanks) + Encoding.UTF8.GetByteCount(part)
             CheckScalarBytes(scalarBytes, firstLine.Number)
@@ -1175,13 +1171,14 @@ public sealed class YamlNodeReader {
         return sb.ToString()
     }
 
-    private func ContainsPlainMappingSeparator(part ReadOnlySpan[char]) bool {
+    private func ReadBlockPlainPart(line YamlSourceLine, start int32) ReadOnlySpan[char] {
+        let part = line.Raw.AsSpan(start, PlainScalarEnd(line.Raw, start) - start)
         for i in 0 ... part.Length {
             if part[i] == ':' && (i + 1 == part.Length || part[i + 1] == ' ' || part[i + 1] == '\t') {
-                return true
+                throw YamlParseException("Mapping separator in a plain scalar.", line.Number, start + i + 1)
             }
         }
-        return false
+        return part
     }
 
     private func ParseBlockQuotedScalar(startLine YamlSourceLine, startCol int32) YamlNode {
@@ -1242,7 +1239,7 @@ public sealed class YamlNodeReader {
         }
 
         let combined = textSb.ToString()
-        if !TryParseQuotedStringFromText(combined, 0, startLine.Number, isDouble, out let value, out let nextIdx, out let complete) || !complete {
+        if !TryParseQuotedStringFromText(combined, 0, startLine.Number, startCol + 1, isDouble, out let value, out let nextIdx, out let complete) || !complete {
             throw YamlParseException("Unterminated quoted scalar starting at line ${startLine.Number}.", startLine.Number, startCol + 1)
         }
         let trailing = SkipSpaces(combined, nextIdx)
@@ -1261,6 +1258,7 @@ public sealed class YamlNodeReader {
         text string,
         start int32,
         startLine int32,
+        startColumn int32,
         isDouble bool,
         out value string,
         out nextIndex int32,
@@ -1272,7 +1270,6 @@ public sealed class YamlNodeReader {
 
         let sb = StringBuilder()
         var i = start + 1
-        var lineNo = startLine
 
         if !isDouble {
             // Single-quoted scalar: only escape is '' -> '.
@@ -1297,13 +1294,11 @@ public sealed class YamlNodeReader {
                         sb.Length -= unescapedTrailingWsCount
                         unescapedTrailingWsCount = 0
                     }
-                    lineNo += 1
                     i += 1
                     var emptyLines = 0
                     while i < text.Length && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n') {
                         if text[i] == '\n' {
                             emptyLines += 1
-                            lineNo += 1
                         }
                         i += 1
                     }
@@ -1329,6 +1324,8 @@ public sealed class YamlNodeReader {
 
         // Double-quoted scalar with full YAML 1.2 escape sequences.
         var unescapedTrailingWsCount = 0
+        var lineNo = startLine
+        var lineStartIndex = start - startColumn + 1
         while i < text.Length {
             let ch = text[i]
             if ch == '"' {
@@ -1347,16 +1344,18 @@ public sealed class YamlNodeReader {
                     unescapedTrailingWsCount = 0
                     i += 2
                     lineNo += 1
+                    lineStartIndex = i
                     while i < text.Length && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n') {
                         if text[i] == '\n' {
                             let _ = sb.Append('\n')
                             lineNo += 1
+                            lineStartIndex = i + 1
                         }
                         i += 1
                     }
                     continue
                 }
-                let decoded = DecodeDoubleQuoteEscape(text, i + 1, lineNo, out let consumed)
+                let decoded = DecodeDoubleQuoteEscape(text, i + 1, lineNo, i - lineStartIndex + 1, out let consumed)
                 let _ = sb.Append(decoded)
                 // Whitespace produced by explicit escapes (e.g. '\ ', '\t', '\u0020') must be preserved across folds.
                 unescapedTrailingWsCount = 0
@@ -1371,11 +1370,13 @@ public sealed class YamlNodeReader {
                 }
                 lineNo += 1
                 i += 1
+                lineStartIndex = i
                 var emptyLines = 0
                 while i < text.Length && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n') {
                     if text[i] == '\n' {
                         emptyLines += 1
                         lineNo += 1
+                        lineStartIndex = i + 1
                     }
                     i += 1
                 }
@@ -1399,7 +1400,7 @@ public sealed class YamlNodeReader {
         return false
     }
 
-    private func DecodeDoubleQuoteEscape(text string, escPos int32, lineNo int32, out consumed int32) string {
+    private func DecodeDoubleQuoteEscape(text string, escPos int32, lineNo int32, column int32, out consumed int32) string {
         let esc = text[escPos]
         consumed = 1
         if esc == '0' { return "\u0000" }
@@ -1423,14 +1424,14 @@ public sealed class YamlNodeReader {
         if esc == 'x' || esc == 'u' || esc == 'U' {
             let hexLen = if esc == 'x' { 2 } else if esc == 'u' { 4 } else { 8 }
             if escPos + 1 + hexLen > text.Length {
-                throw YamlParseException("Incomplete '\\$esc' unicode escape in double-quoted string.", lineNo)
+                throw YamlParseException("Incomplete '\\$esc' unicode escape in double-quoted string.", lineNo, column)
             }
             let hex = text.Substring(escPos + 1, hexLen)
             if !uint32.TryParse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out let codePoint) {
-                throw YamlParseException("Invalid hex escape '\\$esc$hex' in double-quoted string.", lineNo)
+                throw YamlParseException("Invalid hex escape '\\$esc$hex' in double-quoted string.", lineNo, column)
             }
             if esc != 'x' && (codePoint > 0x10FFFFu || (codePoint >= 0xD800u && codePoint <= 0xDFFFu)) {
-                throw YamlParseException("Invalid Unicode scalar value '\\$esc$hex' in double-quoted string.", lineNo)
+                throw YamlParseException("Invalid Unicode scalar value '\\$esc$hex' in double-quoted string.", lineNo, column)
             }
             consumed = 1 + hexLen
             if codePoint > 0xFFFFu {
@@ -1439,7 +1440,7 @@ public sealed class YamlNodeReader {
             return char(int32(codePoint)).ToString()
         }
 
-        throw YamlParseException("Unsupported escape sequence '\\$esc' in double-quoted string.", lineNo)
+        throw YamlParseException("Unsupported escape sequence '\\$esc' in double-quoted string.", lineNo, column)
     }
 
     private func TrySplitMappingEntry(
@@ -1513,7 +1514,7 @@ public sealed class YamlNodeReader {
             if colonPos + 1 < raw.Length && raw[colonPos + 1] != ' ' && raw[colonPos + 1] != '\t' {
                 return notFound
             }
-            if !TryParseQuotedStringFromText(raw, pos, lineNumber, isDouble, out let keyVal, out let afterQuote, out let complete) || !complete {
+            if !TryParseQuotedStringFromText(raw, pos, lineNumber, pos + 1, isDouble, out let keyVal, out let afterQuote, out let complete) || !complete {
                 return notFound
             }
             if afterQuote != scannedAfterQuote {
@@ -1837,7 +1838,7 @@ public sealed class YamlNodeReader {
             let qLine = cursor.Line
             let qColumn = cursor.Column
             let isDouble = ch == '"'
-            if !TryParseQuotedStringFromText(cursor.Text, cursor.Index, qLine, isDouble, out let val, out let nextIdx, out let complete) || !complete {
+            if !TryParseQuotedStringFromText(cursor.Text, cursor.Index, qLine, qColumn, isDouble, out let val, out let nextIdx, out let complete) || !complete {
                 throw YamlParseException("Unterminated quoted string in flow collection.", qLine, qColumn)
             }
             cursor.AdvanceTo(nextIdx)
@@ -2103,7 +2104,7 @@ public sealed class YamlNodeReader {
 
         if !cursor.AtEnd && (cursor.Peek() == '"' || cursor.Peek() == '\'') {
             let isDouble = cursor.Peek() == '"'
-            if !TryParseQuotedStringFromText(cursor.Text, cursor.Index, keyLine, isDouble, out let qVal, out let nextIdx, out let complete) || !complete {
+            if !TryParseQuotedStringFromText(cursor.Text, cursor.Index, keyLine, keyColumn, isDouble, out let qVal, out let nextIdx, out let complete) || !complete {
                 throw YamlParseException("Unterminated quoted key in flow sequence mapping pair.", keyLine)
             }
             cursor.AdvanceTo(nextIdx)
@@ -2183,7 +2184,7 @@ public sealed class YamlNodeReader {
 
             if !cursor.AtEnd && (cursor.Peek() == '"' || cursor.Peek() == '\'') {
                 let isDouble = cursor.Peek() == '"'
-                if !TryParseQuotedStringFromText(cursor.Text, cursor.Index, keyLine, isDouble, out let qVal, out let nextIdx, out let complete) || !complete {
+                if !TryParseQuotedStringFromText(cursor.Text, cursor.Index, keyLine, keyColumn, isDouble, out let qVal, out let nextIdx, out let complete) || !complete {
                     throw YamlParseException("Unterminated quoted key in flow mapping.", keyLine)
                 }
                 cursor.AdvanceTo(nextIdx)
@@ -2261,13 +2262,13 @@ public sealed class YamlNodeReader {
             if ch == ',' || ch == ']' || ch == '}' || ch == '[' || ch == '{' {
                 break
             }
-            if stopAtColon && ch == ':' {
+            if ch == ':' {
                 let nextIdx = cursor.Index + 1
-                if nextIdx >= cursor.Text.Length {
-                    break
-                }
-                if IsFlowColonFollowChar(cursor.Text[nextIdx]) {
-                    break
+                if nextIdx >= cursor.Text.Length || IsFlowColonFollowChar(cursor.Text[nextIdx]) {
+                    if stopAtColon {
+                        break
+                    }
+                    throw YamlParseException("Mapping separator in a plain scalar.", cursor.Line, cursor.Column)
                 }
             }
             if ch == '#' && (sb.Length == 0 || pendingInlineWs.Length > 0 || sawNewline) {

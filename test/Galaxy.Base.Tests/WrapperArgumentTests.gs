@@ -138,7 +138,7 @@ public class WrapperArgumentTests {
             ("S01-038", []string{"--data-dir", data, "--config-source=relative", "--secret-store=loud"}, "--config-source requires an absolute path"),
             ("S01-039", []string{"--data-dir", data, "--config-source", missing, "--secret-store=loud"}, "config source '$escapedMissing' does not exist or is not a directory"),
             ("S01-040", []string{"--data-dir", data, "--secret-store=loud", "--proxy-mode=loud"}, "invalid --secret-store 'loud'; expected memory, file, encrypted-file or os-keychain"),
-            ("S01-047", []string{"--data-dir", data, "--proxy-mode=x\n", "--offline-allow-host=example.org"}, "invalid --proxy-mode 'x\\n'; expected environment or ambient"),
+            ("S01-047", []string{"--data-dir", data, "--proxy-mode=x\n", "--offline-allow-host=example.org"}, "invalid --proxy-mode 'x\\n'; expected environment"),
             ("S01-062", []string{"--data-dir", data, "--offline-allow-host=example.org", "--log-level=loud"}, "invalid --offline-allow-host 'example.org'; it needs --offline and a host name or IP literal with an optional port"),
             ("S01-062", []string{"--offline", "--data-dir", data, "--offline-allow-host=[::1]:65536"}, "invalid --offline-allow-host '[::1]:65536'; it needs --offline and a host name or IP literal with an optional port"),
             ("S01-062", []string{"--offline", "--data-dir", data, "--offline-allow-host=bad\u2028host"}, "invalid --offline-allow-host 'bad\\u2028host'; it needs --offline and a host name or IP literal with an optional port"),
@@ -409,12 +409,12 @@ public class WrapperArgumentTests {
         let second = Directory.CreateDirectory(temp.ChildPath("second config")).FullName
         let (plan, diagnostic) = WrapperArguments.Parse([]string{"--offline", "--stdio", "--framing", "ndjson",
             "--data-dir", data, "--config-source", first, "--config-source", second, "--secret-store", "memory",
-            "--proxy-mode", "ambient", "--log-level", "warning", "--session-idle-timeout", "17"})
+            "--proxy-mode", "environment", "--log-level", "warning", "--session-idle-timeout", "17"})
         Assert.Null(diagnostic)
         Assert.Equal(FramingKind.Ndjson, plan!!.Framing)
         using let doc = JsonDocument.Parse(plan!!.ArgvJson)
         Assert.Equal([]string{"--offline", "--data-dir=" + data, "--config-source=" + first, "--config-source=" + second,
-            "--secret-store=memory", "--proxy-mode=ambient", "--log-level=warning", "--session-idle-timeout=17"},
+            "--secret-store=memory", "--proxy-mode=environment", "--log-level=warning", "--session-idle-timeout=17"},
             doc.RootElement.EnumerateArray().Select(e -> e.GetString()!!).ToArray())
 
         let (overridden, overrideError) = WrapperArguments.Parse([]string{"--framing", "ndjson", "--stdio",
@@ -453,10 +453,6 @@ public class WrapperArgumentTests {
             let (schemaPlan, schemaError) = WrapperArguments.Parse([]string{"--print-schema=" + schema})
             Assert.Null(schemaError)
             Assert.Equal(schema, schemaPlan!!.Schema)
-        }
-        for proxy in []string{"environment", "ambient"} {
-            let (_, diagnostic) = WrapperArguments.Parse([]string{"--data-dir", data, "--secret-store=memory", "--proxy-mode", proxy})
-            Assert.Null(diagnostic)
         }
     }
 

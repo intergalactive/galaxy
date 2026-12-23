@@ -102,9 +102,11 @@ internal class WrapperDiagnostic {
             return diagnostic
         }
 
-        internal func QueueAppliedProxy(proxy string, stderr TextWriter?) Thread? {
+        internal func QueueAppliedProxy(proxy string, configured string?, stderr TextWriter?) Thread? {
             try {
-                let line = InterfaceStrings.Format("S01-025", 0, []StringSlot{SafeSlot("proxyUrl", proxy)})
+                let filter = RedactionFilter(TimeProvider.System)
+                ProxyCredentials.FromUrl(configured)?.Register(value -> { let _ = filter.Register(value) })
+                let line = filter.RedactRegistered(InterfaceStrings.Format("S01-025", 0, []StringSlot{SafeSlot("proxyUrl", proxy)}))
                 return DedicatedThreadFactory.Start("runtime-startup-diagnostic", ThreadStart(() -> {
                     try {
                         if stderr != nil {

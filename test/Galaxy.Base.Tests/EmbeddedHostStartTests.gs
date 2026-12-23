@@ -97,10 +97,38 @@ public class EmbeddedHostStartTests {
         let captured = FetchStartupEnvironment.CaptureLiveProxy(knobs, false)
         Assert.Equal(proxy, captured.HttpsProxy)
         let remote = FetchProxyContext(Uri("https://example.invalid"), captured, ProxyMode.Environment, FetchOwner(FetchOwnerKind.None))
-        let failure = await Assert.ThrowsAsync[FetchProxyConfigurationException](async () -> {
-            let _ = await FetchProxy.SelectAsync(remote, nil, CancellationToken.None)
-        })
-        Assert.Contains("HTTPS_PROXY", failure.Message)
+        Assert.Equal(Uri(proxy), await FetchProxy.SelectAsync(remote, nil, CancellationToken.None))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func DefaultAndExplicitEnvironmentModeRouteBySchemeAndBypass(explicitMode bool) Task {
+        using let temp = TestTempDirectory("provider-proxy-mode")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let (launch, error, _) = LaunchArguments.Parse(if explicitMode { []string{"--data-dir=$data", "--proxy-mode=environment"} }
+            else { []string{"--data-dir=$data"} })
+        Assert.Null(error)
+        let owner = FetchOwner(FetchOwnerKind.None)
+        let clauses = Dictionary[string, string]{
+            ["HTTPS_PROXY"] = "proxy:8080", ["HTTP_PROXY"] = "proxy:8081", ["http_proxy"] = "lower:8081",
+            ["NO_PROXY"] = " .internal, *.Bypass:443 ", ["ALL_PROXY"] = "ignored:8080", ["GALAXY_SYSTEM_PROXY"] = "false"
+        }
+        let capture = () -> FetchProxyEnvironment.Capture(key -> if clauses.TryGetValue(key, out let value) { value } else { nil })
+        let env = capture()
+        for (target, expected) in [](string, string?){
+            ("https://remote.invalid", "http://proxy:8080/"), ("wss://remote.invalid", "http://proxy:8080/"),
+            ("http://remote.invalid", "http://lower:8081/"), ("https://internal", nil), ("https://a.internal", nil),
+            ("https://a.bypass", nil), ("https://a.bypass:8443", "http://proxy:8080/"),
+            ("https://notinternal", "http://proxy:8080/"), ("https://127.9.8.7", nil), ("https://[::1]", nil)
+        } {
+            let context = FetchProxyContext(Uri(target), env, launch!!.ProxyMode, owner)
+            Assert.Equal(expected, (await FetchProxy.SelectAsync(context, nil, CancellationToken.None))?.AbsoluteUri)
+        }
+        clauses.Clear()
+        clauses["ALL_PROXY"] = "ignored:8080"
+        let context = FetchProxyContext(Uri("https://remote.invalid"), capture(), launch!!.ProxyMode, owner)
+        Assert.Null(await FetchProxy.SelectAsync(context, nil, CancellationToken.None))
     }
 
     @OsFact(TestOs.Unix, "Uses case-sensitive Unix environment names.")
@@ -123,13 +151,9 @@ public class EmbeddedHostStartTests {
         await using let engine = process.FindServer(id)!!
         Assert.True(engine.Environment.Value.TryGet("https_proxy", out let captured))
         Assert.Equal("http://inherited.invalid", captured)
+        let configured = engine.Fetch.CreateProviderClient().NetworkingId
         let _ = values.Remove("https_proxy")
-        let client = engine.Fetch.CreateProviderClient()
-        let failure = await Assert.ThrowsAsync[ProviderHttpConfigurationException](async () -> {
-            using let _ = await client.OpenAsync(Uri("https://example.invalid"), HttpMethod.Get,
-                Array.Empty[FetchHeader](), nil, CancellationToken.None)
-        })
-        Assert.Contains("HTTPS_PROXY", failure.Message)
+        Assert.Equal(configured, engine.Fetch.CreateProviderClient().NetworkingId)
 
         values["https_proxy"] = "http://inherited.invalid"
         let overrideId = await Start(process, []string{"--data-dir=$data"}, errors, knobs: knobs,
@@ -138,7 +162,7 @@ public class EmbeddedHostStartTests {
         await using let overridden = process.FindServer(overrideId)!!
         Assert.True(overridden.Environment.Value.TryGet("https_proxy", out let explicitProxy))
         Assert.Equal("http://override.invalid", explicitProxy)
-        Assert.NotEqual(client.NetworkingId, overridden.Fetch.CreateProviderClient().NetworkingId)
+        Assert.NotEqual(configured, overridden.Fetch.CreateProviderClient().NetworkingId)
     }
 
     @Fact
@@ -184,8 +208,10 @@ public class EmbeddedHostStartTests {
             ("S01-038", []string{dataArg, "--config-source=relative", "--secret-store=loud"}, "--config-source requires an absolute path"),
             ("S01-039", []string{dataArg, "--config-source=$missing", "--secret-store=loud"}, "config source '$escaped' does not exist or is not a directory"),
             ("S01-040", []string{dataArg, "--secret-store=loud", "--proxy-mode=loud"}, "invalid --secret-store 'loud'; expected memory, file, encrypted-file or os-keychain"),
+            ("S01-026", []string{dataArg, "--secret-store=file"}, "the file secret store is unavailable: this build has no backend for the selected secret store"),
             ("S01-041", []string{dataArg, "--secret-store=os-keychain"}, "the OS keychain is unavailable: this build has no backend for the selected secret store"),
-            ("S01-047", []string{dataArg, "--proxy-mode=loud", "--offline-allow-host=example.org"}, "invalid --proxy-mode 'loud'; expected environment or ambient"),
+            ("S01-047", []string{dataArg, "--proxy-mode=loud", "--offline-allow-host=example.org"}, "invalid --proxy-mode 'loud'; expected environment"),
+            ("S01-047", []string{dataArg, "--proxy-mode=ambient"}, "invalid --proxy-mode 'ambient'; expected environment"),
             ("S01-062", []string{dataArg, "--offline-allow-host=example.org", "--log-level=loud"}, "invalid --offline-allow-host 'example.org'; it needs --offline and a host name or IP literal with an optional port"),
             ("S01-062", []string{dataArg, "--offline", "--offline-allow-host=[::1]:65536", "--log-level=loud"}, "invalid --offline-allow-host '[::1]:65536'; it needs --offline and a host name or IP literal with an optional port"),
             ("S01-074", []string{dataArg, "--log-level=loud", "--log-dir=relative"}, "invalid --log-level 'loud'; expected none, error, warn, info, debug or trace"),
@@ -478,7 +504,7 @@ public class EmbeddedHostStartTests {
         let args = List[string]{
             "--data-dir=$data", "--offline", "--offline-allow-host", "GPU.lan:8080",
             "--offline-allow-host=BÜCHER.example:8081", "--offline-allow-host=[::1]:443", "--log-level=warning",
-            "--proxy-mode=ambient", "--config-source=${temp.Path}", "--config-source=$data"
+            "--proxy-mode=environment", "--config-source=${temp.Path}", "--config-source=$data"
         }
         args.Add(if explicitDirectory { "--log-dir=$path" } else { "--log-dir=" })
         let process = NewProcess()
@@ -489,7 +515,7 @@ public class EmbeddedHostStartTests {
         try {
             Assert.False(Directory.Exists(path))
             let config = await Connect(process, id)
-            Assert.Equal("ambient", config.GetProperty("proxyMode").GetString())
+            Assert.Equal("environment", config.GetProperty("proxyMode").GetString())
             let sources = config.GetProperty("configSources")
             Assert.Equal(temp.Path, sources[0].GetString())
             Assert.Equal(data, sources[1].GetString())

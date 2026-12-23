@@ -60,27 +60,36 @@ internal shared class SessionPreparation {
     }
 
     internal func WithoutMember(parameters JsonElement, member string) JsonElement {
-        if parameters.ValueKind != JsonValueKind.Object || !parameters.TryGetProperty(member, out _) {
-            return parameters
+        if parameters.ValueKind != JsonValueKind.Object { return parameters }
+        try {
+            if !parameters.TryGetProperty(member, out _) { return parameters }
+        } catch (InvalidOperationException) {
+            // An opaque name could not be decoded; check the individual tokens below.
         }
         // Copy whole member slices so names and values outside the binding are not re-encoded.
         let input = Encoding.UTF8.GetBytes(parameters.GetRawText())
-        var reader = Utf8JsonReader(input, JsonReaderOptions{MaxDepth: int32.MaxValue})
+        var reader = Utf8JsonReader(input, JsonReaderOptions{MaxDepth: Limits.MaxJsonNestingDepth})
         let _ = reader.Read()
         using let output = MemoryStream()
         output.WriteByte(uint8('{'))
+        var removed = false
         while reader.Read() && reader.TokenType == JsonTokenType.PropertyName {
             let start = int32(reader.TokenStartIndex)
-            let remove = reader.ValueTextEquals(member)
+            var remove = false
+            try { remove = reader.ValueTextEquals(member) }
+            catch (InvalidOperationException) { } // An escaped lone surrogate cannot match a binding name.
             let _ = reader.Read()
             reader.Skip()
-            if !remove {
-                if output.Length > 1 { output.WriteByte(uint8(',')) }
-                output.Write(input, start, int32(reader.BytesConsumed) - start)
+            if remove {
+                removed = true
+                continue
             }
+            if output.Length > 1 { output.WriteByte(uint8(',')) }
+            output.Write(input, start, int32(reader.BytesConsumed) - start)
         }
+        if !removed { return parameters }
         output.WriteByte(uint8('}'))
-        return JsonElement.Parse(output.ToArray(), JsonDocumentOptions{MaxDepth: int32.MaxValue})
+        return JsonElement.Parse(output.ToArray(), JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
     }
 
     internal func UnknownSession(method string, publicId string) RequestErrorEnvelope ->

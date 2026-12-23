@@ -101,7 +101,7 @@ public shared class InterfaceStrings {
         StringEntry("S01-039", "config source '<dir>' does not exist or is not a directory", "", []SlotBinding{SlotBinding("dir", "dir")}),
         StringEntry("S01-040", "invalid --secret-store '<value>'; expected memory, file, encrypted-file or os-keychain",
             "", []SlotBinding{SlotBinding("value", "value")}),
-        StringEntry("S01-047", "invalid --proxy-mode '<value>'; expected environment or ambient", "", []SlotBinding{SlotBinding("value", "value")}),
+        StringEntry("S01-047", "invalid --proxy-mode '<value>'; expected environment", "", []SlotBinding{SlotBinding("value", "value")}),
         StringEntry("S01-048", "--acp cannot be combined with --port or --host"),
         StringEntry("S01-050", "--ws-port cannot be combined with --stdio, --port, --socket, --acp, --daemon or --framing"),
         StringEntry("S01-056", "invalid --framing '<value>'; expected content-length or ndjson", "", []SlotBinding{SlotBinding("value", "value")}),

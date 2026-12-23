@@ -150,6 +150,15 @@ internal shared class EmbeddedHostStart {
         if fileFailure != nil {
             Report(stderr, "S01-027", SafeSlot(process, fileFailure.Message), variant: 2, standalone: standalone)
         }
+        if standalone {
+            let http = if let value = startupProxy.HttpProxy { StandaloneStartupEnvironment.ProxyForLog(value) } else { "unset" }
+            let https = if let value = startupProxy.HttpsProxy { StandaloneStartupEnvironment.ProxyForLog(value) } else { "unset" }
+            let bypass = startupProxy.NoProxy ?? "unset"
+            let discovery = startupProxy.SystemProxy ?? "unset"
+            logging.Write(RuntimeLogLevel.Debug, "network",
+                "Proxy environment: HTTP_PROXY=$http HTTPS_PROXY=$https NO_PROXY=$bypass GALAXY_SYSTEM_PROXY=$discovery",
+                engine: engine)
+        }
         return engine.ServerId
     }
 

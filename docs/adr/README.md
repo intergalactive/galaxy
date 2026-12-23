@@ -115,6 +115,7 @@ or update the affected ADR's status and cross-references in the same PR.
 | [0100](0100-tool-results-and-permission-gate.md) | Tool results and the permission gate | Accepted | 2026-12-22 |
 | [0105](0105-unified-diff.md) | Unified diff | Accepted | 2026-12-23 |
 | [0107](0107-token-estimate-and-context-budget.md) | Token estimate and context budget | Accepted | 2026-12-22 |
+| [0108](0108-environment-proxy-routing.md) | Environment proxy routing and Basic authentication | Accepted | 2026-12-23 |
 
 ## Template
 

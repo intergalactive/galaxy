@@ -102,7 +102,7 @@ public class ProcessScope {
                 EnvironmentKnobRegistry.IsEnabledValue(value)
             } else { nil }
         let fetch = EngineFetch(launch, engineClock, fetchStartup.Read, fetchStartup.Warn, captureProviderProxy: captureProviderProxy,
-            startupProxy: startupProxy)
+            startupProxy: startupProxy, redaction: Redaction)
         var engine EngineScope
         try {
             lock gate {

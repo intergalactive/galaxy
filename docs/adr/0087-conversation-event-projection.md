@@ -28,6 +28,8 @@ belong to the same event, but serve different readers.
 - Root user messages may supply approval evidence only when `source` is
   absent, exactly `user`, or starts with `command-` or `schedule-`. A present
   empty, invalid, or unknown source never supplies evidence, including on replay.
+  Host emission records a source string that cannot be decoded as empty,
+  rather than repairing it into a potentially eligible label.
 - Writers put only prompt text in `transformedContent`. They persist each
   rendered tagged-file line on its attachment and record native document
   negotiation separately. Live projection rejects an exact, standalone

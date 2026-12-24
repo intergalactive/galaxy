@@ -669,6 +669,30 @@ public class ConversationProjectionTests {
         }
     }
 
+    @Theory
+    @InlineData("", true)
+    @InlineData(",\"source\":\"command-\\uFFFD\"", true)
+    @InlineData(",\"source\":\"command-\\uFFFD\",\"sourc\\ud800\":\"metadata\"", true)
+    @InlineData(",\"source\":\"command-\\ud800\"", false)
+    @InlineData(",\"source\":\"schedule-\\udc00\"", false)
+    public async func HostEmissionKeepsMalformedOriginsOutOfDurableApprovalEvidence(sourceMember string, human bool) Task {
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let input = JsonElement.Parse("{\"sessionId\":\"${key.Id}\",\"eventType\":\"user.message\"," +
+            "\"data\":{\"content\":\"request\\ud800\"" + sourceMember + "}}")
+        let record = await HostEventEmitBridge.EmitAsync(core, input, CancellationToken.None)
+        let live = core.ReadConversation()
+        let replayed = ReplayLiveLog(core)
+        for state in []ConversationProjection{live, replayed} {
+            Assert.Equal("request\uFFFD", Assert.IsType[TextContent](Assert.Single(state.ChatMessages).Content).Value)
+            Assert.Equal(if human { 1 } else { 0 }, state.AutoApprovalHumanUserMessages.Count)
+        }
+        let data = record.Snapshot().Data
+        if sourceMember == "" { Assert.False(data.TryGetProperty("source", out _)) }
+        else { Assert.Equal(if human { "command-\uFFFD" } else { "" }, data.GetProperty("source").GetString()) }
+    }
+
     @Fact
     public async func RecordedSystemBlocksNormalizeOnlyDecodedTextAndKeepRawMetadata() Task {
         let key = RegistryKey.Issue("projection")

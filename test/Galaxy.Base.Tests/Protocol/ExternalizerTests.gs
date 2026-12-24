@@ -84,6 +84,38 @@ public class ExternalizerTests {
         Assert.Equal(input.Data.GetRawText(), externalizer.Archive(input)!!.Data.GetRawText())
     }
 
+    @Fact
+    public func PublicAttachmentsLoseOnlyReservedMetadata() {
+        let extra = "{\"type\":\"extension_context\",\"__galaxyAttachment\":\"caller content\",\"text\":\"\\ud800\"}"
+        let input = Envelope("user.message", "{\"content\":\"hello\",\"__galaxyAttachmentShapes\":1,\"attachments\":[$extra]}")
+        for result in []SessionEventEnvelope{externalizer.Live(input)!!, externalizer.History(input)!!, externalizer.Page(input)!!} {
+            let attachment = result.Data.GetProperty("attachments")[0]
+            Assert.False(result.Data.TryGetProperty("__galaxyAttachmentShapes", out _))
+            Assert.Equal(extra, attachment.GetRawText())
+        }
+        Assert.Equal(input.Data.GetRawText(), externalizer.Archive(input)!!.Data.GetRawText())
+    }
+
+    @Theory
+    @InlineData("\"type\":\"directory\",\"path\":\"dir\",\"taggedFilesEntry\":\"* dir\",\"assetId\":\"opaque\"", "assetId", "\"opaque\"")
+    @InlineData("\"type\":\"selection\",\"filePath\":\"a\",\"displayName\":\"A\",\"startLine\":\"client metadata\"", "startLine", "\"client metadata\"")
+    @InlineData("\"type\":\"extension_context\",\"extensionId\":\"ext\",\"title\":\"Extension\",\"capturedAt\":\"2026-12-23T12:00:00Z\",\"omittedReason\":{\"opaque\":true}", "omittedReason", "{\"opaque\":true}")
+    public func CurrentAttachmentsRemainReadableAfterExternalization(fields string, extra string, rawValue string) {
+        let payload = JsonElement.Parse("{\"content\":\"hi\",\"__galaxyAttachmentShapes\":1,\"attachments\":[{$fields}]}")
+        let input = EventEnvelopeWriter(TimeProvider.System).Create("user.message", payload)
+        let projected = externalizer.History(input)!!
+        let wire = JsonSerializer.SerializeToElement(projected, SessionEventsJsonContext.Default.SessionEventEnvelope)
+
+        let reader = EventEnvelopeReader()
+        Assert.Equal(EnvelopeStatus.Valid, reader.Read(wire, 0).Status)
+        let classified = reader.Classify(wire, 0)
+        Assert.Equal(RecordClassification.Keep, classified.Classification)
+        let attachment = classified.Envelope!!.Data.GetProperty("attachments")[0]
+        Assert.False(classified.Envelope!!.Data.TryGetProperty("__galaxyAttachmentShapes", out _))
+        Assert.Equal(rawValue, attachment.GetProperty(extra).GetRawText())
+        Assert.Equal(RecordClassification.Invalid, reader.ClassifyDurable(wire, 0).Classification)
+    }
+
     @Theory
     @InlineData("[{\"type\":\"shell_exit\"},{\"type\":\"text\",\"text\":\"ok\"},{\"type\":\"shell_exit\"}]", "[{\"type\":\"text\",\"text\":\"ok\"}]")
     @InlineData("[{\"type\":\"shell_exit\"}]", nil)

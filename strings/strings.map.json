@@ -203,6 +203,12 @@
     "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
     "testMethod": "LaunchValidationReportsFirstFailureInContractOrder"
   },
+  "S01-041": {
+    "sliceId": "P03.69",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "ExecutableRejectsFutureSecretStores"
+  },
   "S01-047": {
     "sliceId": "P02.12",
     "testAssembly": "Galaxy.Base.Tests",
@@ -250,6 +256,18 @@
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
     "testMethod": "LaunchValidationReportsFirstFailureInContractOrder"
+  },
+  "S01-064": {
+    "sliceId": "P03.69",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "ExecutableRejectsFutureSecretStores"
+  },
+  "S01-065": {
+    "sliceId": "P03.69",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "InvalidSecretKeySourcesFailBeforeBackendAvailability"
   },
   "S01-066": {
     "sliceId": "P03.73",
@@ -610,6 +628,12 @@
     "testAssembly": "Galaxy.Sdk.Tests",
     "testType": "Galaxy.Sdk.Tests.SdkLifecycleTests",
     "testMethod": "ForceStopTimesOutAtTenSecondsAndRejectsRacingStart"
+  },
+  "S18-009": {
+    "sliceId": "P03.43",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ConversationProjectionTests",
+    "testMethod": "SessionReferencesEndWithExactGuard"
   },
   "S18-013": {
     "sliceId": "P03.43",

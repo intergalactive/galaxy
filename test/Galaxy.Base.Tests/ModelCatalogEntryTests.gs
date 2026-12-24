@@ -81,6 +81,54 @@ public class ModelCatalogEntryTests {
         Assert.Equal("good", Assert.Single(list).Id)
     }
 
+    @Fact
+    public func ConfiguredRowsKeepProviderOrderAndOverrideStaticMetadata() {
+        let redaction = RedactionFilter(TimeProvider.System)
+        let claude = ProviderConfiguration.Validate(ProviderConfig{
+            Type: ProviderConfigType("anthropic"), ModelId: "claude-sonnet-5-5",
+            ModelCapabilities: JsonElement.Parse("{\"limits\":{\"max_output_tokens\":97},\"supports\":{\"reasoning_effort\":[]}}")
+        }, redaction, _ -> {})
+        let openai = ProviderConfiguration.Validate(ProviderConfig{
+            ModelId: "chat-latest"
+        }, redaction, _ -> {})
+        using let registry = ProviderRegistry([]ProviderInstance{
+            ProviderInstance("z-first", claude), ProviderInstance("a-second", openai)
+        })
+        let models = registry.ListModels()
+        Assert.Equal([]string{"z-first/claude-sonnet-5-5", "a-second/chat-latest"}, models.Select(model -> model.Entry.Id))
+        Assert.Equal([]string?{"z-first", "a-second"}, models.Select(model -> model.Entry.ModelProviderId))
+        Assert.Equal([]int32?{0, 1}, models.Select(model -> model.Entry.ModelProviderOrdering))
+        let sonnet = models[0]
+        Assert.Equal("claude-sonnet-5-5", sonnet.Identity.WireModel)
+        Assert.Equal(872000L, sonnet.PromptLimit)
+        Assert.Equal(97L, sonnet.Entry.Capabilities!!.Limits!!.MaxOutputTokens)
+        Assert.Contains("high", sonnet.Entry.Capabilities!!.Supports!!.ReasoningEffort)
+        Assert.Equal([]string{ProviderEndpoint.ChatCompletions, ProviderEndpoint.Responses}, models[1].Entry.SupportedEndpoints.AsEnumerable())
+        Assert.Null(registry.ResolveModel("claude-sonnet-5"))
+    }
+
+    @Theory
+    @InlineData("https://api.openai.com/v1", true, false)
+    @InlineData("http://127.0.0.1:11434/v1", false, false)
+    @InlineData("https://api.openai.com/v1", true, true)
+    public func UnknownModelUsesEndpointEffortFallback(baseUrl string, hosted bool, declareEmpty bool) {
+        let config = ProviderConfiguration.Validate(ProviderConfig{
+            BaseUrl: baseUrl, ModelId: "gpt-unlisted",
+            ModelCapabilities: if declareEmpty {
+                JsonElement.Parse("{\"supports\":{\"reasoning_effort\":[]}}")
+            } else { default(JsonElement) }
+        }, RedactionFilter(TimeProvider.System), _ -> {})
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance("fixture", config)})
+        let model = Assert.Single(registry.ListModels())
+        let caps = model.Entry.Capabilities!!
+        Assert.Equal(128000L, model.PromptLimit)
+        Assert.Null(caps.Limits!!.MaxPromptTokens)
+        Assert.False(caps.Supports!!.Vision)
+        if hosted {
+            Assert.Equal([]string{"low", "medium", "high", "xhigh", "max"}, caps.Supports!!.ReasoningEffort.AsEnumerable())
+        } else { Assert.True(caps.Supports!!.ReasoningEffort.IsDefaultOrEmpty) }
+    }
+
     @Theory
     @InlineData("claude-sonnet-5.7", "openrouter", "Required")
     @InlineData("claude-opus:5.5", "openai", "AdaptiveOnly")
@@ -111,7 +159,7 @@ public class ModelCatalogEntryTests {
         using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance("local", config, "gpt-7")})
         let model = Assert.Single(registry.ListModels())
         Assert.Equal("gpt56", model.Profile)
-        Assert.Contains("high", model.Entry.Capabilities!!.Supports!!.ReasoningEffort)
+        Assert.True(model.Entry.Capabilities!!.Supports!!.ReasoningEffort.IsDefaultOrEmpty)
         Assert.Null(model.Entry.Capabilities!!.Limits!!.MaxPromptTokens)
     }
 

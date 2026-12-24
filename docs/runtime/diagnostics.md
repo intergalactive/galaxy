@@ -47,8 +47,15 @@ The launcher must supply an existing, absolute `--data-dir` that it owns.
 On Unix, the directory must grant no permissions to group or others.
 The runtime never creates it and does not use a home directory to locate it.
 Each `--config-source` is an existing absolute directory; sources retain
-their launch order. This build supports `--secret-store memory` and the
-`environment` and `ambient` proxy modes.
+their launch order. `--secret-store memory` is the default. It neither probes
+the OS keychain nor writes secret files, and saved secrets do not survive a
+runtime restart. Selecting `file`, `encrypted-file`, or `os-keychain` fails
+startup in this build; no store falls back to `memory`. The `environment` and
+`ambient` proxy modes are supported.
+
+The wrapper checks the syntax of `--secret-store-key` and
+`--secret-store-new-key` before reporting that `encrypted-file` is unavailable.
+It does not open a file or read a descriptor for an unavailable backend.
 
 Use `--model-family SLOT` to set the fallback model-policy slot for the
 launch. It overrides `service.agent.modelFamily` from configuration files,

@@ -27,6 +27,39 @@ public class ProviderDispatchTests {
     private let fixtureAgent ProviderUserAgent = ProviderUserAgent("1.2.3", "Galaxy", "test-platform", "11.0", "test-term")
 
     @Fact
+    public func OfflineCatalogKeepsDeniedRowsWithoutHttp() {
+        using let directory = TestTempDirectory()
+        let (launch, error, _) = LaunchArguments.Parse([]string{
+            "--data-dir", WrapperArgumentTests.PrivateDataDirectory(directory), "--offline", "--offline-allow-host=allowed.example:8443"
+        })
+        Assert.Null(error)
+        let handler = CaptureHandler()
+        using let fetch = EngineFetch(launch!!, TimeProvider.System, _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(handler))
+        let redaction = RedactionFilter(TimeProvider.System)
+        using let registry = ProviderRegistry([]ProviderInstance{
+            ProviderInstance("remote", ProviderConfiguration.Validate(ProviderConfig{
+                BaseUrl: "https://allowed.example/v1", ModelId: "gpt-unlisted"
+            }, redaction, _ -> {})),
+            ProviderInstance("local", ProviderConfiguration.Validate(ProviderConfig{
+                BaseUrl: "http://127.0.0.1:11434/v1"
+            }, redaction, _ -> {}), "gpt-unlisted"),
+            ProviderInstance("allowed", ProviderConfiguration.Validate(ProviderConfig{
+                BaseUrl: "https://allowed.example:8443/v1", ModelId: "gpt-unlisted"
+            }, redaction, _ -> {}))
+        }, fetch.Admission)
+        let models = registry.ListModels()
+        Assert.Equal(3, models.Length)
+        Assert.Equal("offline", models[0].UnavailableReason)
+        Assert.False(models[0].Executable)
+        Assert.Null(registry.ResolveModel("remote/gpt-unlisted"))
+        Assert.True(models[1].Executable)
+        Assert.NotNull(registry.ResolveModel("local/gpt-unlisted"))
+        Assert.True(models[2].Executable)
+        Assert.Equal(0, handler.Attempts)
+    }
+
+    @Fact
     public async func ReplayCountUsesEstimateWithoutProviderRequest() Task {
         using let directory = TestTempDirectory()
         let recording = directory.ChildPath("recording.json")
@@ -163,17 +196,19 @@ public class ProviderDispatchTests {
         Assert.True(process.Logging.TryRegisterHostSink())
         await using let engine = process.OpenEngine(LaunchConfiguration(), captureHostLogs: true)
         await using let first = engine.OpenSession(CancellationToken.None,
-            sessionOptions: JsonElement.Parse("{\"model\":\"gpt-6.1-sol\",\"provider\":{\"apiKey\":\"first\"}}"))
+            sessionOptions: JsonElement.Parse("{\"model\":\"gpt-6.1-sol\",\"provider\":{\"apiKey\":\"first\"}}"),
+            suppressStart: true)
         await using let second = engine.OpenSession(CancellationToken.None,
             sessionOptions: JsonElement.Parse("{\"model\":\"gpt-6.1-sol\",\"provider\":{\"apiKey\":\"second\"," +
-                "\"baseUrl\":\"https://custom.invalid\",\"modelId\":\"declared-model\",\"maxPromptTokens\":1}}"))
+                "\"baseUrl\":\"https://custom.invalid\",\"modelId\":\"declared-model\",\"maxPromptTokens\":1}}"),
+            suppressStart: true)
         let wrongKind = ProviderKey(key.Id, ProviderKind.Anthropic)
         let _ = Assert.Throws[ProviderHttpConfigurationException](() -> {
             using let ignored = Turn(fetch, first.Providers, wrongKind, fixtureAgent)
         })
         Assert.Empty(handler.Requests)
-        Assert.Empty(first.Providers.Resolve(key).AvailableModels())
-        Assert.Equal("declared-model", Assert.Single(second.Providers.Resolve(key).AvailableModels()))
+        Assert.Null(first.Providers.Resolve(key).Configuration.DeclaredModelId)
+        Assert.Equal("declared-model", second.Providers.Resolve(key).Configuration.DeclaredModelId)
         using let one = Turn(fetch, first.Providers, key, fixtureAgent, "gpt-6.1-sol")
         Assert.Equal("gpt-6.1-sol", one.Model.WireModel)
         using let two = Turn(fetch, second.Providers, key, fixtureAgent)
@@ -639,8 +674,11 @@ public class ProviderDispatchTests {
     private sealed class CaptureHandler(beforeResponse Action? = nil, status HttpStatusCode = HttpStatusCode.OK,
                                         responseContent Func[HttpContent]? = nil, responseRequestId string? = nil) : HttpMessageHandler {
         internal let Requests List[Captured] = List[Captured]()
+        private var attempts int32
+        internal prop Attempts int32 -> Volatile.Read(in attempts)
 
         protected override async func SendAsync(message HttpRequestMessage, token CancellationToken) Task[HttpResponseMessage] {
+            let _ = Interlocked.Increment(ref attempts)
             let headers = Dictionary[string, string](StringComparer.Ordinal)
             for field in message.Headers.NonValidated { headers.Add(field.Key.ToLowerInvariant(), field.Value.ToString()) }
             let content = message.Content!!

@@ -20,8 +20,11 @@ but archive and in-process readers still need the original durable form.
   handshakes and unrecognized `model.` events as scratch: they are ephemeral, never become
   durable parents, and never reach public or archive readers. Named public
   model diagnostics keep their existing visibility.
-- Strip members whose names start with `__galaxy` at the envelope and payload
-  top levels only. Do not recurse into user-supplied objects. Run
+- Build public envelopes without private metadata and strip top-level
+  `__galaxy` payload fields, including `user.message`'s
+  `__galaxyAttachmentShapes` marker. Public reads accept the current attachment
+  shapes without the marker; durable reads still require it to select a
+  current shape. Do not recurse into user-supplied objects. Run
   optional asset resolution before expanding skill references. Only the
   expanded `skill.invoked` leaves the boundary. If no earlier durable inline
   body has the content ID, or its UTF-16 length differs from the reference,
@@ -31,8 +34,11 @@ but archive and in-process readers still need the original durable form.
   `data.eventId`, and `data.contentId`. Only event-log pages remove
   `shell_exit` blocks and omit empty `result.contents`. Keep retained JSON
   values as raw tokens so old records with lone-surrogate escapes remain
-  readable. If redaction changes a body before it is stored, record valid
-  references with the stored body's length.
+  readable. Inline bodies are addressed by the SHA-256 of their stored text. If
+  redaction changed a body before it was stored, a reference to the original
+  text is rebound at admission to the stored body's ID and length, so the
+  durable log resolves on its own; references to stored bodies are never
+  repaired.
 - Declare the two run receipts in the schema's internal event payload map.
   The existing pipeline validates their required fields and closed
   discriminants without adding public SDK union cases or modifying the

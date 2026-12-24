@@ -186,6 +186,15 @@
       "xunit:Galaxy.Architecture.Tests.FetchTests.ProviderHandlerDoesNotPropagateActivityHeaders",
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.RequestHeadersMatchGolden"
     ],
+    "06-2-U001": ["xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ConfiguredRowsKeepProviderOrderAndOverrideStaticMetadata"],
+    "06-2-U003": [
+      "xunit:Galaxy.Base.Tests.ProviderContextTests.SessionCreateRejectsSubagentOnlyModelAndFiltersPickerRows",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.OfflineCatalogKeepsDeniedRowsWithoutHttp"
+    ],
+    "06-2-U004": [
+      "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ConfiguredRowsKeepProviderOrderAndOverrideStaticMetadata",
+      "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.UnknownModelUsesEndpointEffortFallback"
+    ],
     "06-2-U012": [
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ChatFinalizationPreservesPositiveWireEffort",
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.NoneEffortUsesProviderThinkingOffShape"
@@ -276,6 +285,14 @@
       "xunit:Galaxy.Base.Tests.UnifiedDiffTests.StopsTokenizingTooManySmallLines",
       "xunit:Galaxy.Base.Tests.UnifiedDiffTests.UnterminatedFinalLineCountsOncePerSide"
     ],
+    "13-U024": [
+      "xunit:Galaxy.Base.Tests.SecretStoreTests.CachedMissIsReplacedOnlyBySuccessfulBypass",
+      "xunit:Galaxy.Base.Tests.SecretStoreTests.RestartLosesMemorySecretsWithoutOpeningPersistentStores",
+      "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ExecutableRejectsFutureSecretStores"
+    ],
+    "13-U027": [
+      "xunit:Galaxy.Sdk.Tests.SdkLifecycleTests.ExplicitMemoryStoreReachesSpawnedRuntime"
+    ],
     "13-U035": [
       "xunit:Galaxy.Architecture.Tests.FetchTests.NoProxyIpRulesBypassWithoutResolvingNames",
       "xunit:Galaxy.Architecture.Tests.FetchTests.OfflineGatesRequestsRedirectsAndRedialsBeforeResolutionOrProxy",
@@ -292,6 +309,10 @@
       "xunit:Galaxy.Base.Tests.WireTransportTests.BackoffSleepCancelsWithoutAdvancingClock",
       "xunit:Galaxy.Base.Tests.WireTransportTests.ExponentialBackoffBounds",
       "xunit:Galaxy.Base.Tests.WireTransportTests.RetryAfterUsesInjectedClockAndRefusesExcessiveDelay"
+    ],
+    "13-U047@P03": [
+      "xunit:Galaxy.Architecture.Tests.FetchTests.ClosingConnectionCancelsOnlyItsRequests",
+      "xunit:Galaxy.Base.Tests.SecretStoreTests.ReadRacingRemovalDoesNotReturnRemovedValue"
     ],
     "19-U012@P03": [
       "xunit:Galaxy.Base.Tests.ToolVocabularyTests.ToolCatalogUsesExactTextsAndNamesTheirOwners",

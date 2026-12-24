@@ -189,10 +189,11 @@ internal class SchemaDiffEngine {
 
         internal func IsRef(key string) bool -> key is "$$ref" or "$$recursiveRef" or "$$dynamicRef"
 
-        internal func OpaqueShape(node JsonElement, ignoreOneOf bool = false) bool {
+        internal func OpaqueShape(node JsonElement, ignoreOneOf bool = false, ignoreConditions bool = false) bool {
             return node.ValueKind == JsonValueKind.Object && node.EnumerateObject().Any(p ->
                 (p.Name == "oneOf" && !ignoreOneOf) ||
-                p.Name is "allOf" or "anyOf" or "not" or "if" or "then" or "else" or
+                (!ignoreConditions && (p.Name is "if" or "then" or "else")) ||
+                p.Name is "allOf" or "anyOf" or "not" or
                 "dependentSchemas" or "dependencies" or "patternProperties" or "unevaluatedProperties" or "propertyNames")
         }
 

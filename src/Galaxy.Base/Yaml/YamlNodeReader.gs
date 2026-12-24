@@ -32,22 +32,26 @@ internal data class KeySplitResult(
     KeyColumn int32
 )
 
+internal data class YamlReadLimits(
+    MaxNestingDepth int32 = 64,
+    MaxSourceLines int32 = 65_536,
+    MaxNodeRecords int32 = 32_768,
+    MaxScalarBytes int32 = 1024 * 1024,
+    MaxTotalScalarBytes int32 = 4 * 1024 * 1024
+)
+
 // Clean, zero-dependency, trim/AOT-safe YAML node reader for front matter and replay recordings.
 // Supports block/flow mappings, block/flow sequences, plain/single/double-quoted scalars,
 // literal (|) and folded (>) block scalars with chomping & explicit indentation, comments,
 // document markers (--- / ...), and single-pass detection of anchors (&), aliases (*), and
 // tags (!) with exact 1-based line numbers without expanding aliases.
 public sealed class YamlNodeReader {
-    private const MaxNestingDepth int32 = 64
-    private const MaxSourceLines int32 = 65_536
-    private const MaxNodeRecords int32 = 32_768
-    private const MaxScalarBytes int32 = 1024 * 1024
-    private const MaxTotalScalarBytes int32 = 4 * 1024 * 1024
     // Each serialized node, entry, or feature has at least this much fixed JSON overhead.
     private const MinRecordJsonBytes int32 = 20
 
     private let lines []YamlSourceLine
     private let profile YamlConstructs
+    private let limits YamlReadLimits
     private let legacy bool
     private let maxReplyBytes int32?
     private var minimumReplyBytes int32 = 0
@@ -58,15 +62,21 @@ public sealed class YamlNodeReader {
     private let aliases List[YamlFeatureOccurrence] = List[YamlFeatureOccurrence]()
     private let tags List[YamlFeatureOccurrence] = List[YamlFeatureOccurrence]()
 
-    private init(lines []YamlSourceLine, profile YamlConstructs, legacy bool, maxReplyBytes int32?) {
+    private init(lines []YamlSourceLine, profile YamlConstructs, limits YamlReadLimits, legacy bool, maxReplyBytes int32?) {
         this.lines = lines
         this.profile = profile
+        this.limits = limits
         this.legacy = legacy
         this.maxReplyBytes = maxReplyBytes
     }
 
     shared {
-        public func Parse(utf8 ReadOnlySpan[byte], maxBytes int32, profile YamlConstructs) YamlNode {
+        private let defaultLimits YamlReadLimits = YamlReadLimits()
+
+        public func Parse(utf8 ReadOnlySpan[byte], maxBytes int32, profile YamlConstructs) YamlNode ->
+            Parse(utf8, maxBytes, profile, defaultLimits)
+
+        internal func Parse(utf8 ReadOnlySpan[byte], maxBytes int32, profile YamlConstructs, limits YamlReadLimits) YamlNode {
             ArgumentOutOfRangeException.ThrowIfNegative(maxBytes)
             CheckInputLength(utf8.Length, maxBytes)
             var text string
@@ -75,7 +85,7 @@ public sealed class YamlNodeReader {
             } catch (DecoderFallbackException) {
                 throw YamlParseException("Input is not valid UTF-8.", 1, 1, YamlErrorKind.Encoding)
             }
-            return ParseCore(text, profile, false, nil).Root
+            return ParseCore(text, profile, limits, false, nil).Root
         }
 
         public func Parse(text string, maxBytes int32, profile YamlConstructs) YamlNode {
@@ -88,13 +98,13 @@ public sealed class YamlNodeReader {
                 throw YamlParseException("Input is not valid UTF-16.", 1, 1, YamlErrorKind.Encoding)
             }
             CheckInputLength(length, maxBytes)
-            return ParseCore(text, profile, false, nil).Root
+            return ParseCore(text, profile, defaultLimits, false, nil).Root
         }
 
         internal func ParseSpike(text string, maxBytes int32, maxReplyBytes int32?) YamlParseResult {
             CheckInputLength(Encoding.UTF8.GetByteCount(text), maxBytes)
             return ParseCore(text, YamlConstructs.Recordings | YamlConstructs.FoldedStrings |
-                YamlConstructs.Anchors | YamlConstructs.Aliases | YamlConstructs.Tags, true, maxReplyBytes)
+                YamlConstructs.Anchors | YamlConstructs.Aliases | YamlConstructs.Tags, defaultLimits, true, maxReplyBytes)
         }
 
         private func CheckInputLength(length int32, maxBytes int32) {
@@ -103,10 +113,10 @@ public sealed class YamlNodeReader {
             }
         }
 
-        private func ParseCore(yamlText string, profile YamlConstructs, legacy bool, maxReplyBytes int32?) YamlParseResult {
+        private func ParseCore(yamlText string, profile YamlConstructs, limits YamlReadLimits, legacy bool, maxReplyBytes int32?) YamlParseResult {
             let normalized = NormalizeInput(yamlText)
-            let sourceLines = SplitSourceLines(normalized)
-            let reader = YamlNodeReader(sourceLines, profile, legacy, maxReplyBytes)
+            let sourceLines = SplitSourceLines(normalized, limits.MaxSourceLines)
+            let reader = YamlNodeReader(sourceLines, profile, limits, legacy, maxReplyBytes)
             let result = reader.ParseDocument()
             if !legacy {
                 reader.ValidateProfile(result.Root)
@@ -122,21 +132,12 @@ public sealed class YamlNodeReader {
             return s.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n')
         }
 
-        private func SplitSourceLines(normalized string) []YamlSourceLine {
+        private func SplitSourceLines(normalized string, maxSourceLines int32) []YamlSourceLine {
             if normalized.Length == 0 {
                 return Array.Empty[YamlSourceLine]()
             }
             let endedWithNewline = normalized.EndsWith('\n')
-            // Count physical lines before Split allocates a string and record for each line.
-            var lineCount = 1
-            for i in 0 ... normalized.Length - 1 {
-                if normalized[i] == '\n' {
-                    lineCount += 1
-                    if lineCount > MaxSourceLines {
-                        throw YamlParseException("YAML source line limit ($MaxSourceLines) exceeded.", lineCount, 1, YamlErrorKind.ResourceLimit)
-                    }
-                }
-            }
+            ValidateSource(normalized, maxSourceLines)
             let rawLines = normalized.Split('\n')
             var count = rawLines.Length
             // Ignore trailing empty element after final newline while preserving physical EOF newline presence.
@@ -155,6 +156,31 @@ public sealed class YamlNodeReader {
                 result[i] = YamlSourceLine(i + 1, raw, indent, isBlank, lineEndedWithNewline)
             }
             return result
+        }
+
+        private func ValidateSource(text string, maxSourceLines int32) {
+            var line = 1
+            var lineStart = 0
+            for var index = 0; index < text.Length; index++ {
+                let ch = text[index]
+                if ch == '\n' {
+                    if index + 1 < text.Length {
+                        line += 1
+                        if line > maxSourceLines {
+                            throw YamlParseException("YAML source line limit ($maxSourceLines) exceeded.", line, 1, YamlErrorKind.ResourceLimit)
+                        }
+                    }
+                    lineStart = index + 1
+                } else if ch == '\t' || (ch >= ' ' && ch <= '~') || ch == '\u0085' ||
+                    (ch >= '\u00A0' && ch <= '\uD7FF') || (ch >= '\uE000' && ch <= '\uFFFD') {
+                    continue
+                } else if char.IsSurrogatePair(text, index) {
+                    index += 1
+                } else {
+                    let codePoint = int32(ch).ToString("X4", CultureInfo.InvariantCulture)
+                    throw YamlParseException("Character U+$codePoint is not permitted in YAML source; use an escape.", line, index - lineStart + 1)
+                }
+            }
         }
 
         private func IsOnlyWhitespaceOrComment(raw string, start int32) bool {
@@ -354,14 +380,14 @@ public sealed class YamlNodeReader {
     }
 
     private func EnsureDepth(depth int32, lineNumber int32) {
-        if depth > MaxNestingDepth {
-            throw YamlParseException("YAML nesting depth exceeds maximum allowed ($MaxNestingDepth).", lineNumber, 1, YamlErrorKind.ResourceLimit)
+        if depth > limits.MaxNestingDepth {
+            throw YamlParseException("YAML nesting depth exceeds maximum allowed (${limits.MaxNestingDepth}).", lineNumber, 1, YamlErrorKind.ResourceLimit)
         }
     }
 
     private func CountNodeRecord(lineNumber int32) {
-        if nodeRecords >= MaxNodeRecords {
-            throw YamlParseException("YAML node record limit ($MaxNodeRecords) exceeded.", lineNumber, 1, YamlErrorKind.ResourceLimit)
+        if nodeRecords >= limits.MaxNodeRecords {
+            throw YamlParseException("YAML node record limit (${limits.MaxNodeRecords}) exceeded.", lineNumber, 1, YamlErrorKind.ResourceLimit)
         }
         CountMinimumReplyBytes(MinRecordJsonBytes)
         nodeRecords += 1
@@ -378,11 +404,11 @@ public sealed class YamlNodeReader {
     }
 
     private func CheckScalarBytes(bytes int32, lineNumber int32) {
-        if bytes > MaxScalarBytes {
-            throw YamlParseException("YAML scalar exceeds maximum byte size ($MaxScalarBytes).", lineNumber, 1, YamlErrorKind.ResourceLimit)
+        if bytes > limits.MaxScalarBytes {
+            throw YamlParseException("YAML scalar exceeds maximum byte size (${limits.MaxScalarBytes}).", lineNumber, 1, YamlErrorKind.ResourceLimit)
         }
-        if bytes > MaxTotalScalarBytes - totalScalarBytes {
-            throw YamlParseException("YAML total scalar byte limit ($MaxTotalScalarBytes) exceeded.", lineNumber, 1, YamlErrorKind.ResourceLimit)
+        if bytes > limits.MaxTotalScalarBytes - totalScalarBytes {
+            throw YamlParseException("YAML total scalar byte limit (${limits.MaxTotalScalarBytes}) exceeded.", lineNumber, 1, YamlErrorKind.ResourceLimit)
         }
     }
 

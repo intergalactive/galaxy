@@ -70,6 +70,19 @@ internal shared class SdkLaunchArguments {
                 tokens.Add(seconds.ToString(CultureInfo.InvariantCulture))
             }
         }
+        if let replay = options.Testing?.Replay {
+            tokens.Add("--replay")
+            tokens.Add(replay.File!!)
+            if let mode = replay.Mode {
+                tokens.Add("--replay-mode")
+                tokens.Add(switch mode {
+                    case ReplayMode.Replay: "replay"
+                    case ReplayMode.Record: "record"
+                    case ReplayMode.Rerecord: "rerecord"
+                    default: throw InvalidOperationException("Invalid replay mode.")
+                })
+            }
+        }
         return tokens.ToArray()
     }
 }

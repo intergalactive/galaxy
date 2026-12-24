@@ -10,6 +10,8 @@ internal sealed class AtomicFileBaseline(bytes ReadOnlyMemory[uint8], identity (
     internal let Identity (int64, int64, int64) = identity
 }
 
+internal sealed class FileReadLimitException : IOException {}
+
 internal sealed class AtomicFileExpectation(target string, baseline AtomicFileBaseline?) {
     internal let Baseline AtomicFileBaseline? = baseline
 
@@ -46,16 +48,27 @@ internal shared class AtomicFileRead {
         }
     }
 
-    internal func Capture(path string) AtomicFileBaseline? {
-        if !OperatingSystem.IsWindows() { return UnixAtomicFile.CaptureBaseline(path) }
+    internal func Capture(path string, maxBytes int32? = nil) AtomicFileBaseline? {
+        if !OperatingSystem.IsWindows() { return UnixAtomicFile.CaptureBaseline(path, maxBytes) }
         let stream = Open(path)
         if stream == nil { return nil }
         using let input = stream
         let identity = WindowsAtomicFile.Identity(input.SafeFileHandle, path)
-        return AtomicFileBaseline(ReadBytes(input), identity)
+        return AtomicFileBaseline(ReadBytes(input, maxBytes), identity)
     }
 
-    internal func ReadBytes(input FileStream) ReadOnlyMemory[uint8] {
+    internal func ReadBytes(input FileStream, maxBytes int32? = nil) ReadOnlyMemory[uint8] {
+        if let limit = maxBytes {
+            let length = input.Length
+            if length > limit { throw FileReadLimitException() }
+            let data = GC.AllocateUninitializedArray[uint8](int32(length))
+            input.ReadExactly(data)
+            if input.ReadByte() != -1 {
+                if length == limit { throw FileReadLimitException() }
+                throw IOException("file grew while reading")
+            }
+            return ReadOnlyMemory[uint8](data)
+        }
         using let bytes = MemoryStream()
         input.CopyTo(bytes)
         return ReadOnlyMemory[uint8](bytes.ToArray())

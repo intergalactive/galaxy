@@ -49,6 +49,9 @@ internal shared class YamlReaderFixtures {
                 "M@1:1{Plain:String@1:1=block:Plain:String@1:8=https://example.com,Plain:String@2:1=flow:M@2:7{Plain:String@2:8=url:Plain:String@2:13=https://example.com}}"),
             Case("root-literal-comment", "|\n# trailing comment\n", "Literal:String@1:1="),
             Case("root-literal-indented-hash", "|\n  # scalar content\n", "Literal:String@1:1=# scalar content\\n"),
+            Case("escaped-control-and-astral-text", "\"\\x01🐈\"", "DoubleQuoted:String@1:1=\u0001🐈"),
+            Case("nonprintable-in-comment", "# ok\r\n# 🐈\u007F", "Syntax@2:5"),
+            Case("nonprintable-bmp-noncharacter", "'\uFFFF'", "Syntax@1:2"),
             Case("bad-escape", "name: \"bad\\q\"\n", "Syntax@1:11"),
             Case("bad-escape-after-crlf-continuation", "name: \"start\\\r\n  🐈\\q\"\r\n", "Syntax@2:5"),
             Case("bad-flow-key-escape", "map: {\"bad\\q\": value}\n", "Syntax@1:11")

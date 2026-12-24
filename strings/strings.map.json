@@ -335,6 +335,12 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "InterruptionAliasesShareResource"
   },
+  "S03-010": {
+    "sliceId": "P03.11",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ExternalizerTests",
+    "testMethod": "UnavailableSkillBodyFailsFullHistoryWithStructuredError"
+  },
   "S04-001": {
     "sliceId": "P03.01",
     "testAssembly": "Galaxy.Base.Tests",

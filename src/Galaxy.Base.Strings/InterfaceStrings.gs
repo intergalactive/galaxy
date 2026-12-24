@@ -127,6 +127,8 @@ public shared class InterfaceStrings {
         StringEntry("S02-022", "Session host effect not implemented."),
         StringEntry("S02-023", "runtime.shutdown cannot be called from inside work of the runtime it would shut down."),
         StringEntry.Alias(StringKeys.S03_001, StringKeys.S18_019),
+        StringEntry("S03-010", "Session history is incomplete: skill invocation <eventId> references content <contentId> that is not in the session log.", "",
+            []SlotBinding{SlotBinding("eventId", "eventId"), SlotBinding("contentId", "contentId")}),
         StringEntry("S04-001", "Rejected session.create request with invalid sessionId: <id>", "",
             []SlotBinding{SlotBinding("id", "id")}),
         StringEntry(StringKeys.S05_001, "Tool '<tool name>' does not exist.", "",

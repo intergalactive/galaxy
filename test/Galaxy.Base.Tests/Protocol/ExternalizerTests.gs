@@ -1,11 +1,17 @@
 package Galaxy.Base.Tests.Protocol
 
+import Galaxy.Base.Concurrency
+import Galaxy.Base.Strings
+import Galaxy.Base.Time
 import Galaxy.Contracts
+import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
 import System
 import System.Collections.Generic
 import System.Linq
 import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
 import Xunit
 
 public class ExternalizerTests {
@@ -30,15 +36,33 @@ public class ExternalizerTests {
         }
     }
 
+    @Theory
+    @InlineData("model.future_diagnostic")
+    @InlineData("session.future_notification")
+    @InlineData("extension.unlisted")
+    public func UnlistedEventsAreNotPublic(tag string) {
+        let input = Envelope(tag, "{}")
+        Assert.Null(externalizer.Live(input))
+        Assert.Null(externalizer.History(input))
+        Assert.Null(externalizer.Page(input))
+    }
+
     @Fact
     public func RootUserMessageLosesPrivateFieldsWithoutRewritingNestedData() {
-        let input = Envelope("user.message", "{\"content\":\"hello\",\"__galaxyNonObjectiveContinuationCount\":2," +
-            "\"__galaxyOriginatingMessageId\":\"private\",\"__galaxyContinuationLease\":true," +
-            "\"extension\":{\"__galaxyOriginatingMessageId\":\"user content\"}}")
-        let result = externalizer.History(input)!!
-        Assert.Equal("hello", result.Data.GetProperty("content").GetString())
-        Assert.False(result.Data.EnumerateObject().Any(member -> member.Name.StartsWith("__galaxy", StringComparison.Ordinal)))
-        Assert.Equal("user content", result.Data.GetProperty("extension").GetProperty("__galaxyOriginatingMessageId").GetString())
+        let nested = "{\"__galaxyFuture\": [null, {\"__galaxy\":\"user content\"}]}"
+        let input = EventEnvelopeReader().Read(JsonElement.Parse(
+            "{\"type\":\"user.message\",\"id\":\"00000000-0000-4000-8000-000000000001\"," +
+            "\"timestamp\":\"2026-12-22T00:00:00.000Z\",\"parentId\":null,\"__galaxyTop\":true," +
+            "\"data\":{\"content\":\"hello\",\"__galaxy\":2,\"__galaxyFuture\":false,\"extension\":$nested}}"), 0).Envelope!!
+        for result in []SessionEventEnvelope{externalizer.Live(input)!!, externalizer.History(input)!!, externalizer.Page(input)!!} {
+            let wire = JsonSerializer.SerializeToElement(result, SessionEventsJsonContext.Default.SessionEventEnvelope)
+            Assert.False(wire.EnumerateObject().Any(member -> member.Name.StartsWith("__galaxy", StringComparison.Ordinal)))
+            let data = wire.GetProperty("data")
+            Assert.Equal("hello", data.GetProperty("content").GetString())
+            Assert.False(data.EnumerateObject().Any(member -> member.Name.StartsWith("__galaxy", StringComparison.Ordinal)))
+            Assert.Equal(nested, result.Data.GetProperty("extension").GetRawText())
+            Assert.Equal("user content", data.GetProperty("extension").GetProperty("__galaxyFuture")[1].GetProperty("__galaxy").GetString())
+        }
         Assert.Equal(input.Data.GetRawText(), externalizer.Archive(input)!!.Data.GetRawText())
     }
 
@@ -74,21 +98,76 @@ public class ExternalizerTests {
 
     @Fact
     public func SkillRefsAreExpandedOrFailWithoutLeakingTheRef() {
-        let input = Envelope("skill.invoked_ref", "{\"name\":\"sample\",\"contentId\":\"ref\",\"contentLength\":4}")
-        let faults = List[Exception]()
-        Assert.Null(externalizer.Live(input, faults.Add))
-        Assert.IsType[EventExternalizationException](Assert.Single(faults))
-        let _ = Assert.Throws[EventExternalizationException](() -> { let _ = externalizer.History(input) })
-        let _ = Assert.Throws[EventExternalizationException](() -> { let _ = externalizer.Page(input) })
-        let projected = Externalizer(resolveSkillBody: event ->
-            if event.Data.GetProperty("contentId").GetString() == "ref" { "body" } else { nil }).Page(input)!!
+        let input = Envelope("skill.invoked_ref", "{\"name\":\"sample\",\"contentId\":\"ref\",\"contentLength\":2}")
+        let projected = externalizer.Page(input, id -> if id == "ref" { "😀" } else { nil })!!
         Assert.Equal("skill.invoked", projected.Type)
         Assert.Equal(input.Id, projected.Id)
-        Assert.Equal("body", projected.Data.GetProperty("content").GetString())
+        Assert.Equal("😀", projected.Data.GetProperty("content").GetString())
         Assert.Equal("sample", projected.Data.GetProperty("name").GetString())
         Assert.False(projected.Data.TryGetProperty("contentId", out _))
         Assert.False(projected.Data.TryGetProperty("contentLength", out _))
         Assert.Equal("skill.invoked_ref", externalizer.Archive(input)!!.Type)
+    }
+
+    @Theory
+    @InlineData(nil)
+    @InlineData("😀")
+    public func UnavailableSkillBodyFailsPageButLiveDropsAndReportsOnlyTheReference(body string?) {
+        let input = Envelope("skill.invoked_ref", "{\"contentId\":\"ref\",\"contentLength\":4}")
+        let faults = List[Exception]()
+        let resolve Func[string, string?] = _ -> body
+        Assert.Null(externalizer.Live(input, faults.Add, resolve))
+        Assert.Equal("user.message", externalizer.Live(Envelope("user.message", "{}"), faults.Add)!!.Type)
+        let liveFault = Assert.IsType[StructuredRequestException](Assert.Single(faults))
+        let pageFault = Assert.Throws[StructuredRequestException](() -> { let _ = externalizer.Page(input, resolve) })
+        AssertUnavailableError(RequestErrorFinalization.FromException("session.eventLog.read", pageFault).Error, input.Id)
+        AssertUnavailableError(liveFault.Error, input.Id)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func UnavailableSkillBodyFailsFullHistoryWithStructuredError(mismatchedLength bool) Task {
+        let clock = ManualTimeProvider()
+        let key = RegistryKey.Issue("skill-history")
+        let faults = List[Exception]()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true,
+            reportFault: faults.Add)
+        let body = JsonElement.Parse("{\"contentId\":\"ref\",\"content\":\"😀\"}")
+        if mismatchedLength {
+            let _ = await core.EmitAsync(key.Id, "skill.invoked", body, false, nil, CancellationToken.None)
+            let valid = await core.EmitAsync(key.Id, "skill.invoked_ref",
+                JsonElement.Parse("{\"contentId\":\"ref\",\"contentLength\":2}"), false, nil, CancellationToken.None)
+            let expanded = Assert.Single(core.ReadPublicHistory().Where(event -> event.Id == valid.Id))
+            Assert.Equal("😀", expanded.Data.GetProperty("content").GetString())
+        } else {
+            let _ = await core.EmitAsync(key.Id, "skill.invoked", JsonElement.Parse("{\"contentId\":\"ref\",\"content\":\"body\"}"),
+                true, nil, CancellationToken.None)
+        }
+        let reference = await core.EmitAsync(key.Id, "skill.invoked_ref",
+            JsonElement.Parse("{\"contentId\":\"ref\",\"contentLength\":4}"), false, nil, CancellationToken.None)
+        if !mismatchedLength {
+            let _ = await core.EmitAsync(key.Id, "skill.invoked", JsonElement.Parse("{\"contentId\":\"ref\",\"content\":\"body\"}"),
+                false, nil, CancellationToken.None)
+        }
+        Assert.Empty(core.ReadConversation().ChatMessages)
+        AssertUnavailableError(Assert.IsType[StructuredRequestException](Assert.Single(faults)).Error, reference.Id)
+        let failure = Assert.Throws[StructuredRequestException](() -> { let _ = core.ReadPublicHistory() })
+        let error = RequestErrorFinalization.FromException("session.getMessages", failure).Error
+        AssertUnavailableError(error, reference.Id)
+        Assert.Equal(InterfaceStrings.Format("S03-010", []StringSlot{
+            StringSlot("eventId", reference.Id), StringSlot("contentId", "ref")
+        }), error.Message)
+    }
+
+    private func AssertUnavailableError(error RequestErrorEnvelope, id string) {
+        Assert.Equal(-32603, error.Code)
+        Assert.Equal("Session history is incomplete: skill invocation $id references content ref that is not in the session log.", error.Message)
+        let data = error.Data.Value
+        Assert.Equal(3, data.EnumerateObject().Count())
+        Assert.Equal("skill_content_unavailable", data.GetProperty("code").GetString())
+        Assert.Equal(id, data.GetProperty("eventId").GetString())
+        Assert.Equal("ref", data.GetProperty("contentId").GetString())
     }
 
     @Fact
@@ -97,15 +176,14 @@ public class ExternalizerTests {
         let projector = Externalizer(resolveAssets: event -> {
             resolveCount++
             Assert.False(event.Data.TryGetProperty("__galaxyOriginatingMessageId", out _))
-            return JsonElement.Parse("{\"contentId\":\"resolved\",\"__galaxyOriginatingMessageId\":\"private\"}")
-        }, resolveSkillBody: event -> {
-            Assert.False(event.Data.TryGetProperty("__galaxyOriginatingMessageId", out _))
-            return if event.Data.GetProperty("contentId").GetString() == "resolved" { "body" } else { nil }
+            return JsonElement.Parse("{\"contentId\":\"resolved\",\"contentLength\":4,\"__galaxyOriginatingMessageId\":\"private\"}")
         })
         Assert.Null(projector.Page(Envelope("session.binary_asset", "{}")))
         let input = Envelope("skill.invoked_ref", "{\"contentId\":\"original\",\"__galaxyOriginatingMessageId\":\"private\"}")
         Assert.Equal("original", projector.Archive(input)!!.Data.GetProperty("contentId").GetString())
-        Assert.Equal("body", projector.Page(input)!!.Data.GetProperty("content").GetString())
+        let projected = projector.Page(input, id -> if id == "resolved" { "body" } else { nil })!!
+        Assert.Equal("body", projected.Data.GetProperty("content").GetString())
+        Assert.False(projected.Data.TryGetProperty("__galaxyOriginatingMessageId", out _))
         Assert.Equal(1, resolveCount)
     }
 

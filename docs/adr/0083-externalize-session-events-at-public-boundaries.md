@@ -14,16 +14,20 @@ but archive and in-process readers still need the original durable form.
 - Use one externalizer for detached live delivery, full history, and future
   event-log pages. In-process subscriptions and persistence keep the recorded
   representation. Archives bypass public projection and keep durable receipts.
-- Use the generated visibility registry for internal event types, even when
-  their schema leaves have not landed. Treat the bridge handshakes and
-  unrecognized `model.` events as scratch: they are ephemeral, never become
+- Deliver only event types listed as public in the generated visibility
+  registry, even when their schema leaves have not landed. Treat the bridge
+  handshakes and unrecognized `model.` events as scratch: they are ephemeral, never become
   durable parents, and never reach public or archive readers. Named public
   model diagnostics keep their existing visibility.
-- Build public envelopes without private metadata and strip top-level
-  `__galaxy` payload fields. Do not recurse into user-supplied objects. Run
+- Strip members whose names start with `__galaxy` at the envelope and payload
+  top levels only. Do not recurse into user-supplied objects. Run
   optional asset resolution before expanding skill references. Only the
-  expanded `skill.invoked` leaves the boundary; a missing body drops and
-  reports a live event but fails a read. Only event-log pages remove
+  expanded `skill.invoked` leaves the boundary. If no earlier durable inline
+  body has the content ID, or its UTF-16 length differs from the reference,
+  live delivery drops and reports that event, the conversation projection
+  skips and reports it, and durable history fails with
+  JSON-RPC `-32603` (S03-010) and `data.code: "skill_content_unavailable"`,
+  `data.eventId`, and `data.contentId`. Only event-log pages remove
   `shell_exit` blocks and omit empty `result.contents`. Keep retained JSON
   values as raw tokens so old records with lone-surrogate escapes remain
   readable.
@@ -41,7 +45,5 @@ payload transformations.
 ## Consequences
 
 The run driver will emit the receipts. The public history endpoint, page
-transport, asset lookup, skill-body lookup, and archive transport will call
-these seams as they land. The failure behavior for non-paged reads and the
-scope of private namespaces are tracked in
-[#302](https://github.com/intergalactive/galaxy/issues/302).
+transport, asset lookup, and archive transport will call these seams as
+they land.

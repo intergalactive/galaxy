@@ -20,7 +20,8 @@
   ],
   "03-U038": [
     "xunit:Galaxy.Base.Tests.Protocol.ExternalizerTests.SchemaVisibilityControlsEveryEventType",
-    "xunit:Galaxy.Base.Tests.Protocol.ExternalizerTests.ScratchEventsNeverLeaveTheCoreOrBecomeParents"
+    "xunit:Galaxy.Base.Tests.Protocol.ExternalizerTests.ScratchEventsNeverLeaveTheCoreOrBecomeParents",
+    "xunit:Galaxy.Base.Tests.Protocol.ExternalizerTests.UnlistedEventsAreNotPublic"
   ],
   "03-U047": [
     "EventEmissionTests.ErrorsAreScopedAndIdleRequiresStartEvidence"
@@ -49,7 +50,9 @@
     "xunit:Galaxy.Base.Tests.Protocol.ExternalizerTests.PageProjectionPreservesEscapedLoneSurrogatesInRetainedValues",
     "xunit:Galaxy.Base.Tests.Protocol.ExternalizerTests.RootUserMessageLosesPrivateFieldsWithoutRewritingNestedData",
     "xunit:Galaxy.Base.Tests.Protocol.ExternalizerTests.ShellExitsAreRemovedOnlyFromPages",
-    "xunit:Galaxy.Base.Tests.Protocol.ExternalizerTests.SkillRefsAreExpandedOrFailWithoutLeakingTheRef"
+    "xunit:Galaxy.Base.Tests.Protocol.ExternalizerTests.SkillRefsAreExpandedOrFailWithoutLeakingTheRef",
+    "xunit:Galaxy.Base.Tests.Protocol.ExternalizerTests.UnavailableSkillBodyFailsFullHistoryWithStructuredError",
+    "xunit:Galaxy.Base.Tests.Protocol.ExternalizerTests.UnavailableSkillBodyFailsPageButLiveDropsAndReportsOnlyTheReference"
   ],
   "03-U086": [
     "EventEmissionTests.DuplicateIdsPublishOnceAndUnknownCategoriesSurvive",

@@ -1,45 +1,65 @@
 package Galaxy.Runtime.Core.Events
 
+import Galaxy.Base.Strings
 import Galaxy.Contracts
 import System
+import System.Collections.Generic
 import System.IO
 import System.Linq
 import System.Text.Json
 
-internal class EventExternalizationException(message string) : InvalidOperationException(message) {}
-
 internal data class ExternalizedSessionEvent(Ordinal int64, Envelope SessionEventEnvelope)
 
-internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement]? = nil,
-                            resolveSkillBody Func[SessionEventEnvelope, string?]? = nil) {
-    private const SkillRef string = "skill.invoked_ref"
-
+internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement]? = nil) {
     shared {
+        internal const SkillRef string = "skill.invoked_ref"
+        internal const SkillInline string = "skill.invoked"
+        private let catalogTags HashSet[string] = HashSet[string](SessionEventPersistence.GetCatalogTags(), StringComparer.Ordinal)
+
         internal func IsScratch(tag string) bool ->
             (tag is "session.subagent_bridge_flush" or "session.subagent_bridge_close") ||
-            (tag.StartsWith("model.", StringComparison.Ordinal) &&
-                !SessionEventRecordValidator.IsKnownType(tag) &&
-                (tag is not ("model.call_start" or "model.call_final_result" or "model.call_failure" or "model.call_finished")))
+            (tag.StartsWith("model.", StringComparison.Ordinal) && !catalogTags.Contains(tag))
+
+        internal func RequireSkillBody(event SessionEventEnvelope, resolve Func[string, string?]?) string {
+            let contentId = EventEmissionFields.Text(event.Data, "contentId") ?? ""
+            let content = resolve?.Invoke(contentId)
+            let expected = ProjectionField.Int(event.Data, "contentLength")
+            if content != nil && expected != nil && content.Length == expected.Value {
+                return content
+            }
+            let data = EventEmissionFields.Payload(Dictionary[string, JsonElement]{
+                ["code"] = EventEmissionFields.StringValue("skill_content_unavailable"),
+                ["eventId"] = EventEmissionFields.StringValue(event.Id),
+                ["contentId"] = EventEmissionFields.StringValue(contentId)
+            })
+            let message = InterfaceStrings.Format("S03-010", []StringSlot{
+                StringSlot("eventId", event.Id), StringSlot("contentId", contentId)
+            })
+            throw NativeHandlerErrors.Structured(RequestErrorCode.InternalError, message, data)
+        }
     }
 
-    internal func Live(event SessionEventEnvelope, reportFault Action[Exception]? = nil) SessionEventEnvelope? {
+    internal func Live(event SessionEventEnvelope, reportFault Action[Exception]? = nil,
+                       resolveBody Func[string, string?]? = nil) SessionEventEnvelope? {
         try {
-            return Project(event, false)
+            return Project(event, false, resolveBody)
         } catch (error Exception) when (!(error is OperationCanceledException)) {
             reportFault?.Invoke(error)
             return nil
         }
     }
 
-    internal func History(event SessionEventEnvelope) SessionEventEnvelope? -> Project(event, false)
-    internal func Page(event SessionEventEnvelope) SessionEventEnvelope? -> Project(event, true)
+    internal func History(event SessionEventEnvelope, resolveBody Func[string, string?]? = nil) SessionEventEnvelope? ->
+        Project(event, false, resolveBody)
+    internal func Page(event SessionEventEnvelope, resolveBody Func[string, string?]? = nil) SessionEventEnvelope? ->
+        Project(event, true, resolveBody)
 
     internal func Archive(event SessionEventEnvelope) SessionEventEnvelope? ->
         if event.Ephemeral == true || IsScratch(event.Type) { nil } else { event.CopyForRecord(event.Type, event.Data) }
 
-    private func Project(event SessionEventEnvelope, page bool) SessionEventEnvelope? {
+    private func Project(event SessionEventEnvelope, page bool, resolveBody Func[string, string?]?) SessionEventEnvelope? {
         let tag = event.Type
-        if IsScratch(tag) || (tag != SkillRef && SessionEventPersistence.IsInternal(tag)) { return nil }
+        if tag != SkillRef && (!catalogTags.Contains(tag) || SessionEventPersistence.IsInternal(tag)) { return nil }
         // A public envelope does not carry the durable record's persistence origin.
         let projected = SessionEventEnvelope{
             Type: tag, Data: StripPrivateMembers(event.Data), Id: event.Id, Timestamp: event.Timestamp,
@@ -49,17 +69,14 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
             projected.Data = StripPrivateMembers(resolve(projected.CopyForRecord(tag, projected.Data)).Clone())
         }
         if tag == SkillRef {
-            let content = resolveSkillBody?.Invoke(projected.CopyForRecord(tag, projected.Data))
-            if content == nil || projected.Data.ValueKind != JsonValueKind.Object {
-                throw EventExternalizationException("Unable to expand a skill invocation in session events.")
-            }
+            let content = RequireSkillBody(projected, resolveBody)
             projected.Data = RewriteObject(writer -> {
                 for member in projected.Data.EnumerateObject() {
                     if member.Name is not ("contentId" or "contentLength" or "content") { WriteMember(writer, member) }
                 }
                 writer.WriteString("content", content)
             })
-            projected.Type = "skill.invoked"
+            projected.Type = SkillInline
         }
         if page && tag == "tool.execution_complete" { projected.Data = StripShellExits(projected.Data) }
         return projected

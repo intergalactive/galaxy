@@ -13,6 +13,7 @@ import System.Threading.Tasks
 
 internal class SessionEventCore : IDisposable {
     private data class Prepared(Input EventEmission, Envelope SessionEventEnvelope, Controls UserMessageControls?)
+    private data class InlineSkillBody(Ordinal int64, Content string)
     shared {
         private let noPaths JsonElement = JsonElement.Parse("[]")
     }
@@ -30,6 +31,7 @@ internal class SessionEventCore : IDisposable {
     private let durable List[RecordedSessionEvent] = List[RecordedSessionEvent]()
     private var conversation ConversationProjection = ConversationProjection.Empty
     private let positions Dictionary[string, int32] = Dictionary[string, int32](StringComparer.Ordinal)
+    private let skillBodies Dictionary[string, InlineSkillBody] = Dictionary[string, InlineSkillBody](StringComparer.Ordinal)
     private let ephemeralById Dictionary[string, RecordedSessionEvent] =
         Dictionary[string, RecordedSessionEvent](StringComparer.Ordinal)
     private let ephemeralEvents Queue[RecordedSessionEvent] = Queue[RecordedSessionEvent]()
@@ -260,6 +262,11 @@ internal class SessionEventCore : IDisposable {
     }
 
     private func Project(state ConversationProjection, prepared Prepared) ConversationProjection {
+        let envelope = prepared.Envelope
+        if envelope.Type == Externalizer.SkillRef && envelope.Ephemeral != true {
+            try { let _ = Externalizer.RequireSkillBody(envelope, id -> FindSkillBody(id, ordinal + 1L)) }
+            catch (error StructuredRequestException) { Report(error) }
+        }
         try { return ConversationReducer.Apply(state, prepared.Envelope, rejectRenderedAttachments: true) }
         catch (error JsonException) { throw EventEmissionException("Cannot project event data.", error) }
         catch (error InvalidOperationException) { throw EventEmissionException("Cannot project event data.", error) }
@@ -286,6 +293,13 @@ internal class SessionEventCore : IDisposable {
             } else {
                 positions.Add(record.Id, durable.Count)
                 durable.Add(record)
+                if record.Type == Externalizer.SkillInline {
+                    let id = EventEmissionFields.Text(envelope.Data, "contentId")
+                    let body = EventEmissionFields.Text(envelope.Data, "content")
+                    if id != nil && body != nil {
+                        let _ = skillBodies.TryAdd(id, InlineSkillBody(record.Ordinal, body))
+                    }
+                }
                 conversation = projected
             }
             ordinal = record.Ordinal
@@ -468,9 +482,17 @@ internal class SessionEventCore : IDisposable {
     internal func ReadPublicHistory() []SessionEventEnvelope {
         let events = List[SessionEventEnvelope]()
         for record in Read(nil, int32.MaxValue) {
-            if let projected = externalizer.History(record.Snapshot()) { events.Add(projected) }
+            if let projected = externalizer.History(record.Snapshot(), id -> FindSkillBody(id, record.Ordinal)) {
+                events.Add(projected)
+            }
         }
         return events.ToArray()
+    }
+
+    private func FindSkillBody(id string, before int64) string? {
+        lock stateLock {
+            return if skillBodies.TryGetValue(id, out let body) && body.Ordinal < before { body.Content } else { nil }
+        }
     }
 
     internal func Tail(limit int32) []RecordedSessionEvent {
@@ -583,7 +605,7 @@ internal class SessionEventCore : IDisposable {
                                        deliver Func[ExternalizedSessionEvent, CancellationToken, Task],
                                        token CancellationToken) Task {
         try {
-            if let projected = externalizer.Live(record.Snapshot(), Report) {
+            if let projected = externalizer.Live(record.Snapshot(), Report, id -> FindSkillBody(id, record.Ordinal)) {
                 await deliver(ExternalizedSessionEvent(record.Ordinal, projected), token).ConfigureAwait(false)
             }
         } catch (error Exception) {

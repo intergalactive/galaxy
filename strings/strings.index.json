@@ -1153,6 +1153,18 @@
       ]
     },
     {
+      "id": "S03-010",
+      "slots": {
+        "contentId": "contentId",
+        "eventId": "eventId"
+      },
+      "parts": [
+        {
+          "text": "Session history is incomplete: skill invocation <eventId> references content <contentId> that is not in the session log."
+        }
+      ]
+    },
+    {
       "id": "S04-001",
       "slots": {
         "id": "id"

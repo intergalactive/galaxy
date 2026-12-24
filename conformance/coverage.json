@@ -120,9 +120,9 @@
     "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.RollsOverWithoutACapAndStopsOnTheFirstRetryOutcome"
   ],
   "05a-U022": [
-    "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RepairMovesDropsOrSynthesizesWithCounts",
+    "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ProgramOwnedCallsDoNotTakeNativeResultsAndKeepTheirCaller",
     "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RepairDropsUiOnlyCallsAndResultsButKeepsRealText",
-    "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ProgramOwnedCallsDoNotTakeNativeResultsAndKeepTheirCaller"
+    "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RepairMovesDropsOrSynthesizesWithCounts"
   ],
   "05a-U038": [
     "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.ConcurrentEnqueuesShareOneIncreasingOrder",
@@ -571,19 +571,19 @@
     "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ToolCompletionTextHonorsResultErrorAndCatalogFallback"
   ],
   "18-U057": [
-    "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.MalformedCallsCarryExactPrecomputedFailures",
-    "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ContentFilterStoresReplacementOrRefusal"
+    "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ContentFilterStoresReplacementOrRefusal",
+    "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.MalformedCallsCarryExactPrecomputedFailures"
   ],
   "19-U005": [
     "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RecordedLogReplaysLiveChatByteForByte",
     "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ToolCompletionTextHonorsResultErrorAndCatalogFallback"
   ],
   "19-U011": [
+    "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ContentFilterStoresReplacementOrRefusal",
     "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ImagesFollowTextAndOmissionNotes",
-    "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.UserShellCompletionIsUserMessageWithExactEnvelope",
-    "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RepairMovesDropsOrSynthesizesWithCounts",
     "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.MalformedCallsCarryExactPrecomputedFailures",
-    "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ContentFilterStoresReplacementOrRefusal"
+    "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RepairMovesDropsOrSynthesizesWithCounts",
+    "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.UserShellCompletionIsUserMessageWithExactEnvelope"
   ],
   "19-U012@P03": [
     "xunit:Galaxy.Base.Tests.ToolVocabularyTests.ToolCatalogUsesExactTextsAndNamesTheirOwners",

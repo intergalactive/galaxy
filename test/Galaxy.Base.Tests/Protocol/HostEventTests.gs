@@ -978,30 +978,27 @@ public class HostEventTests {
         using let host = session.HostEvents.Register(true)
         using let connection = engine.OpenConnection()
         using let attachment = connection.AttachSession(session)
-        Assert.True(session.TryPublishHostEvent("task_transition", JsonElement.Parse("1")))
-        await PumpBarrier(engine)
         var disposals = 0
-        clock.OnTimerDisposal(() -> {
-            disposals += 1
+        // Publishing the head synchronously creates its deadline before the pump can arm a routing retry.
+        clock.OnNextInactiveTimerDisposal(() -> {
+            let _ = Interlocked.Increment(ref disposals)
             throw InvalidOperationException("Timer disposal failed.")
         })
-        try {
-            if closeSession {
-                await session.DisposeAsync().AsTask().WaitAsync(watchdog)
-                using let replacement = engine.OpenSession(CancellationToken.None, publicId: "retained")
-                Assert.Equal(2, disposals)
-            } else {
-                Assert.True(session.TryPublishHostEvent("task_transition", JsonElement.Parse("2")))
-                let frames = Capture(connection)
-                Assert.Equal(1, (await Next(frames)).GetProperty("payload").GetInt32())
-                Assert.Equal(2, (await Next(frames)).GetProperty("payload").GetInt32())
-                await PumpBarrier(engine)
-                Assert.Equal(3, disposals)
-                Assert.True(session.HostEvents.CanReportIdle)
-            }
-        } finally {
-            clock.OnTimerDisposal(nil)
+        Assert.True(session.TryPublishHostEvent("task_transition", JsonElement.Parse("1")))
+        await PumpBarrier(engine)
+        Assert.Equal(0, Volatile.Read(in disposals))
+        if closeSession {
+            await session.DisposeAsync().AsTask().WaitAsync(watchdog)
+            using let replacement = engine.OpenSession(CancellationToken.None, publicId: "retained")
+        } else {
+            Assert.True(session.TryPublishHostEvent("task_transition", JsonElement.Parse("2")))
+            let frames = Capture(connection)
+            Assert.Equal(1, (await Next(frames)).GetProperty("payload").GetInt32())
+            Assert.Equal(2, (await Next(frames)).GetProperty("payload").GetInt32())
+            await PumpBarrier(engine)
+            Assert.True(session.HostEvents.CanReportIdle)
         }
+        Assert.Equal(1, Volatile.Read(in disposals))
     }
 
     @Fact
@@ -1418,14 +1415,14 @@ public class HostEventTests {
     }
 
     private class DeferredTimerClock : TimeProvider {
-        private class InterceptedTimer(inner ITimer, beforeChange Action, afterDispose Action) : ITimer {
+        private class InterceptedTimer(inner ITimer, beforeChange Action, afterDispose Action?) : ITimer {
             public func Change(dueTime TimeSpan, period TimeSpan) bool {
                 beforeChange()
                 return inner.Change(dueTime, period)
             }
             public func Dispose() {
                 inner.Dispose()
-                afterDispose()
+                afterDispose?.Invoke()
             }
             public func DisposeAsync() ValueTask -> inner.DisposeAsync()
         }
@@ -1436,7 +1433,7 @@ public class HostEventTests {
         private var afterRead Action? = nil
         private var beforeTimerCreation Action? = nil
         private var beforeTimerChange Action? = nil
-        private var afterTimerDisposal Action? = nil
+        private var afterNextInactiveTimerDisposal Action? = nil
 
         public override prop TimestampFrequency int64 -> time.TimestampFrequency
         public override func GetTimestamp() int64 {
@@ -1449,8 +1446,11 @@ public class HostEventTests {
         public override func CreateTimer(callback TimerCallback, state object?, dueTime TimeSpan, period TimeSpan) ITimer {
             Interlocked.Exchange[Action?](ref beforeTimerCreation, nil)?.Invoke()
             let timer = timers.CreateTimer(callback, state, dueTime, period)
-            return InterceptedTimer(timer, () -> Interlocked.Exchange[Action?](ref beforeTimerChange, nil)?.Invoke(),
-                () -> Volatile.Read(in afterTimerDisposal)?.Invoke())
+            // BudgetDeadline creates an inactive timer and arms it with Change; BCL waits create it already armed.
+            let afterDispose = if dueTime == Timeout.InfiniteTimeSpan && period == Timeout.InfiniteTimeSpan {
+                Interlocked.Exchange[Action?](ref afterNextInactiveTimerDisposal, nil)
+            } else { nil }
+            return InterceptedTimer(timer, () -> Interlocked.Exchange[Action?](ref beforeTimerChange, nil)?.Invoke(), afterDispose)
         }
         internal func ObserveTimestamp() Task {
             let next = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -1462,7 +1462,7 @@ public class HostEventTests {
         internal func AdvanceAfterNextRead(delta TimeSpan) -> BeforeNextTimestampRead(() -> Advance(delta))
         internal func BeforeNextTimerCreation(action Action) -> Volatile.Write(ref beforeTimerCreation, action)
         internal func BeforeNextTimerChange(action Action) -> Volatile.Write(ref beforeTimerChange, action)
-        internal func OnTimerDisposal(action Action?) -> Volatile.Write(ref afterTimerDisposal, action)
+        internal func OnNextInactiveTimerDisposal(action Action) -> Volatile.Write(ref afterNextInactiveTimerDisposal, action)
         internal func AdvanceTimers(delta TimeSpan) -> timers.Advance(delta)
     }
 

@@ -174,6 +174,12 @@ public shared class AtomicFileWriter {
     internal func DestinationChanged(path string) IOException ->
         IOException("Atomic write destination or its metadata changed before commit: '$path'.")
 
+    internal func ResolveUnixReadTarget(path string) string? {
+        let (resolved, error) = RealPath(path)
+        if resolved == nil && error != 2 && error != 20 { throw RealPathError(path, error) }
+        return resolved
+    }
+
     private func RealPathError(path string, error int32) IOException ->
         IOException("Cannot resolve '$path' (realpath errno $error).")
 

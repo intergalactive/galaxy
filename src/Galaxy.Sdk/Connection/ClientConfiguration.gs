@@ -26,6 +26,8 @@ internal class ClientConfiguration {
 
             let connection = source.Connection ?? RuntimeConnection.ForStdio()
             let env = OptionCollections.SnapshotEnv(source.Env)
+            let testing = source.Testing
+            let replay = testing?.Replay
             let snapshot = GalaxyClientOptions{
                 DataDirectory: source.DataDirectory,
                 ConfigSources: OptionCollections.CopyList(source.ConfigSources),
@@ -36,6 +38,11 @@ internal class ClientConfiguration {
                 SessionIdleTimeoutSeconds: source.SessionIdleTimeoutSeconds,
                 RuntimeMemoryLimitBytes: source.RuntimeMemoryLimitBytes,
                 Experimental: source.Experimental,
+                Testing: if testing == nil { nil } else {
+                    GalaxyTestingOptions{Replay: if replay == nil { nil } else {
+                        GalaxyReplayOptions{File: replay.File, Mode: replay.Mode}
+                    }}
+                },
                 WorkingDirectory: source.WorkingDirectory,
                 ApplicationName: source.ApplicationName,
                 ApplicationVersion: source.ApplicationVersion,
@@ -44,6 +51,7 @@ internal class ClientConfiguration {
             }
             let problems = List[string]()
             ValidateLaunchOptions(snapshot, connection.OwnsRuntime, problems)
+            ValidateTesting(snapshot.Testing, connection, problems)
             ValidateEnv(env, "Env", problems, OptionCollections.WindowsEnvironment)
             ValidateConnection(connection, env != nil, problems)
             let bindHost = connection.Kind == RuntimeConnectionKind.Tcp ? ReadBindHost(connection.Args, problems) : nil
@@ -61,6 +69,21 @@ internal class ClientConfiguration {
             snapshot.Connection = validatedConnection
             snapshot.Env = OptionCollections.FreezeValidatedEnv(env, OptionCollections.WindowsEnvironment)
             return ClientConfiguration(snapshot, validatedConnection, address, bindHost)
+        }
+
+        private func ValidateTesting(testing GalaxyTestingOptions?, connection RuntimeConnection, problems List[string]) {
+            if testing == nil { return }
+            if !connection.OwnsRuntime { AddExternalConflict("Testing", problems) }
+            if let replay = testing.Replay {
+                if replay.File == nil || !IsAbsolutePath(replay.File!!) {
+                    problems.Add("Testing.Replay.File is required and must be an absolute path.")
+                }
+                if let mode = replay.Mode {
+                    if mode is not (ReplayMode.Replay or ReplayMode.Record or ReplayMode.Rerecord) {
+                        problems.Add("Testing.Replay.Mode must be Replay, Record or Rerecord.")
+                    }
+                }
+            }
         }
 
         private func ReadBindHost(args IReadOnlyList[string]?, problems List[string]) string? {

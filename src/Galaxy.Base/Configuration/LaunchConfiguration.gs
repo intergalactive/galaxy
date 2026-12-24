@@ -1,5 +1,6 @@
 package Galaxy.Base.Configuration
 
+import Galaxy.Base.Replay
 import System
 import System.Collections.Generic
 import System.Collections.Immutable
@@ -63,6 +64,8 @@ public sealed class LaunchConfiguration {
     public let FileLoggingEnabled bool
     public let Framing LaunchFraming
     internal prop ModelFamily string?
+    internal prop ReplayIndex RecordingIndex?
+    internal prop Parsed bool
 
     public init(dataDirectory string? = nil, configSources IEnumerable[string]? = nil,
                 secretStore SecretStoreKind = SecretStoreKind.Memory, secretStoreKey SecretStoreKeySource? = nil,

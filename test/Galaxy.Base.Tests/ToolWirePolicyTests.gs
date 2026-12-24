@@ -99,30 +99,58 @@ public class ToolWirePolicyTests {
     @InlineData("chat", "parameters")
     @InlineData("responses", "parameters")
     @InlineData("anthropic", "input_schema")
-    public func SendsOpaqueSchemaLiteralsInCompleteRequests(wire string, schemaKey string) {
+    public func SendsOpaqueLiteralsAndOmitsPrivateMembersInCompleteRequests(wire string, schemaKey string) {
         let schema = JsonElement.Parse("{\"type\":\"object\",\"examples\":[\"\\uD800\"],\"const\":{\"\\uD800\":1.0}}")
         let definition = ToolDefinition(FunctionTool("read", nil, schema, nil, nil), nil, nil, nil)
+        let format = JsonElement.Parse("{\"type\":\"grammar\",\"grammar\":{\"__galaxyMessageSource\":{},\"syntax\":\"lark\",\"definition\":\"\\u0061\",\"version\":1.0}}")
+        let custom = ToolDefinition(CustomTool("render", nil, format), nil, nil, nil)
         let request = JsonElement.Parse(Render(writer -> {
             writer.WriteStartObject()
             writer.WriteString("model", "fixture")
+            writer.WritePropertyName("provider_options")
+            writer.WriteRawValue("{\"nested\":[{\"value\":\"keep\",\"__galaxyMessageSource\":{}}]}")
             writer.WritePropertyName("tools")
-            ProviderToolDefinitions.Write(writer, []ToolDefinition{definition}, wire)
+            ProviderToolDefinitions.Write(writer, []ToolDefinition{definition, custom}, wire)
             writer.WriteEndObject()
         }))
         let body = switch wire {
             case ClientKind.Chat: ChatRequestOptions.FinalizeWireBody(
-                ChatRequestOptions.Prepare(request, true, nil, HashSet[string](){"read"}), "o3", false, nil)
+                ChatRequestOptions.Prepare(request, true, nil, HashSet[string](){"read", "render"}), "o3", false, nil)
             case ClientKind.Anthropic: ReasoningRequestOptions.DisableAnthropicThinking(request)
             default: ResponsesRequestOptions.Apply(request, wire, ModelClientCapabilities(
                 false, false, false, false, false, ToolCallIdStyle.Standard, true, false, nil), "low", true)
         }
-        let bytes = ProviderRequestJson.Serialize(body, true)
+        let bytes = ProviderRequestJson.Serialize(body, true, modelVisible: true)
         let sent = JsonElement.Parse(bytes)
         let definitionOnWire = sent.GetProperty("tools")[0]
         let tool = if wire == ClientKind.Chat { definitionOnWire.GetProperty("function") } else { definitionOnWire }
         Assert.Equal("[\"\\uD800\"]", tool.GetProperty(schemaKey).GetProperty("examples").GetRawText())
         Assert.Equal("{\"\\uD800\":1}", tool.GetProperty(schemaKey).GetProperty("const").GetRawText())
+        Assert.Equal("[{\"value\":\"keep\"}]", sent.GetProperty("provider_options").GetProperty("nested").GetRawText())
+        if wire != ClientKind.Anthropic {
+            let customOnWire = sent.GetProperty("tools")[1]
+            let customTool = if wire == ClientKind.Chat { customOnWire.GetProperty("custom") } else { customOnWire }
+            Assert.Equal("{\"syntax\":\"lark\",\"definition\":\"\\u0061\",\"version\":1}",
+                customTool.GetProperty("format").GetProperty("grammar").GetRawText())
+        }
         Assert.Equal[uint8](bytes, ProviderRequestJson.Serialize(sent, true))
+    }
+
+    @Theory
+    @InlineData("system", "\"Follow \\u0061 __galaxyMessageSource\"", "\"Follow \\u0061 __galaxyMessageSource\"")
+    @InlineData("system", "[{ \"type\" : \"text\", \"text\" : \"\\uD800\", \"__galaxyMessageSource\":1}]",
+        "[{ \"type\" : \"text\", \"text\" : \"\\uD800\"}]")
+    @InlineData("instructions", "\"Keep \\u0061 as written\"", "\"Keep \\u0061 as written\"")
+    @InlineData("instructions", "{\"__galaxyPrivate\":true,\"text\" : \"\\u0061\"}", "{\"text\" : \"\\u0061\"}")
+    @InlineData("metadata", "{\"user_id\" : \"\\u0031\",\"extra\" : {\"__\\u0067alaxyPrivate\":1,\"score\" : 1e0},\"__galaxyTag\":0}",
+        "{\"user_id\" : \"\\u0031\",\"extra\" : {\"score\" : 1e0}}")
+    @InlineData("response_format", "{\"nested\":{\"__galaxyMessageSource\":{},\"score\":1e0}}", "{\"nested\":{\"score\":1e0}}")
+    public func ModelVisibleRequestStripsOnlyPrivateMembersOfProviderPayloads(name string, raw string, expected string) {
+        let body = JsonElement.Parse("{\"$name\":$raw}")
+        let visible = JsonElement.Parse(ProviderRequestJson.Serialize(body, modelVisible: true))
+        let unchanged = JsonElement.Parse(ProviderRequestJson.Serialize(body))
+        Assert.Equal(expected, visible.GetProperty(name).GetRawText())
+        Assert.Equal(raw, unchanged.GetProperty(name).GetRawText())
     }
 
     @Theory

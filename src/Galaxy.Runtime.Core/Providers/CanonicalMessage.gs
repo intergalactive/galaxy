@@ -14,11 +14,12 @@ internal class MessageRole {
     internal const Tool string = "tool"
     internal const Function string = "function"
     internal const SdkToolUpdate string = "sdk_tool_update"
+    internal const ResponsesReasoningBoundary string = "responses_reasoning_boundary"
 
     shared {
         internal func IsKnown(role string) bool ->
             role == System || role == Developer || role == User || role == Assistant ||
-            role == Tool || role == Function || role == SdkToolUpdate
+            role == Tool || role == Function || role == SdkToolUpdate || role == ResponsesReasoningBoundary
     }
 }
 
@@ -112,6 +113,8 @@ internal data class MessageSource(Kind string, Name string? = nil, PluginName st
 
 internal data class ResponsesReasoningBaseline(Model string, InitialEffort string, Effort string)
 
+internal enum MessageDurability { Durable, RunRetained, RequestOnly }
+
 internal data class CanonicalMessage(
     Role string,
     Content MessageContent? = nil,
@@ -134,7 +137,8 @@ internal data class CanonicalMessage(
     OutputTokens int32? = nil,
     GalaxyInterruptedSeparator string? = nil,
     ResponsesReasoning ResponsesReasoningBaseline? = nil,
-    Source MessageSource? = nil
+    Source MessageSource? = nil,
+    Durability MessageDurability = MessageDurability.Durable
 ) {
     internal prop CoalesceKey AssistantCoalesceKey? ->
         if Role == MessageRole.Assistant && ApiCallId != nil && ApiCallId != "" && ProviderId != nil && ProviderId != "" {

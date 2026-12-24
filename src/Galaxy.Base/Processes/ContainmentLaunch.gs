@@ -12,6 +12,7 @@ public class ContainmentLaunch {
     public let WorkingDirectory string
     public let Arguments IReadOnlyList[string]
     private let childEnvironment IReadOnlyDictionary[string, string?]
+    private prop imageIdentity ExecutableIdentity?
 
     public init(fileName string, arguments IEnumerable[string]? = nil, workingDirectory string? = nil,
                 environment IEnumerable[KeyValuePair[string, string?]]? = nil) {
@@ -38,8 +39,16 @@ public class ContainmentLaunch {
         childEnvironment = ReadOnlyDictionary[string, string?](variables)
     }
 
-    internal func WithArguments(arguments IEnumerable[string]) ContainmentLaunch ->
-        ContainmentLaunch(FileName, arguments, WorkingDirectory, childEnvironment)
+    internal func WithArguments(arguments IEnumerable[string]) ContainmentLaunch {
+        let launch = ContainmentLaunch(FileName, arguments, WorkingDirectory, childEnvironment)
+        launch.imageIdentity = imageIdentity
+        return launch
+    }
+
+    internal func BindImage(identity ExecutableIdentity) { imageIdentity = identity }
+
+    internal func OpenVerifiedImage() ExecutableImage? ->
+        if let identity = imageIdentity { ExecutableImage.OpenVerified(FileName, identity) } else { nil }
 
     // The compiled architecture guard restricts this to the subprocess launch path.
     internal func EnvironmentForSpawn() IReadOnlyDictionary[string, string?] -> childEnvironment

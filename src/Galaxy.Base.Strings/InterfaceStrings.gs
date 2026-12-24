@@ -8,6 +8,7 @@ public shared class StringKeys {
     public let S02_008 string = "S02-008"
     public let S02_021 string = "S02-021"
     public let S03_001 string = "S03-001"
+    public let S03_004 string = "S03-004"
     public let S05_001 string = "S05-001"
     public let S05_006 string = "S05-006"
     public let S05_007 string = "S05-007"
@@ -125,6 +126,9 @@ public shared class InterfaceStrings {
         StringEntry("S01-074", "invalid --log-level '<value>'; expected none, error, warn, info, debug or trace",
             "", []SlotBinding{SlotBinding("value", "value")}),
         StringEntry("S01-075", "--log-dir requires an absolute path"),
+        StringEntry("S01-076", "--containment-helper requires an absolute path"),
+        StringEntry("S01-077", "process containment helper '<path>' cannot be used: <reason>",
+            "", []SlotBinding{SlotBinding("path", "path"), SlotBinding("reason", "reason")}),
         StringEntry("S02-003", "Unhandled method <method>", "", []SlotBinding{SlotBinding("method", "method")}),
         StringEntry("S02-004", "Session not found for sessionId: <id>", "", []SlotBinding{SlotBinding("id", "id")}),
         StringEntry("S02-006", "AUTHENTICATION_FAILED"),
@@ -139,6 +143,7 @@ public shared class InterfaceStrings {
         StringEntry("S02-022", "Session host effect not implemented."),
         StringEntry("S02-023", "runtime.shutdown cannot be called from inside work of the runtime it would shut down."),
         StringEntry.Alias(StringKeys.S03_001, StringKeys.S18_019),
+        StringEntry(StringKeys.S03_004, "Tool execution failed"),
         StringEntry("S03-010", "Session history is incomplete: skill invocation <eventId> references content <contentId> that is not in the session log.", "",
             []SlotBinding{SlotBinding("eventId", "eventId"), SlotBinding("contentId", "contentId")}),
         StringEntry("S04-001", "Rejected session.create request with invalid sessionId: <id>", "",

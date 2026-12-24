@@ -2,8 +2,10 @@ package Galaxy.Runtime.Core
 
 import Galaxy.Base.Network
 import Galaxy.Base.Tokens
+import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System
+import System.Buffers
 import System.Globalization
 import System.IO
 import System.Net.Http
@@ -11,7 +13,8 @@ import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 
-internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Continuation ContinuationState, Phase string)
+internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Continuation ContinuationState, Phase string,
+                                       Conversation SessionEventCore.RunConversation? = nil)
 internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState,
                                        Usage ProviderReportedUsage? = nil, ProviderSubInference bool = false)
 
@@ -33,7 +36,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         try {
             httpToken.ThrowIfCancellationRequested()
             using let turn = openTurn(context)
-            let canonicalRequest = request(context)
+            let canonicalRequest = WithConversation(request(context), context.Conversation)
             let attempt = turn.PrepareAttempt(canonicalRequest)
             let warmup = O200kTokenizer.WarmUp()
             await warmup.ConfigureAwait(false)
@@ -66,6 +69,26 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             if httpToken.IsCancellationRequested { rethrow }
             let abort = WireError(nil, nil, nil, transport: TransportFailure.Classify("", cancelled: true))
             return ModelAttemptResult(AttemptOutcome.UserAbort(abort.Category, abort.Message), context.Continuation)
+        }
+    }
+
+    shared {
+        internal func WithConversation(body JsonElement, conversation SessionEventCore.RunConversation?) JsonElement {
+            if conversation == nil || body.ValueKind != JsonValueKind.Object || body.TryGetProperty("messages", out _) {
+                return body
+            }
+            let buffer = ArrayBufferWriter[uint8]()
+            using let writer = Utf8JsonWriter(buffer)
+            writer.WriteStartObject()
+            for field in body.EnumerateObject() {
+                writer.WritePropertyName(field.Name)
+                writer.WriteRawValue(field.Value.GetRawText(), skipInputValidation: true)
+            }
+            writer.WritePropertyName("messages")
+            conversation.WriteModelMessages(writer)
+            writer.WriteEndObject()
+            writer.Flush()
+            return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
         }
     }
 

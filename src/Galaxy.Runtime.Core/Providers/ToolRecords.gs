@@ -88,23 +88,23 @@ internal class ToolRecords {
                 Optional(value, "cache_control")?.Clone())
         }
 
-        internal func WriteDefinition(writer Utf8JsonWriter, definition ToolDefinition) {
+        internal func WriteDefinition(writer Utf8JsonWriter, definition ToolDefinition, modelVisible bool = false) {
             writer.WriteStartObject()
             switch definition.Shape {
                 case function is FunctionTool: {
                     writer.WriteString("type", "function")
                     writer.WriteStartObject("function")
                     WriteName(writer, function)
-                    WriteValue(writer, "parameters", function.Parameters)
+                    WriteValue(writer, "parameters", function.Parameters, modelVisible)
                     if let strict = function.Strict { writer.WriteBoolean("strict", strict) }
-                    WriteValue(writer, "output_schema", function.OutputSchema)
+                    WriteValue(writer, "output_schema", function.OutputSchema, modelVisible)
                     writer.WriteEndObject()
                 }
                 case custom is CustomTool: {
                     writer.WriteString("type", "custom")
                     writer.WriteStartObject("custom")
                     WriteName(writer, custom)
-                    WriteValue(writer, "format", custom.Format)
+                    WriteValue(writer, "format", custom.Format, modelVisible)
                     writer.WriteEndObject()
                 }
             }
@@ -115,7 +115,7 @@ internal class ToolRecords {
                 writer.WriteEndObject()
             }
             if let deferred = definition.Deferred { writer.WriteBoolean("defer_loading", deferred) }
-            WriteValue(writer, "cache_control", definition.CacheControl)
+            WriteValue(writer, "cache_control", definition.CacheControl, modelVisible)
             writer.WriteEndObject()
         }
 
@@ -124,10 +124,10 @@ internal class ToolRecords {
             if let description = shape.Description { writer.WriteString("description", description) }
         }
 
-        internal func WriteValue(writer Utf8JsonWriter, key string, value JsonElement?) {
+        internal func WriteValue(writer Utf8JsonWriter, key string, value JsonElement?, modelVisible bool = false) {
             if let item = value {
                 writer.WritePropertyName(key)
-                writer.WriteRawValue(item.GetRawText(), skipInputValidation: true)
+                ModelVisibleJson.Write(writer, item, modelVisible)
             }
         }
 

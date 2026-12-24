@@ -67,6 +67,20 @@ test-time increase was mainly outside the Base suite; macOS arm64 spent
 less time in Base tests. This is one sample from before the main rewrite,
 not a reason to lower the time limits yet.
 
+## Update (2026-12-24)
+
+The suites have grown since the first measurement. Over the last 25 CI runs,
+successful `linux-musl-arm64` legs took 26 to 29 minutes, and several legs
+on that RID and on `win-x64` were cancelled at the 30-minute ceiling after
+every test suite had passed, during publish and verify. Both RIDs carry the
+PR publish for their family, and `linux-musl-arm64` runs on every PR. A
+cancelled leg wastes its full 30 minutes and must be rerun.
+
+Raise the ceiling to 45 minutes for `linux-musl-arm64` and `win-x64` only.
+Other legs keep 30 minutes, and Intel macOS keeps 55 minutes. This is a
+ceiling, not a target: reducing test and publish time remains the goal and
+is tracked separately.
+
 ## Alternatives considered
 
 Raising limits leaves the cost in place. Splitting publish into its own job

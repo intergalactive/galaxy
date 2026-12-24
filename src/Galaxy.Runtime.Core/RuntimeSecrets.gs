@@ -88,6 +88,9 @@ internal sealed class RuntimeSecrets(store ISecretStore, redaction RedactionFilt
         }
     }
 
+    internal func RemoveAcquiredKeys(account string) ->
+        redaction.RemoveStoredValues(rotationOwner, "provider-command", account)
+
     internal async func ReadAsync(item SecretItem, bypassCache bool = false,
                                   token CancellationToken = default(CancellationToken)) Task[string?] {
         token.ThrowIfCancellationRequested()

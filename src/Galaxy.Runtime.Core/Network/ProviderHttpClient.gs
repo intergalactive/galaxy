@@ -59,6 +59,7 @@ internal sealed class ProviderHttpClient {
                                            requestRegistration FetchCancellation.Registration? = nil) Task[ProviderHttpResponse] {
         config.RequireRequestOrigin(url)
         RequireLive()
+        fetch.Admission.Demand(url)
         using let acquired = await AcquireAsync(config, url, token, requestRegistration).ConfigureAwait(false)
         let requestHeaders = if acquired == nil { headers } else {
             let updated = Dictionary[string, FetchHeader](StringComparer.OrdinalIgnoreCase)

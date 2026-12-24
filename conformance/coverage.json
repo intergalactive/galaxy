@@ -215,7 +215,9 @@
   ],
   "06-1-U091": [
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.BadCommandsAreTerminalAndCancellationStaysCancellation",
-    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandGenerationAdvancesAndOnlyTheLatestSixteenKeysRemainRedacted"
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ClosingProviderReleasesItsRotationButKeepsInFlightResponseRedacted",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandGenerationAdvancesAndOnlyTheLatestSixteenKeysRemainRedacted",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandOverflowCancelsExitWaitAndReapsWithoutAdvancingClock"
   ],
   "06-2-U001": [
     "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ConfiguredRowsKeepProviderOrderAndOverrideStaticMetadata"
@@ -428,7 +430,8 @@
     "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ExecutableRejectsFutureSecretStores"
   ],
   "13-U026": [
-    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandPrecedenceAndReplayUseTheHostOnlyWhenNeeded"
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandPrecedenceAndReplayUseTheHostOnlyWhenNeeded",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.OfflineRefusalPrecedesCredentialCommandSpawn"
   ],
   "13-U027": [
     "xunit:Galaxy.Sdk.Tests.SdkLifecycleTests.ExplicitMemoryStoreReachesSpawnedRuntime"

@@ -28,6 +28,7 @@ internal sealed class ProviderConfiguration : IDisposable {
     internal let ApiKeyCommand string?
     private let commandAccount string = Guid.NewGuid().ToString("N")
     private let commandGate object = Object()
+    private var commandSecrets RuntimeSecrets?
     private var credentialGeneration int64
     private let configuredHeaders []ProviderCredential
     private let credential ProviderCredential?
@@ -120,7 +121,12 @@ internal sealed class ProviderConfiguration : IDisposable {
             throw ProviderCredentialCommand.Failure()
         }
         lock commandGate {
+            ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
+            if commandSecrets != nil && !Object.ReferenceEquals(commandSecrets, secrets) {
+                throw ProviderCredentialCommand.Failure()
+            }
             let lease = secrets.RegisterAcquiredKey(commandAccount, value)
+            commandSecrets = secrets
             credentialGeneration += 1L
             return AcquiredProviderCredential(header, credentialGeneration, lease)
         }
@@ -156,7 +162,12 @@ internal sealed class ProviderConfiguration : IDisposable {
     }
 
     public func Dispose() {
-        if Interlocked.Exchange(ref disposed, 1) == 0 { registration.Dispose() }
+        lock commandGate {
+            if Interlocked.Exchange(ref disposed, 1) != 0 { return }
+            commandSecrets?.RemoveAcquiredKeys(commandAccount)
+            commandSecrets = nil
+        }
+        registration.Dispose()
     }
 
     private sealed class CredentialRegistration(redaction RedactionFilter) : IDisposable {

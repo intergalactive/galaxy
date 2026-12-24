@@ -699,6 +699,57 @@ public class ProviderDispatchTests {
         await fixture.Router.CloseAsync()
     }
 
+    @Fact
+    public async func ClosingProviderReleasesItsRotationButKeepsInFlightResponseRedacted() Task {
+        let fixture = CommandFixture()
+        using let config = fixture.Configuration()
+        let target = Uri(config.BaseUrl)
+        {
+            using let retired = await fixture.Command.AcquireAsync(config, target, CancellationToken.None)
+        }
+        let handler = CaptureHandler(() -> config.Dispose())
+        using let fetch = fixture.Fetch(handler)
+        let retiredKey = "command-fixture-1-secret"
+        let activeKey = "command-fixture-2-secret"
+        {
+            using let response = await fetch.CreateProviderClient().OpenAsync(config, target, HttpMethod.Post,
+                Array.Empty[FetchHeader](), nil, CancellationToken.None)
+            Assert.Equal(retiredKey, fixture.Filter.RedactLogText(retiredKey))
+            Assert.Equal("******", fixture.Filter.RedactLogText(activeKey))
+        }
+        Assert.Equal(activeKey, fixture.Filter.RedactLogText(activeKey))
+        await fixture.Router.CloseAsync()
+    }
+
+    @Fact
+    public async func CommandOverflowCancelsExitWaitAndReapsWithoutAdvancingClock() Task {
+        let fixture = CommandFixture("overflow-hang")
+        using let config = fixture.Configuration()
+        let pending = fixture.Command.AcquireAsync(config, Uri(config.BaseUrl), CancellationToken.None)
+        let failure = await Assert.ThrowsAsync[ProviderHttpConfigurationException](() -> pending.WaitAsync(TimeSpan.FromSeconds(10)))
+        Assert.Equal("Provider apiKeyCommand failed.", failure.Message)
+        Assert.True(fixture.Target.ExitCancelled)
+        Assert.True(fixture.Target.StderrCancelled)
+        Assert.Equal(1, fixture.Target.Disposals)
+        await fixture.Router.CloseAsync()
+    }
+
+    @Fact
+    public async func OfflineRefusalPrecedesCredentialCommandSpawn() Task {
+        let fixture = CommandFixture()
+        let handler = CaptureHandler()
+        using let fetch = fixture.Fetch(handler, offline: true)
+        let key = Key("openai")
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, fixture.Configuration())})
+        using let turn = Turn(fetch, registry, key, fixtureAgent)
+        let attempt = turn.PrepareAttempt(JsonElement.Parse("{}"))
+        let refusal = await Assert.ThrowsAsync[OfflineRequestRefusal](() -> attempt.OpenAsync(CancellationToken.None))
+        Assert.Equal("api.openai.com", refusal.Target)
+        Assert.Empty(fixture.Target.Requests)
+        Assert.Empty(handler.Requests)
+        await fixture.Router.CloseAsync()
+    }
+
     private sealed class CommandFixture {
         internal let Clock ManualTimeProvider = ManualTimeProvider()
         internal let Executable string = Path.GetFullPath("fixture credential helper")
@@ -731,8 +782,8 @@ public class ProviderDispatchTests {
             ProviderConfiguration.Validate(ProviderConfig{BearerToken: bearer, ApiKey: "fallback-fixture-secret",
                 ApiKeyCommand: if mode == "relative" { "local-helper" } else { Executable }}, Filter, _ -> {})
 
-        internal func Fetch(handler CaptureHandler, replay bool = false) EngineFetch ->
-            EngineFetch(LaunchConfiguration(replayRecordingPath: if replay { "recording.json" } else { nil }),
+        internal func Fetch(handler CaptureHandler, replay bool = false, offline bool = false) EngineFetch ->
+            EngineFetch(LaunchConfiguration(replayRecordingPath: if replay { "recording.json" } else { nil }, offline: offline),
                 Clock, _ -> nil, _ -> {}, buildClient: _ -> HttpMessageInvoker(handler), credentialCommand: Command)
     }
 
@@ -742,6 +793,8 @@ public class ProviderDispatchTests {
         internal let Requests List[ExecutionSpawn] = List[ExecutionSpawn]()
         internal let Waiting TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         internal var Disposals int32
+        internal var ExitCancelled bool
+        internal var StderrCancelled bool
 
         public func Files(descriptor ExecutionTargetDescriptor) IWorkspaceFiles -> throw NotSupportedException()
 
@@ -753,6 +806,7 @@ public class ProviderDispatchTests {
             let output = switch mode {
                 case "invalid-output": "private-output\nsecond-line\n"
                 case "too-large": String('a', 8193) + "\n"
+                case "overflow-hang": String('a', 8193)
                 default: "command-fixture-$number-secret\r\n"
             }
             return Task.FromResult[IExecutionProcess](CommandProcess(this, output, mode))
@@ -761,18 +815,28 @@ public class ProviderDispatchTests {
 
     private sealed class CommandProcess(owner CommandTarget, output string, mode string) : IExecutionProcess {
         private let input Stream = MemoryStream()
-        private let stdout Stream = MemoryStream(Encoding.ASCII.GetBytes(output))
-        private let stderr Stream = MemoryStream(Encoding.ASCII.GetBytes("private-stderr"))
+        private let stdout Stream = if mode == "overflow-hang" {
+            EndlessPipe(Encoding.ASCII.GetBytes(output), _ -> {})
+        } else { MemoryStream(Encoding.ASCII.GetBytes(output)) }
+        private let stderr Stream = if mode == "overflow-hang" {
+            EndlessPipe(Array.Empty[uint8](), cancelled -> { owner.StderrCancelled = cancelled })
+        } else { MemoryStream(Encoding.ASCII.GetBytes("private-stderr")) }
         public prop StandardInput Stream -> input
         public prop StandardOutput Stream -> stdout
         public prop StandardError Stream -> stderr
 
         public func WaitForExitAsync(token CancellationToken) Task[int32] {
-            if mode is "timeout" or "cancelled" {
+            if mode is "timeout" or "cancelled" or "overflow-hang" {
                 owner.Waiting.SetResult()
-                return TaskCompletionSource[int32]().Task.WaitAsync(token)
+                return WaitForCancellationAsync(token)
             }
+
             return Task.FromResult(if mode == "nonzero" { 7 } else { 0 })
+        }
+
+        private async func WaitForCancellationAsync(token CancellationToken) Task[int32] {
+            try { return await TaskCompletionSource[int32]().Task.WaitAsync(token) }
+            finally { owner.ExitCancelled = token.IsCancellationRequested }
         }
 
         public func KillTreeAsync() Task -> throw NotSupportedException()
@@ -784,6 +848,21 @@ public class ProviderDispatchTests {
             StandardError.Dispose()
             owner.Disposals += 1
             return ValueTask.CompletedTask
+        }
+    }
+
+    private sealed class EndlessPipe(bytes []uint8, onCancel Action[bool]) : MemoryStream(bytes, false) {
+        public override func ReadAsync(buffer Memory[uint8], cancellationToken CancellationToken) ValueTask[int32] ->
+            if Position < Length { base.ReadAsync(buffer, cancellationToken) }
+            else { ValueTask[int32](WaitAsync(cancellationToken)) }
+
+        public override async func CopyToAsync(destination Stream, bufferSize int32, cancellationToken CancellationToken) Task {
+            let _ = await WaitAsync(cancellationToken)
+        }
+
+        private async func WaitAsync(token CancellationToken) Task[int32] {
+            try { return await TaskCompletionSource[int32]().Task.WaitAsync(token) }
+            finally { onCancel.Invoke(token.IsCancellationRequested) }
         }
     }
 

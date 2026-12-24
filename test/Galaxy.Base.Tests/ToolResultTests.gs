@@ -18,6 +18,8 @@ public class ToolResultTests {
     @InlineData("{\"textResultForLlm\":\"ok\",\"resultType\":\"\\uD800\"}", "ok", ToolResultType.Failure, nil, nil)
     @InlineData("{\"textResultForLlm\":\"ok\",\"resultType\":\"succ\\u0065ss\"}", "ok", ToolResultType.Success, nil, nil)
     @InlineData("{\"textResultForLlm\":\"bad\",\"resultType\":null}", "bad", ToolResultType.Failure, nil, nil)
+    @InlineData("{\"textResultForLlm\":\"ok\",\"resultType\":\"failure\",\"resultType\":\"success\",\"error\":\"old\",\"error\":\"\",\"structuredContent\":null,\"structuredContent\":{\"version\":1},\"\\uD800longUnrelatedName\":0}",
+                "ok", ToolResultType.Success, "", "{\"version\":1}")
     public func NormalizesBackendResults(raw string, text string, kind ToolResultType, error string?, structured string?) {
         let result = ReadResult(raw)
         Assert.Equal(kind, result.ResultType)

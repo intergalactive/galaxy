@@ -119,7 +119,7 @@ internal class ProcessLogFiles {
         }
     }
 
-    private func LockDirectoryWithRetry(opened ProcessLogDirectory) SafeFileHandle {
+    private func LockDirectoryWithRetry(opened ProcessLogDirectory) ProcessLogDirectory.LockLease {
         var retries = 0
         while true {
             try {

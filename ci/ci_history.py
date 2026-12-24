@@ -16,6 +16,7 @@ from checkpoint_p02 import RIDS
 ROOT = Path(__file__).resolve().parent
 REPO = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 PRODUCT_JOB = re.compile(r"(?:Full product CI / )?Build and test ([\w-]+) / \1 \(native\)")
+WIRE_JOBS = {"Wire conformance", "Full product CI / Wire conformance"}
 COHORT_STEP = re.compile(r"CI cohort \(([a-z_-]+), ([1-9]\d*) min\) and advisory cutoffs")
 PUBLISH_STEPS = {"Upload published executables (Unix tar.gz preserving +x mode)",
                  "Upload published executables (Windows)"}
@@ -57,11 +58,14 @@ def observe(run, attempt, jobs, reports, seen, legacy_ceiling=None):
     native, failures = {}, []
     executed_rids = set()
     gate = None
+    wire_selected = None
     for job in jobs:
         conclusion = job["conclusion"]
+        name = job["name"]
+        if name in WIRE_JOBS and conclusion is not None:
+            wire_selected = conclusion != "skipped"
         if conclusion == "skipped":
             continue
-        name = job["name"]
         ready, start, end = (stamp(job.get(key)) for key in ("created_at", "started_at", "completed_at"))
         match = PRODUCT_JOB.fullmatch(name)
         if conclusion in BAD and end is not None:
@@ -119,6 +123,7 @@ def observe(run, attempt, jobs, reports, seen, legacy_ceiling=None):
         "run": run["id"], "attempt": attempt, "event": run["event"],
         "gate": gate[0] if gate else None,
         "gate_wall_seconds": gate_wall,
+        "wire_selected": wire_selected,
         "first_bad": {"at": datetime.fromtimestamp(first[0], timezone.utc).isoformat(),
                       "job": first[1], "step": first[2], "outcome": first[3]} if first else None,
         "native_seconds": native_seconds if attempt == 1 else None,
@@ -144,12 +149,13 @@ def aggregate(attempts, budgets):
             leg["publish"] is not None for leg in legs.values()
         ) else None
         key = (row["event"], plans, cohort, published)
-        groups[(*key, tuple(row["executed_rids"]))].append(row)
+        groups[(*key, tuple(row["executed_rids"]), row["wire_selected"])].append(row)
         for rid, leg in legs.items():
             rid_groups[key, rid, leg["ceiling_seconds"]].append(leg)
     return {
         "comparable_cohorts": [
             {"event": event, "plan": plans, "rids": cohort, "executed_rids": executed, "published": published,
+             "wire_selected": wire_selected,
              "gate_wall_seconds": distributions(row["gate_wall_seconds"] for row in rows),
              "native_seconds": distributions(row["native_seconds"] for row in rows),
              "advisory_budget": (
@@ -159,7 +165,8 @@ def aggregate(attempts, budgets):
                                        budgets["reduced_publish_pr"]["p50_native_seconds"], budgets)}
                  if event == "pull_request" and len(cohort) == len(executed) == 3 and published else None
              )}
-            for (event, plans, cohort, published, executed), rows in sorted(groups.items(), key=lambda item: repr(item[0]))
+            for (event, plans, cohort, published, executed, wire_selected), rows
+            in sorted(groups.items(), key=lambda item: repr(item[0]))
         ],
         "per_rid": [
             {"event": key[0], "plan": key[1], "rids": key[2], "published": key[3], "rid": rid,

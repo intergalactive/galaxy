@@ -25,6 +25,9 @@ belong to the same event, but serve different readers.
   Child events cannot change root chat; asset and permission-recovery
   observations may update shared state and retain their durability across a
   child-to-root bridge.
+- Root user messages may supply approval evidence only when `source` is
+  absent, exactly `user`, or starts with `command-` or `schedule-`. A present
+  empty, invalid, or unknown source never supplies evidence, including on replay.
 - Writers put only prompt text in `transformedContent`. They persist each
   rendered tagged-file line on its attachment and record native document
   negotiation separately. Live projection rejects an exact, standalone
@@ -59,4 +62,4 @@ Reading attachment paths during projection would make replay depend on files
 that may have changed or disappeared. Durable events remain authoritative,
 and future emitters are responsible for freezing information the reducer
 cannot obtain. Older records without frozen lines cannot restore historical
-file counts. Unknown message origins do not become human approval evidence.
+file counts.

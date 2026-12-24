@@ -123,7 +123,10 @@ internal class ConversationReducer {
         private func User(state ConversationProjection, data JsonElement, rejectRenderedAttachments bool) ConversationProjection {
             guard let display = ProjectionField.Text(data, "content") else { return state }
             let text = ProjectionField.Text(data, "transformedContent") ?? display
-            let source = ProjectionField.Text(data, "source") ?? ""
+            let sourceField = ProjectionField.Member(data, "source")
+            let decodedSource = ContractValidation.ReadString(sourceField)
+            let human = sourceField.ValueKind == JsonValueKind.Undefined || IsHumanSource(decodedSource)
+            let source = decodedSource ?? ProjectionField.DecodeString(sourceField) ?? ""
             let attribution = if source.StartsWith("skill-", StringComparison.Ordinal) {
                 MessageSource("skill", source.Substring(6))
             } else if source == "memory" { MessageSource("memory") }
@@ -133,12 +136,12 @@ internal class ConversationReducer {
             let message = CanonicalMessage(MessageRole.User, ConversationAttachments.Compose(state.BinaryAssets, data, text, rejectRenderedAttachments),
                 ResponsesReasoning: ReadReasoningBaseline(data), Source: attribution)
             let entry = OriginalUserMessage(display, ProjectionField.Text(data, "messageId"), if source == "" { nil } else { source })
-            let original = !string.IsNullOrWhiteSpace(display) && (IsHumanSource(source) ||
+            let original = !string.IsNullOrWhiteSpace(display) && (human ||
                 source.StartsWith("agent-", StringComparison.Ordinal) || source.StartsWith("automation-", StringComparison.Ordinal))
             return state with {
                 ChatMessages = state.ChatMessages.Add(message),
                 OriginalUserMessages = if original { state.OriginalUserMessages.Add(entry) } else { state.OriginalUserMessages },
-                AutoApprovalHumanUserMessages = if original && IsHumanSource(source) {
+                AutoApprovalHumanUserMessages = if original && human {
                     state.AutoApprovalHumanUserMessages.Add(entry)
                 } else { state.AutoApprovalHumanUserMessages }
             }
@@ -152,9 +155,9 @@ internal class ConversationReducer {
             } else { nil }
         }
 
-        private func IsHumanSource(source string) bool ->
-            source == "" || source == "user" || source.StartsWith("command-", StringComparison.Ordinal) ||
-            source.StartsWith("schedule-", StringComparison.Ordinal)
+        private func IsHumanSource(source string?) bool ->
+            source != nil && (source == "user" || source.StartsWith("command-", StringComparison.Ordinal) ||
+                source.StartsWith("schedule-", StringComparison.Ordinal))
 
         private func SystemContext(state ConversationProjection, data JsonElement) ConversationProjection {
             let role = ProjectionField.Text(data, "role")

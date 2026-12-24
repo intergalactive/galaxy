@@ -173,7 +173,8 @@ internal class GlobProgram {
                 switch ch {
                     case '\\' {
                         if index == pattern.Length { return nil }
-                        code.Add(Step(Op.Literal, pattern[index++]))
+                        let literal = pattern[index++]
+                        code.Add(Step(Op.Literal, fold ? Lower(literal) : literal))
                     }
                     case '?' { code.Add(Step(Op.Any)) }
                     case '*' {
@@ -292,8 +293,8 @@ internal class GlobProgram {
         internal let Categories List[string] = List[string]()
 
         internal func Matches(ch char, fold bool) bool {
-            if Literals.Contains(ch) { return !Negated }
             let upper = fold && IsLower(ch) ? char(ch - 32) : ch
+            if Literals.Contains(ch) || (upper != ch && Literals.Contains(upper)) { return !Negated }
             for (low, high) in Ranges {
                 if (ch >= low && ch <= high) || (upper >= low && upper <= high) {
                     return !Negated

@@ -36,7 +36,9 @@ relative to the directory that declares them.
   An excluded ancestor stops the walk before rules beneath it can take effect.
   Git syntax, byte-oriented wildcards, anchoring and directory-only rules are
   separate from generic glob syntax. Callers may pass Git's `core.ignoreCase`
-  setting.
+  setting. When enabled, matching folds ASCII letters even in escaped
+  literals and bracket sets, including forms that some Git versions leave
+  case-sensitive.
 - In the generic grammar ([#354](https://github.com/intergalactive/galaxy/issues/354)),
   one star never crosses a separator, but runs of two or more can, even within
   a segment. A segment-leading `**/` may match zero directories. Both the

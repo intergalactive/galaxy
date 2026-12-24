@@ -129,7 +129,9 @@ public class GlobPatternTests {
             "**/cache/x\r\n\\#hash\r\n\\!bang\r\n!!literal\r\n" +
             "spaces   \r\nescaped\\ \r\nbrace{a,b}\r\nposix[[:digit:]]\r\n" +
             "u?\r\ntwo??\r\nchild-only/\r\nopened/*\r\n!opened/sub/\r\n!malformed[\r\n/a/b\r\n" +
-            "/RoOt-MiXeD\r\n*.LoG\r\n/CaSe/**/FiLe\r\n"
+            "/RoOt-MiXeD\r\n*.LoG\r\n/CaSe/**/FiLe\r\n" +
+            "/escaped/\\A\r\n/positive/[A]\r\n/negative/[!A]\r\n" +
+            "/escaped-lower/\\a\r\n/positive-lower/[a]\r\n/negative-lower/[!a]\r\n"
         let nested = "!keep.tmp\nignore.tmp\n/only\nlocal/file\n!x\n"
         let deeper = "*.tmp\n!keep.tmp\n"
         let mixedScope = "MiX/Inner"
@@ -166,6 +168,10 @@ public class GlobPatternTests {
             "posix4", "posixx", "ué", "twoé", "é/nested/x", "nest/child-only/file", "child-only",
             "opened/sub/keep", "opened/other/keep", "malformed[", "a/b",
             "root-mixed", "RoOt-MiXeD", "Example.log", "cAsE/child/FILE",
+            "escaped/a", "escaped/A", "escaped/b", "positive/a", "positive/A", "positive/b",
+            "negative/a", "negative/A", "negative/b",
+            "escaped-lower/a", "escaped-lower/A", "positive-lower/a", "positive-lower/A",
+            "negative-lower/a", "negative-lower/A",
             "$mixedScope/SeCrEt1.DaT", "$mixedScope/secret1.dat", "$mixedScope/SECRET2.DAT"
         })
         if !OperatingSystem.IsWindows() {
@@ -195,10 +201,16 @@ public class GlobPatternTests {
                 let path = paths[index]
                 let pattern = records[index * 4 + 2]
                 Assert.Equal(path, records[index * 4 + 3])
-                let expected = pattern.Length != 0 && !pattern.StartsWith('!')
+                let gitIgnored = pattern.Length != 0 && !pattern.StartsWith('!')
+                // Git can leave uppercase escaped and bracket literals unfolded.
+                let expected = !ignoreCase ? gitIgnored : switch path {
+                    case "escaped/a", "escaped/A", "positive/a", "positive/A": true
+                    case "negative/a", "negative/A": false
+                    default: gitIgnored
+                }
                 let directory = Directory.Exists(work.ChildPath(path))
                 Assert.True(expected == matcher.IsIgnored(path, directory),
-                    "core.ignoreCase=$mode: Git rule '$pattern' for '$path'")
+                    "core.ignoreCase=$mode: expected ignored=$expected for '$path' (Git rule '$pattern')")
                 if !path.Contains('\\') {
                     Assert.True(expected == matcher.IsIgnored(path.Replace('/', '\\'), directory, windowsSeparators: true),
                         "core.ignoreCase=$mode: Windows spelling of '$path'")

@@ -13,6 +13,24 @@ import System.Threading.Tasks
 import Xunit
 
 public class ContainmentDecisionsTests {
+    @Theory
+    @InlineData(true, true)
+    @InlineData(false, false)
+    @InlineData(false, true)
+    public func UnixProbeNeverSignalsAReapedOrReusedRootGroup(lostDuringWait bool, confirmationIsRunning bool) {
+        let lost = ContainmentProbe.UnixWaitFailure(10) // ECHILD on Linux and macOS.
+        let root = if lostDuringWait { lost } else { UnixProbeRootState.Exited }
+        var confirmations = 0
+        let status = ContainmentProbe.CleanupUnixRoot(root, () -> {
+            confirmations++
+            return if confirmationIsRunning { UnixProbeRootState.Running } else { lost }
+        }, () -> { throw InvalidOperationException("The group no longer belongs to the probe.") },
+           () -> { throw InvalidOperationException("The root was already reaped.") })
+
+        Assert.Equal(-1, status)
+        Assert.Equal(if lostDuringWait { 0 } else { 1 }, confirmations)
+    }
+
     @Fact
     public func WindowsSnapshotOmitsExitedRootAndStaleMembersButPreservesUncertainty() {
         let snapshot = WindowsJobMembers.Format(42, 10, []int32{10, 11, 12, 13}, pid -> switch pid {

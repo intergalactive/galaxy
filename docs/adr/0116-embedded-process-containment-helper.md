@@ -35,7 +35,9 @@ sandbox.
   requested command outside the supervisor.
 - Run the probe in a dedicated Unix process group or Windows job. Close its
   standard streams and terminate that group or job even if the probe root has
-  already exited. On Windows only the three probe standard streams are
+  already exited. On Unix, recheck that the root is still waitable just before
+  signaling; if the wait reports that the host reaped it, fail startup without
+  signaling the numeric group. On Windows only the three probe standard streams are
   inherited. Give both the probe and embedded supervisor a minimal explicit
   environment: the installed framework root when applicable, plus `SystemRoot`
   on Windows.
@@ -48,3 +50,16 @@ sandbox.
 Embedding packages must ship the matching helper or configure an explicit
 replacement. The probe checks compatibility, not authenticity; give the
 runtime only helper paths you trust.
+
+## Residual risk
+
+Linux executes through an open descriptor. This prevents path substitution
+but not writes to the same file between the final check and execution. macOS
+reopens the path and compares its identity, then executes by path. The design
+binds to file identity and fails closed on any detected replacement.
+
+These checks do not protect against an attacker who can write to the runtime
+package. That access permits in-place changes to the helper; write access to
+the package directory also lets an attacker replace the runtime library itself.
+See [intergalactive/galaxy#403](https://github.com/intergalactive/galaxy/issues/403)
+for Windows handle isolation and full Unix tree ownership.

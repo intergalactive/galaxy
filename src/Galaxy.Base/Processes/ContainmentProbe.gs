@@ -3,13 +3,19 @@ package Galaxy.Base.Processes
 import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Generic
-import System.ComponentModel
 import System.Diagnostics
 import System.IO
 import System.IO.Pipes
 import System.Runtime.InteropServices
 import System.Text
 import System.Threading
+
+internal enum UnixProbeRootState {
+    Unconfirmed,
+    Running,
+    Exited,
+    Lost
+}
 
 internal shared class ContainmentProbe {
     internal func Run(launch ContainmentLaunch, image ExecutableImage) string? {
@@ -50,21 +56,25 @@ internal shared class ContainmentProbe {
         for entry in launch.EnvironmentForSpawn() {
             if let value = entry.Value { environment.Add("${entry.Key}=$value") }
         }
-        let pid = UnixTree.SpawnGroup(argv, environment, launch.WorkingDirectory,
-            int32(input.ClientSafePipeHandle.DangerousGetHandle()), int32(output.ClientSafePipeHandle.DangerousGetHandle()),
-            int32(error.ClientSafePipeHandle.DangerousGetHandle()), image)
-        var observed = false
-        var status = -1
+        let info = Marshal.AllocHGlobal(256)
         try {
-            CloseChildEnds(input, output, error)
-            observed = WaitForUnixRoot(pid, timer, timeout)
+            let pid = UnixTree.SpawnGroup(argv, environment, launch.WorkingDirectory,
+                int32(input.ClientSafePipeHandle.DangerousGetHandle()), int32(output.ClientSafePipeHandle.DangerousGetHandle()),
+                int32(error.ClientSafePipeHandle.DangerousGetHandle()), image)
+            var root = UnixProbeRootState.Unconfirmed
+            var status = -1
+            try {
+                CloseChildEnds(input, output, error)
+                root = WaitForUnixRoot(pid, info, timer, timeout)
+            } finally {
+                status = CleanupUnixRoot(root, () -> ObserveUnixRoot(pid, info), () -> {
+                    let _ = UnixSpawnNative.Kill(-pid, 9)
+                }, () -> ReapUnixRoot(pid))
+            }
+            return if root == UnixProbeRootState.Exited && status == 0 { ReadReply(output) } else { nil }
         } finally {
-            // Leave the root waitable until after signaling the group, so its
-            // PID cannot be reused as a different group leader in between.
-            let _ = UnixSpawnNative.Kill(-pid, 9)
-            status = ReapUnixRoot(pid)
+            Marshal.FreeHGlobal(info)
         }
-        return if observed && status == 0 { ReadReply(output) } else { nil }
     }
 
     private func CloseChildEnds(input AnonymousPipeServerStream, output AnonymousPipeServerStream,
@@ -75,25 +85,40 @@ internal shared class ContainmentProbe {
         error.DisposeLocalCopyOfClientHandle()
     }
 
-    private func WaitForUnixRoot(pid int32, timer Stopwatch, timeout TimeSpan) bool {
-        let info = Marshal.AllocHGlobal(256)
-        try {
-            while timer.Elapsed < timeout {
-                Marshal.WriteInt32(info, 0, 0)
-                // P_PID; WEXITED | WNOHANG | WNOWAIT (the flags differ by OS).
-                let result = if OperatingSystem.IsMacOS() { UnixSpawnNative.MacWaitId(1, uint32(pid), info, 0x25) }
-                             else { UnixSpawnNative.LinuxWaitId(1, uint32(pid), info, 0x1000005) }
-                if result == 0 {
-                    if Marshal.ReadInt32(info, 0) != 0 { return true }
-                } else if Marshal.GetLastPInvokeError() != 4 {
-                    throw Win32Exception(Marshal.GetLastPInvokeError(), "Could not observe the containment probe.")
-                }
-                Thread.Sleep(10)
-            }
-            return false
-        } finally {
-            Marshal.FreeHGlobal(info)
+    private func WaitForUnixRoot(pid int32, info nint, timer Stopwatch, timeout TimeSpan) UnixProbeRootState {
+        while timer.Elapsed < timeout {
+            let root = ObserveUnixRoot(pid, info)
+            if root is UnixProbeRootState.Exited or UnixProbeRootState.Lost { return root }
+            Thread.Sleep(10)
         }
+        return UnixProbeRootState.Unconfirmed
+    }
+
+    private func ObserveUnixRoot(pid int32, info nint) UnixProbeRootState {
+        Marshal.WriteInt32(info, 0, 0)
+        // P_PID; WEXITED | WNOHANG | WNOWAIT (the flags differ by OS).
+        let result = if OperatingSystem.IsMacOS() { UnixSpawnNative.MacWaitId(1, uint32(pid), info, 0x25) }
+                     else { UnixSpawnNative.LinuxWaitId(1, uint32(pid), info, 0x1000005) }
+        if result == 0 {
+            return if Marshal.ReadInt32(info, 0) == 0 { UnixProbeRootState.Running } else { UnixProbeRootState.Exited }
+        }
+        return UnixWaitFailure(Marshal.GetLastPInvokeError())
+    }
+
+    internal func UnixWaitFailure(error int32) UnixProbeRootState ->
+        // Only EINTR can be retried. ECHILD means the host may already have reaped the root.
+        if error == 4 { UnixProbeRootState.Unconfirmed } else { UnixProbeRootState.Lost }
+
+    internal func CleanupUnixRoot(root UnixProbeRootState, confirm Func[UnixProbeRootState],
+                                  signal Action, reap Func[int32]) int32 {
+        if root == UnixProbeRootState.Lost { return -1 }
+        // Reconfirm without reaping: an exited root is still ours only while
+        // it remains waitable. Do not use the numeric group after ownership loss.
+        let current = confirm()
+        if current != UnixProbeRootState.Exited &&
+            (current != UnixProbeRootState.Running || root == UnixProbeRootState.Exited) { return -1 }
+        signal()
+        return reap()
     }
 
     private func ReapUnixRoot(pid int32) int32 {

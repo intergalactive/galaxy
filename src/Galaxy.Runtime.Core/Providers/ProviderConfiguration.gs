@@ -25,6 +25,11 @@ internal sealed class ProviderConfiguration : IDisposable {
     private let wireModel string?
     private let origin Uri
     internal let HostedVendor CatalogVendor
+    internal let ApiKeyCommand string?
+    private let commandAccount string = Guid.NewGuid().ToString("N")
+    private let commandGate object = Object()
+    private var commandSecrets RuntimeSecrets?
+    private var credentialGeneration int64
     private let configuredHeaders []ProviderCredential
     private let credential ProviderCredential?
     private let credentialHeader string
@@ -50,6 +55,7 @@ internal sealed class ProviderConfiguration : IDisposable {
         wireModel = config.WireModel
         this.origin = origin
         this.credential = credential
+        ApiKeyCommand = if NonEmpty(config.BearerToken) == nil { config.ApiKeyCommand } else { nil }
         this.credentialHeader = credentialHeader
         this.configuredHeaders = configuredHeaders
         this.registration = registration
@@ -106,6 +112,26 @@ internal sealed class ProviderConfiguration : IDisposable {
     internal func RegisterRequestCredentials(headers IEnumerable[FetchHeader]) IDisposable ->
         registration.RegisterRequest(headers)
 
+    internal func AcceptCommandKey(target Uri, value string, secrets RuntimeSecrets) AcquiredProviderCredential {
+        RequireRequestOrigin(target)
+        let dispatcher = ProviderDispatcher.Require(Binding, ProviderPlanning.Route(Binding).ClientKind)
+        let header = dispatcher.Credential(value, nil)!!
+        var hostSeen = false
+        if EngineFetch.HeaderValidationError(target, header.Name, header.Value, ref hostSeen) != nil {
+            throw ProviderCredentialCommand.Failure()
+        }
+        lock commandGate {
+            ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
+            if commandSecrets != nil && !Object.ReferenceEquals(commandSecrets, secrets) {
+                throw ProviderCredentialCommand.Failure()
+            }
+            let lease = secrets.RegisterAcquiredKey(commandAccount, value)
+            commandSecrets = secrets
+            credentialGeneration += 1L
+            return AcquiredProviderCredential(header, credentialGeneration, lease)
+        }
+    }
+
     internal func BuildHeaders(target Uri, extras IEnumerable[FetchHeader], defaults IEnumerable[FetchHeader]? = nil,
                                wire IEnumerable[FetchHeader]? = nil, requestId string? = nil) []FetchHeader {
         RequireRequestOrigin(target)
@@ -136,7 +162,12 @@ internal sealed class ProviderConfiguration : IDisposable {
     }
 
     public func Dispose() {
-        if Interlocked.Exchange(ref disposed, 1) == 0 { registration.Dispose() }
+        lock commandGate {
+            if Interlocked.Exchange(ref disposed, 1) != 0 { return }
+            commandSecrets?.RemoveAcquiredKeys(commandAccount)
+            commandSecrets = nil
+        }
+        registration.Dispose()
     }
 
     private sealed class CredentialRegistration(redaction RedactionFilter) : IDisposable {
@@ -273,7 +304,6 @@ internal sealed class ProviderConfiguration : IDisposable {
             if binding.Transport == "websockets" { throw Unavailable("transport") }
             if binding.UsesResponsesApi { throw Unavailable("wireApi") }
             if config.HasBearerTokenProvider == true { throw Unavailable("hasBearerTokenProvider") }
-            if config.ApiKeyCommand != nil && token == nil { throw Unavailable("apiKeyCommand") }
             if config.Azure?.ManagedIdentity.ValueKind is not (nil or JsonValueKind.Undefined) { throw Unavailable("azure.managedIdentity") }
             if config.Vertex != nil { throw Unavailable("vertex") }
             if config.Aws != nil { throw Unavailable("aws") }
@@ -289,7 +319,7 @@ internal sealed class ProviderConfiguration : IDisposable {
             let baseUrl = NormalizeBaseUrl(config.BaseUrl ?? (if type == "openai" { OpenAiBaseUrl } else { AnthropicBaseUrl }))
             let origin = Uri(baseUrl)
             let dispatch = ProviderDispatcher.Require(binding, ProviderPlanning.Route(binding).ClientKind)
-            let credential = dispatch.Credential(apiKey, token)
+            let credential = dispatch.Credential(if config.ApiKeyCommand == nil { apiKey } else { nil }, token)
             let credentialHeader = credential?.Name ?? dispatch.ApiKeyHeader
             let configured = List[ProviderCredential]()
             let conflicts = HashSet[string](StringComparer.Ordinal)

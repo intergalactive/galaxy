@@ -206,8 +206,8 @@
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.RequestHeadersMatchGolden"
   ],
   "06-1-U089": [
-    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandPrecedenceAndReplayUseTheHostOnlyWhenNeeded",
-    "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.StaticCredentialsUseOneProviderHeader"
+    "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.StaticCredentialsUseOneProviderHeader",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandPrecedenceAndReplayUseTheHostOnlyWhenNeeded"
   ],
   "06-1-U090": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsAreRedactedInLogsAndHostEvents",

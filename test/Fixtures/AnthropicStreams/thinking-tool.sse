@@ -1,0 +1,55 @@
+event: message_start
+data: {"message":{"id":"msg_tool","model":"claude-opus-5-5","usage":{"input_tokens":4,"cache_read_input_tokens":3,"cache_creation_input_tokens":2}}}
+
+event: content_block_start
+data: {"index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}
+
+event: content_block_delta
+data: {"index":0,"delta":{"type":"thinking_delta","thinking":"Check it."}}
+
+event: content_block_delta
+data: {"index":0,"delta":{"type":"signature_delta","signature":"exact-sig"}}
+
+event: content_block_stop
+data: {"index":0}
+
+event: content_block_start
+data: {"index":2,"content_block":{"type":"tool_use","id":"call_read","name":"read","input":{}}}
+
+event: content_block_delta
+data: {"index":2,"delta":{"type":"input_json_delta","partial_json":"{\"path\":"}}
+
+event: content_block_delta
+data: {"index":2,"delta":{"type":"input_json_delta","partial_json":"\"test\"}"}}
+
+event: content_block_stop
+data: {"index":2}
+
+event: content_block_start
+data: {"index":3,"content_block":{"type":"text","text":"Next"}}
+
+event: content_block_stop
+data: {"index":3}
+
+event: content_block_start
+data: {"index":4,"content_block":{"type":"server_tool_use","id":"srv_search","name":"web_search","input":{}}}
+
+event: content_block_delta
+data: {"index":4,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"test\"}"}}
+
+event: content_block_stop
+data: {"index":4}
+
+event: content_block_start
+data: {"index":5,"content_block":{"type":"web_search_tool_result","tool_use_id":"srv_search","content":[]}}
+
+event: content_block_stop
+data: {"index":5}
+
+event: message_delta
+data: {"delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":10,"output_tokens_details":{"thinking_tokens":6},"server_tool_use":{"web_search_requests":1},"iterations":[{"type":"advisor_message"}]}}
+
+event: message_stop
+data: {}
+
+: end of recording

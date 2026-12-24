@@ -10,6 +10,7 @@ import System.Linq
 import System.Runtime.CompilerServices
 import System.Text
 import System.Text.Json
+import System.Text.Json.Nodes
 import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
@@ -31,10 +32,10 @@ public class SessionEventDeliveryTests {
             let id = "088f4191-14d0-4093-a980-d1cbe5049afd"
             let timestamp = "2026-12-23T00:00:00.000Z"
             let _ = await session.Route!!.Events.EmitAsync(session.PublicId,
-                EventEmission("fixture.event", JsonElement.Parse("{\"value\":1}"), Ephemeral: false, Id: id, Timestamp: timestamp),
+                EventEmission("session.info", JsonElement.Parse("{\"infoType\":\"notification\",\"message\":\"m\"}"), Ephemeral: false, Id: id, Timestamp: timestamp),
                 CancellationToken.None)
             let golden = "{\"jsonrpc\":\"2.0\",\"method\":\"session.event\",\"params\":{\"sessionId\":\"wire\",\"event\":" +
-                "{\"type\":\"fixture.event\",\"data\":{\"value\":1},\"id\":\"$id\",\"timestamp\":\"$timestamp\",\"parentId\":null}}}"
+                "{\"type\":\"session.info\",\"data\":{\"infoType\":\"notification\",\"message\":\"m\"},\"id\":\"$id\",\"timestamp\":\"$timestamp\",\"parentId\":null}}}"
             for peer in peers {
                 let frame = await Next(peer)
                 Assert.Equal(golden, Encoding.UTF8.GetString(frame.Span))
@@ -228,29 +229,51 @@ public class SessionEventDeliveryTests {
         let frames = Capture(ready)
         await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
         using let _ = ready.AttachSession(session)
-        let held = StrongBox[ConnectionScope?](engine.OpenConnection())
-        let (id, weak) = AttachWithoutWriter(held, session)
-        let _ = await Emit(session, "fixture.pending")
-        Assert.Equal("fixture.pending", (await NextEvent(frames)).GetProperty("type").GetString())
-        lock engine.SessionGate {
-            held.Value = nil
-            GC.Collect()
-            GC.WaitForPendingFinalizers()
-            GC.Collect()
-            Assert.False(weak.IsAlive)
-            Assert.Null(engine.Process.FindConnectionEngine(id))
-            clock.Advance(TimeSpan.FromSeconds(120))
+        let (held, id, weak) = AttachWithoutWriter(engine, session)
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        try {
+            let _ = await Emit(session, "fixture.pending")
+            Assert.Equal("fixture.pending", (await NextEvent(frames)).GetProperty("type").GetString())
+            let pending = session.EventDelivery.DrainBeforeReplayAsync()
+            session.EventDelivery.BeforeSelectionForTest = () -> {
+                if entered.TrySetResult() { Assert.True(release.Task.Wait(watchdog)) }
+            }
+            // A ready frame can arrive before the first fanout finishes. Pause on an
+            // internal event so collection happens after that fanout and its deadline arm.
+            let _ = await Emit(session, "session.binary_asset",
+                "{\"assetId\":\"collection-fence\",\"type\":\"resource\",\"mimeType\":\"text/plain\"," +
+                "\"byteLength\":1,\"data\":\"YQ==\"}")
+            await entered.Task.WaitAsync(watchdog)
+            Assert.False(pending.IsCompleted)
+            lock engine.SessionGate {
+                // The writerless recipient must hold a pending delivery when it is collected.
+                Assert.Equal(1, session.EventDelivery.PendingRecipientsForTest)
+                held.Value = nil
+                GC.Collect()
+                GC.WaitForPendingFinalizers()
+                GC.Collect()
+                Assert.False(weak.IsAlive)
+                Assert.Null(engine.Process.FindConnectionEngine(id))
+                clock.Advance(TimeSpan.FromSeconds(120))
+            }
+        } finally {
+            release.SetResult()
+            // A failed assertion must not leave a live recipient waiting on the test clock.
+            (weak.Target as ConnectionScope)?.Dispose()
         }
         let _ = await Emit(session, "fixture.after_collection")
         Assert.Equal("fixture.after_collection", (await NextEvent(frames)).GetProperty("type").GetString())
         Assert.False(session.EventDelivery.HasFailed)
+        session.Dispose()
+        await session.CloseCompletion.WaitAsync(watchdog)
     }
 
     @MethodImpl(MethodImplOptions.NoInlining)
-    private func AttachWithoutWriter(held StrongBox[ConnectionScope?], session SessionScope) (uint32, WeakReference) {
-        let connection = held.Value!!
+    private func AttachWithoutWriter(engine EngineScope, session SessionScope) (StrongBox[ConnectionScope?], uint32, WeakReference) {
+        let connection = engine.OpenConnection()
         let _ = connection.AttachSession(session, borrowed: true)
-        return (connection.ConnectionId, WeakReference(connection))
+        return (StrongBox[ConnectionScope?](connection), connection.ConnectionId, WeakReference(connection))
     }
 
     @Theory
@@ -439,8 +462,29 @@ public class SessionEventDeliveryTests {
 
     private func Emit(session SessionScope, tag string, data string = "{}", ephemeral bool? = nil,
                       agentId string? = nil) Task[RecordedSessionEvent] ->
-        session.Route!!.Events.EmitAsync(session.PublicId, EventEmission(tag, JsonElement.Parse(data), ephemeral, agentId),
-            CancellationToken.None)
+        session.Route!!.Events.EmitAsync(session.PublicId,
+            EventEmission(FixtureType(tag), FixtureData(tag, data), ephemeral, agentId), CancellationToken.None)
+
+    // Only catalog-public types are delivered, so fixture markers travel as session.info and are restored on receipt.
+    private func FixtureType(tag string) string -> if tag.StartsWith("fixture.", StringComparison.Ordinal) { "session.info" } else { tag }
+
+    private func FixtureData(tag string, data string) JsonElement {
+        if !tag.StartsWith("fixture.", StringComparison.Ordinal) { return JsonElement.Parse(data) }
+        let node = JsonNode.Parse(data)!!.AsObject()
+        node["infoType"] = JsonValue.Create("notification")
+        node["message"] = JsonValue.Create(tag)
+        return JsonElement.Parse(node.ToJsonString())
+    }
+
+    private func FixtureView(event JsonElement) JsonElement {
+        if event.GetProperty("type").GetString() != "session.info" || !event.TryGetProperty("data", out let data) ||
+           !data.TryGetProperty("message", out let marker) || !(marker.GetString()?.StartsWith("fixture.", StringComparison.Ordinal) ?? false) {
+            return event
+        }
+        let node = JsonNode.Parse(event.GetRawText())!!.AsObject()
+        node["type"] = JsonValue.Create(marker.GetString())
+        return JsonElement.Parse(node.ToJsonString())
+    }
 
     private func Capture(connection ConnectionScope) ChannelReader[ReadOnlyMemory[uint8]] {
         let sink = GatedSink(Task.CompletedTask)
@@ -457,7 +501,7 @@ public class SessionEventDeliveryTests {
         let frame = await Next(frames)
         let message = JsonElement.Parse(frame.Span)
         Assert.Equal("session.event", message.GetProperty("method").GetString())
-        return message.GetProperty("params").GetProperty("event")
+        return FixtureView(message.GetProperty("params").GetProperty("event"))
     }
 
     private class Counter {

@@ -413,6 +413,12 @@
     "testType": "Galaxy.Base.Tests.Protocol.ConversationProjectionTests",
     "testMethod": "ToolCompletionTextHonorsResultErrorAndCatalogFallback"
   },
+  "S03-010": {
+    "sliceId": "P03.11",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ExternalizerTests",
+    "testMethod": "UnavailableSkillBodyFailsFullHistoryWithStructuredError"
+  },
   "S04-001": {
     "sliceId": "P03.01",
     "testAssembly": "Galaxy.Base.Tests",
@@ -702,10 +708,10 @@
     "testMethod": "InterruptionAliasesShareResource"
   },
   "S18-021": {
-    "sliceId": "P03.09",
+    "sliceId": "P03.42",
     "testAssembly": "Galaxy.Base.Tests",
-    "testType": "Galaxy.Base.Tests.ToolWirePolicyTests",
-    "testMethod": "NeverSalvagesAtTheOutputLimit"
+    "testType": "Galaxy.Base.Tests.AnthropicStreamTests",
+    "testMethod": "InterruptedProgressNeverDisplaysAndReplaysByteForByte"
   },
   "S18-027": {
     "sliceId": "P03.102",
@@ -774,10 +780,10 @@
     "testMethod": "HandlerFailuresUseCatalogTextAndOnlyOfflineCarriesData"
   },
   "SX-013": {
-    "sliceId": "P03.09",
+    "sliceId": "P03.42",
     "testAssembly": "Galaxy.Base.Tests",
-    "testType": "Galaxy.Base.Tests.ToolWirePolicyTests",
-    "testMethod": "MalformedAnthropicArgumentsProduceExactFailure"
+    "testType": "Galaxy.Base.Tests.AnthropicStreamTests",
+    "testMethod": "OnlyRunnableCallsCanReachTheExecutor"
   },
   "SX-017": {
     "sliceId": "P03.29",

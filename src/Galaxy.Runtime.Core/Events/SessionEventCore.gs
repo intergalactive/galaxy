@@ -16,7 +16,11 @@ import System.Threading.Tasks
 
 internal class SessionEventCore : IDisposable {
     private data class Prepared(Input EventEmission, Envelope SessionEventEnvelope, Controls UserMessageControls?)
+    private data class InlineSkillBody(Ordinal int64, Content string, OriginalLength int32)
     shared {
+        private func SkillContentId(body string) string ->
+            "sha256:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(body)))
+
         private let noPaths JsonElement = JsonElement.Parse("[]")
     }
     private let key RegistryKey
@@ -34,6 +38,8 @@ internal class SessionEventCore : IDisposable {
     private var conversation ConversationProjection = ConversationProjection.Empty
     private var workingConversation ConversationProjection?
     private let positions Dictionary[string, int32] = Dictionary[string, int32](StringComparer.Ordinal)
+    private let skillBodies Dictionary[string, InlineSkillBody] = Dictionary[string, InlineSkillBody](StringComparer.Ordinal)
+    private let skillAliases Dictionary[string, InlineSkillBody] = Dictionary[string, InlineSkillBody](StringComparer.Ordinal)
     private let ephemeralById Dictionary[string, RecordedSessionEvent] =
         Dictionary[string, RecordedSessionEvent](StringComparer.Ordinal)
     private let ephemeralEvents Queue[RecordedSessionEvent] = Queue[RecordedSessionEvent]()
@@ -73,7 +79,7 @@ internal class SessionEventCore : IDisposable {
         this.selection = selection
         this.stamp = stamp
         this.applyProjection = applyProjection
-        this.externalizer = externalizer ?? Externalizer(resolveSkillBody: ResolveSkillBody)
+        this.externalizer = externalizer ?? Externalizer()
         modifiedAt = clock.GetUtcNow()
         envelopes = EventEnvelopeWriter(clock)
         sequencer = PublicationSequencer(clock, isRegistered ?? isCurrent, publisher ?? RecordedEventPublisher(),
@@ -236,7 +242,8 @@ internal class SessionEventCore : IDisposable {
                                   token CancellationToken, ref reservation PublicationTicket?)
                                   (RecordedSessionEvent, []RecordedSessionEvent) {
         using let held = write
-        return RecordUnderWrite(emission, receipt, token, ref reservation)
+        let (record, batch) = RecordUnderWrite(emission, receipt, token, ref reservation)
+        return (record!!, batch)
     }
 
     // Prepare the queue change under the same writer that sequences the resulting event.
@@ -270,8 +277,8 @@ internal class SessionEventCore : IDisposable {
     }
 
     private func RecordUnderWrite(emission EventEmission, receipt EventEmission?, token CancellationToken,
-                                  ref reservation PublicationTicket?, apply Action? = nil)
-                                  (RecordedSessionEvent, []RecordedSessionEvent) {
+                                  ref reservation PublicationTicket?, apply Action? = nil, claim Func[bool]? = nil)
+                                  (RecordedSessionEvent?, []RecordedSessionEvent) {
         token.ThrowIfCancellationRequested()
         lock publicationLock {
             if closed { throw ObjectDisposedException(nameof(SessionEventCore)) }
@@ -291,6 +298,7 @@ internal class SessionEventCore : IDisposable {
                 recordReceipt = prior == nil && next.Envelope.Id != envelope.Id
             }
             let count = if recordReceipt { 2L } else { 1L }
+            if claim != nil && (existing != nil || !recordReceipt) { return (nil, []RecordedSessionEvent{}) }
             if existing != nil {
                 modifiedAt = clock.GetUtcNow()
                 return (existing, []RecordedSessionEvent{})
@@ -300,8 +308,14 @@ internal class SessionEventCore : IDisposable {
             let afterReceipt = if next != nil && recordReceipt { Project(projected, next) } else { projected }
             let ticket = sequencer.Reserve()
             reservation = ticket
-            modifiedAt = clock.GetUtcNow()
+            let timestamp = clock.GetUtcNow()
             let records = List[RecordedSessionEvent]()
+            if claim != nil {
+                // A failed preparation must leave the epoch available for another idle check.
+                token.ThrowIfCancellationRequested()
+                if !claim() { return (nil, []RecordedSessionEvent{}) }
+            }
+            modifiedAt = timestamp
             apply?.Invoke()
             let record = Record(trigger, ticket, projected)
             records.Add(record)
@@ -321,13 +335,34 @@ internal class SessionEventCore : IDisposable {
     private func Record(prepared Prepared, ticket PublicationTicket, projected ConversationProjection) RecordedSessionEvent {
         let input = prepared.Input
         let envelope = prepared.Envelope
+        let nextOrdinal = ordinal + 1L
+        if envelope.Type == Externalizer.SkillRef {
+            if let id = EventEmissionFields.Text(envelope.Data, "contentId") {
+                // A writer may address a body by its pre-redaction text. Rebind such a reference to the stored body
+                // so the durable log resolves on its own; exact stored matches are never rewritten.
+                if FindSkillBody(id, nextOrdinal) == nil {
+                    if let alias = FindSkillAlias(id, nextOrdinal) {
+                        if Externalizer.SkillContentLength(envelope.Data) == alias.OriginalLength {
+                            let rebound = Externalizer.WithSkillReference(envelope.Data, SkillContentId(alias.Content),
+                                alias.Content.Length)
+                            // The inserted ID passes the same redaction as admitted payloads; a redacted ID fails closed.
+                            envelope.Data = if let filter = redaction { filter.RedactJsonValues(rebound) } else { rebound }
+                        }
+                    }
+                }
+            }
+            if envelope.Ephemeral != true {
+                try { let _ = Externalizer.RequireSkillBody(envelope, id -> FindSkillBody(id, nextOrdinal)) }
+                catch (error StructuredRequestException) { Report(error) }
+            }
+        }
         if envelope.AgentId == nil && input.Type == "user.message" {
             let messageId = EventEmissionFields.Text(input.Data, "messageId")
             if !String.IsNullOrEmpty(messageId) { completion.Accept(messageId) }
         }
         envelopes.AdmitLive(envelope)
         let assets = if Externalizer.CarriesAssets(envelope.Type) { projected.BinaryAssets } else { nil }
-        let record = RecordedSessionEvent(key, ordinal + 1L, envelope, ticket, prepared.Controls, assets)
+        let record = RecordedSessionEvent(key, nextOrdinal, envelope, ticket, prepared.Controls, assets)
         lock stateLock {
             if record.Ephemeral {
                 if ephemeralEvents.Count == EventCoreLimits.BroadcastCapacity {
@@ -340,6 +375,14 @@ internal class SessionEventCore : IDisposable {
             } else {
                 positions.Add(record.Id, durable.Count)
                 durable.Add(record)
+                if record.Type is "skill.invoked" or "skill.context_delivered" {
+                    if let body = EventEmissionFields.Text(envelope.Data, "content") {
+                        let original = EventEmissionFields.Text(input.Data, "content") ?? body
+                        let inline = InlineSkillBody(record.Ordinal, body, original.Length)
+                        let _ = skillBodies.TryAdd(SkillContentId(body), inline)
+                        if original != body { let _ = skillAliases.TryAdd(SkillContentId(original), inline) }
+                    }
+                }
                 if workingConversation != nil { workingConversation = projected }
                 else { conversation = projected }
             }
@@ -417,6 +460,32 @@ internal class SessionEventCore : IDisposable {
 
     internal func EmitSessionIdleAsync(aborted bool?, mode string?, token CancellationToken) Task[RecordedSessionEvent] ->
         EmitBuilderAsync(SessionIdleEventBuilder().WithAborted(aborted).WithMode(mode), token)
+
+    internal async func TryEmitSessionIdleAsync(aborted bool?, mode string?, claim Func[bool],
+                                              token CancellationToken) Task[bool] {
+        RejectListenerReentry()
+        using let admission = if admit == nil { nil } else { admit() ?? throw ObjectDisposedException(nameof(SessionEventCore)) }
+        let builder = SessionIdleEventBuilder().WithAborted(aborted).WithMode(mode)
+        let emission = EventEmission(builder.EventType, builder.BuildRawData(), true)
+        using let owner = LockOwnerScope.Enter()
+        var reservation PublicationTicket? = nil
+        try {
+            var batch []RecordedSessionEvent
+            {
+                using let write = await writeLock.AcquireWriteAsync("settle session idle", token).ConfigureAwait(false)
+                token.ThrowIfCancellationRequested()
+                if admit == nil && !isCurrent() { return false }
+                let (record, records) = RecordUnderWrite(emission, nil, token, ref reservation,
+                    claim: () -> (admit != nil || isCurrent()) && claim())
+                if record == nil { return false }
+                batch = records
+            }
+            reservation!!.Release(batch)
+            return true
+        } finally {
+            reservation?.Dispose()
+        }
+    }
 
     internal func EmitRunSettledAsync(aborted bool?, mode string?, cut bool?, token CancellationToken) Task[RecordedSessionEvent] ->
         EmitBuilderAsync(SessionRunSettledEventBuilder().WithAborted(aborted).WithMode(mode).WithCut(cut), token)
@@ -523,9 +592,21 @@ internal class SessionEventCore : IDisposable {
     internal func ReadPublicHistory() []SessionEventEnvelope {
         let events = List[SessionEventEnvelope]()
         for record in Read(nil, int32.MaxValue) {
-            if let projected = externalizer.History(record.Snapshot(), record.Assets) { events.Add(projected) }
+            if let projected = externalizer.History(record.Snapshot(), id -> FindSkillBody(id, record.Ordinal), record.Assets) {
+                events.Add(projected)
+            }
         }
         return events.ToArray()
+    }
+
+    private func FindSkillBody(id string, before int64) string? -> FindInline(skillBodies, id, before)?.Content
+
+    private func FindSkillAlias(id string, before int64) InlineSkillBody? -> FindInline(skillAliases, id, before)
+
+    private func FindInline(index Dictionary[string, InlineSkillBody], id string, before int64) InlineSkillBody? {
+        lock stateLock {
+            return if index.TryGetValue(id, out let body) && body.Ordinal < before { body } else { nil }
+        }
     }
 
     internal func Tail(limit int32) []RecordedSessionEvent {
@@ -596,26 +677,7 @@ internal class SessionEventCore : IDisposable {
     internal prop LastRecordedSequence int64 -> Volatile.Read(in ordinal)
 
     internal func ExternalizeLive(record RecordedSessionEvent) SessionEventEnvelope? ->
-        externalizer.Live(record.Snapshot(), Report, record.Assets)
-
-    private func ResolveSkillBody(reference SessionEventEnvelope) string? {
-        let contentId = EventEmissionFields.Text(reference.Data, "contentId")
-        if contentId == nil || !reference.Data.TryGetProperty("contentLength", out let size) ||
-           size.ValueKind != JsonValueKind.Number || !size.TryGetInt32(out let length) { return nil }
-        var candidates []RecordedSessionEvent
-        lock stateLock {
-            if !positions.TryGetValue(reference.Id, out let position) { return nil }
-            candidates = durable.Take(position).Where(record -> record.Type is "skill.invoked" or "skill.context_delivered").ToArray()
-        }
-        for candidate in candidates {
-            let content = EventEmissionFields.Text(candidate.Snapshot().Data, "content")
-            if content != nil && content.Length == length &&
-               contentId == "sha256:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(content))) {
-                return content
-            }
-        }
-        return nil
-    }
+        externalizer.Live(record.Snapshot(), Report, id -> FindSkillBody(id, record.Ordinal), record.Assets)
 
     // Transport supplies the actual round trip. No emitter waits for this
     // consumer; every invocation completes before the next one starts.

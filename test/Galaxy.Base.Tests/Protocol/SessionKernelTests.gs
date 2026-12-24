@@ -366,7 +366,7 @@ public class SessionKernelTests {
             let session = Assert.IsType[SessionScope](engine.FindSession(name))
             if adopt { Assert.Same(existing, session) }
             else { let _ = observer.AttachSession(session) }
-            let _ = await session.Route!!.Events.EmitAsync(name, EventEmission("fixture.before_reply", JsonElement.Parse("{}")),
+            let _ = await session.Route!!.Events.EmitAsync(name, FixtureEmission("fixture.before_reply"),
                 CancellationToken.None).WaitAsync(watchdog)
             AssertSessionEvent(await observerFrames.Reader.ReadAsync().AsTask().WaitAsync(watchdog), name, "fixture.before_reply")
             // Both recipients are in the same fanout batch. The reply cannot enqueue until that handoff releases the gate.
@@ -380,7 +380,7 @@ public class SessionKernelTests {
             let _ = await session.Route!!.Events.EmitAsync(name,
                 EventEmission("assistant.message_delta", JsonElement.Parse("{}"), Ephemeral: true, AgentId: "child"),
                 CancellationToken.None).WaitAsync(watchdog)
-            let _ = await session.Route!!.Events.EmitAsync(name, EventEmission("fixture.after_reply", JsonElement.Parse("{}")),
+            let _ = await session.Route!!.Events.EmitAsync(name, FixtureEmission("fixture.after_reply"),
                 CancellationToken.None).WaitAsync(watchdog)
             AssertSessionEvent(await observerFrames.Reader.ReadAsync().AsTask().WaitAsync(watchdog), name, "assistant.message_delta")
             if includeChildDeltas {
@@ -486,7 +486,7 @@ public class SessionKernelTests {
                 await first.Completion.WaitAsync(watchdog)
             }
             Assert.True(connection.HasOwningAttachment(session))
-            let _ = await session.Route!!.Events.EmitAsync(name, EventEmission("fixture.after_rejection", JsonElement.Parse("{}")),
+            let _ = await session.Route!!.Events.EmitAsync(name, FixtureEmission("fixture.after_rejection"),
                 CancellationToken.None).WaitAsync(watchdog)
             AssertSessionEvent(await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog), name, "fixture.after_rejection")
         } finally {
@@ -523,8 +523,18 @@ public class SessionKernelTests {
         Assert.Equal("session.event", message.GetProperty("method").GetString())
         let parameters = message.GetProperty("params")
         Assert.Equal(sessionId, parameters.GetProperty("sessionId").GetString())
-        Assert.Equal(type, parameters.GetProperty("event").GetProperty("type").GetString())
+        let event = parameters.GetProperty("event")
+        if type.StartsWith("fixture.", StringComparison.Ordinal) {
+            Assert.Equal("session.info", event.GetProperty("type").GetString())
+            Assert.Equal(type, event.GetProperty("data").GetProperty("message").GetString())
+        } else {
+            Assert.Equal(type, event.GetProperty("type").GetString())
+        }
     }
+
+    // Only catalog-public types are delivered, so fixture markers travel as session.info notifications.
+    private func FixtureEmission(marker string) EventEmission ->
+        EventEmission("session.info", JsonElement.Parse("{\"infoType\":\"notification\",\"message\":\"$marker\"}"))
 
     @Fact
     public async func HostFailureAfterOpenDoesNotPublishTheReservation() Task {

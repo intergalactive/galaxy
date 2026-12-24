@@ -209,6 +209,37 @@ public class ConversationProjectionTests {
     }
 
     @Fact
+    public func NativeResultsMatchCallOccurrencesAndReplaceRequestOnlyPlaceholders() {
+        let state = Apply(ConversationProjection.Empty, "assistant.message", "{\"content\":\"\",\"toolRequests\":[" +
+            "{\"toolCallId\":\"a\",\"name\":\"first\"},{\"toolCallId\":\"b\",\"name\":\"second\"}," +
+            "{\"toolCallId\":\"a\",\"name\":\"third\"}]}")
+        let assistant = Assert.Single(state.ChatMessages)
+        let resultB = CanonicalMessage(MessageRole.Tool, TextContent("second result"), ToolCallId: "b")
+        let firstResultA = CanonicalMessage(MessageRole.Tool, TextContent("first result"), ToolCallId: "a")
+        let lastResultA = CanonicalMessage(MessageRole.Tool, TextContent("third result"), ToolCallId: "a")
+        let incomplete = state.ChatMessages.Add(resultB).Add(firstResultA)
+        let initialRequest = ModelConversation.RepairToolPairs(incomplete)
+        Assert.Equal(4, initialRequest.Count)
+        Assert.Same(assistant, initialRequest[0])
+        Assert.Same(firstResultA, initialRequest[1])
+        Assert.Same(resultB, initialRequest[2])
+        let placeholder = initialRequest[3]
+        Assert.Equal("a", placeholder.ToolCallId)
+        Assert.Equal(MessageDurability.RequestOnly, placeholder.Durability)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S03_001), Assert.IsType[TextContent](placeholder.Content).Value)
+
+        let history = incomplete.Add(lastResultA)
+        let completedRequest = ModelConversation.RepairToolPairs(history)
+        Assert.Equal(4, completedRequest.Count)
+        Assert.Same(assistant, completedRequest[0])
+        Assert.Same(firstResultA, completedRequest[1])
+        Assert.Same(resultB, completedRequest[2])
+        Assert.Same(lastResultA, completedRequest[3])
+        Assert.Equal[CanonicalMessage]([]CanonicalMessage{assistant, resultB, firstResultA}, incomplete)
+        Assert.Equal[CanonicalMessage]([]CanonicalMessage{assistant, resultB, firstResultA, lastResultA}, history)
+    }
+
+    @Fact
     public async func RunRetainedMessagesSurviveTheNextRunButNotDurableReplay() Task {
         let key = RegistryKey.Issue("projection")
         let clock = ManualTimeProvider()

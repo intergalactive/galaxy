@@ -20,19 +20,16 @@ internal class ProviderRequestJson {
                     if stream != nil && property.NameEquals("stream") { continue }
                     let name = property.Name
                     writer.WritePropertyName(name)
-                    if name == "tools" { WriteToolTokens(writer, property.Value) }
+                    if name == "tools" { WriteToolTokens(writer, property.Value, modelVisible) }
                     else if modelVisible && name is ("messages" or "input") &&
                             property.Value.ValueKind == JsonValueKind.Array {
                         WriteModelMessages(writer, property.Value)
-                    }
-                    else if modelVisible && name is ("system" or "instructions" or "metadata") {
-                        ModelVisibleJson.Write(writer, property.Value)
                     }
                     else if name is ("messages" or "input" or "system" or "instructions" or "metadata" or
                                      "text" or "output_config" or "response_format") ||
                             (modelVisible && property.Value.ValueKind != JsonValueKind.Number) {
                         // History and provider-owned payloads can contain opaque JSON tokens.
-                        writer.WriteRawValue(property.Value.GetRawText(), skipInputValidation: true)
+                        ModelVisibleJson.Write(writer, property.Value, stripPrivate: modelVisible)
                     }
                     else { Write(writer, property.Value) }
                 }
@@ -94,9 +91,20 @@ internal class ProviderRequestJson {
             return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
         }
 
-        private func WriteToolTokens(writer Utf8JsonWriter, value JsonElement) {
+        private func WriteToolTokens(writer Utf8JsonWriter, value JsonElement, modelVisible bool) {
+            if modelVisible {
+                let filtered = ArrayBufferWriter[uint8]()
+                using let filter = Utf8JsonWriter(filtered)
+                ModelVisibleJson.Write(filter, value)
+                filter.Flush()
+                WriteNormalizedToolTokens(writer, filtered.WrittenSpan)
+            } else {
+                WriteNormalizedToolTokens(writer, Encoding.UTF8.GetBytes(value.GetRawText()))
+            }
+        }
+
+        private func WriteNormalizedToolTokens(writer Utf8JsonWriter, raw ReadOnlySpan[uint8]) {
             // Normalize numbers without decoding opaque schema strings or object keys.
-            let raw = Encoding.UTF8.GetBytes(value.GetRawText())
             var reader = Utf8JsonReader(raw, JsonReaderOptions{MaxDepth: Limits.MaxJsonNestingDepth})
             let normalized = ArrayBufferWriter[uint8]()
             var start = 0
@@ -106,13 +114,13 @@ internal class ProviderRequestJson {
                 let whole = WholeNumber(text)
                 if text == whole { continue }
                 let index = int32(reader.TokenStartIndex)
-                normalized.Write(raw.AsSpan(start, index - start))
+                normalized.Write(raw.Slice(start, index - start))
                 normalized.Write(Encoding.UTF8.GetBytes(whole))
                 start = int32(reader.BytesConsumed)
             }
             if start == 0 { writer.WriteRawValue(raw, skipInputValidation: true) }
             else {
-                normalized.Write(raw.AsSpan(start))
+                normalized.Write(raw.Slice(start))
                 writer.WriteRawValue(normalized.WrittenSpan, skipInputValidation: true)
             }
         }

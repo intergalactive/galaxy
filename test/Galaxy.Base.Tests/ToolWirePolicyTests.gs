@@ -126,6 +126,22 @@ public class ToolWirePolicyTests {
     }
 
     @Theory
+    @InlineData("system", "\"Follow \\u0061 __galaxyMessageSource\"", "\"Follow \\u0061 __galaxyMessageSource\"")
+    @InlineData("system", "[{ \"type\" : \"text\", \"text\" : \"\\uD800\", \"__galaxyMessageSource\":1}]",
+        "[{ \"type\" : \"text\", \"text\" : \"\\uD800\"}]")
+    @InlineData("instructions", "\"Keep \\u0061 as written\"", "\"Keep \\u0061 as written\"")
+    @InlineData("instructions", "{\"__galaxyPrivate\":true,\"text\" : \"\\u0061\"}", "{\"text\" : \"\\u0061\"}")
+    @InlineData("metadata", "{\"user_id\" : \"\\u0031\",\"extra\" : {\"__\\u0067alaxyPrivate\":1,\"score\" : 1e0},\"__galaxyTag\":0}",
+        "{\"user_id\" : \"\\u0031\",\"extra\" : {\"score\" : 1e0}}")
+    public func ModelVisibleRequestStripsOnlyPrivateMembersOfProviderPayloads(name string, raw string, expected string) {
+        let body = JsonElement.Parse("{\"$name\":$raw}")
+        let visible = JsonElement.Parse(ProviderRequestJson.Serialize(body, modelVisible: true))
+        let unchanged = JsonElement.Parse(ProviderRequestJson.Serialize(body))
+        Assert.Equal(expected, visible.GetProperty(name).GetRawText())
+        Assert.Equal(raw, unchanged.GetProperty(name).GetRawText())
+    }
+
+    @Theory
     @InlineData("responses", "input")
     @InlineData("websocket_responses", "input")
     @InlineData("anthropic", "messages")

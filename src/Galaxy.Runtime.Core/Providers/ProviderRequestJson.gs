@@ -25,6 +25,9 @@ internal class ProviderRequestJson {
                             property.Value.ValueKind == JsonValueKind.Array {
                         WriteModelMessages(writer, property.Value)
                     }
+                    else if modelVisible && name is ("system" or "instructions" or "metadata") {
+                        ModelVisibleJson.Write(writer, property.Value)
+                    }
                     else if name is ("messages" or "input" or "system" or "instructions" or "metadata" or
                                      "text" or "output_config" or "response_format") ||
                             (modelVisible && property.Value.ValueKind != JsonValueKind.Number) {

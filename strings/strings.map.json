@@ -611,6 +611,18 @@
     "testType": "Galaxy.Sdk.Tests.SdkErrorTests",
     "testMethod": "DeadlineMapsToTheStandardTimeoutExceptionAndExactCatalogText"
   },
+  "S16-015": {
+    "sliceId": "P03.79",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkSessionEventTests",
+    "testMethod": "ForceStopFailsBothKindsOfWaitAndAbortsInvocations"
+  },
+  "S16-016": {
+    "sliceId": "P03.79",
+    "testAssembly": "Galaxy.Sdk.Tests",
+    "testType": "Galaxy.Sdk.Tests.SdkSessionEventTests",
+    "testMethod": "ForceStopFailsBothKindsOfWaitAndAbortsInvocations"
+  },
   "S16-021": {
     "sliceId": "P02.17",
     "testAssembly": "Galaxy.Sdk.Tests",

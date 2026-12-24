@@ -155,7 +155,7 @@ public class BundleTests {
         Assert.DoesNotContain("ContractInfo.g.gs", clean, StringComparison.Ordinal)
         Assert.DoesNotContain("bundle.json", clean, StringComparison.Ordinal)
 
-        let contract = Path.Combine(artifacts, "obj", "Galaxy.Contracts", "release", "contract")
+        let contract = Path.Combine(artifacts, "obj", "Galaxy.Contracts", "release_net11.0", "contract")
         let _ = Directory.CreateDirectory(contract)
         File.WriteAllText(Path.Combine(contract, "ContractInfo.g.gs"), "")
         File.WriteAllText(Path.Combine(contract, "bundle.json"), "{}")
@@ -170,7 +170,7 @@ public class BundleTests {
         options.WorkingDirectory = RepoPaths.FindRepoRoot()
         options.Arguments.AddRange([]string{
             "msbuild", "src/Galaxy.Contracts/Galaxy.Contracts.gsproj", "-nr:false", "-t:_GenerateContractBundle",
-            "-p:ArtifactsPath=$artifacts", "-p:Configuration=Release", "-p:BuildProjectReferences=false",
+            "-p:ArtifactsPath=$artifacts", "-p:Configuration=Release", "-p:TargetFramework=net11.0", "-p:BuildProjectReferences=false",
             "-p:DesignTimeBuild=$designTime", "-p:BuildingProject=$building", "-getItem:Compile,EmbeddedResource"
         })
         let result = await ChildProcessRunner.RunAsync(options)
@@ -213,7 +213,7 @@ public class BundleTests {
         }
         options.EnvironmentVariables["RestoreConfigFile"] = Path.Combine(artifacts, "missing.config")
         options.Arguments.AddRange([]string{
-            "build", project, "-c", "Release", "--no-restore", "-nr:false",
+            "build", project, "-c", "Release", "-f", "net11.0", "--no-restore", "-nr:false",
             "-p:ContinuousIntegrationBuild=true", "--artifacts-path", artifacts, "--nologo"
         })
         let result = await ChildProcessRunner.RunAsync(options)

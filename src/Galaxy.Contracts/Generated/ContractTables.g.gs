@@ -11,8 +11,8 @@ public shared class ContractRouterTable {
         let outgoing = LookupOutgoing(method)
         return if incoming != nil && outgoing != nil { nil } else { incoming ?? outgoing }
     }
-    public func LookupIncoming(method string) ContractRoute? -> entries.GetValueOrDefault((method, true))
-    public func LookupOutgoing(method string) ContractRoute? -> entries.GetValueOrDefault((method, false))
+    public func LookupIncoming(method string) ContractRoute? -> entries.TryGetValue((method, true), out let route) ? route : nil
+    public func LookupOutgoing(method string) ContractRoute? -> entries.TryGetValue((method, false), out let route) ? route : nil
     private func Create() Dictionary[(string, bool), ContractRoute] {
         let result = Dictionary[(string, bool), ContractRoute]()
         result.Add(("ping", true), ContractRoute("server", "ping", 1, "public", ContractAccess(false, false, false)))
@@ -30,8 +30,8 @@ public shared class ContractMetadataTable {
         let outgoing = LookupOutgoing(method)
         return if incoming != nil && outgoing != nil { nil } else { incoming ?? outgoing }
     }
-    public func LookupIncoming(method string) ContractMetadata? -> entries.GetValueOrDefault((method, true))
-    public func LookupOutgoing(method string) ContractMetadata? -> entries.GetValueOrDefault((method, false))
+    public func LookupIncoming(method string) ContractMetadata? -> entries.TryGetValue((method, true), out let route) ? route : nil
+    public func LookupOutgoing(method string) ContractMetadata? -> entries.TryGetValue((method, false), out let route) ? route : nil
     private func Create() Dictionary[(string, bool), ContractMetadata] {
         let result = Dictionary[(string, bool), ContractMetadata]()
         result.Add(("connect", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "engine"))
@@ -54,8 +54,8 @@ public shared class ContractExperimentalFieldsTable {
         let outgoing = LookupOutgoing(method)
         return if incoming != nil && outgoing != nil { nil } else { incoming ?? outgoing }
     }
-    public func LookupIncoming(method string) IReadOnlyList[string]? -> entries.GetValueOrDefault((method, true))
-    public func LookupOutgoing(method string) IReadOnlyList[string]? -> entries.GetValueOrDefault((method, false))
+    public func LookupIncoming(method string) IReadOnlyList[string]? -> entries.TryGetValue((method, true), out let route) ? route : nil
+    public func LookupOutgoing(method string) IReadOnlyList[string]? -> entries.TryGetValue((method, false), out let route) ? route : nil
     private func Create() Dictionary[(string, bool), IReadOnlyList[string]] {
         let result = Dictionary[(string, bool), IReadOnlyList[string]]()
         result.Add(("connect", true), Array.AsReadOnly([]string{"purpose"}))

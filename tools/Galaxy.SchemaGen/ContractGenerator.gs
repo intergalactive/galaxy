@@ -36,7 +36,7 @@ public shared class ContractGenerator {
             let methods = RpcMethods(api, references)
             let types = HashSet[string]([]string{
                 "ContractAccess", "ContractInfo", "ContractMetadata", "ContractOptionalMoneyConverter",
-                "ContractRawJsonConverter", "ContractRoute", "ContractSchemaBundle", "ContractWire", "ContractValidation",
+                "ContractRawJsonConverter", "ContractReferenceComparer", "ContractRoute", "ContractSchemaBundle", "ContractWire", "ContractValidation",
                 "ContractInt64Converter", "ContractUInt64Converter", "EventDataTransform", "IContractRpcTransport", "IRawContractRpcTransport",
                 "NativeContractRoute", "NativeParamBranchMatch", "NativeParamRule", "NativeRouterTable",
                 "OptionalMoney", "SessionEventBuilder", "SessionEventPayloadStatus", "SessionEventPersistence",
@@ -52,7 +52,8 @@ public shared class ContractGenerator {
                 "JsonReaderOptions", "JsonSerializer", "JsonSerializerContext", "JsonSerializerOptions", "JsonSourceGenerationMode",
                 "JsonSourceGenerationOptions", "JsonSourceGenerationOptionsAttribute", "JsonTokenType",
                 "JsonTypeInfo", "JsonValueKind", "List", "Math", "MemoryStream", "Object", "ReadOnlyMemory", "ReferenceEqualityComparer",
-                "Regex", "RegexOptions", "Stack", "Stream", "StringBuilder", "StringComparer", "StringComparison", "Task", "Type",
+                "Regex", "RegexOptions", "RuntimeHelpers", "Stack", "Stream", "StringBuilder", "StringComparer", "StringComparison", "Task",
+                "TimeProvider", "Timeout", "TimeSpan", "Type",
                 "Utf8", "Utf8JsonReader", "Utf8JsonWriter"
             }, StringComparer.Ordinal)
             let rpc = WireEmitter("RpcJsonContext", types, references)

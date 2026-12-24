@@ -1,5 +1,6 @@
 package Galaxy.Sdk
 
+import Galaxy.Contracts
 import Microsoft.Extensions.Logging
 import System
 import System.Collections.Generic
@@ -32,6 +33,7 @@ public class GalaxyClient : IAsyncDisposable {
     private let registrations IReadOnlyList[SdkConnectionRegistration]
     private let gate object = Object()
     private let recoveryGate object = Object()
+    private let sessions Dictionary[string, GalaxySession] = Dictionary[string, GalaxySession](StringComparer.Ordinal)
     private var state GalaxyClientState
     private var generation int64
     private var epoch int64
@@ -260,20 +262,41 @@ public class GalaxyClient : IAsyncDisposable {
         }
     }
 
+    private func BeginLossTeardown(candidate SdkClientConnection, attempt SdkStartAttempt) SdkLossTeardown? {
+        lock gate {
+            if stopping != nil || activeEpoch != attempt.Epoch { return nil }
+            activeEpoch = 0
+            let draining = sessions.Values.ToArray()
+            for session in draining { session.SealDispatch() }
+            return SdkLossTeardown(draining, candidate.ClaimStop())
+        }
+    }
+
     private async func MonitorConnectionAsync(candidate SdkClientConnection, attempt SdkStartAttempt) Task {
         let cause = await ReadLossAsync(candidate).ConfigureAwait(false)
         if !BeginLoss(attempt) { return }
-        let output = candidate.HasExited ? candidate.DrainOutputAtExitAsync() : Task.CompletedTask
         CancelLifetime(attempt.Lifetime)
-        await output.ConfigureAwait(false)
-        var cleanup SdkConnectionStop
-        lock gate {
-            if stopping != nil { return }
-            cleanup = candidate.ClaimStop()
-        }
-        let errors = await cleanup.Completion.ConfigureAwait(false)
+        if candidate.HasExited { await candidate.DrainOutputAtExitAsync().ConfigureAwait(false) }
+        guard let teardown = BeginLossTeardown(candidate, attempt) else { return }
+        let _ = await candidate.Rpc.Termination.ConfigureAwait(false)
+        await DrainSessionsAsync(teardown.Sessions).ConfigureAwait(false)
+        let errors = await teardown.Stop.Completion.ConfigureAwait(false)
         PublishLoss(candidate, attempt, cause ?? errors.FirstOrDefault())
     }
+
+    private async func DrainSessionsAsync(sessions []GalaxySession) Task {
+        if sessions.Length == 0 { return }
+        let _ = await SdkClientConnection.CaptureFailureAsync(WaitForDispatchAsync(sessions)).ConfigureAwait(false)
+        for session in sessions { session.MarkDisconnected() }
+    }
+
+    private func WaitForDispatchAsync(sessions []GalaxySession) Task ->
+        LimitSessionDrain(Task.WhenAll(sessions.Select(session -> session.DispatchStopped)))
+
+    private func LimitSessionDrain(work Task) Task ->
+        work.WaitAsync(TimeSpan.FromMilliseconds(SdkTimeouts.SessionDispatchDrainMilliseconds), clock)
+
+    private data class SdkLossTeardown(Sessions []GalaxySession, Stop SdkConnectionStop) { }
 
     private func PublishLoss(candidate SdkClientConnection, attempt SdkStartAttempt, cause Exception?) {
         let supervisor = recoverySupervisor
@@ -282,6 +305,7 @@ public class GalaxyClient : IAsyncDisposable {
             // Native exit can win the wait before a claimed write failure publishes termination.
             transportError ??= candidate.Rpc.ClosedError as SdkTransportWriteException
             connected = nil
+            sessions.Clear()
             if !candidate.HasLiveChild { retained = nil }
             activeEpoch = 0
             losing = false
@@ -349,7 +373,9 @@ public class GalaxyClient : IAsyncDisposable {
         CancelLifetime(source)
         let recoveryFailure = CancelRecovery()
         if recoveryFailure != nil && (graceful || connection == nil) { errors.Add(recoveryFailure) }
-        let sessions = Array.Empty[ISdkStopSession]()
+        var disconnected []GalaxySession
+        lock gate { disconnected = TakeSessions() }
+        let sessions = disconnected.Select(session -> session.StopSession).ToArray()
         if graceful && escalation?.Requested != true {
             let detachErrors = await SdkSessionShutdown.DetachAsync(sessions, clock,
                 () -> connection == nil || connection.Rpc.Termination.IsCompleted, escalation?.Token ?? CancellationToken.None).ConfigureAwait(false)
@@ -448,12 +474,45 @@ public class GalaxyClient : IAsyncDisposable {
     internal func Notify(sourceEpoch int64, method string, parameters JsonElement?) {
         lock gate {
             // The internal notification sink enqueues; it never runs application handlers.
-            if activeEpoch == sourceEpoch && sourceEpoch != 0 { notify?.Invoke(method, parameters) }
+            if activeEpoch != sourceEpoch || sourceEpoch == 0 { return }
+            if method == "session.event" {
+                if let payload = parameters { RouteSessionEvent(payload) }
+                return
+            }
+            notify?.Invoke(method, parameters)
         }
     }
 
+    internal func RegisterSession(id string, detach Func[CancellationToken, Task]? = nil) GalaxySession {
+        lock gate {
+            let _ = ActiveRpc(nil)
+            if sessions.ContainsKey(id) { throw InvalidOperationException("The SDK session is already registered.") }
+            let session = GalaxySession(id, logger, detach)
+            sessions.Add(id, session)
+            return session
+        }
+    }
+
+    private func TakeSessions() []GalaxySession {
+        let registered = sessions.Values.ToArray()
+        sessions.Clear()
+        return registered
+    }
+
+    private func RouteSessionEvent(payload JsonElement) {
+        guard let rawId = SdkJsonMembers.FindLast(payload, "sessionId") else { return }
+        if rawId.ValueKind != JsonValueKind.String { return }
+        try {
+            guard let id = rawId.GetString() else { return }
+            if !sessions.TryGetValue(id, out let session) { return }
+            guard let rawEvent = SdkJsonMembers.FindLast(payload, "event") else { return }
+            if let event = rawEvent.Deserialize(SessionEventsJsonContext.Default.SessionEvent) { session.Enqueue(event) }
+        } catch (JsonException) {
+        } catch (InvalidOperationException) { }
+    }
+
     private func IsCurrent(sourceEpoch int64) bool {
-        lock gate { return activeEpoch == sourceEpoch && sourceEpoch != 0 }
+        lock gate { return !losing && activeEpoch == sourceEpoch && sourceEpoch != 0 }
     }
 
     private func QueueDigestMismatch(digest string?) {

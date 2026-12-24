@@ -261,19 +261,23 @@ internal sealed class SessionQueueDrainer {
                 // Admission callbacks run after their writer commits and can arrive after the clear.
                 if let boundary = result.ClearedThrough { ignoreAdmissionsThrough = Math.Max(ignoreAdmissionsThrough, boundary) }
                 resume = result.Restart || resumePending || (backgroundReleased && backgroundBlockedQueue)
+                idleCheck = idleOwed && (idleCheckPending ||
+                    (state == SessionProcessingState.IdleDeferred && !HasBackgroundWork()))
                 if admittedOrder <= ignoreAdmissionsThrough {
                     admittedOrder = 0L
                 } else {
                     try {
-                        // A pending stop keeps the wake for the next resume, without spinning.
-                        if !GetStop(hooks).IsPending {
+                        let stop = GetStop(hooks)
+                        if !stop.IsPending {
                             if result.Recheck || result.ClearedThrough != nil { order = admittedOrder }
                             admittedOrder = 0L
+                        } else if ran && idleOwed && stop.AbortRequest != nil &&
+                            !object.ReferenceEquals(attemptedAbort, stop.AbortRequest) {
+                            // Queued work can block the idle claim that would otherwise notice this abort.
+                            idleCheck = true
                         }
                     } catch (error Exception) { failure = CombineFailures(failure, error) }
                 }
-                idleCheck = idleOwed && (idleCheckPending ||
-                    (state == SessionProcessingState.IdleDeferred && !HasBackgroundWork()))
                 resumePending = false
                 idleCheckPending = false
                 backgroundReleased = false

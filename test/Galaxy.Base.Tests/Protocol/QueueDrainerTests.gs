@@ -222,10 +222,14 @@ public class QueueDrainerTests {
         Assert.DoesNotContain(TakeEvents(feed), item -> item.Type == "session.idle")
     }
 
-    @Fact
-    public async func NewQueuedWorkDuringFlushPrecedesTheIdleClaim() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func NewQueuedWorkDuringFlushPrecedesTheIdleClaim(aborts bool) Task {
         let started = Gate()
         let release = Gate()
+        let abortRequested = Gate()
+        let request = DrainAbortRequest()
         await using let fixture = Fixture(token -> {
             let _ = started.TrySetResult()
             return release.Task.WaitAsync(token)
@@ -233,6 +237,17 @@ public class QueueDrainerTests {
         using let feed = fixture.Events.SubscribeBroadcast()
         let _ = await fixture.Queue.EnqueueResumePendingAsync()
         var pops = 0
+        var aftermaths = 0
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(
+            PendingStop: () -> if abortRequested.Task.IsCompleted && aftermaths == 0 {
+                DrainStop(request)
+            } else { DrainStop.None },
+            AbortAftermath: (attempted DrainAbortRequest, _ CancellationToken) -> {
+                Assert.Same(request, attempted)
+                Assert.Equal(1, pops)
+                aftermaths++
+                return Task.CompletedTask
+            }))
         fixture.Drainer.Driver.SetOrThrow(CallbackDriver((_ FifoWork, token CancellationToken) -> {
             pops++
             return Task.FromResult[DrainStep](DrainStep.Continue())
@@ -240,12 +255,16 @@ public class QueueDrainerTests {
         let draining = fixture.Drainer.TryDrainAsync()
         await started.Task.WaitAsync(timeout)
         let _ = await fixture.Queue.EnqueueResumePendingAsync()
+        if aborts { abortRequested.SetResult() }
         release.SetResult()
         Assert.True(await draining.WaitAsync(timeout))
         let records = await UntilSettledAsync(feed)
         Assert.Equal(2, pops)
-        Assert.Equal(2, records.Count(item -> item.Type == "assistant.idle"))
+        Assert.Equal(if aborts { 1 } else { 0 }, aftermaths)
+        if aborts { Assert.True(records[records.Count - 1].Snapshot().Data.GetProperty("aborted").GetBoolean()) }
+        else { Assert.Equal(2, records.Count(item -> item.Type == "assistant.idle")) }
         Assert.Equal("session.idle", records[records.Count - 2].Type)
+        Assert.Empty(fixture.Faults)
     }
 
     @Fact

@@ -72,8 +72,10 @@ Replay remembered admissions according to the stop state at reservation
 release, not the stop that triggered retirement. This includes the admission
 that started the cycle if a stop interrupted its scan and FIFO work remains.
 If a stop remains pending, keep the wake for the next resume without
-scheduling a retry loop. Recheck partial-clear survivors against the stop
-state after retirement, since their admission wakes may precede the cutoff.
+scheduling a retry loop. If queued work prevents the idle claim from seeing
+a new abort, schedule idle-only recovery for that abort and keep the admission.
+Recheck partial-clear survivors against the stop state after retirement,
+since their admission wakes may precede the cutoff.
 
 The stop hook supplies a stable identity for each pending abort. Record that
 identity before invoking aftermath and pass it to the hook. A wake for the

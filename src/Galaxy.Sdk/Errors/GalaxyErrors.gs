@@ -32,16 +32,30 @@ public class GalaxyProtocolException : GalaxyError {
 }
 
 public class GalaxyRpcException : GalaxyError {
+    private let remoteStack string?
     public prop Code int32 { get; }
     public prop Data JsonElement? { get; }
+    public override prop StackTrace string? -> remoteStack ?? base.StackTrace
 
     public init(code int32, message string, data JsonElement? = nil) : base(message) {
         Code = code
         if let payload = data {
             if payload.ValueKind != JsonValueKind.Undefined {
                 Data = payload.Clone()
+                remoteStack = RpcErrors.ReadStack(payload)
             }
         }
+    }
+}
+
+public class GalaxySessionException : GalaxyError {
+    private let remoteStack string?
+    public prop Data JsonElement { get; }
+    public override prop StackTrace string? -> remoteStack ?? base.StackTrace
+
+    internal init(message string, data JsonElement, stack string?) : base(message) {
+        Data = data.Clone()
+        remoteStack = stack
     }
 }
 

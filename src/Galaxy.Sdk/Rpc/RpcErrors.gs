@@ -22,11 +22,9 @@ internal shared class RpcErrors {
     }
 
     private func TryMapExperimental(payload JsonElement) ExperimentalNotEnabledException? {
-        if payload.ValueKind != JsonValueKind.Object || !payload.TryGetProperty("method", out let rawMethod) {
-            return nil
-        }
+        guard let rawMethod = SdkJsonMembers.FindLast(payload, "method") else { return nil }
         guard let method = DecodeString(rawMethod) else { return nil }
-        if !payload.TryGetProperty("field", out let rawField) {
+        guard let rawField = SdkJsonMembers.FindLast(payload, "field") else {
             return ExperimentalNotEnabledException(method, Array.Empty[string]())
         }
         guard let field = DecodeString(rawField) else { return nil }
@@ -43,6 +41,11 @@ internal shared class RpcErrors {
             // JSON can parse successfully but contain an unpaired surrogate in a string token.
             return nil
         }
+    }
+
+    internal func ReadStack(payload JsonElement) string? {
+        guard let stack = SdkJsonMembers.FindLast(payload, "stack") else { return nil }
+        return DecodeString(stack)
     }
 
     // The protocol has no generic timeout code; this deadline is observed by the SDK.

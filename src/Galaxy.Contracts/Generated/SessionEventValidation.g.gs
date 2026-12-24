@@ -47,7 +47,7 @@ public shared class SessionEventRecordValidator {
             return ValidatePayloadCore(tag, data, publicDelivery)
         } catch (InvalidOperationException) {
             let raw = data.GetRawText()
-            if raw.Contains("\\u", StringComparison.Ordinal) {
+            if raw.IndexOf("\\u", StringComparison.Ordinal) >= 0 {
                 let sanitized = ContractWire.SanitizeLoneSurrogates(raw)
                 if sanitized != raw {
                     try {

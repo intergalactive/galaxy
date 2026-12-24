@@ -642,6 +642,23 @@
     "xunit:Galaxy.Sdk.Tests.SdkStdioLaunchTests.TestingReplayAddsOnlySpawnArguments",
     "xunit:Galaxy.Sdk.Tests.SdkStdioLaunchTests.TestingReplayValidatesOwnershipAndShapeWithoutIo"
   ],
+  "16a-U034": [
+    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.RoutesKnownSessionsToSubscribersInOrder"
+  ],
+  "16a-U035": [
+    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.BroadcastStartsBeforeSubscribersButDoesNotDelayThemUntilCompletion",
+    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.RoutesKnownSessionsToSubscribersInOrder",
+    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.RuntimeErrorsPreserveRemoteStacksAndOnlyFailMatchingRootWaits"
+  ],
+  "16a-U036": [
+    "xunit:Galaxy.Sdk.Tests.SdkLifecycleTests.BuiltRuntimeRefusalIncludesExitCodeAndStderr",
+    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.ConnectionLossDrainsFinalTurnErrorUnlessForceStopped",
+    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.ForceStopFailsBothKindsOfWaitAndAbortsInvocations",
+    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.NativeExitClosesPendingRpcEvenWhileSubscriberIsWaitingForIt",
+    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.NativeExitStillRoutesFinalTurnErrorBeforeStdoutCloses",
+    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.RuntimeErrorsPreserveRemoteStacksAndOnlyFailMatchingRootWaits",
+    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.SubscriberDrainDeadlineFailsWaitsEvenIfACallbackIsWaiting"
+  ],
   "16b-U013": [
     "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ReplayLaunchFailuresLeaveDataDirectoryUntouched",
     "xunit:Galaxy.Sdk.Tests.SdkStdioLaunchTests.TestingReplayAddsOnlySpawnArguments",

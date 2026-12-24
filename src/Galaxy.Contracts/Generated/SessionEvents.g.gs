@@ -5184,11 +5184,11 @@ public sealed partial class SessionEvent {
     }
     public func WithDataNode(node JsonNode?) SessionEvent -> WithRawData(ContractWire.ToJsonElement(node))
     public func TransformData(transform Func[JsonNode?, JsonNode?]) SessionEvent {
-        ArgumentNullException.ThrowIfNull(transform)
+        if transform == nil { throw ArgumentNullException("transform") }
         return WithRawData(EventDataTransform.Apply(RawData, transform))
     }
     public func TransformDataObject(transform Action[JsonObject]) SessionEvent {
-        ArgumentNullException.ThrowIfNull(transform)
+        if transform == nil { throw ArgumentNullException("transform") }
         return TransformData(node -> {
             if node == nil || !(node is JsonObject) { throw InvalidOperationException("Event '$Type' data is not a JSON object.") }
             transform(node.AsObject())

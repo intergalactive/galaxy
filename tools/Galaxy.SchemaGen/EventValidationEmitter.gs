@@ -69,7 +69,7 @@ internal class EventValidationEmitter {
         source.Line("            return ValidatePayloadCore(tag, data, publicDelivery)")
         source.Line("        } catch (InvalidOperationException) {")
         source.Line("            let raw = data.GetRawText()")
-        source.Line("            if raw.Contains(\"\\\\u\", StringComparison.Ordinal) {")
+        source.Line("            if raw.IndexOf(\"\\\\u\", StringComparison.Ordinal) >= 0 {")
         source.Line("                let sanitized = ContractWire.SanitizeLoneSurrogates(raw)")
         source.Line("                if sanitized != raw {")
         source.Line("                    try {")

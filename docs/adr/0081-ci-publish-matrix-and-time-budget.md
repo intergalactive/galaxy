@@ -93,6 +93,16 @@ that leg or produces its publish artifacts. The rules for selecting publish
 forms on the seven remaining RIDs are unchanged. Compare future measurements
 against the seven-RID matrix; the eight-leg totals above remain historical.
 
+### Advisory timing and budgets
+
+Measure product phases and available test results on every running native
+leg before changing selection or setting enforcement thresholds. Publish
+attempt-specific timing artifacts, and keep reviewed aggregate history in
+the [CI budgets record](../ci-budgets.md). Group comparable first-attempt
+successes separately from cancellations, failures and retry work. Budgets
+are advisory; telemetry does not change `gate`, job ceilings, test selection
+or publish coverage.
+
 [intel-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51013478851/job/157495714007
 [musl-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51063135505/job/157664445493
 [pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51061266978

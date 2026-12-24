@@ -44,6 +44,7 @@ jobs:
       run_wire: ${{ (inputs.full || github.event_name == 'merge_group') && 'true' || github.event_name == 'pull_request' && (steps.plan.outputs.run_wire || 'true') || (github.event_name == 'push' && github.ref == 'refs/heads/main') && (steps.push_diff.outcome == 'success' && steps.push_diff.outputs.run_wire || 'true') || 'false' }}
       selected_rids: ${{ steps.plan.outputs.selected_rids }}
       plan_base_sha: ${{ steps.plan.outputs.plan_base_sha }}
+      plan_reason: ${{ steps.plan.outputs.plan_reason }}
       docs_only: ${{ steps.plan.outputs.docs_only }}
     steps:
       - name: Fetch history for change classification
@@ -95,8 +96,15 @@ jobs:
              ' <<< "$RID_PLAN") &&
              { [[ "$RID_PLAN" == '[]' && "$DOCS_ONLY" == true ]] ||
                [[ "$RID_PLAN" != '[]' && "$DOCS_ONLY" == false ]]; }; then
+            reason=pr-verified-reduced
+            if [[ "$RID_PLAN" == '[]' ]]; then
+              reason=pr-verified-docs
+            elif jq -e --argjson full "$PRODUCT_RIDS" 'length == ($full | length)' <<< "$RID_PLAN" >/dev/null; then
+              reason=pr-verified-full
+            fi
             {
               echo "plan_base_sha=$PLAN_BASE_SHA"
+              echo "plan_reason=$reason"
               echo "selected_rids=$RID_PLAN"
               echo "docs_only=$DOCS_ONLY"
               echo "run_publish=$RUN_PUBLISH"
@@ -175,6 +183,7 @@ jobs:
     with:
       enabled: ${{ needs.changes.outputs.selected_rids == '' || contains(fromJSON(needs.changes.outputs.selected_rids || '[]'), matrix.rid) }}
       target: ${{ toJSON(matrix) }}
+      plan_reason: ${{ needs.changes.outputs.plan_reason || (github.event_name == 'pull_request' && 'pr-fallback') || (inputs.full && 'full-requested') || github.event_name }}
       run_publish: ${{ needs.changes.outputs.run_publish == 'true' }}
       run_wire: ${{ needs.changes.outputs.run_wire == 'true' }}
 

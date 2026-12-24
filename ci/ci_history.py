@@ -1,0 +1,217 @@
+"""Collect reviewed advisory CI aggregates from explicit Actions runs."""
+
+import argparse
+from collections import defaultdict
+from datetime import datetime, timezone
+import json
+import math
+from pathlib import Path
+import re
+import subprocess
+
+from checkpoint_p02 import RIDS
+
+
+ROOT = Path(__file__).resolve().parent
+REPO = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
+PRODUCT_JOB = re.compile(r"(?:Full product CI / )?Build and test ([\w-]+) / \1 \(native\)")
+BAD = {"failure", "timed_out", "cancelled", "startup_failure", "action_required"}
+
+
+def api(repo, path):
+    return json.loads(subprocess.check_output(
+        ["gh", "api", "--hostname", "github.com", f"repos/{repo}/{path}"], timeout=25,
+    ))
+
+
+def stamp(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() if value else None
+
+
+def elapsed(start, end):
+    return round(end - start) if start is not None and end is not None and start <= end else None
+
+
+def distributions(values):
+    values = sorted(value for value in values if value is not None)
+    if not values:
+        return {"n": 0}
+    return {"n": len(values), **{f"p{p}": values[math.ceil(p * len(values) / 100) - 1] for p in (50, 90, 95)}}
+
+
+def observe(run, attempt, jobs, reports, seen):
+    native, failures = {}, []
+    gate = None
+    for job in jobs:
+        conclusion = job["conclusion"]
+        if conclusion == "skipped":
+            continue
+        name = job["name"]
+        ready, start, end = (stamp(job.get(key)) for key in ("created_at", "started_at", "completed_at"))
+        match = PRODUCT_JOB.fullmatch(name)
+        if conclusion in BAD and end is not None:
+            red = next((step for step in job.get("steps", []) if step["conclusion"] in BAD), None)
+            failed_at = (stamp(red.get("completed_at")) if red else None) or end
+            failures.append((failed_at, name, red["name"] if red else None, conclusion))
+        if name in ("gate", "Full product CI / gate"):
+            gate = (conclusion, end)
+        if not match or match[1] not in RIDS:
+            continue
+        rid = match[1]
+        if rid in native:
+            raise ValueError(f"Duplicate native job for {rid}, run {run['id']} attempt {attempt}")
+        report = reports.get((run["id"], attempt, rid))
+        if report and report["head_sha"] != run["head_sha"]:
+            report = None
+        # A cancelled queued job can expose synthetic timestamps but no executed steps.
+        started = any(step.get("started_at") and step["conclusion"] != "skipped" for step in job.get("steps", []))
+        key = (rid, start, end)
+        inherited = key in seen
+        if started and start is not None and end is not None:
+            seen.add(key)
+        native[rid] = {
+            "outcome": conclusion, "queue_seconds": elapsed(ready, start) if started and not inherited else None,
+            "runner_seconds": elapsed(start, end) if started and not inherited else None,
+            "plan": report["plan"] if report else "unknown",
+            "cache": report["cache"] if report else "unknown",
+            "publish": report["publish"] if report else None,
+            "ceiling_seconds": report["ceiling_seconds"] if report else None,
+            "phases": {phase["name"]: phase["seconds"] for phase in report["phases"]}
+            if report and report["complete"] else {},
+            "tests": {key: report["tests"][key] for key in ("cases", "skipped")} if report else {},
+            "unfinished_phase": report["unfinished_phase"] if report else None,
+        }
+    native_seconds = sum(leg["runner_seconds"] or 0 for leg in native.values())
+    first = min(failures, key=lambda failure: (failure[0], failure[1]), default=None)
+    verified = gate and gate[0] == "success" and all(leg["outcome"] == "success" for leg in native.values())
+    return {
+        "run": run["id"], "attempt": attempt, "event": run["event"],
+        "gate": gate[0] if gate else None,
+        "gate_wall_seconds": elapsed(stamp(run["created_at"]), gate[1]) if attempt == 1 and gate else None,
+        "first_bad": {"at": datetime.fromtimestamp(first[0], timezone.utc).isoformat(),
+                      "job": first[1], "step": first[2], "outcome": first[3]} if first else None,
+        "native_seconds": native_seconds if attempt == 1 else None,
+        "retry_native_seconds": native_seconds if attempt > 1 else None,
+        "native": native,
+        "comparable": bool(attempt == 1 and verified and native and all(
+            leg["runner_seconds"] is not None and leg["publish"] is not None for leg in native.values()
+        )),
+    }
+
+
+def aggregate(attempts, budgets):
+    groups, rid_groups = defaultdict(list), defaultdict(list)
+    for row in attempts:
+        if not row["comparable"]:
+            continue
+        legs = row["native"]
+        plans = tuple(sorted({leg["plan"] for leg in legs.values()}))
+        cohort = tuple(sorted(legs))
+        published = tuple(sorted(rid for rid, leg in legs.items() if leg["publish"]))
+        key = (row["event"], plans, cohort, published)
+        groups[key].append(row)
+        for rid, leg in legs.items():
+            rid_groups[key, rid, leg["cache"], leg["ceiling_seconds"]].append(leg)
+    return {
+        "comparable_cohorts": [
+            {"event": event, "plan": plans, "rids": cohort, "published": published,
+             "gate_wall_seconds": distributions(row["gate_wall_seconds"] for row in rows),
+             "native_seconds": distributions(row["native_seconds"] for row in rows),
+             "advisory_budget": (
+                 {"p90_gate": assess((row["gate_wall_seconds"] for row in rows), "p90",
+                                     budgets["reduced_publish_pr"]["p90_gate_seconds"], budgets),
+                  "p50_native": assess((row["native_seconds"] for row in rows), "p50",
+                                       budgets["reduced_publish_pr"]["p50_native_seconds"], budgets)}
+                 if event == "pull_request" and len(cohort) == 3 and published else None
+             )}
+            for (event, plans, cohort, published), rows in sorted(groups.items())
+        ],
+        "per_rid": [
+            {"event": key[0], "plan": key[1], "rids": key[2], "published": key[3], "rid": rid, "cache": cache,
+             "queue_seconds": distributions(leg["queue_seconds"] for leg in legs),
+             "runner_seconds": distributions(leg["runner_seconds"] for leg in legs),
+             "phase_seconds": {
+                 phase: distributions(leg["phases"].get(phase) for leg in legs)
+                 for phase in sorted({phase for leg in legs for phase in leg["phases"]})
+             },
+             "test_counts": {
+                 key: distributions(leg["tests"].get(key) for leg in legs) for key in ("cases", "skipped")
+             },
+             "advisory_p90": (
+                 assess((leg["runner_seconds"] for leg in legs), "p90",
+                        round(ceiling * budgets["full_native_p90_ceiling_fraction"]), budgets)
+                 if ceiling and len(key[2]) == len(RIDS) else None
+             )}
+            for (key, rid, cache, ceiling), legs in sorted(rid_groups.items())
+        ],
+        "first_attempts": sum(row["attempt"] == 1 for row in attempts),
+        "retry_native_seconds": sum(row["retry_native_seconds"] or 0 for row in attempts),
+        "non_green_attempts": [
+            {"run": row["run"], "attempt": row["attempt"], "gate": row["gate"], "first_bad": row["first_bad"],
+             "native_seconds": row["native_seconds"], "retry_native_seconds": row["retry_native_seconds"]}
+            for row in attempts if row["gate"] != "success" or row["first_bad"]
+        ],
+    }
+
+
+def assess(values, percentile, target, budgets):
+    observed = distributions(values)
+    if observed["n"] < budgets["minimum_samples"]:
+        status = "insufficient-samples"
+    else:
+        status = "over" if observed[percentile] > target else "within"
+    return {"target_seconds": target, "status": status}
+
+
+def load_reports(directory, runs):
+    reports = {}
+    if directory is not None:
+        for path in directory.rglob("report.json"):
+            report = json.loads(path.read_text(encoding="utf-8"))
+            if report.get("version") != 1 or report.get("rid") not in RIDS:
+                continue
+            if str(report.get("run")) not in runs:
+                continue
+            key = (int(report["run"]), int(report["attempt"]), report["rid"])
+            if key in reports:
+                raise ValueError(f"Duplicate report for {key}")
+            reports[key] = report
+    return reports
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", required=True, help="GitHub owner/repository")
+    parser.add_argument("--reports", type=Path, help="Directory of downloaded ci-timing artifact reports")
+    parser.add_argument("--observations", action="store_true", help="Include per-attempt and per-RID observations")
+    parser.add_argument("run", nargs="+", help="1–30 explicit CI or nightly Actions run IDs")
+    args = parser.parse_args()
+    if not REPO.fullmatch(args.repo) or not all(re.fullmatch(r"[1-9][0-9]*", run) for run in args.run):
+        parser.error("Expected an owner/repository and positive numeric run IDs")
+    if len(args.run) > 30 or len(set(args.run)) != len(args.run):
+        parser.error("Specify no more than 30 distinct runs")
+    reports = load_reports(args.reports, set(args.run))
+    attempts = []
+    for run_id in args.run:
+        run = api(args.repo, f"actions/runs/{run_id}")
+        if run["status"] != "completed" or run["path"].split("@")[0] not in (
+            ".github/workflows/ci.yml", ".github/workflows/nightly-ci.yml",
+        ):
+            parser.error(f"Run {run_id} is not a completed product CI or nightly run")
+        if not 1 <= run["run_attempt"] <= 10:
+            parser.error(f"Run {run_id} exceeds the 10-attempt collection limit")
+        seen = set()
+        for attempt in range(1, run["run_attempt"] + 1):
+            page = api(args.repo, f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
+            if page["total_count"] > len(page["jobs"]):
+                parser.error(f"Run {run_id} attempt {attempt} exceeds the 100-job collection limit")
+            attempts.append(observe(run, attempt, page["jobs"], reports, seen))
+    budgets = json.loads((ROOT / "ci-budgets.json").read_text(encoding="utf-8"))
+    result = {"version": 1, "runs": args.run, **aggregate(attempts, budgets)}
+    if args.observations:
+        result["attempts"] = attempts
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    main()

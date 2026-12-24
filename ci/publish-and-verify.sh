@@ -6,6 +6,29 @@ RUNNER_MODE="${RUNNER_MODE:-native}"
 CI_RUN_ID="${CI_RUN_ID:-${GITHUB_RUN_ID:-local}}"
 EXPECTED_SHA="${EXPECTED_SHA:-${GITHUB_SHA:-}}"
 
+metrics_path=""
+if [ "${CI_METRICS:-}" = "1" ]; then
+  metrics_path="artifacts/ci-metrics/phases.jsonl"
+  if mkdir -p "$(dirname "$metrics_path")" && : > "$metrics_path"; then
+    package_cache="${NUGET_PACKAGES:-$HOME/.nuget/packages}"
+    cache=cold
+    if compgen -G "$package_cache/*" >/dev/null; then cache=warm; fi
+    printf '{"cache":"%s"}\n' "$cache" >> "$metrics_path" || true
+  else
+    metrics_path=""
+  fi
+fi
+
+phase() {
+  if [ -n "$metrics_path" ]; then
+    local timestamp
+    timestamp="$(date +%s)" || return 0
+    printf 'ci-phase: %s %s\n' "$1" "$timestamp"
+    printf '{"phase":"%s","at":%s}\n' "$1" "$timestamp" >> "$metrics_path" || true
+  fi
+}
+
+phase identity
 if [ "${RUN_PUBLISH:-true}" != "false" ] || [ "${RUN_CONNECTION_TOKEN_PROBE:-false}" = "true" ]; then
   host_rid="$(dotnet msbuild src/galaxy-runtime/galaxy-runtime.gsproj -nologo -nr:false -getProperty:NETCoreSdkRuntimeIdentifier | tr -d '\r\n')"
   if [ "$TARGET_RID" != "$host_rid" ]; then
@@ -44,6 +67,7 @@ fi
 echo "==> Target RID: $TARGET_RID | Mode: $RUNNER_MODE | VersionPrefix: $VERSION_PREFIX | Version: $EFFECTIVE_VERSION | Commit: $COMMIT_SHA | CI Run: $CI_RUN_ID"
 
 if [ "$RUNNER_MODE" = "native" ]; then
+  phase build
   echo "==> Building Galaxy.slnx (Release)"
   dotnet build Galaxy.slnx -c Release \
     ${MSBUILD_VERSION_ARGS[@]+"${MSBUILD_VERSION_ARGS[@]}"} \
@@ -51,9 +75,11 @@ if [ "$RUNNER_MODE" = "native" ]; then
     -p:GalaxyCiRunId="$CI_RUN_ID" \
     --nologo
 
+  phase catalog
   echo "==> Verifying the interface string catalog and compiled test map"
   dotnet run --project tools/Galaxy.StringCatalog -c Release --no-build -- verify
 
+  phase test
   echo "==> Running dotnet test Galaxy.slnx (Release)"
   rm -rf test/*/TestResults
   set +e
@@ -65,6 +91,7 @@ if [ "$RUNNER_MODE" = "native" ]; then
     --nologo
   test_rc=$?
   set -e
+  if [ "$test_rc" -eq 0 ]; then phase test_evidence; else phase failed:test; fi
 
   mkdir -p "artifacts/trx/${TARGET_RID}"
   trx_count=0
@@ -95,6 +122,7 @@ fi
 
 case "${RUN_CONNECTION_TOKEN_PROBE:-${RUN_PUBLISH:-true}}:$TARGET_RID" in
   true:linux-x64|true:linux-musl-x64|true:osx-arm64)
+    phase connection_probe
     probe_root="$PWD/out/connection-token-probe-${TARGET_RID}"
     echo "==> Publishing full-trim NativeAOT connection token probe (${TARGET_RID})"
     dotnet publish test/Fixtures/ConnectionTokenProbe/ConnectionTokenProbe.gsproj \
@@ -112,6 +140,7 @@ esac
 
 if [ "${RUN_PUBLISH:-true}" = "false" ]; then
   echo "==> Skipping executable publish and verification for ${TARGET_RID}."
+  phase done
   exit 0
 fi
 
@@ -127,6 +156,7 @@ publish_one() {
   local aot_out="${aot_root}/out/${assembly_name}"
   local r2r_out="${r2r_root}/out/${assembly_name}"
 
+  phase "aot:$assembly_name"
   echo "==> Publishing ${assembly_name} (${TARGET_RID}, aot)"
   dotnet publish "$project_path" -c Release -r "$TARGET_RID" \
     ${MSBUILD_VERSION_ARGS[@]+"${MSBUILD_VERSION_ARGS[@]}"} \
@@ -148,6 +178,7 @@ publish_one() {
   cp -p "$aot_src" "$aot_dst"
   chmod +x "$aot_dst"
 
+  phase "r2r:$assembly_name"
   echo "==> Publishing ${assembly_name} (${TARGET_RID}, r2r)"
   dotnet publish "$project_path" -c Release -r "$TARGET_RID" \
     ${MSBUILD_VERSION_ARGS[@]+"${MSBUILD_VERSION_ARGS[@]}"} \
@@ -188,6 +219,7 @@ publish_one "src/galaxy-runtime/galaxy-runtime.gsproj" "galaxy-runtime" "galaxy-
 publish_one "src/Galaxy.Cli/Galaxy.Cli.gsproj" "Galaxy.Cli" "galaxy"
 publish_one "tools/IdentityProbe/IdentityProbe.gsproj" "IdentityProbe" "IdentityProbe"
 
+phase verify
 rm -rf "$PWD/out/publish-aot-${TARGET_RID}" "$PWD/out/publish-r2r-${TARGET_RID}"
 
 echo "==> Staging third-party notices for both published forms"
@@ -356,8 +388,10 @@ if [ "$RUNNER_MODE" = "native" ]; then
   done
 fi
 
+phase package
 echo "==> Packaging tar.gz archives preserving Unix executable permissions"
 tar -czf "artifacts/bin/${TARGET_RID}/galaxy-${TARGET_RID}-aot.tar.gz" -C "artifacts/bin/${TARGET_RID}/aot" .
 tar -czf "artifacts/bin/${TARGET_RID}/galaxy-${TARGET_RID}-r2r.tar.gz" -C "artifacts/bin/${TARGET_RID}/r2r" .
 
 echo "==> Completed ${TARGET_RID} (${RUNNER_MODE}) successfully."
+phase done

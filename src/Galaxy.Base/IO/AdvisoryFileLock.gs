@@ -38,6 +38,7 @@ public shared class AdvisoryFileLock {
     private let entries Dictionary[string, Entry] = Dictionary[string, Entry](PathComparer)
     private let timeout TimeSpan = TimeSpan.FromSeconds(5)
     private let retry TimeSpan = TimeSpan.FromMilliseconds(50)
+    private const LockUnlock int32 = 8
 
     private sealed class Entry {
         internal var References int32 = 0
@@ -131,18 +132,29 @@ public shared class AdvisoryFileLock {
     }
 
     private func Release(path string, entry Entry, entered bool, handle SafeFileHandle?) {
-        handle?.Dispose()
-        var released TaskCompletionSource? = nil
-        lock gate {
-            if entered {
-                entry.Held = false
-                released = entry.Released
-                entry.Released = nil
+        try {
+            if handle != nil {
+                try {
+                    // A concurrent spawn may retain the file description past this close.
+                    if OperatingSystem.IsMacOS() { let _ = DarwinFlock(handle, LockUnlock) }
+                    else if OperatingSystem.IsLinux() { let _ = LinuxFlock(handle, LockUnlock) }
+                } finally {
+                    handle.Dispose()
+                }
             }
-            entry.References -= 1
-            if entry.References == 0 { let _ = entries.Remove(path) }
+        } finally {
+            var released TaskCompletionSource? = nil
+            lock gate {
+                if entered {
+                    entry.Held = false
+                    released = entry.Released
+                    entry.Released = nil
+                }
+                entry.References -= 1
+                if entry.References == 0 { let _ = entries.Remove(path) }
+            }
+            let _ = released?.TrySetResult()
         }
-        let _ = released?.TrySetResult()
     }
 
     private async func AcquireCrossProcessAsync(path string, clock TimeProvider,

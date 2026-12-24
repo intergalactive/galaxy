@@ -2,7 +2,6 @@ package Galaxy.Base.Yaml
 
 import System
 import System.Collections.Generic
-import System.Globalization
 
 @Flags
 public enum YamlConstructs {
@@ -19,7 +18,8 @@ public enum YamlConstructs {
     Aliases = 512,
     Tags = 1024,
     FloatingPoint = 2048,
-    Recordings = Mappings | Sequences | Strings | Integers | Booleans | Nulls | LiteralStrings
+    NonFiniteFloatingPoint = 4096,
+    Recordings = Mappings | Sequences | Strings | Integers | Booleans | Nulls | LiteralStrings | FloatingPoint
 }
 
 public enum YamlErrorKind {
@@ -145,16 +145,9 @@ internal shared class YamlScalars {
         if index > start && index == text.Length {
             return YamlScalarKind.Integer
         }
-        if radix == 10 && double.TryParse(text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint |
-            NumberStyles.AllowExponent, CultureInfo.InvariantCulture, out let _) {
-            // .NET also recognizes NaN and Infinity; YAML uses the dotted spellings.
-            if text.IndexOf('.') >= 0 || text.IndexOf('e') >= 0 || text.IndexOf('E') >= 0 {
-                return YamlScalarKind.Float
-            }
-        }
-        let unsigned = if text[0] == '+' || text[0] == '-' { text.AsSpan(1) } else { text.AsSpan() }
-        if unsigned.Equals(".inf".AsSpan(), StringComparison.OrdinalIgnoreCase) ||
-           text.Equals(".nan", StringComparison.OrdinalIgnoreCase) {
+        if radix == 10 && (YamlNumbers.IsSpecial(text) ||
+            ((text.Contains('.') || text.Contains('e') || text.Contains('E')) &&
+                YamlNumbers.TryParseDecimal(text, out _))) {
             return YamlScalarKind.Float
         }
         return YamlScalarKind.String

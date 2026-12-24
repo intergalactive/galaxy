@@ -437,7 +437,7 @@ public sealed class YamlNodeReader {
         }
     }
 
-    private func ValidateScalar(kind YamlScalarKind, style YamlScalarStyle, line int32, column int32) {
+    private func ValidateScalar(kind YamlScalarKind, style YamlScalarStyle, text string, line int32, column int32) {
         if style == YamlScalarStyle.Literal {
             Require(YamlConstructs.LiteralStrings, line, column)
         } else if style == YamlScalarStyle.Folded {
@@ -451,13 +451,16 @@ public sealed class YamlNodeReader {
             default: YamlConstructs.Strings
         }
         Require(construct, line, column)
+        if kind == YamlScalarKind.Float && (!YamlNumbers.TryParseDecimal(text, out let number) || !double.IsFinite(number)) {
+            Require(YamlConstructs.NonFiniteFloatingPoint, line, column)
+        }
     }
 
     private func ValidateProfile(node YamlNode) {
         if let entries = node.Entries {
             Require(YamlConstructs.Mappings, node.Line, node.Column)
             for entry in entries {
-                ValidateScalar(entry.KeyScalarKind, entry.KeyScalarStyle, entry.KeyLine, entry.KeyColumn)
+                ValidateScalar(entry.KeyScalarKind, entry.KeyScalarStyle, entry.Key, entry.KeyLine, entry.KeyColumn)
                 ValidateProfile(entry.Value)
             }
         } else if let items = node.Items {
@@ -466,7 +469,7 @@ public sealed class YamlNodeReader {
                 ValidateProfile(item)
             }
         } else if let kind = node.ScalarKind {
-            ValidateScalar(kind, node.ScalarStyle ?? YamlScalarStyle.Plain, node.Line, node.Column)
+            ValidateScalar(kind, node.ScalarStyle ?? YamlScalarStyle.Plain, node.Value ?? "", node.Line, node.Column)
         }
     }
 

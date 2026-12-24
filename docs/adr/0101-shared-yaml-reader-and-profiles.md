@@ -28,17 +28,27 @@ Scalar kind and style are independent: for example, `true` is a boolean and
 or binding to a consumer's schema.
 
 The recordings profile enables block and flow mappings and sequences,
-strings, integers, booleans, nulls, and literal block strings. Anchors,
+strings, integers, finite floating-point numbers, booleans, nulls, and literal block strings. Anchors,
 aliases, and tags are rejected without resolving them. Folded block strings
 are available only to profiles that opt in. Directives, explicit complex keys,
 and multiple documents are outside the product reader's subset. The spike
 retains its own compatibility behavior for front-matter fences and directives.
 
-The recording format allows integer but not floating-point scalars, even
-though some optional values can be fractional. Until [#350](https://github.com/intergalactive/galaxy/issues/350)
-clarifies the representation, the recordings profile rejects plain fractional numbers and
-does not coerce quoted values. Schema defaults, unknown fields, and any later
-field-specific conversion belong to the recording consumer.
+The [recording number decision](https://github.com/intergalactive/galaxy/issues/350#issuecomment-8010900300)
+uses unquoted digits for integers (with a minus sign when negative), and the
+shortest round-trip decimal representation for other finite IEEE 754 doubles,
+such as `0.5`, `0.00042`, and `0.30000000000000004`. Readers accept valid YAML
+decimal spellings, including `1e-3` for `0.001`. Non-finite numbers are never
+written and make a recording malformed. Only `.inf`, `.Inf`, `.INF` (each
+optionally signed) and `.nan`, `.NaN`, `.NAN` are special spellings; mixed-case
+variants such as `.iNf` and `.nAn` remain strings.
+
+`retryAfter`, `costUsd`, and numbers inside response formats can be fractional.
+Number-typed fields do not coerce strings: `retryAfter: "0.5"` is invalid.
+`YamlNumbers` reads plain decimal numbers and emits canonical decimal text.
+Recording consumers hash and compare response formats and stamps in canonical
+form, so `0.5` and `5e-1` compare equal. Schema defaults, field validation,
+and handling unknown fields belong to the recording consumer.
 
 ## Alternatives considered
 

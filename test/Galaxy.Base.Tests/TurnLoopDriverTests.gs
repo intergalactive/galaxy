@@ -14,23 +14,60 @@ import System.Collections.Generic
 import System.Globalization
 import System.IO.Pipelines
 import System.Linq
+import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 import Xunit
 
 public class TurnLoopDriverTests {
     @Fact
-    public async func CancelledBeforeAttemptDoesNotDispatch() Task {
+    public async func CancelledBeforeAttemptAbortsWithoutProviderFailure() Task {
         using let rig = Rig()
         using let run = rig.Cancellation.BeginRun()
+        using let events = rig.Events.SubscribeBroadcast()
         let model = ScriptedModelClient(rig.Clock, Array.Empty[ModelScript]())
+        var settled RunResult? = nil
+        let work = Work(model) with { Settle = result -> {
+            settled = result
+            return Task.CompletedTask
+        } }
         await rig.Cancellation.AbortAsync()
-        let result = Assert.IsType[RunResult.Failed](await rig.Driver.RunAsync(Work(model), run))
-        let abort = Assert.IsType[AttemptOutcome.UserAbort](result.Failure.LastAttempt)
+        let result = Assert.IsType[RunResult.Failed](await rig.Driver.RunAsync(work, run))
+        let failure = Assert.IsType[FailedRun.AbortedRun](result.Failure)
+        let abort = Assert.IsType[AttemptOutcome.UserAbort](failure.LastAttempt)
         Assert.Equal(TurnCancellationSource.Main, abort.Source)
+        Assert.Null(abort.ResultClass)
         Assert.Equal("Error: Request was aborted.", result.Message)
+        Assert.Same(result, settled)
         Assert.Empty(model.Calls)
         AssertPairs(rig, []string{"0"})
+        Assert.True(events.TryRead(out let start))
+        Assert.True(events.TryRead(out let end))
+        Assert.Equal("assistant.turn_start", start.Type)
+        Assert.Equal("assistant.turn_end", end.Type)
+        Assert.False(events.TryRead(out _))
+    }
+
+    @Fact
+    public async func DispatchedApiFailureStillReportsProviderFailure() Task {
+        using let rig = Rig()
+        using let run = rig.Cancellation.BeginRun()
+        using let events = rig.Events.SubscribeBroadcast()
+        let error = AttemptOutcome.ApiError("server_error", JsonElement.Parse("{\"status\":500}"),
+            nil, nil, false, false, false, nil, "Provider returned an error.")
+        let model = ScriptedModelClient(rig.Clock, []ModelScript{ModelScript(error)})
+        let result = Assert.IsType[RunResult.Failed](await rig.Driver.RunAsync(Work(model), run))
+        let failure = Assert.IsType[FailedRun.RawApiFailure](result.Failure)
+        Assert.Equal("server_error", failure.LastAttempt.ResultClass)
+        Assert.Single(model.Calls)
+        Assert.True(events.TryRead(out let start))
+        Assert.True(events.TryRead(out let failed))
+        Assert.True(events.TryRead(out let end))
+        Assert.Equal("assistant.turn_start", start.Type)
+        Assert.Equal("model.call_failure", failed.Type)
+        Assert.Equal("api", failed.Snapshot().Data.GetProperty("failureKind").GetString())
+        Assert.Equal("assistant.turn_end", end.Type)
+        Assert.False(events.TryRead(out _))
     }
 
     @Fact
@@ -96,11 +133,12 @@ public class TurnLoopDriverTests {
         Assert.Equal("assistant.turn_start", start.Type)
         Assert.Equal("model.call_failure", failure.Type)
         Assert.Equal(result.Message, failure.Snapshot().Data.GetProperty("errorMessage").GetString())
+        Assert.Equal("transport", failure.Snapshot().Data.GetProperty("failureKind").GetString())
         Assert.Equal("assistant.turn_end", end.Type)
     }
 
     @Fact
-    public async func InterruptWinsWhileMainHttpCallbackIsHeld() Task {
+    public async func MainAbortWinsWhenInterruptionCancelsHttpFirst() Task {
         using let rig = Rig()
         using let run = rig.Cancellation.BeginRun()
         let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -129,8 +167,10 @@ public class TurnLoopDriverTests {
         } finally { release.SetResult() }
         await abort
         let result = Assert.IsType[RunResult.Failed](await completed)
-        let outcome = Assert.IsType[AttemptOutcome.UserAbort](result.Failure.LastAttempt)
+        let failure = Assert.IsType[FailedRun.AbortedRun](result.Failure)
+        let outcome = Assert.IsType[AttemptOutcome.UserAbort](failure.LastAttempt)
         Assert.Equal(TurnCancellationSource.Main, outcome.Source)
+        Assert.Single(model.Calls)
         AssertPairs(rig, []string{"0"})
     }
 

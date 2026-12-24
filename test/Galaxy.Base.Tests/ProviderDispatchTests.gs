@@ -816,10 +816,10 @@ public class ProviderDispatchTests {
     private sealed class CommandProcess(owner CommandTarget, output string, mode string) : IExecutionProcess {
         private let input Stream = MemoryStream()
         private let stdout Stream = if mode == "overflow-hang" {
-            EndlessPipe(Encoding.ASCII.GetBytes(output), _ -> {})
+            EndlessPipe(Encoding.ASCII.GetBytes(output), (_ bool) -> {})
         } else { MemoryStream(Encoding.ASCII.GetBytes(output)) }
         private let stderr Stream = if mode == "overflow-hang" {
-            EndlessPipe(Array.Empty[uint8](), cancelled -> { owner.StderrCancelled = cancelled })
+            EndlessPipe(Array.Empty[uint8](), (cancelled bool) -> { owner.StderrCancelled = cancelled })
         } else { MemoryStream(Encoding.ASCII.GetBytes("private-stderr")) }
         public prop StandardInput Stream -> input
         public prop StandardOutput Stream -> stdout

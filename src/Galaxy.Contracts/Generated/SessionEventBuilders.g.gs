@@ -133,6 +133,131 @@ public partial class AssistantTurnStartData {
     }
 }
 
+public partial class CurrentMessageAttachmentDirectoryData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasGalaxyAttachmentShape {
+            return "Missing required field '" + path + "." + "galaxyAttachmentShape" + "'."
+        }
+        if GalaxyAttachmentShape == nil {
+            return "Missing required field '" + path + "." + "galaxyAttachmentShape" + "'."
+        }
+        if !_hasType {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if Type == nil {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if !_hasPath {
+            return "Missing required field '" + path + "." + "path" + "'."
+        }
+        if Path == nil {
+            return "Missing required field '" + path + "." + "path" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class CurrentMessageAttachmentExtensionContextData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasGalaxyAttachmentShape {
+            return "Missing required field '" + path + "." + "galaxyAttachmentShape" + "'."
+        }
+        if GalaxyAttachmentShape == nil {
+            return "Missing required field '" + path + "." + "galaxyAttachmentShape" + "'."
+        }
+        if !_hasType {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if Type == nil {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if !_hasExtensionId {
+            return "Missing required field '" + path + "." + "extensionId" + "'."
+        }
+        if ExtensionId == nil {
+            return "Missing required field '" + path + "." + "extensionId" + "'."
+        }
+        if !_hasTitle {
+            return "Missing required field '" + path + "." + "title" + "'."
+        }
+        if Title == nil {
+            return "Missing required field '" + path + "." + "title" + "'."
+        }
+        if !_hasCapturedAt {
+            return "Missing required field '" + path + "." + "capturedAt" + "'."
+        }
+        if CapturedAt == nil {
+            return "Missing required field '" + path + "." + "capturedAt" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class CurrentMessageAttachmentSelectionData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasGalaxyAttachmentShape {
+            return "Missing required field '" + path + "." + "galaxyAttachmentShape" + "'."
+        }
+        if GalaxyAttachmentShape == nil {
+            return "Missing required field '" + path + "." + "galaxyAttachmentShape" + "'."
+        }
+        if !_hasType {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if Type == nil {
+            return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if !_hasFilePath {
+            return "Missing required field '" + path + "." + "filePath" + "'."
+        }
+        if FilePath == nil {
+            return "Missing required field '" + path + "." + "filePath" + "'."
+        }
+        if !_hasDisplayName {
+            return "Missing required field '" + path + "." + "displayName" + "'."
+        }
+        if DisplayName == nil {
+            return "Missing required field '" + path + "." + "displayName" + "'."
+        }
+        if let nested0 = Selection {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "selection", visited) { return err }
+        }
+        return nil
+    }
+}
+
+public partial class CurrentMessageAttachmentSelectionDataSelection {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if !_hasStart {
+            return "Missing required field '" + path + "." + "start" + "'."
+        }
+        if Start == nil {
+            return "Missing required field '" + path + "." + "start" + "'."
+        }
+        if let nested0 = Start {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "start", visited) { return err }
+        }
+        if !_hasEnd {
+            return "Missing required field '" + path + "." + "end" + "'."
+        }
+        if End == nil {
+            return "Missing required field '" + path + "." + "end" + "'."
+        }
+        if let nested0 = End {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "end", visited) { return err }
+        }
+        return nil
+    }
+}
+
 public partial class MessageAttachmentBlobData {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
@@ -1125,32 +1250,6 @@ public partial class SendAttachmentSelectionData {
     }
 }
 
-public partial class SendAttachmentSelectionDataSelection {
-    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
-        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
-        defer visited.Remove(this)
-        if !_hasStart {
-            return "Missing required field '" + path + "." + "start" + "'."
-        }
-        if Start == nil {
-            return "Missing required field '" + path + "." + "start" + "'."
-        }
-        if let nested0 = Start {
-            if let err = nested0.ValidateRequiredAssigned(path + "." + "start", visited) { return err }
-        }
-        if !_hasEnd {
-            return "Missing required field '" + path + "." + "end" + "'."
-        }
-        if End == nil {
-            return "Missing required field '" + path + "." + "end" + "'."
-        }
-        if let nested0 = End {
-            if let err = nested0.ValidateRequiredAssigned(path + "." + "end", visited) { return err }
-        }
-        return nil
-    }
-}
-
 public partial class SendAttachmentSelectionPosition {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
@@ -1698,6 +1797,291 @@ public partial class AssistantToolRequestBuilder {
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.AssistantToolRequest)
         return ContractWire.Read(raw, SessionEventsJsonContext.Default.AssistantToolRequest)
+    }
+}
+
+public partial class CurrentMessageAttachmentDirectoryDataBuilder {
+    private var hasGalaxyAttachmentShape bool = false
+    private var hasType bool = false
+    private var hasPath bool = false
+    private let data CurrentMessageAttachmentDirectoryData = CurrentMessageAttachmentDirectoryData()
+
+    public init() { }
+
+    public init($galaxyAttachmentShape string, $type string, $path string) {
+        let _ = WithGalaxyAttachmentShape($galaxyAttachmentShape)
+        let _ = WithType($type)
+        let _ = WithPath($path)
+    }
+
+    public func WithGalaxyAttachmentShape(value string) CurrentMessageAttachmentDirectoryDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.GalaxyAttachmentShape = value
+        hasGalaxyAttachmentShape = true
+        return this
+    }
+
+    public func WithType(value string) CurrentMessageAttachmentDirectoryDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Type = value
+        hasType = true
+        return this
+    }
+
+    public func WithPath(value string) CurrentMessageAttachmentDirectoryDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Path = value
+        hasPath = true
+        return this
+    }
+
+    public func WithDisplayName(value string?) CurrentMessageAttachmentDirectoryDataBuilder {
+        data.DisplayName = value
+        return this
+    }
+
+    public func WithTaggedFilesEntry(value string?) CurrentMessageAttachmentDirectoryDataBuilder {
+        data.TaggedFilesEntry = value
+        return this
+    }
+
+    public func Build() CurrentMessageAttachmentDirectoryData {
+        if !hasGalaxyAttachmentShape {
+            throw InvalidOperationException("Missing required field '" + "galaxyAttachmentShape" + "' on '" + "CurrentMessageAttachmentDirectoryData" + "'.")
+        }
+        if !hasType {
+            throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "CurrentMessageAttachmentDirectoryData" + "'.")
+        }
+        if !hasPath {
+            throw InvalidOperationException("Missing required field '" + "path" + "' on '" + "CurrentMessageAttachmentDirectoryData" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("CurrentMessageAttachmentDirectoryData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.CurrentMessageAttachmentDirectoryData)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.CurrentMessageAttachmentDirectoryData)
+    }
+}
+
+public partial class CurrentMessageAttachmentExtensionContextDataBuilder {
+    private var hasGalaxyAttachmentShape bool = false
+    private var hasType bool = false
+    private var hasExtensionId bool = false
+    private var hasTitle bool = false
+    private var hasCapturedAt bool = false
+    private let data CurrentMessageAttachmentExtensionContextData = CurrentMessageAttachmentExtensionContextData()
+
+    public init() { }
+
+    public init($galaxyAttachmentShape string, $type string, $extensionId string, $title string, $capturedAt string) {
+        let _ = WithGalaxyAttachmentShape($galaxyAttachmentShape)
+        let _ = WithType($type)
+        let _ = WithExtensionId($extensionId)
+        let _ = WithTitle($title)
+        let _ = WithCapturedAt($capturedAt)
+    }
+
+    public func WithGalaxyAttachmentShape(value string) CurrentMessageAttachmentExtensionContextDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.GalaxyAttachmentShape = value
+        hasGalaxyAttachmentShape = true
+        return this
+    }
+
+    public func WithType(value string) CurrentMessageAttachmentExtensionContextDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Type = value
+        hasType = true
+        return this
+    }
+
+    public func WithExtensionId(value string) CurrentMessageAttachmentExtensionContextDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.ExtensionId = value
+        hasExtensionId = true
+        return this
+    }
+
+    public func WithCanvasId(value string?) CurrentMessageAttachmentExtensionContextDataBuilder {
+        data.CanvasId = value
+        return this
+    }
+
+    public func WithInstanceId(value string?) CurrentMessageAttachmentExtensionContextDataBuilder {
+        data.InstanceId = value
+        return this
+    }
+
+    public func WithTitle(value string) CurrentMessageAttachmentExtensionContextDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Title = value
+        hasTitle = true
+        return this
+    }
+
+    public func WithCapturedAt(value string) CurrentMessageAttachmentExtensionContextDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.CapturedAt = value
+        hasCapturedAt = true
+        return this
+    }
+
+    public func WithPayload(value JsonElement) CurrentMessageAttachmentExtensionContextDataBuilder {
+        data.Payload = value.Clone()
+        return this
+    }
+
+    public func Build() CurrentMessageAttachmentExtensionContextData {
+        if !hasGalaxyAttachmentShape {
+            throw InvalidOperationException("Missing required field '" + "galaxyAttachmentShape" + "' on '" + "CurrentMessageAttachmentExtensionContextData" + "'.")
+        }
+        if !hasType {
+            throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "CurrentMessageAttachmentExtensionContextData" + "'.")
+        }
+        if !hasExtensionId {
+            throw InvalidOperationException("Missing required field '" + "extensionId" + "' on '" + "CurrentMessageAttachmentExtensionContextData" + "'.")
+        }
+        if !hasTitle {
+            throw InvalidOperationException("Missing required field '" + "title" + "' on '" + "CurrentMessageAttachmentExtensionContextData" + "'.")
+        }
+        if !hasCapturedAt {
+            throw InvalidOperationException("Missing required field '" + "capturedAt" + "' on '" + "CurrentMessageAttachmentExtensionContextData" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("CurrentMessageAttachmentExtensionContextData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.CurrentMessageAttachmentExtensionContextData)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.CurrentMessageAttachmentExtensionContextData)
+    }
+}
+
+public partial class CurrentMessageAttachmentSelectionDataBuilder {
+    private var hasGalaxyAttachmentShape bool = false
+    private var hasType bool = false
+    private var hasFilePath bool = false
+    private var hasDisplayName bool = false
+    private let data CurrentMessageAttachmentSelectionData = CurrentMessageAttachmentSelectionData()
+
+    public init() { }
+
+    public init($galaxyAttachmentShape string, $type string, $filePath string, $displayName string) {
+        let _ = WithGalaxyAttachmentShape($galaxyAttachmentShape)
+        let _ = WithType($type)
+        let _ = WithFilePath($filePath)
+        let _ = WithDisplayName($displayName)
+    }
+
+    public func WithGalaxyAttachmentShape(value string) CurrentMessageAttachmentSelectionDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.GalaxyAttachmentShape = value
+        hasGalaxyAttachmentShape = true
+        return this
+    }
+
+    public func WithType(value string) CurrentMessageAttachmentSelectionDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Type = value
+        hasType = true
+        return this
+    }
+
+    public func WithFilePath(value string) CurrentMessageAttachmentSelectionDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.FilePath = value
+        hasFilePath = true
+        return this
+    }
+
+    public func WithDisplayName(value string) CurrentMessageAttachmentSelectionDataBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.DisplayName = value
+        hasDisplayName = true
+        return this
+    }
+
+    public func WithText(value string?) CurrentMessageAttachmentSelectionDataBuilder {
+        data.Text = value
+        return this
+    }
+
+    public func WithSelection(value CurrentMessageAttachmentSelectionDataSelection?) CurrentMessageAttachmentSelectionDataBuilder {
+        data.Selection = value
+        return this
+    }
+
+    public func WithSelection(builder CurrentMessageAttachmentSelectionDataSelectionBuilder?) CurrentMessageAttachmentSelectionDataBuilder {
+        return WithSelection(if builder == nil { nil } else { builder.Build() })
+    }
+
+    public func Build() CurrentMessageAttachmentSelectionData {
+        if !hasGalaxyAttachmentShape {
+            throw InvalidOperationException("Missing required field '" + "galaxyAttachmentShape" + "' on '" + "CurrentMessageAttachmentSelectionData" + "'.")
+        }
+        if !hasType {
+            throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "CurrentMessageAttachmentSelectionData" + "'.")
+        }
+        if !hasFilePath {
+            throw InvalidOperationException("Missing required field '" + "filePath" + "' on '" + "CurrentMessageAttachmentSelectionData" + "'.")
+        }
+        if !hasDisplayName {
+            throw InvalidOperationException("Missing required field '" + "displayName" + "' on '" + "CurrentMessageAttachmentSelectionData" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("CurrentMessageAttachmentSelectionData", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.CurrentMessageAttachmentSelectionData)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.CurrentMessageAttachmentSelectionData)
+    }
+}
+
+public partial class CurrentMessageAttachmentSelectionDataSelectionBuilder {
+    private var hasStart bool = false
+    private var hasEnd bool = false
+    private let data CurrentMessageAttachmentSelectionDataSelection = CurrentMessageAttachmentSelectionDataSelection()
+
+    public init() { }
+
+    public init($start SendAttachmentSelectionPosition, $end SendAttachmentSelectionPosition) {
+        let _ = WithStart($start)
+        let _ = WithEnd($end)
+    }
+
+    public func WithStart(value SendAttachmentSelectionPosition) CurrentMessageAttachmentSelectionDataSelectionBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.Start = value
+        hasStart = true
+        return this
+    }
+
+    public func WithStart(builder SendAttachmentSelectionPositionBuilder) CurrentMessageAttachmentSelectionDataSelectionBuilder {
+        ArgumentNullException.ThrowIfNull(builder)
+        return WithStart(builder.Build())
+    }
+
+    public func WithEnd(value SendAttachmentSelectionPosition) CurrentMessageAttachmentSelectionDataSelectionBuilder {
+        ArgumentNullException.ThrowIfNull(value)
+        data.End = value
+        hasEnd = true
+        return this
+    }
+
+    public func WithEnd(builder SendAttachmentSelectionPositionBuilder) CurrentMessageAttachmentSelectionDataSelectionBuilder {
+        ArgumentNullException.ThrowIfNull(builder)
+        return WithEnd(builder.Build())
+    }
+
+    public func Build() CurrentMessageAttachmentSelectionDataSelection {
+        if !hasStart {
+            throw InvalidOperationException("Missing required field '" + "start" + "' on '" + "CurrentMessageAttachmentSelectionDataSelection" + "'.")
+        }
+        if !hasEnd {
+            throw InvalidOperationException("Missing required field '" + "end" + "' on '" + "CurrentMessageAttachmentSelectionDataSelection" + "'.")
+        }
+        if let missing = data.ValidateRequiredAssigned("CurrentMessageAttachmentSelectionDataSelection", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.CurrentMessageAttachmentSelectionDataSelection)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.CurrentMessageAttachmentSelectionDataSelection)
     }
 }
 
@@ -4264,12 +4648,12 @@ public partial class SendAttachmentSelectionDataBuilder {
         return this
     }
 
-    public func WithSelection(value SendAttachmentSelectionDataSelection?) SendAttachmentSelectionDataBuilder {
+    public func WithSelection(value CurrentMessageAttachmentSelectionDataSelection?) SendAttachmentSelectionDataBuilder {
         data.Selection = value
         return this
     }
 
-    public func WithSelection(builder SendAttachmentSelectionDataSelectionBuilder?) SendAttachmentSelectionDataBuilder {
+    public func WithSelection(builder CurrentMessageAttachmentSelectionDataSelectionBuilder?) SendAttachmentSelectionDataBuilder {
         return WithSelection(if builder == nil { nil } else { builder.Build() })
     }
 
@@ -4288,57 +4672,6 @@ public partial class SendAttachmentSelectionDataBuilder {
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentSelectionData)
         return ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentSelectionData)
-    }
-}
-
-public partial class SendAttachmentSelectionDataSelectionBuilder {
-    private var hasStart bool = false
-    private var hasEnd bool = false
-    private let data SendAttachmentSelectionDataSelection = SendAttachmentSelectionDataSelection()
-
-    public init() { }
-
-    public init($start SendAttachmentSelectionPosition, $end SendAttachmentSelectionPosition) {
-        let _ = WithStart($start)
-        let _ = WithEnd($end)
-    }
-
-    public func WithStart(value SendAttachmentSelectionPosition) SendAttachmentSelectionDataSelectionBuilder {
-        ArgumentNullException.ThrowIfNull(value)
-        data.Start = value
-        hasStart = true
-        return this
-    }
-
-    public func WithStart(builder SendAttachmentSelectionPositionBuilder) SendAttachmentSelectionDataSelectionBuilder {
-        ArgumentNullException.ThrowIfNull(builder)
-        return WithStart(builder.Build())
-    }
-
-    public func WithEnd(value SendAttachmentSelectionPosition) SendAttachmentSelectionDataSelectionBuilder {
-        ArgumentNullException.ThrowIfNull(value)
-        data.End = value
-        hasEnd = true
-        return this
-    }
-
-    public func WithEnd(builder SendAttachmentSelectionPositionBuilder) SendAttachmentSelectionDataSelectionBuilder {
-        ArgumentNullException.ThrowIfNull(builder)
-        return WithEnd(builder.Build())
-    }
-
-    public func Build() SendAttachmentSelectionDataSelection {
-        if !hasStart {
-            throw InvalidOperationException("Missing required field '" + "start" + "' on '" + "SendAttachmentSelectionDataSelection" + "'.")
-        }
-        if !hasEnd {
-            throw InvalidOperationException("Missing required field '" + "end" + "' on '" + "SendAttachmentSelectionDataSelection" + "'.")
-        }
-        if let missing = data.ValidateRequiredAssigned("SendAttachmentSelectionDataSelection", HashSet[Object](ReferenceEqualityComparer.Instance)) {
-            throw InvalidOperationException(missing)
-        }
-        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.SendAttachmentSelectionDataSelection)
-        return ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentSelectionDataSelection)
     }
 }
 

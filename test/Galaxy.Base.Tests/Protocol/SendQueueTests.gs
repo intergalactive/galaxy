@@ -2,6 +2,7 @@ package Galaxy.Base.Tests.Protocol
 
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Strings
+import Galaxy.Contracts
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
@@ -162,6 +163,29 @@ public class SendQueueTests {
             Assert.Equal(42, attachments[0].GetProperty("extra").GetInt32())
             Assert.Equal("missing", attachments[1].GetProperty("label").GetString())
             Assert.Equal("Explicit", attachments[2].GetProperty("label").GetString())
+        }
+    }
+
+    @Fact
+    public async func AdmissionMarksCurrentDurableShapesInEveryLane() Task {
+        using let fixture = QueueFixture()
+        let fields = "\"attachments\":[{\"type\":\"directory\",\"path\":\"dir\",\"taggedFilesEntry\":\"* dir\",\"assetId\":\"opaque\"}," +
+            "{\"type\":\"selection\",\"filePath\":\"a\",\"displayName\":\"A\",\"startLine\":\"opaque\"}," +
+            "{\"type\":\"extension_context\",\"extensionId\":\"ext\",\"title\":\"Example\",\"capturedAt\":\"2026-12-23T12:00:00Z\"," +
+            "\"galaxyAttachmentShape\":null,\"omittedReason\":42}]"
+        let single = await fixture.Queue.EnqueueMessageAsync(Single(fields))
+        let immediate = await fixture.Queue.EnqueueImmediateAsync(Single(fields + ",\"mode\":\"immediate\""), ImmediateClass.Visible)
+        let batch = await fixture.Queue.EnqueueMessagesAsync(SendRequests.ReadBatch(JsonElement.Parse(
+            "{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":\"\",$fields}]}")))
+        for attachments in []JsonElement{single.ParamsJson.GetProperty("attachments"),
+            immediate.Options.Message.Attachments!!, immediate.Options.ParamsJson.GetProperty("attachments"),
+            Assert.Single(batch.Items).Options.Attachments!!} {
+            for item in attachments.EnumerateArray() { Assert.Equal("v1", item.GetProperty("galaxyAttachmentShape").GetString()) }
+            Assert.Equal("opaque", attachments[0].GetProperty("assetId").GetString())
+            Assert.Equal("opaque", attachments[1].GetProperty("startLine").GetString())
+            Assert.Equal(42, attachments[2].GetProperty("omittedReason").GetInt32())
+            let data = JsonElement.Parse("{\"content\":\"hi\",\"attachments\":" + attachments.GetRawText() + "}")
+            Assert.True(SessionEventRecordValidator.ValidatePayload("user.message", data).IsValid)
         }
     }
 

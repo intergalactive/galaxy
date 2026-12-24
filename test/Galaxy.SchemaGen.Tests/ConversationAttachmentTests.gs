@@ -29,9 +29,11 @@ public class ConversationAttachmentTests {
         Assert.Equal(tag, attachment.Type)
         let output = JsonSerializer.SerializeToElement(attachment, context.SendAttachment)
         Assert.True(JsonElement.DeepEquals(JsonElement.Parse(json), output))
-        let recorded = JsonSerializer.Deserialize("{\"content\":\"prompt\",\"attachments\":[" + json + "]}", context.UserMessageData)!!
+        let version = if tag is "directory" or "selection" or "extension_context" { ",\"galaxyAttachmentShape\":\"v1\"" } else { "" }
+        let durable = "{\"type\":\"$tag\",$members,\"extra\":[1,null]$version}"
+        let recorded = JsonSerializer.Deserialize("{\"content\":\"prompt\",\"attachments\":[" + durable + "]}", context.UserMessageData)!!
         let encoded = UserMessageEventBuilder("prompt").WithAttachments(recorded.Attachments).BuildRawData()
-        Assert.True(JsonElement.DeepEquals(output, encoded.GetProperty("attachments")[0]))
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(durable), encoded.GetProperty("attachments")[0]))
     }
 
     @Fact

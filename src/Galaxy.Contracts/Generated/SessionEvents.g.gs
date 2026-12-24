@@ -1271,6 +1271,280 @@ public partial class MessageAttachmentExtensionContextData {
     }
 }
 
+public partial class CurrentMessageAttachmentDirectoryData {
+    private var _v_GalaxyAttachmentShape string
+    internal var _hasGalaxyAttachmentShape bool
+    @JsonPropertyName("galaxyAttachmentShape")
+    @JsonPropertyOrder(0)
+    public prop GalaxyAttachmentShape string {
+        get -> _v_GalaxyAttachmentShape
+        set {
+            _v_GalaxyAttachmentShape = value
+            _hasGalaxyAttachmentShape = true
+        }
+    }
+
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(1)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    private var _v_Path string
+    internal var _hasPath bool
+    @JsonPropertyName("path")
+    @JsonPropertyOrder(2)
+    public prop Path string {
+        get -> _v_Path
+        set {
+            _v_Path = value
+            _hasPath = true
+        }
+    }
+
+    @JsonPropertyName("displayName")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop DisplayName string?
+
+    @JsonPropertyName("taggedFilesEntry")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop TaggedFilesEntry string?
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_GalaxyAttachmentShape = "v1"
+        _hasGalaxyAttachmentShape = true
+        _v_Type = "directory"
+        _hasType = true
+        _v_Path = ""
+        _hasPath = false
+        DisplayName = nil
+        TaggedFilesEntry = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class CurrentMessageAttachmentSelectionDataSelection {
+    private var _v_Start SendAttachmentSelectionPosition?
+    internal var _hasStart bool
+    @JsonPropertyName("start")
+    @JsonPropertyOrder(0)
+    public prop Start SendAttachmentSelectionPosition? {
+        get -> _v_Start
+        set {
+            _v_Start = value
+            _hasStart = true
+        }
+    }
+
+    private var _v_End SendAttachmentSelectionPosition?
+    internal var _hasEnd bool
+    @JsonPropertyName("end")
+    @JsonPropertyOrder(1)
+    public prop End SendAttachmentSelectionPosition? {
+        get -> _v_End
+        set {
+            _v_End = value
+            _hasEnd = true
+        }
+    }
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Start = nil
+        _hasStart = false
+        _v_End = nil
+        _hasEnd = false
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class CurrentMessageAttachmentSelectionData {
+    private var _v_GalaxyAttachmentShape string
+    internal var _hasGalaxyAttachmentShape bool
+    @JsonPropertyName("galaxyAttachmentShape")
+    @JsonPropertyOrder(0)
+    public prop GalaxyAttachmentShape string {
+        get -> _v_GalaxyAttachmentShape
+        set {
+            _v_GalaxyAttachmentShape = value
+            _hasGalaxyAttachmentShape = true
+        }
+    }
+
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(1)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    private var _v_FilePath string
+    internal var _hasFilePath bool
+    @JsonPropertyName("filePath")
+    @JsonPropertyOrder(2)
+    public prop FilePath string {
+        get -> _v_FilePath
+        set {
+            _v_FilePath = value
+            _hasFilePath = true
+        }
+    }
+
+    private var _v_DisplayName string
+    internal var _hasDisplayName bool
+    @JsonPropertyName("displayName")
+    @JsonPropertyOrder(3)
+    public prop DisplayName string {
+        get -> _v_DisplayName
+        set {
+            _v_DisplayName = value
+            _hasDisplayName = true
+        }
+    }
+
+    @JsonPropertyName("text")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Text string?
+
+    @JsonPropertyName("selection")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Selection CurrentMessageAttachmentSelectionDataSelection?
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_GalaxyAttachmentShape = "v1"
+        _hasGalaxyAttachmentShape = true
+        _v_Type = "selection"
+        _hasType = true
+        _v_FilePath = ""
+        _hasFilePath = false
+        _v_DisplayName = ""
+        _hasDisplayName = false
+        Text = nil
+        Selection = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class CurrentMessageAttachmentExtensionContextData {
+    private var _v_GalaxyAttachmentShape string
+    internal var _hasGalaxyAttachmentShape bool
+    @JsonPropertyName("galaxyAttachmentShape")
+    @JsonPropertyOrder(0)
+    public prop GalaxyAttachmentShape string {
+        get -> _v_GalaxyAttachmentShape
+        set {
+            _v_GalaxyAttachmentShape = value
+            _hasGalaxyAttachmentShape = true
+        }
+    }
+
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(1)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    private var _v_ExtensionId string
+    internal var _hasExtensionId bool
+    @JsonPropertyName("extensionId")
+    @JsonPropertyOrder(2)
+    public prop ExtensionId string {
+        get -> _v_ExtensionId
+        set {
+            _v_ExtensionId = value
+            _hasExtensionId = true
+        }
+    }
+
+    @JsonPropertyName("canvasId")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop CanvasId string?
+
+    @JsonPropertyName("instanceId")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop InstanceId string?
+
+    private var _v_Title string
+    internal var _hasTitle bool
+    @JsonPropertyName("title")
+    @JsonPropertyOrder(5)
+    public prop Title string {
+        get -> _v_Title
+        set {
+            _v_Title = value
+            _hasTitle = true
+        }
+    }
+
+    private var _v_CapturedAt string
+    internal var _hasCapturedAt bool
+    @JsonPropertyName("capturedAt")
+    @JsonPropertyOrder(6)
+    public prop CapturedAt string {
+        get -> _v_CapturedAt
+        set {
+            _v_CapturedAt = value
+            _hasCapturedAt = true
+        }
+    }
+
+    @JsonPropertyName("payload")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Payload JsonElement
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_GalaxyAttachmentShape = "v1"
+        _hasGalaxyAttachmentShape = true
+        _v_Type = "extension_context"
+        _hasType = true
+        _v_ExtensionId = ""
+        _hasExtensionId = false
+        CanvasId = nil
+        InstanceId = nil
+        _v_Title = ""
+        _hasTitle = false
+        _v_CapturedAt = ""
+        _hasCapturedAt = false
+        Payload = default(JsonElement)
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
 public partial class MessageAttachmentSessionReferenceData {
     private var _v_Type string
     internal var _hasType bool
@@ -1628,43 +1902,6 @@ public partial class SendAttachmentDirectoryData {
     }
 }
 
-public partial class SendAttachmentSelectionDataSelection {
-    private var _v_Start SendAttachmentSelectionPosition?
-    internal var _hasStart bool
-    @JsonPropertyName("start")
-    @JsonPropertyOrder(0)
-    public prop Start SendAttachmentSelectionPosition? {
-        get -> _v_Start
-        set {
-            _v_Start = value
-            _hasStart = true
-        }
-    }
-
-    private var _v_End SendAttachmentSelectionPosition?
-    internal var _hasEnd bool
-    @JsonPropertyName("end")
-    @JsonPropertyOrder(1)
-    public prop End SendAttachmentSelectionPosition? {
-        get -> _v_End
-        set {
-            _v_End = value
-            _hasEnd = true
-        }
-    }
-
-    @JsonExtensionData
-    public prop AdditionalProperties Dictionary[string, JsonElement]
-
-    public init() {
-        _v_Start = nil
-        _hasStart = false
-        _v_End = nil
-        _hasEnd = false
-        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
-    }
-}
-
 public partial class SendAttachmentSelectionData {
     private var _v_Type string
     internal var _hasType bool
@@ -1710,7 +1947,7 @@ public partial class SendAttachmentSelectionData {
     @JsonPropertyName("selection")
     @JsonPropertyOrder(4)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop Selection SendAttachmentSelectionDataSelection?
+    public prop Selection CurrentMessageAttachmentSelectionDataSelection?
 
     @JsonExtensionData
     public prop AdditionalProperties Dictionary[string, JsonElement]
@@ -5003,6 +5240,10 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(AssistantToolRequest))
 @JsonSerializable(typeof(AssistantTurnEndData))
 @JsonSerializable(typeof(AssistantTurnStartData))
+@JsonSerializable(typeof(CurrentMessageAttachmentDirectoryData))
+@JsonSerializable(typeof(CurrentMessageAttachmentExtensionContextData))
+@JsonSerializable(typeof(CurrentMessageAttachmentSelectionData))
+@JsonSerializable(typeof(CurrentMessageAttachmentSelectionDataSelection))
 @JsonSerializable(typeof(MessageAttachment))
 @JsonSerializable(typeof(MessageAttachmentBlobData))
 @JsonSerializable(typeof(MessageAttachmentDirectoryData))
@@ -5048,7 +5289,6 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(SendAttachmentGithubTreeSide))
 @JsonSerializable(typeof(SendAttachmentGithubUrlData))
 @JsonSerializable(typeof(SendAttachmentSelectionData))
-@JsonSerializable(typeof(SendAttachmentSelectionDataSelection))
 @JsonSerializable(typeof(SendAttachmentSelectionPosition))
 @JsonSerializable(typeof(SendAttachmentSessionReferenceData))
 @JsonSerializable(typeof(SessionErrorData))

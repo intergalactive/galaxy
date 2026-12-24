@@ -103,7 +103,7 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
     internal func EnqueueMessageAsync(request ValidatedSend, token CancellationToken = default(CancellationToken),
                                       messageId string? = nil, visible bool = true, delivery FifoDelivery? = nil,
                                       lifecycleTurnId string? = nil) Task[FifoItem.Message] {
-        let admitted = SendRequests.FreezeAttachmentLabels(request, sessionName)
+        let admitted = SendRequests.AdmitAttachments(request, sessionName)
         return AppendFifoAsync[FifoItem.Message](order -> FifoItem.Message(order, messageId ?? SessionId.Mint(),
             admitted.ParamsJson, admitted.Message.DisplayText, visible, delivery, lifecycleTurnId),
             request.Options.Prepend, token, request.Options)
@@ -113,7 +113,7 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
                                       Task[FifoItem.Messages] {
         let items = ImmutableArray.CreateBuilder[QueuedBatchMessage](request.Messages.Length)
         for item in request.Messages {
-            items.Add(QueuedBatchMessage(SessionId.Mint(), SendRequests.FreezeAttachmentLabels(item, sessionName)))
+            items.Add(QueuedBatchMessage(SessionId.Mint(), SendRequests.AdmitAttachments(item, sessionName)))
         }
         let messages = items.MoveToImmutable()
         let options = request.Options
@@ -141,7 +141,7 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
                                         delivery ImmediateDelivery? = ImmediateDelivery.Steering,
                                         waitForNextTurn bool = false, sendNow bool = false,
                                         sendAdmissionId string? = nil, messageId string? = nil) Task[ImmediateEntry] {
-        let admitted = SendRequests.FreezeAttachmentLabels(request, sessionName)
+        let admitted = SendRequests.AdmitAttachments(request, sessionName)
         return events.ChangePendingMessagesAsync[ImmediateEntry](() -> {
             let entry = ImmediateEntry(NextOrder(), messageId ?? SessionId.Mint(), admitted, entryClass,
                 delivery, request.Options.Mode == SendMode.Interrupt, waitForNextTurn, request.Options.Traceparent,

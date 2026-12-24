@@ -285,7 +285,7 @@
       "required": ["type"],
       "additionalProperties": true,
       "anyOf": [
-        {"$ref": "#/definitions/SendAttachmentDirectoryData"},
+        {"$ref": "#/definitions/CurrentMessageAttachmentDirectoryData"},
         {
           "type": "object",
           "not": {"required": ["taggedFilesEntry", "assetId"]},
@@ -309,7 +309,7 @@
       "required": ["type"],
       "additionalProperties": true,
       "anyOf": [
-        {"$ref": "#/definitions/SendAttachmentSelectionData"},
+        {"$ref": "#/definitions/CurrentMessageAttachmentSelectionData"},
         {
           "type": "object",
           "required": ["type"],
@@ -481,7 +481,7 @@
       "required": ["type"],
       "additionalProperties": true,
       "anyOf": [
-        {"$ref": "#/definitions/SendAttachmentExtensionContextData"},
+        {"$ref": "#/definitions/CurrentMessageAttachmentExtensionContextData"},
         {
           "type": "object",
           "required": ["type"],
@@ -508,6 +508,39 @@
         "payload": {"x-raw-json": true}
       },
       "x-stability": "experimental"
+    },
+    "CurrentMessageAttachmentDirectoryData": {
+      "type": "object",
+      "allOf": [
+        {
+          "type": "object",
+          "required": ["galaxyAttachmentShape"],
+          "properties": {"galaxyAttachmentShape": {"type": "string", "const": "v1"}}
+        },
+        {"$ref": "#/definitions/SendAttachmentDirectoryData"}
+      ]
+    },
+    "CurrentMessageAttachmentSelectionData": {
+      "type": "object",
+      "allOf": [
+        {
+          "type": "object",
+          "required": ["galaxyAttachmentShape"],
+          "properties": {"galaxyAttachmentShape": {"type": "string", "const": "v1"}}
+        },
+        {"$ref": "#/definitions/SendAttachmentSelectionData"}
+      ]
+    },
+    "CurrentMessageAttachmentExtensionContextData": {
+      "type": "object",
+      "allOf": [
+        {
+          "type": "object",
+          "required": ["galaxyAttachmentShape"],
+          "properties": {"galaxyAttachmentShape": {"type": "string", "const": "v1"}}
+        },
+        {"$ref": "#/definitions/SendAttachmentExtensionContextData"}
+      ]
     },
     "MessageAttachmentSessionReferenceData": {
       "type": "object",

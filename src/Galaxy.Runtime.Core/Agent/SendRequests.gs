@@ -2,6 +2,7 @@ package Galaxy.Runtime.Core
 
 import Galaxy.Base.Strings
 import Galaxy.Contracts
+import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Buffers.Text
@@ -146,24 +147,29 @@ internal shared class SendRequests {
         (path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && (path[2] is '\\' or '/')) ||
         (path.StartsWith("\\\\", StringComparison.Ordinal) && path.IndexOf('\\', 2) > 2)
 
-    internal func FreezeAttachmentLabels(request ValidatedSend, nameOf Func[string, string?]?) ValidatedSend {
-        let message = FreezeAttachmentLabels(request.Message, nameOf)
+    internal func AdmitAttachments(request ValidatedSend, nameOf Func[string, string?]?) ValidatedSend {
+        let message = AdmitAttachments(request.Message, nameOf)
         if object.ReferenceEquals(message, request.Message) { return request }
         let args = JsonNode.Parse(request.ParamsJson.GetRawText())!!.AsObject()
         args["attachments"] = JsonNode.Parse(message.Attachments!!.GetRawText())
         return ValidatedSend(message, request.Options, JsonElement.Parse(args.ToJsonString()))
     }
 
-    internal func FreezeAttachmentLabels(message SendMessageOptions, nameOf Func[string, string?]?) SendMessageOptions {
+    internal func AdmitAttachments(message SendMessageOptions, nameOf Func[string, string?]?) SendMessageOptions {
         if let attachments = message.Attachments {
             var updated JsonArray? = nil
             for i in 0 ... attachments.GetArrayLength() {
                 let item = attachments[i]
-                if Text(item, "type") != "session_reference" || item.TryGetProperty("label", out _) { continue }
-                let id = Text(item, "sessionId")!!
-                let name = nameOf?.Invoke(id)
-                updated ??= JsonNode.Parse(attachments.GetRawText())!!.AsArray()
-                updated[i]!!.AsObject()["label"] = JsonValue.Create(if string.IsNullOrEmpty(name) { id } else { name })
+                let kind = Text(item, "type")
+                if kind is "directory" or "selection" or "extension_context" {
+                    updated ??= JsonNode.Parse(attachments.GetRawText())!!.AsArray()
+                    updated[i]!!.AsObject()[ConversationAttachments.ShapeMember] = JsonValue.Create(ConversationAttachments.CurrentShape)
+                } else if kind == "session_reference" && !item.TryGetProperty("label", out _) {
+                    let id = Text(item, "sessionId")!!
+                    let name = nameOf?.Invoke(id)
+                    updated ??= JsonNode.Parse(attachments.GetRawText())!!.AsArray()
+                    updated[i]!!.AsObject()["label"] = JsonValue.Create(if string.IsNullOrEmpty(name) { id } else { name })
+                }
             }
             if updated != nil {
                 return SendMessageOptions(message.Prompt, message.DisplayPrompt, JsonElement.Parse(updated.ToJsonString()),

@@ -56,6 +56,7 @@ internal sealed class RuntimeSecrets(store ISecretStore, redaction RedactionFilt
 
     private let items ConcurrentDictionary[SecretItem, ItemState] = ConcurrentDictionary[SecretItem, ItemState]()
     private let observers ConcurrentDictionary[Observation, bool] = ConcurrentDictionary[Observation, bool]()
+    private let rotationOwner object = Object()
 
     shared {
         internal func Open(launch LaunchConfiguration, redaction RedactionFilter,
@@ -94,7 +95,7 @@ internal sealed class RuntimeSecrets(store ISecretStore, redaction RedactionFilt
             // A successful backend read can finish after the item's lifetime ended.
             if generation != state.Generation { return nil }
             if readNumber < state.LastReadApplied { return state.Value }
-            if value != nil { redaction.RegisterStoredValue(item.Service, item.Account, value) }
+            if value != nil { RegisterStoredValue(item, value) }
             state.LastReadApplied = readNumber
             state.Value = value
             state.Cached = true
@@ -120,9 +121,11 @@ internal sealed class RuntimeSecrets(store ISecretStore, redaction RedactionFilt
     private async func SaveHeldAsync(state ItemState, item SecretItem, value string, token CancellationToken) Task {
         var saved = false
         try {
-            redaction.RegisterStoredValue(item.Service, item.Account, value)
+            RegisterStoredValue(item, value)
             await SaveStoreAsync(item, value, token).ConfigureAwait(false)
             lock state.Gate {
+                // Bypass reads could rotate this value out while the backend save was pending.
+                RegisterStoredValue(item, value)
                 state.Generation += 2L
                 state.Value = value
                 state.Cached = true
@@ -135,11 +138,14 @@ internal sealed class RuntimeSecrets(store ISecretStore, redaction RedactionFilt
                 lock state.Gate {
                     if state.Cached { cached = state.Value }
                 }
-                if let current = cached { redaction.RegisterStoredValue(item.Service, item.Account, current) }
+                if let current = cached { RegisterStoredValue(item, current) }
             }
             let _ = state.Mutations.Release()
         }
     }
+
+    private func RegisterStoredValue(item SecretItem, value string) ->
+        redaction.RegisterStoredValue(rotationOwner, item.Service, item.Account, value)
 
     private async func SaveStoreAsync(item SecretItem, value string, token CancellationToken) Task {
         try { await store.SaveAsync(item, value, token).ConfigureAwait(false) }

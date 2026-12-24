@@ -12,14 +12,16 @@ public class RedactionFilter {
     public const Marker string = "******"
     private const ClientLimit int32 = 1024
 
+    private data struct RotationKey(Owner object?, Name string, Account string?)
+
     private class Entry {
         private let value string
-        internal let Provider string?
+        internal let Rotation RotationKey?
         internal let Leases HashSet[Lease] = HashSet[Lease]()
 
-        internal init(value string, provider string?) {
+        internal init(value string, rotation RotationKey?) {
             this.value = value
-            Provider = provider
+            Rotation = rotation
         }
 
         internal func Matches(candidate string) bool -> value == candidate
@@ -70,7 +72,7 @@ public class RedactionFilter {
     private let compileGate object = Object()
     private let clock TimeProvider
     private let entries Dictionary[Lease, Entry] = Dictionary[Lease, Entry]()
-    private let providers Dictionary[string, List[Entry]] = Dictionary[string, List[Entry]](StringComparer.Ordinal)
+    private let rotations Dictionary[RotationKey, List[Entry]] = Dictionary[RotationKey, List[Entry]]()
     private let clients List[Entry] = List[Entry]()
     private var nextExpiry DateTimeOffset? = nil
     private var clientIndex ClientMatcher = ClientMatcher([]ClientShard{}, 0, 0)
@@ -88,11 +90,11 @@ public class RedactionFilter {
 
     // Each secret-store item rotates like a provider key: its 16 newest values stay registered.
     // Re-registering a retained value only refreshes its rotation position, without another lease.
-    internal func RegisterStoredValue(service string, account string, value string) {
+    internal func RegisterStoredValue(owner object, service string, account string, value string) {
         if value.Length == 0 { return }
-        let key = "\u0000secret-store\u0000" + service + "\u0000" + account
+        let key = RotationKey(owner, service, account)
         lock gate {
-            if providers.TryGetValue(key, out let rotation) {
+            if rotations.TryGetValue(key, out let rotation) {
                 for existing in rotation {
                     if existing.Matches(value) {
                         let _ = rotation.Remove(existing)
@@ -107,7 +109,7 @@ public class RedactionFilter {
 
     public func RegisterProviderKey(provider string, value string, expiry DateTimeOffset? = nil) IDisposable {
         ArgumentException.ThrowIfNullOrEmpty(provider)
-        return Add(provider, value, expiry)
+        return Add(RotationKey(nil, provider, nil), value, expiry)
     }
 
     public func AddClientValues(values IEnumerable[string]) bool {
@@ -171,7 +173,7 @@ public class RedactionFilter {
         return StreamingRedactor(this, writer)
     }
 
-    private func Add(provider string?, value string, expiry DateTimeOffset?) IDisposable {
+    private func Add(key RotationKey?, value string, expiry DateTimeOffset?) IDisposable {
         ArgumentException.ThrowIfNullOrEmpty(value)
         let lease = Lease(this, expiry)
         lock gate {
@@ -185,12 +187,12 @@ public class RedactionFilter {
                     nextExpiry = end
                 }
             }
-            var entry = Entry(value, provider)
-            if let id = provider {
-                if !providers.ContainsKey(id) {
-                    providers.Add(id, List[Entry]())
+            var entry = Entry(value, key)
+            if let id = key {
+                if !rotations.ContainsKey(id) {
+                    rotations.Add(id, List[Entry]())
                 }
-                let rotation = providers[id]
+                let rotation = rotations[id]
                 for existing in rotation {
                     if existing.Matches(value) {
                         entry = existing
@@ -226,11 +228,11 @@ public class RedactionFilter {
             if entry.Leases.Count != 0 {
                 return
             }
-            if let id = entry.Provider {
-                let rotation = providers[id]
+            if let id = entry.Rotation {
+                let rotation = rotations[id]
                 let _ = rotation.Remove(entry)
                 if rotation.Count == 0 {
-                    let _ = providers.Remove(id)
+                    let _ = rotations.Remove(id)
                 }
             }
             InvalidateRotation()

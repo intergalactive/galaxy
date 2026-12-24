@@ -36,6 +36,38 @@ public class SecretStoreTests {
     }
 
     @Fact
+    public async func SecretRotationIsIsolatedBetweenLiveEngines() Task {
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
+        let launch = LaunchConfiguration()
+        await using let first = process.OpenEngine(launch)
+        await using let second = process.OpenEngine(launch)
+        let canary = "first-engine-credential"
+        await first.Secrets.SaveAsync(item, canary)
+        for i in 0 ... 16 {
+            await second.Secrets.SaveAsync(item, "second-engine-credential-${i:D2}")
+        }
+
+        Assert.Equal(canary, await first.Secrets.ReadAsync(item))
+        Assert.Equal(RedactionFilter.Marker, process.Redaction.RedactRegistered(canary))
+    }
+
+    @Fact
+    public async func SecretRotationDistinguishesItemPairsContainingNul() Task {
+        let redaction = RedactionFilter(TimeProvider.System)
+        let secrets = RuntimeSecrets(MemorySecretStore(), redaction)
+        let first = SecretItem("svc\0part", "acct")
+        let second = SecretItem("svc", "part\0acct")
+        let canary = "first-item-credential"
+        await secrets.SaveAsync(first, canary)
+        for i in 0 ... 16 {
+            await secrets.SaveAsync(second, "second-item-credential-${i:D2}")
+        }
+
+        Assert.Equal(canary, await secrets.ReadAsync(first))
+        Assert.Equal(RedactionFilter.Marker, redaction.RedactRegistered(canary))
+    }
+
+    @Fact
     public async func CachedMissIsReplacedOnlyBySuccessfulBypass() Task {
         let backend = Backend()
         let secrets = RuntimeSecrets(backend, RedactionFilter(TimeProvider.System))
@@ -126,6 +158,38 @@ public class SecretStoreTests {
     }
 
     @Fact
+    public async func SaveRestoresRedactionAfterBypassReadsWhileBackendIsPending() Task {
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        let token = deadline.Token
+        let backend = Backend()
+        let redaction = RedactionFilter(TimeProvider.System)
+        let secrets = RuntimeSecrets(backend, redaction)
+        let saveStarted = Gate()
+        let finishSave = Gate()
+        backend.BeforeSave = saveToken -> {
+            saveStarted.SetResult()
+            return finishSave.Task.WaitAsync(saveToken)
+        }
+        let canary = "pending-save-credential"
+        let save = secrets.SaveAsync(item, canary, token)
+        try {
+            await saveStarted.Task.WaitAsync(token)
+            Assert.Equal(RedactionFilter.Marker, redaction.RedactRegistered(canary))
+            for i in 0 ... 16 {
+                let refreshed = "refreshed-credential-${i:D2}"
+                backend.Value = refreshed
+                Assert.Equal(refreshed, await secrets.ReadAsync(item, bypassCache: true, token: token))
+            }
+        } finally {
+            finishSave.SetResult()
+            await save
+        }
+
+        Assert.Equal(canary, await secrets.ReadAsync(item, token: token))
+        Assert.Equal(RedactionFilter.Marker, redaction.RedactRegistered(canary))
+    }
+
+    @Fact
     public async func ReadRacingRemovalDoesNotReturnRemovedValue() Task {
         using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(15))
         let token = deadline.Token
@@ -169,6 +233,7 @@ public class SecretStoreTests {
         internal var Value string? = nil
         internal var Failure Exception? = nil
         internal var BeforeReadReturns Func[CancellationToken, Task]? = nil
+        internal var BeforeSave Func[CancellationToken, Task]? = nil
         internal var BeforeRemove Func[CancellationToken, Task]? = nil
 
         public async func ReadAsync(item SecretItem, token CancellationToken) Task[string?] {
@@ -179,10 +244,10 @@ public class SecretStoreTests {
             return value
         }
 
-        public func SaveAsync(item SecretItem, value string, token CancellationToken) Task {
+        public async func SaveAsync(item SecretItem, value string, token CancellationToken) Task {
             if let error = Failure { throw error }
+            if let pause = BeforeSave { await pause(token) }
             Value = value
-            return Task.CompletedTask
         }
 
         public async func RemoveAsync(item SecretItem, token CancellationToken) Task {

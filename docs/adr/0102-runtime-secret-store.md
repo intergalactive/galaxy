@@ -19,8 +19,11 @@ runtime needs a storage seam before provider and sign-in consumers adopt it.
   updates the cache on success, including on a miss. A per-item read sequence
   prevents an older read from overwriting a newer successful refresh.
 - Register read and saved values with the process redactor before exposing them.
-  A backend failure leaves the cache unchanged and returns a fixed error
-  without the backend's message or inner exception.
+  Keep the 16 most recent distinct values per engine and exact item pair.
+  Register a saved value again when committing it to the cache, since bypass
+  reads may have rotated it out during the backend save. A backend failure
+  leaves the cache unchanged and returns a fixed error without the backend's
+  message or inner exception.
 - Serialize writes and removals with a per-item mutex. Reads can run in
   parallel with backend mutations, but an odd generation marks a removal in
   progress and a changed generation discards an in-flight read. Publish

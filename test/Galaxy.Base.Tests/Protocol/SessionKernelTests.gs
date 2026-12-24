@@ -30,11 +30,12 @@ public class SessionKernelTests {
         "{\"model\":\"gpt-4o\",\"provider\":{\"type\":\"openai\",\"wireApi\":\"completions\",\"apiKey\":\"test-only\"}}")
 
     private func OpenTestEngine(host IHostProtocolEngine? = nil, clock TimeProvider? = nil,
-                                dataDirectory string? = nil) EngineScope {
+                                dataDirectory string? = nil, requestHooks RequestPipelineHooks? = nil) EngineScope {
         let process = ProcessScope(HostScopeFixture.CreateRegistry(host))
         // Fetch startup reads proxy and trust settings even in tests that never use the network.
         let knobs = EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
-        return process.OpenEngine(LaunchConfiguration(dataDirectory: dataDirectory), clock: clock, knobs: knobs)
+        return process.OpenEngine(LaunchConfiguration(dataDirectory: dataDirectory), clock: clock, knobs: knobs,
+            requestHooks: requestHooks)
     }
 
     @Theory
@@ -294,14 +295,123 @@ public class SessionKernelTests {
         }
     }
 
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func WireCreateReplyPrecedesSessionEvents(adopt bool) Task {
+        let beforeReply = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseReply = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let hooks = RequestPipelineHooks{BeforeCreateReply: (_, _) -> {
+            beforeReply.SetResult()
+            return releaseReply.Task
+        }}
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), ManualTimeProvider(),
+            requestHooks: hooks)
+        using let observer = engine.OpenConnection(authenticated: true)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let observerFrames = Channel.CreateUnbounded[JsonElement]()
+        let _ = observer.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(observerFrames), UnexpectedWriterFailure)
+        let name = "wire-create"
+        let existing = if adopt {
+            engine.OpenSession(CancellationToken.None, owner: observer, publicId: name, suppressStart: true)
+        } else { nil }
+        let pipe = Pipe()
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let serving = connection.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, CaptureFrames(replies),
+            engine.Clock, () -> {}, CancellationToken.None)
+        try {
+            let _ = await pipe.Writer.WriteAsync(CreateRequest(name)).AsTask().WaitAsync(watchdog)
+            await beforeReply.Task.WaitAsync(watchdog)
+            let session = Assert.IsType[SessionScope](engine.FindSession(name))
+            if adopt { Assert.Same(existing, session) }
+            else { let _ = observer.AttachSession(session) }
+            let _ = await session.Route!!.Events.EmitAsync(name, EventEmission("fixture.before_reply", JsonElement.Parse("{}")),
+                CancellationToken.None).WaitAsync(watchdog)
+            AssertSessionEvent(await observerFrames.Reader.ReadAsync().AsTask().WaitAsync(watchdog), name, "fixture.before_reply")
+            // Both recipients are in the same fanout batch. The reply cannot enqueue until that handoff releases the gate.
+            releaseReply.SetResult()
+            let reply = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            Assert.Equal(name, AssertCreateReply(reply).GetProperty("sessionId").GetString())
+            if !adopt {
+                AssertSessionEvent(await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog), name, "session.start")
+            }
+            AssertSessionEvent(await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog), name, "fixture.before_reply")
+        } finally {
+            releaseReply.TrySetResult()
+            pipe.Writer.Complete()
+            await serving.WaitAsync(watchdog)
+        }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func RejectedWireCreateReplyDiscardsAttachment(adopt bool) Task {
+        let beforeReply = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let releaseReply = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let hooks = RequestPipelineHooks{BeforeCreateReply: (_, _) -> {
+            beforeReply.SetResult()
+            return releaseReply.Task
+        }}
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), ManualTimeProvider(),
+            requestHooks: hooks)
+        using let first = engine.OpenConnection(authenticated: true)
+        using let connection = engine.OpenConnection(authenticated: true)
+        let name = "rejected-create"
+        let existing = if adopt {
+            engine.OpenSession(CancellationToken.None, owner: first, publicId: name, suppressStart: true)
+        } else { nil }
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let output = connection.StartWriter(NdjsonCodec(Pipe().Reader), CaptureFrames(replies), UnexpectedWriterFailure)
+        // Keep the request handle so we can inspect attachments after dispatch settles, without closing the connection.
+        let request = Assert.IsType[Request](JsonRpcClassifier.Classify(CreateRequest(name)))
+        let pending = engine.Requests.Start(connection, request, output)
+        try {
+            await beforeReply.Task.WaitAsync(watchdog)
+            let session = Assert.IsType[SessionScope](engine.FindSession(name))
+            Assert.True(connection.HasOwningAttachment(session))
+            Assert.True(output.Complete())
+            releaseReply.SetResult()
+            await pending.Completion.WaitAsync(watchdog)
+            await output.Completion.WaitAsync(watchdog)
+            Assert.True(connection.IsOpen())
+            Assert.False(connection.HasOwningAttachment(session))
+            Assert.False(replies.Reader.TryRead(out _))
+            if adopt {
+                Assert.Same(existing, session)
+                Assert.True(first.HasOwningAttachment(session))
+            }
+        } finally {
+            releaseReply.TrySetResult()
+        }
+    }
+
     private async func SendCreateAsync(writer PipeWriter, replies ChannelReader[JsonElement], name string) Task[JsonElement] {
-        let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session.create\",\"params\":{\"sessionId\":\"$name\",\"availableTools\":[]}}\n"
-        let _ = await writer.WriteAsync(Encoding.UTF8.GetBytes(request)).AsTask().WaitAsync(watchdog)
-        var reply = await replies.ReadAsync().AsTask().WaitAsync(watchdog)
-        // The creating connection is attached, so session notifications can precede the reply.
-        while !reply.TryGetProperty("id", out _) { reply = await replies.ReadAsync().AsTask().WaitAsync(watchdog) }
-        Assert.Equal(1, reply.GetProperty("id").GetInt32())
+        let _ = await writer.WriteAsync(CreateRequest(name)).AsTask().WaitAsync(watchdog)
+        let result = AssertCreateReply(await replies.ReadAsync().AsTask().WaitAsync(watchdog))
+        AssertSessionEvent(await replies.ReadAsync().AsTask().WaitAsync(watchdog), name, "session.start")
+        return result
+    }
+
+    private func CreateRequest(name string) ReadOnlyMemory[uint8] -> ReadOnlyMemory[uint8](Encoding.UTF8.GetBytes(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session.create\",\"params\":{\"sessionId\":\"$name\",\"availableTools\":[]}}\n"))
+
+    private func CaptureFrames(frames Channel[JsonElement]) IOutboundFrameSink ->
+        InProcessFrameSink(frame -> { let _ = frames.Writer.TryWrite(JsonElement.Parse(frame.Span)) })
+
+    private func UnexpectedWriterFailure(error Exception) { throw InvalidOperationException("Writer failed.", error) }
+
+    private func AssertCreateReply(reply JsonElement) JsonElement {
+        Assert.True(reply.TryGetProperty("id", out let id), "Expected the create reply first, got: ${reply.GetRawText()}")
+        Assert.Equal(1, id.GetInt32())
         return reply.GetProperty("result")
+    }
+
+    private func AssertSessionEvent(message JsonElement, sessionId string, type string) {
+        Assert.Equal("session.event", message.GetProperty("method").GetString())
+        let parameters = message.GetProperty("params")
+        Assert.Equal(sessionId, parameters.GetProperty("sessionId").GetString())
+        Assert.Equal(type, parameters.GetProperty("event").GetProperty("type").GetString())
     }
 
     @Fact

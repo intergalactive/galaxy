@@ -38,6 +38,9 @@ This extends [ADR-0098](0098-live-session-state-and-lifecycle.md).
   after the outer host construction succeeds. Keep the event core in memory;
   no event writer or session directory is created. Do not assign or advertise
   a local context if the session directory is disabled.
+- For a wire create, the creating connection's new event subscription stays
+  provisional until its own response is enqueued, for both new sessions and
+  live adoption. If the response cannot be published, discard that attachment.
 
 ## Consequences
 

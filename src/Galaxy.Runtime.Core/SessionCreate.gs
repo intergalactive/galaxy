@@ -42,7 +42,7 @@ internal data class SessionToolPolicy(Available ImmutableArray[string], Excluded
 internal sealed class SessionCreatePlan(
     internalId string, options JsonElement, cwd string?, trust bool, tools SessionToolPolicy,
     external JsonElement, permission InitialPermissionMode, runtimeInstance Guid, emitStart bool,
-    toolHandlers IToolHandlers?) {
+    toolHandlers IToolHandlers?, dispatch RequestDispatch?) {
     internal let Id string = internalId
     internal let Options JsonElement = options
     internal let Cwd string? = cwd
@@ -50,6 +50,7 @@ internal sealed class SessionCreatePlan(
     internal let Tools SessionToolPolicy = tools
     internal let ExternalTools JsonElement = external
     internal let EmitStart bool = emitStart
+    internal let Dispatch RequestDispatch? = dispatch
     internal let Model string? = SessionCreate.Text(options, "model")
     internal let Provider string? = SessionCreate.Text(options, "providerId")
     internal let Effort string? = SessionCreate.Text(options, "reasoningEffort")
@@ -172,15 +173,17 @@ internal shared class SessionCreate {
             inherited.Narrow(if available.IsDefault { inherited.Available } else { available }, excluded)
         }
         let tools = ResolveTools(engine, policy, external)
-        let settings = SessionCreatePlan(id, options, cwd, trust, policy, external, permission, engine.RuntimeInstanceId, emitStart, tools)
-        let key = (if creator == nil { RuntimeContext.Dispatch.Current?.RequestKey } else { nil }) ?? Guid.NewGuid().ToString("D")
+        let dispatch = if creator == nil { RuntimeContext.Dispatch.Current } else { nil }
+        let settings = SessionCreatePlan(id, options, cwd, trust, policy, external, permission, engine.RuntimeInstanceId, emitStart, tools,
+            dispatch)
+        let key = dispatch?.RequestKey ?? Guid.NewGuid().ToString("D")
         let requestKey = "${connection.ConnectionId}:$key"
         return engine.Routes.Lifecycle.RunConstructionAsync(id, requestKey, operation -> {
             if creator != nil {
                 lock engine.SessionGate { engine.RequireSessionLocked(creator) }
             }
             if let descriptor = engine.AdoptCreatedSession(id, connection, trust, token,
-                if creator == nil { nil } else { policy }) { return descriptor }
+                if creator == nil { nil } else { policy }, dispatch) { return descriptor }
             let _ = host.CreateSession(connection, settings, operation, token)
             return settings.Descriptor
         }, token)
@@ -212,7 +215,7 @@ internal shared class SessionCreate {
         } else { nil }
         return engine.OpenSession(token, owner: connection, publicId: settings.Id, localContext: local, cwd: settings.Cwd,
             enableConfigDiscovery: settings.EnableDiscovery, trusted: settings.Trust, sessionOptions: settings.Options,
-            suppressStart: !settings.EmitStart, operation: operation, construction: settings)
+            suppressStart: !settings.EmitStart, operation: operation, construction: settings, dispatch: settings.Dispatch)
     }
 
     private func ValidateAgents(options JsonElement, field string) {

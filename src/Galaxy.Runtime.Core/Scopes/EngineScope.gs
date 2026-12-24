@@ -429,7 +429,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     internal func AdoptCreatedSession(id string, owner ConnectionScope, trust bool, token CancellationToken,
-                                     ceiling SessionToolPolicy?) JsonElement? {
+                                     ceiling SessionToolPolicy?, dispatch RequestDispatch?) JsonElement? {
         lock SessionGate {
             RequireSessionConstructionLocked(owner, token)
             let session = FindSessionLocked(id)
@@ -440,7 +440,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                 throw SessionCreate.Invalid("The live session's tool policy exceeds the creator's policy.")
             }
             let descriptor = route.Metadata.Descriptor
-            if !owner.IsDirect { owner.AttachCreatedSessionLocked(session) }
+            if !owner.IsDirect { owner.AttachCreatedSessionLocked(session, dispatch) }
             return if descriptor.ValueKind == JsonValueKind.Undefined { SessionCreatePlan.Describe(route) } else { descriptor }
         }
     }

@@ -24,6 +24,7 @@ internal class RequestPipelineHooks {
     internal prop OnRejected Action[RequestRejection]? { get; init; }
     internal prop OnNotification Func[string, JsonElement?, CancellationToken, Task]? { get; init; }
     internal prop BeforeHandshakeReply Func[Request, CancellationToken, Task]? { get; init; }
+    internal prop BeforeCreateReply Func[Request, CancellationToken, Task]? { get; init; }
     internal prop OnConnectionClose Func[ConnectionScope, CancellationToken, Task]? { get; init; }
 }
 
@@ -312,10 +313,11 @@ internal class RequestPipeline {
         try {
             try {
                 result = await InvokeAsync(connection, request, dispatch, lifetime, admissionToken, token).ConfigureAwait(false)
-                if dispatch.HandshakeReply != nil {
-                    if let beforeReply = hooks.BeforeHandshakeReply {
-                        await engine.InvokeWorkAsync(() -> beforeReply.Invoke(request, token)).ConfigureAwait(false)
-                    }
+                let beforeReply = if dispatch.HandshakeReply != nil { hooks.BeforeHandshakeReply } else {
+                    if request.Method == SessionCreate.Method { hooks.BeforeCreateReply } else { nil }
+                }
+                if beforeReply != nil {
+                    await engine.InvokeWorkAsync(() -> beforeReply.Invoke(request, token)).ConfigureAwait(false)
                 }
             } catch (rejection RequestRejectedException) {
                 error = rejection.Error

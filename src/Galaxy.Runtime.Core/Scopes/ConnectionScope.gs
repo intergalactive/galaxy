@@ -618,8 +618,8 @@ internal class ConnectionScope : IDisposable {
 
     internal func HasOwningAttachment(session SessionScope) bool -> FindOwningAttachment(session) != nil
 
-    internal func AttachCreatedSessionLocked(session SessionScope) {
-        if !attachments.ContainsKey(session) { let _ = AddAttachmentLocked(session, false) }
+    internal func AttachCreatedSessionLocked(session SessionScope, dispatch RequestDispatch?) {
+        if !attachments.ContainsKey(session) { let _ = AddAttachmentLocked(session, false, dispatch: dispatch) }
     }
 
     internal func FindOwningAttachment(session SessionScope) SessionAttachment? {

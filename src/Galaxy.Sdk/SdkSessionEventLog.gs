@@ -36,7 +36,7 @@ internal class SdkSessionEventLog(logger ILogger) {
         }
     }
 
-    private func HasPending() bool -> queue.Reader.TryPeek(out _) || Volatile.Read(in dropped) != 0L
+    private func HasPending() bool -> queue.Reader.TryPeek(out _) || Interlocked.CompareExchange(ref dropped, 0L, 0L) != 0L
 
     private func Drain() {
         try {

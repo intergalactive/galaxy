@@ -249,11 +249,23 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
 
     private func StripPrivateMembers(data JsonElement) JsonElement {
         if data.ValueKind != JsonValueKind.Object || !data.EnumerateObject().Any(IsPrivate) { return data }
-        return RewriteObject((_, fields) -> {
-            for member in data.EnumerateObject() {
-                if !IsPrivate(member) { fields.Copy(member) }
-            }
-        })
+        let input = JsonMarshal.GetRawUtf8Value(data)
+        var reader = Utf8JsonReader(input, JsonReaderOptions{MaxDepth: EventCoreLimits.RecordNesting})
+        let output = ArrayBufferWriter[byte]()
+        WriteByte(output, uint8('{'))
+        let _ = reader.Read()
+        for member in data.EnumerateObject() {
+            let _ = reader.Read()
+            let start = int32(reader.TokenStartIndex)
+            let _ = reader.Read()
+            reader.Skip()
+            if IsPrivate(member) { continue }
+            if output.WrittenCount > 1 { WriteByte(output, uint8(',')) }
+            // Copy through the value so whitespace around the colon stays intact.
+            output.Write(input.Slice(start, int32(reader.BytesConsumed) - start))
+        }
+        WriteByte(output, uint8('}'))
+        return JsonElement.Parse(output.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
     }
 
     private func IsPrivate(member JsonProperty) bool -> ReadName(member).StartsWith("__galaxy", StringComparison.Ordinal)

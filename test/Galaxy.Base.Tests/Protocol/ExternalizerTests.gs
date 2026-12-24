@@ -85,6 +85,18 @@ public class ExternalizerTests {
     }
 
     @Fact
+    public func PrivateFieldFilteringKeepsCompletePublicMemberBytes() {
+        let first = "\"\\u0061\" \t: [1e+2,{\"__galaxyNested\":true}]"
+        let second = "\"a\":\n\"\\uD800\""
+        let input = Envelope("user.message",
+            "{\"__galaxyFirst\":null,$first,\"\\u005f_galaxyMiddle\\uD800\":{},$second,\"__galaxyLast\":[]}")
+        let expected = "{$first,$second}"
+        Assert.Equal(expected, externalizer.Live(input)!!.Data.GetRawText())
+        Assert.Equal(expected, externalizer.History(input)!!.Data.GetRawText())
+        Assert.Equal(expected, externalizer.Page(input)!!.Data.GetRawText())
+    }
+
+    @Fact
     public func PublicAttachmentsLoseOnlyReservedMetadata() {
         let extra = "{\"type\":\"extension_context\",\"__galaxyAttachment\":\"caller content\",\"text\":\"\\ud800\"}"
         let input = Envelope("user.message", "{\"content\":\"hello\",\"__galaxyAttachmentShapes\":1,\"attachments\":[$extra]}")

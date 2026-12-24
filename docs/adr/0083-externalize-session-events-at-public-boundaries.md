@@ -53,6 +53,8 @@ Test the top-level `__galaxy` prefix on decoded UTF-16 code units, even if a
 later unit is a lone surrogate. Projection copies the original JSON spelling
 of retained names as well as retained values. This also applies when inlining
 assets, expanding skill references, or filtering shell exits.
+Removing top-level private fields copies each retained member as a single byte
+slice, including any whitespace between its name and value.
 
 Property lookups keep the last matching member. If the standard lookup
 encounters an undecodable sibling, projection compares names individually and

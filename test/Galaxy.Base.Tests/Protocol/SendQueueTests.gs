@@ -2,13 +2,16 @@ package Galaxy.Base.Tests.Protocol
 
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Strings
+import Galaxy.Contracts
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
+import System.IO
 import System.Linq
 import System.Text.Json
+import System.Text.Json.Nodes
 import System.Threading
 import System.Threading.Tasks
 import Xunit
@@ -51,6 +54,67 @@ public class SendQueueTests {
     }
 
     @Theory
+    @InlineData("file", "\"path\":\"/file\"")
+    @InlineData("directory", "\"path\":\"dir\"")
+    @InlineData("selection", "\"filePath\":\"a\",\"displayName\":\"A\"")
+    @InlineData("blob", "\"mimeType\":\"text/plain\"")
+    @InlineData("github_reference", "\"number\":42,\"referenceType\":\"issue\",\"title\":\"Title\",\"state\":\"open\",\"url\":\"example\"")
+    @InlineData("github_commit", "\"owner\":\"team\",\"repo\":\"repo\",\"oid\":\"abc\",\"message\":\"Change\",\"url\":\"example\"")
+    @InlineData("github_release", "\"owner\":\"team\",\"repo\":\"repo\",\"name\":\"Release\",\"tagName\":\"v1\",\"url\":\"example\"")
+    @InlineData("github_actions_job", "\"owner\":\"team\",\"repo\":\"repo\",\"jobName\":\"Build\",\"workflowName\":\"CI\",\"url\":\"example\"")
+    @InlineData("github_repository", "\"owner\":\"team\",\"repo\":\"repo\",\"url\":\"example\"")
+    @InlineData("github_file_diff", "\"url\":\"example\"")
+    @InlineData("github_tree_comparison", "\"base\":{\"owner\":\"team\",\"repo\":\"repo\",\"revision\":\"main\"},\"head\":{\"owner\":\"team\",\"repo\":\"repo\",\"revision\":\"next\"},\"url\":\"example\"")
+    @InlineData("github_url", "\"url\":\"example\"")
+    @InlineData("github_file", "\"owner\":\"team\",\"repo\":\"repo\",\"path\":\"a\",\"ref\":\"main\",\"url\":\"example\"")
+    @InlineData("github_snippet", "\"owner\":\"team\",\"repo\":\"repo\",\"path\":\"a\",\"ref\":\"main\",\"startLine\":1,\"endLine\":3,\"url\":\"example\"")
+    @InlineData("extension_context", "\"extensionId\":\"ext\",\"title\":\"Example\",\"capturedAt\":\"2026-12-23T12:00:00Z\"")
+    @InlineData("session_reference", "\"sessionId\":\"earlier\"")
+    public func EveryAttachmentRequiresExactlyItsMandatoryFields(kind string, requiredFields string) {
+        let json = "{\"type\":\"$kind\",$requiredFields}"
+        let _ = Single("\"attachments\":[$json]")
+        for field in JsonElement.Parse(json).EnumerateObject() {
+            let incomplete = JsonNode.Parse(json)!!.AsObject()
+            let _ = incomplete.Remove(field.Name)
+            let fields = "\"attachments\":[" + incomplete.ToJsonString() + "]"
+            let error = Assert.Throws[StructuredRequestException](() -> { let _ = Single(fields) })
+            Assert.Equal(-32602, error.Error.Code)
+        }
+    }
+
+    @Theory
+    @InlineData("{\"type\":\"github_file_diff\",\"url\":\"example\",\"base\":[]}", false)
+    @InlineData("{\"type\":\"github_file_diff\",\"url\":\"example\",\"head\":{\"ref\":\"main\"}}", false)
+    @InlineData("{\"type\":\"github_file_diff\",\"url\":\"example\",\"head\":null}", false)
+    @InlineData("{\"type\":\"github_file_diff\",\"url\":\"example\",\"head\":{\"owner\":\"team\",\"repo\":\"repo\",\"path\":\"a\",\"ref\":\"main\"}}", true)
+    @InlineData("{\"type\":\"github_tree_comparison\",\"url\":\"example\",\"base\":{\"owner\":\"team\",\"repo\":\"repo\",\"revision\":\"main\"}}", false)
+    @InlineData("{\"type\":\"file\",\"path\":\"relative.txt\"}", false)
+    @InlineData("{\"type\":\"file\",\"path\":\"C:\\\\log.txt\",\"lineRange\":{\"start\":0,\"end\":1}}", false)
+    @InlineData("{\"type\":\"file\",\"path\":\"/log.txt\",\"lineRange\":{\"end\":2}}", false)
+    @InlineData("{\"type\":\"file\",\"path\":\"/log.txt\",\"lineRange\":null}", false)
+    @InlineData("{\"type\":\"file\",\"path\":\"/log.txt\"}", true)
+    @InlineData("{\"type\":\"file\",\"path\":\"/log.txt\",\"lineRange\":{\"start\":1,\"end\":2},\"extra\":42}", true)
+    @InlineData("{\"type\":\"selection\",\"filePath\":\"a\",\"displayName\":\"A\",\"selection\":{\"start\":{\"line\":0},\"end\":{\"line\":0,\"character\":1}}}", false)
+    @InlineData("{\"type\":\"selection\",\"filePath\":\"a\",\"displayName\":\"A\",\"selection\":null}", false)
+    @InlineData("{\"type\":\"selection\",\"filePath\":\"a\",\"displayName\":\"A\"}", true)
+    @InlineData("{\"type\":\"selection\",\"filePath\":\"a\",\"displayName\":\"A\",\"startLine\":\"client metadata\"}", true)
+    @InlineData("{\"type\":\"selection\",\"filePath\":\"a\",\"displayName\":\"A\",\"selection\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}}}", true)
+    @InlineData("{\"type\":\"blob\",\"mimeType\":\"text/plain\",\"data\":\"!\"}", false)
+    @InlineData("{\"type\":\"blob\",\"mimeType\":\"text/plain\",\"data\":\"YQ==\"}", true)
+    @InlineData("{\"type\":\"extension_context\",\"extensionId\":\"ext\",\"title\":\"Example\",\"capturedAt\":\"not-a-date\"}", false)
+    @InlineData("{\"type\":\"extension_context\",\"extensionId\":\"ext\",\"title\":\"Example\",\"capturedAt\":\"2026-12-23T12:00:00Z\",\"omittedReason\":{\"opaque\":true}}", true)
+    @InlineData("{\"type\":\"session_reference\",\"sessionId\":\"earlier\",\"label\":42}", false)
+    public func AttachmentAdmissionValidatesNestedPayloadsAndPreservesExtras(attachment string, valid bool) {
+        let fields = "\"attachments\":[$attachment]"
+        if valid {
+            Assert.Equal(attachment, Single(fields).Message.Attachments!![0].GetRawText())
+        } else {
+            let error = Assert.Throws[StructuredRequestException](() -> { let _ = Single(fields) })
+            Assert.Equal(-32602, error.Error.Code)
+        }
+    }
+
+    @Theory
     @InlineData("\"mode\":\"Immediate\"")
     @InlineData("\"prepend\":0")
     @InlineData("\"agentMode\":\"Plan\"")
@@ -70,33 +134,82 @@ public class SendQueueTests {
         Assert.Equal(single.Message, batch.Message)
     }
 
-    @Theory
-    @InlineData("github_file_diff", ",\"base\":[]", false)
-    @InlineData("github_file_diff", ",\"head\":1", false)
-    @InlineData("github_tree_comparison", ",\"base\":null", false)
-    @InlineData("github_tree_comparison", ",\"head\":\"main\"", false)
-    @InlineData("github_file_diff", ",\"base\":{},\"head\":{\"ref\":\"main\"}", true)
-    @InlineData("github_tree_comparison", ",\"base\":{\"ref\":\"main\"},\"head\":{}", true)
-    @InlineData("github_tree_comparison", "", true)
-    public func ComparisonAttachmentSidesMustBeObjectsWhenPresent(kind string, sides string, valid bool) {
-        let attachment = "{\"type\":\"$kind\"$sides}"
-        let fields = "\"attachments\":[$attachment]"
-        if valid {
-            Assert.Equal(attachment, Single(fields).Message.Attachments!![0].GetRawText())
-        } else {
-            let error = Assert.Throws[StructuredRequestException](() -> { let _ = Single(fields) })
-            Assert.Equal(-32602, error.Error.Code)
-        }
-    }
-
     @Fact
     public func ExplicitNullModeUsesEnqueueForSingleAndBatch() {
         let send = Single("\"mode\":null,\"responseFormat\":{\"type\":\"json_schema\",\"jsonSchema\":{}}")
         let batch = SendRequests.ReadBatch(JsonElement.Parse(
-            "{\"sessionId\":\"queue\",\"mode\":null,\"messages\":[{\"prompt\":\"\",\"attachments\":[{\"type\":\"file\",\"path\":\"notes.md\"}]}]}"))
+            "{\"sessionId\":\"queue\",\"mode\":null,\"messages\":[{\"prompt\":\"\",\"attachments\":[{\"type\":\"file\",\"path\":\"/notes.md\"}]}]}"))
         Assert.Equal(SendMode.Enqueue, send.Options.Mode)
         Assert.Equal(SendMode.Enqueue, batch.Options.Mode)
-        Assert.Equal("notes.md", Assert.Single(batch.Messages).Attachments!![0].GetProperty("path").GetString())
+        Assert.Equal("/notes.md", Assert.Single(batch.Messages).Attachments!![0].GetProperty("path").GetString())
+    }
+
+    @Fact
+    public async func AdmissionFreezesSessionReferenceLabelsInEveryLane() Task {
+        var name = "Original name"
+        let sessionName Func[string, string?] = id -> if id == "named" { name } else { nil }
+        using let fixture = QueueFixture(sessionName)
+        let fields = "\"attachments\":[{\"type\":\"session_reference\",\"sessionId\":\"named\",\"extra\":42}," +
+            "{\"type\":\"session_reference\",\"sessionId\":\"missing\"}," +
+            "{\"type\":\"session_reference\",\"sessionId\":\"named\",\"label\":\"Explicit\"}]"
+        let single = await fixture.Queue.EnqueueMessageAsync(Single(fields))
+        let immediate = await fixture.Queue.EnqueueImmediateAsync(Single(fields + ",\"mode\":\"immediate\""), ImmediateClass.Visible)
+        let batch = await fixture.Queue.EnqueueMessagesAsync(SendRequests.ReadBatch(JsonElement.Parse(
+            "{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":\"\",$fields}]}")))
+        name = "Renamed"
+        for attachments in []JsonElement{single.ParamsJson.GetProperty("attachments"),
+            immediate.Options.Message.Attachments!!, immediate.Options.ParamsJson.GetProperty("attachments"),
+            Assert.Single(batch.Items).Options.Attachments!!} {
+            Assert.Equal("Original name", attachments[0].GetProperty("label").GetString())
+            Assert.Equal(42, attachments[0].GetProperty("extra").GetInt32())
+            Assert.Equal("missing", attachments[1].GetProperty("label").GetString())
+            Assert.Equal("Explicit", attachments[2].GetProperty("label").GetString())
+        }
+    }
+
+    @Fact
+    public async func AdmissionMarksCurrentDurableShapesInEveryLane() Task {
+        using let fixture = QueueFixture()
+        let fields = "\"attachments\":[{\"type\":\"directory\",\"path\":\"dir\",\"taggedFilesEntry\":\"* dir\",\"assetId\":\"opaque\",\"__galaxyAttachment\":\"caller content\"}," +
+            "{\"type\":\"selection\",\"filePath\":\"a\",\"displayName\":\"A\",\"startLine\":\"opaque\"}," +
+            "{\"type\":\"extension_context\",\"extensionId\":\"ext\",\"title\":\"Example\",\"capturedAt\":\"2026-12-23T12:00:00Z\"," +
+            "\"galaxyAttachmentShape\":{\"text\":\"caller metadata\",\"number\":1e+2},\"omittedReason\":42}]"
+        let single = await fixture.Queue.EnqueueMessageAsync(Single(fields))
+        let immediate = await fixture.Queue.EnqueueImmediateAsync(Single(fields + ",\"mode\":\"immediate\""), ImmediateClass.Visible)
+        let batch = await fixture.Queue.EnqueueMessagesAsync(SendRequests.ReadBatch(JsonElement.Parse(
+            "{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":\"\",$fields}]}")))
+        Assert.Equal(1, single.ParamsJson.GetProperty("__galaxyAttachmentShapes").GetInt32())
+        Assert.Equal(1, immediate.Options.ParamsJson.GetProperty("__galaxyAttachmentShapes").GetInt32())
+        let admitted = single.ParamsJson.GetProperty("attachments")
+        Assert.True(JsonElement.DeepEquals(admitted, immediate.Options.ParamsJson.GetProperty("attachments")))
+        for options in []SendMessageOptions{immediate.Options.Message, Assert.Single(batch.Items).Options} {
+            using let stream = MemoryStream()
+            using let writer = Utf8JsonWriter(stream)
+            writer.WriteStartObject()
+            writer.WriteString("content", "hi")
+            options.WriteAttachmentData(writer)
+            writer.WriteEndObject()
+            writer.Flush()
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](stream.ToArray()))
+            let data = doc.RootElement
+            Assert.Equal(1, data.GetProperty("__galaxyAttachmentShapes").GetInt32())
+            let attachments = data.GetProperty("attachments")
+            Assert.True(JsonElement.DeepEquals(admitted, attachments))
+            Assert.Equal("opaque", attachments[0].GetProperty("assetId").GetString())
+            Assert.Equal("caller content", attachments[0].GetProperty("__galaxyAttachment").GetString())
+            Assert.Equal("opaque", attachments[1].GetProperty("startLine").GetString())
+            Assert.Equal("{\"text\":\"caller metadata\",\"number\":1e+2}", attachments[2].GetProperty("galaxyAttachmentShape").GetRawText())
+            Assert.Equal(42, attachments[2].GetProperty("omittedReason").GetInt32())
+            Assert.True(SessionEventRecordValidator.ValidatePayload("user.message", data).IsValid)
+        }
+    }
+
+    @Fact
+    public func CallerCannotProvideReservedAttachmentMetadata() {
+        let error = Assert.Throws[StructuredRequestException](() -> {
+            let _ = Single("\"__galaxyAttachmentShapes\":1,\"attachments\":[{\"type\":\"directory\",\"path\":\"dir\"}]")
+        })
+        Assert.Equal(-32602, error.Error.Code)
     }
 
     @Fact
@@ -308,11 +421,11 @@ public class SendQueueTests {
         internal let Events SessionEventCore
         internal let Queue SessionQueue
 
-        internal init() {
+        internal init(sessionName Func[string, string?]? = nil) {
             let clock = TimeProvider.System
             let gate = RecursiveReadWriteLock.CreateSessionLock(clock)
             Events = SessionEventCore(RegistryKey.Issue("queue"), gate, clock, () -> true)
-            Queue = SessionQueue(Events, gate)
+            Queue = SessionQueue(Events, gate, sessionName)
         }
 
         public func Dispose() { Events.Dispose() }

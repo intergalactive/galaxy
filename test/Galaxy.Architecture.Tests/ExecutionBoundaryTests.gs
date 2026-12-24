@@ -245,8 +245,11 @@ public class ExecutionBoundaryTests {
             return method == "Start" && call.DeclaringType == "System.Diagnostics.Process"
         }
         if owner == "Galaxy.Base.Processes.ContainmentSocketPath" {
-            return method == "Dispose" && call.DeclaringType == "System.IO.Directory" &&
-                call.MethodName == "Delete" && call.Signature == "(String):Void"
+            return ((method is "CreateShortDirectory" or "Dispose" or "UnlinkConnected") &&
+                    call.DeclaringType == "System.IO.Directory" && call.MethodName == "Delete" && call.Signature == "(String):Void") ||
+                (call.DeclaringType == "System.IO.File" &&
+                 (((method is "CreateShortDirectory" or "OpenServer") && call.MethodName == "SetUnixFileMode") ||
+                  (method == "UnlinkConnected" && call.MethodName == "Delete" && call.Signature == "(String):Void")))
         }
         if owner == "Galaxy.Base.Processes.ProcessContainment" && call.DeclaringType == owner {
             return method == "StartAsync"

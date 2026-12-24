@@ -46,7 +46,9 @@ probe's temporary pipe ends.
 - Both Unix launches check the UTF-8 byte length of every socket address,
   including the supervisor's stream suffixes. If the preferred temporary
   directory does not fit, the host uses a short, atomically created
-  owner-only directory and removes it when it closes the sockets.
+  owner-only directory. It restores owner permissions without changing the
+  host's umask, and unlinks the sockets and directory as soon as all required
+  connections are established. Failed startup still cleans up on disposal.
 
 ## Consequences
 

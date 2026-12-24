@@ -23,7 +23,6 @@ internal class ContainmentSupervisor : ContainmentBackend {
     private let error Stream
     private let reader StreamReader
     private let writer StreamWriter
-    private let socketPath ContainmentSocketPath?
     private let pid int32
     private let windows bool
     private var inFlight Task[string]?
@@ -32,8 +31,7 @@ internal class ContainmentSupervisor : ContainmentBackend {
     private var confirmedShutdown Task?
 
     internal init(waitForSupervisor Func[Task[int32]], pipe Stream, input Stream, output Stream,
-                  error Stream, reader StreamReader, writer StreamWriter, pid int32, windows bool,
-                  socketPath ContainmentSocketPath? = nil) {
+                  error Stream, reader StreamReader, writer StreamWriter, pid int32, windows bool) {
         this.waitForSupervisor = waitForSupervisor
         this.pipe = pipe
         this.input = input
@@ -43,7 +41,6 @@ internal class ContainmentSupervisor : ContainmentBackend {
         this.writer = writer
         this.pid = pid
         this.windows = windows
-        this.socketPath = socketPath
     }
 
     public prop RootPid int32 { get { return pid } }
@@ -175,7 +172,6 @@ internal class ContainmentSupervisor : ContainmentBackend {
         input.Dispose()
         output.Dispose()
         error.Dispose()
-        socketPath?.Dispose()
         return ConfirmShutdownAsync()
     }
 
@@ -225,13 +221,14 @@ internal class ContainmentSupervisor : ContainmentBackend {
             await pipes.Input.WaitForConnectionAsync(token)
             await pipes.Output.WaitForConnectionAsync(token)
             await pipes.Error.WaitForConnectionAsync(token)
+            pipes.SocketPath.UnlinkConnected([]string{"", "-i", "-o", "-e"})
             token.ThrowIfCancellationRequested()
             // A cancelled write can still deliver the complete command.
             pipes.StartMayHaveBeenSent = true
             await writer.WriteLineAsync("start".AsMemory(), token)
             let pid = Int32.Parse(await ReadReplyAsync(reader, token), CultureInfo.InvariantCulture)
             return ContainmentSupervisor(() -> WaitForSupervisorAsync(host), pipes.Control, pipes.Input, pipes.Output,
-                                         pipes.Error, reader, writer, pid, OperatingSystem.IsWindows(), pipes.SocketPath)
+                                         pipes.Error, reader, writer, pid, OperatingSystem.IsWindows())
         }
 
         private func ConnectControlAsync(control NamedPipeServerStream, host SupervisorHost, token CancellationToken) Task {
@@ -684,11 +681,10 @@ internal class SupervisorChannels : IDisposable {
             var output NamedPipeServerStream? = nil
             var error NamedPipeServerStream? = nil
             try {
-                let endpoint = path.Name
-                control = Server(endpoint, PipeDirection.InOut)
-                input = Server("$endpoint-i", PipeDirection.Out)
-                output = Server("$endpoint-o", PipeDirection.In)
-                error = Server("$endpoint-e", PipeDirection.In)
+                control = path.OpenServer("", PipeDirection.InOut)
+                input = path.OpenServer("-i", PipeDirection.Out)
+                output = path.OpenServer("-o", PipeDirection.In)
+                error = path.OpenServer("-e", PipeDirection.In)
                 return SupervisorChannels(control, input, output, error, path)
             } catch (Exception) {
                 control?.Dispose()
@@ -700,10 +696,6 @@ internal class SupervisorChannels : IDisposable {
             }
         }
 
-        private func Server(name string, direction PipeDirection) NamedPipeServerStream {
-            return NamedPipeServerStream(name, direction, 1, PipeTransmissionMode.Byte,
-                                         PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly)
-        }
     }
 }
 

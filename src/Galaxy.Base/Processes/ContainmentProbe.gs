@@ -33,12 +33,12 @@ internal shared class ContainmentProbe {
         using let socket = ContainmentSocketPath(name, nil)
         let endpoint = socket.Name
         using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(18))
-        using let pipe = NamedPipeServerStream(endpoint, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-                                              PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly)
+        using let pipe = socket.OpenServer("", PipeDirection.InOut)
         // No probe ends exist in this process, and the launcher inherits no probe handles.
         using let host = SupervisorHost.Start(OwnerLaunch(owner, endpoint), initializeStdio: true)
         let token = deadline.Token
         await pipe.WaitForConnectionAsync(token).ConfigureAwait(false)
+        socket.UnlinkConnected([]string{""})
         using let reader = StreamReader(pipe, Encoding.UTF8, false, 4096, true)
         let stamp = EncodeIdentity(identity)
         let request = Encoding.UTF8.GetBytes("$stamp\n${ContainmentSupervisor.Encode(launch)}\n")

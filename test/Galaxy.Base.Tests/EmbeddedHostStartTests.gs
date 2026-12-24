@@ -479,7 +479,8 @@ public class EmbeddedHostStartTests {
         let report = temp.ChildPath("handles")
         using let ready = EventWaitHandle(false, EventResetMode.ManualReset, "$eventName-ready")
         using let release = EventWaitHandle(false, EventResetMode.ManualReset, "$eventName-release")
-        using let control = AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable)
+        using let control = AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.None)
+        using let controlObject = control.ClientSafePipeHandle
         let env = List[KeyValuePair[string, string?]]()
         for entry in FixtureEnvironment() { env.Add(KeyValuePair[string, string?](entry.Key, entry.Value)) }
         let framework = Directory.GetParent(typeof(object).Assembly.Location)!!.Parent!!.Parent!!.Parent!!.FullName
@@ -497,7 +498,7 @@ public class EmbeddedHostStartTests {
             Assert.Equal(4, lines.Length)
             using let ownerProcess = WindowsNative.OpenProcess(0x40, 0, uint32.Parse(lines[0]))
             Assert.False(ownerProcess.IsInvalid)
-            AssertSiblingInheritsOnlyControl(helper, control.ClientSafePipeHandle.DangerousGetHandle(), ownerProcess, lines)
+            AssertSiblingInheritsOnlyControl(helper, controlObject.DangerousGetHandle(), ownerProcess, lines)
         } finally {
             let _ = release.Set()
             let _ = await probe.WaitAsync(TimeSpan.FromSeconds(20))
@@ -506,6 +507,10 @@ public class EmbeddedHostStartTests {
     }
 
     private func AssertSiblingInheritsOnlyControl(executable string, control nint, owner SafeFileHandle, lines []string) {
+        let current = WindowsCurrentProcess()
+        Assert.NotEqual(0, WindowsDuplicateHandle(current, control, current, out let alternate, 0, 1, 2))
+        using let inheritable = SafeFileHandle(alternate, true)
+        Assert.NotEqual(control, alternate)
         let file = Marshal.StringToCoTaskMemUni(executable)
         try {
             var startup = default(WindowsStartupInfoEx)
@@ -514,19 +519,7 @@ public class EmbeddedHostStartTests {
             using let process = SafeFileHandle(child.Process, true)
             using let thread = SafeFileHandle(child.Thread, true)
             try {
-                let current = WindowsCurrentProcess()
-                Assert.NotEqual(0, WindowsDuplicateHandle(child.Process, control, current, out let inherited, 0, 0, 2))
-                using let positive = SafeFileHandle(inherited, true)
-                Assert.NotEqual(0, WindowsCompareObjectHandles(control, positive.DangerousGetHandle()))
-                for i in 1 ... lines.Length {
-                    let handle = nint(int64.Parse(lines[i]))
-                    Assert.NotEqual(0, WindowsDuplicateHandle(owner.DangerousGetHandle(), handle, current, out let expected, 0, 0, 2))
-                    using let probeEnd = SafeFileHandle(expected, true)
-                    if WindowsDuplicateHandle(child.Process, handle, current, out let candidate, 0, 0, 2) != 0 {
-                        using let local = SafeFileHandle(candidate, true)
-                        Assert.Equal(0, WindowsCompareObjectHandles(probeEnd.DangerousGetHandle(), local.DangerousGetHandle()))
-                    }
-                }
+                AssertSiblingHandleTable(child.Process, current, control, owner, lines)
             } finally {
                 let _ = WindowsTerminateProcess(process, 0)
                 let _ = WindowsNative.WaitForSingleObject(process, 5000)
@@ -534,6 +527,61 @@ public class EmbeddedHostStartTests {
         } finally {
             Marshal.FreeCoTaskMem(file)
         }
+    }
+
+    private func AssertSiblingHandleTable(sibling nint, current nint, control nint, owner SafeFileHandle, lines []string) {
+        let expected = List[SafeFileHandle]()
+        try {
+            for i in 1 ... lines.Length {
+                let handle = nint(int64.Parse(lines[i]))
+                Assert.NotEqual(0, WindowsDuplicateHandle(owner.DangerousGetHandle(), handle, current, out let copy, 0, 0, 2))
+                expected.Add(SafeFileHandle(copy, true))
+            }
+            var foundControl = false
+            for slot in WindowsHandleSlots(sibling) {
+                Assert.NotEqual(0, WindowsDuplicateHandle(sibling, slot, current, out let copy, 0, 0, 2))
+                using let local = SafeFileHandle(copy, true)
+                if WindowsCompareObjectHandles(control, copy) != 0 {
+                    Assert.NotEqual(control, slot)
+                    foundControl = true
+                }
+                for probeEnd in expected {
+                    Assert.Equal(0, WindowsCompareObjectHandles(probeEnd.DangerousGetHandle(), copy))
+                }
+            }
+            Assert.True(foundControl, "The sibling did not inherit the control object at its different handle value.")
+        } finally {
+            for handle in expected { handle.Dispose() }
+        }
+    }
+
+    private func WindowsHandleSlots(process nint) List[nint] {
+        // ProcessHandleInformation has two pointer-sized header fields and a fixed entry per handle.
+        let processHandleInformation = 51
+        let headerSize = 2 * IntPtr.Size
+        let entrySize = 3 * IntPtr.Size + 16
+        var size = 4096
+        for size <= 1024 * 1024 {
+            let buffer = Marshal.AllocHGlobal(size)
+            try {
+                let status = WindowsQueryProcessInformation(process, processHandleInformation, buffer, size, out let required)
+                if status == -1073741820 { // STATUS_INFO_LENGTH_MISMATCH
+                    size = Math.Max(size * 2, required)
+                    continue
+                }
+                Assert.Equal(0, status)
+                let count = Marshal.ReadIntPtr(buffer).ToInt64()
+                Assert.InRange(count, 0L, int64((size - headerSize) / entrySize))
+                let slots = List[nint](int32(count))
+                for i in 0 ... int32(count) {
+                    slots.Add(Marshal.ReadIntPtr(buffer, headerSize + i * entrySize))
+                }
+                return slots
+            } finally {
+                Marshal.FreeHGlobal(buffer)
+            }
+        }
+        throw IOException("The suspended sibling's handle table exceeded the test buffer limit.")
     }
 
     @OsTheory(TestOs.Linux, "Linux executes the containment helper through /proc/self/fd.")
@@ -557,23 +605,83 @@ public class EmbeddedHostStartTests {
         options.Arguments.Add("host-group")
         options.Arguments.Add(helper)
         options.Timeout = TimeSpan.FromSeconds(20)
-        let result = await ChildProcessRunner.RunAsync(options)
-        Assert.False(result.TimedOut)
-        Assert.Equal(143, result.ExitCode)
         let directory = Path.GetDirectoryName(helper)!!
-        let root = int32.Parse(File.ReadAllText(Path.Combine(directory, "probe-root-pid")))
-        let descendant = int32.Parse(File.ReadAllText(Path.Combine(directory, "probe-pid")))
+        let proceed = Path.Combine(directory, "probe-proceed")
+        let host = ChildProcessRunner.RunAsync(options)
+        var pidfd = -1
+        var completed = false
         try {
+            using let ready = CancellationTokenSource(TimeSpan.FromSeconds(8))
+            while !File.Exists(Path.Combine(directory, "probe-ready")) && !host.IsCompleted {
+                await Task.Delay(20, ready.Token)
+            }
+            Assert.True(File.Exists(Path.Combine(directory, "probe-ready")), "The probe did not publish its child before signaling the host.")
+            let root = int32.Parse(File.ReadAllText(Path.Combine(directory, "probe-root-pid")))
+            let descendant = int32.Parse(File.ReadAllText(Path.Combine(directory, "probe-pid")))
+            let rootIdentity = LinuxStatFields(root)!!
+            let identity = LinuxStatFields(descendant)!!
+            Assert.Equal(root.ToString(), identity[1])
+            if RuntimeInformation.ProcessArchitecture is System.Runtime.InteropServices.Architecture.X64 or System.Runtime.InteropServices.Architecture.Arm64 {
+                let candidate = int32(UnixSpawnNative.Syscall(434, nint(descendant), 0, 0, 0)) // pidfd_open
+                if candidate >= 0 {
+                    let pinned = LinuxStatFields(descendant)
+                    if pinned != nil && pinned[1] == identity[1] && pinned[19] == identity[19] &&
+                        LinuxProbeMemberExists(root, rootIdentity[19]) {
+                        pidfd = candidate
+                    } else {
+                        let _ = UnixSpawnNative.Close(candidate)
+                    }
+                }
+            }
+            File.WriteAllText(proceed, "")
+            let result = await host
+            Assert.False(result.TimedOut)
+            Assert.Equal(143, result.ExitCode)
             using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(12))
-            while Directory.Exists("/proc/$root") || Directory.Exists("/proc/$descendant") {
+            while LinuxProbeMemberExists(root, rootIdentity[19]) || LinuxProbeMemberExists(descendant, identity[19]) {
                 await Task.Delay(20, deadline.Token)
             }
+            completed = true
         } finally {
-            if ProbeMemberIsLive(descendant) {
-                using let child = Process.GetProcessById(descendant)
-                child.Kill()
+            if pidfd >= 0 {
+                if !completed { let _ = UnixSpawnNative.Syscall(424, nint(pidfd), 9, 0, 0) } // pidfd_send_signal
+                let _ = UnixSpawnNative.Close(pidfd)
             }
+            if !host.IsCompleted { let _ = await host }
         }
+    }
+
+    private func LinuxProbeMemberExists(pid int32, startTime string) bool {
+        let fields = LinuxStatFields(pid)
+        return fields != nil && fields[19] == startTime
+    }
+
+    private func LinuxStatFields(pid int32) ([]string)? {
+        try {
+            let stat = File.ReadAllText("/proc/$pid/stat")
+            return stat.Substring(stat.LastIndexOf(')') + 2).Split(' ')
+        } catch (FileNotFoundException) {
+            return nil
+        } catch (DirectoryNotFoundException) {
+            return nil
+        }
+    }
+
+    @OsFact(TestOs.Unix, "Uses a restrictive umask and Unix socket address length limits.")
+    public async func FallbackSocketsWorkUnderRestrictiveUmaskAndAreUnlinkedWhileConnected() Task {
+        using let temp = TestTempDirectory("containment-short-socket-umask")
+        let helper = FixtureHelper(temp, "socket-lifetime")
+        let preferred = temp.ChildPath(String('é', 60))
+        let _ = Directory.CreateDirectory(preferred)
+        let options = ChildProcessOptions(ExecutionTests.Dotnet())
+        options.Arguments.Add(Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll"))
+        options.Arguments.Add("socket-umask")
+        options.Arguments.Add(helper)
+        options.EnvironmentVariables["TMPDIR"] = preferred
+        options.Timeout = TimeSpan.FromSeconds(30)
+        let result = await ChildProcessRunner.RunAsync(options)
+        Assert.False(result.TimedOut)
+        Assert.True(result.ExitCode == 0, "Socket fixture: exit ${result.ExitCode}; ${result.StderrUtf8}")
     }
 
     @OsFact(TestOs.Unix, "Uses Unix socket address length limits.")
@@ -1313,6 +1421,9 @@ public class EmbeddedHostStartTests {
 
         @DllImport("kernelbase.dll", EntryPoint: "CompareObjectHandles")
         private func WindowsCompareObjectHandles(first nint, second nint) int32;
+
+        @DllImport("ntdll.dll", EntryPoint: "NtQueryInformationProcess")
+        private func WindowsQueryProcessInformation(process nint, informationClass int32, buffer nint, size int32, out required int32) int32;
 
         @DllImport("kernel32.dll", EntryPoint: "TerminateProcess")
         private func WindowsTerminateProcess(process SafeFileHandle, exitCode uint32) int32;

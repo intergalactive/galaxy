@@ -366,6 +366,31 @@ internal class SessionEventCore : IDisposable {
     internal func EmitSessionIdleAsync(aborted bool?, mode string?, token CancellationToken) Task[RecordedSessionEvent] ->
         EmitBuilderAsync(SessionIdleEventBuilder().WithAborted(aborted).WithMode(mode), token)
 
+    internal async func TryEmitSessionIdleAsync(aborted bool?, mode string?, claim Func[bool],
+                                              token CancellationToken) Task[bool] {
+        RejectListenerReentry()
+        using let admission = if admit == nil { nil } else { admit() ?? throw ObjectDisposedException(nameof(SessionEventCore)) }
+        let builder = SessionIdleEventBuilder().WithAborted(aborted).WithMode(mode)
+        let emission = EventEmission(builder.EventType, builder.BuildRawData(), true)
+        using let owner = LockOwnerScope.Enter()
+        var reservation PublicationTicket? = nil
+        try {
+            var batch []RecordedSessionEvent
+            {
+                using let write = await writeLock.AcquireWriteAsync("settle session idle", token).ConfigureAwait(false)
+                token.ThrowIfCancellationRequested()
+                if admit == nil && !isCurrent() { return false }
+                if !claim() { return false }
+                let (_, records) = RecordUnderWrite(emission, nil, CancellationToken.None, ref reservation)
+                batch = records
+            }
+            reservation!!.Release(batch)
+            return true
+        } finally {
+            reservation?.Dispose()
+        }
+    }
+
     internal func EmitRunSettledAsync(aborted bool?, mode string?, cut bool?, token CancellationToken) Task[RecordedSessionEvent] ->
         EmitBuilderAsync(SessionRunSettledEventBuilder().WithAborted(aborted).WithMode(mode).WithCut(cut), token)
 

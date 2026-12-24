@@ -1,0 +1,40 @@
+# ADR-0119: Session queue draining and idle
+
+- **Status:** Accepted
+- **Date:** 2026-12-24
+
+## Context
+
+The live session owns the FIFO and steering lanes. Foreground completion
+doesn't always mean the session is idle: work can remain queued, and shells,
+agents, or the host can report background work.
+
+## Decision
+
+- Reserve one drain at a time and schedule it on the session's single-reader
+  channel. The session's task scope owns the worker. Pause release and the last
+  background completion wake the same worker; stale generations cannot drain
+  a replacement session. Use the existing queue writer for pops, restoration,
+  and clears, so each visible mutation retains its publication order.
+  The pop eligibility predicate runs under that writer and only inspects state.
+- Keep run execution and policy decisions behind internal registrations.
+  An unregistered policy has no effect. Retirement can supply late steering
+  and abort cleanup without building either policy into the queue scheduler.
+  A pending stop alone does not clear items; the explicit step result or abort
+  policy owns that decision.
+- Flush detached host events before announcing foreground idle. When the FIFO
+  has no remaining work, defer session idle until the last background lease
+  finishes. A producer that queues a completion notification holds its lease
+  until the notification is admitted. Flush the event writer, log a flush
+  failure, and still attempt to announce idle. The idle claim checks pending
+  work under the writer that commits `session.idle` and `session.run_settled`.
+- Do not announce session idle with parked FIFO items. Keep the epoch open
+  until the queue makes progress or is cleared. A declined item stays in its
+  prior FIFO position relative to older admissions and is not retried in a
+  tight loop. See [#415](https://github.com/intergalactive/galaxy/issues/415).
+
+## Consequences
+
+The processing state is internal. This adds neither queue RPCs nor new
+background notification producers. Policy owners can resume their own pause
+without clearing another owner's pause.

@@ -537,6 +537,17 @@ public class SessionEventUnionTests {
     }
 
     @Theory
+    @InlineData("{\"eventCount\":1,\"resumeTime\":\"\\ud800\"}", "resumeTime")
+    @InlineData("{\"eventCount\":1,\"resumeTime\":\"2026-12-17T12:00:00Z\",\"verbosity\":\"\\ud800\"}", "verbosity")
+    @InlineData("{\"eventCount\":1,\"resumeTime\":\"2026-12-17T12:00:00Z\",\"contextTier\":\"\\ud800\"}", "contextTier")
+    public func UndecodableStringsFailConstrainedPayloadFieldsWithoutThrowing(json string, member string) {
+        let payload = JsonElement.Parse(json)
+        let result = SessionEventRecordValidator.ValidatePublicPayload("session.resume", payload)
+        Assert.Equal(SessionEventPayloadStatus.Invalid, result.Status)
+        Assert.Contains("data." + member, result.Reason!!, StringComparison.Ordinal)
+    }
+
+    @Theory
     @InlineData("6000-12-31T23:59:60Z")
     @InlineData("9999-12-31T23:59:60Z")
     @InlineData("6000-12-31T22:59:60-01:00")
@@ -780,6 +791,7 @@ public class SessionEventUnionTests {
                 "    Check(SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(\"{\\\"count\\\":null,\\\"child\\\":null,\\\"label\\\":\\\"😀x\\\"}\")).IsValid, \"supplementary character counts once\")\n" +
                 "    Check(!SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(\"{\\\"count\\\":null,\\\"child\\\":null,\\\"label\\\":\\\"😀\\\"}\")).IsValid, \"minLength counts code points\")\n" +
                 "    Check(!SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(\"{\\\"count\\\":null,\\\"child\\\":null,\\\"label\\\":\\\"😀xy\\\"}\")).IsValid, \"maxLength counts code points\")\n" +
+                "    Check(!SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(\"{\\\"count\\\":null,\\\"child\\\":null,\\\"label\\\":\\\"\\\\ud800x\\\"}\")).IsValid, \"string length rejects undecodable strings\")\n" +
                 "    Check(!SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(\"{\\\"count\\\":null,\\\"child\\\":null,\\\"costUsd\\\":1e100}\")).IsValid, \"inferred decimal rejects overflow\")\n" +
                 "    Check(!SessionEventRecordValidator.ValidatePayload(tag, JsonElement.Parse(\"{\\\"count\\\":null,\\\"child\\\":null,\\\"nullableCost\\\":1e100}\")).IsValid, \"queued nullable decimal rejects overflow\")\n" +
                 "    let maximum = \"18446744073709551615.0\"\n" +

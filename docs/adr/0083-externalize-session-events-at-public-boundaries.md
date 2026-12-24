@@ -21,7 +21,9 @@ but archive and in-process readers still need the original durable form.
   model diagnostics keep their existing visibility.
 - Build public envelopes without private metadata and strip top-level
   `__galaxy` payload fields and the reserved `__galaxyAttachment` member on each
-  `user.message` attachment. Do not recurse into user-supplied objects. Run
+  `user.message` attachment. Public reads accept the current attachment
+  shapes without the marker; durable reads still require it to select a
+  current shape. Do not recurse into user-supplied objects. Run
   optional asset resolution before expanding skill references. Only the
   expanded `skill.invoked` leaves the boundary; a missing body drops and
   reports a live event but fails a read. Only event-log pages remove

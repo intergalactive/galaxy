@@ -185,7 +185,8 @@ internal class SchemaDiffEngine {
         }
 
         internal func IsAnnotation(key string) bool ->
-            key is "description" or "title" or "examples" or "$$comment" or "deprecated" or "x-deprecated-since" or "x-replaced-by" or "x-raw-json"
+            key is "description" or "title" or "examples" or "$$comment" or "deprecated" or "x-deprecated-since" or "x-replaced-by" or
+                   "x-raw-json" or "x-public-items"
 
         internal func IsRef(key string) bool -> key is "$$ref" or "$$recursiveRef" or "$$dynamicRef"
 

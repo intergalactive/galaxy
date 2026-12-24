@@ -110,6 +110,25 @@ public class CompatTests {
     }
 
     @Theory
+    @InlineData("__galaxyAttachment", false)
+    @InlineData("galaxyAttachmentShape", true)
+    public func HistoricalAlternativeCanConstrainOnlyTheReservedAttachmentSelector(member string, blocking bool) {
+        using let pair = CompatFixturePair()
+        let legacy = "{\"type\":\"object\",\"required\":[\"type\"],\"properties\":{\"type\":{\"const\":\"selection\"}}}"
+        let definitions = "\"Current\":" + legacy + ",\"CurrentMessageAttachmentMetadata\":{\"type\":\"object\"}"
+        let candidate = "{\"type\":\"object\",\"required\":[\"type\"],\"additionalProperties\":true," +
+            "\"properties\":{\"type\":{\"const\":\"selection\"},\"$member\":{\"$$ref\":\"#/definitions/CurrentMessageAttachmentMetadata\"}}," +
+            "\"anyOf\":[{\"$$ref\":\"#/definitions/Current\"},$legacy]}"
+        pair.Change("session-events.schema.json",
+            "{\"definitions\":{$definitions,\"MessageAttachmentSelectionData\":$legacy}}",
+            "{\"definitions\":{$definitions,\"MessageAttachmentSelectionData\":$candidate}}")
+
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.Equal(blocking, report.HasBlocking)
+    }
+
+    @Theory
     @InlineData(false)
     @InlineData(true)
     public func DualWriteReplacementCannotBeRequiredForHistoricalEvents(required bool) {

@@ -417,11 +417,11 @@ public class ConversationProjectionTests {
     @InlineData("{\"type\":\"directory\",\"path\":\"dir\",\"taggedFilesEntry\":\"* dir\",\"assetId\":\"asset\",\"galaxyAttachmentShape\":\"v1\"}", false)
     @InlineData("{\"type\":\"selection\",\"path\":\"legacy.txt\",\"startLine\":\"not an integer\"}", false)
     @InlineData("{\"type\":\"extension_context\",\"extensionId\":\"legacy\",\"omittedReason\":42}", false)
-    public func UnsupportedAttachmentsAreNotLoaded(attachment string, skip bool) {
+    public func UnsupportedDurableAttachmentsAreNotLoaded(attachment string, skip bool) {
         let data = JsonElement.Parse("{\"content\":\"hi\",\"attachments\":[" + attachment + "]}")
         let wire = "{\"type\":\"user.message\",\"id\":\"00000000-0000-4000-8000-000000000001\"," +
             "\"timestamp\":\"2026-12-22T00:00:00.000Z\",\"parentId\":null,\"data\":" + data.GetRawText() + "}"
-        let result = EventEnvelopeReader().Classify(JsonElement.Parse(wire), 0)
+        let result = EventEnvelopeReader().ClassifyDurable(JsonElement.Parse(wire), 0)
         Assert.Equal(if skip { RecordClassification.Skip } else { RecordClassification.Invalid }, result.Classification)
         let _ = Assert.Throws[ArgumentException](() -> EventEnvelopeWriter(ManualTimeProvider()).Create("user.message", data))
     }

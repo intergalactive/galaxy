@@ -56,6 +56,26 @@ public class ExternalizerTests {
     }
 
     @Theory
+    @InlineData("\"type\":\"directory\",\"path\":\"dir\",\"taggedFilesEntry\":\"* dir\",\"assetId\":\"opaque\"", "assetId", "\"opaque\"")
+    @InlineData("\"type\":\"selection\",\"filePath\":\"a\",\"displayName\":\"A\",\"startLine\":\"client metadata\"", "startLine", "\"client metadata\"")
+    @InlineData("\"type\":\"extension_context\",\"extensionId\":\"ext\",\"title\":\"Extension\",\"capturedAt\":\"2026-12-23T12:00:00Z\",\"omittedReason\":{\"opaque\":true}", "omittedReason", "{\"opaque\":true}")
+    public func CurrentAttachmentsRemainReadableAfterExternalization(fields string, extra string, rawValue string) {
+        let payload = JsonElement.Parse("{\"content\":\"hi\",\"attachments\":[{$fields,\"__galaxyAttachment\":{\"attachmentShapeVersion\":1}}]}")
+        let input = EventEnvelopeWriter(TimeProvider.System).Create("user.message", payload)
+        let projected = externalizer.History(input)!!
+        let wire = JsonSerializer.SerializeToElement(projected, SessionEventsJsonContext.Default.SessionEventEnvelope)
+
+        let reader = EventEnvelopeReader()
+        Assert.Equal(EnvelopeStatus.Valid, reader.Read(wire, 0).Status)
+        let classified = reader.Classify(wire, 0)
+        Assert.Equal(RecordClassification.Keep, classified.Classification)
+        let attachment = classified.Envelope!!.Data.GetProperty("attachments")[0]
+        Assert.False(attachment.TryGetProperty("__galaxyAttachment", out _))
+        Assert.Equal(rawValue, attachment.GetProperty(extra).GetRawText())
+        Assert.Equal(RecordClassification.Invalid, reader.ClassifyDurable(wire, 0).Classification)
+    }
+
+    @Theory
     @InlineData("[{\"type\":\"shell_exit\"},{\"type\":\"text\",\"text\":\"ok\"},{\"type\":\"shell_exit\"}]", "[{\"type\":\"text\",\"text\":\"ok\"}]")
     @InlineData("[{\"type\":\"shell_exit\"}]", nil)
     @InlineData("[]", nil)

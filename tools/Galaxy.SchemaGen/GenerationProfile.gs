@@ -73,6 +73,13 @@ internal shared class GenerationProfile {
                     Error(inputs.Errors, "$path/$$ref", "reference aliases must resolve to a typed schema", "SG026")
                 }
             }
+            let publicItems = Field(node, "x-public-items")
+            if publicItems.ValueKind == JsonValueKind.String {
+                let target = references.Resolve(node, publicItems)
+                if target == nil || !visible.Contains(target.Value) || NullArm(target.Value) {
+                    Error(inputs.Errors, "$path/x-public-items", "reference must target a visible item definition", "SG026")
+                }
+            }
             if Field(node, "allOf").ValueKind == JsonValueKind.Array {
                 CheckComposition(references, node, path, inputs.Errors,
                     variants.Contains(node) && EventVariantProperties(references, node, envelope).ValueKind == JsonValueKind.Object)
@@ -552,6 +559,15 @@ internal shared class GenerationProfile {
             if key == "x-discriminator" {
                 if !choice || Text(node, key) != "type" {
                     Error(errors, here, "expected 'type' on a discriminated union")
+                }
+                continue
+            }
+            if key == "x-public-items" {
+                let segments = path.Split('/')
+                if !path.StartsWith("session-events.schema.json#/events/", StringComparison.Ordinal) ||
+                   segments.Length != 5 || segments[3] != "properties" ||
+                   Text(node, "type") != "array" || value.ValueKind != JsonValueKind.String {
+                    Error(errors, here, "expected an item schema reference on a session event payload array")
                 }
                 continue
             }

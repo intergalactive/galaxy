@@ -16,6 +16,7 @@ internal class ConversationAttachments {
         internal const MetadataMember string = "__galaxyAttachment"
         internal const ShapeVersionMember string = "attachmentShapeVersion"
         internal const CurrentShapeVersion int32 = 1
+        private let CurrentShapeToken JsonElement = JsonElement.Parse(CurrentShapeVersion.ToString(CultureInfo.InvariantCulture))
         private let Tags []string = []string{
             "tagged_files", "github_references", "github_commits", "github_releases", "github_actions_jobs",
             "github_repositories", "github_file_diffs", "github_tree_comparisons", "github_urls", "github_files",
@@ -188,7 +189,8 @@ internal class ConversationAttachments {
             let payload = ProjectionField.Member(attachment, "payload")
             let value = if payload.ValueKind == JsonValueKind.Undefined {
                 let metadata = ProjectionField.Member(attachment, MetadataMember)
-                if ProjectionField.Int(metadata, ShapeVersionMember) != CurrentShapeVersion &&
+                let version = ProjectionField.Member(metadata, ShapeVersionMember)
+                if (version.ValueKind != JsonValueKind.Number || !JsonElement.DeepEquals(version, CurrentShapeToken)) &&
                    Field(attachment, "omittedReason") == "size_exceeded" {
                     "<placeholder reason=\"size_exceeded\"/>"
                 }

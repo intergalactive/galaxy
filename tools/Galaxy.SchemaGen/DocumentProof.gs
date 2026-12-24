@@ -132,7 +132,7 @@ internal class DocumentProof {
         if changes.Length == 0 {
             return
         }
-        if persisted && ProvesHistoricalObjectAlternative(before, after) { return }
+        if persisted && ProvesHistoricalObjectAlternative(before, after, path) { return }
         if changes.Contains("x-stability", StringComparer.Ordinal) {
             let marker = Field(after, "x-stability")
             if marker.ValueKind != JsonValueKind.Undefined && !(Text(after, "x-stability") is "stable" or "experimental") {
@@ -195,7 +195,7 @@ internal class DocumentProof {
         }
     }
 
-    private func ProvesHistoricalObjectAlternative(before JsonElement, after JsonElement) bool {
+    private func ProvesHistoricalObjectAlternative(before JsonElement, after JsonElement, path string) bool {
         if !IsOpenObjectAlternatives(after) || Text(before, "type") != "object" || !Same(before, Field(after, "anyOf")[1]) ||
            before.EnumerateObject().Any(entry -> baseUses.HasReferenceInto(entry.Value)) ||
            !after.EnumerateObject().All(entry -> (entry.Name is "type" or "properties" or "required" or "additionalProperties" or "anyOf") ||
@@ -205,9 +205,20 @@ internal class DocumentProof {
         let properties = Field(after, "properties")
         let required = StringSet(Field(after, "required"))
         let originalRequired = StringSet(Field(before, "required"))
-        return IsMap(properties) && properties.EnumerateObject().All(entry -> Same(Field(Field(before, "properties"), entry.Name), entry.Value)) &&
+        let originalProperties = Field(before, "properties")
+        return IsMap(properties) && properties.EnumerateObject().All(entry ->
+            Same(Field(originalProperties, entry.Name), entry.Value) ||
+            (Field(originalProperties, entry.Name).ValueKind == JsonValueKind.Undefined && IsReservedAttachmentMetadata(path, entry))) &&
             required != nil && originalRequired?.IsSupersetOf(required) == true
     }
+
+    private func IsReservedAttachmentMetadata(path string, entry JsonProperty) bool ->
+        // The private selector is not a caller extension. The unmodified legacy arm still accepts unmarked records.
+        file == "session-events.schema.json" &&
+        (path is "/definitions/MessageAttachmentDirectoryData" or "/definitions/MessageAttachmentSelectionData" or
+                 "/definitions/MessageAttachmentExtensionContextData") &&
+        entry.NameEquals("__galaxyAttachment") && RefArm(entry.Value) &&
+        Text(entry.Value, "$$ref") == "#/definitions/CurrentMessageAttachmentMetadata"
 
     private func ProvesComposedAdditions(before JsonElement, after JsonElement) bool {
         if Text(before, "type") != "object" || Text(after, "type") != "object" ||

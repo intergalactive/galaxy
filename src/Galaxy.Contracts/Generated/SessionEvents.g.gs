@@ -524,6 +524,21 @@ public class MessageAttachmentConverter : JsonConverter[MessageAttachment] {
     }
 }
 
+public partial class PublicMessageAttachment {
+    @JsonPropertyName("__galaxyAttachment")
+    @JsonPropertyOrder(0)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop GalaxyAttachment CurrentMessageAttachmentMetadata?
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        GalaxyAttachment = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
 public partial class MessageAttachmentFileData {
     private var _v_Type string
     internal var _hasType bool
@@ -602,13 +617,18 @@ public partial class MessageAttachmentDirectoryData {
         }
     }
 
-    @JsonPropertyName("path")
+    @JsonPropertyName("__galaxyAttachment")
     @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop GalaxyAttachment CurrentMessageAttachmentMetadata?
+
+    @JsonPropertyName("path")
+    @JsonPropertyOrder(2)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Path string?
 
     @JsonPropertyName("taggedFilesEntry")
-    @JsonPropertyOrder(2)
+    @JsonPropertyOrder(3)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop TaggedFilesEntry string?
 
@@ -618,6 +638,7 @@ public partial class MessageAttachmentDirectoryData {
     public init() {
         _v_Type = "directory"
         _hasType = true
+        GalaxyAttachment = nil
         Path = nil
         TaggedFilesEntry = nil
         AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
@@ -637,8 +658,13 @@ public partial class MessageAttachmentSelectionData {
         }
     }
 
-    @JsonPropertyName("text")
+    @JsonPropertyName("__galaxyAttachment")
     @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop GalaxyAttachment CurrentMessageAttachmentMetadata?
+
+    @JsonPropertyName("text")
+    @JsonPropertyOrder(2)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Text string?
 
@@ -648,6 +674,7 @@ public partial class MessageAttachmentSelectionData {
     public init() {
         _v_Type = "selection"
         _hasType = true
+        GalaxyAttachment = nil
         Text = nil
         AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }
@@ -1225,33 +1252,38 @@ public partial class MessageAttachmentExtensionContextData {
         }
     }
 
-    @JsonPropertyName("extensionId")
+    @JsonPropertyName("__galaxyAttachment")
     @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop GalaxyAttachment CurrentMessageAttachmentMetadata?
+
+    @JsonPropertyName("extensionId")
+    @JsonPropertyOrder(2)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ExtensionId string?
 
     @JsonPropertyName("canvasId")
-    @JsonPropertyOrder(2)
+    @JsonPropertyOrder(3)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop CanvasId string?
 
     @JsonPropertyName("instanceId")
-    @JsonPropertyOrder(3)
+    @JsonPropertyOrder(4)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop InstanceId string?
 
     @JsonPropertyName("title")
-    @JsonPropertyOrder(4)
+    @JsonPropertyOrder(5)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Title string?
 
     @JsonPropertyName("capturedAt")
-    @JsonPropertyOrder(5)
+    @JsonPropertyOrder(6)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop CapturedAt string?
 
     @JsonPropertyName("payload")
-    @JsonPropertyOrder(6)
+    @JsonPropertyOrder(7)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop Payload JsonElement
 
@@ -1261,6 +1293,7 @@ public partial class MessageAttachmentExtensionContextData {
     public init() {
         _v_Type = "extension_context"
         _hasType = true
+        GalaxyAttachment = nil
         ExtensionId = nil
         CanvasId = nil
         InstanceId = nil
@@ -5289,6 +5322,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(PendingMessagesModifiedData))
 @JsonSerializable(typeof(PermissionRecoveryAttempt))
 @JsonSerializable(typeof(PermissionRecoveryRunState))
+@JsonSerializable(typeof(PublicMessageAttachment))
 @JsonSerializable(typeof(ResponsesReasoning))
 @JsonSerializable(typeof(SendAttachment))
 @JsonSerializable(typeof(SendAttachmentBlobData))

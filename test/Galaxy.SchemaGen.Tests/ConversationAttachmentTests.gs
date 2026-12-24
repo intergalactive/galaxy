@@ -46,6 +46,22 @@ public class ConversationAttachmentTests {
     }
 
     @Theory
+    @InlineData("1", true)
+    @InlineData("1.0", true)
+    @InlineData("2", false)
+    @InlineData("1.000000000000000000000000000001", false)
+    public func DurableAttachmentRequiresExactVersionEvenIfLegacyFieldsAreValid(version string, valid bool) {
+        for fields in []string{"\"type\":\"directory\",\"path\":\"dir\"",
+                              "\"type\":\"selection\",\"filePath\":\"log.txt\",\"displayName\":\"Log\"",
+                              "\"type\":\"extension_context\",\"extensionId\":\"ext\",\"title\":\"Extension\",\"capturedAt\":\"2026-12-23T12:00:00Z\""} {
+            let payload = JsonElement.Parse("{\"content\":\"prompt\",\"attachments\":[{$fields," +
+                "\"__galaxyAttachment\":{\"attachmentShapeVersion\":$version}}]}")
+            Assert.Equal(valid, SessionEventRecordValidator.ValidatePayload("user.message", payload).IsValid)
+            Assert.Equal(valid, SessionEventRecordValidator.ValidatePublicPayload("user.message", payload).IsValid)
+        }
+    }
+
+    @Theory
     @InlineData("{\"type\":\"unknown\"}")
     @InlineData("{\"type\":\"file\",\"taggedFilesEntry\":\"* a\",\"assetId\":\"asset\"}")
     public func GeneratedDtoRejectsUnsupportedAttachment(raw string) {

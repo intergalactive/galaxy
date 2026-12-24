@@ -302,6 +302,9 @@ public partial class MessageAttachmentDirectoryData {
         if Type == nil {
             return "Missing required field '" + path + "." + "type" + "'."
         }
+        if let nested0 = GalaxyAttachment {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "__galaxyAttachment", visited) { return err }
+        }
         return nil
     }
 }
@@ -315,6 +318,9 @@ public partial class MessageAttachmentExtensionContextData {
         }
         if Type == nil {
             return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if let nested0 = GalaxyAttachment {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "__galaxyAttachment", visited) { return err }
         }
         return nil
     }
@@ -483,6 +489,9 @@ public partial class MessageAttachmentSelectionData {
         }
         if Type == nil {
             return "Missing required field '" + path + "." + "type" + "'."
+        }
+        if let nested0 = GalaxyAttachment {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "__galaxyAttachment", visited) { return err }
         }
         return nil
     }
@@ -660,6 +669,17 @@ public partial class PermissionRecoveryRunState {
         }
         if !_hasTerminalOutcomeClaimed {
             return "Missing required field '" + path + "." + "terminalOutcomeClaimed" + "'."
+        }
+        return nil
+    }
+}
+
+public partial class PublicMessageAttachment {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        if let nested0 = GalaxyAttachment {
+            if let err = nested0.ValidateRequiredAssigned(path + "." + "__galaxyAttachment", visited) { return err }
         }
         return nil
     }
@@ -2224,6 +2244,15 @@ public partial class MessageAttachmentDirectoryDataBuilder {
         return this
     }
 
+    public func WithGalaxyAttachment(value CurrentMessageAttachmentMetadata?) MessageAttachmentDirectoryDataBuilder {
+        data.GalaxyAttachment = value
+        return this
+    }
+
+    public func WithGalaxyAttachment(builder CurrentMessageAttachmentMetadataBuilder?) MessageAttachmentDirectoryDataBuilder {
+        return WithGalaxyAttachment(if builder == nil { nil } else { builder.Build() })
+    }
+
     public func WithPath(value string?) MessageAttachmentDirectoryDataBuilder {
         data.Path = value
         return this
@@ -2261,6 +2290,15 @@ public partial class MessageAttachmentExtensionContextDataBuilder {
         data.Type = value
         hasType = true
         return this
+    }
+
+    public func WithGalaxyAttachment(value CurrentMessageAttachmentMetadata?) MessageAttachmentExtensionContextDataBuilder {
+        data.GalaxyAttachment = value
+        return this
+    }
+
+    public func WithGalaxyAttachment(builder CurrentMessageAttachmentMetadataBuilder?) MessageAttachmentExtensionContextDataBuilder {
+        return WithGalaxyAttachment(if builder == nil { nil } else { builder.Build() })
     }
 
     public func WithExtensionId(value string?) MessageAttachmentExtensionContextDataBuilder {
@@ -2901,6 +2939,15 @@ public partial class MessageAttachmentSelectionDataBuilder {
         return this
     }
 
+    public func WithGalaxyAttachment(value CurrentMessageAttachmentMetadata?) MessageAttachmentSelectionDataBuilder {
+        data.GalaxyAttachment = value
+        return this
+    }
+
+    public func WithGalaxyAttachment(builder CurrentMessageAttachmentMetadataBuilder?) MessageAttachmentSelectionDataBuilder {
+        return WithGalaxyAttachment(if builder == nil { nil } else { builder.Build() })
+    }
+
     public func WithText(value string?) MessageAttachmentSelectionDataBuilder {
         data.Text = value
         return this
@@ -3371,6 +3418,29 @@ public partial class PermissionRecoveryRunStateBuilder {
         }
         let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.PermissionRecoveryRunState)
         return ContractWire.Read(raw, SessionEventsJsonContext.Default.PermissionRecoveryRunState)
+    }
+}
+
+public partial class PublicMessageAttachmentBuilder {
+    private let data PublicMessageAttachment = PublicMessageAttachment()
+
+    public init() { }
+
+    public func WithGalaxyAttachment(value CurrentMessageAttachmentMetadata?) PublicMessageAttachmentBuilder {
+        data.GalaxyAttachment = value
+        return this
+    }
+
+    public func WithGalaxyAttachment(builder CurrentMessageAttachmentMetadataBuilder?) PublicMessageAttachmentBuilder {
+        return WithGalaxyAttachment(if builder == nil { nil } else { builder.Build() })
+    }
+
+    public func Build() PublicMessageAttachment {
+        if let missing = data.ValidateRequiredAssigned("PublicMessageAttachment", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException(missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.PublicMessageAttachment)
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.PublicMessageAttachment)
     }
 }
 

@@ -130,6 +130,35 @@ internal class AnthropicResponse {
             return true
         }
 
+        internal func RemapReplayToolIds(envelope ReasoningEnvelope, original IReadOnlyList[ToolCall],
+                                        mapped IReadOnlyList[ToolCall]) ReasoningEnvelope {
+            let ids = Dictionary[string, Queue[string]](StringComparer.Ordinal)
+            for var i = 0; i < original.Count; i++ {
+                let id = original[i].Id
+                if !ids.TryGetValue(id, out var queue) {
+                    queue = Queue[string]()
+                    ids.Add(id, queue)
+                }
+                queue.Enqueue(mapped[i].Id)
+            }
+            let blocks = envelope.OrderedBlocks!!
+            let ordered = List[JsonElement](blocks.Count)
+            for block in blocks {
+                if StringValue(block, "type") == "tool_use" && StringValue(block, "id") is string id &&
+                   ids.TryGetValue(id, out let queue) && queue.TryDequeue(out let mappedId) && id != mappedId {
+                    ordered.Add(Render(writer -> {
+                        writer.WriteStartObject()
+                        for property in block.EnumerateObject() {
+                            if property.NameEquals("id") { writer.WriteString("id", mappedId) }
+                            else { WriteProperty(writer, property.Name, property.Value) }
+                        }
+                        writer.WriteEndObject()
+                    }))
+                } else { ordered.Add(block) }
+            }
+            return envelope with { OrderedBlocks = ordered.AsReadOnly() }
+        }
+
         internal func NormalizeUsage(message JsonElement) (JsonElement?, ProviderReportedUsage) {
             if Property(message, "usage") is not JsonElement usage { return (nil, ProviderReportedUsage()) }
             let input = Count(usage, "input_tokens")

@@ -176,6 +176,29 @@ public class AnthropicStreamTests {
     }
 
     @Fact
+    public func ReplaysRemappedToolIdsWithoutChangingSignedBlocks() {
+        let (_, first) = Read("interruption", ProgressPolicy())
+        let assistant = first.Completion.Choices[0].Message
+        let history = []CanonicalMessage{assistant, Assert.Single(first.ToolFailures), assistant, Assert.Single(first.ToolFailures)}
+        let mapped = ToolCallIds.Remap(history, ClientKind.Anthropic)
+        let original = assistant.ReasoningBlocks!!.OrderedBlocks!!
+        Assert.Equal("call_read", mapped[0].ToolCalls!![0].Id)
+        Assert.Equal("call_read", mapped[1].ToolCallId)
+        let newId = Assert.Single(mapped[2].ToolCalls!!).Id
+        Assert.NotEqual("call_read", newId)
+        Assert.Equal(newId, mapped[3].ToolCallId)
+        let replay = Render(writer -> {
+            writer.WriteStartObject()
+            Assert.True(AnthropicResponse.TryWriteReplayContent(writer, mapped[2]))
+            writer.WriteEndObject()
+        }).GetProperty("content")
+        Assert.Equal(newId, replay[0].GetProperty("id").GetString())
+        Assert.Equal(original[0].GetProperty("input").GetRawText(), replay[0].GetProperty("input").GetRawText())
+        Assert.Equal(original[1].GetRawText(), replay[1].GetRawText())
+        Assert.Equal("call_read", original[0].GetProperty("id").GetString())
+    }
+
+    @Fact
     public func JoinsTextSurrogatesAcrossDeltas() {
         let reducer = AnthropicStreamReducer("stream")
         let _ = Start(reducer)
@@ -187,6 +210,37 @@ public class AnthropicStreamTests {
         let _ = Event(reducer, "content_block_stop", "{\"index\":0}")
         let _ = Event(reducer, "message_stop", "{}")
         Assert.Equal("😀", Assert.IsType[TextContent](reducer.Finish().Completion.Choices[0].Message.Content).Value)
+    }
+
+    @Theory
+    @InlineData("tool_use")
+    @InlineData("server_tool_use")
+    public func JoinsToolInputSurrogatesAcrossDeltas(kind string) {
+        let reducer = AnthropicStreamReducer("stream")
+        let _ = Start(reducer)
+        let _ = Event(reducer, "content_block_start", "{\"index\":0,\"content_block\":{\"type\":\"" + kind +
+            "\",\"id\":\"t\",\"name\":\"read\",\"input\":{}}}")
+        let high = Event(reducer, "content_block_delta",
+            "{\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"\\uD83D\"}}")
+        let low = Event(reducer, "content_block_delta",
+            "{\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\uDE00\\\"}\"}}")
+        let _ = Event(reducer, "content_block_stop", "{\"index\":0}")
+        let _ = Event(reducer, "message_stop", "{}")
+        let result = reducer.Finish()
+        Assert.Empty(result.ToolFailures)
+        Assert.Null(result.Completion.Choices[0].Message.Content)
+        Assert.Equal("😀", result.WireResponse.GetProperty("content")[0].GetProperty("input").GetProperty("path").GetString())
+        if kind == "tool_use" {
+            let prefix = Assert.Single(Assert.Single(high).ToolCallDeltas).InputDelta
+            let rest = Assert.Single(Assert.Single(low).ToolCallDeltas).InputDelta
+            Assert.Equal("{\"path\":\"😀\"}", prefix + rest)
+            let input = Assert.IsType[FunctionInput](Assert.Single(result.RunnableTools).Input)
+            Assert.Equal("😀", JsonElement.Parse(input.Arguments).GetProperty("path").GetString())
+        } else {
+            Assert.Empty(high)
+            Assert.Empty(low)
+            Assert.Empty(result.RunnableTools)
+        }
     }
 
     @Fact

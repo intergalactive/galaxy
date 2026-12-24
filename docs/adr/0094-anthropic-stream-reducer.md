@@ -29,10 +29,12 @@ even when the user should not see the thinking text.
   sentinel. Keep the sentinel in native ordered content but omit it from
   display and the derived reasoning text. Assemble thinking and signatures
   from raw JSON fragments and decode thinking separately for display.
-  Decode both text and thinking deltas as UTF-16 code units so the chunk
-  builder can join surrogate pairs across deltas.
+  Decode text, thinking, and client and server tool-input deltas as UTF-16
+  code units so surrogate pairs can span provider fragments.
   Preserve signed bytes during history and request serialization, and
-  retain ordinary tool placement in the ordered content.
+  retain ordinary tool placement in the ordered content. When history tool
+  IDs are remapped, update the matching native client tool blocks so those
+  calls still match their results on replay.
 - Derive the canonical cache creation lifetime (`5m`, `1h`, or `mixed`) from
   positive counts in `usage.cache_creation`. Assume `5m` only when the
   breakdown is absent and the aggregate cache creation count is positive.

@@ -137,9 +137,8 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
                 block.Changed = true
             }
             case "input_json_delta" when block.Kind is ("tool_use" or "server_tool_use") {
-                let part = delta.GetProperty("partial_json").GetString()!!
+                let part = block.AppendInput(delta.GetProperty("partial_json"))
                 block.HasInputDelta = true
-                let _ = block.Input.Append(part)
                 if let call = block.Tool {
                     return []StreamingChunk{chunks.Build(true, toolCallDeltas: []ToolCallDelta{
                         ToolCallDelta(call.Id, part, call.Input.Name, StreamToolType.Function)
@@ -244,13 +243,15 @@ internal sealed class AnthropicStreamBlock(raw JsonElement) {
         return json
     }
 
-    internal func AppendText(fragment JsonElement) string -> AppendDecodedString(RawString(fragment))
+    internal func AppendText(fragment JsonElement) string -> AppendDecodedString(Text, RawString(fragment))
 
-    internal func AppendThinking(fragment JsonElement) string -> AppendDecodedString(AppendRawString(RawThinking, fragment))
+    internal func AppendThinking(fragment JsonElement) string -> AppendDecodedString(Text, AppendRawString(RawThinking, fragment))
 
-    private func AppendDecodedString(json string) string {
+    internal func AppendInput(fragment JsonElement) string -> AppendDecodedString(Input, RawString(fragment))
+
+    private func AppendDecodedString(target StringBuilder, json string) string {
         let decoded = StringBuilder()
-        // Decode UTF-16 code units independently; the chunk builder joins split surrogate pairs.
+        // Decode code units independently so surrogate pairs can span provider fragments.
         for var i = 1; i < json.Length - 1; i++ {
             if json[i] != '\\' {
                 let _ = decoded.Append(json[i])
@@ -272,8 +273,8 @@ internal sealed class AnthropicStreamBlock(raw JsonElement) {
             }
             let _ = decoded.Append(ch)
         }
-        let text = decoded.ToString()
-        let _ = Text.Append(text)
-        return text
+        let part = decoded.ToString()
+        let _ = target.Append(part)
+        return part
     }
 }

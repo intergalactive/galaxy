@@ -1,6 +1,7 @@
 package Galaxy.Base.Redaction
 
 import Galaxy.Base.Configuration
+import Galaxy.Shared
 import System
 import System.Collections.Generic
 import System.Globalization
@@ -80,6 +81,10 @@ internal class JsonRedactor {
         let rejectStructuralMatches = preserveStructure && depth == 0
         switch element.ValueKind {
             case JsonValueKind.Object {
+                if rejectStructuralMatches && HasOpaqueName(element) {
+                    WriteOpaqueObject(writer, element, depth, budget)
+                    return
+                }
                 writer.WriteStartObject()
                 for field in element.EnumerateObject() {
                     if rejectStructuralMatches {
@@ -145,6 +150,45 @@ internal class JsonRedactor {
             }
             default { element.WriteTo(writer) }
         }
+    }
+
+    private func ReadName(field JsonProperty) string? {
+        try { return field.Name }
+        catch (InvalidOperationException) { return nil }
+    }
+
+    private func HasOpaqueName(element JsonElement) bool {
+        for field in element.EnumerateObject() {
+            if ReadName(field) == nil { return true }
+        }
+        return false
+    }
+
+    private func WriteOpaqueObject(writer Utf8JsonWriter, element JsonElement, depth int32, budget MatchBudget?) {
+        // The writer cannot write an opaque name separately. Rebuild the object
+        // from checked names and recursively redacted values, never raw values.
+        let output = StringBuilder("{")
+        for field in element.EnumerateObject() {
+            let name = ReadName(field)
+            var body string
+            if name == nil {
+                var reader = Utf8JsonReader(Encoding.UTF8.GetBytes("{" + field.ToString() + "}"))
+                let _ = reader.Read()
+                let _ = reader.Read()
+                body = Encoding.UTF8.GetString(reader.ValueSpan)
+                let decoded = JsonStringCodeUnits.Read(JsonElement.Parse("\"" + body + "\""))!!
+                RequireSafeStructuralText(decoded)
+            } else {
+                RequireSafeStructuralText(name)
+                body = JsonEncodedText.Encode(name).ToString()
+            }
+            RequireSafeStructuralText(body)
+            if output.Length > 1 { let _ = output.Append(',') }
+            let _ = output.Append('"').Append(body).Append("\":").Append(
+                Encode(field.Value, depth, budget, name != nil && logFields && ProxyLogRedaction.IsProxyField(name)))
+        }
+        let _ = output.Append('}')
+        writer.WriteRawValue(output.ToString(), skipInputValidation: true)
     }
 
     private func RequireSafeStructuralText(text string) {

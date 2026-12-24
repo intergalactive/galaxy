@@ -191,15 +191,18 @@ internal sealed class PendingRequestStore : IDisposable {
         return removed.Count
     }
 
-    public func Dispose() {
+    internal func SealForClose() Action {
         let removed = List[Entry]()
         lock gate {
-            if disposed { return }
-            disposed = true
-            for state in kinds.Values { RemoveMatchingLocked(state, _ -> true, removed) }
+            if !disposed {
+                disposed = true
+                for state in kinds.Values { RemoveMatchingLocked(state, _ -> true, removed) }
+            }
         }
-        let _ = CompleteCancelled(removed, "Session closed")
+        return () -> { let _ = CompleteCancelled(removed, "Session closed") }
     }
+
+    public func Dispose() { SealForClose().Invoke() }
 }
 
 internal shared class ExternalToolPendingRequest {

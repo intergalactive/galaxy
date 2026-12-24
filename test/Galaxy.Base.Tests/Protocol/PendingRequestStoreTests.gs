@@ -1,6 +1,7 @@
 package Galaxy.Base.Tests.Protocol
 
 import Galaxy.Base.Configuration
+import Galaxy.Base.Redaction
 import Galaxy.Base.Time
 import Galaxy.Contracts
 import Galaxy.Runtime.Core
@@ -21,6 +22,20 @@ public class PendingRequestStoreTests {
 
     private class ImmediateScheduler : TaskScheduler {
         protected override func QueueTask(task Task) { let _ = TryExecuteTask(task) }
+        protected override func TryExecuteTaskInline(task Task, taskWasPreviouslyQueued bool) bool -> false
+        protected override func GetScheduledTasks() IEnumerable[Task] -> Array.Empty[Task]()
+    }
+
+    private class BlockingScheduler : TaskScheduler {
+        internal let Entered TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let Release TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        protected override func QueueTask(task Task) {
+            Entered.SetResult()
+            Release.Task.WaitAsync(TestLiveness.Watchdog).GetAwaiter().GetResult()
+            let _ = TryExecuteTask(task)
+        }
+
         protected override func TryExecuteTaskInline(task Task, taskWasPreviouslyQueued bool) bool -> false
         protected override func GetScheduledTasks() IEnumerable[Task] -> Array.Empty[Task]()
     }
@@ -123,6 +138,33 @@ public class PendingRequestStoreTests {
     }
 
     @Fact
+    public async func RequestEventRedactsOpaqueMemberValuesBeforeLiveProjection() Task {
+        let process = ProcessScope(HostScopeFixture.CreateRegistry())
+        using let secret = process.Redaction.Register("pending-value-canary")
+        await using let engine = process.OpenEngine(LaunchConfiguration())
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        let route = session.Route!!
+        let raw = "{\"\\uD800\":{\"value\":\"pending-value-canary\"},\"__galaxyPrivate\\uD800\":true}"
+        let plan = route.PendingRequests.Store.Open(External, "tool-call", JsonElement.Parse(raw)).Plan
+
+        let record = await route.Events.EmitAsync(session.PublicId, EventEmission(plan.Event.Type, plan.Event.Data),
+            CancellationToken.None).WaitAsync(TestLiveness.Watchdog)
+        let projected = Assert.IsType[SessionEventEnvelope](route.Events.ExternalizeLive(record))
+        Assert.Equal("external_tool.requested", projected.Type)
+        Assert.Contains("\"\\uD800\":{\"value\":\"" + RedactionFilter.Marker + "\"}", projected.Data.GetRawText())
+        Assert.DoesNotContain("pending-value-canary", projected.Data.GetRawText())
+        Assert.DoesNotContain("__galaxy", projected.Data.GetRawText())
+
+        using let nameSecret = process.Redaction.Register("pending-name-canary")
+        let bad = route.PendingRequests.Store.Open(External, "tool-call",
+            JsonElement.Parse("{\"\\uD800\\u0070ending-name-canary\":0}")).Plan
+        await Assert.ThrowsAsync[EventEmissionException](async () -> {
+            let _ = await route.Events.EmitAsync(session.PublicId, EventEmission(bad.Event.Type, bad.Event.Data),
+                CancellationToken.None)
+        })
+    }
+
+    @Fact
     public async func ExplicitNullSettlesButMissingResultDoesNot() Task {
         using let store = PendingRequestStore()
         let request = store.Open(External, "tool-call", payload)
@@ -219,6 +261,39 @@ public class PendingRequestStoreTests {
             cleanup.TrySetResult()
             session.Dispose()
         }
+    }
+
+    @Fact
+    public async func CloseBudgetStartsWhilePendingWaiterDispatcherIsBlocked() Task {
+        let clock = ManualTimeProvider()
+        let process = ProcessScope(HostScopeFixture.CreateRegistry())
+        await using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
+        let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        let route = session.Route!!
+        let store = route.PendingRequests.Store
+        let request = store.Open(External, "tool-call", payload)
+        let scheduler = BlockingScheduler()
+        let resumed = request.Response.ContinueWith[int32](
+            _ -> 1, CancellationToken.None,
+            TaskContinuationOptions.None, scheduler)
+        let budget = TimeSpan.FromSeconds(30)
+        let starting = TestLiveness.RunDedicated[Task](() -> session.DisposeAsync(budget, clock).AsTask())
+        try {
+            await scheduler.Entered.Task.WaitAsync(TestLiveness.Watchdog)
+            let closing = await starting.WaitAsync(TestLiveness.Watchdog)
+            Assert.Empty(store.ListPending(External))
+            Assert.Throws[ObjectDisposedException](() -> { let _ = store.Open(External, "late", payload) })
+            Assert.False(session.CloseCompletion.IsCompleted)
+            clock.Advance(budget + TimeSpan.FromTicks(1))
+            await Assert.ThrowsAsync[TimeoutException](() -> closing.WaitAsync(TestLiveness.Watchdog))
+            Assert.True(engine.Routes.IsRegistered(route.Key))
+        } finally {
+            scheduler.Release.TrySetResult()
+        }
+        let _ = await resumed.WaitAsync(TestLiveness.Watchdog)
+        Assert.Equal("Session closed", (await request.Response.WaitAsync(TestLiveness.Watchdog)).CancellationReason)
+        await session.CloseCompletion.WaitAsync(TestLiveness.Watchdog)
+        Assert.False(engine.Routes.IsRegistered(route.Key))
     }
 
     @Fact

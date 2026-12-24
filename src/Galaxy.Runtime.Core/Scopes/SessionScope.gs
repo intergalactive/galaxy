@@ -286,7 +286,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
 
     private func StartClose() {
         let _ = registration.Unregister()
-        PendingRequests.Dispose()
+        let notifyWaiters = PendingRequests.SealForClose()
         TurnCancellation.Dispose()
         let completion = Tasks.RequestDisposal()
         try {
@@ -294,11 +294,12 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         } finally {
             using let independent = LockOwnerScope.ResetForIndependentWork()
             // A synchronous rollback may be blocking the caller's synchronization context.
-            drained.SetResult(Task.Run(() -> FinishCloseAsync(Route, completion)))
+            drained.SetResult(Task.Run(() -> FinishCloseAsync(Route, completion, notifyWaiters)))
         }
     }
 
-    private async func FinishCloseAsync(route LiveSession?, completion Task) Task {
+    private async func FinishCloseAsync(route LiveSession?, completion Task, notifyWaiters Action) Task {
+        notifyWaiters()
         let _ = WorkerJoinReachedForTest?.TrySetResult()
         await completion.ConfigureAwait(false)
         if route == nil {

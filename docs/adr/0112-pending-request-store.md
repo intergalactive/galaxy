@@ -26,6 +26,7 @@ even when answers race with abort or responder loss.
   when a member name cannot be decoded. Store-generated IDs take precedence.
   Live projection preserves those raw members and strips only top-level fields
   whose names start with `__galaxy`, even when the suffix cannot be decoded.
+  Event redaction checks opaque names and redacts their values before projection.
 - Validation and answer normalization run outside the store lock. Removal
   under the lock decides settlement. Answers, cancellation, and drain notify
   waiters only after releasing the lock and removing all matching entries.
@@ -38,7 +39,8 @@ even when answers race with abort or responder loss.
 - No request timer is started. Explicit responder and connection loss cancel
   only matching requests, including broadcast tools that depend on the owning
   connection. Abort drains the selected kind with `Session aborted`; session
-  close drains the entire store before it waits for owned tasks. The descendant
+  close seals and detaches the store, then the tracked teardown notifies its
+  waiters before joining owned tasks. The descendant
   cancellation hook takes an owner session ID from the caller without resolving
   the session tree itself.
 - A retry or re-request after resume is a new open, even for the same tool

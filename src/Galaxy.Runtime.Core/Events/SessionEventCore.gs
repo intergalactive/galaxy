@@ -284,8 +284,10 @@ internal class SessionEventCore : IDisposable {
                 if FindSkillBody(id, nextOrdinal) == nil {
                     if let alias = FindSkillAlias(id, nextOrdinal) {
                         if Externalizer.SkillContentLength(envelope.Data) == alias.OriginalLength {
-                            envelope.Data = Externalizer.WithSkillReference(envelope.Data, SkillContentId(alias.Content),
+                            let rebound = Externalizer.WithSkillReference(envelope.Data, SkillContentId(alias.Content),
                                 alias.Content.Length)
+                            // The inserted ID passes the same redaction as admitted payloads; a redacted ID fails closed.
+                            envelope.Data = if let filter = redaction { filter.RedactJsonValues(rebound) } else { rebound }
                         }
                     }
                 }

@@ -1,5 +1,6 @@
 package Galaxy.Base.Tests
 
+import Galaxy.Base
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
 import Galaxy.Base.IO
@@ -12,6 +13,7 @@ import Galaxy.Testing.Common
 import System
 import System.Collections.Concurrent
 import System.Collections.Generic
+import System.Diagnostics
 import System.IO
 import System.Linq
 import System.Net.Http
@@ -214,7 +216,9 @@ public class EmbeddedHostStartTests {
             ("S01-062", []string{dataArg, "--offline-allow-host=example.org", "--log-level=loud"}, "invalid --offline-allow-host 'example.org'; it needs --offline and a host name or IP literal with an optional port"),
             ("S01-062", []string{dataArg, "--offline", "--offline-allow-host=[::1]:65536", "--log-level=loud"}, "invalid --offline-allow-host '[::1]:65536'; it needs --offline and a host name or IP literal with an optional port"),
             ("S01-074", []string{dataArg, "--log-level=loud", "--log-dir=relative"}, "invalid --log-level 'loud'; expected none, error, warn, info, debug or trace"),
-            ("S01-075", []string{dataArg, "--log-dir=relative"}, "--log-dir requires an absolute path")
+            ("S01-075", []string{dataArg, "--log-dir=relative"}, "--log-dir requires an absolute path"),
+            ("S01-076", []string{dataArg, "--containment-helper", "relative"}, "--containment-helper requires an absolute path"),
+            ("S01-076", []string{dataArg, "--containment-helper="}, "--containment-helper requires an absolute path")
         }
         let before = TreeDigest(data)
         let process = NewProcess()
@@ -225,6 +229,99 @@ public class EmbeddedHostStartTests {
             Assert.True(errors.ToString() == prefix + expected + Environment.NewLine, "Unexpected $id: $errors")
             Assert.Equal(before, TreeDigest(data))
             Assert.False(Directory.Exists(missing))
+        }
+    }
+
+    @Theory
+    @InlineData("missing")
+    @InlineData("missing-default")
+    @InlineData("non-executable")
+    @InlineData("mismatch")
+    @InlineData("host")
+    public async func UnusableContainmentHelperFailsStartWithoutFallback(which string) Task {
+        using let temp = TestTempDirectory("embedded-helper-fail")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let path = switch which {
+            case "host": Environment.ProcessPath!!
+            case "mismatch": Path.Combine(AppContext.BaseDirectory, ExeName("ContainmentFixture"))
+            default: temp.ChildPath(ContainmentHelper.FileName)
+        }
+        if which == "non-executable" { File.WriteAllText(path, "not an executable") }
+        let reason = switch which {
+            case "missing" or "missing-default": "not found"
+            case "mismatch": "version 0.0.0-mismatched-fixture does not match runtime ${BuildIdentity.Version}"
+            default: "not executable"
+        }
+        let before = TreeDigest(data)
+        using let errors = StringWriter()
+        let process = NewProcess()
+        let args = if which == "missing-default" { []string{"--data-dir=$data"} }
+                   else { []string{"--data-dir=$data", "--containment-helper", path} }
+        let module = if which == "missing-default" { temp.ChildPath("Galaxy.Runtime.dll") } else { nil }
+        Assert.Equal(0U, await Start(process, args, errors, runtimeModulePath: module))
+        let escaped = LaunchDiagnostic.Escape(path)
+        let failure = InterfaceStrings.Format("S01-077", []StringSlot{StringSlot("path", escaped), StringSlot("reason", reason)})
+        Assert.Equal("process containment helper '$escaped' cannot be used: $reason", failure)
+        Assert.Equal("Failed to configure standalone runtime: " + failure + Environment.NewLine, errors.ToString())
+        Assert.Equal(before, TreeDigest(data))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func EmbeddedShutdownTerminatesAllTreesUsingDiscoveredOrOverriddenHelper(useOverride bool) Task {
+        using let temp = TestTempDirectory("embedded-helper")
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(40))
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let nativeDir = temp.ChildPath("runtimes/rid/native")
+        let module = Path.Combine(nativeDir, "Galaxy.Runtime.dll")
+        let helper = CopyRuntime(if useOverride { temp.ChildPath("custom helper") } else { nativeDir })
+        let args = if useOverride { []string{"--data-dir=$data", "--containment-helper", helper} } else { []string{"--data-dir=$data"} }
+        let process = NewProcess()
+        using let errors = StringWriter()
+        let server = await Start(process, args, errors, runtimeModulePath: module)
+        Assert.True(server != 0U, errors.ToString())
+        var shuttingDown = false
+        try {
+            let target = process.FindServer(server)!!.Execution.Bind(ExecutionPlacement.Host)
+            let request = ExecutionSpawn(FixtureArguments("tree", "inherit"), data, FixtureEnvironment())
+            let first = await target.SpawnAsync(request, watchdog.Token)
+            using let firstOut = StreamReader(first.StandardOutput)
+            using let firstRoot = Process.GetProcessById(int32.Parse((await firstOut.ReadLineAsync(watchdog.Token))!!))
+            using let firstLeaf = Process.GetProcessById(int32.Parse((await firstOut.ReadLineAsync(watchdog.Token))!!))
+            let second = await target.SpawnAsync(request, watchdog.Token)
+            using let secondOut = StreamReader(second.StandardOutput)
+            using let secondRoot = Process.GetProcessById(int32.Parse((await secondOut.ReadLineAsync(watchdog.Token))!!))
+            using let secondLeaf = Process.GetProcessById(int32.Parse((await secondOut.ReadLineAsync(watchdog.Token))!!))
+            let members = []Process{firstRoot, firstLeaf, secondRoot, secondLeaf}
+            for member in members { Assert.False(member.HasExited) }
+            shuttingDown = true
+            Assert.True(await process.HostShutdownAsync(server).WaitAsync(watchdog.Token))
+            for member in members { await member.WaitForExitAsync(watchdog.Token) }
+        } finally {
+            if !shuttingDown { Assert.True(await process.HostShutdownAsync(server).WaitAsync(watchdog.Token)) }
+        }
+    }
+
+    @Fact
+    public async func ContainedSpawnDoesNotRunCommandWhenVerifiedHelperDisappears() Task {
+        using let temp = TestTempDirectory("embedded-helper-removed")
+        let helper = CopyRuntime(temp.ChildPath("helper"))
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let marker = temp.ChildPath("launched")
+        let process = NewProcess()
+        using let errors = StringWriter()
+        let server = await Start(process, []string{"--data-dir=$data", "--containment-helper=$helper"}, errors)
+        Assert.True(server != 0U, errors.ToString())
+        try {
+            File.Delete(helper)
+            using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+            let target = process.FindServer(server)!!.Execution.Bind(ExecutionPlacement.Host)
+            let request = ExecutionSpawn(FixtureArguments("mark-launch", marker), data, FixtureEnvironment())
+            let _ = await Assert.ThrowsAsync[IOException](() -> target.SpawnAsync(request, watchdog.Token))
+            Assert.False(File.Exists(marker))
+        } finally {
+            Assert.True(await process.HostShutdownAsync(server).WaitAsync(limit))
         }
     }
 
@@ -789,14 +886,35 @@ public class EmbeddedHostStartTests {
     }
 
     private func Start(process ProcessScope, args []string, errors TextWriter, env ReadOnlyMemory[uint8]? = nil,
-                       options uint32 = 0U, knobs EnvironmentKnobRegistry? = nil) Task[uint32] ->
-        StartBytes(process, Encode(args), env, options, errors, knobs)
+                       options uint32 = 0U, knobs EnvironmentKnobRegistry? = nil, runtimeModulePath string? = nil) Task[uint32] ->
+        StartBytes(process, Encode(args), env, options, errors, knobs, runtimeModulePath)
 
     private func StartBytes(process ProcessScope, argv ReadOnlyMemory[uint8]?, env ReadOnlyMemory[uint8]?, options uint32,
-                            errors TextWriter, knobs EnvironmentKnobRegistry? = nil) Task[uint32] {
+                            errors TextWriter, knobs EnvironmentKnobRegistry? = nil, runtimeModulePath string? = nil) Task[uint32] {
         let registry = knobs ?? EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
         return TestLiveness.RunDedicated(() -> EmbeddedHostStart.Start(process, argv, env, options, errors,
-            registry, TimeProvider.System)).WaitAsync(limit)
+            registry, TimeProvider.System, runtimeModulePath: runtimeModulePath)).WaitAsync(limit)
+    }
+
+    private func ExeName(name string) string -> if OperatingSystem.IsWindows() { name + ".exe" } else { name }
+
+    private func FixtureArguments(command string, argument string) []string ->
+        []string{ExecutionTests.Dotnet(), Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll"), command, argument}
+
+    private func FixtureEnvironment() []KeyValuePair[string, string] ->
+        if OperatingSystem.IsWindows() {
+            []KeyValuePair[string, string]{KeyValuePair[string, string]("SystemRoot", Path.GetDirectoryName(Environment.SystemDirectory)!!)}
+        } else { Array.Empty[KeyValuePair[string, string]]() }
+
+    private func CopyRuntime(destination string) string {
+        let _ = Directory.CreateDirectory(destination)
+        let source = AppContext.BaseDirectory
+        for file in Directory.EnumerateFiles(source) {
+            File.Copy(file, Path.Combine(destination, Path.GetFileName(file)))
+        }
+        let helper = Path.Combine(destination, ContainmentHelper.FileName)
+        if !OperatingSystem.IsWindows() { File.SetUnixFileMode(helper, File.GetUnixFileMode(Path.Combine(source, ContainmentHelper.FileName))) }
+        return helper
     }
 
     private func NewProcess() ProcessScope -> ProcessScope(FeatureRegistrationCatalog.CreateRegistry())

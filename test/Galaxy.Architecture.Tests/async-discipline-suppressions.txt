@@ -1,5 +1,6 @@
 # Conservative async-discipline false positives only, reviewed like code.
 # Copy the emitted suppression key (inside "[suppression key: ...]"), followed by " | " and the justification.
+DiscardedTask|Galaxy.Runtime.Core|Galaxy.Runtime.Core.ContainmentHelper|ProbeVersion[00;required=1](String):String|body:IL_00D8:1 | The dedicated host-start worker synchronously observes the version probe before disposing the helper process.
 DiscardedTask|Galaxy.Runtime.Core|Galaxy.Runtime.Core.SessionTurnCancellation|AbortAsync[20;required=1](Boolean):[System.Runtime@11.0.0.0;culture=;key=B03F5F7F11D50A3A]System.Threading.Tasks.Task|body:IL_003E:1 | The run signal is returned or joined with the lifecycle signal.
 DiscardedTask|Galaxy.Runtime.Core|Galaxy.Runtime.Core.SessionTurnCancellation|AbortAsync[20;required=1](Boolean):[System.Runtime@11.0.0.0;culture=;key=B03F5F7F11D50A3A]System.Threading.Tasks.Task|body:IL_004E:1 | The setup signal is returned or joined with the lifecycle signal.
 DiscardedTask|Galaxy.Runtime.Core|Galaxy.Runtime.Core.SessionTurnCancellation|AbortAsync[20;required=1](Boolean):[System.Runtime@11.0.0.0;culture=;key=B03F5F7F11D50A3A]System.Threading.Tasks.Task|body:IL_0069:1 | The lifecycle signal is owned by the returned join.

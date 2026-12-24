@@ -1,5 +1,12 @@
 # Configure a .NET SDK connection
 
+Applications that supply an in-process host bridge can use
+`InProcessConnectionOptions.EncodeHostArguments` to encode the UTF-8 argument
+array for host start. Set `ContainmentHelperPath` to override the packaged
+helper with an absolute path. Leave it unset to use `galaxy-runtime` beside
+the runtime library. The helper must report the same runtime version.
+This option does not apply to `GalaxyClient`'s stdio, TCP, or URI transports.
+
 `GalaxyClient` construction validates configuration only; it does not start
 a runtime, open a connection, or read the filesystem or environment. The
 application creates a private, absolute data directory before starting an

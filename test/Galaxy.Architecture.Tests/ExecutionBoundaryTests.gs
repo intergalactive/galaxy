@@ -111,6 +111,7 @@ public class ExecutionBoundaryTests {
             case "Galaxy.Base.Processes.UnixSpawnNative": name is "Spawn" or "MacSpawn" or "LinuxSpawn"
             case "Galaxy.Base.Processes.WindowsContainment": name is "StartHost" or "SuperviseAsync"
             case "Galaxy.Base.Processes.WindowsNative": name is "CreateProcess" or "OpenFile"
+            case "Galaxy.Runtime.Core.ContainmentHelper": name == "Resolve"
             case "Galaxy.Runtime.Core.IExecutionTarget" or "Galaxy.Runtime.Core.LocalExecutionTarget": name is "SpawnAsync" or "Files"
             case "Galaxy.Runtime.Core.LocalWorkspaceFiles": true
             case "Galaxy.Base.IO.UnixAtomicFile": name is "OpenWorkspaceFile" or "RenameWorkspaceEntry"
@@ -144,6 +145,9 @@ public class ExecutionBoundaryTests {
 
     private func Allowed(assembly string, owner string, method string, call CallTarget) bool {
         if assembly == "Galaxy.Runtime.Core" {
+            if call.DeclaringType == "Galaxy.Runtime.Core.ContainmentHelper" && call.MethodName == "Resolve" {
+                return owner == "Galaxy.Runtime.Core.EmbeddedHostStart"
+            }
             if call.DeclaringType == "Galaxy.Runtime.Core.LocalWorkspaceFiles" {
                 return owner == call.DeclaringType ||
                     (owner == "Galaxy.Runtime.Core.LocalExecutionTarget" &&
@@ -160,6 +164,11 @@ public class ExecutionBoundaryTests {
             }
             if call.DeclaringType == "Galaxy.Base.IO.ProcessLogFiles" {
                 return owner is "Galaxy.Runtime.Core.ProcessLogging" or "Galaxy.Runtime.Core.ProcessFileLogSink"
+            }
+            if owner == "Galaxy.Runtime.Core.ContainmentHelper" {
+                return (method == "Resolve" && call.DeclaringType == "System.IO.File" &&
+                        (call.MethodName is "GetAttributes" or "ResolveLinkTarget")) ||
+                    (method == "ProbeVersion" && call.DeclaringType == "System.Diagnostics.Process" && call.MethodName == "Start")
             }
             return (owner == "Galaxy.Runtime.Core.LocalWorkspaceFiles" && call.DeclaringType.StartsWith("System.IO.")) ||
                 (owner == "Galaxy.Runtime.Core.LocalExecutionTarget" && method == "SpawnAsync" &&

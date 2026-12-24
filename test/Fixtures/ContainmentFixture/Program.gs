@@ -16,6 +16,10 @@ import System.Threading.Tasks
 
 async func Main(args []string) Task[int32] {
     if args.Length == 2 && args[0] == ProcessContainment.SupervisorArgument {
+        if args[1] == ProcessContainment.SupervisorVersionArgument {
+            Console.WriteLine("${ProcessContainment.SupervisorArgument} 0.0.0-mismatched-fixture")
+            return 0
+        }
         return await ProcessContainment.RunSupervisorAsync(args[1])
     }
     if args.Length == 0 {
@@ -47,6 +51,10 @@ async func Main(args []string) Task[int32] {
     }
     if args[0] == "exit" {
         return 42
+    }
+    if args[0] == "mark-launch" {
+        File.WriteAllText(args[1], "launched")
+        return 0
     }
     if args[0] == "persistence-hold" {
         using let lease = await AdvisoryFileLock.AcquireAsync(args[1], ManualTimeProvider(), CancellationToken.None)
@@ -121,7 +129,8 @@ async func Main(args []string) Task[int32] {
             persisted.GetProperty("sibling").GetProperty("label").GetRawText() != surrogate { return 11 }
         return 0
     }
-    if args[0] == "orphan" {
+    if args[0] == "orphan" || args[0] == "tree" {
+        if args[0] == "tree" { Console.WriteLine(Environment.ProcessId) }
         let start = Self()
         start.ArgumentList.Add(if args[1] == "detach" { "detached-child" } else { "child" })
         if args.Length > 2 {

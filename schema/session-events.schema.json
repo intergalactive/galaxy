@@ -40,6 +40,16 @@
       "description": "Prompt text and its durable attachment inputs.",
       "type": "object",
       "required": ["content"],
+      "if": {"required": ["__galaxyAttachmentShapes"]},
+      "then": {
+        "type": "object",
+        "required": ["__galaxyAttachmentShapes"],
+        "properties": {"__galaxyAttachmentShapes": {"type": "integer", "minimum": 1, "maximum": 1}}
+      },
+      "else": {
+        "type": "object",
+        "properties": {"attachments": {"type": "array", "items": {"$ref": "#/definitions/LegacyMessageAttachment"}}}
+      },
       "properties": {
         "content": {"type": "string"},
         "transformedContent": {"type": "string", "description": "Model-facing prompt without attachment blocks; the projector reconstructs them."},
@@ -49,7 +59,11 @@
         "interactionId": {"type": "string"},
         "turnId": {"type": "string"},
         "parentAgentTaskId": {"type": "string"},
-        "attachments": {"type": "array", "items": {"$ref": "#/definitions/MessageAttachment"}},
+        "attachments": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/MessageAttachment"},
+          "x-public-items": "#/definitions/PublicMessageAttachment"
+        },
         "supportedNativeDocumentMimeTypes": {"type": "array", "items": {"type": "string"}},
         "nativeDocumentPathFallbackPaths": {"type": "array", "items": {"type": "string"}},
         "causalDependencies": {"type": "array", "items": {"type": "string"}},
@@ -264,10 +278,36 @@
         {"$ref": "#/definitions/MessageAttachmentSessionReferenceData"}
       ]
     },
+    "PublicMessageAttachment": {
+      "$ref": "#/definitions/MessageAttachment"
+    },
+    "LegacyMessageAttachment": {
+      "type": "object",
+      "x-discriminator": "type",
+      "oneOf": [
+        {"$ref": "#/definitions/MessageAttachmentFileData"},
+        {"$ref": "#/definitions/LegacyMessageAttachmentDirectoryData"},
+        {"$ref": "#/definitions/LegacyMessageAttachmentSelectionData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubReferenceData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubCommitData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubReleaseData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubActionsJobData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubRepositoryData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubFileDiffData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubTreeComparisonData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubUrlData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubFileData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubSnippetData"},
+        {"$ref": "#/definitions/MessageAttachmentBlobData"},
+        {"$ref": "#/definitions/LegacyMessageAttachmentExtensionContextData"},
+        {"$ref": "#/definitions/MessageAttachmentSessionReferenceData"}
+      ]
+    },
     "MessageAttachmentFileData": {
       "type": "object",
       "not": {"required": ["taggedFilesEntry", "assetId"]},
       "required": ["type"],
+      "additionalProperties": true,
       "properties": {
         "type": {"type": "string", "const": "file"},
         "path": {"type": "string"},
@@ -281,6 +321,20 @@
     },
     "MessageAttachmentDirectoryData": {
       "type": "object",
+      "required": ["type"],
+      "additionalProperties": true,
+      "anyOf": [
+        {"$ref": "#/definitions/SendAttachmentDirectoryData"},
+        {"$ref": "#/definitions/LegacyMessageAttachmentDirectoryData"}
+      ],
+      "properties": {
+        "type": {"type": "string", "const": "directory"},
+        "path": {"type": "string"},
+        "taggedFilesEntry": {"type": "string", "description": "Exact line rendered at send time, never combined with an asset reference."}
+      }
+    },
+    "LegacyMessageAttachmentDirectoryData": {
+      "type": "object",
       "not": {"required": ["taggedFilesEntry", "assetId"]},
       "required": ["type"],
       "properties": {
@@ -291,6 +345,19 @@
       }
     },
     "MessageAttachmentSelectionData": {
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": true,
+      "anyOf": [
+        {"$ref": "#/definitions/SendAttachmentSelectionData"},
+        {"$ref": "#/definitions/LegacyMessageAttachmentSelectionData"}
+      ],
+      "properties": {
+        "type": {"type": "string", "const": "selection"},
+        "text": {"type": "string"}
+      }
+    },
+    "LegacyMessageAttachmentSelectionData": {
       "type": "object",
       "required": ["type"],
       "properties": {
@@ -304,6 +371,7 @@
     "MessageAttachmentGithubReferenceData": {
       "type": "object",
       "required": ["type"],
+      "additionalProperties": true,
       "properties": {
         "type": {"type": "string", "const": "github_reference"},
         "title": {"type": "string"},
@@ -317,6 +385,7 @@
     "MessageAttachmentGithubCommitData": {
       "type": "object",
       "required": ["type"],
+      "additionalProperties": true,
       "properties": {
         "type": {"type": "string", "const": "github_commit"},
         "owner": {"type": "string"},
@@ -330,6 +399,7 @@
     "MessageAttachmentGithubReleaseData": {
       "type": "object",
       "required": ["type"],
+      "additionalProperties": true,
       "properties": {
         "type": {"type": "string", "const": "github_release"},
         "owner": {"type": "string"},
@@ -343,6 +413,7 @@
     "MessageAttachmentGithubActionsJobData": {
       "type": "object",
       "required": ["type"],
+      "additionalProperties": true,
       "properties": {
         "type": {"type": "string", "const": "github_actions_job"},
         "owner": {"type": "string"},
@@ -357,6 +428,7 @@
     "MessageAttachmentGithubRepositoryData": {
       "type": "object",
       "required": ["type"],
+      "additionalProperties": true,
       "properties": {
         "type": {"type": "string", "const": "github_repository"},
         "owner": {"type": "string"},
@@ -370,6 +442,7 @@
     "MessageAttachmentGithubFileDiffData": {
       "type": "object",
       "required": ["type"],
+      "additionalProperties": true,
       "properties": {
         "type": {"type": "string", "const": "github_file_diff"},
         "base": {"type": "object", "x-raw-json": true},
@@ -381,6 +454,7 @@
     "MessageAttachmentGithubTreeComparisonData": {
       "type": "object",
       "required": ["type"],
+      "additionalProperties": true,
       "properties": {
         "type": {"type": "string", "const": "github_tree_comparison"},
         "base": {"type": "object", "x-raw-json": true},
@@ -392,6 +466,7 @@
     "MessageAttachmentGithubUrlData": {
       "type": "object",
       "required": ["type"],
+      "additionalProperties": true,
       "properties": {
         "type": {"type": "string", "const": "github_url"},
         "url": {"type": "string"}
@@ -401,6 +476,7 @@
     "MessageAttachmentGithubFileData": {
       "type": "object",
       "required": ["type"],
+      "additionalProperties": true,
       "properties": {
         "type": {"type": "string", "const": "github_file"},
         "owner": {"type": "string"},
@@ -414,6 +490,7 @@
     "MessageAttachmentGithubSnippetData": {
       "type": "object",
       "required": ["type"],
+      "additionalProperties": true,
       "properties": {
         "type": {"type": "string", "const": "github_snippet"},
         "owner": {"type": "string"},
@@ -429,6 +506,7 @@
     "MessageAttachmentBlobData": {
       "type": "object",
       "required": ["type"],
+      "additionalProperties": true,
       "properties": {
         "type": {"type": "string", "const": "blob"},
         "displayName": {"type": "string"},
@@ -440,6 +518,25 @@
       }
     },
     "MessageAttachmentExtensionContextData": {
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": true,
+      "anyOf": [
+        {"$ref": "#/definitions/SendAttachmentExtensionContextData"},
+        {"$ref": "#/definitions/LegacyMessageAttachmentExtensionContextData"}
+      ],
+      "properties": {
+        "type": {"type": "string", "const": "extension_context"},
+        "extensionId": {"type": "string"},
+        "canvasId": {"type": "string"},
+        "instanceId": {"type": "string"},
+        "title": {"type": "string"},
+        "capturedAt": {"type": "string"},
+        "payload": {"x-raw-json": true}
+      },
+      "x-stability": "experimental"
+    },
+    "LegacyMessageAttachmentExtensionContextData": {
       "type": "object",
       "required": ["type"],
       "properties": {
@@ -457,6 +554,292 @@
     "MessageAttachmentSessionReferenceData": {
       "type": "object",
       "required": ["type"],
+      "additionalProperties": true,
+      "properties": {
+        "type": {"type": "string", "const": "session_reference"},
+        "sessionId": {"type": "string"},
+        "label": {"type": "string"}
+      },
+      "x-stability": "experimental"
+    },
+    "SendAttachment": {
+      "description": "Attachment payloads at send admission. Persisted events also accept legacy attachment shapes.",
+      "type": "object",
+      "x-discriminator": "type",
+      "oneOf": [
+        {"$ref": "#/definitions/SendAttachmentFileData"},
+        {"$ref": "#/definitions/SendAttachmentDirectoryData"},
+        {"$ref": "#/definitions/SendAttachmentSelectionData"},
+        {"$ref": "#/definitions/SendAttachmentGithubReferenceData"},
+        {"$ref": "#/definitions/SendAttachmentGithubCommitData"},
+        {"$ref": "#/definitions/SendAttachmentGithubReleaseData"},
+        {"$ref": "#/definitions/SendAttachmentGithubActionsJobData"},
+        {"$ref": "#/definitions/SendAttachmentGithubRepositoryData"},
+        {"$ref": "#/definitions/SendAttachmentGithubFileDiffData"},
+        {"$ref": "#/definitions/SendAttachmentGithubTreeComparisonData"},
+        {"$ref": "#/definitions/SendAttachmentGithubUrlData"},
+        {"$ref": "#/definitions/SendAttachmentGithubFileData"},
+        {"$ref": "#/definitions/SendAttachmentGithubSnippetData"},
+        {"$ref": "#/definitions/SendAttachmentBlobData"},
+        {"$ref": "#/definitions/SendAttachmentExtensionContextData"},
+        {"$ref": "#/definitions/SendAttachmentSessionReferenceData"}
+      ]
+    },
+    "SendAttachmentFileData": {
+      "type": "object",
+      "not": {"required": ["taggedFilesEntry", "assetId"]},
+      "required": ["type", "path"],
+      "additionalProperties": true,
+      "properties": {
+        "type": {"type": "string", "const": "file"},
+        "path": {"type": "string", "description": "Absolute file path on send."},
+        "displayName": {"type": "string"},
+        "lineRange": {
+          "type": "object",
+          "description": "One-based inclusive line range.",
+          "required": ["start", "end"],
+          "additionalProperties": true,
+          "properties": {
+            "start": {"type": "integer", "minimum": 1},
+            "end": {"type": "integer", "minimum": 1}
+          }
+        },
+        "taggedFilesEntry": {"type": "string", "description": "Exact line rendered at send time, never combined with an asset reference."},
+        "assetId": {"type": "string"},
+        "mimeType": {"type": "string"},
+        "omittedReason": {"type": "string"},
+        "byteLength": {"type": "integer"}
+      }
+    },
+    "SendAttachmentDirectoryData": {
+      "type": "object",
+      "required": ["type", "path"],
+      "additionalProperties": true,
+      "properties": {
+        "type": {"type": "string", "const": "directory"},
+        "path": {"type": "string"},
+        "displayName": {"type": "string"},
+        "taggedFilesEntry": {"type": "string", "description": "Exact line rendered at send time."}
+      }
+    },
+    "SendAttachmentSelectionData": {
+      "type": "object",
+      "required": ["type", "filePath", "displayName"],
+      "additionalProperties": true,
+      "properties": {
+        "type": {"type": "string", "const": "selection"},
+        "filePath": {"type": "string"},
+        "displayName": {"type": "string"},
+        "text": {"type": "string"},
+        "selection": {
+          "type": "object",
+          "required": ["start", "end"],
+          "additionalProperties": true,
+          "properties": {
+            "start": {"$ref": "#/definitions/SendAttachmentSelectionPosition"},
+            "end": {"$ref": "#/definitions/SendAttachmentSelectionPosition"}
+          }
+        }
+      }
+    },
+    "SendAttachmentSelectionPosition": {
+      "type": "object",
+      "required": ["line", "character"],
+      "additionalProperties": true,
+      "properties": {
+        "line": {"type": "integer", "minimum": 0},
+        "character": {"type": "integer", "minimum": 0}
+      }
+    },
+    "SendAttachmentGithubReferenceData": {
+      "type": "object",
+      "required": ["type", "number", "title", "referenceType", "state", "url"],
+      "additionalProperties": true,
+      "properties": {
+        "type": {"type": "string", "const": "github_reference"},
+        "title": {"type": "string"},
+        "referenceType": {"type": "string"},
+        "state": {"type": "string"},
+        "url": {"type": "string"},
+        "number": {"type": "integer"}
+      },
+      "x-stability": "experimental"
+    },
+    "SendAttachmentGithubCommitData": {
+      "type": "object",
+      "required": ["type", "owner", "repo", "oid", "message", "url"],
+      "additionalProperties": true,
+      "properties": {
+        "type": {"type": "string", "const": "github_commit"},
+        "owner": {"type": "string"},
+        "repo": {"type": "string"},
+        "oid": {"type": "string"},
+        "message": {"type": "string"},
+        "url": {"type": "string"}
+      },
+      "x-stability": "experimental"
+    },
+    "SendAttachmentGithubReleaseData": {
+      "type": "object",
+      "required": ["type", "owner", "repo", "name", "tagName", "url"],
+      "additionalProperties": true,
+      "properties": {
+        "type": {"type": "string", "const": "github_release"},
+        "owner": {"type": "string"},
+        "repo": {"type": "string"},
+        "name": {"type": "string"},
+        "tagName": {"type": "string"},
+        "url": {"type": "string"}
+      },
+      "x-stability": "experimental"
+    },
+    "SendAttachmentGithubActionsJobData": {
+      "type": "object",
+      "required": ["type", "owner", "repo", "jobName", "workflowName", "url"],
+      "additionalProperties": true,
+      "properties": {
+        "type": {"type": "string", "const": "github_actions_job"},
+        "owner": {"type": "string"},
+        "repo": {"type": "string"},
+        "jobName": {"type": "string"},
+        "workflowName": {"type": "string"},
+        "conclusion": {"type": "string"},
+        "url": {"type": "string"}
+      },
+      "x-stability": "experimental"
+    },
+    "SendAttachmentGithubRepositoryData": {
+      "type": "object",
+      "required": ["type", "owner", "repo", "url"],
+      "additionalProperties": true,
+      "properties": {
+        "type": {"type": "string", "const": "github_repository"},
+        "owner": {"type": "string"},
+        "repo": {"type": "string"},
+        "ref": {"type": "string"},
+        "description": {"type": "string"},
+        "url": {"type": "string"}
+      },
+      "x-stability": "experimental"
+    },
+    "SendAttachmentGithubFileDiffData": {
+      "type": "object",
+      "required": ["type", "url"],
+      "additionalProperties": true,
+      "properties": {
+        "type": {"type": "string", "const": "github_file_diff"},
+        "base": {"$ref": "#/definitions/SendAttachmentGithubFileSide"},
+        "head": {"$ref": "#/definitions/SendAttachmentGithubFileSide"},
+        "url": {"type": "string"}
+      },
+      "x-stability": "experimental"
+    },
+    "SendAttachmentGithubTreeComparisonData": {
+      "type": "object",
+      "required": ["type", "base", "head", "url"],
+      "additionalProperties": true,
+      "properties": {
+        "type": {"type": "string", "const": "github_tree_comparison"},
+        "base": {"$ref": "#/definitions/SendAttachmentGithubTreeSide"},
+        "head": {"$ref": "#/definitions/SendAttachmentGithubTreeSide"},
+        "url": {"type": "string"}
+      },
+      "x-stability": "experimental"
+    },
+    "SendAttachmentGithubFileSide": {
+      "type": "object",
+      "required": ["owner", "repo", "path", "ref"],
+      "additionalProperties": true,
+      "properties": {
+        "owner": {"type": "string"},
+        "repo": {"type": "string"},
+        "path": {"type": "string"},
+        "ref": {"type": "string"}
+      }
+    },
+    "SendAttachmentGithubTreeSide": {
+      "type": "object",
+      "required": ["owner", "repo", "revision"],
+      "additionalProperties": true,
+      "properties": {
+        "owner": {"type": "string"},
+        "repo": {"type": "string"},
+        "revision": {"type": "string"}
+      }
+    },
+    "SendAttachmentGithubUrlData": {
+      "type": "object",
+      "required": ["type", "url"],
+      "additionalProperties": true,
+      "properties": {
+        "type": {"type": "string", "const": "github_url"},
+        "url": {"type": "string"}
+      },
+      "x-stability": "experimental"
+    },
+    "SendAttachmentGithubFileData": {
+      "type": "object",
+      "required": ["type", "owner", "repo", "path", "ref", "url"],
+      "additionalProperties": true,
+      "properties": {
+        "type": {"type": "string", "const": "github_file"},
+        "owner": {"type": "string"},
+        "repo": {"type": "string"},
+        "path": {"type": "string"},
+        "ref": {"type": "string"},
+        "url": {"type": "string"}
+      },
+      "x-stability": "experimental"
+    },
+    "SendAttachmentGithubSnippetData": {
+      "type": "object",
+      "required": ["type", "owner", "repo", "path", "ref", "url", "startLine", "endLine"],
+      "additionalProperties": true,
+      "properties": {
+        "type": {"type": "string", "const": "github_snippet"},
+        "owner": {"type": "string"},
+        "repo": {"type": "string"},
+        "path": {"type": "string"},
+        "ref": {"type": "string"},
+        "url": {"type": "string"},
+        "startLine": {"type": "integer"},
+        "endLine": {"type": "integer"}
+      },
+      "x-stability": "experimental"
+    },
+    "SendAttachmentBlobData": {
+      "type": "object",
+      "required": ["type", "mimeType"],
+      "additionalProperties": true,
+      "properties": {
+        "type": {"type": "string", "const": "blob"},
+        "displayName": {"type": "string"},
+        "data": {"type": "string", "contentEncoding": "base64"},
+        "assetId": {"type": "string"},
+        "mimeType": {"type": "string"},
+        "omittedReason": {"type": "string"},
+        "byteLength": {"type": "integer"}
+      }
+    },
+    "SendAttachmentExtensionContextData": {
+      "type": "object",
+      "required": ["type", "extensionId", "title", "capturedAt"],
+      "additionalProperties": true,
+      "properties": {
+        "type": {"type": "string", "const": "extension_context"},
+        "extensionId": {"type": "string"},
+        "canvasId": {"type": "string"},
+        "instanceId": {"type": "string"},
+        "title": {"type": "string"},
+        "capturedAt": {"type": "string", "format": "date-time"},
+        "payload": {"x-raw-json": true}
+      },
+      "x-stability": "experimental"
+    },
+    "SendAttachmentSessionReferenceData": {
+      "type": "object",
+      "required": ["type", "sessionId"],
+      "additionalProperties": true,
       "properties": {
         "type": {"type": "string", "const": "session_reference"},
         "sessionId": {"type": "string"},

@@ -55,6 +55,8 @@ internal class CompatUseSites {
         (node.ValueKind == JsonValueKind.Array && node.EnumerateArray().Any(p -> HasPersistedUse(p)))
     internal func IsReferenced(node JsonElement) bool ->
         index.IsReferenceTarget(node) || HasDirection(node, CompatDirection.Invariant)
+    internal func Resolve(node JsonElement, keyword string) JsonElement? -> index.Resolve(node, keyword)
+    internal func IsSchemaSite(node JsonElement) bool -> index.IsSchemaSite(node)
     internal func HasReferenceInto(node JsonElement, positionalOnly bool = false) bool ->
         index.HasReferenceInto(node, positionalOnly)
     internal func HasStableUse(node JsonElement) bool -> HasStableUse(node, HashSet[JsonElement]())
@@ -149,7 +151,7 @@ internal class CompatUseSites {
         if node.ValueKind != JsonValueKind.Object {
             return
         }
-        let opaqueShape = underOpaque || SchemaDiffEngine.OpaqueShape(node)
+        let opaqueShape = underOpaque || SchemaDiffEngine.OpaqueShape(node, ignoreConditions: VersionedEventArray(node) != nil)
         let members = if !underOpaque || additive == AdditivePath.EventChoice { OpenMembers(node) } else { nil }
         for keyword in referenceKeywords {
             if let target = index.Resolve(node, keyword) {
@@ -159,6 +161,10 @@ internal class CompatUseSites {
                     else { AdditivePath.Ordinary }
                 } else { AdditivePath.Ordinary }
                 Walk(target, isExperimental, true, opaqueShape || SchemaDiffEngine.HasReferenceSiblings(node), direction, path, constraints)
+            }
+            if let publicItems = index.Resolve(node, "x-public-items") {
+                Walk(publicItems, isExperimental, true, opaqueShape, CompatDirection.Request, AdditivePath.Ordinary,
+                    constraints, inheritRequired: false)
             }
         }
         for field in node.EnumerateObject() {

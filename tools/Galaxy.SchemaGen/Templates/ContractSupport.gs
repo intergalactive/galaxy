@@ -72,9 +72,15 @@ internal shared class ContractValidation {
         }
     }
 
+    internal func ReadString(value JsonElement) string? {
+        if value.ValueKind != JsonValueKind.String { return nil }
+        // Parsed JSON can preserve escapes that cannot be decoded into a string.
+        try { return value.GetString() } catch (InvalidOperationException) { return nil }
+    }
+
     internal func IsDateTime(value JsonElement) bool {
         if value.ValueKind != JsonValueKind.String { return true }
-        let text = value.GetString()!!
+        guard let text = ReadString(value) else { return false }
         if !rfc3339.IsMatch(text) ||
            !DateOnly.TryParseExact(text.Substring(0, 10), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out let date) {
             return false

@@ -114,6 +114,17 @@ internal sealed class ModelCatalog {
         return row
     }
 
+    internal func MatchesCatalogModel(id string, other string, providerType string) bool {
+        if id == other { return true }
+        let (otherRow, otherKind) = FindMatch(other, providerType)
+        // The configured model must itself be the row; two versions sharing a nearest-version fallback are distinct.
+        if otherKind == MatchKind.NearestVersion { return false }
+        let (row, _) = FindMatch(id, providerType)
+        if row != nil && row.Id == otherRow?.Id { return true }
+        let claude = ModelCatalogLookup.ClaudeVersion(row?.Id ?? id)
+        return claude != nil && claude == ModelCatalogLookup.ClaudeVersion(otherRow?.Id ?? other)
+    }
+
     private func FindMatch(id string, providerType string?) (CatalogRow?, MatchKind) ->
         FindBehaviorMatch(ProviderBehaviorId(id, providerType), providerType)
 

@@ -18,6 +18,14 @@ import System.Threading.Tasks
 import Xunit
 
 public class EventSubscriptionTests {
+    private sealed class GoldenRunDriver(driver TurnLoopDriver) : IRunDriver {
+        public async func RunAsync(work FifoWork, token CancellationToken) Task[DrainStep] {
+            let drained = Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
+            Assert.IsType[RunResult.Failed](Assert.Single(drained.Runs))
+            return DrainStep.TurnCompleted()
+        }
+    }
+
     private let timeout TimeSpan = TimeSpan.FromSeconds(15)
     private let key RegistryKey = RegistryKey.Issue("subscriptions")
     private let data JsonElement = JsonElement.Parse("{\"infoType\":\"test\",\"message\":\"recording\"}")
@@ -229,7 +237,8 @@ public class EventSubscriptionTests {
     @Fact
     public async func RecordedSessionMatchesEventOrderGolden() Task {
         let clock = ManualTimeProvider()
-        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let stateLock = RecursiveReadWriteLock.CreateSessionLock(clock)
+        using let core = SessionEventCore(key, stateLock, clock, () -> true)
         let _ = await EmitAsync(core)
         let (snapshot, feed) = core.SubscribeForGoldenTest()
         using let lifetime = feed
@@ -241,10 +250,16 @@ public class EventSubscriptionTests {
                 ModelScript(AttemptOutcome.NonRetryableError(nil, "scripted failure"))
             })
             Assert.True(driver.TryEnqueue(TurnRunWork(ScriptedModelClient.Config(), model, ContinuationState())))
-            let drained = Assert.IsType[QueueDrainResult.Drained](await driver.DrainQueueAsync())
-            Assert.IsType[RunResult.Failed](Assert.Single(drained.Runs))
-            let _ = await core.EmitAsync(key.Id, "session.info",
-                JsonElement.Parse("{\"infoType\":\"test\",\"message\":\"publication\"}"), true, nil, CancellationToken.None)
+            await using let tasks = OwnedTaskScope(clock)
+            let queue = SessionQueue(core, stateLock)
+            let _ = await queue.EnqueueResumePendingAsync()
+            let drainer = SessionQueueDrainer(queue, core, tasks, () -> true, () -> cancellation.HasActiveRun,
+                () -> "interactive", async (token CancellationToken) -> {
+                    let _ = await core.EmitAsync(key.Id, "session.info",
+                        JsonElement.Parse("{\"infoType\":\"test\",\"message\":\"publication\"}"), true, nil, token)
+                }, error -> { throw error })
+            drainer.Driver.SetOrThrow(GoldenRunDriver(driver))
+            Assert.True(await drainer.TryDrainAsync().WaitAsync(timeout))
             await core.DrainAsync()
         }, record -> JsonSerializer.SerializeToElement(record.Snapshot(), SessionEventsJsonContext.Default.SessionEventEnvelope))
         let path = Path.Combine(RepoPaths.FindRepoRoot(), "test", "Galaxy.Architecture.Tests", "Goldens", "record-and-publish.events.golden.json")

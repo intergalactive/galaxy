@@ -131,6 +131,7 @@ internal shared class ExplicitConfigurationGuard {
         if target.DeclaringType == Launch && target.MethodName == "EnvironmentForSpawn" {
             return !((baseType == Supervisor && (caller == "Encode" || caller == "StartTree")) ||
                      (baseType == Host && caller == "Start") ||
+                     (baseType == "Galaxy.Base.Processes.ContainmentProbe" && caller == "RunUnix") ||
                      (baseType == Windows && caller == "Create"))
         }
         if target.DeclaringType == Knobs {

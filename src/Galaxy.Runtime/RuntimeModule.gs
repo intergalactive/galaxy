@@ -2,7 +2,11 @@ package Galaxy.Runtime
 
 import System
 import System.Diagnostics.CodeAnalysis
+import System.Globalization
+import System.IO
 import System.Runtime.InteropServices
+
+@assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Base.Tests")
 
 internal unsafe sealed class RuntimeModule {
     shared {
@@ -11,6 +15,8 @@ internal unsafe sealed class RuntimeModule {
                 try { return Locate() }
                 catch (DllNotFoundException) { return "" }
                 catch (EntryPointNotFoundException) { return "" }
+                catch (IOException) { return "" }
+                catch (UnauthorizedAccessException) { return "" }
             }
         }
 
@@ -42,7 +48,46 @@ internal unsafe sealed class RuntimeModule {
                 if MacDladdr(address, out image) == 0 { return "" }
             } else { return "" }
             let name = Marshal.PtrToStringUTF8(image.Name) ?? ""
-            return if System.IO.Path.IsPathFullyQualified(name) { name } else { "" }
+            // The loader may retain a relative spelling from dlopen. Recover
+            // the mapped file's name from the OS, not the current directory.
+            if System.IO.Path.IsPathFullyQualified(name) { return name }
+            return MappedImagePath(address)
+        }
+
+        internal func MappedImagePath(address nint) string ->
+            if OperatingSystem.IsLinux() { LinuxMappedPath(address) } else { MacMappedPath(address) }
+
+        private func LinuxMappedPath(address nint) string {
+            for line in File.ReadLines("/proc/self/maps") {
+                let path = MappedPath(line, uint64(address))
+                if path != nil { return path }
+            }
+            return ""
+        }
+
+        internal func MappedPath(line string, address uint64) string? {
+            let dash = line.IndexOf('-')
+            let end = line.IndexOf(' ')
+            if dash <= 0 || end <= dash ||
+                !uint64.TryParse(line.AsSpan(0, dash), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out let start) ||
+                !uint64.TryParse(line.AsSpan(dash + 1, end - dash - 1), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out let limit) ||
+                address < start || address >= limit { return nil }
+            let slash = line.IndexOf('/', end)
+            if slash < 0 || line.EndsWith(" (deleted)", StringComparison.Ordinal) { return nil }
+            return line.Substring(slash)
+        }
+
+        private func MacMappedPath(address nint) string {
+            let capacity = 4096U
+            let path = Marshal.AllocHGlobal(int32(capacity))
+            try {
+                let length = MacRegionFileName(Environment.ProcessId, uint64(address), path, capacity)
+                if length <= 0 || uint32(length) >= capacity { return "" }
+                let name = Marshal.PtrToStringUTF8(path) ?? ""
+                return if System.IO.Path.IsPathFullyQualified(name) { name } else { "" }
+            } finally {
+                Marshal.FreeHGlobal(path)
+            }
         }
 
         @UnmanagedCallersOnly
@@ -62,6 +107,9 @@ internal unsafe sealed class RuntimeModule {
 
         @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "dladdr")
         private func MacDladdr(address nint, out info ModuleInfo) int32;
+
+        @DllImport("/usr/lib/libproc.dylib", EntryPoint: "proc_regionfilename")
+        private func MacRegionFileName(pid int32, address uint64, path nint, capacity uint32) int32;
     }
 
     @StructLayout(LayoutKind.Sequential)

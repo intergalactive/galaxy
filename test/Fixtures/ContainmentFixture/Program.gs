@@ -1,5 +1,6 @@
 package ContainmentFixture
 
+import Galaxy.Base
 import Galaxy.Base.Configuration
 import Galaxy.Base.IO
 import Galaxy.Base.Processes
@@ -16,14 +17,32 @@ import System.Threading.Tasks
 
 async func Main(args []string) Task[int32] {
     if args.Length == 2 && args[0] == ProcessContainment.SupervisorArgument {
+        let modePath = Path.Combine(AppContext.BaseDirectory, "probe-mode")
+        let mode = if File.Exists(modePath) { File.ReadAllText(modePath) } else { "" }
         if args[1] == ProcessContainment.SupervisorVersionArgument {
-            Console.WriteLine("${ProcessContainment.SupervisorArgument} 0.0.0-mismatched-fixture")
+            if mode == "environment" {
+                RecordHelperEnvironment("probe-env")
+            }
+            if mode is "orphan" or "hang" {
+                let start = ProcessStartInfo(Environment.ProcessPath!!)
+                start.ArgumentList.Add("probe-descendant")
+                using let descendant = Process.Start(start) ?? throw InvalidOperationException()
+                File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "probe-pid"), descendant.Id.ToString())
+                if mode == "hang" { await Task.Delay(TimeSpan.FromSeconds(35)) }
+            }
+            let version = if mode == "" { "0.0.0-mismatched-fixture" } else { BuildIdentity.Version }
+            Console.WriteLine("${ProcessContainment.SupervisorArgument} $version")
             return 0
         }
+        if mode == "environment" { RecordHelperEnvironment("supervisor-env") }
         return await ProcessContainment.RunSupervisorAsync(args[1])
     }
     if args.Length == 0 {
         return 2
+    }
+    if args[0] == "probe-descendant" {
+        await Task.Delay(TimeSpan.FromSeconds(35))
+        return 0
     }
     if args[0] == "normal" {
         Console.WriteLine(await Console.In.ReadLineAsync())
@@ -207,7 +226,33 @@ func Self() ProcessStartInfo {
     return start
 }
 
+func RecordHelperEnvironment(name string) {
+    let names = List[string]()
+    for key in Environment.GetEnvironmentVariables().Keys {
+        if let text = key as string { names.Add(text) }
+    }
+    File.WriteAllLines(Path.Combine(AppContext.BaseDirectory, name), names)
+    let handlePath = Path.Combine(AppContext.BaseDirectory, "probe-handle")
+    if OperatingSystem.IsWindows() && name == "probe-env" && File.Exists(handlePath) {
+        let fields = File.ReadAllLines(handlePath)
+        if FixtureNative.HandleNamesFile(nint(int64.Parse(fields[0])), fields[1]) {
+            File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "unexpected-handle"), "")
+        }
+    }
+}
+
 internal shared class FixtureNative {
+    internal func HandleNamesFile(handle nint, path string) bool {
+        let buffer = Marshal.AllocHGlobal(65536)
+        try {
+            let length = FinalPath(handle, buffer, 32768, 0)
+            return length != 0 && length < 32768 &&
+                string.Equals(Marshal.PtrToStringUni(buffer, int32(length)), "\\\\?\\$path", StringComparison.OrdinalIgnoreCase)
+        } finally {
+            Marshal.FreeHGlobal(buffer)
+        }
+    }
+
     internal func MakeFifo(path string) {
         let input = Marshal.StringToCoTaskMemUTF8(path)
         try {
@@ -226,4 +271,6 @@ internal shared class FixtureNative {
     private func LinuxMkFifo(path nint, mode uint32) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "mkfifo", SetLastError: true)
     private func MacMkFifo(path nint, mode uint16) int32;
+    @DllImport("kernel32.dll", EntryPoint: "GetFinalPathNameByHandleW", ExactSpelling: true)
+    private func FinalPath(handle nint, path nint, capacity uint32, flags uint32) uint32;
 }

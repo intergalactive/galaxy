@@ -289,7 +289,7 @@ internal class UnixTree : IDisposable {
                     throw Win32Exception(Marshal.GetLastPInvokeError(), "Could not enable child subreaping.")
                 }
             }
-            return UnixTree(Spawn(argv, env, cwd, input, output, error))
+            return UnixTree(SpawnGroup(argv, env, cwd, input, output, error))
         }
 
         internal func VerifyProcNamespace(nativePid int32, procSelf string?, status string?) {
@@ -318,8 +318,8 @@ internal class UnixTree : IDisposable {
             }
         }
 
-        private func Spawn(argv List[string], env List[string], cwd string,
-                           input int32, output int32, error int32) int32 {
+        internal func SpawnGroup(argv List[string], env List[string], cwd string,
+                                 input int32, output int32, error int32, image ExecutableImage? = nil) int32 {
             let allocations = List[nint]()
             let attrs = Marshal.AllocHGlobal(512)
             let actions = Marshal.AllocHGlobal(512)
@@ -342,7 +342,9 @@ internal class UnixTree : IDisposable {
                 }
                 let argvPtr = Vector(argv, allocations)
                 let envPtr = Vector(env, allocations)
-                Check(UnixSpawnNative.Spawn(out let pid, Marshal.ReadIntPtr(argvPtr), actions, attrs, argvPtr, envPtr))
+                let file = if image == nil { Marshal.ReadIntPtr(argvPtr) } else { Utf8(image.SpawnPath, allocations) }
+                image?.VerifyUnchanged()
+                Check(UnixSpawnNative.Spawn(out let pid, file, actions, attrs, argvPtr, envPtr))
                 return pid
             } finally {
                 if actionsReady {

@@ -562,10 +562,11 @@ internal class SupervisorHost : IDisposable {
 
     shared {
         internal func Start(launch ContainmentLaunch) SupervisorHost {
+            using let image = launch.OpenVerifiedImage()
             if OperatingSystem.IsWindows() {
-                return SupervisorHost(nil, WindowsContainment.StartHost(launch))
+                return SupervisorHost(nil, WindowsContainment.StartHost(launch, image))
             }
-            let start = ProcessStartInfo(launch.FileName)
+            let start = ProcessStartInfo(image?.SpawnPath ?? launch.FileName)
             start.WorkingDirectory = launch.WorkingDirectory
             let environment = start.Environment
             environment.Clear()
@@ -575,6 +576,7 @@ internal class SupervisorHost : IDisposable {
             for arg in launch.Arguments {
                 start.ArgumentList.Add(arg)
             }
+            image?.VerifyUnchanged()
             return SupervisorHost(Process.Start(start) ?? throw InvalidOperationException("Failed to start containment supervisor."), nil)
         }
 
@@ -737,6 +739,8 @@ internal shared class UnixSpawnNative {
     private func LinuxSetSid() int32;
     @DllImport("libc", EntryPoint: "waitpid", SetLastError: true)
     private func LinuxWaitPid(pid int32, out status int32, flags int32) int32;
+    @DllImport("libc", EntryPoint: "waitid", SetLastError: true)
+    internal func LinuxWaitId(type int32, pid uint32, info nint, flags int32) int32;
     @DllImport("libc", EntryPoint: "kill", SetLastError: true)
     private func LinuxKill(pid int32, signal int32) int32;
     @DllImport("libc", EntryPoint: "prctl", SetLastError: true)

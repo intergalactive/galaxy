@@ -15,7 +15,9 @@ sandbox.
 - By default, an embedded host uses `galaxy-runtime` (`galaxy-runtime.exe` on
   Windows) beside the loaded runtime library in `runtimes/<rid>/native/`.
   Use the library's location, not the current directory, the executable
-  directory, or `PATH`. Standalone launches continue to re-execute themselves.
+  directory, or `PATH`. If the native loader only recorded a relative name,
+  use the absolute path reported for the mapped image by the OS. Standalone
+  launches continue to re-execute themselves.
 - The embedding can pass `--containment-helper <absolute path>` in its launch
   argument array. The .NET SDK exposes `ContainmentHelperPath` when building
   the argument array for an in-process host bridge.
@@ -26,7 +28,17 @@ sandbox.
   probe makes the file unusable as a helper. Report a relative override
   with S01-076, and a missing, non-executable, or mismatched helper with
   S01-077. An invalid override does not fall back to the packaged executable.
-  The runtime never starts the requested command outside the supervisor.
+  Reject an alias of the embedding executable by file identity. Recheck the
+  verified identity before each supervisor launch; on Linux execute through
+  an open descriptor, and on Windows hold the executable open against
+  replacement during direct PE image creation. The runtime never starts the
+  requested command outside the supervisor.
+- Run the probe in a dedicated Unix process group or Windows job. Close its
+  standard streams and terminate that group or job even if the probe root has
+  already exited. On Windows only the three probe standard streams are
+  inherited. Give both the probe and embedded supervisor a minimal explicit
+  environment: the installed framework root when applicable, plus `SystemRoot`
+  on Windows.
 - Each server retains ownership of its contained trees until release or
   shutdown. The supervisor starts each command with exactly the command's
   explicit environment, not the embedding's or the helper's environment.

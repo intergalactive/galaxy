@@ -28,6 +28,17 @@ public class ContainmentDecisionsTests {
     }
 
     @Theory
+    @InlineData(false, false, false, false)
+    @InlineData(true, false, true, true)
+    @InlineData(true, true, true, false)
+    @InlineData(true, false, false, false)
+    public func MacGroupWithNoSignalPermissionMustBeConfirmedExited(listed bool, live bool, observable bool, expected bool) {
+        let members = MacPidListing(listed, []int32{42})
+        Assert.Equal(expected, UnixTree.ConfirmMacGroupExited(42, members, _ ->
+            MacIdentityRead(if observable { UnixIdentity(10, 0, 20, 42, 0, live) } else { nil }, false)))
+    }
+
+    @Theory
     @InlineData(false)
     @InlineData(true)
     public func UnixProbeRejectsAnUnverifiedGroupAndOnlyReapsAnExitedRoot(exited bool) {

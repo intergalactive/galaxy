@@ -265,11 +265,27 @@ internal class UnixTree : IDisposable {
             if pid <= 1 { return false }
             // Darwin getpgid can miss a zombie. The existing proc_pidinfo
             // query includes exited roots that have not yet been reaped.
-            let childGroup = if OperatingSystem.IsMacOS() { ReadMacIdentity(pid).Identity?.Group ?? -1 }
+            let darwin = OperatingSystem.IsMacOS()
+            let macRoot = if darwin { ReadMacIdentity(pid).Identity } else { nil }
+            let childGroup = if darwin { macRoot?.Group ?? -1 }
                              else { UnixSpawnNative.GetProcessGroup(pid) }
             if !CanSignalChildGroup(pid, childGroup, UnixSpawnNative.GetProcessGroup(0)) { return false }
-            // A waitable root with no live group members can legitimately return ESRCH.
-            return UnixSpawnNative.Kill(-childGroup, signal) == 0 || Marshal.GetLastPInvokeError() == 3
+            if UnixSpawnNative.Kill(-childGroup, signal) == 0 { return true }
+            let error = Marshal.GetLastPInvokeError()
+            // Darwin's POSIX kill reports EPERM for zombie-only groups.
+            return error == 3 || (error == 1 && macRoot?.Live == false &&
+                ConfirmMacGroupExited(childGroup, MacPids(childGroup, true), ReadMacIdentity))
+        }
+
+        internal func ConfirmMacGroupExited(group int32, members MacPidListing, read Func[int32, MacIdentityRead]) bool {
+            if !members.Succeeded { return false }
+            for pid in members.Pids {
+                let observed = read(pid)
+                if !observed.Gone && (observed.Identity?.Live != false || observed.Identity?.Group != group) {
+                    return false
+                }
+            }
+            return true
         }
 
         internal func ReadTrackedLinuxParent(pid int32, tracked IReadOnlyDictionary[int32, UnixMember],

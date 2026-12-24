@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core.Events
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Redaction
 import Galaxy.Contracts
+import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
 import System.Globalization
@@ -31,6 +32,7 @@ internal class SessionEventCore : IDisposable {
     private let applyProjection Action[RecordedSessionEvent]?
     private let durable List[RecordedSessionEvent] = List[RecordedSessionEvent]()
     private var conversation ConversationProjection = ConversationProjection.Empty
+    private var workingConversation ConversationProjection?
     private let positions Dictionary[string, int32] = Dictionary[string, int32](StringComparer.Ordinal)
     private let ephemeralById Dictionary[string, RecordedSessionEvent] =
         Dictionary[string, RecordedSessionEvent](StringComparer.Ordinal)
@@ -89,7 +91,51 @@ internal class SessionEventCore : IDisposable {
     }
 
     internal func ReadConversation() ConversationProjection {
-        lock stateLock { return conversation }
+        lock stateLock { return workingConversation ?? conversation }
+    }
+
+    private func BeginConversation() RunConversation {
+        RejectListenerReentry()
+        lock publicationLock {
+            lock stateLock {
+                if workingConversation != nil { throw InvalidOperationException("A root conversation is already active.") }
+                workingConversation = conversation
+                return RunConversation(this)
+            }
+        }
+    }
+
+    internal sealed class RunConversation(core SessionEventCore) : IDisposable {
+        private var closed bool
+
+        internal func AddRetained(message CanonicalMessage) {
+            core.RejectListenerReentry()
+            lock core.publicationLock {
+                ObjectDisposedException.ThrowIf(closed, this)
+                lock core.stateLock {
+                    let state = core.workingConversation!!
+                    core.workingConversation = state with {
+                        ChatMessages = state.ChatMessages.Add(message with { Durability = MessageDurability.RunRetained })
+                    }
+                }
+            }
+        }
+
+        internal func WriteModelMessages(writer Utf8JsonWriter, requestOnly IReadOnlyList[CanonicalMessage]? = nil) ->
+            ModelConversation.Write(writer, core.ReadConversation(), requestOnly)
+
+        public func Dispose() {
+            lock core.publicationLock {
+                if closed { return }
+                closed = true
+                lock core.stateLock {
+                    // Only chat is carried forward; the prefix is assembled separately
+                    // and private attribution never leaves the working messages.
+                    core.conversation = core.workingConversation!!
+                    core.workingConversation = nil
+                }
+            }
+        }
     }
 
     internal func CommitStart(start SessionStartEventBuilder, activate Action, token CancellationToken) {
@@ -127,6 +173,11 @@ internal class SessionEventCore : IDisposable {
 
     internal sealed class RunWriter(core SessionEventCore, admission AdmissionLease?) : IDisposable {
         private var disposed int32
+
+        internal func BeginConversation() RunConversation {
+            ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
+            return core.BeginConversation()
+        }
 
         internal func EmitAsync(emission EventEmission) Task[RecordedSessionEvent] {
             ObjectDisposedException.ThrowIf(Volatile.Read(in disposed) != 0, this)
@@ -289,7 +340,8 @@ internal class SessionEventCore : IDisposable {
             } else {
                 positions.Add(record.Id, durable.Count)
                 durable.Add(record)
-                conversation = projected
+                if workingConversation != nil { workingConversation = projected }
+                else { conversation = projected }
             }
             Volatile.Write(ref ordinal, record.Ordinal)
         }

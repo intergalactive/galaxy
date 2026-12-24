@@ -16,6 +16,8 @@
 *.golden text eol=lf
 NOTICE text eol=lf
 
+src/Galaxy.Base/Patterns/native/quickjs/** whitespace=-blank-at-eol,-blank-at-eof linguist-vendored
+
 *.png binary
 *.dll binary
 *.exe binary

@@ -1,0 +1,57 @@
+<Project>
+  <PropertyGroup>
+    <_RegexSource>$(MSBuildThisFileDirectory)quickjs</_RegexSource>
+    <_RegexDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'ecma-regex', '$(NETCoreSdkRuntimeIdentifier)'))</_RegexDir>
+    <_RegexShim>$(MSBuildThisFileDirectory)regex.c</_RegexShim>
+    <_RegexWindows>$(MSBuildThisFileDirectory)build-windows.cmd</_RegexWindows>
+    <_RegexBinary>libgalaxy_ecma_regex.so</_RegexBinary>
+    <_RegexBinary Condition="$([MSBuild]::IsOSPlatform('OSX'))">libgalaxy_ecma_regex.dylib</_RegexBinary>
+    <_RegexBinary Condition="'$(OS)' == 'Windows_NT'">galaxy_ecma_regex.dll</_RegexBinary>
+    <_RegexShared>-shared</_RegexShared>
+    <_RegexShared Condition="$([MSBuild]::IsOSPlatform('OSX'))">-dynamiclib</_RegexShared>
+    <_RegexBinary Condition="'$(PublishAot)' == 'true'">libgalaxy_ecma_regex.a</_RegexBinary>
+    <_RegexBinary Condition="'$(PublishAot)' == 'true' and '$(OS)' == 'Windows_NT'">galaxy_ecma_regex.lib</_RegexBinary>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(PublishAot)' == 'true'">
+    <DirectPInvoke Include="galaxy_ecma_regex" />
+    <NativeLibrary Include="$(_RegexDir)$(_RegexBinary)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(PublishAot)' != 'true'">
+    <Content Include="$(_RegexDir)$(_RegexBinary)" Link="$(_RegexBinary)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"
+             ExcludeFromSingleFile="true" />
+  </ItemGroup>
+  <ItemGroup>
+    <_RegexNativeInput Include="$(_RegexSource)/*.c;$(_RegexSource)/*.h;$(_RegexShim);$(_RegexWindows);$(MSBuildThisFileFullPath)" />
+    <Content Include="$(_RegexSource)/LICENSE" Link="QuickJS-LICENSE.txt"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"
+             ExcludeFromSingleFile="true" />
+    <Content Include="$(_RegexSource)/UNICODE-LICENSE.txt" Link="UNICODE-LICENSE.txt"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"
+             ExcludeFromSingleFile="true" />
+  </ItemGroup>
+
+  <Target Name="CheckGalaxyEcmaRegexBuildRid">
+    <Error Condition="'$(RuntimeIdentifier)' != '' and '$(RuntimeIdentifier)' != '$(NETCoreSdkRuntimeIdentifier)'"
+           Text="The ECMAScript regex engine requires a native runner: cannot build $(RuntimeIdentifier) on $(NETCoreSdkRuntimeIdentifier)." />
+  </Target>
+
+  <Target Name="BuildGalaxyEcmaRegex" BeforeTargets="PrepareForBuild" DependsOnTargets="CheckGalaxyEcmaRegexBuildRid"
+          Inputs="@(_RegexNativeInput)" Outputs="$(_RegexDir)$(_RegexBinary).stamp;$(_RegexDir)$(_RegexBinary)">
+    <MakeDir Directories="$(_RegexDir)" />
+    <Delete Files="$(_RegexDir)$(_RegexBinary).stamp" />
+    <Exec Condition="'$(OS)' != 'Windows_NT'" WorkingDirectory="$(_RegexDir)" EnvironmentVariables="TMPDIR=$(_RegexDir)"
+          Command="cc -std=c11 -O2 -DNDEBUG -D_GNU_SOURCE -fPIC -fvisibility=hidden -I&quot;$(_RegexSource)&quot; -c &quot;$(_RegexSource)/libregexp.c&quot; &quot;$(_RegexSource)/libunicode.c&quot; &quot;$(_RegexShim)&quot;" />
+    <Exec Condition="'$(OS)' != 'Windows_NT' and '$(PublishAot)' != 'true'" WorkingDirectory="$(_RegexDir)"
+          EnvironmentVariables="TMPDIR=$(_RegexDir)"
+          Command="cc $(_RegexShared) -o $(_RegexBinary) libregexp.o libunicode.o regex.o" />
+    <Exec Condition="'$(OS)' != 'Windows_NT' and '$(PublishAot)' == 'true'" WorkingDirectory="$(_RegexDir)"
+          Command="ar rcs $(_RegexBinary) libregexp.o libunicode.o regex.o" />
+    <Exec Condition="'$(OS)' == 'Windows_NT'" WorkingDirectory="$(_RegexDir)" EnvironmentVariables="TMP=$(_RegexDir);TEMP=$(_RegexDir)"
+          Command="call &quot;$(_RegexWindows)&quot; $(NETCoreSdkRuntimeIdentifier) &quot;$(_RegexSource)&quot; $(_RegexBinary)" />
+    <Touch Files="$(_RegexDir)$(_RegexBinary).stamp" AlwaysCreate="true" />
+    <ItemGroup>
+      <FileWrites Include="$(_RegexDir)$(_RegexBinary);$(_RegexDir)$(_RegexBinary).stamp" />
+    </ItemGroup>
+  </Target>
+</Project>

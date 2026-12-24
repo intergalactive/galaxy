@@ -43,6 +43,7 @@ public class LintTests {
     @InlineData("protocol-version.json", "{\"version\":1,\"extra\":false}", "SG004")
     public func InvalidFiles(file string, content string, rule string) {
         using let fixture = SchemaFixture()
+        if file == "session-events.schema.json" { fixture.UseMinimalApi() }
         File.WriteAllText(Path.Combine(fixture.Dir, file), content)
         fixture.Reject(rule, file)
     }
@@ -55,11 +56,7 @@ public class LintTests {
     @InlineData("definitions")
     public func RequiredApiGroups(group string) {
         using let fixture = SchemaFixture()
-        if group == "definitions" {
-            // Removing the group also dangles real production references; isolate the missing-group rule.
-            let _ = fixture.Api["server"]!!.AsObject().Remove("connect")
-            let _ = fixture.Api["clientGlobal"]!!.AsObject().Remove("host.event")
-        }
+        fixture.UseMinimalApi()
         let _ = fixture.Api.Remove(group)
         fixture.Reject("SG005", "api.schema.json#/$group")
     }

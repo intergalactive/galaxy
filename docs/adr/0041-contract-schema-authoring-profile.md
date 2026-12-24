@@ -32,7 +32,7 @@ Draft syntax, protocol-specific lint and compatibility checks still apply.
 | Composition | Use a definition with a single shared base `$ref` and its own object properties. Write the own properties on the definition or in a separate `allOf` part. Do not redeclare a base property. If a composition uses typed `additionalProperties`, it may have only one restricting `additionalProperties` declaration. Put the complete value schema there; explicit `true` elsewhere does not restrict it. |
 | Nullable | Use a primitive type paired with `"null"` in `type`, or `anyOf: [{"$ref": "…"}, {"type": "null"}]` for a reference. Do not narrow a nullable reference choice with outer assertions. Nullable RPC parameters remain unsupported; nullable members and results are supported. |
 | Constraints | Value constraints such as `minimum`, `pattern`, `maxLength`, `format` and `minItems` do not select generated types. The generator does not validate instances. |
-| Reference | Use `#/definitions/<Name>` in the same document, or `<file>#/definitions/<Name>` to reach a top-level definition in another bundled document. Every reference must resolve, including inside opaque members. |
+| Reference | Use `#/definitions/<Name>` or `#/$defs/<Name>` in the same document. Prefix the reference with `<file>` to reach a top-level definition in another bundled document. Every reference must resolve, including inside opaque members. |
 | Opaque member | Use `"x-raw-json": true` for a member or definition with an otherwise unsupported schema. This includes `if`/`then`/`else`, `not`, `dependentSchemas`, `patternProperties`, `unevaluatedProperties`, arbitrary compositions and untyped values. |
 
 G#/.NET is the only generator target today. Opaque members and the values in

@@ -18,7 +18,8 @@ call IDs.
 - Normalize calls in their issued order. At live and replay intake, use the
   empty-name sentinel for a missing tool name without changing the required
   wire field.
-  A missing ID rejects the event. Use optional finish reason,
+  A missing or empty ID rejects the event at intake without tightening the
+  stable wire schema. Use optional finish reason,
   refusal text, and positional tool-request metadata for truncation and raw
   arguments rather than guessing from empty text or incomplete JSON
   (intergalactive/galaxy#419).

@@ -24,6 +24,13 @@ public class EventEnvelopeWriter {
             "session.truncation", "assistant.turn_start", "assistant.turn_end",
             "abort", "session.context_cleared", "session.compaction_start", "session.compaction_complete"
         }, StringComparer.Ordinal)
+
+        internal func RequirePayload(tag string, data JsonElement, parameter string) {
+            ContractValidation.RequireWriterPayload(tag, data, parameter)
+            if let reason = EventEnvelopeReader.InvalidAssistantToolRequest(tag, data) {
+                throw EventEmissionException(reason)
+            }
+        }
     }
 
     private const LinkLimit int32 = 1024
@@ -103,7 +110,7 @@ public class EventEnvelopeWriter {
 
     private func BuildEnvelope(tag string, data JsonElement, id string?, ephemeral bool?, agentId string?) SessionEventEnvelope {
         let payload = EventEnvelopeReader.RecoverMissingToolNames(tag, data)
-        ContractValidation.RequireWriterPayload(tag, payload, "data")
+        RequirePayload(tag, payload, "data")
         let eventId = id ?? Guid.NewGuid().ToString("D")
         if id != nil && (!Guid.TryParseExact(eventId, "D", out let uuid) || uuid.ToString("D") != eventId ||
                          eventId[14] != '4' || !"89ab".Contains(eventId[19])) {
@@ -134,7 +141,7 @@ public class EventEnvelopeWriter {
         if event.Ephemeral == true || NeverPersist(event.Type) { return nil }
         if occurrence == nil { return event }
         // Both admitted originals and copies expose mutable properties.
-        ContractValidation.RequireWriterPayload(event.Type, event.Data, "event")
+        RequirePayload(event.Type, event.Data, "event")
         let parent = occurrence.Parent?.Id
         if event.Type == "system.message" {
             let digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(event.Data.GetRawText())))

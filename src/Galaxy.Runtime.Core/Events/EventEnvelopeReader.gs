@@ -91,6 +91,18 @@ public class EventEnvelopeReader {
             value.Length == 36 && Guid.TryParseExact(value, "D", out let uuid) &&
             string.Equals(value, uuid.ToString("D"), StringComparison.OrdinalIgnoreCase)
 
+        internal func InvalidAssistantToolRequest(tag string, data JsonElement) string? {
+            if tag != "assistant.message" { return nil }
+            let requests = ProjectionField.Member(data, "toolRequests")
+            if requests.ValueKind != JsonValueKind.Array { return nil }
+            for request in requests.EnumerateArray() {
+                if ProjectionField.Text(request, "toolCallId") == "" {
+                    return "Invalid params: assistant toolCallId must not be empty."
+                }
+            }
+            return nil
+        }
+
         internal func RecoverMissingToolNames(tag string, data JsonElement) JsonElement {
             if tag != "assistant.message" { return data }
             let requests = ProjectionField.Member(data, "toolRequests")
@@ -240,7 +252,7 @@ public class EventEnvelopeReader {
             else { SessionEventRecordValidator.ValidatePublicPayload(tag, data) }
         return if validation.Status == SessionEventPayloadStatus.Invalid {
             validation.Reason ?? "Invalid payload for event '$tag'."
-        } else { nil }
+        } else { InvalidAssistantToolRequest(tag, data) }
     }
 
     private func StringField(record JsonElement, key string) string {

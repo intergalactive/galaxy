@@ -104,7 +104,7 @@ internal class ConversationReducer {
                 case "assistant.turn_start":
                     if let id = ProjectionField.Text(data, "turnId") { state with { TurnOutput = ConversationTurnOutput(id) } }
                     else { state }
-                case "assistant.message": Assistant(state, data)
+                case "assistant.message": Assistant(state, data, replay)
                 case "tool.execution_complete": CompleteTool(state, data)
                 case "session.resume" when replay && ProjectionField.Flag(data, "sessionWasActive") != true &&
                     ProjectionField.Flag(data, "continuePendingWork") != true:
@@ -176,7 +176,7 @@ internal class ConversationReducer {
             return state with { SystemContextMessages = state.SystemContextMessages.SetItem(SystemContextSlot(role!!, name), message) }
         }
 
-        private func Assistant(state ConversationProjection, data JsonElement) ConversationProjection {
+        private func Assistant(state ConversationProjection, data JsonElement, replay bool) ConversationProjection {
             guard let rawText = ProjectionField.Text(data, "content") else { return state }
             let interrupted = ProjectionField.Flag(data, "interrupted") == true
             var text = if interrupted { rawText.TrimEnd() } else { rawText }
@@ -187,7 +187,10 @@ internal class ConversationReducer {
                 let metadata = ProjectionField.Items(data, "toolRequestMetadata")
                 for request in ProjectionField.Items(data, "toolRequests") {
                     let id = ProjectionField.Text(request, "toolCallId")
-                    if string.IsNullOrEmpty(id) { throw JsonException("Assistant tool call requires a non-empty ID.") }
+                    if string.IsNullOrEmpty(id) {
+                        if replay { return state }
+                        throw JsonException("Assistant tool call requires a non-empty ID.")
+                    }
                     let details = if calls.Count < metadata.Count { metadata[calls.Count] } else { default(JsonElement) }
                     let call = ReadCall(request, details, id)
                     calls.Add(call)

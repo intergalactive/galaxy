@@ -362,17 +362,27 @@ public class ConversationProjectionTests {
     }
 
     @Fact
-    public func IntakeRejectsEmptyToolCallIdBeforeProjection() {
-        let data = "{\"messageId\":\"m\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"\",\"name\":\"read\"}]}"
-        let writer = EventEnvelopeWriter(ManualTimeProvider())
-        let error = Assert.Throws[ArgumentException](() -> writer.Create("assistant.message", JsonElement.Parse(data)))
-        Assert.Contains("toolCallId", error.Message)
+    public async func IntakeRejectsEmptyToolCallIdBeforeProjection() Task {
+        let data = "{\"messageId\":\"m\",\"content\":\"ignored\",\"toolRequests\":[{\"toolCallId\":\"\",\"name\":\"read\"}]}"
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let error = await Assert.ThrowsAsync[EventEmissionException](async () -> {
+            let _ = await Emit(core, key, "assistant.message", data)
+        })
+        Assert.Equal("Invalid params: assistant toolCallId must not be empty.", error.Message)
+        Assert.Empty(core.ReadConversation().ChatMessages)
 
         let wire = JsonElement.Parse("{\"type\":\"assistant.message\",\"id\":\"37cdf192-b100-4280-a59d-1e4f0cacdcdd\"," +
             "\"timestamp\":\"2026-03-16T00:00:00Z\",\"parentId\":null,\"data\":" + data + "}")
         let result = EventEnvelopeReader().ClassifyDurable(wire, 0)
         Assert.Equal(RecordClassification.Invalid, result.Classification)
-        Assert.Contains("toolCallId", result.Reason)
+        Assert.Equal(error.Message, result.Reason)
+
+        let legacy = SessionEventEnvelope{Type: "assistant.message", Data: wire.GetProperty("data")}
+        let later = EventEnvelopeWriter(clock).Create("assistant.message", JsonElement.Parse("{\"messageId\":\"n\",\"content\":\"later\"}"))
+        let replayed = ConversationReducer.Replay([]SessionEventEnvelope{legacy, later})
+        Assert.Equal("later", Assert.IsType[TextContent](Assert.Single(replayed.ChatMessages).Content).Value)
     }
 
     @Fact

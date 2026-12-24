@@ -400,7 +400,7 @@ internal class SessionEventCore : IDisposable {
             let envelope = envelopes.PrepareLive(input with { Ephemeral = ephemeral })
             if redaction != nil {
                 envelope.Data = redaction.RedactJsonValues(envelope.Data)
-                ContractValidation.RequireWriterPayload(input.Type, envelope.Data, "data")
+                EventEnvelopeWriter.RequirePayload(input.Type, envelope.Data, "data")
             }
             return Prepared(input, envelope, controls)
         } catch (error ArgumentException) {

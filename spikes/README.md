@@ -21,7 +21,8 @@ sample result:
 
 Use the spike ID from the directory name and include all seven current target
 keys from the [runner matrix](../ci/runners.md#target-matrix). Keep retired
-target entries in historical verdicts and their matching JSON records.
+target entries only in the historical verdicts recognized by SpikeCheck and
+their matching JSON records. New verdicts must not include retired targets.
 In a `G# Gaps` list, put the issue and waiting slice in paragraph text.
 Continuation paragraphs count toward the same item; code blocks do not.
 Each verdict must have one visible Markdown pipe table for target results.

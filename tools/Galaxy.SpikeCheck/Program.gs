@@ -41,6 +41,19 @@ public shared class SpikeCheckRunner {
         workflowFiles []string,
         osScope string
     ) SpikeCheckReport {
+        return Run(runnersFile, spikesDir, requireSpikesDirExists, resultFiles, requireCompleteSpikeId, workflowFiles, osScope, nil)
+    }
+
+    internal func Run(
+        runnersFile string,
+        spikesDir string?,
+        requireSpikesDirExists bool,
+        resultFiles []string,
+        requireCompleteSpikeId string?,
+        workflowFiles []string,
+        osScope string,
+        repoRoot string?
+    ) SpikeCheckReport {
         let errors = List[string]()
         let runners = RunnerRecordParser.ParseFile(runnersFile)
         errors.AddRange(runners.Errors)
@@ -55,7 +68,7 @@ public shared class SpikeCheckRunner {
 
                 for verdictPath in verdictFiles {
                     verdictCount += 1
-                    let parsedVerdict = VerdictValidator.ParseAndValidateFile(verdictPath, runners)
+                    let parsedVerdict = VerdictValidator.ParseAndValidateFile(verdictPath, runners, repoRoot)
                     errors.AddRange(parsedVerdict.Errors)
                     verdictRows.AddRange(parsedVerdict.Rows)
                 }
@@ -100,7 +113,8 @@ public shared class SpikeCheckRunner {
     ) {
         var found = false
         for row in rows {
-            if !string.Equals(row.SpikeId, spikeId, StringComparison.OrdinalIgnoreCase) {
+            if !string.Equals(row.SpikeId, spikeId, StringComparison.OrdinalIgnoreCase) ||
+               !SpikeCheckConstants.IsKnownRid(row.Rid) {
                 continue
             }
             found = true
@@ -319,7 +333,8 @@ func Main(args[]string) int32 {
             resultFiles.ToArray(),
             requireCompleteSpikeId,
             workflowFiles.ToArray(),
-            osScope ?? "all"
+            osScope ?? "all",
+            effectiveRoot
         )
     }
     let formatted = SpikeCheckRunner.FormatReport(report)

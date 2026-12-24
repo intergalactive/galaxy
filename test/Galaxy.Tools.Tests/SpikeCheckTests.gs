@@ -50,6 +50,16 @@ public class SpikeCheckTests {
     }
 
     @Fact
+    public func NewVerdictRejectsIntelMacPassEvenWithCiUrl() {
+        let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
+        let verdict = BuildBaseVerdict("S1", "not-run").Replace(
+            "| `osx-arm64`", "| `osx-x64` | `pass` | $SampleCiRun | OK. |\n| `osx-arm64`"
+        )
+        let errors = VerdictValidator.ValidateMarkdown(verdict, "spikes/S1-new/VERDICT.md", "S1-new", runners)
+        Assert.Contains(errors, e -> e.Contains("unknown target RID 'osx-x64'", StringComparison.Ordinal))
+    }
+
+    @Fact
     public func ValidVerdictWithGsharpGap_PassesValidation() {
         let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
         Assert.True(runners.IsValid)
@@ -1209,6 +1219,7 @@ public class SpikeCheckTests {
     @InlineData("in-scope-not-run", "in-scope native target 'osx-arm64'")
     @InlineData("retired-target", "")
     @InlineData("retired-target-mismatch", "target 'osx-x64' status 'not-run' disagrees")
+    @InlineData("retired-target-new-verdict", "unknown target RID 'osx-x64'")
     @InlineData("excluded-pass", "excluded target 'win-x64'")
     @InlineData("unexplained-failure", "a failed target requires 'blocks'")
     public async func P00Exit_ValidatesStandaloneJsonAgainstVerdict(scenario string, expectedError string) Task {
@@ -1219,12 +1230,12 @@ public class SpikeCheckTests {
 
         for n in 1 ... 12 {
             let id = "S$n"
-            let dir = temp.ChildPath("spikes/$id-fixture")
+            let historical = id == "S3" && (scenario == "retired-target" || scenario == "retired-target-mismatch")
+            let dir = temp.ChildPath(if historical { "spikes/S3-unix-pty" } else { "spikes/$id-fixture" })
             let _ = Directory.CreateDirectory(dir)
             let json = BuildP00ExitJson(id)
             var verdict = BuildP00ExitVerdict(id, scenario, json)
-            let historical = id == "S3" && (scenario == "retired-target" || scenario == "retired-target-mismatch")
-            if historical {
+            if historical || (id == "S3" && scenario == "retired-target-new-verdict") {
                 verdict = verdict.Replace("| `osx-arm64`", "| `osx-x64` | `pass` | $SampleCiRun | OK. |\n| `osx-arm64`")
             }
             let verdictPath = Path.Combine(dir, "VERDICT.md")

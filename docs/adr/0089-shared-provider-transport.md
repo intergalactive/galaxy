@@ -25,7 +25,8 @@ without duplicating HTTP behavior.
   multiline unframed diagnostics. These parser limits are separate from the
   HTTP response-wide limit. Report either failure as an incomplete stream
   with its own reason (S06-090 for lines, S06-091 for events). A terminal
-  limit failure carries completed frames from the same chunk for delivery
+  limit failure prevents successful completion even after valid frames.
+  It carries completed frames from the same chunk for delivery
   before the failure, unless the caller cancels during delivery. See
   [#323](https://github.com/intergalactive/galaxy/issues/323).
 - Carry an explicit TLS close signal. `HttpClient` cannot vouch for TLS

@@ -8,15 +8,26 @@ import System.Text
 import System.Text.Json
 
 public enum SseEventKind { Data, Done, ApiError }
-public enum SseEnd { Complete, NoChunks, MissingFinishReason, MissingToolCallId, UnverifiedClose }
+public enum SseEnd { Complete, NoChunks, MissingFinishReason, MissingToolCallId, UnverifiedClose, LineLimitExceeded, EventLimitExceeded }
 public enum SseCloseNotify { Unknown, Received, Missing }
 public data class SseEvent(Kind SseEventKind, Name string?, Data string)
-public data class SseCompletion(Reason SseEnd, DoneSeen bool, CloseNotify SseCloseNotify)
+public data class SseCompletion(Reason SseEnd, DoneSeen bool, CloseNotify SseCloseNotify) {
+    public prop LimitFailureMessage string? -> switch Reason {
+        case SseEnd.LineLimitExceeded: SseLimitException.FormatReason(SseLimit.Line)
+        case SseEnd.EventLimitExceeded: SseLimitException.FormatReason(SseLimit.Event)
+        default: nil
+    }
+}
 public enum SseLimit { Line, Event }
 public sealed class SseLimitException(limit SseLimit, completedFrames IReadOnlyList[SseEvent])
-    : IOException(InterfaceStrings.Format(if limit == SseLimit.Line { StringKeys.S06_090 } else { StringKeys.S06_091 })) {
+    : IOException(SseLimitException.FormatReason(limit)) {
     public let Limit SseLimit = limit
     public let CompletedFrames IReadOnlyList[SseEvent] = completedFrames
+
+    shared {
+        internal func FormatReason(limit SseLimit) string ->
+            InterfaceStrings.Format(if limit == SseLimit.Line { StringKeys.S06_090 } else { StringKeys.S06_091 })
+    }
 }
 
 public sealed class SseParser : IDisposable {
@@ -39,6 +50,7 @@ public sealed class SseParser : IDisposable {
     private var sawChunk bool
     private var stopped bool
     private var done bool
+    private var limitFailure SseLimit?
 
     public prop IsStopped bool -> stopped
 
@@ -98,7 +110,9 @@ public sealed class SseParser : IDisposable {
     public func Complete(finalizable bool, missingToolCallId bool = false, responses bool = false,
                          terminalSeen bool = false, closeNotify SseCloseNotify = SseCloseNotify.Unknown) SseCompletion {
         stopped = true
-        let reason = if !sawChunk { SseEnd.NoChunks }
+        let reason = if limitFailure == SseLimit.Line { SseEnd.LineLimitExceeded }
+            else if limitFailure == SseLimit.Event { SseEnd.EventLimitExceeded }
+            else if !sawChunk { SseEnd.NoChunks }
             else if missingToolCallId { SseEnd.MissingToolCallId }
             else if !finalizable { SseEnd.MissingFinishReason }
             else if responses && !terminalSeen && closeNotify != SseCloseNotify.Received { SseEnd.UnverifiedClose }
@@ -179,6 +193,7 @@ public sealed class SseParser : IDisposable {
     }
 
     private func FailLimit(limit SseLimit) {
+        limitFailure = limit
         stopped = true
         throw SseLimitException(limit, Array.Empty[SseEvent]())
     }

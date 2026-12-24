@@ -557,37 +557,6 @@ public class AtomicFileWriterTests {
         Assert.Empty(UnixFilePermissions.ReadAcl(lease!!))
     }
 
-    @OsFact(TestOs.MacOS, "Races two first-time Darwin lease publications.")
-    public async func DarwinRacingLeasePublishersLockOneInodeAndRemoveTheLosingStage() Task {
-        using let dir = TestTempDirectory("atomic-darwin-lease")
-        let path = dir.ChildPath("entry.lock")
-        using let barrier = Barrier(2)
-        using let winnerLocked = ManualResetEventSlim()
-        let rendezvous = () -> Assert.True(barrier.SignalAndWait(TestLiveness.Watchdog))
-        let first = TestLiveness.RunDedicated(() -> {
-            using let lease = AdvisoryFileLock.TryOpenUnixLease(path, rendezvous)
-            let identity = UnixFilePermissions.Read(lease!!)
-            winnerLocked.Set()
-            // Hold the winner's lock until the other publisher has tried to acquire it.
-            rendezvous()
-            return identity
-        })
-        let second = TestLiveness.RunDedicated(() -> {
-            using let lease = AdvisoryFileLock.TryOpenUnixLease(path, () -> {
-                rendezvous()
-                Assert.True(winnerLocked.Wait(TestLiveness.Watchdog))
-            })
-            rendezvous()
-            Assert.Null(lease)
-        })
-
-        await Task.WhenAll(first, second)
-        let winner = await first
-        using let reopened = AdvisoryFileLock.TryOpenUnixLease(path)
-        Assert.True(winner.SameIdentity(UnixFilePermissions.Read(reopened!!)))
-        Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
-    }
-
     private func DarwinChmod(path string, option string, entry string? = nil) {
         let chmod = ProcessStartInfo{FileName: "/bin/chmod", UseShellExecute: false}
         chmod.ArgumentList.Add(option)
@@ -1091,6 +1060,37 @@ public class AtomicFileWriterTests {
 
     shared {
         private const PrivateDirectoryMode UnixFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+    }
+}
+
+// A concurrent Darwin spawn can retain the close-on-exec lease descriptor until exec.
+@CollectionDefinition("Darwin lease publication", DisableParallelization: true)
+public class DarwinLeasePublicationCollection {}
+
+@Collection("Darwin lease publication")
+public class AtomicFileWriterDarwinLeaseTests {
+    @OsFact(TestOs.MacOS, "Races two first-time Darwin lease publications.")
+    public async func DarwinRacingLeasePublishersLockOneInodeAndRemoveTheLosingStage() Task {
+        using let dir = TestTempDirectory("atomic-darwin-lease")
+        let path = dir.ChildPath("entry.lock")
+        using let barrier = Barrier(2)
+        let rendezvous = () -> Assert.True(barrier.SignalAndWait(TestLiveness.Watchdog))
+        let publish = () -> {
+            using let lease = AdvisoryFileLock.TryOpenUnixLease(path, rendezvous)
+            // Neither publisher may release its lease until both have attempted acquisition.
+            rendezvous()
+            let identity UnixFileStatus? = if lease != nil { UnixFilePermissions.Read(lease) } else { nil }
+            return identity
+        }
+        let first = TestLiveness.RunDedicated[UnixFileStatus?](publish)
+        let second = TestLiveness.RunDedicated[UnixFileStatus?](publish)
+
+        let results = await Task.WhenAll[UnixFileStatus?](first, second)
+        let winner = Assert.Single(results.OfType[UnixFileStatus]())
+        using let reopened = AdvisoryFileLock.TryOpenUnixLease(path)
+        Assert.NotNull(reopened)
+        Assert.True(winner.SameIdentity(UnixFilePermissions.Read(reopened!!)))
+        Assert.Equal(path, Assert.Single(Directory.GetFileSystemEntries(dir.Path)))
     }
 }
 

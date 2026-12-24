@@ -25,14 +25,14 @@ call IDs.
   (intergalactive/galaxy#419).
 - Pair durable completions by occurrence. Assistant messages without a turn
   ID inherit the active turn until its matching end event. For a reused ID,
-  match eligible calls in the completion's turn before falling back to
-  calls without a turn. An untagged completion uses the earliest eligible
-  pending turn; if another turn was also eligible, keep the match provisional.
-  An exact-turn result can replace it and let the displaced completion
-  match another call already issued at the time. Within a turn, failures
-  prefer precomputed occurrences, while successes only answer executable
-  occurrences. Preserve issue order within each group, and keep precomputed
-  results provisional until completion.
+  assign exact-turn completions in arrival order to eligible occurrences in
+  issue order, with precomputed failures preceding executable results in
+  that turn. Then match as many remaining results as possible using
+  augmenting paths, breaking ties by issue order and then completion order.
+  Recompute these provisional assignments as occurrences and completions
+  arrive. A result cannot answer a call issued after it or a call with a
+  different explicit turn. Successes only answer executable occurrences.
+  Keep precomputed results provisional until a durable completion matches.
   At a replayed resume boundary, synthesize placeholders unless work is
   still active or will continue. Later durable results replace these
   placeholders before filling newer occurrences. A completion never

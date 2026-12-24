@@ -195,7 +195,7 @@ public class ConversationProjectionTests {
                 let _ = Assert.IsType[NullContent](message.Content)
                 Assert.Equal("{}", Assert.IsType[FunctionInput](message.ToolCalls!![0].Input).Arguments)
                 Assert.Equal("diagram", Assert.IsType[CustomInput](message.ToolCalls!![1].Input).Input)
-                Assert.Same(message.ToolCalls!![1], Assert.Single(next.PendingToolCalls["b"]).Call)
+                Assert.Same(message.ToolCalls!![1], Assert.Single(next.PendingToolCalls["b"].Calls).Call)
             }
             default { Assert.Same(initial, next) }
         }
@@ -340,18 +340,21 @@ public class ConversationProjectionTests {
     }
 
     @Theory
-    @InlineData(true)
-    @InlineData(false)
-    public func DurableCompletionReplacesMalformedFailureWithoutAnsweringSibling(malformedFirst bool) {
+    @InlineData(true, false)
+    @InlineData(false, false)
+    @InlineData(true, true)
+    @InlineData(false, true)
+    public func DurableCompletionReplacesMalformedFailureWithoutAnsweringSibling(malformedFirst bool, tagged bool) {
         let malformedCall = "{\"toolCallId\":\"x\",\"name\":\"\"}"
         let readCall = "{\"toolCallId\":\"x\",\"name\":\"read\"}"
         let calls = if malformedFirst { "$malformedCall,$readCall" } else { "$readCall,$malformedCall" }
-        let assistant = SessionEventEnvelope{Type: "assistant.message", Data: JsonElement.Parse("{\"content\":\"\",\"toolRequests\":[" +
+        let turn = if tagged { "\"turnId\":\"t1\"," } else { "" }
+        let assistant = SessionEventEnvelope{Type: "assistant.message", Data: JsonElement.Parse("{" + turn + "\"content\":\"\",\"toolRequests\":[" +
             calls + "]}")}
         let failed = SessionEventEnvelope{Type: "tool.execution_complete", Data: JsonElement.Parse(
-            "{\"toolCallId\":\"x\",\"success\":false,\"result\":{\"content\":\"durable failure\"}}")}
+            "{" + turn + "\"toolCallId\":\"x\",\"success\":false,\"result\":{\"content\":\"durable failure\"}}")}
         let read = SessionEventEnvelope{Type: "tool.execution_complete", Data: JsonElement.Parse(
-            "{\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"read output\"}}")}
+            "{" + turn + "\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"read output\"}}")}
         let state = ConversationReducer.Replay([]SessionEventEnvelope{assistant, failed, read})
         Assert.Equal(3, state.ChatMessages.Count)
         let failure = state.ChatMessages[if malformedFirst { 1 } else { 2 }]
@@ -430,6 +433,62 @@ public class ConversationProjectionTests {
         Assert.Equal(5, state.ChatMessages.Count)
         Assert.Equal("read output", Assert.IsType[TextContent](state.ChatMessages[2].Content).Value)
         Assert.True(state.ChatMessages[4].PrecomputedPlaceholder)
+    }
+
+    @Fact
+    public func ExactTurnCompletionsKeepIssueOrderDespiteEarlierTurnlessResult() {
+        AssertToolCompletionOrder([]SessionEventEnvelope{
+            ReplayEvent("assistant.message", "{\"messageId\":\"m1\",\"turnId\":\"t1\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"first\"},{\"toolCallId\":\"x\",\"name\":\"second\"}]}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"m2\",\"turnId\":\"t2\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"third\"}]}"),
+            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"third output\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t1\",\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"first output\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t1\",\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"second output\"}}")},
+            []string{"first output", "second output", "third output"})
+    }
+
+    @Fact
+    public func DisplacedCompletionFindsAnAugmentingPathThroughAnotherMatch() {
+        AssertToolCompletionOrder([]SessionEventEnvelope{
+            ReplayEvent("assistant.message", "{\"messageId\":\"m1\",\"turnId\":\"t1\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"first\"}]}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"m2\",\"turnId\":\"t2\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"second\"}]}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"m3\",\"turnId\":\"t3\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"\"}]}"),
+            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"second output\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"success\":false,\"result\":{\"content\":\"malformed call\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t1\",\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"first output\"}}")},
+            []string{"first output", "second output", "malformed call"})
+    }
+
+    @Fact
+    public func TurnlessSuccessReclaimsTheOnlyExecutableOccurrence() {
+        AssertToolCompletionOrder([]SessionEventEnvelope{
+            ReplayEvent("assistant.message", "{\"messageId\":\"m1\",\"turnId\":\"t1\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}]}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"m2\",\"turnId\":\"t2\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"\"}]}"),
+            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"success\":false,\"result\":{\"content\":\"malformed call\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"read output\"}}")},
+            []string{"read output", "malformed call"})
+    }
+
+    @Fact
+    public func EquallyEligibleTurnlessCompletionsKeepIssueAndCompletionOrder() {
+        AssertToolCompletionOrder([]SessionEventEnvelope{
+            ReplayEvent("assistant.message", "{\"messageId\":\"m1\",\"turnId\":\"t1\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"first\"}]}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"m2\",\"turnId\":\"t2\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"second\"}]}"),
+            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"first output\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"second output\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"extra output\"}}")},
+            []string{"first output", "second output"})
+    }
+
+    @Fact
+    public func DisplacedCompletionCannotAnswerAnOccurrenceIssuedLater() {
+        AssertToolCompletionOrder([]SessionEventEnvelope{
+            ReplayEvent("assistant.message", "{\"messageId\":\"m1\",\"turnId\":\"t1\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"first\"}]}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"m2\",\"turnId\":\"t2\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"second\"}]}"),
+            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"displaced output\"}}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"m3\",\"turnId\":\"t3\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"third\"}]}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t1\",\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"first output\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t2\",\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"second output\"}}")},
+            []string{"first output", "second output"})
     }
 
     @Fact
@@ -979,6 +1038,15 @@ public class ConversationProjectionTests {
 
     private func ReplayEvent(tag string, raw string) SessionEventEnvelope ->
         SessionEventEnvelope{Type: tag, Data: JsonElement.Parse(raw)}
+
+    private func AssertToolCompletionOrder(events []SessionEventEnvelope, expected []string) {
+        var live = ConversationProjection.Empty
+        for envelope in events { live = ConversationReducer.Apply(live, envelope) }
+        let replay = ConversationReducer.Replay(events)
+        Assert.Equal(ModelBytes(replay), ModelBytes(live))
+        let results = replay.ChatMessages.Where(message -> message.Role == MessageRole.Tool)
+        Assert.Equal[string](expected, results.Select(message -> Assert.IsType[TextContent](message.Content).Value))
+    }
 
     private func Apply(state ConversationProjection, tag string, raw string, agent string? = nil) ConversationProjection ->
         ConversationReducer.Apply(state, SessionEventEnvelope{Type: tag, AgentId: agent, Data: JsonElement.Parse(raw)})

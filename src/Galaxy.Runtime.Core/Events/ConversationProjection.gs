@@ -17,8 +17,6 @@ internal data class SystemContextSlot(Role string, Name string?)
 internal data class SystemContextMessage(Message CanonicalMessage, InteractionId string?, Metadata JsonElement?)
 internal data class OriginalUserMessage(Content string, MessageId string?, Source string?)
 internal data class ConversationTurnOutput(TurnId string, HasText bool = false, MessageCount int32 = 0)
-internal data class PendingToolCall(Call ToolCall, TurnId string?, Provisional ProvisionalToolResult? = nil)
-internal data class ProvisionalToolResult(Message CanonicalMessage, Success bool, Candidates ImmutableHashSet[ToolCall])
 internal data class ProjectionCheckpoint(MessageCount int32, LastMessage CanonicalMessage?)
 
 internal data class ConversationProjection(
@@ -30,7 +28,7 @@ internal data class ConversationProjection(
     DurableOpenCanvases ImmutableDictionary[string, JsonElement],
     ToolSearchActivations ImmutableHashSet[string],
     PermissionRecovery ImmutableDictionary[string, JsonElement],
-    PendingToolCalls ImmutableDictionary[string, ImmutableList[PendingToolCall]],
+    PendingToolCalls ImmutableDictionary[string, PendingToolMatches],
     CompactionCheckpoints ImmutableDictionary[string, ProjectionCheckpoint],
     PendingClearedToolIds ImmutableHashSet[string],
     BinaryAssets ImmutableDictionary[string, JsonElement],
@@ -49,7 +47,7 @@ internal data class ConversationProjection(
             ImmutableDictionary[string, JsonElement].Empty,
             ImmutableHashSet[string].Empty,
             ImmutableDictionary[string, JsonElement].Empty,
-            ImmutableDictionary[string, ImmutableList[PendingToolCall]].Empty,
+            ImmutableDictionary[string, PendingToolMatches].Empty,
             ImmutableDictionary[string, ProjectionCheckpoint].Empty,
             ImmutableHashSet[string].Empty,
             ImmutableDictionary[string, JsonElement].Empty,
@@ -188,6 +186,7 @@ internal class ConversationReducer {
             var text = if interrupted { rawText.TrimEnd() } else { rawText }
             let calls = ImmutableList.CreateBuilder[ToolCall]()
             var index = state.PendingToolCalls
+            let rematch = List[string]()
             var hasFailure = false
             if !interrupted {
                 let metadata = ProjectionField.Items(data, "toolRequestMetadata")
@@ -202,9 +201,9 @@ internal class ConversationReducer {
                     calls.Add(call)
                     hasFailure = hasFailure || call.PrecomputedFailure != nil
                     if call.Caller == nil {
-                        let prior = index.GetValueOrDefault(id)
-                        let pending = prior ?? ImmutableList[PendingToolCall].Empty
-                        index = index.SetItem(id, pending.Add(PendingToolCall(call, turnId)))
+                        let pending = index.GetValueOrDefault(id) ?? PendingToolMatches.Empty
+                        index = index.SetItem(id, pending.Issue(call, turnId))
+                        if !pending.Completions.IsEmpty && !rematch.Contains(id) { rematch.Add(id) }
                     }
                 }
                 if text == "" && calls.Count == 0 && ProjectionField.Text(data, "finishReason") == "content_filter" {
@@ -238,9 +237,14 @@ internal class ConversationReducer {
             let nextTurn = if turn == nil || (turnId != nil && turnId != turn.TurnId) { turn } else {
                 turn with { HasText = turn.HasText || text != "", MessageCount = turn.MessageCount + 1 }
             }
-            let chat = state.ChatMessages.Add(message)
+            var chat = state.ChatMessages.Add(message)
+            for id in rematch {
+                let (pending, reassigned) = ToolCompletionMatching.Resolve(index[id], chat)
+                index = if pending.Calls.IsEmpty { index.Remove(id) } else { index.SetItem(id, pending) }
+                chat = reassigned
+            }
             return state with {
-                ChatMessages = if hasFailure { ModelConversation.RepairToolPairs(chat, synthesize: false).Messages } else { chat },
+                ChatMessages = if hasFailure || rematch.Count != 0 { ModelConversation.RepairToolPairs(chat, synthesize: false).Messages } else { chat },
                 PendingToolCalls = index, TurnOutput = nextTurn
             }
         }
@@ -282,73 +286,17 @@ internal class ConversationReducer {
                     UserRequestedCommands = state.UserRequestedCommands.Remove(id) }
             }
             if state.PendingToolCalls.TryGetValue(id, out let pending) {
-                let turnId = ProjectionField.Text(data, "turnId")
-                let success = ProjectionField.Flag(data, "success") == true
-                let occurrence = if turnId == nil {
-                    FindTurnlessCompletion(pending, success)
-                } else {
-                    let exact = FindCompletionInTurn(pending, turnId, success)
-                    let provisional = if exact >= 0 { exact } else { FindCompletionInTurn(pending, turnId, success, reclaim: true) }
-                    if provisional >= 0 { provisional } else { FindCompletionInTurn(pending, nil, success) }
-                }
-                if occurrence < 0 { return state }
-                let entry = pending[occurrence]
-                let result = CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data),
-                    ToolCallId: id, PairedCall: entry.Call)
-                var history = state.ChatMessages
-                var remaining = if turnId == nil { BindTurnlessCompletion(pending, occurrence, result, success) }
-                                else { pending.RemoveAt(occurrence) }
-                if let displaced = entry.Provisional {
-                    history = history.RemoveAll(message -> object.ReferenceEquals(message, displaced.Message))
-                    let rebound = FindTurnlessCompletion(remaining, displaced.Success, displaced.Candidates)
-                    if rebound >= 0 {
-                        let moved = displaced.Message with { PairedCall = remaining[rebound].Call }
-                        remaining = BindTurnlessCompletion(remaining, rebound, moved, displaced.Success, displaced.Candidates)
-                        history = history.Add(moved)
-                    }
-                }
-                history = ModelConversation.RepairToolPairs(history.Add(result), synthesize: false).Messages
-                let index = if remaining.IsEmpty { state.PendingToolCalls.Remove(id) } else { state.PendingToolCalls.SetItem(id, remaining) }
+                let completion = PendingToolCompletion(CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data), ToolCallId: id),
+                    ProjectionField.Text(data, "turnId"), ProjectionField.Flag(data, "success") == true, pending.IssuedCount)
+                if !pending.Calls.Exists(call -> ToolCompletionMatching.Eligible(call, completion)) { return state }
+                let (remaining, assigned) = ToolCompletionMatching.Resolve(pending with {
+                    Completions = pending.Completions.Add(completion)
+                }, state.ChatMessages)
+                let history = ModelConversation.RepairToolPairs(assigned, synthesize: false).Messages
+                let index = if remaining.Calls.IsEmpty { state.PendingToolCalls.Remove(id) } else { state.PendingToolCalls.SetItem(id, remaining) }
                 return state with { ChatMessages = history, PendingToolCalls = index }
             }
             return state
-        }
-
-        private func FindTurnlessCompletion(pending ImmutableList[PendingToolCall], success bool,
-                                            candidates ImmutableHashSet[ToolCall]? = nil) int32 {
-            let first = pending.FindIndex(entry -> entry.Provisional == nil && (!success || entry.Call.PrecomputedFailure == nil) &&
-                (candidates == nil || candidates.Contains(entry.Call)))
-            if first < 0 { return -1 }
-            return FindCompletionInTurn(pending, pending[first].TurnId, success, candidates: candidates)
-        }
-
-        private func FindCompletionInTurn(pending ImmutableList[PendingToolCall], turnId string?, success bool,
-                                           reclaim bool = false, candidates ImmutableHashSet[ToolCall]? = nil) int32 {
-            var first = -1
-            for i in 0 ... pending.Count {
-                let entry = pending[i]
-                if entry.TurnId != turnId || (entry.Provisional != nil) != reclaim ||
-                    (candidates != nil && !candidates.Contains(entry.Call)) { continue }
-                if (entry.Call.PrecomputedFailure == nil) == success { return i }
-                if !success && first < 0 { first = i }
-            }
-            return first
-        }
-
-        private func BindTurnlessCompletion(pending ImmutableList[PendingToolCall], occurrence int32, result CanonicalMessage,
-                                            success bool, candidates ImmutableHashSet[ToolCall]? = nil) ImmutableList[PendingToolCall] {
-            let entry = pending[occurrence]
-            if !pending.Exists(other -> other.TurnId != entry.TurnId && (!success || other.Call.PrecomputedFailure == nil) &&
-                (candidates == nil || candidates.Contains(other.Call))) { return pending.RemoveAt(occurrence) }
-            // Only already-issued calls are eligible if a tagged completion displaces this result.
-            let issuedCandidates = if candidates == nil {
-                let issued = ImmutableHashSet.CreateBuilder[ToolCall](ReferenceEqualityComparer.Instance)
-                for other in pending {
-                    if !success || other.Call.PrecomputedFailure == nil { let _ = issued.Add(other.Call) }
-                }
-                issued.ToImmutable()
-            } else { candidates }
-            return pending.SetItem(occurrence, entry with { Provisional = ProvisionalToolResult(result, success, issuedCandidates) })
         }
     }
 }

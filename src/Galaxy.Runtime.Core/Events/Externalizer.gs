@@ -1,44 +1,105 @@
 package Galaxy.Runtime.Core.Events
 
+import Galaxy.Base.Strings
 import Galaxy.Contracts
 import System
 import System.Collections.Generic
 import System.IO
 import System.Linq
+import System.Text
 import System.Text.Json
-
-internal class EventExternalizationException(message string) : InvalidOperationException(message) {}
 
 internal data class ExternalizedSessionEvent(Ordinal int64, Envelope SessionEventEnvelope)
 
-internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement]? = nil,
-                            resolveSkillBody Func[SessionEventEnvelope, string?]? = nil) {
-    private const SkillRef string = "skill.invoked_ref"
-
+internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement]? = nil) {
     shared {
+        internal const SkillRef string = "skill.invoked_ref"
+        internal const SkillInline string = "skill.invoked"
+        private let catalogTags HashSet[string] = HashSet[string](SessionEventPersistence.GetCatalogTags(), StringComparer.Ordinal)
+
+        internal func IsCatalogPublic(tag string) bool ->
+            catalogTags.Contains(tag) && !SessionEventPersistence.IsInternal(tag)
+
         internal func CarriesAssets(tag string) bool ->
             tag is "user.message" or "tool.execution_complete" or "hook.start" or "hook.end"
 
         internal func IsScratch(tag string) bool ->
             (tag is "session.subagent_bridge_flush" or "session.subagent_bridge_close") ||
-            (tag.StartsWith("model.", StringComparison.Ordinal) &&
-                !SessionEventRecordValidator.IsKnownType(tag) &&
-                (tag is not ("model.call_start" or "model.call_final_result" or "model.call_failure" or "model.call_finished")))
+            (tag.StartsWith("model.", StringComparison.Ordinal) && !catalogTags.Contains(tag))
+
+        internal func RequireSkillBody(event SessionEventEnvelope, resolve Func[string, string?]?) string {
+            let contentId = EventEmissionFields.Text(event.Data, "contentId") ?? ""
+            let content = resolve?.Invoke(contentId)
+            let expected = SkillContentLength(event.Data)
+            if content != nil && expected != nil && content.Length == expected.Value {
+                return content
+            }
+            let data = EventEmissionFields.Payload(Dictionary[string, JsonElement]{
+                ["code"] = EventEmissionFields.StringValue("skill_content_unavailable"),
+                ["eventId"] = EventEmissionFields.StringValue(event.Id),
+                ["contentId"] = EventEmissionFields.StringValue(contentId)
+            })
+            let message = InterfaceStrings.Format("S03-010", []StringSlot{
+                StringSlot("eventId", event.Id), StringSlot("contentId", contentId)
+            })
+            throw NativeHandlerErrors.Structured(RequestErrorCode.InternalError, message, data)
+        }
+
+        internal func SkillContentLength(data JsonElement) int32? {
+            let value = ProjectionField.Member(data, "contentLength")
+            return if value.ValueKind == JsonValueKind.Number &&
+                ContractValidation.TryIntegralDecimal(value, out let number) &&
+                number >= decimal(int32.MinValue) && number <= decimal(int32.MaxValue) { int32(number) } else { nil }
+        }
+
+        internal func WithSkillReference(data JsonElement, contentId string, length int32) JsonElement ->
+            RewriteObject(writer -> {
+                for member in data.EnumerateObject() {
+                    if member.NameEquals("contentLength") { writer.WriteNumber("contentLength", length) }
+                    else if member.NameEquals("contentId") { writer.WriteString("contentId", contentId) }
+                    else { WriteMember(writer, member) }
+                }
+            })
+
+        private func WriteMember(writer Utf8JsonWriter, member JsonProperty) {
+            writer.WritePropertyName(member.Name)
+            WriteToken(writer, member.Value)
+        }
+
+        private func WriteToken(writer Utf8JsonWriter, value JsonElement) {
+            // Parsed durable JSON can contain escaped lone surrogates that WriteTo would try to decode.
+            writer.WriteRawValue(value.GetRawText(), skipInputValidation: true)
+        }
+
+        private func RewriteObject(write Action[Utf8JsonWriter]) JsonElement {
+            using let buffer = MemoryStream()
+            using let writer = Utf8JsonWriter(buffer)
+            writer.WriteStartObject()
+            write(writer)
+            writer.WriteEndObject()
+            writer.Flush()
+            using let document = JsonDocument.Parse(ReadOnlyMemory[uint8](buffer.ToArray()),
+                JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
+            return document.RootElement.Clone()
+        }
     }
 
     internal func Live(event SessionEventEnvelope, reportFault Action[Exception]? = nil,
+                       resolveBody Func[string, string?]? = nil,
                        assets IReadOnlyDictionary[string, JsonElement]? = nil) SessionEventEnvelope? {
         try {
-            return Project(event, false, assets)
+            return Project(event, false, resolveBody, assets)
         } catch (error Exception) when (!(error is OperationCanceledException)) {
             reportFault?.Invoke(error)
             return nil
         }
     }
 
-    internal func History(event SessionEventEnvelope, assets IReadOnlyDictionary[string, JsonElement]? = nil) SessionEventEnvelope? ->
-        Project(event, false, assets)
-    internal func Page(event SessionEventEnvelope) SessionEventEnvelope? -> Project(event, true, nil)
+    internal func History(event SessionEventEnvelope, resolveBody Func[string, string?]? = nil,
+                          assets IReadOnlyDictionary[string, JsonElement]? = nil) SessionEventEnvelope? ->
+        Project(event, false, resolveBody, assets)
+    internal func Page(event SessionEventEnvelope, resolveBody Func[string, string?]? = nil) SessionEventEnvelope? ->
+        Project(event, true, resolveBody, nil)
 
     internal func Archive(event SessionEventEnvelope) SessionEventEnvelope? ->
         if event.Ephemeral == true || IsScratch(event.Type) { nil } else { event.CopyForRecord(event.Type, event.Data) }
@@ -109,9 +170,10 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
         writer.WriteEndObject()
     }
 
-    private func Project(event SessionEventEnvelope, page bool, assets IReadOnlyDictionary[string, JsonElement]?) SessionEventEnvelope? {
+    private func Project(event SessionEventEnvelope, page bool, resolveBody Func[string, string?]?,
+                         assets IReadOnlyDictionary[string, JsonElement]?) SessionEventEnvelope? {
         let tag = event.Type
-        if IsScratch(tag) || (tag != SkillRef && SessionEventPersistence.IsInternal(tag)) { return nil }
+        if tag != SkillRef && !IsCatalogPublic(tag) { return nil }
         // A public envelope does not carry the durable record's persistence origin.
         let projected = SessionEventEnvelope{
             Type: tag, Data: StripPrivateMembers(event.Data), Id: event.Id, Timestamp: event.Timestamp,
@@ -123,32 +185,43 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
             projected.Data = InlineAssets(projected, assets)
         }
         if tag == SkillRef {
-            let content = resolveSkillBody?.Invoke(projected.CopyForRecord(tag, projected.Data))
-            if content == nil || projected.Data.ValueKind != JsonValueKind.Object {
-                throw EventExternalizationException("Unable to expand a skill invocation in session events.")
-            }
+            let content = RequireSkillBody(projected, resolveBody)
             projected.Data = RewriteObject(writer -> {
                 for member in projected.Data.EnumerateObject() {
                     if member.Name is not ("contentId" or "contentLength" or "content") { WriteMember(writer, member) }
                 }
                 writer.WriteString("content", content)
             })
-            projected.Type = "skill.invoked"
+            projected.Type = SkillInline
         }
         if page && tag == "tool.execution_complete" { projected.Data = StripShellExits(projected.Data) }
         return projected
     }
 
     private func StripPrivateMembers(data JsonElement) JsonElement {
-        if data.ValueKind != JsonValueKind.Object || !data.EnumerateObject().Any(member -> IsPrivate(member.Name)) { return data }
-        return RewriteObject(writer -> {
-            for member in data.EnumerateObject() {
-                if !IsPrivate(member.Name) { WriteMember(writer, member) }
-            }
-        })
+        if data.ValueKind != JsonValueKind.Object || !data.EnumerateObject().Any(IsPrivate) { return data }
+        let output = StringBuilder("{")
+        for member in data.EnumerateObject() {
+            if IsPrivate(member) { continue }
+            if output.Length > 1 { let _ = output.Append(',') }
+            // JsonProperty.ToString preserves the raw name and value.
+            let _ = output.Append(member.ToString())
+        }
+        let _ = output.Append('}')
+        return JsonElement.Parse(output.ToString(), JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
     }
 
-    private func IsPrivate(name string) bool -> name.StartsWith("__galaxy", StringComparison.Ordinal)
+    private func IsPrivate(member JsonProperty) bool {
+        try { return member.Name.StartsWith("__galaxy", StringComparison.Ordinal) }
+        catch (InvalidOperationException) {
+            var reader = Utf8JsonReader(Encoding.UTF8.GetBytes("{" + member.ToString() + "}"))
+            let _ = reader.Read()
+            let _ = reader.Read()
+            let name = "\"" + Encoding.UTF8.GetString(reader.ValueSpan) + "\""
+            let repaired = JsonElement.Parse(ContractWire.SanitizeLoneSurrogates(name)).GetString()
+            return repaired?.StartsWith("__galaxy", StringComparison.Ordinal) == true
+        }
+    }
 
     private func StripShellExits(data JsonElement) JsonElement {
         if data.ValueKind != JsonValueKind.Object || !data.EnumerateObject().Any(member ->
@@ -202,25 +275,4 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
         }
     }
 
-    private func WriteMember(writer Utf8JsonWriter, member JsonProperty) {
-        writer.WritePropertyName(member.Name)
-        WriteToken(writer, member.Value)
-    }
-
-    private func WriteToken(writer Utf8JsonWriter, value JsonElement) {
-        // Parsed durable JSON can contain escaped lone surrogates that WriteTo would try to decode.
-        writer.WriteRawValue(value.GetRawText(), skipInputValidation: true)
-    }
-
-    private func RewriteObject(write Action[Utf8JsonWriter]) JsonElement {
-        using let buffer = MemoryStream()
-        using let writer = Utf8JsonWriter(buffer)
-        writer.WriteStartObject()
-        write(writer)
-        writer.WriteEndObject()
-        writer.Flush()
-        using let document = JsonDocument.Parse(ReadOnlyMemory[uint8](buffer.ToArray()),
-            JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
-        return document.RootElement.Clone()
-    }
 }

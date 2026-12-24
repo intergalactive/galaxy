@@ -67,6 +67,22 @@ test-time increase was mainly outside the Base suite; macOS arm64 spent
 less time in Base tests. This is one sample from before the main rewrite,
 not a reason to lower the time limits yet.
 
+## Update (2026-12-24)
+
+The suites have grown since the first measurement. In a sample of 25
+recent CI runs, successful `linux-musl-arm64` legs took 17 to 29 minutes, and
+most of them took 28 or 29. Several legs on that RID and on `win-x64` were
+cancelled at the 30-minute ceiling during publish and verify, after every test
+suite had passed; [one example][win-timeout] is a `win-x64` leg. Both RIDs
+carry the PR publish for their family, and `linux-musl-arm64` runs on every PR
+that executes the product matrix. A cancelled leg wastes its full 30 minutes
+and must be rerun.
+
+Raise the ceiling to 45 minutes for `linux-musl-arm64` and `win-x64` only.
+Other legs keep 30 minutes, and Intel macOS keeps 55 minutes. This is a
+ceiling, not a target: reducing test and publish time remains the goal and
+is tracked separately.
+
 ## Alternatives considered
 
 Raising limits leaves the cost in place. Splitting publish into its own job
@@ -92,6 +108,8 @@ representative RID; main still provides all eight.
 that leg or produces its publish artifacts. The rules for selecting publish
 forms on the seven remaining RIDs are unchanged. Compare future measurements
 against the seven-RID matrix; the eight-leg totals above remain historical.
+The 45-minute ceilings for `linux-musl-arm64` and `win-x64` from the earlier
+update still apply; removing the Intel leg doesn't shorten either of them.
 
 ### Advisory timing and budgets
 
@@ -108,3 +126,4 @@ or publish coverage.
 [pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51061266978
 [first-pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51077234891
 [ci-pr]: https://github.com/intergalactive/galaxy/pull/297
+[win-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51587155620

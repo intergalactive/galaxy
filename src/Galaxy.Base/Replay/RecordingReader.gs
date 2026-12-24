@@ -13,7 +13,9 @@ import System.Text.Json
 
 internal shared class RecordingReader {
     internal const MaxBytes int32 = 64 * 1024 * 1024
-    private let readLimits YamlReadLimits = YamlReadLimits(MaxScalarBytes: MaxBytes, MaxTotalScalarBytes: MaxBytes)
+    // Every line needs at least one byte and every node at least two, so these budgets never reject a recording within the file limit.
+    private let readLimits YamlReadLimits = YamlReadLimits(MaxScalarBytes: MaxBytes, MaxTotalScalarBytes: MaxBytes,
+        MaxSourceLines: MaxBytes, MaxNodeRecords: MaxBytes / 2)
 
     internal func Read(path string) RecordingIndex? {
         try {

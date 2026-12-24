@@ -105,6 +105,20 @@ public class RecordingReaderTests {
         }
     }
 
+    @Fact
+    public func ParsesRecordingsOverDefaultYamlLineAndNodeBudgets() {
+        let lines = StringBuilder("format: 1\nruntimeVersion: test\nconversations:\n  - messages:\n" +
+            "      - role: assistant\n        content: |-\n")
+        for _ in 0 ... 70_000 { let _ = lines.Append("          l\n") }
+        let long = Assert.Single(RecordingReader.Parse(Encoding.UTF8.GetBytes(lines.ToString())).Conversations)
+        Assert.Equal(70_000 * 2 - 1, Assert.Single(long.Messages).Content.Length)
+
+        let nodes = StringBuilder("format: 1\nruntimeVersion: test\nconversations:\n  - messages:\n")
+        for _ in 0 ... 20_000 { let _ = nodes.Append("      - {role: user, content: q}\n") }
+        let many = Assert.Single(RecordingReader.Parse(Encoding.UTF8.GetBytes(nodes.ToString())).Conversations)
+        Assert.Equal(20_000, many.Messages.Length)
+    }
+
     @Theory
     @InlineData("format: '1'\nruntimeVersion: test\n", "'format' must be a decimal integer")
     @InlineData("format: 1\n", "missing required field 'runtimeVersion'")

@@ -1,0 +1,330 @@
+package Galaxy.Runtime.Core.Providers
+
+import Galaxy.Base.Strings
+import Galaxy.Runtime.Core.Events
+import System
+import System.Buffers
+import System.Collections.Generic
+import System.Text.Json
+
+internal shared class AnthropicRequest {
+    internal func Convert(request JsonElement, options ProviderWireOptions) JsonElement {
+        let system = List[JsonElement]()
+        let turns = List[AnthropicTurn]()
+        let messages = ProjectionField.Member(request, "messages")
+        if messages.ValueKind == JsonValueKind.Array {
+            let inlineSystem = options.Capabilities.MidConversationSystemMessages && CanKeepInstructions(messages)
+            let cache = options.AnthropicCacheControl ?? options.Capabilities.AnthropicCacheControl
+            var leading = true
+            for message in messages.EnumerateArray() {
+                guard let role = ProjectionField.Text(message, "role") else { continue }
+                let content = ProjectionField.Member(message, "content")
+                if role is MessageRole.System or MessageRole.Developer {
+                    let instructions = InstructionBlocks(content)
+                    if leading || !inlineSystem { system.AddRange(instructions) }
+                    else if instructions.Count != 0 { turns.Add(AnthropicTurn(MessageRole.System, instructions)) }
+                    continue
+                }
+                if role is not (MessageRole.User or MessageRole.Assistant or MessageRole.Tool) { continue }
+                leading = false
+                if role == MessageRole.Tool {
+                    if let id = ProjectionField.Text(message, "tool_call_id") {
+                        AddTurn(turns, AnthropicTurn(MessageRole.User,
+                            List[JsonElement]{ToolResult(id, content, options.ToolResultDocumentTypes)}, true), cache)
+                    }
+                    continue
+                }
+                let blocks = ContentBlocks(content, role, options.ToolResultDocumentTypes)
+                if blocks.Count == 0 { continue }
+                if role == MessageRole.User && ProjectionField.Flag(message, "galaxyCompactionInstruction") == true {
+                    if AppendCompaction(turns, blocks) { continue }
+                }
+                AddTurn(turns, AnthropicTurn(role, blocks), cache)
+            }
+        }
+
+        return Build(writer -> {
+            writer.WriteStartObject()
+            Copy(writer, request, "model")
+            if ProjectionField.Member(request, "max_tokens").ValueKind == JsonValueKind.Number {
+                Copy(writer, request, "max_tokens")
+            } else if let limit = options.MaxOutputTokens {
+                writer.WriteNumber("max_tokens", limit)
+            }
+            if system.Count != 0 {
+                writer.WritePropertyName("system")
+                WriteBlocks(writer, system)
+            }
+            writer.WriteStartArray("messages")
+            for turn in turns {
+                writer.WriteStartObject()
+                writer.WriteString("role", turn.Role)
+                writer.WritePropertyName("content")
+                WriteBlocks(writer, turn.Blocks)
+                writer.WriteEndObject()
+            }
+            writer.WriteEndArray()
+            Copy(writer, request, "temperature")
+            let format = ProjectionField.Member(request, "response_format")
+            if ProjectionField.Text(format, "type") == "json_schema" {
+                let schema = ProjectionField.Member(ProjectionField.Member(format, "json_schema"), "schema")
+                if schema.ValueKind == JsonValueKind.Object {
+                    writer.WriteStartObject("output_config")
+                    writer.WriteStartObject("format")
+                    writer.WriteString("type", "json_schema")
+                    writer.WritePropertyName("schema")
+                    ModelVisibleJson.Write(writer, schema)
+                    writer.WriteEndObject()
+                    writer.WriteEndObject()
+                }
+            }
+            writer.WriteEndObject()
+        })
+    }
+
+    private func CanKeepInstructions(messages JsonElement) bool {
+        var leading = true
+        var previous string? = nil
+        for message in messages.EnumerateArray() {
+            let role = ProjectionField.Text(message, "role")
+            if role == MessageRole.ResponsesReasoningBoundary { continue }
+            if role is MessageRole.System or MessageRole.Developer {
+                if !leading && previous is not (MessageRole.User or MessageRole.Tool) { return false }
+            } else { leading = false }
+            previous = role
+        }
+        return true
+    }
+
+    private func InstructionBlocks(content JsonElement) List[JsonElement] {
+        let segments = ProjectionField.Member(content, "blocks")
+        if segments.ValueKind != JsonValueKind.Array { return ContentBlocks(content, MessageRole.System, nil) }
+        let blocks = List[JsonElement](segments.GetArrayLength())
+        for segment in segments.EnumerateArray() {
+            let text = ProjectionField.Member(segment, "content")
+            if text.ValueKind == JsonValueKind.String { blocks.Add(TextBlock(text, segment)) }
+        }
+        return blocks
+    }
+
+    private func ContentBlocks(content JsonElement, role string, documents IReadOnlySet[string]?) List[JsonElement] {
+        let blocks = List[JsonElement]()
+        if content.ValueKind == JsonValueKind.String {
+            blocks.Add(TextBlock(content))
+        } else if content.ValueKind == JsonValueKind.Array {
+            for part in content.EnumerateArray() {
+                switch ProjectionField.Text(part, "type") {
+                    case "text": {
+                        let text = ProjectionField.Member(part, "text")
+                        if text.ValueKind == JsonValueKind.String && (role != MessageRole.Tool || !text.ValueEquals("")) {
+                            blocks.Add(TextBlock(text, part))
+                        }
+                    }
+                    case "image_url": {
+                        if role is MessageRole.User or MessageRole.Tool {
+                            blocks.Add(ImageBlock(ProjectionField.Member(part, "image_url"), part))
+                        }
+                    }
+                    case "file": {
+                        if role is MessageRole.User or MessageRole.Tool {
+                            blocks.Add(DocumentBlock(ProjectionField.Member(part, "file"), part, role == MessageRole.Tool, documents))
+                        }
+                    }
+                    case "tool_reference": {
+                        if role == MessageRole.Tool {
+                            if let name = ProjectionField.Text(part, "tool_name") {
+                                blocks.Add(Build(writer -> {
+                                    writer.WriteStartObject()
+                                    writer.WriteString("type", "tool_reference")
+                                    writer.WriteString("tool_name", name)
+                                    writer.WriteEndObject()
+                                }))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return blocks
+    }
+
+    private func ImageBlock(image JsonElement, part JsonElement) JsonElement {
+        let url = ProjectionField.Text(image, "url") ?? ""
+        if url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
+            Uri.TryCreate(url, UriKind.Absolute, out let uri) && uri.Host.Length != 0 {
+            return Build(writer -> {
+                writer.WriteStartObject()
+                writer.WriteString("type", "image")
+                writer.WriteStartObject("source")
+                writer.WriteString("type", "url")
+                writer.WriteString("url", url)
+                writer.WriteEndObject()
+                CopyMarker(writer, part)
+                writer.WriteEndObject()
+            })
+        }
+        let (mime, data) = ReadDataUrl(url)
+        let canonical = switch mime {
+            case "image/jpg" or "image/pjpeg": "image/jpeg"
+            case "image/x-png": "image/png"
+            default: mime
+        }
+        if data != nil && canonical is ("image/jpeg" or "image/png" or "image/gif" or "image/webp") {
+            return Build(writer -> {
+                writer.WriteStartObject()
+                writer.WriteString("type", "image")
+                WriteSource(writer, canonical, data)
+                CopyMarker(writer, part)
+                writer.WriteEndObject()
+            })
+        }
+        let text = InterfaceStrings.Format(StringKeys.S06_084, []StringSlot{StringSlot("media type", canonical)})
+        return TextBlock(StringValue(text), part)
+    }
+
+    private func DocumentBlock(file JsonElement, part JsonElement, result bool, documents IReadOnlySet[string]?) JsonElement {
+        let (mime, data) = ReadDataUrl(ProjectionField.Text(file, "file_data") ?? "")
+        let filename = ProjectionField.Text(file, "filename") ?? ""
+        if mime == "application/pdf" && data != nil && (!result || documents?.Contains(mime) == true) {
+            return Build(writer -> {
+                writer.WriteStartObject()
+                writer.WriteString("type", "document")
+                WriteSource(writer, mime, data)
+                let title = ProjectionField.Text(file, "title") ?? filename
+                if title.Length != 0 { writer.WriteString("title", title) }
+                let citations = ProjectionField.Member(file, "citations")
+                if citations.ValueKind == JsonValueKind.True || ProjectionField.Flag(citations, "enabled") == true {
+                    writer.WriteStartObject("citations")
+                    writer.WriteBoolean("enabled", true)
+                    writer.WriteEndObject()
+                }
+                CopyMarker(writer, part)
+                writer.WriteEndObject()
+            })
+        }
+        let text = InterfaceStrings.Format(StringKeys.S06_085, []StringSlot{StringSlot("name value", filename)})
+        return TextBlock(StringValue(text), part)
+    }
+
+    private func ReadDataUrl(url string) (string, string?) {
+        if !url.StartsWith("data:", StringComparison.OrdinalIgnoreCase) { return ("unknown", nil) }
+        let comma = url.IndexOf(',', 5)
+        let header = if comma < 0 { url.Substring(5) } else { url.Substring(5, comma - 5) }
+        let separator = header.IndexOf(';')
+        let media = (if separator < 0 { header } else { header.Substring(0, separator) }).Trim().ToLowerInvariant()
+        let data = if comma >= 0 && header.EndsWith(";base64", StringComparison.OrdinalIgnoreCase) {
+            url.Substring(comma + 1)
+        } else { nil }
+        return (if media.Length == 0 { "unknown" } else { media }, data)
+    }
+
+    private func WriteSource(writer Utf8JsonWriter, mime string, data string) {
+        writer.WriteStartObject("source")
+        writer.WriteString("type", "base64")
+        writer.WriteString("media_type", mime)
+        writer.WriteString("data", data)
+        writer.WriteEndObject()
+    }
+
+    private func ToolResult(id string, content JsonElement, documents IReadOnlySet[string]?) JsonElement ->
+        Build(writer -> {
+            writer.WriteStartObject()
+            writer.WriteString("type", "tool_result")
+            writer.WriteString("tool_use_id", id)
+            writer.WritePropertyName("content")
+            if content.ValueKind == JsonValueKind.String {
+                writer.WriteRawValue(content.GetRawText(), skipInputValidation: true)
+            }
+            else { WriteBlocks(writer, ContentBlocks(content, MessageRole.Tool, documents)) }
+            writer.WriteEndObject()
+        })
+
+    private func AppendCompaction(turns List[AnthropicTurn], instruction List[JsonElement]) bool {
+        if turns.Count == 0 { return false }
+        let previous = turns[turns.Count - 1]
+        if !previous.ToolResults || previous.Blocks.Count == 0 { return false }
+        let last = previous.Blocks.Count - 1
+        let result = previous.Blocks[last]
+        let content = ProjectionField.Member(result, "content")
+        let blocks = List[JsonElement]()
+        if content.ValueKind == JsonValueKind.Array { blocks.AddRange(content.EnumerateArray()) }
+        else if content.ValueKind == JsonValueKind.String && !content.ValueEquals("") { blocks.Add(TextBlock(content)) }
+        blocks.AddRange(instruction)
+        previous.Blocks[last] = Build(writer -> {
+            writer.WriteStartObject()
+            Copy(writer, result, "type")
+            Copy(writer, result, "tool_use_id")
+            writer.WritePropertyName("content")
+            WriteBlocks(writer, blocks)
+            writer.WriteEndObject()
+        })
+        return true
+    }
+
+    private func AddTurn(turns List[AnthropicTurn], current AnthropicTurn, cache bool) {
+        if turns.Count != 0 {
+            let previous = turns[turns.Count - 1]
+            if previous.Role == current.Role && previous.ToolResults == current.ToolResults {
+                if !cache && previous.Blocks.Count == 1 && current.Blocks.Count == 1 {
+                    let left = PlainText(previous.Blocks[0])
+                    let right = PlainText(current.Blocks[0])
+                    if left != nil && right != nil {
+                        previous.Blocks[0] = TextBlock(StringValue(left + "\n\n\n" + right))
+                        return
+                    }
+                }
+                previous.Blocks.AddRange(current.Blocks)
+                return
+            }
+        }
+        turns.Add(current)
+    }
+
+    private func PlainText(block JsonElement) string? ->
+        if ProjectionField.Text(block, "type") == "text" &&
+            ProjectionField.Member(block, "cache_control").ValueKind == JsonValueKind.Undefined {
+            ProjectionField.Text(block, "text")
+        } else { nil }
+
+    private func TextBlock(text JsonElement, marker JsonElement = default(JsonElement)) JsonElement ->
+        Build(writer -> {
+            writer.WriteStartObject()
+            writer.WriteString("type", "text")
+            writer.WritePropertyName("text")
+            writer.WriteRawValue(text.GetRawText(), skipInputValidation: true)
+            CopyMarker(writer, marker)
+            writer.WriteEndObject()
+        })
+
+    private func CopyMarker(writer Utf8JsonWriter, value JsonElement) {
+        if ProjectionField.Member(value, "cache_control").ValueKind == JsonValueKind.Object {
+            Copy(writer, value, "cache_control")
+        }
+    }
+
+    private func Copy(writer Utf8JsonWriter, source JsonElement, name string) {
+        let value = ProjectionField.Member(source, name)
+        if value.ValueKind != JsonValueKind.Undefined {
+            writer.WritePropertyName(name)
+            ModelVisibleJson.Write(writer, value)
+        }
+    }
+
+    private func WriteBlocks(writer Utf8JsonWriter, blocks IEnumerable[JsonElement]) {
+        writer.WriteStartArray()
+        for block in blocks { writer.WriteRawValue(block.GetRawText(), skipInputValidation: true) }
+        writer.WriteEndArray()
+    }
+
+    private func StringValue(text string) JsonElement -> Build(writer -> writer.WriteStringValue(text))
+
+    private func Build(write Action[Utf8JsonWriter]) JsonElement {
+        let buffer = ArrayBufferWriter[uint8]()
+        using let writer = Utf8JsonWriter(buffer)
+        write(writer)
+        writer.Flush()
+        return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
+    }
+
+    private data class AnthropicTurn(Role string, Blocks List[JsonElement], ToolResults bool = false)
+}

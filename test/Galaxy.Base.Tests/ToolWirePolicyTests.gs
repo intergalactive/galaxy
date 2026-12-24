@@ -153,6 +153,16 @@ public class ToolWirePolicyTests {
         Assert.Equal(raw, unchanged.GetProperty(name).GetRawText())
     }
 
+    @Fact
+    public func OutboundSerializationStripsPrivateMembersAtEveryDepth() {
+        let body = JsonElement.Parse("{\"galaxyTop\":true,\"__galaxyTop\":false,\"responsesReasoning\":{}," +
+            "\"messages\":[{\"role\":\"user\",\"content\":\"galaxy\",\"reasoning_opaque\":\"hidden\"}]," +
+            "\"tools\":[{\"galaxy_tool_namespace\":{},\"keep\":{\"__galaxySecret\":true,\"value\":1.0}}]}")
+        let sent = JsonElement.Parse(ProviderRequestJson.Serialize(body, true, modelVisible: true))
+        Assert.True(JsonElement.DeepEquals(JsonElement.Parse(
+            "{\"messages\":[{\"role\":\"user\",\"content\":\"galaxy\"}],\"tools\":[{\"keep\":{\"value\":1}}],\"stream\":true}"), sent))
+    }
+
     @Theory
     @InlineData("responses", "input")
     @InlineData("websocket_responses", "input")

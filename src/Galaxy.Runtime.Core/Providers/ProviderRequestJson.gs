@@ -12,15 +12,16 @@ import System.Text.Json
 internal class ProviderRequestJson {
     shared {
         internal func Serialize(body JsonElement, stream bool? = nil, modelVisible bool = false) []uint8 {
+            let visible = if modelVisible { ModelVisibleJson.WithoutPrivateMembers(body) } else { body }
             let buffer = ArrayBufferWriter[uint8]()
             using let writer = Utf8JsonWriter(buffer)
-            if body.ValueKind == JsonValueKind.Object || stream != nil {
+            if visible.ValueKind == JsonValueKind.Object || stream != nil {
                 writer.WriteStartObject()
-                for property in body.EnumerateObject() {
+                for property in visible.EnumerateObject() {
                     if stream != nil && property.NameEquals("stream") { continue }
                     let name = property.Name
                     writer.WritePropertyName(name)
-                    if name == "tools" { WriteToolTokens(writer, property.Value, modelVisible) }
+                    if name == "tools" { WriteNormalizedToolTokens(writer, Encoding.UTF8.GetBytes(property.Value.GetRawText())) }
                     else if modelVisible && name is ("messages" or "input") &&
                             property.Value.ValueKind == JsonValueKind.Array {
                         WriteModelMessages(writer, property.Value)
@@ -29,13 +30,13 @@ internal class ProviderRequestJson {
                                      "text" or "output_config" or "response_format") ||
                             (modelVisible && property.Value.ValueKind != JsonValueKind.Number) {
                         // History and provider-owned payloads can contain opaque JSON tokens.
-                        ModelVisibleJson.Write(writer, property.Value, stripPrivate: modelVisible)
+                        ModelVisibleJson.Write(writer, property.Value, stripPrivate: false)
                     }
                     else { Write(writer, property.Value) }
                 }
                 if let streaming = stream { writer.WriteBoolean("stream", streaming) }
                 writer.WriteEndObject()
-            } else { Write(writer, body) }
+            } else { Write(writer, visible) }
             writer.Flush()
             return buffer.WrittenSpan.ToArray()
         }
@@ -45,12 +46,12 @@ internal class ProviderRequestJson {
                 if !IsReasoningBoundary(message) { continue }
                 writer.WriteStartArray()
                 for item in messages.EnumerateArray() {
-                    if !IsReasoningBoundary(item) { ModelVisibleJson.Write(writer, item) }
+                    if !IsReasoningBoundary(item) { ModelVisibleJson.Write(writer, item, stripPrivate: false) }
                 }
                 writer.WriteEndArray()
                 return
             }
-            ModelVisibleJson.Write(writer, messages)
+            ModelVisibleJson.Write(writer, messages, stripPrivate: false)
         }
 
         private func IsReasoningBoundary(message JsonElement) bool ->
@@ -89,18 +90,6 @@ internal class ProviderRequestJson {
             writer.WriteEndObject()
             writer.Flush()
             return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
-        }
-
-        private func WriteToolTokens(writer Utf8JsonWriter, value JsonElement, modelVisible bool) {
-            if modelVisible {
-                let filtered = ArrayBufferWriter[uint8]()
-                using let filter = Utf8JsonWriter(filtered)
-                ModelVisibleJson.Write(filter, value)
-                filter.Flush()
-                WriteNormalizedToolTokens(writer, filtered.WrittenSpan)
-            } else {
-                WriteNormalizedToolTokens(writer, Encoding.UTF8.GetBytes(value.GetRawText()))
-            }
         }
 
         private func WriteNormalizedToolTokens(writer Utf8JsonWriter, raw ReadOnlySpan[uint8]) {

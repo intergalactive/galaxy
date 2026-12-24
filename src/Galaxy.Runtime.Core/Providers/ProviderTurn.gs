@@ -121,7 +121,8 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         let wire = Converter.ToWireRequest(request, ProviderWireOptions(MaxOutputTokens,
             if disablesThinking && anthropic { nil } else { AnthropicThinkingBudget }, Policy.Capabilities,
             if disablesThinking { nil } else { resolved }, reasoning.ResolveSummary(summary),
-            if anthropic { reasoning.Anthropic } else { nil }))
+            if anthropic { reasoning.Anthropic } else { nil }, Route.ToolResultDocumentTypes,
+            AnthropicCacheControl: if anthropic { true } else { nil }))
         return if chat {
                    ChatRequestOptions.FinalizeWireBody(wire, Model.BehaviorId, disablesThinking, provider.Configuration.ServerKind)
                } else if anthropic && disablesThinking {

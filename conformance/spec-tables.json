@@ -160,6 +160,16 @@
       "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ListSkipsMalformedEntriesAndKeepsValidSubobjects",
       "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.SelectionUsesProviderOrderUnlessProviderIsExplicit"
     ],
+    "06-1-U042": ["xunit:Galaxy.Base.Tests.AnthropicRequestTests.InstructionPlacementIsAllOrNothing"],
+    "06-1-U043": [
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.ToolPartsFollowTheRouteAndEmptyTextIsRemoved",
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.UserPartsAndSchemaKeepOrderAndExactFallbacks",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.AnthropicConverterUsesThePlannedRouteAndDispatcher"
+    ],
+    "06-1-U045": [
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.CompactionAppendsInsideOnlyTheTrailingResult",
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.UserMergingRespectsCacheAndToolResultBoundaries"
+    ],
     "06-1-U066": ["xunit:Galaxy.Base.Tests.ProviderDispatchTests.DispatchMatrixRefusesAllOtherPairs"],
     "06-1-U067": ["xunit:Galaxy.Base.Tests.ProviderDispatchTests.SessionsOwnTheirCredentialsAndTurnsReleaseClients"],
     "06-1-U069": [
@@ -313,6 +323,10 @@
     "13-U047@P03": [
       "xunit:Galaxy.Architecture.Tests.FetchTests.ClosingConnectionCancelsOnlyItsRequests",
       "xunit:Galaxy.Base.Tests.SecretStoreTests.ReadRacingRemovalDoesNotReturnRemovedValue"
+    ],
+    "18-U002": [
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.PrivateMembersNeverLeaveTheRequest",
+      "xunit:Galaxy.Base.Tests.ToolWirePolicyTests.OutboundSerializationStripsPrivateMembersAtEveryDepth"
     ],
     "18-U005": [
       "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RunRetainedMessagesSurviveTheNextRunButNotDurableReplay"

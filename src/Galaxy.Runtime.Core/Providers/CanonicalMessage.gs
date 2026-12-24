@@ -58,7 +58,7 @@ internal class TextPart(Text string) : ContentPart {}
 
 internal class ImagePart(Url string, Detail string?) : ContentPart {}
 
-internal class FilePart(Filename string, FileData string) : ContentPart {}
+internal class FilePart(Filename string, FileData string, Title string? = nil, CitationsEnabled bool? = nil) : ContentPart {}
 
 internal class ToolReferencePart(ToolName string) : ContentPart {}
 
@@ -138,7 +138,8 @@ internal data class CanonicalMessage(
     GalaxyInterruptedSeparator string? = nil,
     ResponsesReasoning ResponsesReasoningBaseline? = nil,
     Source MessageSource? = nil,
-    Durability MessageDurability = MessageDurability.Durable
+    Durability MessageDurability = MessageDurability.Durable,
+    GalaxyCompactionInstruction bool = false
 ) {
     internal prop CoalesceKey AssistantCoalesceKey? ->
         if Role == MessageRole.Assistant && ApiCallId != nil && ApiCallId != "" && ProviderId != nil && ProviderId != "" {

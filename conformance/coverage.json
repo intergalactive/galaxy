@@ -169,6 +169,18 @@
     "xunit:Galaxy.Base.Tests.ProviderPlanningTests.SerializesPlannedOutputTokenLimit",
     "xunit:Galaxy.Base.Tests.ProviderPlanningTests.WireOverrideAppliesOnlyToTheBoundModel"
   ],
+  "06-1-U042": [
+    "xunit:Galaxy.Base.Tests.AnthropicRequestTests.InstructionPlacementIsAllOrNothing"
+  ],
+  "06-1-U043": [
+    "xunit:Galaxy.Base.Tests.AnthropicRequestTests.ToolPartsFollowTheRouteAndEmptyTextIsRemoved",
+    "xunit:Galaxy.Base.Tests.AnthropicRequestTests.UserPartsAndSchemaKeepOrderAndExactFallbacks",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.AnthropicConverterUsesThePlannedRouteAndDispatcher"
+  ],
+  "06-1-U045": [
+    "xunit:Galaxy.Base.Tests.AnthropicRequestTests.CompactionAppendsInsideOnlyTheTrailingResult",
+    "xunit:Galaxy.Base.Tests.AnthropicRequestTests.UserMergingRespectsCacheAndToolResultBoundaries"
+  ],
   "06-1-U065": [],
   "06-1-U066": [
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.DispatchMatrixRefusesAllOtherPairs"
@@ -536,6 +548,10 @@
   "16 §9.1": [],
   "16 §9.2": [],
   "16 §9.3": [],
+  "18-U002": [
+    "xunit:Galaxy.Base.Tests.AnthropicRequestTests.PrivateMembersNeverLeaveTheRequest",
+    "xunit:Galaxy.Base.Tests.ToolWirePolicyTests.OutboundSerializationStripsPrivateMembersAtEveryDepth"
+  ],
   "18-U004": [
     "xunit:Galaxy.Conformance.Tests.RequestGoldenCommandTests.UpdateRequiresALocalCommandAndPreservesCaptureBytes",
     "xunit:Galaxy.Runtime.Replay.Tests.RequestGoldenTests.IgnoresDatetimeOnlyInNormalizedMode",

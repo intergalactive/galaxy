@@ -305,6 +305,24 @@ public class ProviderDispatchTests {
             Assert.Single(handler.Requests).BodyBytes)
     }
 
+    @Fact
+    public async func AnthropicConverterUsesThePlannedRouteAndDispatcher() Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture"})
+        using let turn = fetch.CreateProviderTurn(registry, key, "fixture/model", "fixture", "fixture", 42.0,
+            kind -> AnthropicConverter(_ -> throw NotSupportedException()), userAgent: fixtureAgent)
+        let request = JsonElement.Parse("{\"model\":\"fixture\",\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\"call\"," +
+            "\"content\":[{\"type\":\"file\",\"file\":{\"filename\":\"a.pdf\",\"file_data\":\"data:application/pdf;base64,YQ==\"}}]}]}")
+        let attempt = turn.PrepareAttempt(request)
+        using let response = await attempt.OpenAsync(CancellationToken.None)
+        let body = JsonElement.Parse(Assert.Single(handler.Requests).BodyBytes)
+        Assert.True(body.GetProperty("stream").GetBoolean())
+        Assert.Equal("document", body.GetProperty("messages")[0].GetProperty("content")[0]
+            .GetProperty("content")[0].GetProperty("type").GetString())
+    }
+
     @Theory
     @InlineData("openai")
     @InlineData("anthropic")

@@ -413,6 +413,18 @@
     "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
     "testMethod": "OmissionProseIsLiteral"
   },
+  "S06-084": {
+    "sliceId": "P03.39",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.AnthropicRequestTests",
+    "testMethod": "UserPartsAndSchemaKeepOrderAndExactFallbacks"
+  },
+  "S06-085": {
+    "sliceId": "P03.39",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.AnthropicRequestTests",
+    "testMethod": "UserPartsAndSchemaKeepOrderAndExactFallbacks"
+  },
   "S06-087": {
     "sliceId": "P03.22",
     "testAssembly": "Galaxy.Base.Tests",

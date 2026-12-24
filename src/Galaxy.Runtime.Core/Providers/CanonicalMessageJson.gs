@@ -49,7 +49,8 @@ internal class CanonicalMessageJson {
                 ReadString(value, "phase"), ReadString(value, "responses_message_status"), ReadString(value, "refusal"),
                 EncryptedContent: ReadString(value, "encrypted_content"), ReasoningWireField: ReadString(value, "reasoningWireField"),
                 Citations: ReadObject(value, "citations")?.Clone(), OutputTokens: tokens,
-                GalaxyInterruptedSeparator: ReadString(value, "galaxyInterruptedSeparator"), ResponsesReasoning: baseline, Source: source)
+                GalaxyInterruptedSeparator: ReadString(value, "galaxyInterruptedSeparator"), ResponsesReasoning: baseline, Source: source,
+                GalaxyCompactionInstruction: ProjectionField.Flag(value, "galaxyCompactionInstruction") == true)
         }
 
         internal func Write(writer Utf8JsonWriter, message CanonicalMessage, modelVisible bool = false) {
@@ -107,6 +108,7 @@ internal class CanonicalMessageJson {
             WriteString(writer, "encrypted_content", message.EncryptedContent)
             WriteString(writer, "reasoningWireField", message.ReasoningWireField)
             WriteString(writer, "galaxyInterruptedSeparator", message.GalaxyInterruptedSeparator)
+            if message.GalaxyCompactionInstruction { writer.WriteBoolean("galaxyCompactionInstruction", true) }
             if let citations = message.Citations {
                 writer.WritePropertyName("citations")
                 ModelVisibleJson.Write(writer, citations, modelVisible)
@@ -200,7 +202,8 @@ internal class CanonicalMessageJson {
             ImagePart(ReadRequiredString(value, "url"), ReadString(value, "detail"))
 
         private func ReadFile(value JsonElement) FilePart ->
-            FilePart(ReadRequiredString(value, "filename"), ReadRequiredString(value, "file_data"))
+            FilePart(ReadRequiredString(value, "filename"), ReadRequiredString(value, "file_data"), ReadString(value, "title"),
+                ProjectionField.Flag(value, "citations") ?? ProjectionField.Flag(ProjectionField.Member(value, "citations"), "enabled"))
 
         private func WriteContent(writer Utf8JsonWriter, content MessageContent, modelVisible bool) {
             switch content {
@@ -240,6 +243,8 @@ internal class CanonicalMessageJson {
                     writer.WriteStartObject("file")
                     writer.WriteString("filename", file.Filename)
                     writer.WriteString("file_data", file.FileData)
+                    WriteString(writer, "title", file.Title)
+                    if let citations = file.CitationsEnabled { writer.WriteBoolean("citations", citations) }
                     writer.WriteEndObject()
                 }
                 case tool is ToolReferencePart: {

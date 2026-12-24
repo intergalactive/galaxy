@@ -9,6 +9,15 @@ import System.Text
 import System.Text.Json
 
 internal shared class ModelVisibleJson {
+    internal func WithoutPrivateMembers(value JsonElement) JsonElement {
+        if value.ValueKind is JsonValueKind.Object or JsonValueKind.Array {
+            if let stripped = Strip(value.GetRawText()) {
+                return JsonElement.Parse(stripped, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+            }
+        }
+        return value
+    }
+
     internal func Write(writer Utf8JsonWriter, value JsonElement, stripPrivate bool = true) {
         let raw = value.GetRawText()
         if stripPrivate && value.ValueKind is JsonValueKind.Object or JsonValueKind.Array {
@@ -70,7 +79,9 @@ internal shared class ModelVisibleJson {
             let quoted = "\"" + Encoding.UTF8.GetString(reader.ValueSpan) + "\""
             name = JsonElement.Parse(ContractWire.SanitizeLoneSurrogates(quoted)).GetString()
         }
-        return name?.StartsWith("__galaxy", StringComparison.Ordinal) == true
+        return name?.StartsWith("__galaxy", StringComparison.Ordinal) == true ||
+            name?.StartsWith("galaxy", StringComparison.Ordinal) == true ||
+            name is ("reasoning_text" or "reasoning_opaque" or "reasoningBlocks" or "reasoningWireField" or "responsesReasoning")
     }
 
     private func SkipWhitespace(input []uint8, index int32) int32 {

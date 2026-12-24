@@ -13,6 +13,8 @@ public shared class StringKeys {
     public let S05_006 string = "S05-006"
     public let S05_007 string = "S05-007"
     public let S05_033 string = "S05-033"
+    public let S06_084 string = "S06-084"
+    public let S06_085 string = "S06-085"
     public let S06_087 string = "S06-087"
     public let S06_090 string = "S06-090"
     public let S06_091 string = "S06-091"
@@ -150,6 +152,10 @@ public shared class InterfaceStrings {
         StringEntry.Literal(StringKeys.S05_033, "Session aborted"),
         StringEntry.Literal("S06-003", "<tool result has no content this model can read>"),
         StringEntry.Alias("S06-004", "S18-013"),
+        StringEntry(StringKeys.S06_084, "[Unsupported image format: <media type>]", "",
+            []SlotBinding{SlotBinding("media type", "media type")}),
+        StringEntry(StringKeys.S06_085, "[Unsupported file attachment: <name>]", "",
+            []SlotBinding{SlotBinding("name", "name value")}),
         StringEntry(StringKeys.S06_087, []string{"<status> status code (no body)", "(no status code or body)"},
             "", []SlotBinding{SlotBinding("status", "status")}),
         StringEntry.Literal(StringKeys.S06_090, "Stream line exceeded the 1 MiB limit without a line ending."),

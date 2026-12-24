@@ -91,19 +91,33 @@ public class GalaxySession {
                 }
             }
             if broadcasts.TryGetValue(event.Type, out let handler) {
-                SdkClientConnection.Observe(Task.Run(() -> InvokeBroadcastAsync(handler, event)))
+                ScheduleBroadcast(handler, event)
             }
             let _ = subscriberQueue.Writer.TryWrite(SessionDelivery(event, subscribers, matched, failure))
         }
     }
 
-    private async func InvokeBroadcastAsync(handler Func[SessionEvent, CancellationToken, Task], event SessionEvent) Task {
-        if Interlocked.CompareExchange(ref disconnected, 0, 0) != 0 { return }
+    private func ScheduleBroadcast(handler Func[SessionEvent, CancellationToken, Task], event SessionEvent) {
+        SdkClientConnection.Observe(Task.Run(() -> InvokeBroadcastAsync(handler, event)))
+    }
+
+    private func InvokeBroadcastAsync(handler Func[SessionEvent, CancellationToken, Task], event SessionEvent) Task {
+        if Interlocked.CompareExchange(ref disconnected, 0, 0) != 0 { return Task.FromResult(true) }
+        return FinishBroadcastAsync(StartBroadcast(handler, event), event.Type)
+    }
+
+    private func StartBroadcast(handler Func[SessionEvent, CancellationToken, Task], event SessionEvent) Task {
         try {
-            await handler.Invoke(event, InvocationCancellation).ConfigureAwait(false)
+            return handler.Invoke(event, InvocationCancellation)
         } catch (error Exception) {
             LogCallbackError("broadcast handler", event.Type, error)
+            return Task.FromResult(true)
         }
+    }
+
+    private async func FinishBroadcastAsync(work Task, eventType string) Task {
+        try { await work.ConfigureAwait(false) }
+        catch (error Exception) { LogCallbackError("broadcast handler", eventType, error) }
     }
 
     private async func ConsumeAsync() Task {
@@ -168,8 +182,10 @@ public class GalaxySession {
     }
 
     private class StopAdapter(session GalaxySession) : ISdkStopSession {
-        public func DisconnectAsync(token CancellationToken) Task ->
-            session.detach?.Invoke(token) ?? Task.FromResult(true)
+        public func DisconnectAsync(token CancellationToken) Task {
+            if let callback = session.detach { return callback.Invoke(token) }
+            return Task.FromResult(true)
+        }
 
         public func MarkDisconnected() { session.MarkDisconnected() }
     }

@@ -616,22 +616,7 @@ public class FetchTests {
         if !OperatingSystem.IsMacOS() { return }
         using let listener = Listen()
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
-        using let key = ECDsa.Create(ECCurve.NamedCurves.nistP256)
-        using let leafKey = ECDsa.Create(ECCurve.NamedCurves.nistP256)
-        let now = DateTimeOffset.UtcNow
-        let issuer = CertificateRequest("CN=Close Delimited Root", key, HashAlgorithmName.SHA256)
-        issuer.CertificateExtensions.Add(X509BasicConstraintsExtension(true, false, 0, true))
-        issuer.CertificateExtensions.Add(X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true))
-        using let root = issuer.CreateSelfSigned(now.AddDays(-1), now.AddDays(2))
-        let req = CertificateRequest("CN=localhost", leafKey, HashAlgorithmName.SHA256)
-        let san = SubjectAlternativeNameBuilder()
-        san.AddDnsName("localhost")
-        req.CertificateExtensions.Add(san.Build())
-        using let issued = req.Create(root, now.AddHours(-1), now.AddDays(1), []uint8{1})
-        using let cert = issued.CopyWithPrivateKey(leafKey)
-        let bundle = Path.Combine(AppContext.BaseDirectory, "fixture-${Guid.NewGuid():N}.pem")
-        File.WriteAllText(bundle, root.ExportCertificatePem())
-        try {
+        await WithLoopbackTlsCertificateAsync(async (cert, bundle) -> {
             using let fetch = EngineFetch(LaunchConfiguration(offline: true), TimeProvider.System,
                 name -> if name == "SSL_CERT_FILE" { bundle } else { nil }, _ -> {}, dial: DialLoopbackAsync)
             let peer = ServeCloseDelimitedAsync(listener, cert, truncated, watchdog.Token)
@@ -654,6 +639,134 @@ public class FetchTests {
                 Assert.Equal(0, await response.ReadAsync(body.AsMemory(), watchdog.Token))
             }
             await peer
+        })
+    }
+
+    @Fact
+    public async func MacTlsReusesConnectionWithIdleReadAheadAndDisposesPendingRead() Task {
+        if !OperatingSystem.IsMacOS() { return }
+        await WithLoopbackTlsCertificateAsync(async (cert, bundle) -> {
+            using let listener = Listen()
+            using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(20))
+            let token = watchdog.Token
+            let transport = TaskCompletionSource[ReadProbeNetworkStream](TaskCreationOptions.RunContinuationsAsynchronously)
+            let secondRequest = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            let releaseReply = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            var dials = 0
+            await using let fetch = EngineFetch(LaunchConfiguration(offline: true), TimeProvider.System,
+                name -> if name == "SSL_CERT_FILE" { bundle } else { nil }, _ -> {},
+                dial: async (_, port, cancellation) -> {
+                    Assert.Equal(1, Interlocked.Increment(ref dials))
+                    let socket = Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
+                    try {
+                        await socket.ConnectAsync(IPAddress.Loopback, port, cancellation)
+                        let stream = ReadProbeNetworkStream(socket)
+                        transport.SetResult(stream)
+                        return stream
+                    } catch (Exception) {
+                        socket.Dispose()
+                        rethrow
+                    }
+                })
+            let peer = ServeKeepAliveTlsAsync(listener, cert, secondRequest, releaseReply.Task, token)
+            try {
+                let url = LocalUrl(listener, "https")
+                let first = await fetch.SendAsync(FetchRequest(Uri(url, "/first")), token)
+                Assert.Equal(200, first.Status)
+                Assert.Equal("one", Encoding.ASCII.GetString(first.Body))
+                let socketStream = await transport.Task.WaitAsync(token)
+
+                // With no HTTP request in flight, only the idle pool probe can start a read.
+                let readAhead = await socketStream.WaitForPendingReadAsync(token)
+                let second = fetch.SendAsync(FetchRequest(Uri(url, "/second")), token)
+                await secondRequest.Task.WaitAsync(token)
+                Assert.False(second.IsCompleted)
+                Assert.False(readAhead.IsCompleted)
+                Assert.Equal(1, Volatile.Read(in dials))
+                releaseReply.SetResult()
+                let result = await second
+                Assert.Equal(200, result.Status)
+                Assert.Equal("two", Encoding.ASCII.GetString(result.Body))
+
+                let idleRead = await socketStream.WaitForPendingReadAsync(token)
+                Assert.NotSame(readAhead, idleRead)
+                Assert.False(idleRead.IsCompleted)
+                await fetch.DisposeAsync().AsTask().WaitAsync(token)
+                try { Assert.Equal(0, await idleRead.WaitAsync(token)) }
+                catch (IOException) {}
+                catch (ObjectDisposedException) {}
+                Assert.Equal(1, Volatile.Read(in dials))
+                await peer
+            } finally {
+                watchdog.Cancel()
+                try { await peer }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) {}
+            }
+        })
+    }
+
+    private async func ServeKeepAliveTlsAsync(listener TcpListener, cert X509Certificate2,
+                                              secondRequest TaskCompletionSource, releaseReply Task, token CancellationToken) Task {
+        using let client = await listener.AcceptTcpClientAsync(token)
+        using let network = client.GetStream()
+        using let tls = SslStream(network)
+        await tls.AuthenticateAsServerAsync(SslServerAuthenticationOptions{ServerCertificate: cert}, token)
+        let header = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n"
+        await ReplyAsync(tls, header + "one", token, lines -> Assert.Equal("GET /first HTTP/1.1", lines[0]), nil)
+        await ReplyAsync(tls, header + "two", token, lines -> {
+            Assert.Equal("GET /second HTTP/1.1", lines[0])
+            secondRequest.SetResult()
+        }, nil, beforeReply: releaseReply)
+        let eof = [1]uint8
+        Assert.Equal(0, await network.ReadAsync(eof.AsMemory(), token))
+    }
+
+    private sealed class ReadProbeNetworkStream(socket Socket) : NetworkStream(socket, true) {
+        private let gate object = Object()
+        private var pending Task[int32]?
+        private var next TaskCompletionSource[Task[int32]]?
+
+        internal func WaitForPendingReadAsync(token CancellationToken) Task[Task[int32]] {
+            lock gate {
+                let active = pending
+                if active != nil && !active.IsCompleted { return Task.FromResult(active) }
+                let signal = TaskCompletionSource[Task[int32]](TaskCreationOptions.RunContinuationsAsynchronously)
+                next = signal
+                return signal.Task.WaitAsync(token)
+            }
+        }
+
+        public override func ReadAsync(buffer Memory[uint8], token CancellationToken) ValueTask[int32] {
+            lock gate {
+                let read = base.ReadAsync(buffer, token)
+                if read.IsCompleted { return read }
+                let reading = read.AsTask()
+                pending = reading
+                next?.SetResult(reading)
+                next = nil
+                return ValueTask[int32](reading)
+            }
+        }
+    }
+
+    private async func WithLoopbackTlsCertificateAsync(test Func[X509Certificate2, string, Task]) Task {
+        using let key = ECDsa.Create(ECCurve.NamedCurves.nistP256)
+        using let leafKey = ECDsa.Create(ECCurve.NamedCurves.nistP256)
+        let now = DateTimeOffset.UtcNow
+        let issuer = CertificateRequest("CN=Loopback Test Root", key, HashAlgorithmName.SHA256)
+        issuer.CertificateExtensions.Add(X509BasicConstraintsExtension(true, false, 0, true))
+        issuer.CertificateExtensions.Add(X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true))
+        using let root = issuer.CreateSelfSigned(now.AddDays(-1), now.AddDays(2))
+        let req = CertificateRequest("CN=localhost", leafKey, HashAlgorithmName.SHA256)
+        let san = SubjectAlternativeNameBuilder()
+        san.AddDnsName("localhost")
+        req.CertificateExtensions.Add(san.Build())
+        using let issued = req.Create(root, now.AddHours(-1), now.AddDays(1), []uint8{1})
+        using let cert = issued.CopyWithPrivateKey(leafKey)
+        let bundle = Path.Combine(AppContext.BaseDirectory, "fixture-${Guid.NewGuid():N}.pem")
+        File.WriteAllText(bundle, root.ExportCertificatePem())
+        try {
+            await test(cert, bundle)
         } finally {
             File.Delete(bundle)
         }
@@ -1488,7 +1601,7 @@ public class FetchTests {
     }
 
     private async func ReplyAsync(stream Stream, response string, token CancellationToken,
-                                  observe Action[[]string]?, expectedBody string?) Task {
+                                  observe Action[[]string]?, expectedBody string?, beforeReply Task? = nil) Task {
         using let reader = StreamReader(stream, Encoding.ASCII, leaveOpen: true)
         let lines = List[string]()
         for {
@@ -1503,6 +1616,7 @@ public class FetchTests {
             Assert.Equal(expectedBody.Length, count)
             Assert.Equal(expectedBody, String(body))
         }
+        if beforeReply != nil { await beforeReply.WaitAsync(token) }
         await stream.WriteAsync(Encoding.ASCII.GetBytes(response).AsMemory(), token)
     }
 

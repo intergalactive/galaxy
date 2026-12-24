@@ -14,6 +14,8 @@ internal data class AnthropicStreamResult(WireResponse JsonElement, Completion C
 internal class AnthropicResponse {
     shared {
         private const SalvagedIds string = "galaxy_salvaged_tool_input_ids"
+        // The response object, content array, and content block wrap the tool input.
+        private const ResponseNesting int32 = Limits.MaxJsonNestingDepth + 3
 
         internal func Normalize(message JsonElement, blocks IReadOnlyList[AnthropicStreamBlock],
                                 usage IReadOnlyDictionary[string, JsonElement], stopReason JsonElement?,
@@ -249,64 +251,79 @@ internal class AnthropicResponse {
         private func WriteBlock(block AnthropicStreamBlock, call CheckedToolCall?) JsonElement {
             let arguments = (call?.Call.Input as FunctionInput)?.Arguments ?? block.ServerInput
             if !block.Changed && arguments == nil { return block.Raw }
-            return Render(writer -> {
-                writer.WriteStartObject()
-                let textKey = if block.Kind == "thinking" { "thinking" } else { "text" }
-                var textWritten = false
-                var inputWritten = false
-                for property in block.Raw.EnumerateObject() {
-                    let key = property.Name
-                    if block.Changed && key == textKey {
-                        WriteBlockText(writer, key, block)
-                        textWritten = true
-                    } else if key == "input" && arguments != nil {
-                        WriteToolInput(writer, arguments)
-                        inputWritten = true
-                    } else if key == "signature" && block.Signature != nil {
-                        WriteRawString(writer, "signature", block.Signature!!)
-                    } else if key == "citations" && block.Citations.Count != 0 {
-                        continue
-                    } else {
-                        WriteProperty(writer, key, property.Value)
+            let output = StringBuilder("{")
+            let textKey = if block.Kind == "thinking" { "thinking" } else { "text" }
+            let text = if !block.Changed { nil }
+                else if block.Kind == "thinking" { "\"" + block.RawThinking.ToString() + "\"" }
+                else { "\"" + JsonEncodedText.Encode(block.Text.ToString()).ToString() + "\"" }
+            let signature = if let escaped = block.Signature { "\"" + escaped.ToString() + "\"" } else { nil }
+            var textWritten = false
+            var inputWritten = false
+            var signatureWritten = false
+            var citations JsonElement? = nil
+            for property in block.Raw.EnumerateObject() {
+                if text != nil && IsBlockMember(property, textKey) {
+                    AppendBlockItem(output, "\"" + textKey + "\":" + text)
+                    textWritten = true
+                } else if arguments != nil && IsBlockMember(property, "input") {
+                    AppendBlockItem(output, "\"input\":" + arguments)
+                    inputWritten = true
+                } else if signature != nil && IsBlockMember(property, "signature") {
+                    AppendBlockItem(output, "\"signature\":" + signature)
+                    signatureWritten = true
+                } else if block.Citations.Count != 0 && IsBlockMember(property, "citations") {
+                    citations = property.Value
+                } else {
+                    // Copy the source property token, including opaque names and escaped values.
+                    AppendBlockItem(output, property.ToString())
+                }
+            }
+            if text != nil && !textWritten && (block.Text.Length != 0 || block.Kind == "thinking") {
+                AppendBlockItem(output, "\"" + textKey + "\":" + text)
+            }
+            if arguments != nil && !inputWritten { AppendBlockItem(output, "\"input\":" + arguments) }
+            if signature != nil && !signatureWritten { AppendBlockItem(output, "\"signature\":" + signature) }
+            if block.Citations.Count != 0 {
+                let items = StringBuilder("[")
+                if let original = citations {
+                    if original.ValueKind != JsonValueKind.Null {
+                        for item in original.EnumerateArray() { AppendBlockItem(items, item.GetRawText()) }
                     }
                 }
-                if block.Changed && !textWritten && (block.Text.Length != 0 || block.Kind == "thinking") {
-                    WriteBlockText(writer, textKey, block)
-                }
-                if arguments != nil && !inputWritten { WriteToolInput(writer, arguments) }
-                if block.Signature != nil && !block.Raw.TryGetProperty("signature", out _) {
-                    WriteRawString(writer, "signature", block.Signature!!)
-                }
-                if block.Citations.Count != 0 {
-                    writer.WriteStartArray("citations")
-                    if let citations = Property(block.Raw, "citations") {
-                        for item in citations.EnumerateArray() { Raw(writer, item) }
-                    }
-                    for item in block.Citations { Raw(writer, item) }
-                    writer.WriteEndArray()
-                }
-                writer.WriteEndObject()
-            })
+                for item in block.Citations { AppendBlockItem(items, item.GetRawText()) }
+                let _ = items.Append(']')
+                AppendBlockItem(output, "\"citations\":" + items.ToString())
+            }
+            let _ = output.Append('}')
+            return JsonElement.Parse(output.ToString(), JsonDocumentOptions{MaxDepth: ResponseNesting})
         }
 
-        private func WriteBlockText(writer Utf8JsonWriter, key string, block AnthropicStreamBlock) {
-            if block.Kind == "thinking" { WriteRawString(writer, key, block.RawThinking) }
-            else { writer.WriteString(key, block.Text.ToString()) }
+        private func IsBlockMember(property JsonProperty, name string) bool {
+            try { return property.NameEquals(name) }
+            catch (InvalidOperationException) { return false } // An opaque lone surrogate cannot match a known name.
         }
 
-        private func WriteRawString(writer Utf8JsonWriter, key string, escaped StringBuilder) {
-            writer.WritePropertyName(key)
-            writer.WriteRawValue("\"" + escaped.ToString() + "\"", skipInputValidation: true)
+        private func AppendBlockItem(output StringBuilder, raw string) {
+            if output.Length > 1 { let _ = output.Append(',') }
+            let _ = output.Append(raw)
         }
 
-        private func WriteToolInput(writer Utf8JsonWriter, arguments string) {
-            writer.WritePropertyName("input")
-            writer.WriteRawValue(arguments, skipInputValidation: true)
+        internal func FindProperty(value JsonElement, key string) JsonElement? {
+            if value.ValueKind != JsonValueKind.Object { return nil }
+            try { return if value.TryGetProperty(key, out let field) { field } else { nil } }
+            catch (InvalidOperationException) {
+                var match JsonElement? = nil
+                for property in value.EnumerateObject() {
+                    if IsBlockMember(property, key) { match = property.Value }
+                }
+                return match
+            }
         }
 
         internal func Property(value JsonElement, key string) JsonElement? ->
-            if value.ValueKind == JsonValueKind.Object && value.TryGetProperty(key, out let field) &&
-                field.ValueKind != JsonValueKind.Null { field } else { nil }
+            if let field = FindProperty(value, key) {
+                if field.ValueKind != JsonValueKind.Null { field } else { nil }
+            } else { nil }
 
         internal func StringValue(value JsonElement, key string) string? ->
             if let field = Property(value, key) {
@@ -336,7 +353,7 @@ internal class AnthropicResponse {
             using let writer = Utf8JsonWriter(buffer)
             write(writer)
             writer.Flush()
-            return JsonElement.Parse(buffer.WrittenSpan)
+            return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: ResponseNesting})
         }
     }
 }

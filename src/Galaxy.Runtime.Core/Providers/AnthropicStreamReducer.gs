@@ -210,16 +210,19 @@ internal sealed class AnthropicStreamReducer(streamingId string, thinking Anthro
 
 internal sealed class AnthropicStreamBlock(raw JsonElement) {
     internal let Raw JsonElement = raw
-    internal let Kind string = raw.GetProperty("type").GetString()!!
-    internal let Text StringBuilder = StringBuilder(if raw.GetProperty("type").ValueEquals("text") {
+    internal let Kind string = AnthropicResponse.FindProperty(raw, "type")?.GetString()
+        ?? throw JsonException("Invalid Anthropic content block type.")
+    internal let Text StringBuilder = StringBuilder(if AnthropicResponse.StringValue(raw, "type") == "text" {
         AnthropicResponse.StringValue(raw, "text")
     } else { nil })
     internal let RawThinking StringBuilder = StringBuilder()
-    internal let InitialInput JsonElement? = if raw.TryGetProperty("input", out let input) { input } else { nil }
+    internal let InitialInput JsonElement? = AnthropicResponse.FindProperty(raw, "input")
     internal let Input StringBuilder = StringBuilder()
     internal let Citations List[JsonElement] = List[JsonElement]()
     internal let Tool ToolCall? = if AnthropicResponse.StringValue(raw, "type") == "tool_use" {
-        ToolCall(raw.GetProperty("id").GetString()!!, FunctionInput(raw.GetProperty("name").GetString()!!, "{}"))
+        let id = AnthropicResponse.StringValue(raw, "id") ?? throw JsonException("Invalid Anthropic tool call ID.")
+        let name = AnthropicResponse.StringValue(raw, "name") ?? throw JsonException("Invalid Anthropic tool name.")
+        ToolCall(id, FunctionInput(name, "{}"))
     } else { nil }
     internal var Checked CheckedToolCall?
     internal var ServerInput string?

@@ -14,6 +14,10 @@ import System.Text.Json
 import Xunit
 
 public class AnthropicStreamTests {
+    private const OpaqueToolMember string = "\"\\uD800\": \"\\uD800\""
+    private const NativeToolMembers string = "\"type\": \"tool_use\", \"\\u0069d\" : \"old id\", " +
+        "\"name\": \"read\", \"input\": { \"id\": \"old id\" }"
+
     @Fact
     public func ReducesNamedTextEvents() {
         let (chunks, result) = Read("text")
@@ -201,8 +205,7 @@ public class AnthropicStreamTests {
     @Fact
     public func ReplaysRemappedToolIdsAfterCanonicalHistoryRoundTrip() {
         let signed = "{ \"type\": \"thinking\", \"thinking\": \"\\u0061\\/\", \"signature\": \"\\u0073ig\" }"
-        let nativeCall = "{ \"\\uD800\": \"\\uD800\", \"type\": \"tool_use\", \"\\u0069d\" : \"old id\", " +
-            "\"name\": \"read\", \"input\": { \"id\": \"old id\" } }"
+        let nativeCall = "{ " + OpaqueToolMember + ", " + NativeToolMembers + " }"
         let envelope = "{ \"provider\": \"anthropic-messages\", \"\\uD800\": { \"id\": \"old id\" }, " +
             "\"blocks\": [" + signed + "], \"ordere\\u0064Blocks\" : [ " + signed + ",\n " + nativeCall + " ] }"
         let assistant = CanonicalMessageJson.Read(JsonElement.Parse(
@@ -230,6 +233,36 @@ public class AnthropicStreamTests {
         Assert.Equal(newId, restoredResult.ToolCallId)
         Assert.Equal(signed, replay[0].GetRawText())
         Assert.Equal(expectedCall, replay[1].GetRawText())
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func ReducesToolInputWithoutDecodingOpaqueBlockMembers(opaqueLast bool) {
+        let nativeCall = if opaqueLast { NativeToolMembers + ", " + OpaqueToolMember }
+            else { OpaqueToolMember + ", " + NativeToolMembers }
+        let arguments = "{\"new\":true}"
+        let result = FinishToolInput("{" + nativeCall + "}", arguments)
+        Assert.Equal("old id", Assert.Single(result.RunnableTools).Id)
+        Assert.Equal(ToolArgumentStatus.Ready, Assert.Single(result.ToolChecks).Status)
+        let wire = result.WireResponse.GetProperty("content")[0]
+        Assert.Equal(arguments, AnthropicResponse.Property(wire, "input")?.GetRawText())
+        Assert.Contains(OpaqueToolMember, wire.GetRawText())
+        Assert.Contains("\"\\u0069d\" : \"old id\"", wire.GetRawText())
+        let replay = result.Completion.Choices[0].Message.ReasoningBlocks!!.OrderedBlocks!![0]
+        Assert.Equal(wire.GetRawText(), replay.GetRawText())
+    }
+
+    @Theory
+    @InlineData(62)
+    @InlineData(64)
+    public func WrapsDeepAcceptedToolArgumentsWithoutReducingTheirDepth(depth int32) {
+        let arguments = "{\"nested\":" + String('[', depth - 1) + "0" + String(']', depth - 1) + "}"
+        let result = FinishToolInput("{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"read\",\"input\":{}}", arguments)
+        Assert.Empty(result.ToolFailures)
+        Assert.Equal(ToolArgumentStatus.Ready, Assert.Single(result.ToolChecks).Status)
+        Assert.Equal(arguments, Assert.IsType[FunctionInput](Assert.Single(result.RunnableTools).Input).Arguments)
+        Assert.Equal(arguments, result.WireResponse.GetProperty("content")[0].GetProperty("input").GetRawText())
     }
 
     @Fact
@@ -482,6 +515,19 @@ public class AnthropicStreamTests {
             }
         }
         return (chunks.AsReadOnly(), reducer.Finish())
+    }
+
+    private func FinishToolInput(block string, arguments string) AnthropicStreamResult {
+        let reducer = AnthropicStreamReducer("stream")
+        let _ = Start(reducer)
+        let _ = Event(reducer, "content_block_start", "{\"index\":0,\"content_block\":" + block + "}")
+        let delta = JsonEncodedText.Encode(arguments).ToString()
+        let _ = Event(reducer, "content_block_delta",
+            "{\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"" + delta + "\"}}")
+        let _ = Event(reducer, "content_block_stop", "{\"index\":0}")
+        let _ = Event(reducer, "message_delta", "{\"delta\":{\"stop_reason\":\"tool_use\"}}")
+        let _ = Event(reducer, "message_stop", "{}")
+        return reducer.Finish()
     }
 
     private func Start(reducer AnthropicStreamReducer) IReadOnlyList[StreamingChunk] ->

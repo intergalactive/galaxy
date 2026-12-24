@@ -291,7 +291,7 @@
       "x-discriminator": "type",
       "oneOf": [
         {"$ref": "#/definitions/MessageAttachmentFileData"},
-        {"$ref": "#/definitions/SendAttachmentDirectoryData"},
+        {"$ref": "#/definitions/CurrentMessageAttachmentDirectoryData"},
         {"$ref": "#/definitions/SendAttachmentSelectionData"},
         {"$ref": "#/definitions/MessageAttachmentGithubReferenceData"},
         {"$ref": "#/definitions/MessageAttachmentGithubCommitData"},
@@ -358,6 +358,17 @@
         "type": {"type": "string", "const": "directory"},
         "path": {"type": "string"},
         "taggedFilesEntry": {"type": "string", "description": "Exact line rendered at send time, never combined with an asset reference."}
+      }
+    },
+    "CurrentMessageAttachmentDirectoryData": {
+      "visibility": "internal",
+      "type": "object",
+      "required": ["type", "path"],
+      "properties": {
+        "type": {"type": "string", "const": "directory"},
+        "path": {"type": "string"},
+        "displayName": {"type": ["string", "null"]},
+        "taggedFilesEntry": {"type": "string"}
       }
     },
     "LegacyMessageAttachmentDirectoryData": {

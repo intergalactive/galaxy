@@ -6,6 +6,8 @@ import Galaxy.Contracts
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
+import Galaxy.Testing.Common
+import Json.Schema
 import System
 import System.Collections.Generic
 import System.IO
@@ -202,6 +204,31 @@ public class SendQueueTests {
             Assert.Equal(42, attachments[2].GetProperty("omittedReason").GetInt32())
             Assert.True(SessionEventRecordValidator.ValidatePayload("user.message", data).IsValid)
         }
+    }
+
+    @Fact
+    public func AdmittedDirectoryWithNullDisplayNamePassesBothDurableValidators() {
+        let admitted = SendRequests.AdmitAttachments(
+            Single("\"attachments\":[{\"type\":\"directory\",\"path\":\"dir\",\"displayName\":null}]"), nil)
+        using let buffer = MemoryStream()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartObject()
+        writer.WriteString("content", admitted.Message.Prompt)
+        admitted.Message.WriteAttachmentData(writer)
+        writer.WriteEndObject()
+        writer.Flush()
+        let data = JsonElement.Parse(buffer.ToArray())
+        Assert.Equal(1, data.GetProperty("__galaxyAttachmentShapes").GetInt32())
+        Assert.Equal(JsonValueKind.Null, data.GetProperty("attachments")[0].GetProperty("displayName").ValueKind)
+        Assert.True(SessionEventRecordValidator.ValidatePayload("user.message", data).IsValid)
+
+        let path = Path.Combine(RepoPaths.FindRepoRoot(), "schema", "session-events.schema.json")
+        let source = JsonElement.Parse(File.ReadAllText(path))
+        let payload = source.GetProperty("events").GetProperty("user.message").GetRawText()
+        let schema = JsonSchema.FromText("{\"$$schema\":" + source.GetProperty("$$schema").GetRawText() +
+            ",\"definitions\":" + source.GetProperty("definitions").GetRawText() + "," + payload.Substring(1),
+            BuildOptions{SchemaRegistry: SchemaRegistry()})
+        Assert.True(schema.Evaluate(data).IsValid)
     }
 
     @Fact

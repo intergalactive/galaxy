@@ -166,6 +166,30 @@ public class CompatTests {
         Assert.True(report.HasBlocking)
     }
 
+    @Theory
+    @InlineData("Equivalent", false)
+    @InlineData("Narrower", true)
+    public func ExplicitMarkedItemsPreserveThePriorImplicitSchema(target string, blocking bool) {
+        using let pair = CompatFixturePair()
+        let marked = "\"__galaxyVersion\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1}"
+        let schema Func[string, string] = markedProperties ->
+            "{\"definitions\":{\"Item\":{\"type\":\"string\"},\"Equivalent\":{\"$$ref\":\"#/definitions/Item\"}," +
+            "\"Narrower\":{\"type\":\"string\",\"enum\":[\"existing\"]}}," +
+            "\"events\":{\"example\":{\"type\":\"object\"," +
+            "\"if\":{\"required\":[\"__galaxyVersion\"]}," +
+            "\"then\":{\"type\":\"object\",\"required\":[\"__galaxyVersion\"],\"properties\":{$markedProperties}}," +
+            "\"else\":{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/definitions/Item\"}}}}," +
+            "\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/definitions/Item\"}}}}}}"
+        pair.Change("session-events.schema.json", schema(marked),
+            schema(marked + ",\"items\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/definitions/$target\"}}"))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.Equal(blocking, report.HasBlocking)
+        if blocking {
+            Assert.Contains(report.BlockingFindings, finding -> finding.Path.StartsWith("/events/example/", StringComparison.Ordinal))
+        }
+    }
+
     @Fact
     public func PublicOverrideTargetCannotConstrainPreviouslyOpaqueFields() {
         using let pair = CompatFixturePair()

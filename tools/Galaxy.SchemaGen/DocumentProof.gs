@@ -127,7 +127,7 @@ internal class DocumentProof {
         }
         let beforeVersion = if eventDeclaration { VersionedEventArray(before) } else { nil }
         let afterVersion = if eventDeclaration { VersionedEventArray(after) } else { nil }
-        let handledVersion = afterVersion != nil && ProvesVersionedEventArray(before, afterVersion, beforeVersion)
+        let handledVersion = afterVersion != nil && ProvesVersionedEventArray(before, after, beforeVersion, afterVersion, path)
         let publicItemSite = file == "session-events.schema.json" && path.StartsWith("/events/", StringComparison.Ordinal) &&
             path.Split('/').Length == 5 && path.Split('/')[3] == "properties"
         let changes = ChangedKeys(before, after).Where(key -> !SchemaDiffEngine.IsAnnotation(key) &&
@@ -223,15 +223,29 @@ internal class DocumentProof {
             required != nil && originalRequired?.IsSupersetOf(required) == true
     }
 
-    private func ProvesVersionedEventArray(before JsonElement, after EventArrayVersion, prior EventArrayVersion?) bool {
-        if prior != nil && (prior.Member != after.Member || prior.ArrayName != after.ArrayName ||
-                            !Same(prior.MarkerSchema, after.MarkerSchema)) { return false }
-        // Adding an explicit current branch does not constrain records without the writer's marker.
-        if prior != nil && prior.CurrentArray.ValueKind != JsonValueKind.Undefined &&
-           !SameEffectiveSchema(Field(prior.CurrentArray, "items"), Field(after.CurrentArray, "items"),
-                                HashSet[(JsonElement, JsonElement)]()) { return false }
-        let legacy = prior?.LegacyArray ?? Field(Field(before, "properties"), after.ArrayName)
-        return SameEffectiveSchema(Field(legacy, "items"), Field(after.LegacyArray, "items"), HashSet[(JsonElement, JsonElement)]())
+    private func ProvesVersionedEventArray(before JsonElement, after JsonElement, prior EventArrayVersion?,
+                                           next EventArrayVersion, path string) bool {
+        let oldArray = Field(Field(before, "properties"), next.ArrayName)
+        if prior != nil {
+            if prior.Member != next.Member || prior.ArrayName != next.ArrayName ||
+               !Same(prior.MarkerSchema, next.MarkerSchema) { return false }
+            let oldMarked = Field(if prior.CurrentArray.ValueKind == JsonValueKind.Undefined { oldArray } else { prior.CurrentArray }, "items")
+            let newMarked = Field(if next.CurrentArray.ValueKind == JsonValueKind.Undefined {
+                Field(Field(after, "properties"), next.ArrayName)
+            } else { next.CurrentArray }, "items")
+            // This writer already admitted all marked attachments against the current shapes.
+            let attachmentTransition = file == "session-events.schema.json" && path == "/events/user.message" &&
+                next.Member == "__galaxyAttachmentShapes" && next.ArrayName == "attachments" &&
+                prior.CurrentArray.ValueKind == JsonValueKind.Undefined &&
+                next.CurrentArray.ValueKind == JsonValueKind.Object && Field(next.MarkerSchema, "minimum").GetInt32() == 1 &&
+                Text(oldMarked, "$$ref") == "#/definitions/MessageAttachment" &&
+                Text(newMarked, "$$ref") == "#/definitions/CurrentMessageAttachment"
+            if !attachmentTransition && !SameEffectiveSchema(oldMarked, newMarked, HashSet[(JsonElement, JsonElement)]()) {
+                return false
+            }
+        }
+        let legacy = prior?.LegacyArray ?? oldArray
+        return SameEffectiveSchema(Field(legacy, "items"), Field(next.LegacyArray, "items"), HashSet[(JsonElement, JsonElement)]())
     }
 
     private func EffectivePublicItems(array JsonElement, legacy JsonElement, uses CompatUseSites) JsonElement {

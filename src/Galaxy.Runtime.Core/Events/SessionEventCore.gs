@@ -236,7 +236,8 @@ internal class SessionEventCore : IDisposable {
                                   token CancellationToken, ref reservation PublicationTicket?)
                                   (RecordedSessionEvent, []RecordedSessionEvent) {
         using let held = write
-        return RecordUnderWrite(emission, receipt, token, ref reservation)
+        let (record, batch) = RecordUnderWrite(emission, receipt, token, ref reservation)
+        return (record!!, batch)
     }
 
     // Prepare the queue change under the same writer that sequences the resulting event.
@@ -270,8 +271,8 @@ internal class SessionEventCore : IDisposable {
     }
 
     private func RecordUnderWrite(emission EventEmission, receipt EventEmission?, token CancellationToken,
-                                  ref reservation PublicationTicket?, apply Action? = nil)
-                                  (RecordedSessionEvent, []RecordedSessionEvent) {
+                                  ref reservation PublicationTicket?, apply Action? = nil, claim Func[bool]? = nil)
+                                  (RecordedSessionEvent?, []RecordedSessionEvent) {
         token.ThrowIfCancellationRequested()
         lock publicationLock {
             if closed { throw ObjectDisposedException(nameof(SessionEventCore)) }
@@ -291,6 +292,7 @@ internal class SessionEventCore : IDisposable {
                 recordReceipt = prior == nil && next.Envelope.Id != envelope.Id
             }
             let count = if recordReceipt { 2L } else { 1L }
+            if claim != nil && (existing != nil || !recordReceipt) { return (nil, []RecordedSessionEvent{}) }
             if existing != nil {
                 modifiedAt = clock.GetUtcNow()
                 return (existing, []RecordedSessionEvent{})
@@ -300,8 +302,14 @@ internal class SessionEventCore : IDisposable {
             let afterReceipt = if next != nil && recordReceipt { Project(projected, next) } else { projected }
             let ticket = sequencer.Reserve()
             reservation = ticket
-            modifiedAt = clock.GetUtcNow()
+            let timestamp = clock.GetUtcNow()
             let records = List[RecordedSessionEvent]()
+            if claim != nil {
+                // A failed preparation must leave the epoch available for another idle check.
+                token.ThrowIfCancellationRequested()
+                if !claim() { return (nil, []RecordedSessionEvent{}) }
+            }
+            modifiedAt = timestamp
             apply?.Invoke()
             let record = Record(trigger, ticket, projected)
             records.Add(record)
@@ -432,8 +440,9 @@ internal class SessionEventCore : IDisposable {
                 using let write = await writeLock.AcquireWriteAsync("settle session idle", token).ConfigureAwait(false)
                 token.ThrowIfCancellationRequested()
                 if admit == nil && !isCurrent() { return false }
-                if !claim() { return false }
-                let (_, records) = RecordUnderWrite(emission, nil, CancellationToken.None, ref reservation)
+                let (record, records) = RecordUnderWrite(emission, nil, token, ref reservation,
+                    claim: () -> (admit != nil || isCurrent()) && claim())
+                if record == nil { return false }
                 batch = records
             }
             reservation!!.Release(batch)

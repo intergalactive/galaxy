@@ -21,6 +21,8 @@ agents, or the host can report background work.
   boundary under the same writer: newer admissions can start a fresh drain,
   even if they arrive before the halted worker releases its reservation.
   A partial clear also rechecks surviving FIFO work without waiting for a send.
+  If a rate-limited run leaves no FIFO work to pause, admissions during
+  retirement can wake a fresh drain.
 - Keep run execution and policy decisions behind internal registrations.
   An unregistered policy has no effect. Retirement can supply late steering
   and abort cleanup without building either policy into the queue scheduler.
@@ -34,6 +36,8 @@ agents, or the host can report background work.
   until the notification is admitted. Flush the event writer, log a flush
   failure, and still attempt to announce idle. The idle claim checks pending
   work under the writer that commits `session.idle` and `session.run_settled`.
+  Stage both events and their projections before consuming the idle claim;
+  failed preparation leaves the epoch available for another check.
 - Do not announce session idle with parked FIFO items. Keep the epoch open
   until the queue makes progress or is cleared. A declined item stays in its
   prior FIFO position relative to older admissions and is not retried in a

@@ -7,6 +7,7 @@ import Galaxy.Runtime.Core.Events
 import System
 import System.Collections.Generic
 import System.Linq
+import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 import Xunit
@@ -44,14 +45,15 @@ public class QueueDrainerTests {
         internal var TurnActive bool
 
         internal init(flush Func[CancellationToken, Task]? = nil, setup Func[CancellationToken]? = nil,
-                      lockClock TimeProvider? = nil) {
+                      lockClock TimeProvider? = nil, stamp Func[EventEmission, JsonElement]? = nil,
+                      flushDetached Func[CancellationToken, Task]? = nil) {
             let clock = ManualTimeProvider()
             StateLock = RecursiveReadWriteLock.CreateSessionLock(lockClock ?? clock)
-            Events = SessionEventCore(RegistryKey.Issue("drainer"), StateLock, clock, () -> Current)
+            Events = SessionEventCore(RegistryKey.Issue("drainer"), StateLock, clock, () -> Current, stamp: stamp)
             Queue = SessionQueue(Events, StateLock)
             Tasks = OwnedTaskScope(clock)
             Drainer = SessionQueueDrainer(Queue, Events, Tasks, () -> Current, () -> TurnActive,
-                () -> "interactive", _ -> Task.CompletedTask, Faults.Add, flush, setup)
+                () -> "interactive", flushDetached ?? ((_ CancellationToken) -> Task.CompletedTask), Faults.Add, flush, setup)
         }
 
         public async func DisposeAsync() ValueTask {
@@ -403,6 +405,88 @@ public class QueueDrainerTests {
         Assert.Equal(expected.Count, retired)
         Assert.Equal(SessionProcessingState.Idle, fixture.Drainer.State)
         Assert.Single(records, item -> item.Type == "session.idle")
+    }
+
+    @Fact
+    public async func AdmissionDuringUnpausedRateLimitRetirementStartsFreshCycle() Task {
+        await using let fixture = Fixture()
+        using let feed = fixture.Events.SubscribeBroadcast()
+        let first = await fixture.Queue.EnqueueResumePendingAsync()
+        let retiring = Gate()
+        let release = Gate()
+        let processed = List[int64]()
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(Retire: async (_ int64?, token CancellationToken) -> {
+            let _ = retiring.TrySetResult()
+            await release.Task.WaitAsync(token)
+            return false
+        }))
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver((work FifoWork, _ CancellationToken) -> {
+            processed.Add(work.Item.Order)
+            return if work.Item.Order == first.Order { Task.FromResult[DrainStep](DrainStep.RateLimited()) }
+                else { Task.FromResult[DrainStep](DrainStep.Continue()) }
+        }))
+        let draining = fixture.Drainer.TryDrainAsync()
+        await retiring.Task.WaitAsync(timeout)
+        Assert.False(fixture.Queue.IsPaused)
+        let late = await fixture.Queue.EnqueueResumePendingAsync()
+        release.SetResult()
+        Assert.True(await draining.WaitAsync(timeout))
+        let _ = await UntilSettledAsync(feed)
+        Assert.Equal([]int64{first.Order, late.Order}, processed)
+    }
+
+    @Fact
+    public async func FlushesDetachedEventsBeforeForegroundIdle() Task {
+        var flushed = false
+        await using let fixture = Fixture(flushDetached: (_ CancellationToken) -> {
+            flushed = true
+            return Task.CompletedTask
+        })
+        let _ = await fixture.Queue.EnqueueResumePendingAsync()
+        var foregroundCalls = 0
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver((_ FifoWork, token CancellationToken) ->
+            Task.FromResult[DrainStep](DrainStep.Continue())))
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(ForegroundIdle: (_ CancellationToken) -> {
+            Assert.True(flushed)
+            flushed = false
+            foregroundCalls++
+            return Task.CompletedTask
+        }))
+        Assert.True(await fixture.Drainer.TryDrainAsync().WaitAsync(timeout))
+        Assert.Equal(2, foregroundCalls)
+    }
+
+    @Theory
+    @InlineData("session.idle")
+    @InlineData("session.run_settled")
+    public async func FailedIdleStagingLeavesEpochAvailableForRetry(failedType string) Task {
+        let fault = InvalidOperationException("idle stamp failed")
+        var fail = true
+        await using let fixture = Fixture(stamp: (emission EventEmission) -> {
+            if fail && emission.Type == failedType {
+                fail = false
+                throw fault
+            }
+            return emission.Data
+        })
+        using let feed = fixture.Events.SubscribeBroadcast()
+        let _ = await fixture.Queue.EnqueueResumePendingAsync()
+        var pops = 0
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver((_ FifoWork, token CancellationToken) -> {
+            pops++
+            return Task.FromResult[DrainStep](DrainStep.Continue())
+        }))
+        let error = await Assert.ThrowsAsync[InvalidOperationException](async () -> {
+            let _ = await fixture.Drainer.TryDrainAsync().WaitAsync(timeout)
+        })
+        Assert.Same(fault, error)
+        Assert.True(fixture.Drainer.IsProcessing)
+        Assert.DoesNotContain(TakeEvents(feed), item -> item.Type is "session.idle" or "session.run_settled")
+        Assert.True(await fixture.Drainer.TryDrainAsync().WaitAsync(timeout))
+        let records = await UntilSettledAsync(feed)
+        Assert.Equal([]string{"assistant.idle", "session.idle", "session.run_settled"}, records.Select(item -> item.Type))
+        Assert.Equal(1, pops)
+        Assert.False(fixture.Drainer.IsProcessing)
     }
 
     @Fact

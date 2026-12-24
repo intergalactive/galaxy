@@ -47,7 +47,8 @@ internal data class DrainHooks(
 internal sealed class SessionQueueDrainer {
     private data class Scheduled(Completion TaskCompletionSource[bool]?, IdleOnly bool)
     private data class PopResult(Stop DrainStop, SalvageOrder int64?, Halted bool = false,
-                                 ClearedThrough int64? = nil, Failure Exception? = nil, PartialClear bool = false)
+                                 ClearedThrough int64? = nil, Failure Exception? = nil, PartialClear bool = false,
+                                 RateLimited bool = false)
     private data class CycleResult(Recheck bool = false, Restart bool = false,
                                    ClearedThrough int64? = nil, Failure Exception? = nil)
     private sealed class BackgroundLease(owner SessionQueueDrainer, source BackgroundWorkSource) : IDisposable {
@@ -200,11 +201,13 @@ internal sealed class SessionQueueDrainer {
         } catch (OperationCanceledException) {
             if !token.IsCancellationRequested { rethrow }
         } finally {
+            var released TaskCompletionSource?
             lock gate {
                 let _ = scheduled.Writer.TryComplete()
-                let _ = reservedUntil?.TrySetResult()
+                released = reservedUntil
                 reservedUntil = nil
             }
+            let _ = released?.TrySetResult()
             while scheduled.Reader.TryRead(out let leftover) { let _ = leftover.Completion?.TrySetCanceled(token) }
         }
     }
@@ -332,7 +335,8 @@ internal sealed class SessionQueueDrainer {
         if canReenter && (result.PartialClear || result.Failure != nil) && !queue.IsPaused {
             restart = await queue.HasQueuedFifoAsync(token).ConfigureAwait(false)
         }
-        let recheck = stop == DrainStop.None && (!result.Halted || result.Failure != nil)
+        let recheck = stop == DrainStop.None &&
+            (!result.Halted || result.Failure != nil || (result.RateLimited && !queue.IsPaused))
         return CycleResult(recheck, restart, result.ClearedThrough, failure)
     }
 
@@ -374,7 +378,8 @@ internal sealed class SessionQueueDrainer {
             let (halted, boundary) = await ApplyStepAsync(step, token).ConfigureAwait(false)
             let stop = GetStop(hooks)
             if halted || stop != DrainStop.None {
-                return PopResult(stop, salvage, halted, boundary, PartialClear: step is DrainStep.StopAndClearThrough)
+                return PopResult(stop, salvage, halted, boundary, PartialClear: step is DrainStep.StopAndClearThrough,
+                    RateLimited: step is DrainStep.RateLimited)
             }
         }
         return PopResult(DrainStop.None, salvage, false)
@@ -402,7 +407,10 @@ internal sealed class SessionQueueDrainer {
         let afterItem = hooks.AfterItem
         if afterItem != nil { await afterItem(work, step, token).ConfigureAwait(false) }
         let foreground = hooks.ForegroundIdle
-        if foreground != nil { await foreground(token).ConfigureAwait(false) }
+        if foreground != nil {
+            await FlushAsync(flushDetached, token).ConfigureAwait(false)
+            await foreground(token).ConfigureAwait(false)
+        }
         if step is DrainStep.NotProcessed { let _ = await queue.RestoreFifoItemAsync(work).ConfigureAwait(false) }
         return step
     }

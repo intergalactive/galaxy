@@ -58,8 +58,12 @@ suite, or a reused job is not a clean observation. Never treat a lower
 failure count from incomplete evidence as parity.
 
 The rollout threshold is **at least 30 distinct, gap-free full PRs for
-one reviewed policy where the candidate omits work the baseline ran,
+one reviewed policy where the candidate omits work the deployed policy
+would run without a `ci:full` override,
 with zero missed failures**, plus the synthetic fixtures. A full fallback
 that omits nothing does not count. Check `per_policy`,
 `unclassifiable`, and per-attempt `gaps` and `omissions`; never pool policy
-revisions. Until that evidence exists, do not enable narrowing.
+revisions. For example, forcing a full run on a documentation-only PR
+does not validate new narrowing. A full PR fallback keeps all seven
+build/test RIDs and Wire, but expects publishes only on the four PR
+publish representatives. Until the threshold is met, do not enable narrowing.

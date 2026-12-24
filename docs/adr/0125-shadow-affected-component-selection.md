@@ -41,7 +41,8 @@ definition. The classifier never evaluates a PR's MSBuild files.
 
 Use the [shadow runbook](../verify/ci-component-shadow.md) to compare at least
 30 distinct full-matrix PRs under one reviewed policy where the candidate
-would omit observed work, plus synthetic
+would omit observed work that the deployed policy would run without a
+`ci:full` override, plus synthetic
 change fixtures. Retain the report for failed and unclassifiable attempts
 as well as greens. Require zero missed failures, explain any evidence
 gaps before counting an attempt, review per-component hit rates, and

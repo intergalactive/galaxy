@@ -19,22 +19,27 @@ SELECTION_FIELDS = {"reason", "rids", "wire", "publish", "suites", "catalog_suit
                     "components", "compile", "reports"}
 
 
-def valid_selection(plan):
-    def unique_strings(values):
-        return (isinstance(values, list) and all(isinstance(value, str) for value in values)
-                and len(set(values)) == len(values))
+def unique_strings(values):
+    return (isinstance(values, list) and all(isinstance(value, str) for value in values)
+            and len(set(values)) == len(values))
 
+
+def valid_coverage(plan):
+    return (unique_strings(plan["rids"]) and set(plan["rids"]) <= set(RIDS)
+            and type(plan["wire"]) is bool and isinstance(plan["publish"], dict)
+            and set(plan["publish"]) <= set(plan["rids"])
+            and all(value == ["aot", "r2r"] for value in plan["publish"].values()))
+
+
+def valid_selection(plan):
     return (plan["version"] == 1 and plan["event"] == "pull_request"
             and type(plan["pr"]) is int and plan["pr"] > 0
             and all(SHA.fullmatch(plan[name]) for name in ("head", "base", "checkout", "merge_base"))
             and re.fullmatch(r"[a-f0-9]{64}", plan["policy"])
-            and all(unique_strings(plan[key]) for key in ("rids", "suites", "catalog_suites", "reports"))
-            and set(plan["rids"]) <= set(RIDS)
+            and all(unique_strings(plan[key]) for key in ("suites", "catalog_suites", "reports"))
             and set(plan["suites"]) <= set(plan["catalog_suites"])
             and plan["catalog_suites"] and isinstance(plan["components"], dict)
-            and type(plan["wire"]) is bool and isinstance(plan["publish"], dict)
-            and set(plan["publish"]) <= set(plan["rids"])
-            and all(value == ["aot", "r2r"] for value in plan["publish"].values()))
+            and valid_coverage(plan))
 
 
 def compare(run, attempt, plan, jobs, reports):
@@ -46,6 +51,7 @@ def compare(run, attempt, plan, jobs, reports):
     if run.get("pull_requests") and plan["pr"] not in {pr["number"] for pr in run["pull_requests"]}:
         raise ValueError("PR number does not match the run")
     under_override = "without_full_label" in plan
+    existing = None
     if under_override:
         choice = plan["without_full_label"]
         if (plan["reason"] != "full-label" or "ci:full" not in plan["labels"]
@@ -55,6 +61,10 @@ def compare(run, attempt, plan, jobs, reports):
         if not valid_selection(selection):
             raise ValueError("invalid counterfactual")
         plan = selection
+        existing = plan.get("existing_without_full_label")
+        if (not isinstance(existing, dict) or set(existing) != {"rids", "wire", "publish"}
+                or not valid_coverage(existing)):
+            raise ValueError("missing or invalid deployed coverage without full override")
     native = {}
     for job in jobs:
         if match := PRODUCT_JOB.fullmatch(job["name"]):
@@ -74,6 +84,8 @@ def compare(run, attempt, plan, jobs, reports):
         gaps.append("missing or incomplete gate result")
     seen_reports, published = set(), []
     chosen_rids, chosen_suites, inventory = map(set, (plan["rids"], plan["suites"], plan["catalog_suites"]))
+    baseline_rids = executed if existing is None else executed & set(existing["rids"])
+    baseline_suites = set()
     for rid in sorted(executed & set(RIDS)):
         job = native[rid]
         steps = {step["name"]: step["conclusion"] for step in job["steps"]}
@@ -102,6 +114,8 @@ def compare(run, attempt, plan, jobs, reports):
                 continue
             observed.add(name)
             suite_hits[name] += 1
+            if rid in baseline_rids:
+                baseline_suites.add(name)
             if suite["failed"] and (rid not in chosen_rids or name not in chosen_suites):
                 missed.add(f"{rid}/{name}: {suite['failed']} failed")
         if absent := inventory - observed:
@@ -123,13 +137,15 @@ def compare(run, attempt, plan, jobs, reports):
            for name in failed_jobs) or failed_jobs == {"gate"}:
         gaps.append("failed non-product check requires review")
     omissions = {
-        "rids": sorted(executed - chosen_rids),
-        "suites": sorted(suite_hits.keys() - chosen_suites),
-        "publish": sorted(set(published) - plan["publish"].keys()),
-        "wire": "junit-conformance-wire" in seen_reports and not plan["wire"],
+        "rids": sorted(baseline_rids - chosen_rids),
+        "suites": sorted(baseline_suites - chosen_suites),
+        "publish": sorted((set(published) if existing is None else set(published) & existing["publish"].keys())
+                          - plan["publish"].keys()),
+        "wire": (existing is None or existing["wire"]) and "junit-conformance-wire" in seen_reports and not plan["wire"],
     }
     return {"run": run["id"], "pr": plan["pr"], "attempt": attempt, "policy": plan["policy"], "reason": plan["reason"],
             "counterfactual_full_label": under_override,
+            "existing_without_full_label": existing,
             "full_matrix": full_matrix, "candidate_rids": plan["rids"], "actual_rids": sorted(executed),
             "candidate_publish": plan["publish"], "actual_publish_uploads": published,
             "candidate_suites": plan["suites"], "observed_suite_hits": dict(suite_hits),

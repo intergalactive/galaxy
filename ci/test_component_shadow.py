@@ -10,8 +10,8 @@ from unittest.mock import patch
 
 from checkpoint_p02 import RIDS
 from compare_component_shadow import REPORT_STEPS, SELECTION_FIELDS, compare, summarize
-from component_shadow import (POLICY as DIGEST_INPUTS, RID_DEFINITION, ROOT, candidate,
-                              expected_reports, fingerprint, graph_changed, plan, platform_risk)
+from component_shadow import (POLICY as DIGEST_INPUTS, PR_PUBLISH_RIDS, RID_DEFINITION, ROOT, candidate,
+                              existing_coverage, expected_reports, fingerprint, full, graph_changed, plan, platform_risk)
 
 
 GRAPH = json.loads((ROOT / "ci/project-graph.json").read_text())
@@ -55,13 +55,16 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(list(RIDS), self.select([SDK_ERROR], event="merge_group")["rids"])
         self.assertEqual([], self.select(["docs/adr/example.md"])["rids"])
 
-    def test_risky_fallback_keeps_wire_and_both_publish_forms_on_all_rids(self):
+    def test_risky_fallback_keeps_all_rids_wire_and_both_forms_on_pr_publish_rids(self):
         for path in (".github/workflows/schema-recheck.yml", "global.json", "src/Galaxy.Base/IO/Atomics.gs"):
             with self.subTest(path=path):
                 result = self.select([path])
                 self.assertTrue(result["wire"])
-                self.assertEqual(dict.fromkeys(RIDS, ["aot", "r2r"]), result["publish"])
+                self.assertEqual(list(RIDS), result["rids"])
+                self.assertEqual(dict.fromkeys(PR_PUBLISH_RIDS, ["aot", "r2r"]), result["publish"])
                 self.assertEqual(result["catalog_suites"], result["suites"])
+        self.assertEqual(dict.fromkeys(RIDS, ["aot", "r2r"]),
+                         self.select(["global.json"], event="merge_group")["publish"])
 
     def test_rid_definition_changes_both_graph_freshness_and_drift_detection(self):
         (ROOT / "artifacts").mkdir(exist_ok=True)
@@ -211,6 +214,7 @@ class ComparisonTests(unittest.TestCase):
     def test_full_override_counterfactual_compares_without_changing_label_plan(self):
         run, plan, jobs, reports = self.fixture()
         overridden = {**plan, "reason": "full-label", "labels": ["ci:full"], "rids": list(RIDS),
+                      "existing_without_full_label": {"rids": plan["rids"], "wire": False, "publish": {}},
                       "without_full_label": {key: copy.deepcopy(plan[key]) for key in
                                              SELECTION_FIELDS}}
         row = compare(run, 1, overridden, jobs, reports)
@@ -219,6 +223,36 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(1, summarize([overridden, overridden], [row, {**row, "run": 56}])
                          ["per_policy"][plan["policy"]]["qualifying_full_prs"])
         self.assertEqual(list(RIDS), overridden["rids"])
+        self.assertEqual([], row["omissions"]["rids"])
+        self.assertEqual(["OnFullOnly.Tests"], row["omissions"]["suites"])
+
+    def test_docs_only_full_override_adds_no_rollout_evidence(self):
+        run, plan, jobs, reports = self.fixture()
+        paths = ["docs/adr/example.md"]
+        normal = existing_coverage(paths, [], lambda _: False)
+        candidate_without_label = {key: plan[key] for key in SELECTION_FIELDS}
+        candidate_without_label.update(reason="known-docs", rids=[], compile="none", reports=[], suites=[])
+        overridden = {**plan, "reason": "full-label", "labels": ["ci:full"], "rids": list(RIDS),
+                      "existing_without_full_label": normal, "without_full_label": candidate_without_label}
+        row = compare(run, 1, overridden, jobs, reports)
+        self.assertEqual([], row["gaps"])
+        self.assertFalse(any(row["omissions"].values()))
+        self.assertEqual(0, summarize([overridden], [row])["per_policy"][plan["policy"]]["qualifying_full_prs"])
+        with self.assertRaisesRegex(ValueError, "missing or invalid deployed coverage"):
+            compare(run, 1, {**overridden, "existing_without_full_label": None}, jobs, reports)
+
+    def test_full_pr_fallback_has_no_publish_gaps_with_all_four_representatives(self):
+        run, plan, jobs, reports = self.fixture()
+        suites = [f"test/{name}/{name}.gsproj" for name in plan["catalog_suites"]]
+        fallback = {**plan, **full("unreviewed-input", suites=suites)}
+        for rid, job in zip(RIDS, jobs):
+            if rid in PR_PUBLISH_RIDS:
+                upload = "Windows" if rid.startswith("win-") else "Unix tar.gz preserving +x mode"
+                job["steps"].append({"name": f"Upload published executables ({upload})", "conclusion": "success"})
+        jobs.append({"name": "Wire conformance", "conclusion": "success"})
+        row = compare(run, 1, fallback, jobs, reports)
+        self.assertEqual([], row["gaps"])
+        self.assertFalse(any(row["omissions"].values()))
 
     def test_non_narrowing_fallbacks_do_not_count_and_policies_stay_separate(self):
         run, plan, jobs, reports = self.fixture()

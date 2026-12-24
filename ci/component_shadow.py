@@ -164,7 +164,7 @@ def candidate(graph, policy, paths, labels, platform_source, event="pull_request
     elif reason == "known-docs":
         affected = tests = needed = set()
     else:
-        return full(reason, direct, suites)
+        return full(reason, direct, suites, event=event)
 
     return {
         "reason": reason, "rids": list(rids), "wire": wire,
@@ -187,13 +187,20 @@ def expected_reports(rids, wire):
                   + (["junit-conformance-wire"] if wire else []))
 
 
-def full(reason, projects=(), suites=()):
+def full(reason, projects=(), suites=(), *, event="pull_request"):
     return {"reason": reason, "rids": list(RIDS), "wire": True, "compile": "full",
-            "publish": {rid: FORMS for rid in RIDS},
+            "publish": {rid: FORMS for rid in (PR_PUBLISH_RIDS if event == "pull_request" else RIDS)},
             "reports": expected_reports(RIDS, True),
             "suites": sorted(Path(suite).parent.name for suite in suites),
             "catalog_suites": sorted(Path(suite).parent.name for suite in suites),
             "components": dict.fromkeys(projects, "full-fallback")}
+
+
+def existing_coverage(paths, labels, detect_platform):
+    rids = select_rids(paths, labels, detect_platform)
+    _, publish, wire = classify(paths)
+    return {"rids": list(rids), "wire": wire,
+            "publish": {rid: FORMS for rid in rids if publish and rid in PR_PUBLISH_RIDS}}
 
 
 def plan(workspace, base, head, checkout, event, labels):
@@ -212,10 +219,10 @@ def plan(workspace, base, head, checkout, event, labels):
         identity["policy"] = policy_hash
         graph = json.loads((ROOT / PROJECT_GRAPH).read_text())
         if graph["version"] != 1 or graph["inputs"] != fingerprint(ROOT):
-            return {**identity, **full("stale-graph", graph["projects"], graph["suites"])}
+            return {**identity, **full("stale-graph", graph["projects"], graph["suites"], event=event)}
         mapping = json.loads((ROOT / "ci/component-map.json").read_text())
         if event != "pull_request":
-            return {**identity, **full("non-pr", graph["projects"], graph["suites"])}
+            return {**identity, **full("non-pr", graph["projects"], graph["suites"], event=event)}
         merge_base = git(workspace, "merge-base", base, head).decode().strip()
         paths = decode_diff(git(workspace, "diff", "--name-only", "-z", "--no-renames", merge_base, head, "--"))
         tracked = set(os.fsdecode(git(workspace, "ls-tree", "-r", "--name-only", "-z", merge_base)).split("\0"))
@@ -224,11 +231,13 @@ def plan(workspace, base, head, checkout, event, labels):
         selected = candidate(graph, mapping, paths, labels, detect_platform)
         result = {**identity, "merge_base": merge_base, "labels": sorted(labels), **selected}
         if "ci:full" in labels:
-            result["without_full_label"] = candidate(graph, mapping, paths, set(labels) - {"ci:full"}, detect_platform)
+            normal_labels = set(labels) - {"ci:full"}
+            result["existing_without_full_label"] = existing_coverage(paths, normal_labels, detect_platform)
+            result["without_full_label"] = candidate(graph, mapping, paths, normal_labels, detect_platform)
         return result
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
         print(f"Component shadow could not classify: {error}", file=sys.stderr)
-        return {**identity, **full("invalid-or-unavailable-policy")}
+        return {**identity, **full("invalid-or-unavailable-policy", event=event)}
 
 
 def main():

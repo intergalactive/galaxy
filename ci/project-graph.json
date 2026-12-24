@@ -1,0 +1,442 @@
+{
+  "inputs": "21db471e2e6f06a72819fea678550c3e0dcb7e069ca3ea1e2e380a076ec4e260",
+  "projects": {
+    "bench/Galaxy.Bench.Fixture/Galaxy.Bench.Fixture.gsproj": [],
+    "bench/Galaxy.Bench/Galaxy.Bench.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Sdk/Galaxy.Sdk.gsproj",
+      "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
+    ],
+    "conformance/drivers/dotnet/Galaxy.Conformance.Dotnet.gsproj": [
+      "conformance/patterns/Galaxy.Conformance.Patterns.gsproj",
+      "conformance/protocol/Galaxy.Conformance.Protocol.gsproj",
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Contracts/Galaxy.Contracts.gsproj",
+      "src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj",
+      "src/Galaxy.Runtime/Galaxy.Runtime.gsproj",
+      "src/Galaxy.Sdk/Galaxy.Sdk.gsproj",
+      "src/galaxy-runtime/galaxy-runtime.gsproj",
+      "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
+    ],
+    "conformance/patterns/Galaxy.Conformance.Patterns.gsproj": [],
+    "conformance/peer/Galaxy.Conformance.Peer.gsproj": [
+      "conformance/patterns/Galaxy.Conformance.Patterns.gsproj",
+      "src/Galaxy.Contracts/Galaxy.Contracts.gsproj",
+      "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
+    ],
+    "conformance/protocol/Galaxy.Conformance.Protocol.gsproj": [
+      "conformance/patterns/Galaxy.Conformance.Patterns.gsproj"
+    ],
+    "conformance/runner/Galaxy.Conformance.Runner.gsproj": [
+      "conformance/patterns/Galaxy.Conformance.Patterns.gsproj",
+      "conformance/protocol/Galaxy.Conformance.Protocol.gsproj",
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj"
+    ],
+    "conformance/selftest/Galaxy.Conformance.SelfTestDriver.gsproj": [
+      "conformance/patterns/Galaxy.Conformance.Patterns.gsproj"
+    ],
+    "spikes/S1-transport/Fixtures/AnalyzerProbeFixture/AnalyzerProbeFixture.gsproj": [],
+    "spikes/S1-transport/Fixtures/AwaitInLockFixture/AwaitInLockFixture.gsproj": [],
+    "spikes/S1-transport/Fixtures/GoChanProbeFixture/GoChanProbeFixture.gsproj": [],
+    "spikes/S1-transport/Spike.S1.Tests/Spike.S1.Tests.gsproj": [
+      "spikes/S1-transport/Spike.S1.Transport/Spike.S1.Transport.gsproj",
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+      "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj"
+    ],
+    "spikes/S1-transport/Spike.S1.Transport/Spike.S1.Transport.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj"
+    ],
+    "spikes/S10-kestrel-ws/Spike.S10.KestrelWs/Spike.S10.KestrelWs.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj"
+    ],
+    "spikes/S10-kestrel-ws/Spike.S10.Tests/Spike.S10.Tests.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+      "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj"
+    ],
+    "spikes/S11-sqlite-yaml/Spike.S11.SqliteYaml/Spike.S11.SqliteYaml.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj"
+    ],
+    "spikes/S11-sqlite-yaml/Spike.S11.Tests/Spike.S11.Tests.gsproj": [
+      "spikes/S11-sqlite-yaml/Spike.S11.SqliteYaml/Spike.S11.SqliteYaml.gsproj",
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+      "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj"
+    ],
+    "spikes/S2-json/Spike.S2.Json/Spike.S2.Json.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj"
+    ],
+    "spikes/S2-json/Spike.S2.Tests/Spike.S2.Tests.gsproj": [
+      "spikes/S2-json/Spike.S2.Json/Spike.S2.Json.gsproj",
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+      "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj"
+    ],
+    "spikes/S3-unix-pty/Spike.S3.Tests/Spike.S3.Tests.gsproj": [
+      "spikes/S3-unix-pty/Spike.S3.UnixPty/Spike.S3.UnixPty.gsproj",
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+      "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj"
+    ],
+    "spikes/S3-unix-pty/Spike.S3.UnixPty/Spike.S3.UnixPty.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj"
+    ],
+    "spikes/S4-conpty-job/Spike.S4.ConPtyJob/Spike.S4.ConPtyJob.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj"
+    ],
+    "spikes/S4-conpty-job/Spike.S4.Tests/Spike.S4.Tests.gsproj": [
+      "spikes/S4-conpty-job/Spike.S4.ConPtyJob/Spike.S4.ConPtyJob.gsproj",
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+      "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj"
+    ],
+    "spikes/S5-keychain/Spike.S5.Keychain/Spike.S5.Keychain.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj"
+    ],
+    "spikes/S5-keychain/Spike.S5.Tests/Spike.S5.Tests.gsproj": [
+      "spikes/S5-keychain/Spike.S5.Keychain/Spike.S5.Keychain.gsproj",
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+      "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj"
+    ],
+    "spikes/S6-cabi/Spike.S6.Cabi/Spike.S6.Cabi.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj"
+    ],
+    "spikes/S6-cabi/Spike.S6.Tests/Spike.S6.Tests.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+      "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj"
+    ],
+    "spikes/S7-build-form/Spike.S7.Combined/Spike.S7.Combined.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj"
+    ],
+    "spikes/S8-tree-sitter/Spike.S8.Tests/Spike.S8.Tests.gsproj": [
+      "spikes/S8-tree-sitter/Spike.S8.TreeSitter/Spike.S8.TreeSitter.gsproj",
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+      "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj"
+    ],
+    "spikes/S8-tree-sitter/Spike.S8.TreeSitter/Spike.S8.TreeSitter.gsproj": [],
+    "spikes/S9-quickjs/Spike.S9.QuickJs/Spike.S9.QuickJs.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj"
+    ],
+    "spikes/S9-quickjs/Spike.S9.Tests/Spike.S9.Tests.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+      "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj"
+    ],
+    "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj": [],
+    "src/Galaxy.Base/Galaxy.Base.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj"
+    ],
+    "src/Galaxy.Cli/Galaxy.Cli.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj"
+    ],
+    "src/Galaxy.Contracts/Galaxy.Contracts.gsproj": [
+      "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
+    ],
+    "src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Contracts/Galaxy.Contracts.gsproj",
+      "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
+    ],
+    "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj"
+    ],
+    "src/Galaxy.Runtime.Tools/Galaxy.Runtime.Tools.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj"
+    ],
+    "src/Galaxy.Runtime/Galaxy.Runtime.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Contracts/Galaxy.Contracts.gsproj",
+      "src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj",
+      "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
+    ],
+    "src/Galaxy.Sdk/Galaxy.Sdk.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
+    ],
+    "src/galaxy-runtime/galaxy-runtime.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Contracts/Galaxy.Contracts.gsproj",
+      "src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj",
+      "src/Galaxy.Runtime/Galaxy.Runtime.gsproj",
+      "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
+    ],
+    "test/Fixtures/Architecture/AsyncViolations/AsyncViolations.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "test/Fixtures/Architecture/RethrowFixture/RethrowFixture.csproj"
+    ],
+    "test/Fixtures/Architecture/AwaitInsideLock/AwaitInsideLock.gsproj": [],
+    "test/Fixtures/Architecture/Base/Base.gsproj": [
+      "test/Fixtures/Architecture/Core/Core.gsproj",
+      "test/Fixtures/Architecture/Leaf/Leaf.gsproj"
+    ],
+    "test/Fixtures/Architecture/Cli/Cli.gsproj": [],
+    "test/Fixtures/Architecture/Core/Core.gsproj": [
+      "test/Fixtures/Architecture/Leaf/Leaf.gsproj"
+    ],
+    "test/Fixtures/Architecture/ExecutionBypassFixture/ExecutionBypassFixture.csproj": [],
+    "test/Fixtures/Architecture/ExposureBase/ExposureBase.gsproj": [],
+    "test/Fixtures/Architecture/ExposureCore/ExposureCore.gsproj": [
+      "test/Fixtures/Architecture/ExposureBase/ExposureBase.gsproj"
+    ],
+    "test/Fixtures/Architecture/HostCallbacks/HostCallbacks.csproj": [],
+    "test/Fixtures/Architecture/Leaf/Leaf.gsproj": [],
+    "test/Fixtures/Architecture/Mapping/Mapping.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+      "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj"
+    ],
+    "test/Fixtures/Architecture/NetworkDialFixture/NetworkDialFixture.csproj": [],
+    "test/Fixtures/Architecture/RethrowFixture/RethrowFixture.csproj": [],
+    "test/Fixtures/Architecture/Runtime/Runtime.gsproj": [
+      "test/Fixtures/Architecture/Base/Base.gsproj",
+      "test/Fixtures/Architecture/Cli/Cli.gsproj",
+      "test/Fixtures/Architecture/Core/Core.gsproj",
+      "test/Fixtures/Architecture/HostCallbacks/HostCallbacks.csproj",
+      "test/Fixtures/Architecture/Leaf/Leaf.gsproj"
+    ],
+    "test/Fixtures/Architecture/SeamHost/SeamHost.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Contracts/Galaxy.Contracts.gsproj",
+      "src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj",
+      "src/Galaxy.Runtime/Galaxy.Runtime.gsproj",
+      "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
+    ],
+    "test/Fixtures/BenchStartupRuntime/BenchStartupRuntime.csproj": [],
+    "test/Fixtures/ConformanceDriver/ConformanceDriver.gsproj": [],
+    "test/Fixtures/ConnectionTokenProbe/ConnectionTokenProbe.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj"
+    ],
+    "test/Fixtures/ContainmentFixture/ContainmentFixture.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj"
+    ],
+    "test/Fixtures/DotnetDriver/DotnetDriver.gsproj": [
+      "conformance/drivers/dotnet/Galaxy.Conformance.Dotnet.gsproj",
+      "conformance/patterns/Galaxy.Conformance.Patterns.gsproj",
+      "conformance/peer/Galaxy.Conformance.Peer.gsproj",
+      "conformance/protocol/Galaxy.Conformance.Protocol.gsproj",
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Contracts/Galaxy.Contracts.gsproj",
+      "src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj",
+      "src/Galaxy.Runtime/Galaxy.Runtime.gsproj",
+      "src/Galaxy.Sdk/Galaxy.Sdk.gsproj",
+      "src/galaxy-runtime/galaxy-runtime.gsproj",
+      "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
+    ],
+    "test/Fixtures/GeneratedContracts/GeneratedContracts.gsproj": [],
+    "test/Fixtures/InvalidOsAttributeFixture/InvalidOsAttributeFixture.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+      "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj"
+    ],
+    "test/Fixtures/ReflectionJsonFixture/ReflectionJsonFixture.gsproj": [],
+    "test/Fixtures/ReplayAotHost/ReplayAotHost.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj"
+    ],
+    "test/Fixtures/SdkTrimProbe/SdkTrimProbe.csproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Sdk/Galaxy.Sdk.gsproj",
+      "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
+    ],
+    "test/Fixtures/TestChildFixture/TestChildFixture.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj"
+    ],
+    "test/Fixtures/ZeroTestsFixture/ZeroTestsFixture.gsproj": [],
+    "test/Galaxy.Architecture.Metadata/Galaxy.Architecture.Metadata.gsproj": [],
+    "test/Galaxy.Architecture.Tests/Galaxy.Architecture.Tests.gsproj": [
+      "conformance/drivers/dotnet/Galaxy.Conformance.Dotnet.gsproj",
+      "conformance/patterns/Galaxy.Conformance.Patterns.gsproj",
+      "conformance/peer/Galaxy.Conformance.Peer.gsproj",
+      "conformance/protocol/Galaxy.Conformance.Protocol.gsproj",
+      "conformance/runner/Galaxy.Conformance.Runner.gsproj",
+      "conformance/selftest/Galaxy.Conformance.SelfTestDriver.gsproj",
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Cli/Galaxy.Cli.gsproj",
+      "src/Galaxy.Contracts/Galaxy.Contracts.gsproj",
+      "src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+      "src/Galaxy.Runtime.Tools/Galaxy.Runtime.Tools.gsproj",
+      "src/Galaxy.Runtime/Galaxy.Runtime.gsproj",
+      "src/Galaxy.Sdk/Galaxy.Sdk.gsproj",
+      "src/galaxy-runtime/galaxy-runtime.gsproj",
+      "test/Fixtures/Architecture/ExecutionBypassFixture/ExecutionBypassFixture.csproj",
+      "test/Fixtures/Architecture/NetworkDialFixture/NetworkDialFixture.csproj",
+      "test/Galaxy.Architecture.Metadata/Galaxy.Architecture.Metadata.gsproj",
+      "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj",
+      "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj",
+      "tools/Galaxy.StringCatalog/Galaxy.StringCatalog.gsproj"
+    ],
+    "test/Galaxy.Base.Tests/Galaxy.Base.Tests.gsproj": [
+      "conformance/patterns/Galaxy.Conformance.Patterns.gsproj",
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Cli/Galaxy.Cli.gsproj",
+      "src/Galaxy.Contracts/Galaxy.Contracts.gsproj",
+      "src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+      "src/Galaxy.Runtime.Tools/Galaxy.Runtime.Tools.gsproj",
+      "src/Galaxy.Runtime/Galaxy.Runtime.gsproj",
+      "src/galaxy-runtime/galaxy-runtime.gsproj",
+      "test/Fixtures/ConnectionTokenProbe/ConnectionTokenProbe.gsproj",
+      "test/Fixtures/ContainmentFixture/ContainmentFixture.gsproj",
+      "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj",
+      "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
+    ],
+    "test/Galaxy.Bench.Tests/Galaxy.Bench.Tests.gsproj": [
+      "bench/Galaxy.Bench.Fixture/Galaxy.Bench.Fixture.gsproj",
+      "bench/Galaxy.Bench/Galaxy.Bench.gsproj",
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+      "src/Galaxy.Sdk/Galaxy.Sdk.gsproj",
+      "test/Fixtures/BenchStartupRuntime/BenchStartupRuntime.csproj",
+      "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj",
+      "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
+    ],
+    "test/Galaxy.Conformance.Tests/Galaxy.Conformance.Tests.gsproj": [
+      "conformance/drivers/dotnet/Galaxy.Conformance.Dotnet.gsproj",
+      "conformance/patterns/Galaxy.Conformance.Patterns.gsproj",
+      "conformance/peer/Galaxy.Conformance.Peer.gsproj",
+      "conformance/protocol/Galaxy.Conformance.Protocol.gsproj",
+      "conformance/runner/Galaxy.Conformance.Runner.gsproj",
+      "conformance/selftest/Galaxy.Conformance.SelfTestDriver.gsproj",
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Contracts/Galaxy.Contracts.gsproj",
+      "src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+      "src/Galaxy.Runtime/Galaxy.Runtime.gsproj",
+      "src/Galaxy.Sdk/Galaxy.Sdk.gsproj",
+      "src/galaxy-runtime/galaxy-runtime.gsproj",
+      "test/Fixtures/ConformanceDriver/ConformanceDriver.gsproj",
+      "test/Fixtures/DotnetDriver/DotnetDriver.gsproj",
+      "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj",
+      "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
+    ],
+    "test/Galaxy.Framing.Compatibility.Tests/Galaxy.Framing.Compatibility.Tests.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj"
+    ],
+    "test/Galaxy.Runtime.Replay.Tests/Galaxy.Runtime.Replay.Tests.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+      "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj"
+    ],
+    "test/Galaxy.SchemaGen.Tests/Galaxy.SchemaGen.Tests.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Contracts/Galaxy.Contracts.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+      "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj",
+      "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
+    ],
+    "test/Galaxy.Sdk.Tests/Galaxy.Sdk.Tests.gsproj": [
+      "conformance/patterns/Galaxy.Conformance.Patterns.gsproj",
+      "conformance/peer/Galaxy.Conformance.Peer.gsproj",
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Contracts/Galaxy.Contracts.gsproj",
+      "src/Galaxy.Runtime.Core/Galaxy.Runtime.Core.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+      "src/Galaxy.Runtime/Galaxy.Runtime.gsproj",
+      "src/Galaxy.Sdk/Galaxy.Sdk.gsproj",
+      "src/galaxy-runtime/galaxy-runtime.gsproj",
+      "test/Fixtures/SdkTrimProbe/SdkTrimProbe.csproj",
+      "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj",
+      "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj"
+    ],
+    "test/Galaxy.StringCatalog.Tests/Galaxy.StringCatalog.Tests.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+      "test/Galaxy.Architecture.Metadata/Galaxy.Architecture.Metadata.gsproj",
+      "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj",
+      "tools/Galaxy.StringCatalog/Galaxy.StringCatalog.gsproj"
+    ],
+    "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj"
+    ],
+    "test/Galaxy.Tools.Tests/Galaxy.Tools.Tests.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj",
+      "src/Galaxy.Runtime.Replay/Galaxy.Runtime.Replay.gsproj",
+      "test/Galaxy.Testing.Common/Galaxy.Testing.Common.gsproj",
+      "tools/Galaxy.OsCoverage/Galaxy.OsCoverage.gsproj",
+      "tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj"
+    ],
+    "tools/Galaxy.OsCoverage/Galaxy.OsCoverage.gsproj": [],
+    "tools/Galaxy.SchemaGen/Galaxy.SchemaGen.gsproj": [],
+    "tools/Galaxy.SettingsGen/Galaxy.SettingsGen.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj"
+    ],
+    "tools/Galaxy.SpikeCheck/Galaxy.SpikeCheck.gsproj": [],
+    "tools/Galaxy.StringCatalog/Galaxy.StringCatalog.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "test/Galaxy.Architecture.Metadata/Galaxy.Architecture.Metadata.gsproj"
+    ],
+    "tools/IdentityProbe/IdentityProbe.gsproj": [
+      "src/Galaxy.Base.Strings/Galaxy.Base.Strings.gsproj",
+      "src/Galaxy.Base/Galaxy.Base.gsproj"
+    ]
+  },
+  "suites": [
+    "test/Galaxy.Architecture.Tests/Galaxy.Architecture.Tests.gsproj",
+    "test/Galaxy.Base.Tests/Galaxy.Base.Tests.gsproj",
+    "test/Galaxy.Bench.Tests/Galaxy.Bench.Tests.gsproj",
+    "test/Galaxy.Conformance.Tests/Galaxy.Conformance.Tests.gsproj",
+    "test/Galaxy.Framing.Compatibility.Tests/Galaxy.Framing.Compatibility.Tests.gsproj",
+    "test/Galaxy.Runtime.Replay.Tests/Galaxy.Runtime.Replay.Tests.gsproj",
+    "test/Galaxy.SchemaGen.Tests/Galaxy.SchemaGen.Tests.gsproj",
+    "test/Galaxy.Sdk.Tests/Galaxy.Sdk.Tests.gsproj",
+    "test/Galaxy.StringCatalog.Tests/Galaxy.StringCatalog.Tests.gsproj",
+    "test/Galaxy.Tools.Tests/Galaxy.Tools.Tests.gsproj"
+  ],
+  "version": 1
+}

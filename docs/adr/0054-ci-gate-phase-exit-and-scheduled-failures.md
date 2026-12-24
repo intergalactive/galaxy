@@ -113,3 +113,7 @@ The job runs in parallel with the product matrix, so it cannot delay the
 Linux product leg's evidence uploads. The runner and verdict checks, the
 product timeout headroom from [#432](https://github.com/intergalactive/galaxy/pull/432),
 and scheduled failure reporting are unchanged.
+
+[ADR-0125](0125-shadow-affected-component-selection.md) compares shadow
+proposals against actual CI evidence after the run. Missing or invalid
+shadow evidence does not block `gate` and never authorizes a skip.

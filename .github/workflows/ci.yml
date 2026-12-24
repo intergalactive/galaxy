@@ -129,6 +129,68 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
         run: python3 ci/classify_changes.py
 
+      - name: Compute advisory component plan from base policy
+        id: component-shadow
+        if: ${{ github.event_name == 'pull_request' && steps.checkout.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          policy="$GITHUB_WORKSPACE/.ci-base-policy"
+          if [[ ! -f "$policy/ci/component_shadow.py" ]]; then
+            echo 'Component shadow policy not yet available on the PR base.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python3 -EsB "$policy/ci/component_shadow.py" plan --out "$RUNNER_TEMP/component-shadow.json" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+          echo "available=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload advisory component plan
+        if: ${{ steps.component-shadow.outputs.available == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: component-shadow-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/component-shadow.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Detect trusted graph changes
+        id: graph-inputs
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.checkout.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          files=$(git diff --name-only --no-renames "$BASE_SHA" "$HEAD_SHA" -- \
+            '*.gsproj' '*.csproj' '*.props' '*.targets' '*.slnx' '*global.json' \
+            '*[Nn]u[Gg]et.[Cc]onfig' .gitattributes ci/Graph ci/component_shadow.py ci/project-graph.json)
+          if [[ -n "$files" ]]; then echo "changed=true" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Set up SDK for trusted graph check
+        id: graph-sdk
+        if: ${{ steps.graph-inputs.outputs.changed == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "11.0.101"
+
+      - name: Verify the reviewed project graph on main
+        if: ${{ steps.graph-sdk.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: python3 ci/component_shadow.py check
+
   build-and-test:
     name: Build and test ${{ matrix.rid }}
     needs: changes

@@ -1,0 +1,247 @@
+"""Compute an advisory component plan. Never emit workflow selection outputs."""
+
+import argparse
+from collections import defaultdict
+from fnmatch import fnmatchcase
+from hashlib import sha256
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+from classify_changes import PLATFORM_SOURCE, classify, decode_diff, lightweight, pr_labels, select_rids
+from checkpoint_p02 import RIDS
+
+
+ROOT = Path(__file__).resolve().parents[1]
+POLICY = ("ci/component-map.json", "ci/rid-change-map.json", "ci/project-graph.json",
+          "ci/classify_changes.py", "ci/component_shadow.py")
+SHA = re.compile(r"[0-9a-f]{40}")
+FORMS = ["aot", "r2r"]
+PR_PUBLISH_RIDS = ("linux-x64", "linux-musl-arm64", "osx-arm64", "win-x64")
+EXTRA_PLATFORM = (
+    r"(^|[^[:alnum:]_])(windows|linux|macos|osx|win32|darwin|freebsd|android|"
+    r"x64|x86|arm64|musl|glibc|libc)([^[:alnum:]_]|$)"
+)
+
+
+def git(root, *args):
+    return subprocess.check_output(["git", "-C", root, *args], timeout=30)
+
+
+def graph_inputs(root):
+    tracked = os.fsdecode(git(root, "ls-files", "-z")).split("\0")
+    return sorted(path for path in tracked if path and (
+        Path(path).suffix in (".props", ".targets", ".csproj", ".gsproj", ".slnx")
+        or Path(path).name in ("global.json", "NuGet.Config", "nuget.config")
+        or path.startswith("ci/Graph/") or path == ".gitattributes"
+    ))
+
+
+def fingerprint(root):
+    return sha256(json.dumps([(path, sha256((root / path).read_bytes()).hexdigest())
+                              for path in graph_inputs(root)]).encode()).hexdigest()
+
+
+def generate(root):
+    projects = [path for path in graph_inputs(root)
+                if path.endswith((".gsproj", ".csproj")) and not path.startswith("ci/Graph/")]
+    scratch = root / "artifacts"
+    scratch.mkdir(exist_ok=True)
+    with TemporaryDirectory(prefix="project-graph-", dir=scratch) as area:
+        manifest, destination = Path(area) / "manifest", Path(area) / "edges"
+        manifest.write_text(",".join(RIDS) + "\n" + "\n".join(projects) + "\n")
+        output = Path(area) / "bin"
+        subprocess.run(["dotnet", "build", "ci/Graph/Graph.csproj", "-nr:false", "-v:q", "-o", output],
+                       cwd=root, check=True, timeout=60)
+        subprocess.run(["dotnet", output / "Graph.dll", root, manifest, destination],
+                       cwd=root, check=True, timeout=180)
+        edges = {path: [] for path in projects}
+        tests = set()
+        for line in destination.read_text().splitlines():
+            action, project, *value = line.split("\t")
+            if project not in edges or (value and value[0] not in edges):
+                raise ValueError(f"Untracked project in evaluated graph: {line}")
+            if action == "test":
+                tests.add(project)
+            else:
+                edges[project].append(value[0])
+
+    # Only solution test suites have product TRX; spike and fixture projects
+    # still participate in the evaluated graph and its prerequisite closure.
+    from xml.etree import ElementTree as ET
+    solution = {entry.get("Path") for entry in ET.parse(root / "Galaxy.slnx").iter("Project")}
+    return {"version": 1, "inputs": fingerprint(root), "projects": edges,
+            "suites": sorted(tests & solution)}
+
+
+def closure(graph, initial):
+    found = set(initial)
+    todo = list(found)
+    while todo:
+        for node in graph[todo.pop()]:
+            if node not in found:
+                found.add(node)
+                todo.append(node)
+    return found
+
+
+def platform_risk(workspace, merge_base, head, paths):
+    result = subprocess.run(["git", "-C", workspace, "--literal-pathspecs", "grep", "-qaiE",
+                             "-e", PLATFORM_SOURCE, "-e", EXTRA_PLATFORM,
+                             merge_base, head, "--", *paths], timeout=15)
+    if result.returncode not in (0, 1):
+        result.check_returncode()
+    return result.returncode == 0
+
+
+def candidate(graph, policy, paths, labels, platform_source, event="pull_request"):
+    direct = graph["projects"]
+    suites = set(graph["suites"])
+    by_directory = defaultdict(list)
+    for project in direct:
+        by_directory[str(PurePosixPath(project).parent)].append(project)
+    directories = {directory: projects[0] for directory, projects in by_directory.items() if len(projects) == 1}
+    reverse = defaultdict(set, {project: set() for project in direct})
+    for project, refs in direct.items():
+        for ref in refs:
+            reverse[ref].add(project)
+    mandatory = {directories[name] for name in policy["mandatory"]}
+    if not mandatory.issubset(suites):
+        raise ValueError("mandatory suite absent from the evaluated solution")
+
+    rids = tuple(RIDS)
+    impacted = set()
+    reason = "reviewed-pilot"
+    unowned = False
+    _, publish, wire = classify(paths)
+    for path in paths:
+        if lightweight(path):
+            continue
+        directory = max((name for name in by_directory if path.startswith(name + "/")), key=len, default="")
+        physical = by_directory.get(directory, [])
+        explicit = {directories[item] for pattern, owners in policy["owners"].items()
+                    if fnmatchcase(path, pattern) for item in owners}
+        unowned |= len(physical) > 1 or not (physical or explicit)
+        impacted.update(set(physical) | explicit)
+    if event != "pull_request":
+        reason = "non-pr"
+    elif not paths:
+        reason = "empty-diff"
+    elif "ci:full" in labels:
+        reason = "full-label"
+    elif all(lightweight(path) for path in paths):
+        rids = select_rids(paths, labels)
+        reason = "requested-rids" if rids else "known-docs"
+    elif unowned:
+        reason = "unknown-or-ambiguous-owner"
+    elif all(lightweight(path) or path in policy["pilot"] for path in paths):
+        rids = select_rids(paths, labels, platform_source)
+        if set(rids) == set(RIDS):
+            reason = "platform-or-full-rid"
+    else:
+        reason = "unreviewed-input"
+
+    if reason in ("reviewed-pilot", "requested-rids"):
+        affected = closure(reverse, impacted)
+        tests = (affected & suites) | mandatory
+        needed = closure(direct, affected | tests)
+    elif reason == "known-docs":
+        affected = tests = needed = set()
+    else:
+        return full(reason, direct, suites, wire=wire, publish=publish)
+
+    return {
+        "reason": reason, "rids": list(rids), "wire": wire,
+        "publish": {rid: FORMS for rid in rids if rid in PR_PUBLISH_RIDS} if publish else {},
+        "suites": sorted(Path(suite).parent.name for suite in tests),
+        "catalog_suites": sorted(Path(suite).parent.name for suite in suites),
+        "components": {project: (
+            "changed-input" if project in impacted else "mandatory-suite" if project in mandatory and rids else
+            "reverse-dependent" if project in affected else "build-prerequisite" if project in needed else
+            "outside-closure"
+        ) for project in direct},
+        "compile": "full" if rids else "none",
+        "reports": expected_reports(rids, wire),
+    }
+
+
+def expected_reports(rids, wire):
+    return sorted([f"{prefix}-{rid}" for rid in rids for prefix in ("trx", "checkpoint-p02")]
+                  + [f"checkpoint-p01-{rid}" for rid in rids if rid in ("linux-x64", "osx-arm64", "win-x64")]
+                  + (["junit-conformance-wire"] if wire else []))
+
+
+def full(reason, projects=(), suites=(), *, wire=True, publish=True):
+    return {"reason": reason, "rids": list(RIDS), "wire": wire, "compile": "full",
+            "publish": {rid: FORMS for rid in PR_PUBLISH_RIDS} if publish else {},
+            "reports": expected_reports(RIDS, wire),
+            "suites": sorted(Path(suite).parent.name for suite in suites),
+            "catalog_suites": sorted(Path(suite).parent.name for suite in suites),
+            "components": dict.fromkeys(projects, "full-fallback")}
+
+
+def plan(workspace, base, head, checkout, event, labels):
+    identity = {"version": 1, "event": event, "base": base, "head": head, "checkout": checkout,
+                "pr": int(os.environ.get("PR_NUMBER", "0")),
+                "run": int(os.environ.get("GITHUB_RUN_ID", "0")),
+                "attempt": int(os.environ.get("GITHUB_RUN_ATTEMPT", "0"))}
+    try:
+        if not all(SHA.fullmatch(value) for value in (base, head, checkout)):
+            raise ValueError("Invalid commit identity")
+        if labels is None:
+            labels = pr_labels() if event == "pull_request" else []
+        if git(ROOT, "rev-parse", "HEAD").decode().strip() != base:
+            raise ValueError("Policy is not checked out at the base commit")
+        policy_hash = sha256(b"".join((ROOT / path).read_bytes() for path in POLICY)).hexdigest()
+        identity["policy"] = policy_hash
+        graph = json.loads((ROOT / "ci/project-graph.json").read_text())
+        if graph["version"] != 1 or graph["inputs"] != fingerprint(ROOT):
+            return {**identity, **full("stale-graph", graph["projects"], graph["suites"])}
+        mapping = json.loads((ROOT / "ci/component-map.json").read_text())
+        if event != "pull_request":
+            return {**identity, **full("non-pr", graph["projects"], graph["suites"])}
+        merge_base = git(workspace, "merge-base", base, head).decode().strip()
+        paths = decode_diff(git(workspace, "diff", "--name-only", "-z", "--no-renames", merge_base, head, "--"))
+        tracked = set(os.fsdecode(git(workspace, "ls-tree", "-r", "--name-only", "-z", merge_base)).split("\0"))
+        mapping["pilot"] = [path for path in mapping["pilot"] if path in tracked]
+        detect_platform = lambda risky: platform_risk(workspace, merge_base, head, risky)
+        selected = candidate(graph, mapping, paths, labels, detect_platform)
+        result = {**identity, "merge_base": merge_base, "labels": sorted(labels), **selected}
+        if "ci:full" in labels:
+            result["without_full_label"] = candidate(graph, mapping, paths, set(labels) - {"ci:full"}, detect_platform)
+        return result
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+        print(f"Component shadow could not classify: {error}", file=sys.stderr)
+        return {**identity, **full("invalid-or-unavailable-policy")}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("generate", "check", "plan"))
+    parser.add_argument("--out", type=Path)
+    args = parser.parse_args()
+    snapshot = ROOT / "ci/project-graph.json"
+    if args.mode == "plan":
+        if not args.out:
+            parser.error("--out is required for a shadow plan")
+        event = os.environ["GITHUB_EVENT_NAME"]
+        report = plan(Path.cwd(), os.environ["BASE_SHA"], os.environ["HEAD_SHA"],
+                      os.environ["GITHUB_SHA"], event, None)
+        args.out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+        print(f"Advisory: {report['reason']}; {len(report['rids'])}/{len(RIDS)} RIDs, "
+              f"{len(report['suites'])}/{len(report['catalog_suites'])} suites; no jobs changed.")
+        return
+    generated = json.dumps(generate(ROOT), indent=2, sort_keys=True) + "\n"
+    if args.mode == "check":
+        if snapshot.read_text() != generated:
+            parser.exit(1, "Project graph drift: review and regenerate ci/project-graph.json.\n")
+    else:
+        snapshot.write_text(generated)
+
+
+if __name__ == "__main__":
+    main()

@@ -296,6 +296,44 @@ public class SessionKernelTests {
     }
 
     @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func WireCreateRejectsExtensionBeforeConstructionOrAdoption(adopt bool) Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let owner = engine.OpenConnection(authenticated: true)
+        using let extension = engine.OpenConnection(authenticated: true, extension: true)
+        let name = "extension-create"
+        let existing = if adopt {
+            engine.OpenSession(CancellationToken.None, owner: owner, publicId: name, suppressStart: true)
+        } else { nil }
+        let pipe = Pipe()
+        let replies = Channel.CreateUnbounded[JsonElement]()
+        let serving = extension.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, CaptureFrames(replies),
+            engine.Clock, () -> {}, CancellationToken.None)
+        try {
+            let _ = await pipe.Writer.WriteAsync(CreateRequest(name)).AsTask().WaitAsync(watchdog)
+            let reply = await replies.Reader.ReadAsync().AsTask().WaitAsync(watchdog)
+            Assert.Equal(1, reply.GetProperty("id").GetInt32())
+            let error = reply.GetProperty("error")
+            Assert.Equal(-32022, error.GetProperty("code").GetInt32())
+            Assert.Equal("session.create needs a local connection: stdio, the user-only local socket, or the connection that started the runtime.",
+                error.GetProperty("message").GetString())
+            let method = Assert.Single(error.GetProperty("data").EnumerateObject())
+            Assert.Equal("method", method.Name)
+            Assert.Equal("session.create", method.Value.GetString())
+            if existing != nil {
+                Assert.Same(existing, engine.FindSession(name))
+                lock engine.SessionGate { Assert.Same(owner, Assert.Single(existing.Attachments.Snapshot())) }
+            } else {
+                Assert.Null(engine.FindSession(name))
+            }
+        } finally {
+            pipe.Writer.Complete()
+            await serving.WaitAsync(watchdog)
+        }
+    }
+
+    @Theory
     @InlineData(false, true)
     @InlineData(true, true)
     @InlineData(true, false)

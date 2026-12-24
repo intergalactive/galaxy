@@ -70,10 +70,11 @@ owns the rejection task. The dispatcher performs these steps:
 Local authority is a property of the connection transport, not its inputs,
 authentication, or who launched the process. Stdio, user-only local sockets,
 and in-process connections qualify; TCP, WebSocket, and extensions do not.
-A generated `localAuthority` leaf refuses other callers at admission with
-`-32022`, `S02-018`, and only `data.method`. Generated `noExtension` remains
-available for the extension admission owner. Neither requests nor network
-transports can mark a connection as supervised or an attachment as borrowed.
+Generated `localAuthority` leaves refuse callers without local authority, and
+`noExtension` leaves refuse extension callers. Both checks run at admission
+and return `-32022`, `S02-018`, and only `data.method`. Neither requests nor
+network transports can mark a connection as supervised or an attachment as
+borrowed.
 
 Structured errors preserve code, message, and data, including absent versus
 explicit null. Plain errors use `-32603` and `SX-001`, or `SX-009` when empty.

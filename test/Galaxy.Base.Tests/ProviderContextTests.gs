@@ -83,14 +83,17 @@ public class ProviderContextTests {
         Assert.Equal("deployment-astra", session.Providers.ResolveModel("gpt-6.3-astra")?.Identity.WireModel)
     }
 
-    @Fact
-    public func SessionCreateKeepsRequestWhenConfiguredModelOnlySharesNearestFallback() {
+    @Theory
+    @InlineData("", "gpt-6.5-astra", "gpt-6.4-astra")
+    @InlineData("\"type\":\"anthropic\",", "claude-sonnet-5.7", "claude-sonnet-5.8")
+    public func SessionCreateKeepsRequestWhenConfiguredModelOnlySharesNearestFallback(type string, configured string,
+                                                                                      requested string) {
         using let engine = Process().OpenEngine(LaunchConfiguration())
-        let options = JsonElement.Parse("{\"provider\":{\"modelId\":\"gpt-6.5-astra\",\"wireModel\":\"deployment-astra\"}," +
-            "\"model\":\"gpt-6.4-astra\"}")
+        let options = JsonElement.Parse("{\"provider\":{$type\"modelId\":\"$configured\",\"wireModel\":\"deployment\"}," +
+            "\"model\":\"$requested\"}")
         using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options)
         Assert.Equal("client", session.ModelSelection.Source)
-        Assert.Equal("gpt-6.4-astra", session.Route!!.Model.SelectedModel)
+        Assert.Equal(requested, session.Route!!.Model.SelectedModel)
     }
 
     @Theory

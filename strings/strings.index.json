@@ -3056,6 +3056,24 @@
       ]
     },
     {
+      "id": "S06-090",
+      "slots": {},
+      "parts": [
+        {
+          "text": "Stream line exceeded the 1 MiB limit without a line ending."
+        }
+      ]
+    },
+    {
+      "id": "S06-091",
+      "slots": {},
+      "parts": [
+        {
+          "text": "Stream event exceeded the 4 MiB limit."
+        }
+      ]
+    },
+    {
       "id": "S07-001",
       "slots": {},
       "parts": [

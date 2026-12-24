@@ -407,6 +407,18 @@
     "testType": "Galaxy.Base.Tests.WireTransportTests",
     "testMethod": "WireErrorsPreserveCauseAndExactMessages"
   },
+  "S06-090": {
+    "sliceId": "P03.22",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "ModelAdapterReportsDistinctIncompleteStreamReasons"
+  },
+  "S06-091": {
+    "sliceId": "P03.22",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.ProviderDispatchTests",
+    "testMethod": "ModelAdapterReportsDistinctIncompleteStreamReasons"
+  },
   "S07-001": {
     "sliceId": "P01.14",
     "testAssembly": "Galaxy.Runtime.Replay.Tests",

@@ -7,10 +7,13 @@ import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Host
 import Galaxy.Testing.Common
+import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Generic
 import System.Diagnostics
 import System.IO
+import System.Linq
+import System.Runtime.InteropServices
 import System.Text
 import System.Text.Json
 import System.Threading
@@ -570,6 +573,25 @@ public class ProcessLoggingTests {
         Assert.Equal("first\nsecond\n", File.ReadAllText(first.ActivePath))
     }
 
+    @OsFact(TestOs.Linux, "Uses procfs to locate the log lock descriptor.")
+    public func DisposingDirectoryLockUnlocksEvenWhenADuplicateRemainsOpen() {
+        using let dir = TestTempDirectory("logging-lock-release")
+        using let opened = ProcessLogDirectory(dir.Path)
+        let lockPath = Path.Combine(dir.Path, ".galaxy-log.lock")
+        using let held = opened.OpenLock()
+        let descriptor = Assert.Single(Directory.GetFileSystemEntries("/proc/self/fd")
+            .Where(entry -> FileInfo(entry).LinkTarget == lockPath))
+        let fd = DuplicateCloseOnExec(Int32.Parse(Path.GetFileName(descriptor)), 1030, 0) // F_DUPFD_CLOEXEC
+        Assert.True(fd >= 0, "Could not duplicate the log lock descriptor.")
+        using let duplicate = SafeFileHandle(IntPtr(fd), true)
+        Assert.Throws[IOException](() -> {
+            using let _ = FileStream(lockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None)
+        })
+
+        held.Dispose()
+        using let acquired = FileStream(lockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None)
+    }
+
     @Fact
     public func BackgroundAppendSurvivesAnotherWriterHoldingTheDirectoryLock() {
         using let dir = TestTempDirectory("logging-append-lock")
@@ -710,6 +732,11 @@ public class ProcessLoggingTests {
             if !release.Wait(limit) { throw TimeoutException("File setup gate did not open.") }
             return DateTimeOffset.UnixEpoch
         }
+    }
+
+    shared {
+        @DllImport("libc", EntryPoint: "fcntl")
+        private func DuplicateCloseOnExec(fd int32, command int32, minimum int32) int32;
     }
 }
 

@@ -59,10 +59,12 @@ public class FetchTests {
         using let reserved = provider.Reserve("late", connection)
         using let live = provider.Reserve("live", connection)
         using let independent = provider.Reserve("other", other)
+        using let separateRegistry = FetchCancellation().Register()
         using let response = await provider.OpenAsync(url, HttpMethod.Get, []FetchHeader{}, nil, CancellationToken.None, live)
         Assert.Equal(live.Id, response.RequestId)
         Assert.NotEqual(0L, live.Id)
         Assert.NotEqual(live.Id, independent.Id)
+        Assert.NotEqual(reserved.Id, separateRegistry.Id)
         connection.Dispose()
         await connection.CloseCompletion
         using let reusedPending = provider.Reserve("late", other)

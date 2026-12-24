@@ -5,10 +5,13 @@ import Galaxy.Base.IO
 import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import Galaxy.Testing.Common
+import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Generic
 import System.Diagnostics
 import System.IO
+import System.Linq
+import System.Runtime.InteropServices
 import System.Text.Json
 import System.Threading
 import System.Threading.Channels
@@ -208,6 +211,30 @@ public class PersistenceTests {
         } finally {
             if !child.HasExited { child.Kill() }
         }
+    }
+
+    @OsFact(TestOs.Linux, "Uses procfs to locate and duplicate the lease descriptor.")
+    public async func DisposingLeaseUnlocksEvenWhenADuplicateRemainsOpen() Task {
+        using let dir = TestTempDirectory()
+        let path = dir.ChildPath("settings.json")
+        using let lease = await AdvisoryFileLock.AcquireAsync(path, TimeProvider.System, CancellationToken.None)
+        let lockPath = lease.TargetPath + ".lock"
+        let descriptor = Assert.Single(Directory.GetFileSystemEntries("/proc/self/fd")
+            .Where(entry -> FileInfo(entry).LinkTarget == lockPath))
+        let fd = DuplicateCloseOnExec(Int32.Parse(Path.GetFileName(descriptor)), 1030, 0) // F_DUPFD_CLOEXEC
+        Assert.True(fd >= 0, "Could not duplicate the lease descriptor.")
+        using let duplicate = SafeFileHandle(IntPtr(fd), true)
+        using let contended = AdvisoryFileLock.TryOpenUnixLease(lockPath)
+        Assert.Null(contended)
+
+        lease.Dispose()
+        using let acquired = AdvisoryFileLock.TryOpenUnixLease(lockPath)
+        Assert.NotNull(acquired)
+    }
+
+    shared {
+        @DllImport("libc", EntryPoint: "fcntl")
+        private func DuplicateCloseOnExec(fd int32, command int32, minimum int32) int32;
     }
 
     private async func AdvanceToJustBeforeLeaseDeadline(clock LeaseRetryClock, token CancellationToken) Task {

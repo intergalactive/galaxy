@@ -22,11 +22,13 @@ launch roots or loading settings layers. Publication uses the existing
   and cache refresh. An empty regular file is sufficient: Unix holds
   `flock(LOCK_EX | LOCK_NB)` on the
   open file; Windows opens it without sharing. The runtime leaves the sidecar
-  in place so waiters cannot lock separate files across an unlink. OS handle
-  lifetime releases the lease, including on process exit; there is no PID,
-  timestamp, expiry, or stale-file deletion. Unsupported paths fail
-  immediately. Actual contention retries at 50 ms intervals for up to five
-  seconds, independently of the in-process budget.
+  in place so waiters cannot lock separate files across an unlink. On Unix,
+  disposal explicitly unlocks before closing so a descriptor temporarily
+  inherited by a spawning process cannot prolong the lease. Closing still
+  releases the lease when the last descriptor goes away, including after
+  process exit. There is no PID, timestamp, expiry, or stale-file deletion.
+  Unsupported paths fail immediately. Actual contention retries at 50 ms
+  intervals for up to five seconds, independently of the in-process budget.
 - Transactions parse JSONC, preserve unknown keys, and publish plain
   two-space JSON with a final LF. A multi-key edit publishes one object;
   separate successful edits are never rolled back. Whole-file replacement

@@ -351,7 +351,7 @@
       "required": ["type"],
       "additionalProperties": true,
       "anyOf": [
-        {"$ref": "#/definitions/SendAttachmentDirectoryData"},
+        {"$ref": "#/definitions/CurrentMessageAttachmentDirectoryData"},
         {"$ref": "#/definitions/LegacyMessageAttachmentDirectoryData"}
       ],
       "properties": {
@@ -364,11 +364,12 @@
       "visibility": "internal",
       "type": "object",
       "required": ["type", "path"],
+      "additionalProperties": true,
       "properties": {
         "type": {"type": "string", "const": "directory"},
         "path": {"type": "string"},
         "displayName": {"type": ["string", "null"]},
-        "taggedFilesEntry": {"type": "string"}
+        "taggedFilesEntry": {"type": "string", "description": "Exact line rendered at send time."}
       }
     },
     "LegacyMessageAttachmentDirectoryData": {

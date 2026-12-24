@@ -142,7 +142,9 @@ internal class DocumentProof {
         if changes.Length == 0 {
             return
         }
-        if persisted && ProvesHistoricalObjectAlternative(before, after) { return }
+        if persisted && (ProvesHistoricalObjectAlternative(before, after) ||
+                         (!UsedInDirection(before, after, CompatDirection.Response) &&
+                          ProvesOpenObjectAlternativeWidening(before, after))) { return }
         if changes.Contains("x-stability", StringComparer.Ordinal) {
             let marker = Field(after, "x-stability")
             if marker.ValueKind != JsonValueKind.Undefined && !(Text(after, "x-stability") is "stable" or "experimental") {
@@ -226,17 +228,19 @@ internal class DocumentProof {
     private func ProvesVersionedEventArray(before JsonElement, after JsonElement, prior EventArrayVersion?,
                                            next EventArrayVersion, path string) bool {
         let oldArray = Field(Field(before, "properties"), next.ArrayName)
-        if prior != nil {
-            if prior.Member != next.Member || prior.ArrayName != next.ArrayName ||
-               !Same(prior.MarkerSchema, next.MarkerSchema) { return false }
-            let oldMarked = Field(if prior.CurrentArray.ValueKind == JsonValueKind.Undefined { oldArray } else { prior.CurrentArray }, "items")
+        if prior != nil && (prior.Member != next.Member || prior.ArrayName != next.ArrayName) { return false }
+        if prior == nil && (SchemaDiffEngine.OpaqueShape(before) || HasReference(before)) { return false }
+        let oldMarker = prior?.MarkerSchema ?? DirectPropertyRule(before, next.Member)
+        if oldMarker.ValueKind != JsonValueKind.False {
+            if !SameEffectiveSchema(oldMarker, next.MarkerSchema, HashSet[(JsonElement, JsonElement)]()) { return false }
+            let oldMarked = Field(if prior?.CurrentArray.ValueKind == JsonValueKind.Object { prior!!.CurrentArray } else { oldArray }, "items")
             let newMarked = Field(if next.CurrentArray.ValueKind == JsonValueKind.Undefined {
                 Field(Field(after, "properties"), next.ArrayName)
             } else { next.CurrentArray }, "items")
             // This writer already admitted all marked attachments against the current shapes.
             let attachmentTransition = file == "session-events.schema.json" && path == "/events/user.message" &&
                 next.Member == "__galaxyAttachmentShapes" && next.ArrayName == "attachments" &&
-                prior.CurrentArray.ValueKind == JsonValueKind.Undefined &&
+                prior != nil && prior.CurrentArray.ValueKind == JsonValueKind.Undefined &&
                 next.CurrentArray.ValueKind == JsonValueKind.Object && Field(next.MarkerSchema, "minimum").GetInt32() == 1 &&
                 Text(oldMarked, "$$ref") == "#/definitions/MessageAttachment" &&
                 Text(newMarked, "$$ref") == "#/definitions/CurrentMessageAttachment"
@@ -285,6 +289,39 @@ internal class DocumentProof {
         return target
     }
 
+    private func ProvesOpenObjectAlternativeWidening(before JsonElement, after JsonElement) bool {
+        // Keep the wrapper and legacy arm unchanged; allow only optional nulls in the current arm.
+        if !IsOpenObjectAlternatives(before) || !IsOpenObjectAlternatives(after) ||
+           ChangedKeys(before, after).Any(key -> key != "anyOf") ||
+           before.EnumerateObject().Any(entry -> entry.Name != "anyOf" &&
+               !SameEffectiveSchema(entry.Value, Field(after, entry.Name), HashSet[(JsonElement, JsonElement)]())) { return false }
+        let oldArms = Field(before, "anyOf")
+        let newArms = Field(after, "anyOf")
+        if !SameEffectiveSchema(oldArms[1], newArms[1], HashSet[(JsonElement, JsonElement)]()) { return false }
+
+        let oldCurrent = ResolveAliases(oldArms[0], baseUses)
+        let newCurrent = ResolveAliases(newArms[0], candUses)
+        if !IsPlainOpenAlternativeArm(oldCurrent) || !IsPlainOpenAlternativeArm(newCurrent) ||
+           ChangedKeys(oldCurrent, newCurrent).Any(key -> key is not ("properties" or "visibility")) { return false }
+        let oldFields = Field(oldCurrent, "properties")
+        let newFields = Field(newCurrent, "properties")
+        let required = StringSet(Field(oldCurrent, "required"))
+        if oldFields.ValueKind != JsonValueKind.Object || newFields.ValueKind != JsonValueKind.Object ||
+           required == nil || !Keys(oldFields).SequenceEqual(Keys(newFields), StringComparer.Ordinal) { return false }
+        return oldFields.EnumerateObject().All(entry -> {
+            let next = Field(newFields, entry.Name)
+            if SameEffectiveSchema(entry.Value, next, HashSet[(JsonElement, JsonElement)]()) { return true }
+            return !required.Contains(entry.Name) && IsSimpleScalar(entry.Value) && IsSimpleScalar(next) &&
+                Text(entry.Value, "type") == "string" && ScalarTypes(Field(next, "type"))?.SetEquals([]string{"string", "null"}) == true &&
+                ChangedKeys(entry.Value, next).All(key -> key == "type")
+        })
+    }
+
+    private func IsPlainOpenAlternativeArm(node JsonElement) bool ->
+        Text(node, "type") == "object" && Field(node, "additionalProperties").ValueKind == JsonValueKind.True &&
+        node.EnumerateObject().All(entry -> (entry.Name is "type" or "properties" or "required" or "additionalProperties" or "visibility") ||
+            (entry.Name != "x-raw-json" && SchemaDiffEngine.IsAnnotation(entry.Name)))
+
     private func ProvesPublicItemInclusion(before JsonElement, after JsonElement) bool {
         if SameEffectiveSchema(before, after, HashSet[(JsonElement, JsonElement)]()) { return true }
         let left = ResolveAliases(before, baseUses)
@@ -310,7 +347,7 @@ internal class DocumentProof {
                 StringSet(Field(oldArm, "required"))?.Contains(tag) == true &&
                 StringSet(Field(newArm, "required"))?.Contains(tag) == true &&
                 (SameEffectiveSchema(oldArm, newArm, HashSet[(JsonElement, JsonElement)]()) ||
-                 ProvesHistoricalObjectAlternative(oldArm, newArm))
+                 ProvesHistoricalObjectAlternative(oldArm, newArm) || ProvesOpenObjectAlternativeWidening(oldArm, newArm))
         }).All(included -> included)
     }
 

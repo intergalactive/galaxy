@@ -206,10 +206,13 @@ public class SendQueueTests {
         }
     }
 
-    @Fact
-    public func AdmittedDirectoryWithNullDisplayNamePassesBothDurableValidators() {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func AdmittedDirectoryWithNullDisplayNamePassesBothDurableValidators(withOpaqueAssetId bool) {
+        let extra = if withOpaqueAssetId { ",\"assetId\":42" } else { "" }
         let admitted = SendRequests.AdmitAttachments(
-            Single("\"attachments\":[{\"type\":\"directory\",\"path\":\"dir\",\"displayName\":null}]"), nil)
+            Single("\"attachments\":[{\"type\":\"directory\",\"path\":\"dir\",\"displayName\":null$extra}]"), nil)
         using let buffer = MemoryStream()
         using let writer = Utf8JsonWriter(buffer)
         writer.WriteStartObject()
@@ -219,7 +222,9 @@ public class SendQueueTests {
         writer.Flush()
         let data = JsonElement.Parse(buffer.ToArray())
         Assert.Equal(1, data.GetProperty("__galaxyAttachmentShapes").GetInt32())
-        Assert.Equal(JsonValueKind.Null, data.GetProperty("attachments")[0].GetProperty("displayName").ValueKind)
+        let directory = data.GetProperty("attachments")[0]
+        Assert.Equal(JsonValueKind.Null, directory.GetProperty("displayName").ValueKind)
+        if withOpaqueAssetId { Assert.Equal(42, directory.GetProperty("assetId").GetInt32()) }
         Assert.True(SessionEventRecordValidator.ValidatePayload("user.message", data).IsValid)
 
         let path = Path.Combine(RepoPaths.FindRepoRoot(), "schema", "session-events.schema.json")
@@ -229,6 +234,11 @@ public class SendQueueTests {
             ",\"definitions\":" + source.GetProperty("definitions").GetRawText() + "," + payload.Substring(1),
             BuildOptions{SchemaRegistry: SchemaRegistry()})
         Assert.True(schema.Evaluate(data).IsValid)
+        if withOpaqueAssetId {
+            let unmarked = JsonElement.Parse("{\"content\":\"prompt\",\"attachments\":[" + directory.GetRawText() + "]}")
+            Assert.False(SessionEventRecordValidator.ValidatePayload("user.message", unmarked).IsValid)
+            Assert.False(schema.Evaluate(unmarked).IsValid)
+        }
     }
 
     @Fact

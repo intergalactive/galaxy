@@ -32,7 +32,8 @@ owner and expiry. Do not interpret hosted queue variance as a code regression.
   wall time, and their argument values are not copied into the report.
   Malformed and missing inputs are not treated as passing evidence.
 - The report runs on test failures as well as successes and uses already-staged TRX files; no
-  diagnostics upload is replaced. An unfinished phase has no duration.
+  diagnostics upload is replaced. An unfinished phase has no duration, and
+  an interval spanning a missing marker is not assigned to either phase.
   Reporting is skipped near the product deadline. Cancellation or a hard job timeout can prevent the reporting step itself;
   recover the last `ci-phase` marker from the log when available.
 - The history collector joins the selected CI or nightly runs to their
@@ -57,10 +58,18 @@ python3 ci/ci_history.py --repo intergalactive/galaxy \
 ```
 
 Batch up to 30 explicit run IDs per call. Reports are optional for inspecting
-API timing from historical or aborted runs, but a successful attempt without
-all timing artifacts cannot enter the comparable budget sample. Compare runs
-by event, plan, exact RID and publish sets; per-RID distributions additionally
-separate measured cache states. Percentiles use nearest rank. Record the UTC
+API timing and are not required for budget samples. The collector gets the
+plan and job ceiling from the Actions cohort step name, and the publish
+set from the required publish upload steps. For older jobs without that
+metadata, it uses the event and historical ceilings explicitly recorded in
+the budget file. Missing publish, ceiling or timestamp metadata is listed
+under `unclassifiable_attempts`; available elapsed time remains visible
+without treating unknown metadata as a match for a known budget.
+Compare runs by event, plan, exact RID and publish sets; per-RID phase
+detail additionally separates measured cache states. Budget percentiles
+do not split missing artifacts into a separate cache cohort. The collector
+warns about malformed timing files and continues without them.
+Percentiles use nearest rank. Record the UTC
 window, run IDs, exclusions, sample sizes, p50/p90/p95, and any budget or
 abort findings here through review before artifacts expire. Retain the
 aggregates, not raw test logs or case arguments.

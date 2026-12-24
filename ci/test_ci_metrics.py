@@ -1,3 +1,5 @@
+from contextlib import redirect_stderr
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -8,12 +10,20 @@ import time
 from textwrap import dedent
 import unittest
 
-from ci_history import aggregate, observe
-from ci_metrics import read_phases, trx_summary
+from checkpoint_p02 import RIDS
+from ci_history import aggregate, load_reports, observe
+from ci_metrics import phase_sequence, read_phases, trx_summary
 
 
 ROOT = Path(__file__).resolve().parents[1]
 BUDGETS = json.loads((ROOT / "ci/ci-budgets.json").read_text())
+HEAD = "a" * 40
+
+
+def timing_report():
+    return {"version": 1, "rid": "linux-x64", "run": "42", "attempt": "1", "head_sha": HEAD,
+            "cache": "cold", "complete": True, "phases": [{"name": "test", "seconds": 700}],
+            "tests": {"cases": 120, "skipped": 10}, "unfinished_phase": None}
 
 
 class ProductTimingTests(unittest.TestCase):
@@ -27,13 +37,39 @@ class ProductTimingTests(unittest.TestCase):
         path.write_text('{"cache":"warm"}\n{"phase":"identity","at":1}\n'
                         '{"phase":"build","at":6}\n{"phase":"aot:galaxy-runtime","at":9}\n'
                         '{"phase":"r2r:')
-        report = read_phases(path)
+        report = read_phases(path, phase_sequence("linux-x64", True, True, True))
         self.assertEqual(["identity", "build", "aot:galaxy-runtime"], [p["name"] for p in report["phases"]])
-        self.assertEqual([5, 3, None], [p["seconds"] for p in report["phases"]])
+        self.assertEqual([5, None, None], [p["seconds"] for p in report["phases"]])
         self.assertEqual("aot:galaxy-runtime", report["unfinished_phase"])
         self.assertEqual(1, report["invalid_markers"])
         self.assertEqual("warm", report["cache"])
         self.assertFalse(report["complete"])
+
+    def test_missing_catalog_never_turns_build_and_catalog_into_build_time(self):
+        path = self.directory / "phases.jsonl"
+        markers = (("identity", 1), ("build", 6), ("test", 90), ("test_evidence", 120), ("done", 122))
+        path.write_text("".join(json.dumps({"phase": phase, "at": at}) + "\n" for phase, at in markers))
+        report = read_phases(path, phase_sequence("linux-x64", True, False, False))
+        self.assertFalse(report["complete"])
+        self.assertEqual(["catalog"], report["missing_phases"])
+        self.assertEqual({"identity": 5, "build": None, "test": 30, "test_evidence": 2},
+                         {p["name"]: p["seconds"] for p in report["phases"]})
+
+    def test_load_reports_keeps_valid_data_when_neighbors_are_truncated_or_invalid(self):
+        valid = self.directory / "valid"
+        valid.mkdir()
+        (valid / "report.json").write_text(json.dumps(timing_report()))
+        truncated = self.directory / "truncated"
+        truncated.mkdir()
+        (truncated / "report.json").write_text('{"version":1,"rid":')
+        invalid = self.directory / "invalid"
+        invalid.mkdir()
+        (invalid / "report.json").write_text(json.dumps({**timing_report(), "rid": "win-x64", "phases": [None]}))
+        with redirect_stderr(StringIO()) as stderr:
+            reports = load_reports(self.directory, {"42"})
+        self.assertEqual({(42, 1, "linux-x64"): timing_report()}, reports)
+        self.assertIn(str(truncated / "report.json"), stderr.getvalue())
+        self.assertIn(str(invalid / "report.json"), stderr.getvalue())
 
     def test_trx_counts_theory_rows_and_reports_partial_input(self):
         (self.directory / "assembly.trx").write_text("""
@@ -96,7 +132,8 @@ esac
                 else:
                     self.assertEqual(return_code, result.returncode, result.stderr)
                 self.assertIn("ci-phase: test ", result.stdout)
-                report = read_phases(work / "artifacts/ci-metrics/phases.jsonl")
+                report = read_phases(work / "artifacts/ci-metrics/phases.jsonl",
+                                     phase_sequence("linux-x64", True, False, False))
                 self.assertEqual(not return_code, report["complete"])
                 self.assertEqual("test" if return_code else None, report["failed_phase"])
                 self.assertIsNotNone(next(p["seconds"] for p in report["phases"] if p["name"] == "test"))
@@ -126,7 +163,7 @@ esac
 
 
 class HistoryTests(unittest.TestCase):
-    run_info = {"id": 42, "event": "pull_request", "created_at": "2026-12-24T05:00:00Z", "head_sha": "head"}
+    run_info = {"id": 42, "event": "pull_request", "created_at": "2026-12-24T05:00:00Z", "head_sha": HEAD}
 
     @staticmethod
     def job(name, outcome="success", started=True, end="2026-12-24T05:21:00Z"):
@@ -157,14 +194,19 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(1, len(data["non_green_attempts"]))
         self.assertEqual([], data["comparable_cohorts"])
 
-    def test_budgets_compare_only_first_attempts_with_matching_reports(self):
+    def product_job(self, rid, plan, end="2026-12-24T05:21:00Z"):
+        job = self.job(f"Build and test {rid} / {rid} (native)", end=end)
+        job["steps"] += [
+            {"name": f"CI cohort ({plan}, 30 min) and advisory cutoffs", "conclusion": "success"},
+            {"name": "Upload published executables (Windows)" if rid.startswith("win-")
+             else "Upload published executables (Unix tar.gz preserving +x mode)", "conclusion": "success"},
+        ]
+        return job
+
+    def test_budget_counts_are_independent_of_artifact_identity(self):
         rids = ("linux-x64", "linux-musl-arm64", "win-x64")
-        jobs = [self.job(f"Build and test {rid} / {rid} (native)") for rid in rids] + [self.job("gate")]
-        reports = {(42, 1, rid): {"head_sha": "head", "sha": "merge", "plan": "pr-verified-reduced", "cache": "cold",
-                                  "publish": True, "ceiling_seconds": 1800, "complete": True,
-                                  "phases": [{"name": "test", "seconds": 700}],
-                                  "tests": {"cases": 120, "skipped": 10}, "unfinished_phase": None}
-                   for rid in rids}
+        jobs = [self.product_job(rid, "pr-verified-reduced") for rid in rids] + [self.job("gate")]
+        reports = {(42, 1, rid): {**timing_report(), "rid": rid} for rid in rids}
         row = observe(self.run_info, 1, jobs, reports, set())
         self.assertTrue(row["comparable"])
         sample = aggregate([row], BUDGETS)
@@ -175,7 +217,33 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual("within", cohort["advisory_budget"]["p50_native"]["status"])
         self.assertEqual(700, enough["per_rid"][0]["phase_seconds"]["test"]["p95"])
         reports[(42, 1, "linux-x64")]["head_sha"] = "stale"
-        self.assertFalse(observe(self.run_info, 1, jobs, reports, set())["comparable"])
+        stale = observe(self.run_info, 1, jobs, reports, set())
+        self.assertTrue(stale["comparable"])
+        self.assertEqual({}, stale["native"]["linux-x64"]["phases"])
+
+    def test_slow_rid_without_timing_artifact_is_included_in_full_budget(self):
+        jobs = [self.product_job(rid, "pr-verified-full") for rid in RIDS] + [self.job("gate")]
+        slow_jobs = [self.product_job(rid, "pr-verified-full", end="2026-12-24T05:30:00Z")
+                     if rid == "linux-x64" else job for rid, job in zip(RIDS, jobs)] + [self.job("gate")]
+        reports = {(42, 1, rid): {**timing_report(), "rid": rid} for rid in RIDS}
+        quick = observe(self.run_info, 1, jobs, reports, set())
+        slow = observe(self.run_info, 1, slow_jobs,
+                       {key: value for key, value in reports.items() if key[2] != "linux-x64"}, set())
+        data = aggregate([quick] * 26 + [slow] * 4, BUDGETS)
+        linux = next(row for row in data["per_rid"] if row["rid"] == "linux-x64")
+        self.assertEqual({"n": 30, "p50": 1140, "p90": 1680, "p95": 1680}, linux["runner_seconds"])
+        self.assertEqual({"target_seconds": 1440, "status": "over"}, linux["advisory_p90"])
+        self.assertEqual(26, linux["phase_seconds"]["test"]["n"])
+        self.assertEqual([], data["unclassifiable_attempts"])
+
+    def test_unknown_cohort_metadata_is_listed_without_discarding_elapsed_time(self):
+        jobs = [self.job("Build and test linux-x64 / linux-x64 (native)"), self.job("gate")]
+        row = observe(self.run_info, 1, jobs, {}, set())
+        data = aggregate([row], BUDGETS)
+        self.assertEqual({"publish": ["linux-x64"], "ceiling_seconds": ["linux-x64"]},
+                         data["unclassifiable_attempts"][0]["missing"])
+        self.assertIsNone(data["comparable_cohorts"][0]["published"])
+        self.assertEqual(1140, data["comparable_cohorts"][0]["native_seconds"]["p90"])
 
 
 if __name__ == "__main__":

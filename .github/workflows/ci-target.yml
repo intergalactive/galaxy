@@ -47,7 +47,7 @@ jobs:
       GALAXY_P01_JUNIT_PATH: ${{ contains(fromJSON('["linux-x64","osx-arm64","win-x64"]'), fromJSON(inputs.target).rid) && 'artifacts/checkpoint-p01/selftest.xml' || '' }}
       GALAXY_P02_WIRE_JUNIT_PATH: artifacts/checkpoint-p02/wire.xml
     steps:
-      - name: Set advisory reporting cutoffs
+      - name: CI cohort (${{ inputs.plan_reason }}, ${{ env.CI_JOB_TIMEOUT_MINUTES }} min) and advisory cutoffs
         continue-on-error: true
         timeout-minutes: 1
         shell: bash
@@ -299,6 +299,7 @@ jobs:
         shell: bash
         env:
           RID: ${{ fromJSON(inputs.target).rid }}
+          RUNNER_MODE: ${{ fromJSON(inputs.target).runner_mode }}
           PLAN_REASON: ${{ inputs.plan_reason }}
           CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |

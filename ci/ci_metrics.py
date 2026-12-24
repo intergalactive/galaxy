@@ -12,14 +12,31 @@ from checkpoint_p02 import RIDS
 
 
 ENDS = {"done", "failed:test"}
-PHASE = re.compile(r"(?:identity|build|catalog|test|test_evidence|connection_probe|verify|package|done|failed:test"
-                   r"|(?:aot|r2r):(?:galaxy-runtime|galaxy|IdentityProbe))")
+EXECUTABLES = ("galaxy-runtime", "galaxy", "IdentityProbe")
+PROBE_RIDS = {"linux-x64", "linux-musl-x64", "osx-arm64"}
 DURATION = re.compile(r"(?:(\d+)\.)?(\d{1,2}):([0-5]\d):([0-5]\d(?:\.\d{1,7})?)")
 QUALIFIED = re.compile(r"[\w.+`-]+")
 
 
-def read_phases(path):
-    cache, markers, seen, errors = "unknown", [], set(), 0
+def phase_sequence(rid, native, publish, probe):
+    phases = ["identity"]
+    if native:
+        phases += ["build", "catalog", "test", "test_evidence"]
+    if probe and rid in PROBE_RIDS:
+        phases.append("connection_probe")
+    if publish:
+        phases.extend(f"{form}:{name}" for name in EXECUTABLES for form in ("aot", "r2r"))
+        phases.append("verify")
+        if not rid.startswith("win-"):
+            phases.append("package")
+    return [*phases, "done"]
+
+
+def read_phases(path, expected):
+    positions = {phase: index for index, phase in enumerate(expected)}
+    if "test_evidence" in positions:
+        positions["failed:test"] = positions["test_evidence"]
+    cache, markers, errors = "unknown", [], 0
     if path.is_file():
         for line in path.read_text(encoding="utf-8-sig").splitlines():
             try:
@@ -28,25 +45,29 @@ def read_phases(path):
                     cache = marker["cache"]
                     continue
                 phase, at = marker["phase"], marker["at"]
-                if not PHASE.fullmatch(phase) or type(at) is not int or at <= 0:
+                position = positions[phase]
+                if type(at) is not int or at <= 0:
                     raise ValueError("Invalid marker")
-                if phase in seen or (not markers and phase != "identity") or (
-                    markers and (at < markers[-1][1] or markers[-1][0] in ENDS)
+                if markers and (
+                    position <= markers[-1][2] or at < markers[-1][1] or markers[-1][0] in ENDS
                 ):
                     raise ValueError("Out-of-order marker")
-                markers.append((phase, at))
-                seen.add(phase)
+                markers.append((phase, at, position))
             except (KeyError, AttributeError, ValueError, TypeError):
                 errors += 1
     phases = [
-        {"name": phase, "seconds": markers[i + 1][1] - at if i + 1 < len(markers) else None}
-        for i, (phase, at) in enumerate(markers) if phase not in ENDS
+        {"name": phase, "seconds": markers[i + 1][1] - at
+         if i + 1 < len(markers) and markers[i + 1][2] == position + 1 else None}
+        for i, (phase, at, position) in enumerate(markers) if phase not in ENDS
     ]
     last = markers[-1][0] if markers else None
+    observed = {position for _, _, position in markers}
+    missing = [expected[i] for i in range(markers[-1][2] + 1) if i not in observed] if markers else []
     return {
         "cache": cache,
-        "complete": last == "done" and not errors,
+        "complete": last == "done" and not errors and not missing,
         "invalid_markers": errors,
+        "missing_phases": missing,
         "phases": phases,
         "unfinished_phase": last if last and last not in ENDS else None,
         "failed_phase": "test" if last == "failed:test" else None,
@@ -126,6 +147,8 @@ def render(report):
     ]
     if not report["complete"]:
         lines += ["Phase timing is incomplete; blank durations are not zero."]
+    if report["missing_phases"]:
+        lines += ["Missing markers: " + ", ".join(report["missing_phases"]) + "."]
     if phase := report["failed_phase"]:
         lines += [f"The `{phase}` phase failed."]
     if report["phases"]:
@@ -147,14 +170,17 @@ def main():
     directory = Path("artifacts/ci-metrics")
     directory.mkdir(parents=True, exist_ok=True)
     reason = os.environ.get("PLAN_REASON", "")
+    publish = os.environ.get("RUN_PUBLISH") == "true"
+    expected = phase_sequence(args.rid, os.environ.get("RUNNER_MODE", "native") == "native",
+                              publish, os.environ.get("RUN_CONNECTION_TOKEN_PROBE") == "true")
     report = {
         "version": 1, "rid": args.rid, "run": os.environ.get("GITHUB_RUN_ID"),
         "attempt": os.environ.get("GITHUB_RUN_ATTEMPT"), "sha": os.environ.get("GITHUB_SHA"),
         "head_sha": os.environ.get("CI_HEAD_SHA"),
         "plan": reason if re.fullmatch(r"[a-z_-]{1,40}", reason) else "unknown",
-        "publish": os.environ.get("RUN_PUBLISH") == "true",
+        "publish": publish,
         "ceiling_seconds": int(os.environ.get("CI_JOB_TIMEOUT_MINUTES", "30")) * 60,
-        **read_phases(directory / "phases.jsonl"),
+        **read_phases(directory / "phases.jsonl", expected),
         "tests": trx_summary(Path("artifacts/trx") / args.rid),
     }
     (directory / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

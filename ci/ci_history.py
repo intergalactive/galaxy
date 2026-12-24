@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 from checkpoint_p02 import RIDS
 
@@ -15,6 +16,10 @@ from checkpoint_p02 import RIDS
 ROOT = Path(__file__).resolve().parent
 REPO = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 PRODUCT_JOB = re.compile(r"(?:Full product CI / )?Build and test ([\w-]+) / \1 \(native\)")
+COHORT_STEP = re.compile(r"CI cohort \(([a-z_-]+), ([1-9]\d*) min\) and advisory cutoffs")
+PUBLISH_STEPS = {"Upload published executables (Unix tar.gz preserving +x mode)",
+                 "Upload published executables (Windows)"}
+OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 BAD = {"failure", "timed_out", "cancelled", "startup_failure", "action_required"}
 
 
@@ -39,7 +44,16 @@ def distributions(values):
     return {"n": len(values), **{f"p{p}": values[math.ceil(p * len(values) / 100) - 1] for p in (50, 90, 95)}}
 
 
-def observe(run, attempt, jobs, reports, seen):
+def cohort_metadata(job, legacy_plan, legacy_ceiling):
+    steps = job.get("steps", [])
+    matches = [match for step in steps if (match := COHORT_STEP.fullmatch(step["name"]))]
+    plan, ceiling = (matches[0][1], int(matches[0][2]) * 60) if len(matches) == 1 else (legacy_plan, legacy_ceiling)
+    uploads = [step["conclusion"] for step in steps if step["name"] in PUBLISH_STEPS]
+    publish = True if "success" in uploads else False if uploads and set(uploads) == {"skipped"} else None
+    return plan, ceiling, publish
+
+
+def observe(run, attempt, jobs, reports, seen, legacy_ceiling=None):
     native, failures = {}, []
     gate = None
     for job in jobs:
@@ -63,8 +77,12 @@ def observe(run, attempt, jobs, reports, seen):
         report = reports.get((run["id"], attempt, rid))
         if report and report["head_sha"] != run["head_sha"]:
             report = None
+        legacy_plan = "pr-legacy" if run["event"] == "pull_request" else run["event"]
+        plan, ceiling, publish = cohort_metadata(job, legacy_plan, legacy_ceiling)
         # A cancelled queued job can expose synthetic timestamps but no executed steps.
-        started = any(step.get("started_at") and step["conclusion"] != "skipped" for step in job.get("steps", []))
+        started = conclusion == "success" or any(
+            step.get("started_at") and step["conclusion"] != "skipped" for step in job.get("steps", [])
+        )
         key = (rid, start, end)
         inherited = key in seen
         if started and start is not None and end is not None:
@@ -72,29 +90,38 @@ def observe(run, attempt, jobs, reports, seen):
         native[rid] = {
             "outcome": conclusion, "queue_seconds": elapsed(ready, start) if started and not inherited else None,
             "runner_seconds": elapsed(start, end) if started and not inherited else None,
-            "plan": report["plan"] if report else "unknown",
+            "plan": plan,
             "cache": report["cache"] if report else "unknown",
-            "publish": report["publish"] if report else None,
-            "ceiling_seconds": report["ceiling_seconds"] if report else None,
+            "publish": publish,
+            "ceiling_seconds": ceiling,
             "phases": {phase["name"]: phase["seconds"] for phase in report["phases"]}
-            if report and report["complete"] else {},
+            if report else {},
             "tests": {key: report["tests"][key] for key in ("cases", "skipped")} if report else {},
             "unfinished_phase": report["unfinished_phase"] if report else None,
         }
     native_seconds = sum(leg["runner_seconds"] or 0 for leg in native.values())
     first = min(failures, key=lambda failure: (failure[0], failure[1]), default=None)
     verified = gate and gate[0] == "success" and all(leg["outcome"] == "success" for leg in native.values())
+    gate_wall = elapsed(stamp(run["created_at"]), gate[1]) if attempt == 1 and gate else None
+    issues = {}
+    if attempt == 1 and verified and native:
+        for field in ("publish", "ceiling_seconds", "runner_seconds"):
+            if unknown := sorted(rid for rid, leg in native.items() if leg[field] is None):
+                issues[field] = unknown
+        if gate_wall is None:
+            issues["gate_wall_seconds"] = ["gate"]
     return {
         "run": run["id"], "attempt": attempt, "event": run["event"],
         "gate": gate[0] if gate else None,
-        "gate_wall_seconds": elapsed(stamp(run["created_at"]), gate[1]) if attempt == 1 and gate else None,
+        "gate_wall_seconds": gate_wall,
         "first_bad": {"at": datetime.fromtimestamp(first[0], timezone.utc).isoformat(),
                       "job": first[1], "step": first[2], "outcome": first[3]} if first else None,
         "native_seconds": native_seconds if attempt == 1 else None,
         "retry_native_seconds": native_seconds if attempt > 1 else None,
         "native": native,
+        "classification_issues": issues,
         "comparable": bool(attempt == 1 and verified and native and all(
-            leg["runner_seconds"] is not None and leg["publish"] is not None for leg in native.values()
+            leg["runner_seconds"] is not None for leg in native.values()
         )),
     }
 
@@ -107,11 +134,13 @@ def aggregate(attempts, budgets):
         legs = row["native"]
         plans = tuple(sorted({leg["plan"] for leg in legs.values()}))
         cohort = tuple(sorted(legs))
-        published = tuple(sorted(rid for rid, leg in legs.items() if leg["publish"]))
+        published = tuple(sorted(rid for rid, leg in legs.items() if leg["publish"])) if all(
+            leg["publish"] is not None for leg in legs.values()
+        ) else None
         key = (row["event"], plans, cohort, published)
         groups[key].append(row)
         for rid, leg in legs.items():
-            rid_groups[key, rid, leg["cache"], leg["ceiling_seconds"]].append(leg)
+            rid_groups[key, rid, leg["ceiling_seconds"]].append(leg)
     return {
         "comparable_cohorts": [
             {"event": event, "plan": plans, "rids": cohort, "published": published,
@@ -124,10 +153,10 @@ def aggregate(attempts, budgets):
                                        budgets["reduced_publish_pr"]["p50_native_seconds"], budgets)}
                  if event == "pull_request" and len(cohort) == 3 and published else None
              )}
-            for (event, plans, cohort, published), rows in sorted(groups.items())
+            for (event, plans, cohort, published), rows in sorted(groups.items(), key=lambda item: repr(item[0]))
         ],
         "per_rid": [
-            {"event": key[0], "plan": key[1], "rids": key[2], "published": key[3], "rid": rid, "cache": cache,
+            {"event": key[0], "plan": key[1], "rids": key[2], "published": key[3], "rid": rid,
              "queue_seconds": distributions(leg["queue_seconds"] for leg in legs),
              "runner_seconds": distributions(leg["runner_seconds"] for leg in legs),
              "phase_seconds": {
@@ -137,12 +166,21 @@ def aggregate(attempts, budgets):
              "test_counts": {
                  key: distributions(leg["tests"].get(key) for leg in legs) for key in ("cases", "skipped")
              },
+             "phase_seconds_by_cache": {
+                 cache: {phase: distributions(leg["phases"].get(phase) for leg in legs if leg["cache"] == cache)
+                         for phase in sorted({phase for leg in legs if leg["cache"] == cache for phase in leg["phases"]})}
+                 for cache in sorted({leg["cache"] for leg in legs if leg["phases"]})
+             },
              "advisory_p90": (
                  assess((leg["runner_seconds"] for leg in legs), "p90",
                         round(ceiling * budgets["full_native_p90_ceiling_fraction"]), budgets)
-                 if ceiling and len(key[2]) == len(RIDS) else None
+                 if ceiling and len(key[2]) == len(RIDS) and key[3] is not None else None
              )}
-            for (key, rid, cache, ceiling), legs in sorted(rid_groups.items())
+            for (key, rid, ceiling), legs in sorted(rid_groups.items(), key=lambda item: repr(item[0]))
+        ],
+        "unclassifiable_attempts": [
+            {"run": row["run"], "attempt": row["attempt"], "missing": row["classification_issues"]}
+            for row in attempts if row["classification_issues"]
         ],
         "first_attempts": sum(row["attempt"] == 1 for row in attempts),
         "retry_native_seconds": sum(row["retry_native_seconds"] or 0 for row in attempts),
@@ -163,19 +201,48 @@ def assess(values, percentile, target, budgets):
     return {"target_seconds": target, "status": status}
 
 
+def report_key(report, runs):
+    if not isinstance(report, dict) or report.get("version") != 1:
+        raise ValueError("invalid version or top-level report")
+    if str(report.get("run")) not in runs:
+        return None
+    rid = report.get("rid")
+    attempt = str(report.get("attempt"))
+    if rid not in RIDS or not re.fullmatch(r"[1-9][0-9]*", attempt) or not OBJECT_ID.fullmatch(report["head_sha"]):
+        raise ValueError("invalid report identity")
+    if report["cache"] not in ("warm", "cold", "unknown") or type(report["complete"]) is not bool:
+        raise ValueError("invalid report state")
+    if report["unfinished_phase"] is not None and not isinstance(report["unfinished_phase"], str):
+        raise ValueError("invalid unfinished phase")
+    phases = report["phases"]
+    if not isinstance(phases, list) or any(
+        not isinstance(phase["name"], str) or
+        (phase["seconds"] is not None and (type(phase["seconds"]) is not int or phase["seconds"] < 0))
+        for phase in phases
+    ):
+        raise ValueError("invalid phase timings")
+    if any(type(report["tests"][field]) is not int or report["tests"][field] < 0 for field in ("cases", "skipped")):
+        raise ValueError("invalid test counts")
+    return int(report["run"]), int(attempt), rid
+
+
 def load_reports(directory, runs):
     reports = {}
+    duplicates = set()
     if directory is not None:
-        for path in directory.rglob("report.json"):
-            report = json.loads(path.read_text(encoding="utf-8"))
-            if report.get("version") != 1 or report.get("rid") not in RIDS:
-                continue
-            if str(report.get("run")) not in runs:
-                continue
-            key = (int(report["run"]), int(report["attempt"]), report["rid"])
-            if key in reports:
-                raise ValueError(f"Duplicate report for {key}")
-            reports[key] = report
+        for path in sorted(directory.rglob("report.json")):
+            try:
+                report = json.loads(path.read_text(encoding="utf-8"))
+                key = report_key(report, runs)
+                if key is None:
+                    continue
+                if key in reports or key in duplicates:
+                    reports.pop(key, None)
+                    duplicates.add(key)
+                    raise ValueError(f"duplicate report for {key}")
+                reports[key] = report
+            except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
+                print(f"Ignoring CI timing report {path}: {error}", file=sys.stderr)
     return reports
 
 
@@ -190,6 +257,8 @@ def main():
         parser.error("Expected an owner/repository and positive numeric run IDs")
     if len(args.run) > 30 or len(set(args.run)) != len(args.run):
         parser.error("Specify no more than 30 distinct runs")
+    budgets = json.loads((ROOT / "ci-budgets.json").read_text(encoding="utf-8"))
+    legacy_ceilings = budgets["historical_ceiling_seconds"].get(args.repo, {})
     reports = load_reports(args.reports, set(args.run))
     attempts = []
     for run_id in args.run:
@@ -205,8 +274,7 @@ def main():
             page = api(args.repo, f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
             if page["total_count"] > len(page["jobs"]):
                 parser.error(f"Run {run_id} attempt {attempt} exceeds the 100-job collection limit")
-            attempts.append(observe(run, attempt, page["jobs"], reports, seen))
-    budgets = json.loads((ROOT / "ci-budgets.json").read_text(encoding="utf-8"))
+            attempts.append(observe(run, attempt, page["jobs"], reports, seen, legacy_ceilings.get(run_id)))
     result = {"version": 1, "runs": args.run, **aggregate(attempts, budgets)}
     if args.observations:
         result["attempts"] = attempts

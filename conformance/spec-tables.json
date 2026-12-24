@@ -78,6 +78,9 @@
     ],
     "03-U007": ["EventEmissionTests.EphemeralityIsOverriddenByEmissionSite"],
     "03-U011@P03": ["EventSubscriptionTests.LifecycleIdleMatchesEventOrderGolden"],
+    "03-U021": [
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RecordedLogReplaysLiveChatByteForByte"
+    ],
     "03-U047": ["EventEmissionTests.ErrorsAreScopedAndIdleRequiresStartEvidence"],
     "03-U049": [
       "EventEmissionTests.PreprocessingKeepsPrivateControlsOutOfSnapshotsAndUsesSessionSelection",
@@ -127,6 +130,11 @@
     "05a-U019": [
       "xunit:Galaxy.Architecture.Tests.EventSubscriptionTests.RecordedSessionMatchesEventOrderGolden",
       "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.RollsOverWithoutACapAndStopsOnTheFirstRetryOutcome"
+    ],
+    "05a-U022": [
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RepairMovesDropsOrSynthesizesWithCounts",
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RepairDropsUiOnlyCallsAndResultsButKeepsRealText",
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ProgramOwnedCallsDoNotTakeNativeResultsAndKeepTheirCaller"
     ],
     "05a-U038": [
       "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.ConcurrentEnqueuesShareOneIncreasingOrder",
@@ -328,9 +336,25 @@
     "18-U024": [
       "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.PersistentInstructionRoles"
     ],
+    "18-U025": [
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.DurableCompletionReplacesReplayPlaceholderInOccurrenceOrder",
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ImagesFollowTextAndOmissionNotes",
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ToolCompletionTextHonorsResultErrorAndCatalogFallback"
+    ],
+    "18-U057": [
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.MalformedCallsCarryExactPrecomputedFailures",
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ContentFilterStoresReplacementOrRefusal"
+    ],
     "19-U005": [
       "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RecordedLogReplaysLiveChatByteForByte",
       "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ToolCompletionTextHonorsResultErrorAndCatalogFallback"
+    ],
+    "19-U011": [
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ImagesFollowTextAndOmissionNotes",
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.UserShellCompletionIsUserMessageWithExactEnvelope",
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RepairMovesDropsOrSynthesizesWithCounts",
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.MalformedCallsCarryExactPrecomputedFailures",
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ContentFilterStoresReplacementOrRefusal"
     ],
     "19-U012@P03": [
       "xunit:Galaxy.Base.Tests.ToolVocabularyTests.ToolCatalogUsesExactTextsAndNamesTheirOwners",

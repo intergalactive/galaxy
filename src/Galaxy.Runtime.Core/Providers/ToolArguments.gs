@@ -19,6 +19,7 @@ internal class ToolArguments {
     shared {
         // The reducer sets this flag from wire completion metadata, before attempting any salvage.
         internal func Check(call ToolCall, wire string, truncated bool = false) CheckedToolCall {
+            if let failure = call.PrecomputedFailure { return Fail(call, failure) }
             if truncated {
                 let cleared = call with { Input = if call.Input is CustomInput {
                     CustomInput(call.Input.Name, "")
@@ -26,7 +27,7 @@ internal class ToolArguments {
                 if wire == ClientKind.Responses || wire == ClientKind.WebSocketResponses || wire == ClientKind.Interactions {
                     return CheckedToolCall(ToolArgumentStatus.IncompleteResponse, cleared)
                 }
-                return Fail(cleared, InterfaceStrings.Format("S18-021", []StringSlot{StringSlot("tool name", call.Input.Name)}))
+                return Fail(cleared, InterfaceStrings.Format(StringKeys.S18_021, []StringSlot{StringSlot("tool name", call.Input.Name)}))
             }
             if call.Input is FunctionInput function {
                 let raw = function.Arguments
@@ -61,7 +62,7 @@ internal class ToolArguments {
 
         private func Fail(call ToolCall, text string) CheckedToolCall ->
             CheckedToolCall(ToolArgumentStatus.Failed, call,
-                CanonicalMessage(MessageRole.Tool, TextContent(text), ToolCallId: call.Id))
+                CanonicalMessage(MessageRole.Tool, TextContent(text), ToolCallId: call.Id, Caller: call.Caller))
 
         // Parsing can succeed before a property name or string value is decoded.
         private func ValidateStrings(value JsonElement) {

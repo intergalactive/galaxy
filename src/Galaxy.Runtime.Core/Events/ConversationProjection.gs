@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core.Events
 
+import Galaxy.Base.Strings
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Providers
 import System
@@ -65,12 +66,12 @@ internal class ConversationReducer {
     shared {
         internal func Replay(events IEnumerable[SessionEventEnvelope]) ConversationProjection {
             var state = ConversationProjection.Empty
-            for envelope in events { state = Apply(state, envelope) }
+            for envelope in events { state = Apply(state, envelope, replay: true) }
             return state
         }
 
         internal func Apply(state ConversationProjection, envelope SessionEventEnvelope,
-                            rejectRenderedAttachments bool = false) ConversationProjection {
+                            rejectRenderedAttachments bool = false, replay bool = false) ConversationProjection {
             if envelope.Ephemeral == true { return state }
             let data = envelope.Data
             if envelope.Type == "session.binary_asset" {
@@ -105,6 +106,10 @@ internal class ConversationReducer {
                     if let id = ProjectionField.Text(data, "turnId") { state with { TurnOutput = ConversationTurnOutput(id) } }
                     else { state }
                 case "assistant.message": Assistant(state, data)
+                case "tool.execution_complete": CompleteTool(state, data)
+                case "session.resume" when replay && ProjectionField.Flag(data, "sessionWasActive") != true &&
+                    ProjectionField.Flag(data, "continuePendingWork") != true:
+                    state with { ChatMessages = ModelConversation.RepairToolPairs(state.ChatMessages, replayPlaceholders: true).Messages }
                 case "session.info":
                     if let baseline = ReadReasoningBaseline(data) {
                         state with { ChatMessages = state.ChatMessages.Add(CanonicalMessage(
@@ -175,26 +180,31 @@ internal class ConversationReducer {
         private func Assistant(state ConversationProjection, data JsonElement) ConversationProjection {
             guard let rawText = ProjectionField.Text(data, "content") else { return state }
             let interrupted = ProjectionField.Flag(data, "interrupted") == true
-            let text = if interrupted { rawText.TrimEnd() } else { rawText }
-            let content MessageContent = if text == "" { NullContent() } else { TextContent(text) }
+            var text = if interrupted { rawText.TrimEnd() } else { rawText }
             let calls = ImmutableList.CreateBuilder[ToolCall]()
             var index = state.ToolCalls
+            var hasFailure = false
             if !interrupted {
+                let metadata = ProjectionField.Items(data, "toolRequestMetadata")
                 for request in ProjectionField.Items(data, "toolRequests") {
                     let id = ProjectionField.Text(request, "toolCallId")
-                    let name = ProjectionField.Text(request, "name")
-                    if id == nil || name == nil { continue }
-                    let arguments = ProjectionField.Member(request, "arguments")
-                    let input ToolInput = if ProjectionField.Text(request, "type") == "custom" {
-                        CustomInput(name, ProjectionField.DecodeString(arguments) ?? throw JsonException("Custom tool arguments must be a string."))
-                    } else { FunctionInput(name, if arguments.ValueKind == JsonValueKind.Undefined { "{}" } else { ProjectionField.Compact(arguments) }) }
-                    let callerData = ProjectionField.Member(request, "caller")
-                    let caller = if let callerId = ProjectionField.Text(callerData, "callerId") { ProgramCaller(callerId) } else { nil }
-                    calls.Add(ToolCall(id, input, caller))
-                    let prior = index.GetValueOrDefault(id)
-                    index = index.SetItem(id, ProjectedToolCall(name, caller, (prior?.Issued ?? 0) + 1, prior?.Results ?? 0))
+                    if string.IsNullOrEmpty(id) { throw JsonException("Assistant tool call requires a non-empty ID.") }
+                    let details = if calls.Count < metadata.Count { metadata[calls.Count] } else { default(JsonElement) }
+                    let call = ReadCall(request, details, id)
+                    calls.Add(call)
+                    hasFailure = hasFailure || call.PrecomputedFailure != nil
+                    if call.Caller == nil {
+                        let prior = index.GetValueOrDefault(id)
+                        index = index.SetItem(id, ProjectedToolCall(call.Input.Name, nil, (prior?.Issued ?? 0) + 1,
+                            (prior?.Results ?? 0) + (if call.PrecomputedFailure != nil { 1 } else { 0 })))
+                    }
+                }
+                if text == "" && calls.Count == 0 && ProjectionField.Text(data, "finishReason") == "content_filter" {
+                    let refusal = ProjectionField.Text(data, "refusal")
+                    text = if string.IsNullOrEmpty(refusal) { InterfaceStrings.Format(StringKeys.S18_057) } else { refusal }
                 }
             }
+            let content MessageContent = if text == "" { NullContent() } else { TextContent(text) }
             let rawBlocks = ProjectionField.Member(data, "reasoningBlocks")
             let reasoning = if let provider = ProjectionField.Text(rawBlocks, "provider") {
                 ReasoningEnvelope(provider, ProjectionField.Items(rawBlocks, "blocks"),
@@ -222,7 +232,57 @@ internal class ConversationReducer {
             let nextTurn = if turn == nil || (turnId != nil && turnId != turn.TurnId) { turn } else {
                 turn with { HasText = turn.HasText || text != "", MessageCount = turn.MessageCount + 1 }
             }
-            return state with { ChatMessages = state.ChatMessages.Add(message), ToolCalls = index, TurnOutput = nextTurn }
+            let chat = state.ChatMessages.Add(message)
+            return state with {
+                ChatMessages = if hasFailure { ModelConversation.RepairToolPairs(chat, synthesize: false).Messages } else { chat },
+                ToolCalls = index, TurnOutput = nextTurn
+            }
+        }
+
+        private func ReadCall(request JsonElement, metadata JsonElement, id string) ToolCall {
+            let rawName = ProjectionField.Text(request, "name")
+            let name = if string.IsNullOrEmpty(rawName) { "invalid_tool_call" } else { rawName }
+            let kind = ProjectionField.Text(request, "type")
+            let custom = kind == "custom" || (kind == nil && id.StartsWith("custom_", StringComparison.Ordinal))
+            let arguments = ProjectionField.Member(request, "arguments")
+            let truncated = ProjectionField.Flag(metadata, "argumentsTruncated") == true
+            let missing = string.IsNullOrEmpty(rawName)
+            let customText = if custom { ProjectionField.DecodeString(arguments) } else { nil }
+            if custom && arguments.ValueKind != JsonValueKind.Undefined && customText == nil && !missing && !truncated {
+                throw JsonException("Custom tool arguments must be a string.")
+            }
+            let raw = if arguments.ValueKind == JsonValueKind.Undefined { if custom { "" } else { "{}" } }
+                else { customText ?? ProjectionField.Compact(arguments) }
+            let failure = if missing {
+                let original = ProjectionField.Text(metadata, "rawArguments") ?? customText ??
+                    (if arguments.ValueKind == JsonValueKind.Undefined { raw } else { arguments.GetRawText() })
+                InterfaceStrings.Format(StringKeys.S18_020, []StringSlot{StringSlot("raw arguments", original)})
+            } else if truncated {
+                InterfaceStrings.Format(StringKeys.S18_021, []StringSlot{StringSlot("tool name", name)})
+            } else { nil }
+            let input ToolInput = if custom { CustomInput(name, if truncated { "" } else { raw }) }
+                else { FunctionInput(name, if truncated { "{}" } else { raw }) }
+            let callerData = ProjectionField.Member(request, "caller")
+            let caller = if let callerId = ProjectionField.Text(callerData, "callerId") { ProgramCaller(callerId) } else { nil }
+            return ToolCall(id, input, caller, PrecomputedFailure: failure)
+        }
+
+        private func CompleteTool(state ConversationProjection, data JsonElement) ConversationProjection {
+            if !string.IsNullOrEmpty(ProjectionField.Text(data, "programToolCallId")) { return state }
+            guard let id = ProjectionField.Text(data, "toolCallId") else { return state }
+            if ProjectionField.Flag(data, "isUserRequested") == true {
+                let content = ToolResultProjection.RenderUserShell(data, state.UserRequestedCommands.GetValueOrDefault(id))
+                return state with { ChatMessages = state.ChatMessages.Add(CanonicalMessage(MessageRole.User, content)),
+                    UserRequestedCommands = state.UserRequestedCommands.Remove(id) }
+            }
+            if state.ToolCalls.TryGetValue(id, out let prior) {
+                if prior.Results < prior.Issued {
+                    let result = CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data), ToolCallId: id)
+                    let history = ModelConversation.RepairToolPairs(state.ChatMessages.Add(result), synthesize: false).Messages
+                    return state with { ChatMessages = history, ToolCalls = state.ToolCalls.SetItem(id, prior with { Results = prior.Results + 1 }) }
+                }
+            }
+            return state
         }
     }
 }

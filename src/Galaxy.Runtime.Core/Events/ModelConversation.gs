@@ -9,6 +9,13 @@ import System.Linq
 import System.Text.Json
 
 internal data class InstructionProjection(Role string, PersistentUserInstruction bool = false, SandboxGuidance bool = false)
+internal data class ToolPairRepair(Messages ImmutableList[CanonicalMessage], Synthetic int32, Moved int32, Dropped int32)
+internal data class ToolPairKey(Id string, CallerId string?)
+
+internal class ToolPairSlot(call ToolCall) {
+    internal prop Call ToolCall -> call
+    internal var ResultIndex int32 = -1
+}
 
 internal class ModelConversation {
     shared {
@@ -31,56 +38,143 @@ internal class ModelConversation {
             return InterfaceStrings.Format(StringKeys.S03_004)
         }
 
-        // Pair each occurrence independently, including reused call IDs. Repair
-        // the request copy only; a subsequent result can still satisfy the call.
-        internal func RepairToolPairs(history IReadOnlyList[CanonicalMessage]) ImmutableList[CanonicalMessage] {
-            let pending = Dictionary[string, Queue[int32]](StringComparer.Ordinal)
-            let matches = Dictionary[int32, CanonicalMessage]()
-            let moved = HashSet[int32]()
-            var occurrence = 0
+        internal func RepairToolPairs(history ImmutableList[CanonicalMessage], synthesize bool = true,
+                                      interruptionText Func[ToolCall, string?]? = nil,
+                                      replayPlaceholders bool = false) ToolPairRepair {
+            let pending = Dictionary[ToolPairKey, Queue[ToolPairSlot]]()
+            let replaceable = Dictionary[ToolPairKey, Queue[ToolPairSlot]]()
+            let assistants = Dictionary[int32, List[ToolPairSlot]]()
+            let precomputed = Dictionary[ToolCall, ToolPairSlot](ReferenceEqualityComparer.Instance)
+            let consumed = HashSet[int32]()
+            let unmatched = List[int32]()
+            var dropped = 0
             for i in 0 ... history.Count {
                 let message = history[i]
                 if message.Role == MessageRole.Assistant {
                     if let calls = message.ToolCalls {
+                        let slots = List[ToolPairSlot]()
                         for call in calls {
-                            if call.Caller != nil { continue }
-                            if !pending.TryGetValue(call.Id, out var queue) {
-                                queue = Queue[int32]()
-                                pending.Add(call.Id, queue)
+                            let slot = ToolPairSlot(call)
+                            slots.Add(slot)
+                            if call.PrecomputedFailure != nil {
+                                precomputed[call] = slot
+                            } else {
+                                Enqueue(pending, ToolPairKey(call.Id, call.Caller?.CallerId), slot)
                             }
-                            queue.Enqueue(occurrence)
-                            occurrence++
+                        }
+                        assistants.Add(i, slots)
+                    }
+                } else if message.Role == MessageRole.Tool {
+                    var target ToolPairSlot? = nil
+                    if let id = message.ToolCallId {
+                        let key = ToolPairKey(id, message.Caller?.CallerId)
+                        if let call = message.PairedCall {
+                            target = precomputed.GetValueOrDefault(call)
+                        } else {
+                            if !message.Synthetic { target = Take(replaceable, key) }
+                            target = target ?? Take(pending, key)
+                        }
+                        if target != nil {
+                            if target.ResultIndex >= 0 { dropped++ }
+                            target.ResultIndex = i
+                            let _ = consumed.Add(i)
+                            if message.ReplayPlaceholder { Enqueue(replaceable, key, target) }
+                            continue
                         }
                     }
-                } else if message.Role == MessageRole.Tool && message.ToolCallId != nil {
-                    moved.Add(i)
-                    if pending.TryGetValue(message.ToolCallId, out let queue) && queue.TryDequeue(out let target) {
-                        matches.Add(target, message)
-                    }
+                    unmatched.Add(i)
                 }
             }
-            if occurrence == 0 && moved.Count == 0 { return history.ToImmutableList() }
+            // Prefer a result after the call; a misplaced earlier result can fill only an otherwise empty slot.
+            for i in unmatched {
+                let result = history[i]
+                if let id = result.ToolCallId {
+                    if result.PairedCall == nil {
+                        if let slot = Take(pending, ToolPairKey(id, result.Caller?.CallerId)) {
+                            slot.ResultIndex = i
+                            let _ = consumed.Add(i)
+                            continue
+                        }
+                    }
+                }
+                if synthesize {
+                    let _ = consumed.Add(i)
+                    dropped++
+                }
+            }
+            if assistants.Count == 0 && consumed.Count == 0 { return ToolPairRepair(history, 0, 0, 0) }
             let repaired = ImmutableList.CreateBuilder[CanonicalMessage]()
-            occurrence = 0
+            var synthetic = 0
+            var moved = 0
             for i in 0 ... history.Count {
-                if moved.Contains(i) { continue }
+                if consumed.Contains(i) { continue }
                 let message = history[i]
-                repaired.Add(message)
-                if message.Role == MessageRole.Assistant {
-                    if let calls = message.ToolCalls {
-                        for call in calls {
-                            if call.Caller != nil { continue }
-                            repaired.Add(if matches.TryGetValue(occurrence, out let result) { result } else {
-                                CanonicalMessage(MessageRole.Tool, TextContent(InterfaceStrings.Format(StringKeys.S03_001)),
-                                    ToolCallId: call.Id, Durability: MessageDurability.RequestOnly)
-                            })
-                            occurrence++
+                if !assistants.TryGetValue(i, out let slots) {
+                    repaired.Add(message)
+                    continue
+                }
+                if slots.Any(slot -> slot.Call.UiOnly) {
+                    let calls = slots.Where(slot -> !slot.Call.UiOnly).Select(slot -> slot.Call).ToImmutableList()
+                    if calls.Count != 0 || HasContent(message.Content) {
+                        repaired.Add(message with { ToolCalls = if calls.Count != 0 { calls } else { nil } })
+                    }
+                } else { repaired.Add(message) }
+                var adjacent = i + 1
+                for slot in slots {
+                    let call = slot.Call
+                    let index = slot.ResultIndex
+                    if call.UiOnly {
+                        if index >= 0 {
+                            dropped++
+                            if index == adjacent { adjacent++ }
                         }
+                        continue
+                    }
+                    if index >= 0 {
+                        if index != adjacent { moved++ }
+                        adjacent++
+                        repaired.Add(history[index])
+                    } else if let failure = call.PrecomputedFailure {
+                        repaired.Add(CanonicalMessage(MessageRole.Tool, TextContent(failure),
+                            ToolCallId: call.Id, Caller: call.Caller, PairedCall: call))
+                    } else if synthesize {
+                        let text = interruptionText?.Invoke(call) ?? InterfaceStrings.Format(StringKeys.S18_019)
+                        repaired.Add(CanonicalMessage(MessageRole.Tool, TextContent(text), ToolCallId: call.Id,
+                            Durability: if replayPlaceholders { MessageDurability.Durable } else { MessageDurability.RequestOnly },
+                            Caller: call.Caller, Synthetic: true, ReplayPlaceholder: replayPlaceholders))
+                        synthetic++
                     }
                 }
             }
-            return repaired.ToImmutable()
+            var unchanged = history.Count == repaired.Count
+            if unchanged {
+                for i in 0 ... history.Count {
+                    if !object.ReferenceEquals(history[i], repaired[i]) {
+                        unchanged = false
+                        break
+                    }
+                }
+            }
+            return ToolPairRepair(if unchanged { history } else { repaired.ToImmutable() }, synthetic, moved, dropped)
         }
+
+        private func HasContent(content MessageContent?) bool -> switch content {
+            case nil: false
+            case NullContent: false
+            case text is TextContent: text.Value != ""
+            default: true
+        }
+
+        private func Enqueue(index Dictionary[ToolPairKey, Queue[ToolPairSlot]], key ToolPairKey, slot ToolPairSlot) {
+            if !index.TryGetValue(key, out var queue) {
+                queue = Queue[ToolPairSlot]()
+                index.Add(key, queue)
+            }
+            queue.Enqueue(slot)
+        }
+
+        private func Take(index Dictionary[ToolPairKey, Queue[ToolPairSlot]], key ToolPairKey) ToolPairSlot? ->
+            if index.TryGetValue(key, out let queue) && queue.TryDequeue(out let slot) { slot } else { nil }
 
         internal func Write(writer Utf8JsonWriter, state ConversationProjection,
                             requestOnly IReadOnlyList[CanonicalMessage]? = nil) {
@@ -93,7 +187,7 @@ internal class ModelConversation {
                 .ThenBy(entry -> entry.Key.Name, StringComparer.Ordinal) {
                 CanonicalMessageJson.Write(writer, slot.Value.Message, modelVisible: true)
             }
-            for message in RepairToolPairs(history) {
+            for message in RepairToolPairs(history).Messages {
                 CanonicalMessageJson.Write(writer, message, modelVisible: true)
             }
             writer.WriteEndArray()

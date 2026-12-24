@@ -4,6 +4,7 @@ import System
 import System.Collections.Generic
 import System.IO
 import System.Linq
+import System.Text
 
 internal class ClientConfiguration {
     internal prop Options GalaxyClientOptions { get; }
@@ -75,8 +76,15 @@ internal class ClientConfiguration {
             if testing == nil { return }
             if !connection.OwnsRuntime { AddExternalConflict("Testing", problems) }
             if let replay = testing.Replay {
-                if replay.File == nil || !IsAbsolutePath(replay.File!!) {
+                let file = replay.File
+                if !IsAbsolutePath(file) {
                     problems.Add("Testing.Replay.File is required and must be an absolute path.")
+                } else {
+                    try {
+                        let _ = UTF8Encoding(false, true).GetByteCount(file!!)
+                    } catch (EncoderFallbackException) {
+                        problems.Add("Testing.Replay.File must be representable as UTF-8.")
+                    }
                 }
                 if let mode = replay.Mode {
                     if mode is not (ReplayMode.Replay or ReplayMode.Record or ReplayMode.Rerecord) {

@@ -203,6 +203,17 @@ public class WrapperArgumentTests {
     }
 
     @Fact
+    public func NonPrintableRecordingCharacterReportsSourceLine() {
+        using let temp = TestTempDirectory("wrapper-replay-control")
+        let data = PrivateDataDirectory(temp)
+        let file = temp.ChildPath("recording.galaxy-replay.yaml")
+        File.WriteAllText(file, "format: 1\nruntimeVersion: test\nextra: |-\n  first\n  x\u0001y\n")
+        AssertError("S01-069", []string{"--data-dir", data, "--replay", file},
+            "invalid replay file '${LaunchDiagnostic.Escape(file)}': YAML parse error at line 5, column 4: Character U+0001 is not permitted in YAML source; use an escape.")
+        Assert.Empty(Directory.EnumerateFileSystemEntries(data))
+    }
+
+    @Fact
     public func LaunchValidationRejectsNulBeforeLookingUpDirectoryPaths() {
         using let temp = TestTempDirectory("wrapper-directory")
         let data = PrivateDataDirectory(temp)

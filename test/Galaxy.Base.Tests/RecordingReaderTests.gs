@@ -86,6 +86,26 @@ public class RecordingReaderTests {
     }
 
     @Theory
+    @InlineData(5, 900_000)
+    @InlineData(1, 1_100_000)
+    public func LoadsRecordingsOverDefaultYamlScalarBudgets(count int32, messageLength int32) {
+        using let temp = TestTempDirectory("recording-reader-large")
+        let path = temp.ChildPath("large.galaxy-replay.yaml")
+        let content = String('x', messageLength)
+        let yaml = StringBuilder("format: 1\nruntimeVersion: test\nconversations:\n  - messages:\n")
+        for _ in 0 ... count {
+            let _ = yaml.Append("      - role: user\n        content: |-\n          ").Append(content).Append('\n')
+        }
+        File.WriteAllText(path, yaml.ToString())
+
+        let messages = Assert.Single(RecordingReader.Read(path)!!.Recording.Conversations).Messages
+        Assert.Equal(count, messages.Length)
+        for message in messages {
+            Assert.Equal(content, message.Content)
+        }
+    }
+
+    @Theory
     @InlineData("format: '1'\nruntimeVersion: test\n", "'format' must be a decimal integer")
     @InlineData("format: 1\n", "missing required field 'runtimeVersion'")
     @InlineData("format: 1\nruntimeVersion: test\nruntimeVersion: duplicate\n", "line 3: expected a unique string key")

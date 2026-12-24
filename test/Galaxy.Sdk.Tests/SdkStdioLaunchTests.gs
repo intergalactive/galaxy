@@ -33,7 +33,7 @@ public class SdkStdioLaunchTests {
     @Fact
     public func TestingReplayAddsOnlySpawnArguments() {
         let data = AppContext.BaseDirectory
-        let file = Path.Combine(data, "fixture with spaces.galaxy-replay.yaml")
+        let file = Path.Combine(data, "fixture with spaces and 🐈.galaxy-replay.yaml")
         let replay = GalaxyReplayOptions{File: file, Mode: ReplayMode.Replay}
         let testing = GalaxyTestingOptions{Replay: replay}
         let env = Dictionary[string, string]()
@@ -70,6 +70,17 @@ public class SdkStdioLaunchTests {
         Assert.Contains(error.Problems, problem -> problem.StartsWith("Testing ", StringComparison.Ordinal))
         Assert.Contains(error.Problems, problem -> problem.StartsWith("Testing.Replay.File ", StringComparison.Ordinal))
         Assert.Contains(error.Problems, problem -> problem.StartsWith("Testing.Replay.Mode ", StringComparison.Ordinal))
+    }
+
+    @Fact
+    public func TestingReplayRejectsAbsolutePathThatCannotRoundTripThroughUtf8() {
+        let data = AppContext.BaseDirectory
+        let file = Path.Combine(data, "invalid\uD800.galaxy-replay.yaml")
+        let error = Assert.Throws[GalaxyClientOptionsException](() -> {
+            let _ = GalaxyClient(GalaxyClientOptions{DataDirectory: data,
+                Testing: GalaxyTestingOptions{Replay: GalaxyReplayOptions{File: file}}})
+        })
+        Assert.Equal("Testing.Replay.File must be representable as UTF-8.", Assert.Single(error.Problems))
     }
 
     @Fact

@@ -13,7 +13,9 @@ recordings would read and decode the file twice.
 ## Decision
 
 Read format 1 with the [shared YAML recordings profile](0101-shared-yaml-reader-and-profiles.md).
-Enforce the 64 MiB cap before allocating the read buffer. Convert the YAML
+Enforce the 64 MiB cap before allocating the read buffer. Recordings have no
+separate scalar limit, so use the file cap for both individual and total
+decoded scalar bytes. Convert the YAML
 tree to typed immutable records and arrays, preserving file order and
 grouping model rows by id without discarding duplicates. Preserve response
 formats as immutable JSON with ordered keys and canonical decimal values.
@@ -30,7 +32,8 @@ available. Replay can be combined with offline mode.
 The .NET client translates `Testing.Replay` to launch arguments after other
 configuration flags for its existing owned transports, stdio and TCP. It
 adds no environment or session settings. The constructor rejects `Testing`
-for URI attachments. This change does not add connection kinds.
+for URI attachments and requires the recording path to be absolute and
+representable as UTF-8. This change does not add connection kinds.
 
 ## Consequences
 

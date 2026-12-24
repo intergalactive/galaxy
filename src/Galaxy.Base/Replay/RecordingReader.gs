@@ -13,6 +13,7 @@ import System.Text.Json
 
 internal shared class RecordingReader {
     internal const MaxBytes int32 = 64 * 1024 * 1024
+    private let readLimits YamlReadLimits = YamlReadLimits(MaxScalarBytes: MaxBytes, MaxTotalScalarBytes: MaxBytes)
 
     internal func Read(path string) RecordingIndex? {
         try {
@@ -33,7 +34,7 @@ internal shared class RecordingReader {
     }
 
     internal func Parse(bytes ReadOnlySpan[byte]) Recording {
-        let root = YamlNodeReader.Parse(bytes, MaxBytes, YamlConstructs.Recordings)
+        let root = YamlNodeReader.Parse(bytes, MaxBytes, YamlConstructs.Recordings, readLimits)
         let fields = Fields(root)
         let version = Required(fields, "format", root)
         if version.ScalarKind != YamlScalarKind.Integer ||

@@ -581,6 +581,12 @@
     "testType": "Galaxy.Sdk.Tests.SdkLifecycleTests",
     "testMethod": "ForceStopTimesOutAtTenSecondsAndRejectsRacingStart"
   },
+  "S18-009": {
+    "sliceId": "P03.43",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ConversationProjectionTests",
+    "testMethod": "SessionReferencesEndWithExactGuard"
+  },
   "S18-013": {
     "sliceId": "P03.43",
     "testAssembly": "Galaxy.StringCatalog.Tests",

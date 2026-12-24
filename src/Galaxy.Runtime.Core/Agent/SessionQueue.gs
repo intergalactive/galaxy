@@ -88,7 +88,8 @@ internal data class ImmediateEntry(Order int64, MessageId string, Options Valida
 internal data class PendingQueueSnapshot(Items []FifoWork, Immediate []ImmediateEntry, LastOrder int64)
 
 // The session event writer guards both lanes and their publication order.
-internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveReadWriteLock) {
+internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveReadWriteLock,
+                                   sessionName Func[string, string?]? = nil) {
     private let fifo LinkedList[FifoWork] = LinkedList[FifoWork]()
     private let immediate LinkedList[ImmediateEntry] = LinkedList[ImmediateEntry]()
     private let pauses HashSet[QueuePause] = HashSet[QueuePause]()
@@ -97,15 +98,19 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
 
     internal func EnqueueMessageAsync(request ValidatedSend, token CancellationToken = default(CancellationToken),
                                       messageId string? = nil, visible bool = true, delivery FifoDelivery? = nil,
-                                      lifecycleTurnId string? = nil) Task[FifoItem.Message] ->
-        AppendFifoAsync[FifoItem.Message](order -> FifoItem.Message(order, messageId ?? SessionId.Mint(),
-            request.ParamsJson, request.Message.DisplayText, visible, delivery, lifecycleTurnId),
+                                      lifecycleTurnId string? = nil) Task[FifoItem.Message] {
+        let admitted = SendRequests.FreezeAttachmentLabels(request, sessionName)
+        return AppendFifoAsync[FifoItem.Message](order -> FifoItem.Message(order, messageId ?? SessionId.Mint(),
+            admitted.ParamsJson, admitted.Message.DisplayText, visible, delivery, lifecycleTurnId),
             request.Options.Prepend, token, request.Options)
+    }
 
     internal func EnqueueMessagesAsync(request ValidatedSendBatch, token CancellationToken = default(CancellationToken))
                                       Task[FifoItem.Messages] {
         let items = ImmutableArray.CreateBuilder[QueuedBatchMessage](request.Messages.Length)
-        for item in request.Messages { items.Add(QueuedBatchMessage(SessionId.Mint(), item)) }
+        for item in request.Messages {
+            items.Add(QueuedBatchMessage(SessionId.Mint(), SendRequests.FreezeAttachmentLabels(item, sessionName)))
+        }
         let messages = items.MoveToImmutable()
         return AppendFifoAsync[FifoItem.Messages](order -> FifoItem.Messages(order, messages,
             request.Options.RequestHeaders, request.Options.ResponseFormat),
@@ -131,9 +136,10 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
                                         token CancellationToken = default(CancellationToken),
                                         delivery ImmediateDelivery? = ImmediateDelivery.Steering,
                                         waitForNextTurn bool = false, sendNow bool = false,
-                                        sendAdmissionId string? = nil, messageId string? = nil) Task[ImmediateEntry] ->
-        events.ChangePendingMessagesAsync[ImmediateEntry](() -> {
-            let entry = ImmediateEntry(NextOrder(), messageId ?? SessionId.Mint(), request, entryClass,
+                                        sendAdmissionId string? = nil, messageId string? = nil) Task[ImmediateEntry] {
+        let admitted = SendRequests.FreezeAttachmentLabels(request, sessionName)
+        return events.ChangePendingMessagesAsync[ImmediateEntry](() -> {
+            let entry = ImmediateEntry(NextOrder(), messageId ?? SessionId.Mint(), admitted, entryClass,
                 delivery, request.Options.Mode == SendMode.Interrupt, waitForNextTurn, request.Options.Traceparent,
                 request.Options.Tracestate, sendNow, sendAdmissionId)
             return PendingMessageChange[ImmediateEntry](entry, () -> {
@@ -141,6 +147,7 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
                 lastOrder = entry.Order
             })
         }, token)
+    }
 
     internal func TryStartFifoItemAsync(token CancellationToken = default(CancellationToken)) Task[FifoWork?] ->
         events.ChangePendingMessagesAsync[FifoWork?](() -> {

@@ -1272,6 +1272,1600 @@ public partial class MessageAttachmentSessionReferenceData {
     }
 }
 
+@JsonConverter(typeof(SendAttachmentConverter))
+public sealed partial class SendAttachment {
+    public let Type string
+    internal init(kind string) { Type = kind }
+    shared {
+        public func IsKnownType(tag string) bool -> tag is "blob" or "directory" or "extension_context" or "file" or "github_actions_job" or "github_commit" or "github_file" or "github_file_diff" or "github_reference" or "github_release" or "github_repository" or "github_snippet" or "github_tree_comparison" or "github_url" or "selection" or "session_reference"
+    }
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? -> switch this {
+        case item is SendAttachmentBlob: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is SendAttachmentDirectory: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is SendAttachmentExtensionContext: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is SendAttachmentFile: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is SendAttachmentGithubActionsJob: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is SendAttachmentGithubCommit: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is SendAttachmentGithubFile: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is SendAttachmentGithubFileDiff: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is SendAttachmentGithubReference: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is SendAttachmentGithubRelease: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is SendAttachmentGithubRepository: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is SendAttachmentGithubSnippet: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is SendAttachmentGithubTreeComparison: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is SendAttachmentGithubUrl: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is SendAttachmentSelection: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is SendAttachmentSessionReference: item.Data.ValidateRequiredAssigned(path, visited)
+    }
+}
+
+public class SendAttachmentBlob : SendAttachment {
+    public let Data SendAttachmentBlobData
+    public init(data SendAttachmentBlobData) : base("blob") { Data = data }
+}
+
+public class SendAttachmentDirectory : SendAttachment {
+    public let Data SendAttachmentDirectoryData
+    public init(data SendAttachmentDirectoryData) : base("directory") { Data = data }
+}
+
+public class SendAttachmentExtensionContext : SendAttachment {
+    public let Data SendAttachmentExtensionContextData
+    public init(data SendAttachmentExtensionContextData) : base("extension_context") { Data = data }
+}
+
+public class SendAttachmentFile : SendAttachment {
+    public let Data SendAttachmentFileData
+    public init(data SendAttachmentFileData) : base("file") { Data = data }
+}
+
+public class SendAttachmentGithubActionsJob : SendAttachment {
+    public let Data SendAttachmentGithubActionsJobData
+    public init(data SendAttachmentGithubActionsJobData) : base("github_actions_job") { Data = data }
+}
+
+public class SendAttachmentGithubCommit : SendAttachment {
+    public let Data SendAttachmentGithubCommitData
+    public init(data SendAttachmentGithubCommitData) : base("github_commit") { Data = data }
+}
+
+public class SendAttachmentGithubFile : SendAttachment {
+    public let Data SendAttachmentGithubFileData
+    public init(data SendAttachmentGithubFileData) : base("github_file") { Data = data }
+}
+
+public class SendAttachmentGithubFileDiff : SendAttachment {
+    public let Data SendAttachmentGithubFileDiffData
+    public init(data SendAttachmentGithubFileDiffData) : base("github_file_diff") { Data = data }
+}
+
+public class SendAttachmentGithubReference : SendAttachment {
+    public let Data SendAttachmentGithubReferenceData
+    public init(data SendAttachmentGithubReferenceData) : base("github_reference") { Data = data }
+}
+
+public class SendAttachmentGithubRelease : SendAttachment {
+    public let Data SendAttachmentGithubReleaseData
+    public init(data SendAttachmentGithubReleaseData) : base("github_release") { Data = data }
+}
+
+public class SendAttachmentGithubRepository : SendAttachment {
+    public let Data SendAttachmentGithubRepositoryData
+    public init(data SendAttachmentGithubRepositoryData) : base("github_repository") { Data = data }
+}
+
+public class SendAttachmentGithubSnippet : SendAttachment {
+    public let Data SendAttachmentGithubSnippetData
+    public init(data SendAttachmentGithubSnippetData) : base("github_snippet") { Data = data }
+}
+
+public class SendAttachmentGithubTreeComparison : SendAttachment {
+    public let Data SendAttachmentGithubTreeComparisonData
+    public init(data SendAttachmentGithubTreeComparisonData) : base("github_tree_comparison") { Data = data }
+}
+
+public class SendAttachmentGithubUrl : SendAttachment {
+    public let Data SendAttachmentGithubUrlData
+    public init(data SendAttachmentGithubUrlData) : base("github_url") { Data = data }
+}
+
+public class SendAttachmentSelection : SendAttachment {
+    public let Data SendAttachmentSelectionData
+    public init(data SendAttachmentSelectionData) : base("selection") { Data = data }
+}
+
+public class SendAttachmentSessionReference : SendAttachment {
+    public let Data SendAttachmentSessionReferenceData
+    public init(data SendAttachmentSessionReferenceData) : base("session_reference") { Data = data }
+}
+
+public class SendAttachmentConverter : JsonConverter[SendAttachment] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SendAttachment {
+        let raw = JsonElement.ParseValue(ref reader)
+        if raw.ValueKind != JsonValueKind.Object || !raw.TryGetProperty("type", out let kind) || kind.ValueKind != JsonValueKind.String {
+            throw JsonException("Missing type.")
+        }
+        let tag = kind.GetString()!!
+        if string.IsNullOrEmpty(tag) { throw JsonException("Missing Type discriminator.") }
+        return switch tag {
+            case "blob": SendAttachmentBlob(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentBlobData))
+            case "directory": SendAttachmentDirectory(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentDirectoryData))
+            case "extension_context": SendAttachmentExtensionContext(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentExtensionContextData))
+            case "file": if raw.TryGetProperty("taggedFilesEntry", out _) && raw.TryGetProperty("assetId", out _) { throw JsonException("Mutually exclusive members.") } else { SendAttachmentFile(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentFileData)) }
+            case "github_actions_job": SendAttachmentGithubActionsJob(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentGithubActionsJobData))
+            case "github_commit": SendAttachmentGithubCommit(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentGithubCommitData))
+            case "github_file": SendAttachmentGithubFile(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentGithubFileData))
+            case "github_file_diff": SendAttachmentGithubFileDiff(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentGithubFileDiffData))
+            case "github_reference": SendAttachmentGithubReference(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentGithubReferenceData))
+            case "github_release": SendAttachmentGithubRelease(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentGithubReleaseData))
+            case "github_repository": SendAttachmentGithubRepository(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentGithubRepositoryData))
+            case "github_snippet": SendAttachmentGithubSnippet(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentGithubSnippetData))
+            case "github_tree_comparison": SendAttachmentGithubTreeComparison(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentGithubTreeComparisonData))
+            case "github_url": SendAttachmentGithubUrl(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentGithubUrlData))
+            case "selection": SendAttachmentSelection(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentSelectionData))
+            case "session_reference": SendAttachmentSessionReference(ContractWire.Read(raw, SessionEventsJsonContext.Default.SendAttachmentSessionReferenceData))
+            default: throw JsonException("Unknown type discriminator.")
+        }
+    }
+    public override func Write(writer Utf8JsonWriter, value SendAttachment, options JsonSerializerOptions) {
+        switch value {
+            case item is SendAttachmentBlob { ContractWire.WriteFlatUnion(writer, "blob", item.Data, SessionEventsJsonContext.Default.SendAttachmentBlobData, "type") }
+            case item is SendAttachmentDirectory { ContractWire.WriteFlatUnion(writer, "directory", item.Data, SessionEventsJsonContext.Default.SendAttachmentDirectoryData, "type") }
+            case item is SendAttachmentExtensionContext { ContractWire.WriteFlatUnion(writer, "extension_context", item.Data, SessionEventsJsonContext.Default.SendAttachmentExtensionContextData, "type") }
+            case item is SendAttachmentFile { ContractWire.WriteFlatUnion(writer, "file", item.Data, SessionEventsJsonContext.Default.SendAttachmentFileData, "type", []string{"taggedFilesEntry", "assetId"}) }
+            case item is SendAttachmentGithubActionsJob { ContractWire.WriteFlatUnion(writer, "github_actions_job", item.Data, SessionEventsJsonContext.Default.SendAttachmentGithubActionsJobData, "type") }
+            case item is SendAttachmentGithubCommit { ContractWire.WriteFlatUnion(writer, "github_commit", item.Data, SessionEventsJsonContext.Default.SendAttachmentGithubCommitData, "type") }
+            case item is SendAttachmentGithubFile { ContractWire.WriteFlatUnion(writer, "github_file", item.Data, SessionEventsJsonContext.Default.SendAttachmentGithubFileData, "type") }
+            case item is SendAttachmentGithubFileDiff { ContractWire.WriteFlatUnion(writer, "github_file_diff", item.Data, SessionEventsJsonContext.Default.SendAttachmentGithubFileDiffData, "type") }
+            case item is SendAttachmentGithubReference { ContractWire.WriteFlatUnion(writer, "github_reference", item.Data, SessionEventsJsonContext.Default.SendAttachmentGithubReferenceData, "type") }
+            case item is SendAttachmentGithubRelease { ContractWire.WriteFlatUnion(writer, "github_release", item.Data, SessionEventsJsonContext.Default.SendAttachmentGithubReleaseData, "type") }
+            case item is SendAttachmentGithubRepository { ContractWire.WriteFlatUnion(writer, "github_repository", item.Data, SessionEventsJsonContext.Default.SendAttachmentGithubRepositoryData, "type") }
+            case item is SendAttachmentGithubSnippet { ContractWire.WriteFlatUnion(writer, "github_snippet", item.Data, SessionEventsJsonContext.Default.SendAttachmentGithubSnippetData, "type") }
+            case item is SendAttachmentGithubTreeComparison { ContractWire.WriteFlatUnion(writer, "github_tree_comparison", item.Data, SessionEventsJsonContext.Default.SendAttachmentGithubTreeComparisonData, "type") }
+            case item is SendAttachmentGithubUrl { ContractWire.WriteFlatUnion(writer, "github_url", item.Data, SessionEventsJsonContext.Default.SendAttachmentGithubUrlData, "type") }
+            case item is SendAttachmentSelection { ContractWire.WriteFlatUnion(writer, "selection", item.Data, SessionEventsJsonContext.Default.SendAttachmentSelectionData, "type") }
+            case item is SendAttachmentSessionReference { ContractWire.WriteFlatUnion(writer, "session_reference", item.Data, SessionEventsJsonContext.Default.SendAttachmentSessionReferenceData, "type") }
+        }
+    }
+}
+
+public partial class SendAttachmentFileDataLineRange {
+    private var _v_Start int64
+    internal var _hasStart bool
+    @JsonPropertyName("start")
+    @JsonPropertyOrder(0)
+    public prop Start int64 {
+        get -> _v_Start
+        set {
+            _v_Start = value
+            _hasStart = true
+        }
+    }
+
+    private var _v_End int64
+    internal var _hasEnd bool
+    @JsonPropertyName("end")
+    @JsonPropertyOrder(1)
+    public prop End int64 {
+        get -> _v_End
+        set {
+            _v_End = value
+            _hasEnd = true
+        }
+    }
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Start = default(int64)
+        _hasStart = false
+        _v_End = default(int64)
+        _hasEnd = false
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class SendAttachmentFileData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    private var _v_Path string
+    internal var _hasPath bool
+    @JsonPropertyName("path")
+    @JsonPropertyOrder(1)
+    public prop Path string {
+        get -> _v_Path
+        set {
+            _v_Path = value
+            _hasPath = true
+        }
+    }
+
+    @JsonPropertyName("displayName")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop DisplayName string?
+
+    @JsonPropertyName("lineRange")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop LineRange SendAttachmentFileDataLineRange?
+
+    @JsonPropertyName("taggedFilesEntry")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop TaggedFilesEntry string?
+
+    @JsonPropertyName("assetId")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop AssetId string?
+
+    @JsonPropertyName("mimeType")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop MimeType string?
+
+    @JsonPropertyName("omittedReason")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop OmittedReason string?
+
+    @JsonPropertyName("byteLength")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ByteLength int64?
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Type = "file"
+        _hasType = true
+        _v_Path = ""
+        _hasPath = false
+        DisplayName = nil
+        LineRange = nil
+        TaggedFilesEntry = nil
+        AssetId = nil
+        MimeType = nil
+        OmittedReason = nil
+        ByteLength = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class SendAttachmentDirectoryData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    private var _v_Path string
+    internal var _hasPath bool
+    @JsonPropertyName("path")
+    @JsonPropertyOrder(1)
+    public prop Path string {
+        get -> _v_Path
+        set {
+            _v_Path = value
+            _hasPath = true
+        }
+    }
+
+    @JsonPropertyName("displayName")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop DisplayName string?
+
+    @JsonPropertyName("taggedFilesEntry")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop TaggedFilesEntry string?
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Type = "directory"
+        _hasType = true
+        _v_Path = ""
+        _hasPath = false
+        DisplayName = nil
+        TaggedFilesEntry = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class SendAttachmentSelectionDataSelection {
+    private var _v_Start SendAttachmentSelectionPosition?
+    internal var _hasStart bool
+    @JsonPropertyName("start")
+    @JsonPropertyOrder(0)
+    public prop Start SendAttachmentSelectionPosition? {
+        get -> _v_Start
+        set {
+            _v_Start = value
+            _hasStart = true
+        }
+    }
+
+    private var _v_End SendAttachmentSelectionPosition?
+    internal var _hasEnd bool
+    @JsonPropertyName("end")
+    @JsonPropertyOrder(1)
+    public prop End SendAttachmentSelectionPosition? {
+        get -> _v_End
+        set {
+            _v_End = value
+            _hasEnd = true
+        }
+    }
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Start = nil
+        _hasStart = false
+        _v_End = nil
+        _hasEnd = false
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class SendAttachmentSelectionData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    private var _v_FilePath string
+    internal var _hasFilePath bool
+    @JsonPropertyName("filePath")
+    @JsonPropertyOrder(1)
+    public prop FilePath string {
+        get -> _v_FilePath
+        set {
+            _v_FilePath = value
+            _hasFilePath = true
+        }
+    }
+
+    private var _v_DisplayName string
+    internal var _hasDisplayName bool
+    @JsonPropertyName("displayName")
+    @JsonPropertyOrder(2)
+    public prop DisplayName string {
+        get -> _v_DisplayName
+        set {
+            _v_DisplayName = value
+            _hasDisplayName = true
+        }
+    }
+
+    @JsonPropertyName("text")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Text string?
+
+    @JsonPropertyName("selection")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Selection SendAttachmentSelectionDataSelection?
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Type = "selection"
+        _hasType = true
+        _v_FilePath = ""
+        _hasFilePath = false
+        _v_DisplayName = ""
+        _hasDisplayName = false
+        Text = nil
+        Selection = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class SendAttachmentSelectionPosition {
+    private var _v_Line int64
+    internal var _hasLine bool
+    @JsonPropertyName("line")
+    @JsonPropertyOrder(0)
+    public prop Line int64 {
+        get -> _v_Line
+        set {
+            _v_Line = value
+            _hasLine = true
+        }
+    }
+
+    private var _v_Character int64
+    internal var _hasCharacter bool
+    @JsonPropertyName("character")
+    @JsonPropertyOrder(1)
+    public prop Character int64 {
+        get -> _v_Character
+        set {
+            _v_Character = value
+            _hasCharacter = true
+        }
+    }
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Line = default(int64)
+        _hasLine = false
+        _v_Character = default(int64)
+        _hasCharacter = false
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class SendAttachmentGithubReferenceData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    private var _v_Title string
+    internal var _hasTitle bool
+    @JsonPropertyName("title")
+    @JsonPropertyOrder(1)
+    public prop Title string {
+        get -> _v_Title
+        set {
+            _v_Title = value
+            _hasTitle = true
+        }
+    }
+
+    private var _v_ReferenceType string
+    internal var _hasReferenceType bool
+    @JsonPropertyName("referenceType")
+    @JsonPropertyOrder(2)
+    public prop ReferenceType string {
+        get -> _v_ReferenceType
+        set {
+            _v_ReferenceType = value
+            _hasReferenceType = true
+        }
+    }
+
+    private var _v_State string
+    internal var _hasState bool
+    @JsonPropertyName("state")
+    @JsonPropertyOrder(3)
+    public prop State string {
+        get -> _v_State
+        set {
+            _v_State = value
+            _hasState = true
+        }
+    }
+
+    private var _v_Url string
+    internal var _hasUrl bool
+    @JsonPropertyName("url")
+    @JsonPropertyOrder(4)
+    public prop Url string {
+        get -> _v_Url
+        set {
+            _v_Url = value
+            _hasUrl = true
+        }
+    }
+
+    private var _v_Number int64
+    internal var _hasNumber bool
+    @JsonPropertyName("number")
+    @JsonPropertyOrder(5)
+    public prop Number int64 {
+        get -> _v_Number
+        set {
+            _v_Number = value
+            _hasNumber = true
+        }
+    }
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Type = "github_reference"
+        _hasType = true
+        _v_Title = ""
+        _hasTitle = false
+        _v_ReferenceType = ""
+        _hasReferenceType = false
+        _v_State = ""
+        _hasState = false
+        _v_Url = ""
+        _hasUrl = false
+        _v_Number = default(int64)
+        _hasNumber = false
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class SendAttachmentGithubCommitData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    private var _v_Owner string
+    internal var _hasOwner bool
+    @JsonPropertyName("owner")
+    @JsonPropertyOrder(1)
+    public prop Owner string {
+        get -> _v_Owner
+        set {
+            _v_Owner = value
+            _hasOwner = true
+        }
+    }
+
+    private var _v_Repo string
+    internal var _hasRepo bool
+    @JsonPropertyName("repo")
+    @JsonPropertyOrder(2)
+    public prop Repo string {
+        get -> _v_Repo
+        set {
+            _v_Repo = value
+            _hasRepo = true
+        }
+    }
+
+    private var _v_Oid string
+    internal var _hasOid bool
+    @JsonPropertyName("oid")
+    @JsonPropertyOrder(3)
+    public prop Oid string {
+        get -> _v_Oid
+        set {
+            _v_Oid = value
+            _hasOid = true
+        }
+    }
+
+    private var _v_Message string
+    internal var _hasMessage bool
+    @JsonPropertyName("message")
+    @JsonPropertyOrder(4)
+    public prop Message string {
+        get -> _v_Message
+        set {
+            _v_Message = value
+            _hasMessage = true
+        }
+    }
+
+    private var _v_Url string
+    internal var _hasUrl bool
+    @JsonPropertyName("url")
+    @JsonPropertyOrder(5)
+    public prop Url string {
+        get -> _v_Url
+        set {
+            _v_Url = value
+            _hasUrl = true
+        }
+    }
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Type = "github_commit"
+        _hasType = true
+        _v_Owner = ""
+        _hasOwner = false
+        _v_Repo = ""
+        _hasRepo = false
+        _v_Oid = ""
+        _hasOid = false
+        _v_Message = ""
+        _hasMessage = false
+        _v_Url = ""
+        _hasUrl = false
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class SendAttachmentGithubReleaseData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    private var _v_Owner string
+    internal var _hasOwner bool
+    @JsonPropertyName("owner")
+    @JsonPropertyOrder(1)
+    public prop Owner string {
+        get -> _v_Owner
+        set {
+            _v_Owner = value
+            _hasOwner = true
+        }
+    }
+
+    private var _v_Repo string
+    internal var _hasRepo bool
+    @JsonPropertyName("repo")
+    @JsonPropertyOrder(2)
+    public prop Repo string {
+        get -> _v_Repo
+        set {
+            _v_Repo = value
+            _hasRepo = true
+        }
+    }
+
+    private var _v_Name string
+    internal var _hasName bool
+    @JsonPropertyName("name")
+    @JsonPropertyOrder(3)
+    public prop Name string {
+        get -> _v_Name
+        set {
+            _v_Name = value
+            _hasName = true
+        }
+    }
+
+    private var _v_TagName string
+    internal var _hasTagName bool
+    @JsonPropertyName("tagName")
+    @JsonPropertyOrder(4)
+    public prop TagName string {
+        get -> _v_TagName
+        set {
+            _v_TagName = value
+            _hasTagName = true
+        }
+    }
+
+    private var _v_Url string
+    internal var _hasUrl bool
+    @JsonPropertyName("url")
+    @JsonPropertyOrder(5)
+    public prop Url string {
+        get -> _v_Url
+        set {
+            _v_Url = value
+            _hasUrl = true
+        }
+    }
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Type = "github_release"
+        _hasType = true
+        _v_Owner = ""
+        _hasOwner = false
+        _v_Repo = ""
+        _hasRepo = false
+        _v_Name = ""
+        _hasName = false
+        _v_TagName = ""
+        _hasTagName = false
+        _v_Url = ""
+        _hasUrl = false
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class SendAttachmentGithubActionsJobData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    private var _v_Owner string
+    internal var _hasOwner bool
+    @JsonPropertyName("owner")
+    @JsonPropertyOrder(1)
+    public prop Owner string {
+        get -> _v_Owner
+        set {
+            _v_Owner = value
+            _hasOwner = true
+        }
+    }
+
+    private var _v_Repo string
+    internal var _hasRepo bool
+    @JsonPropertyName("repo")
+    @JsonPropertyOrder(2)
+    public prop Repo string {
+        get -> _v_Repo
+        set {
+            _v_Repo = value
+            _hasRepo = true
+        }
+    }
+
+    private var _v_JobName string
+    internal var _hasJobName bool
+    @JsonPropertyName("jobName")
+    @JsonPropertyOrder(3)
+    public prop JobName string {
+        get -> _v_JobName
+        set {
+            _v_JobName = value
+            _hasJobName = true
+        }
+    }
+
+    private var _v_WorkflowName string
+    internal var _hasWorkflowName bool
+    @JsonPropertyName("workflowName")
+    @JsonPropertyOrder(4)
+    public prop WorkflowName string {
+        get -> _v_WorkflowName
+        set {
+            _v_WorkflowName = value
+            _hasWorkflowName = true
+        }
+    }
+
+    @JsonPropertyName("conclusion")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Conclusion string?
+
+    private var _v_Url string
+    internal var _hasUrl bool
+    @JsonPropertyName("url")
+    @JsonPropertyOrder(6)
+    public prop Url string {
+        get -> _v_Url
+        set {
+            _v_Url = value
+            _hasUrl = true
+        }
+    }
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Type = "github_actions_job"
+        _hasType = true
+        _v_Owner = ""
+        _hasOwner = false
+        _v_Repo = ""
+        _hasRepo = false
+        _v_JobName = ""
+        _hasJobName = false
+        _v_WorkflowName = ""
+        _hasWorkflowName = false
+        Conclusion = nil
+        _v_Url = ""
+        _hasUrl = false
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class SendAttachmentGithubRepositoryData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    private var _v_Owner string
+    internal var _hasOwner bool
+    @JsonPropertyName("owner")
+    @JsonPropertyOrder(1)
+    public prop Owner string {
+        get -> _v_Owner
+        set {
+            _v_Owner = value
+            _hasOwner = true
+        }
+    }
+
+    private var _v_Repo string
+    internal var _hasRepo bool
+    @JsonPropertyName("repo")
+    @JsonPropertyOrder(2)
+    public prop Repo string {
+        get -> _v_Repo
+        set {
+            _v_Repo = value
+            _hasRepo = true
+        }
+    }
+
+    @JsonPropertyName("ref")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Ref string?
+
+    @JsonPropertyName("description")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Description string?
+
+    private var _v_Url string
+    internal var _hasUrl bool
+    @JsonPropertyName("url")
+    @JsonPropertyOrder(5)
+    public prop Url string {
+        get -> _v_Url
+        set {
+            _v_Url = value
+            _hasUrl = true
+        }
+    }
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Type = "github_repository"
+        _hasType = true
+        _v_Owner = ""
+        _hasOwner = false
+        _v_Repo = ""
+        _hasRepo = false
+        Ref = nil
+        Description = nil
+        _v_Url = ""
+        _hasUrl = false
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class SendAttachmentGithubFileDiffData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    @JsonPropertyName("base")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Base SendAttachmentGithubFileSide?
+
+    @JsonPropertyName("head")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Head SendAttachmentGithubFileSide?
+
+    private var _v_Url string
+    internal var _hasUrl bool
+    @JsonPropertyName("url")
+    @JsonPropertyOrder(3)
+    public prop Url string {
+        get -> _v_Url
+        set {
+            _v_Url = value
+            _hasUrl = true
+        }
+    }
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Type = "github_file_diff"
+        _hasType = true
+        Base = nil
+        Head = nil
+        _v_Url = ""
+        _hasUrl = false
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class SendAttachmentGithubTreeComparisonData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    private var _v_Base SendAttachmentGithubTreeSide?
+    internal var _hasBase bool
+    @JsonPropertyName("base")
+    @JsonPropertyOrder(1)
+    public prop Base SendAttachmentGithubTreeSide? {
+        get -> _v_Base
+        set {
+            _v_Base = value
+            _hasBase = true
+        }
+    }
+
+    private var _v_Head SendAttachmentGithubTreeSide?
+    internal var _hasHead bool
+    @JsonPropertyName("head")
+    @JsonPropertyOrder(2)
+    public prop Head SendAttachmentGithubTreeSide? {
+        get -> _v_Head
+        set {
+            _v_Head = value
+            _hasHead = true
+        }
+    }
+
+    private var _v_Url string
+    internal var _hasUrl bool
+    @JsonPropertyName("url")
+    @JsonPropertyOrder(3)
+    public prop Url string {
+        get -> _v_Url
+        set {
+            _v_Url = value
+            _hasUrl = true
+        }
+    }
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Type = "github_tree_comparison"
+        _hasType = true
+        _v_Base = nil
+        _hasBase = false
+        _v_Head = nil
+        _hasHead = false
+        _v_Url = ""
+        _hasUrl = false
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class SendAttachmentGithubFileSide {
+    private var _v_Owner string
+    internal var _hasOwner bool
+    @JsonPropertyName("owner")
+    @JsonPropertyOrder(0)
+    public prop Owner string {
+        get -> _v_Owner
+        set {
+            _v_Owner = value
+            _hasOwner = true
+        }
+    }
+
+    private var _v_Repo string
+    internal var _hasRepo bool
+    @JsonPropertyName("repo")
+    @JsonPropertyOrder(1)
+    public prop Repo string {
+        get -> _v_Repo
+        set {
+            _v_Repo = value
+            _hasRepo = true
+        }
+    }
+
+    private var _v_Path string
+    internal var _hasPath bool
+    @JsonPropertyName("path")
+    @JsonPropertyOrder(2)
+    public prop Path string {
+        get -> _v_Path
+        set {
+            _v_Path = value
+            _hasPath = true
+        }
+    }
+
+    private var _v_Ref string
+    internal var _hasRef bool
+    @JsonPropertyName("ref")
+    @JsonPropertyOrder(3)
+    public prop Ref string {
+        get -> _v_Ref
+        set {
+            _v_Ref = value
+            _hasRef = true
+        }
+    }
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Owner = ""
+        _hasOwner = false
+        _v_Repo = ""
+        _hasRepo = false
+        _v_Path = ""
+        _hasPath = false
+        _v_Ref = ""
+        _hasRef = false
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class SendAttachmentGithubTreeSide {
+    private var _v_Owner string
+    internal var _hasOwner bool
+    @JsonPropertyName("owner")
+    @JsonPropertyOrder(0)
+    public prop Owner string {
+        get -> _v_Owner
+        set {
+            _v_Owner = value
+            _hasOwner = true
+        }
+    }
+
+    private var _v_Repo string
+    internal var _hasRepo bool
+    @JsonPropertyName("repo")
+    @JsonPropertyOrder(1)
+    public prop Repo string {
+        get -> _v_Repo
+        set {
+            _v_Repo = value
+            _hasRepo = true
+        }
+    }
+
+    private var _v_Revision string
+    internal var _hasRevision bool
+    @JsonPropertyName("revision")
+    @JsonPropertyOrder(2)
+    public prop Revision string {
+        get -> _v_Revision
+        set {
+            _v_Revision = value
+            _hasRevision = true
+        }
+    }
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Owner = ""
+        _hasOwner = false
+        _v_Repo = ""
+        _hasRepo = false
+        _v_Revision = ""
+        _hasRevision = false
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class SendAttachmentGithubUrlData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    private var _v_Url string
+    internal var _hasUrl bool
+    @JsonPropertyName("url")
+    @JsonPropertyOrder(1)
+    public prop Url string {
+        get -> _v_Url
+        set {
+            _v_Url = value
+            _hasUrl = true
+        }
+    }
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Type = "github_url"
+        _hasType = true
+        _v_Url = ""
+        _hasUrl = false
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class SendAttachmentGithubFileData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    private var _v_Owner string
+    internal var _hasOwner bool
+    @JsonPropertyName("owner")
+    @JsonPropertyOrder(1)
+    public prop Owner string {
+        get -> _v_Owner
+        set {
+            _v_Owner = value
+            _hasOwner = true
+        }
+    }
+
+    private var _v_Repo string
+    internal var _hasRepo bool
+    @JsonPropertyName("repo")
+    @JsonPropertyOrder(2)
+    public prop Repo string {
+        get -> _v_Repo
+        set {
+            _v_Repo = value
+            _hasRepo = true
+        }
+    }
+
+    private var _v_Path string
+    internal var _hasPath bool
+    @JsonPropertyName("path")
+    @JsonPropertyOrder(3)
+    public prop Path string {
+        get -> _v_Path
+        set {
+            _v_Path = value
+            _hasPath = true
+        }
+    }
+
+    private var _v_Ref string
+    internal var _hasRef bool
+    @JsonPropertyName("ref")
+    @JsonPropertyOrder(4)
+    public prop Ref string {
+        get -> _v_Ref
+        set {
+            _v_Ref = value
+            _hasRef = true
+        }
+    }
+
+    private var _v_Url string
+    internal var _hasUrl bool
+    @JsonPropertyName("url")
+    @JsonPropertyOrder(5)
+    public prop Url string {
+        get -> _v_Url
+        set {
+            _v_Url = value
+            _hasUrl = true
+        }
+    }
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Type = "github_file"
+        _hasType = true
+        _v_Owner = ""
+        _hasOwner = false
+        _v_Repo = ""
+        _hasRepo = false
+        _v_Path = ""
+        _hasPath = false
+        _v_Ref = ""
+        _hasRef = false
+        _v_Url = ""
+        _hasUrl = false
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class SendAttachmentGithubSnippetData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    private var _v_Owner string
+    internal var _hasOwner bool
+    @JsonPropertyName("owner")
+    @JsonPropertyOrder(1)
+    public prop Owner string {
+        get -> _v_Owner
+        set {
+            _v_Owner = value
+            _hasOwner = true
+        }
+    }
+
+    private var _v_Repo string
+    internal var _hasRepo bool
+    @JsonPropertyName("repo")
+    @JsonPropertyOrder(2)
+    public prop Repo string {
+        get -> _v_Repo
+        set {
+            _v_Repo = value
+            _hasRepo = true
+        }
+    }
+
+    private var _v_Path string
+    internal var _hasPath bool
+    @JsonPropertyName("path")
+    @JsonPropertyOrder(3)
+    public prop Path string {
+        get -> _v_Path
+        set {
+            _v_Path = value
+            _hasPath = true
+        }
+    }
+
+    private var _v_Ref string
+    internal var _hasRef bool
+    @JsonPropertyName("ref")
+    @JsonPropertyOrder(4)
+    public prop Ref string {
+        get -> _v_Ref
+        set {
+            _v_Ref = value
+            _hasRef = true
+        }
+    }
+
+    private var _v_Url string
+    internal var _hasUrl bool
+    @JsonPropertyName("url")
+    @JsonPropertyOrder(5)
+    public prop Url string {
+        get -> _v_Url
+        set {
+            _v_Url = value
+            _hasUrl = true
+        }
+    }
+
+    private var _v_StartLine int64
+    internal var _hasStartLine bool
+    @JsonPropertyName("startLine")
+    @JsonPropertyOrder(6)
+    public prop StartLine int64 {
+        get -> _v_StartLine
+        set {
+            _v_StartLine = value
+            _hasStartLine = true
+        }
+    }
+
+    private var _v_EndLine int64
+    internal var _hasEndLine bool
+    @JsonPropertyName("endLine")
+    @JsonPropertyOrder(7)
+    public prop EndLine int64 {
+        get -> _v_EndLine
+        set {
+            _v_EndLine = value
+            _hasEndLine = true
+        }
+    }
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Type = "github_snippet"
+        _hasType = true
+        _v_Owner = ""
+        _hasOwner = false
+        _v_Repo = ""
+        _hasRepo = false
+        _v_Path = ""
+        _hasPath = false
+        _v_Ref = ""
+        _hasRef = false
+        _v_Url = ""
+        _hasUrl = false
+        _v_StartLine = default(int64)
+        _hasStartLine = false
+        _v_EndLine = default(int64)
+        _hasEndLine = false
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class SendAttachmentBlobData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    @JsonPropertyName("displayName")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop DisplayName string?
+
+    @JsonPropertyName("data")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Data string?
+
+    @JsonPropertyName("assetId")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop AssetId string?
+
+    private var _v_MimeType string
+    internal var _hasMimeType bool
+    @JsonPropertyName("mimeType")
+    @JsonPropertyOrder(4)
+    public prop MimeType string {
+        get -> _v_MimeType
+        set {
+            _v_MimeType = value
+            _hasMimeType = true
+        }
+    }
+
+    @JsonPropertyName("omittedReason")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop OmittedReason string?
+
+    @JsonPropertyName("byteLength")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ByteLength int64?
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Type = "blob"
+        _hasType = true
+        DisplayName = nil
+        Data = nil
+        AssetId = nil
+        _v_MimeType = ""
+        _hasMimeType = false
+        OmittedReason = nil
+        ByteLength = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class SendAttachmentExtensionContextData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    private var _v_ExtensionId string
+    internal var _hasExtensionId bool
+    @JsonPropertyName("extensionId")
+    @JsonPropertyOrder(1)
+    public prop ExtensionId string {
+        get -> _v_ExtensionId
+        set {
+            _v_ExtensionId = value
+            _hasExtensionId = true
+        }
+    }
+
+    @JsonPropertyName("canvasId")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop CanvasId string?
+
+    @JsonPropertyName("instanceId")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop InstanceId string?
+
+    private var _v_Title string
+    internal var _hasTitle bool
+    @JsonPropertyName("title")
+    @JsonPropertyOrder(4)
+    public prop Title string {
+        get -> _v_Title
+        set {
+            _v_Title = value
+            _hasTitle = true
+        }
+    }
+
+    private var _v_CapturedAt string
+    internal var _hasCapturedAt bool
+    @JsonPropertyName("capturedAt")
+    @JsonPropertyOrder(5)
+    public prop CapturedAt string {
+        get -> _v_CapturedAt
+        set {
+            _v_CapturedAt = value
+            _hasCapturedAt = true
+        }
+    }
+
+    @JsonPropertyName("omittedReason")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop OmittedReason string?
+
+    @JsonPropertyName("payload")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Payload JsonElement
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Type = "extension_context"
+        _hasType = true
+        _v_ExtensionId = ""
+        _hasExtensionId = false
+        CanvasId = nil
+        InstanceId = nil
+        _v_Title = ""
+        _hasTitle = false
+        _v_CapturedAt = ""
+        _hasCapturedAt = false
+        OmittedReason = nil
+        Payload = default(JsonElement)
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class SendAttachmentSessionReferenceData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    private var _v_SessionId string
+    internal var _hasSessionId bool
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(1)
+    public prop SessionId string {
+        get -> _v_SessionId
+        set {
+            _v_SessionId = value
+            _hasSessionId = true
+        }
+    }
+
+    @JsonPropertyName("label")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Label string?
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Type = "session_reference"
+        _hasType = true
+        _v_SessionId = ""
+        _hasSessionId = false
+        Label = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
 public partial class PendingMessagesModifiedData {
     public init() {
     }
@@ -3407,6 +5001,28 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(PermissionRecoveryAttempt))
 @JsonSerializable(typeof(PermissionRecoveryRunState))
 @JsonSerializable(typeof(ResponsesReasoning))
+@JsonSerializable(typeof(SendAttachment))
+@JsonSerializable(typeof(SendAttachmentBlobData))
+@JsonSerializable(typeof(SendAttachmentDirectoryData))
+@JsonSerializable(typeof(SendAttachmentExtensionContextData))
+@JsonSerializable(typeof(SendAttachmentFileData))
+@JsonSerializable(typeof(SendAttachmentFileDataLineRange))
+@JsonSerializable(typeof(SendAttachmentGithubActionsJobData))
+@JsonSerializable(typeof(SendAttachmentGithubCommitData))
+@JsonSerializable(typeof(SendAttachmentGithubFileData))
+@JsonSerializable(typeof(SendAttachmentGithubFileDiffData))
+@JsonSerializable(typeof(SendAttachmentGithubFileSide))
+@JsonSerializable(typeof(SendAttachmentGithubReferenceData))
+@JsonSerializable(typeof(SendAttachmentGithubReleaseData))
+@JsonSerializable(typeof(SendAttachmentGithubRepositoryData))
+@JsonSerializable(typeof(SendAttachmentGithubSnippetData))
+@JsonSerializable(typeof(SendAttachmentGithubTreeComparisonData))
+@JsonSerializable(typeof(SendAttachmentGithubTreeSide))
+@JsonSerializable(typeof(SendAttachmentGithubUrlData))
+@JsonSerializable(typeof(SendAttachmentSelectionData))
+@JsonSerializable(typeof(SendAttachmentSelectionDataSelection))
+@JsonSerializable(typeof(SendAttachmentSelectionPosition))
+@JsonSerializable(typeof(SendAttachmentSessionReferenceData))
 @JsonSerializable(typeof(SessionErrorData))
 @JsonSerializable(typeof(SessionErrorType))
 @JsonSerializable(typeof(SessionEvent))

@@ -4,11 +4,13 @@ import Galaxy.Base.Strings
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Providers
 import System
+import System.Buffers.Text
 import System.Collections.Generic
 import System.Collections.Immutable
 import System.IO
 import System.Text.Encodings.Web
 import System.Text.Json
+import System.Text.Json.Nodes
 import System.Text.RegularExpressions
 
 internal enum SendMode { Enqueue, Immediate, Interrupt }
@@ -78,14 +80,52 @@ internal shared class SendRequests {
             }
             for item in attachments.EnumerateArray() {
                 let kind = Text(item, "type")
-                if kind == nil || !MessageAttachment.IsKnownType(kind) {
+                if kind == nil || !SendAttachment.IsKnownType(kind) {
                     throw Invalid("attachments must have a supported type.")
                 }
                 try {
-                    let attachment = ContractWire.Read(item, SessionEventsJsonContext.Default.MessageAttachment)
+                    let attachment = ContractWire.Read(item, SessionEventsJsonContext.Default.SendAttachment)
+                    if attachment.ValidateRequiredAssigned("attachment", HashSet[object](ReferenceEqualityComparer.Instance)) != nil {
+                        throw Invalid("Invalid attachment fields.")
+                    }
                     switch attachment {
-                        case diff is MessageAttachmentGithubFileDiff { CheckComparisonSides(diff.Data.Base, diff.Data.Head) }
-                        case comparison is MessageAttachmentGithubTreeComparison { CheckComparisonSides(comparison.Data.Base, comparison.Data.Head) }
+                        case file is SendAttachmentFile {
+                            let path = file.Data.Path
+                            let lines = file.Data.LineRange
+                            if !AbsoluteAttachmentPath(path) || (lines != nil && (lines.Start < 1 || lines.End < lines.Start)) {
+                                throw Invalid("Invalid attachment fields.")
+                            }
+                        }
+                        case selection is SendAttachmentSelection {
+                            if let bounds = selection.Data.Selection {
+                                let start = bounds.Start!!
+                                let end = bounds.End!!
+                                if start.Line < 0 || start.Character < 0 || end.Line < 0 || end.Character < 0 {
+                                    throw Invalid("Invalid attachment fields.")
+                                }
+                            }
+                        }
+                        case _ is SendAttachmentGithubFileDiff {
+                            if Field(item, "base").ValueKind == JsonValueKind.Null ||
+                               Field(item, "head").ValueKind == JsonValueKind.Null {
+                                throw Invalid("Invalid attachment fields.")
+                            }
+                        }
+                        case blob is SendAttachmentBlob {
+                            if let data = blob.Data.Data {
+                                if !Base64.IsValid(data.AsSpan()) { throw Invalid("Invalid attachment fields.") }
+                            }
+                        }
+                        case _ is SendAttachmentExtensionContext {
+                            if !ContractValidation.IsDateTime(Field(item, "capturedAt")) {
+                                throw Invalid("Invalid attachment fields.")
+                            }
+                        }
+                        case _ is SendAttachmentSessionReference {
+                            if Field(item, "label").ValueKind == JsonValueKind.Null {
+                                throw Invalid("Invalid attachment fields.")
+                            }
+                        }
                     }
                 } catch (JsonException) {
                     throw Invalid("Invalid attachment fields.")
@@ -97,14 +137,36 @@ internal shared class SendRequests {
             Text(args, "requiredTool"), source)
     }
 
-    private func CheckComparisonSides(baseSide JsonElement, headSide JsonElement) {
-        // The codec preserves these opaque values; the schema still requires objects when they are present.
-        let baseKind = baseSide.ValueKind
-        let headKind = headSide.ValueKind
-        if (baseKind != JsonValueKind.Undefined && baseKind != JsonValueKind.Object) ||
-           (headKind != JsonValueKind.Undefined && headKind != JsonValueKind.Object) {
-            throw Invalid("Invalid attachment fields.")
+    private func AbsoluteAttachmentPath(path string) bool ->
+        Path.IsPathFullyQualified(path) || path.StartsWith("/", StringComparison.Ordinal) ||
+        (path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && (path[2] is '\\' or '/')) ||
+        (path.StartsWith("\\\\", StringComparison.Ordinal) && path.IndexOf('\\', 2) > 2)
+
+    internal func FreezeAttachmentLabels(request ValidatedSend, nameOf Func[string, string?]?) ValidatedSend {
+        let message = FreezeAttachmentLabels(request.Message, nameOf)
+        if object.ReferenceEquals(message, request.Message) { return request }
+        let args = JsonNode.Parse(request.ParamsJson.GetRawText())!!.AsObject()
+        args["attachments"] = JsonNode.Parse(message.Attachments!!.GetRawText())
+        return ValidatedSend(message, request.Options, JsonElement.Parse(args.ToJsonString()))
+    }
+
+    internal func FreezeAttachmentLabels(message SendMessageOptions, nameOf Func[string, string?]?) SendMessageOptions {
+        if let attachments = message.Attachments {
+            var updated JsonArray? = nil
+            for i in 0 ... attachments.GetArrayLength() {
+                let item = attachments[i]
+                if Text(item, "type") != "session_reference" || item.TryGetProperty("label", out _) { continue }
+                let id = Text(item, "sessionId")!!
+                let name = nameOf?.Invoke(id)
+                updated ??= JsonNode.Parse(attachments.GetRawText())!!.AsArray()
+                updated[i]!!.AsObject()["label"] = JsonValue.Create(if string.IsNullOrEmpty(name) { id } else { name })
+            }
+            if updated != nil {
+                return SendMessageOptions(message.Prompt, message.DisplayPrompt, JsonElement.Parse(updated.ToJsonString()),
+                    message.RequiredTool, message.Source)
+            }
         }
+        return message
     }
 
     private func ReadTurn(args JsonElement) SendTurnOptions {

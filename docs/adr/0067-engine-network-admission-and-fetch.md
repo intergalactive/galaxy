@@ -111,11 +111,15 @@ access on that object is mandatory before even reading its certificate count;
 failure to apply the policy terminates the handshake. Hostname, server
 certificate usage, roots and distrust are checked before the handshake may
 continue. The accepted path is then checked for revocation without network
-access, also using the handshake trust to retain available stapled evidence.
+access. Intermediates from the configured bundle are added to the handshake
+trust so that this check can still use available stapled evidence.
 
 The adapter still uses .NET for HTTP/1.1 framing, pooling and CONNECT. The
 macOS TLS layer runs over the already-admitted TCP or CONNECT stream; it has
-no dial or resolver of its own. Secure Transport supports TLS 1.2, the
+no dial or resolver of its own. For a response delimited by connection close,
+an EOF between TLS records ends the body; an EOF inside a record fails the
+read. A proxy certificate failure remains a TLS error rather than a retryable
+connection error. Secure Transport supports TLS 1.2, the
 default .NET macOS backend's upper limit at the time of this decision.
 Galaxy does not select .NET's opt-in Network.framework backend for these
 connections: it also reads the peer trust before the managed callback.

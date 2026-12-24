@@ -112,7 +112,7 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
         return await AppleFetchTls.OpenAsync(transport, tlsTarget.IdnHost, trust, linked.Token).ConfigureAwait(false)
     }
 
-    private sealed class AppleFetchHandler : DelegatingHandler {
+    internal sealed class AppleFetchHandler : DelegatingHandler {
         private let originTls bool
         private let targetKey HttpRequestOptionsKey[Uri]
         private let tunnel HttpMessageInvoker?
@@ -140,11 +140,14 @@ internal sealed class FetchDialer(admission NetworkAdmission, trust FetchTrustRo
             }
             try {
                 return await base.SendAsync(request, token).ConfigureAwait(false)
-            } catch (error HttpRequestException) when (error.InnerException is HttpRequestException &&
-                     (error.InnerException as HttpRequestException)!!.HttpRequestError == HttpRequestError.ProxyTunnelError) {
-                // ConnectCallback adds a connection error wrapper, which loses the proxy status.
-                let cause = (error.InnerException as HttpRequestException)!!
-                throw HttpRequestException(cause.HttpRequestError, cause.Message, cause, cause.StatusCode)
+            } catch (error HttpRequestException) {
+                // ConnectCallback adds a generic connection error wrapper around CONNECT failures.
+                let cause = error.InnerException as HttpRequestException
+                if cause != nil && (cause.HttpRequestError == HttpRequestError.ProxyTunnelError ||
+                                    cause.HttpRequestError == HttpRequestError.SecureConnectionError) {
+                    throw HttpRequestException(cause.HttpRequestError, cause.Message, cause, cause.StatusCode)
+                }
+                rethrow
             }
         }
 

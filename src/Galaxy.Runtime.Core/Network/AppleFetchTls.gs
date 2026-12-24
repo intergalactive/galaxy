@@ -13,6 +13,7 @@ import System.Threading.Tasks
 internal sealed class AppleFetchTls : Stream {
     private const WouldBlock int32 = -9803
     private const ClosedGraceful int32 = -9805
+    private const ClosedAbort int32 = -9806
     private const ClosedNoNotify int32 = -9816
     private const PeerAuthCompleted int32 = -9841
     private const BreakOnServerAuth int32 = 0
@@ -22,6 +23,7 @@ internal sealed class AppleFetchTls : Stream {
     private let gate object = Object()
     private let transport Stream
     private let input []uint8 = [16384]uint8
+    private let records AppleTlsRecordBoundary = AppleTlsRecordBoundary()
     private let output MemoryStream = MemoryStream()
     private var start int32
     private var end int32
@@ -73,6 +75,7 @@ internal sealed class AppleFetchTls : Stream {
         // When the callback returns WouldBlock it has consumed all buffered input.
         let count = await transport.ReadAsync(input.AsMemory(), token).ConfigureAwait(false)
         lock gate {
+            records.Append(input.AsSpan(0, count))
             start = 0
             end = count
             eof = count == 0
@@ -111,14 +114,19 @@ internal sealed class AppleFetchTls : Stream {
             cancellationToken.ThrowIfCancellationRequested()
             let status = Step(Operation.Read, bytes, out let processed, out let outgoing)
             // Renegotiation is disabled. Normal application reads never send records.
-            if status != 0 && status != WouldBlock && status != ClosedGraceful && status != ClosedNoNotify {
+            // Secure Transport can translate callback EOF to different statuses depending on the read phase.
+            let transportClosed = eof && (status == ClosedAbort || status == ClosedNoNotify)
+            if transportClosed && !records.AtBoundary {
+                throw IOException("The macOS TLS transport ended in a partial record.")
+            }
+            if !transportClosed && status != 0 && status != WouldBlock && status != ClosedGraceful {
                 throw IOException("macOS TLS read failed (${status}).")
             }
             if processed != 0 {
                 bytes.AsMemory(0, int32(processed)).CopyTo(buffer)
                 return int32(processed)
             }
-            if status == ClosedGraceful || status == ClosedNoNotify || (status == 0 && outgoing.Length == 0) { return 0 }
+            if transportClosed || status == ClosedGraceful || (status == 0 && outgoing.Length == 0) { return 0 }
             if outgoing.Length != 0 { throw IOException("Unexpected macOS TLS control record.") }
             await ReceiveAsync(cancellationToken).ConfigureAwait(false)
         }
@@ -197,12 +205,15 @@ internal sealed class AppleFetchTls : Stream {
                     let count = int32(Math.Min(requested, int64(tls.end - tls.start)))
                     if count != 0 { Marshal.Copy(tls.input, tls.start, destination, count) }
                     tls.start += count
-                    let result = if int64(count) == requested { 0 } else if tls.eof { ClosedNoNotify } else { WouldBlock }
+                    let result = if int64(count) == requested { 0 }
+                        else if !tls.eof { WouldBlock }
+                        else if tls.records.AtBoundary { ClosedNoNotify }
+                        else { ClosedAbort }
                     Marshal.WriteIntPtr(length, nint(count))
                     return result
                 } catch (Exception) {
                     Marshal.WriteIntPtr(length, IntPtr.Zero)
-                    return -9806
+                    return ClosedAbort
                 }
             }
 
@@ -216,7 +227,7 @@ internal sealed class AppleFetchTls : Stream {
                     return 0
                 } catch (Exception) {
                     Marshal.WriteIntPtr(length, IntPtr.Zero)
-                    return -9806
+                    return ClosedAbort
                 }
             }
         }
@@ -264,5 +275,29 @@ internal sealed class AppleFetchTls : Stream {
         private func SSLWrite(context nint, data []uint8, length nuint, out processed nuint) int32;
         @DllImport("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
         private func CFRelease(handle nint);
+    }
+}
+
+internal sealed class AppleTlsRecordBoundary {
+    private var headerBytes int32
+    private var remaining int32
+
+    internal prop AtBoundary bool -> headerBytes == 0 && remaining == 0
+
+    internal func Append(bytes ReadOnlySpan[uint8]) {
+        var offset = 0
+        while offset < bytes.Length {
+            if remaining != 0 && headerBytes == 0 {
+                let count = Math.Min(remaining, bytes.Length - offset)
+                remaining -= count
+                offset += count
+            } else {
+                // The final two bytes of the five-byte header encode the payload length.
+                if headerBytes == 3 { remaining = int32(bytes[offset]) << 8 }
+                if headerBytes == 4 { remaining |= int32(bytes[offset]) }
+                headerBytes = (headerBytes + 1) % 5
+                offset++
+            }
+        }
     }
 }

@@ -4,6 +4,7 @@
     <OutputType>Library</OutputType>
     <AssemblyName>Galaxy.Runtime</AssemblyName>
     <RootNamespace>Galaxy.Runtime</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

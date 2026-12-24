@@ -152,12 +152,12 @@ internal sealed class LiveSession : IDisposable {
 
     internal init(key RegistryKey, session SessionScope, lifecycle SessionLifecyclePin,
                   startedAt DateTimeOffset, metadata SessionRouteMetadata, publisher RecordedEventPublisher,
-                  cwd string?, providerModel string?, creatingClientName string?) {
+                  cwd string?, creatingClientName string?) {
         Scope = session
         this.lifecycle = lifecycle
         let engine = session.Engine
         let logging = engine.Process.Logging
-        Model = SessionModelState(session.Providers, providerModel)
+        Model = SessionModelState(session.Providers, session.ModelSelection.Model)
         Conversation = SessionEventCore(key, StateLock, engine.Clock, () -> engine.Routes.IsCurrent(key), publisher,
             queueWarning: queued -> logging.Write(RuntimeLogLevel.Warn, "Galaxy.Runtime.Core.Events",
                 "Recorded event subscriber backlog: $queued.", clock: engine.Clock),

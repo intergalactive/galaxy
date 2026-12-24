@@ -10,6 +10,13 @@ internal sealed class SettingsResolution(user SettingsSnapshot, machine JsonElem
                                         normalizeFlags Func[JsonElement, JsonElement]) {
     private let baseline SettingsSnapshot = ReadPolicy(machine, "machine")
 
+    internal prop NamedModel string? {
+        get {
+            guard let model = user.Get("model") else { return nil }
+            return if model.ValueKind == JsonValueKind.String { PersistenceJson.DecodeString(model) } else { nil }
+        }
+    }
+
     internal func Resolve(repository RepositorySettings? = nil, options JsonElement? = nil,
                           clientManaged JsonElement? = nil, enforceManagedModelDefaults bool = false) SettingsSnapshot {
         let client = ReadPolicy(clientManaged, "client")

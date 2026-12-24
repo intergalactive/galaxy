@@ -89,7 +89,8 @@ async func Main(args []string) Task[int32] {
             await child.WaitForExitAsync()
             if FixtureNative.LinuxSignal(17, 1) == -1 { return 3 }
         } else if groupSignal {
-            if FixtureNative.LinuxSetSid() != Environment.ProcessId { return 3 }
+            if FixtureNative.LinuxGetProcessGroup() != Environment.ProcessId &&
+                FixtureNative.LinuxSetSid() != Environment.ProcessId { return 3 }
             File.WriteAllText(Path.Combine(Path.GetDirectoryName(helper)!!, "host-group"), Environment.ProcessId.ToString())
         } else if UnixSpawnNative.Close(descriptor) != 0 { return 3 }
         using let image = ExecutableImage.Open(helper)
@@ -326,6 +327,8 @@ internal shared class FixtureNative {
     internal func LinuxSignal(number int32, disposition nint) nint;
     @DllImport("libc", EntryPoint: "kill", SetLastError: true)
     internal func LinuxKill(pid int32, signal int32) int32;
+    @DllImport("libc", EntryPoint: "getpgrp")
+    internal func LinuxGetProcessGroup() int32;
     @DllImport("kernel32.dll", EntryPoint: "GetHandleInformation")
     internal func GetHandleInformation(handle nint, out flags uint32) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "setsid")

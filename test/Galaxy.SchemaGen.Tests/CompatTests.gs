@@ -93,6 +93,25 @@ public class CompatTests {
     @Theory
     @InlineData(false)
     @InlineData(true)
+    public func HistoricalObjectAlternativeCannotNarrowAnOptionalLegacyField(requirePath bool) {
+        using let pair = CompatFixturePair()
+        let legacy = "{\"type\":\"object\",\"required\":[\"type\"],\"properties\":{\"type\":{\"const\":\"example\"},\"path\":{\"type\":\"string\"}}}"
+        let current = legacy.Replace("[\"type\"]", "[\"type\",\"path\"]")
+        let required = if requirePath { "[\"type\",\"path\"]" } else { "[\"type\"]" }
+        let wrapper = "{\"type\":\"object\",\"required\":$required,\"additionalProperties\":true," +
+            "\"properties\":{\"type\":{\"const\":\"example\"},\"path\":{\"type\":\"string\"}}," +
+            "\"anyOf\":[{\"$$ref\":\"#/definitions/Current\"},$legacy]}"
+        let before = "{\"definitions\":{\"Current\":$current},\"events\":{\"example\":$legacy}}"
+        let after = "{\"definitions\":{\"Current\":$current},\"events\":{\"example\":$wrapper}}"
+        pair.Change("session-events.schema.json", before, after)
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.Equal(requirePath, report.HasBlocking)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
     public func DualWriteReplacementCannotBeRequiredForHistoricalEvents(required bool) {
         using let pair = CompatFixturePair()
         let before = "{\"type\":\"object\",\"required\":[\"text\"],\"properties\":{\"text\":{\"type\":\"string\"}}}"

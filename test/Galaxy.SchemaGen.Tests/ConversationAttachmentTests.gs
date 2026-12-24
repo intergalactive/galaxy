@@ -8,7 +8,7 @@ public class ConversationAttachmentTests {
     @Theory
     @InlineData("file", "\"path\":\"/log.txt\",\"lineRange\":{\"start\":1,\"end\":2,\"extra\":true},\"taggedFilesEntry\":\"* log.txt (1 line)\"")
     @InlineData("directory", "\"path\":\"docs\",\"taggedFilesEntry\":\"* docs (2 items)\"")
-    @InlineData("selection", "\"filePath\":\"log.txt\",\"displayName\":\"Log\",\"selection\":{\"start\":{\"line\":0,\"character\":1},\"end\":{\"line\":1,\"character\":2}}")
+    @InlineData("selection", "\"filePath\":\"log.txt\",\"displayName\":\"Log\",\"startLine\":\"client metadata\",\"selection\":{\"start\":{\"line\":0,\"character\":1},\"end\":{\"line\":1,\"character\":2}}")
     @InlineData("github_reference", "\"number\":42,\"referenceType\":\"issue\",\"title\":\"Title\",\"state\":\"open\",\"url\":\"https://example.test\"")
     @InlineData("github_commit", "\"owner\":\"team\",\"repo\":\"repo\",\"oid\":\"abc\",\"message\":\"Change\",\"url\":\"https://example.test\"")
     @InlineData("github_release", "\"owner\":\"team\",\"repo\":\"repo\",\"name\":\"Release\",\"tagName\":\"v1\",\"url\":\"https://example.test\"")
@@ -20,7 +20,7 @@ public class ConversationAttachmentTests {
     @InlineData("github_file", "\"owner\":\"team\",\"repo\":\"repo\",\"path\":\"README.md\",\"ref\":\"main\",\"url\":\"https://example.test\"")
     @InlineData("github_snippet", "\"owner\":\"team\",\"repo\":\"repo\",\"path\":\"README.md\",\"ref\":\"main\",\"startLine\":1,\"endLine\":3,\"url\":\"https://example.test\"")
     @InlineData("blob", "\"assetId\":\"example\",\"mimeType\":\"application/pdf\",\"byteLength\":20")
-    @InlineData("extension_context", "\"extensionId\":\"ext\",\"title\":\"Extension\",\"capturedAt\":\"2026-12-23T12:00:00Z\",\"payload\":{\"value\":true}")
+    @InlineData("extension_context", "\"extensionId\":\"ext\",\"title\":\"Extension\",\"capturedAt\":\"2026-12-23T12:00:00Z\",\"omittedReason\":[\"client metadata\"],\"payload\":{\"value\":true}")
     @InlineData("session_reference", "\"sessionId\":\"session\",\"label\":\"Earlier conversation\"")
     public func EveryAttachmentRoundTripsThroughGeneratedDto(tag string, members string) {
         let json = "{\"type\":\"$tag\",$members,\"extra\":[1,null]}"
@@ -29,6 +29,9 @@ public class ConversationAttachmentTests {
         Assert.Equal(tag, attachment.Type)
         let output = JsonSerializer.SerializeToElement(attachment, context.SendAttachment)
         Assert.True(JsonElement.DeepEquals(JsonElement.Parse(json), output))
+        let recorded = JsonSerializer.Deserialize("{\"content\":\"prompt\",\"attachments\":[" + json + "]}", context.UserMessageData)!!
+        let encoded = UserMessageEventBuilder("prompt").WithAttachments(recorded.Attachments).BuildRawData()
+        Assert.True(JsonElement.DeepEquals(output, encoded.GetProperty("attachments")[0]))
     }
 
     @Fact
@@ -43,7 +46,6 @@ public class ConversationAttachmentTests {
     @Theory
     @InlineData("{\"type\":\"unknown\"}")
     @InlineData("{\"type\":\"file\",\"taggedFilesEntry\":\"* a\",\"assetId\":\"asset\"}")
-    @InlineData("{\"type\":\"directory\",\"taggedFilesEntry\":\"* a\",\"assetId\":\"asset\"}")
     public func GeneratedDtoRejectsUnsupportedAttachment(raw string) {
         let context = SessionEventsJsonContext.Default
         let _ = Assert.Throws[JsonException](() -> JsonSerializer.Deserialize(raw, context.MessageAttachment))
@@ -55,8 +57,6 @@ public class ConversationAttachmentTests {
     public func GeneratedDtoCannotWriteBothFrozenLineAndAsset() {
         let context = SessionEventsJsonContext.Default
         let file MessageAttachment = MessageAttachmentFile(MessageAttachmentFileData{Path: "/a", TaggedFilesEntry: "* a", AssetId: "asset"})
-        let directory MessageAttachment = MessageAttachmentDirectory(MessageAttachmentDirectoryData{TaggedFilesEntry: "* a", AssetId: "asset"})
         let _ = Assert.Throws[JsonException](() -> JsonSerializer.Serialize(file, context.MessageAttachment))
-        let _ = Assert.Throws[JsonException](() -> JsonSerializer.Serialize(directory, context.MessageAttachment))
     }
 }

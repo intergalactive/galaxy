@@ -1787,11 +1787,6 @@ public partial class MessageAttachmentDirectoryDataBuilder {
         return this
     }
 
-    public func WithAssetId(value string?) MessageAttachmentDirectoryDataBuilder {
-        data.AssetId = value
-        return this
-    }
-
     public func Build() MessageAttachmentDirectoryData {
         if !hasType {
             throw InvalidOperationException("Missing required field '" + "type" + "' on '" + "MessageAttachmentDirectoryData" + "'.")
@@ -1843,11 +1838,6 @@ public partial class MessageAttachmentExtensionContextDataBuilder {
 
     public func WithCapturedAt(value string?) MessageAttachmentExtensionContextDataBuilder {
         data.CapturedAt = value
-        return this
-    }
-
-    public func WithOmittedReason(value string?) MessageAttachmentExtensionContextDataBuilder {
-        data.OmittedReason = value
         return this
     }
 
@@ -2464,23 +2454,8 @@ public partial class MessageAttachmentSelectionDataBuilder {
         return this
     }
 
-    public func WithPath(value string?) MessageAttachmentSelectionDataBuilder {
-        data.Path = value
-        return this
-    }
-
     public func WithText(value string?) MessageAttachmentSelectionDataBuilder {
         data.Text = value
-        return this
-    }
-
-    public func WithStartLine(value int64?) MessageAttachmentSelectionDataBuilder {
-        data.StartLine = value
-        return this
-    }
-
-    public func WithEndLine(value int64?) MessageAttachmentSelectionDataBuilder {
-        data.EndLine = value
         return this
     }
 
@@ -3173,11 +3148,6 @@ public partial class SendAttachmentExtensionContextDataBuilder {
         ArgumentNullException.ThrowIfNull(value)
         data.CapturedAt = value
         hasCapturedAt = true
-        return this
-    }
-
-    public func WithOmittedReason(value string?) SendAttachmentExtensionContextDataBuilder {
-        data.OmittedReason = value
         return this
     }
 

@@ -508,7 +508,8 @@ internal shared class GenerationProfile {
         let values = Field(node, "enum")
         let extensible = Field(node, "x-extensible-enum")
         let nullablePrimitive = type.ValueKind == JsonValueKind.Array
-        let nullableRef = Field(node, "anyOf").ValueKind != JsonValueKind.Undefined
+        let objectAlternatives = path.StartsWith("session-events.schema.json#", StringComparison.Ordinal) && IsOpenObjectAlternatives(node)
+        let nullableRef = Field(node, "anyOf").ValueKind != JsonValueKind.Undefined && !objectAlternatives
         let choice = Field(node, "oneOf").ValueKind != JsonValueKind.Undefined
         let composed = Field(node, "allOf").ValueKind != JsonValueKind.Undefined
         let refValue = Field(node, "$$ref").ValueKind != JsonValueKind.Undefined
@@ -604,7 +605,10 @@ internal shared class GenerationProfile {
                     }
                 }
                 case "anyOf" {
-                    if NullableReferenceArm(value) == nil {
+                    if objectAlternatives {
+                        Walk(value[0], "$here/0", false, sites, errors, arm: true)
+                        Walk(value[1], "$here/1", false, sites, errors, arm: true)
+                    } else if NullableReferenceArm(value) == nil {
                         Error(errors, here, "expected one reference and one null arm")
                     } else {
                         Walk(value[0], "$here/0", false, sites, errors, arm: true)
@@ -731,7 +735,7 @@ internal shared class GenerationProfile {
                                required HashSet[string], literals Dictionary[string, string?], seen HashSet[JsonElement],
                                eventVariant bool = false) bool {
         if !seen.Add(node) || IsRawJson(node) || Field(node, "oneOf").ValueKind != JsonValueKind.Undefined ||
-           Field(node, "anyOf").ValueKind != JsonValueKind.Undefined {
+           (Field(node, "anyOf").ValueKind != JsonValueKind.Undefined && !IsOpenObjectAlternatives(node)) {
             return false
         }
         let parts = Field(node, "allOf")
@@ -965,6 +969,15 @@ func RequiredConditionalProperty(branch JsonElement) Tuple[string, JsonElement]?
 func RefArm(node JsonElement) bool ->
     node.ValueKind == JsonValueKind.Object && node.GetPropertyCount() == 1 &&
     Field(node, "$$ref").ValueKind == JsonValueKind.String
+
+// Persisted objects may accept a current definition or an inline historical shape.
+// Only the common fields outside the alternatives are projected into their DTO.
+func IsOpenObjectAlternatives(node JsonElement) bool {
+    let branches = Field(node, "anyOf")
+    return Text(node, "type") == "object" && Field(node, "additionalProperties").ValueKind == JsonValueKind.True &&
+        branches.ValueKind == JsonValueKind.Array && branches.GetArrayLength() == 2 &&
+        RefArm(branches[0]) && Text(branches[1], "type") == "object"
+}
 
 func NullArm(node JsonElement) bool ->
     node.ValueKind == JsonValueKind.Object && node.GetPropertyCount() == 1 && Text(node, "type") == "null"

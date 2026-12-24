@@ -484,7 +484,7 @@ public class MessageAttachmentConverter : JsonConverter[MessageAttachment] {
         if string.IsNullOrEmpty(tag) { throw JsonException("Missing Type discriminator.") }
         return switch tag {
             case "blob": MessageAttachmentBlob(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentBlobData))
-            case "directory": if raw.TryGetProperty("taggedFilesEntry", out _) && raw.TryGetProperty("assetId", out _) { throw JsonException("Mutually exclusive members.") } else { MessageAttachmentDirectory(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentDirectoryData)) }
+            case "directory": MessageAttachmentDirectory(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentDirectoryData))
             case "extension_context": MessageAttachmentExtensionContext(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentExtensionContextData))
             case "file": if raw.TryGetProperty("taggedFilesEntry", out _) && raw.TryGetProperty("assetId", out _) { throw JsonException("Mutually exclusive members.") } else { MessageAttachmentFile(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentFileData)) }
             case "github_actions_job": MessageAttachmentGithubActionsJob(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubActionsJobData))
@@ -505,7 +505,7 @@ public class MessageAttachmentConverter : JsonConverter[MessageAttachment] {
     public override func Write(writer Utf8JsonWriter, value MessageAttachment, options JsonSerializerOptions) {
         switch value {
             case item is MessageAttachmentBlob { ContractWire.WriteFlatUnion(writer, "blob", item.Data, SessionEventsJsonContext.Default.MessageAttachmentBlobData, "type") }
-            case item is MessageAttachmentDirectory { ContractWire.WriteFlatUnion(writer, "directory", item.Data, SessionEventsJsonContext.Default.MessageAttachmentDirectoryData, "type", []string{"taggedFilesEntry", "assetId"}) }
+            case item is MessageAttachmentDirectory { ContractWire.WriteFlatUnion(writer, "directory", item.Data, SessionEventsJsonContext.Default.MessageAttachmentDirectoryData, "type") }
             case item is MessageAttachmentExtensionContext { ContractWire.WriteFlatUnion(writer, "extension_context", item.Data, SessionEventsJsonContext.Default.MessageAttachmentExtensionContextData, "type") }
             case item is MessageAttachmentFile { ContractWire.WriteFlatUnion(writer, "file", item.Data, SessionEventsJsonContext.Default.MessageAttachmentFileData, "type", []string{"taggedFilesEntry", "assetId"}) }
             case item is MessageAttachmentGithubActionsJob { ContractWire.WriteFlatUnion(writer, "github_actions_job", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubActionsJobData, "type") }
@@ -572,6 +572,9 @@ public partial class MessageAttachmentFileData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ByteLength int64?
 
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
     public init() {
         _v_Type = "file"
         _hasType = true
@@ -582,6 +585,7 @@ public partial class MessageAttachmentFileData {
         MimeType = nil
         OmittedReason = nil
         ByteLength = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }
 }
 
@@ -608,17 +612,15 @@ public partial class MessageAttachmentDirectoryData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop TaggedFilesEntry string?
 
-    @JsonPropertyName("assetId")
-    @JsonPropertyOrder(3)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop AssetId string?
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
 
     public init() {
         _v_Type = "directory"
         _hasType = true
         Path = nil
         TaggedFilesEntry = nil
-        AssetId = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }
 }
 
@@ -635,33 +637,19 @@ public partial class MessageAttachmentSelectionData {
         }
     }
 
-    @JsonPropertyName("path")
-    @JsonPropertyOrder(1)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop Path string?
-
     @JsonPropertyName("text")
-    @JsonPropertyOrder(2)
+    @JsonPropertyOrder(1)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Text string?
 
-    @JsonPropertyName("startLine")
-    @JsonPropertyOrder(3)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop StartLine int64?
-
-    @JsonPropertyName("endLine")
-    @JsonPropertyOrder(4)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop EndLine int64?
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
 
     public init() {
         _v_Type = "selection"
         _hasType = true
-        Path = nil
         Text = nil
-        StartLine = nil
-        EndLine = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }
 }
 
@@ -703,6 +691,9 @@ public partial class MessageAttachmentGithubReferenceData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Number int64?
 
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
     public init() {
         _v_Type = "github_reference"
         _hasType = true
@@ -711,6 +702,7 @@ public partial class MessageAttachmentGithubReferenceData {
         State = nil
         Url = nil
         Number = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }
 }
 
@@ -752,6 +744,9 @@ public partial class MessageAttachmentGithubCommitData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Url string?
 
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
     public init() {
         _v_Type = "github_commit"
         _hasType = true
@@ -760,6 +755,7 @@ public partial class MessageAttachmentGithubCommitData {
         Oid = nil
         Message = nil
         Url = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }
 }
 
@@ -801,6 +797,9 @@ public partial class MessageAttachmentGithubReleaseData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Url string?
 
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
     public init() {
         _v_Type = "github_release"
         _hasType = true
@@ -809,6 +808,7 @@ public partial class MessageAttachmentGithubReleaseData {
         Name = nil
         TagName = nil
         Url = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }
 }
 
@@ -855,6 +855,9 @@ public partial class MessageAttachmentGithubActionsJobData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Url string?
 
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
     public init() {
         _v_Type = "github_actions_job"
         _hasType = true
@@ -864,6 +867,7 @@ public partial class MessageAttachmentGithubActionsJobData {
         WorkflowName = nil
         Conclusion = nil
         Url = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }
 }
 
@@ -905,6 +909,9 @@ public partial class MessageAttachmentGithubRepositoryData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Url string?
 
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
     public init() {
         _v_Type = "github_repository"
         _hasType = true
@@ -913,6 +920,7 @@ public partial class MessageAttachmentGithubRepositoryData {
         Ref = nil
         Description = nil
         Url = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }
 }
 
@@ -944,12 +952,16 @@ public partial class MessageAttachmentGithubFileDiffData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Url string?
 
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
     public init() {
         _v_Type = "github_file_diff"
         _hasType = true
         Base = default(JsonElement)
         Head = default(JsonElement)
         Url = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }
 }
 
@@ -981,12 +993,16 @@ public partial class MessageAttachmentGithubTreeComparisonData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Url string?
 
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
     public init() {
         _v_Type = "github_tree_comparison"
         _hasType = true
         Base = default(JsonElement)
         Head = default(JsonElement)
         Url = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }
 }
 
@@ -1008,10 +1024,14 @@ public partial class MessageAttachmentGithubUrlData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Url string?
 
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
     public init() {
         _v_Type = "github_url"
         _hasType = true
         Url = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }
 }
 
@@ -1053,6 +1073,9 @@ public partial class MessageAttachmentGithubFileData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Url string?
 
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
     public init() {
         _v_Type = "github_file"
         _hasType = true
@@ -1061,6 +1084,7 @@ public partial class MessageAttachmentGithubFileData {
         Path = nil
         Ref = nil
         Url = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }
 }
 
@@ -1112,6 +1136,9 @@ public partial class MessageAttachmentGithubSnippetData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop EndLine int64?
 
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
     public init() {
         _v_Type = "github_snippet"
         _hasType = true
@@ -1122,6 +1149,7 @@ public partial class MessageAttachmentGithubSnippetData {
         Url = nil
         StartLine = nil
         EndLine = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }
 }
 
@@ -1168,6 +1196,9 @@ public partial class MessageAttachmentBlobData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ByteLength int64?
 
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
     public init() {
         _v_Type = "blob"
         _hasType = true
@@ -1177,6 +1208,7 @@ public partial class MessageAttachmentBlobData {
         MimeType = nil
         OmittedReason = nil
         ByteLength = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }
 }
 
@@ -1218,15 +1250,13 @@ public partial class MessageAttachmentExtensionContextData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop CapturedAt string?
 
-    @JsonPropertyName("omittedReason")
-    @JsonPropertyOrder(6)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop OmittedReason string?
-
     @JsonPropertyName("payload")
-    @JsonPropertyOrder(7)
+    @JsonPropertyOrder(6)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop Payload JsonElement
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
 
     public init() {
         _v_Type = "extension_context"
@@ -1236,8 +1266,8 @@ public partial class MessageAttachmentExtensionContextData {
         InstanceId = nil
         Title = nil
         CapturedAt = nil
-        OmittedReason = nil
         Payload = default(JsonElement)
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }
 }
 
@@ -1264,11 +1294,15 @@ public partial class MessageAttachmentSessionReferenceData {
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Label string?
 
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
     public init() {
         _v_Type = "session_reference"
         _hasType = true
         SessionId = nil
         Label = nil
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }
 }
 
@@ -2793,13 +2827,8 @@ public partial class SendAttachmentExtensionContextData {
         }
     }
 
-    @JsonPropertyName("omittedReason")
-    @JsonPropertyOrder(6)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop OmittedReason string?
-
     @JsonPropertyName("payload")
-    @JsonPropertyOrder(7)
+    @JsonPropertyOrder(6)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop Payload JsonElement
 
@@ -2817,7 +2846,6 @@ public partial class SendAttachmentExtensionContextData {
         _hasTitle = false
         _v_CapturedAt = ""
         _hasCapturedAt = false
-        OmittedReason = nil
         Payload = default(JsonElement)
         AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }

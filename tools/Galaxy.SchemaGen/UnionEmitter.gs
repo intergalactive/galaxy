@@ -28,7 +28,9 @@ internal partial class WireEmitter {
         let closedType = Text(schema, "x-discriminator") == "type"
         let key = if closedType { "type" } else { "kind" }
         for arm in alternatives.EnumerateArray() {
-            let branch = ObjectShape(references, arm, anchor, opaqueRaw: true)
+            let (resolved, _) = FollowSchema(references, arm, anchor)
+            let branch = ObjectShape(references, arm, anchor,
+                unconditionalOnly: IsOpenObjectAlternatives(resolved), opaqueRaw: true)
             let tag = WireLiteral(branch.Fields[key], branch.Anchors.GetValueOrDefault(key)).Value
             if tag == nil || !cases.TryAdd(tag, arm) {
                 throw InvalidDataException("A discriminator outside the schema authoring profile reached code generation.")

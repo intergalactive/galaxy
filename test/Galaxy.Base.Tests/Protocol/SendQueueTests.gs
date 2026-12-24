@@ -89,12 +89,18 @@ public class SendQueueTests {
     @InlineData("{\"type\":\"file\",\"path\":\"relative.txt\"}", false)
     @InlineData("{\"type\":\"file\",\"path\":\"C:\\\\log.txt\",\"lineRange\":{\"start\":0,\"end\":1}}", false)
     @InlineData("{\"type\":\"file\",\"path\":\"/log.txt\",\"lineRange\":{\"end\":2}}", false)
+    @InlineData("{\"type\":\"file\",\"path\":\"/log.txt\",\"lineRange\":null}", false)
+    @InlineData("{\"type\":\"file\",\"path\":\"/log.txt\"}", true)
     @InlineData("{\"type\":\"file\",\"path\":\"/log.txt\",\"lineRange\":{\"start\":1,\"end\":2},\"extra\":42}", true)
     @InlineData("{\"type\":\"selection\",\"filePath\":\"a\",\"displayName\":\"A\",\"selection\":{\"start\":{\"line\":0},\"end\":{\"line\":0,\"character\":1}}}", false)
+    @InlineData("{\"type\":\"selection\",\"filePath\":\"a\",\"displayName\":\"A\",\"selection\":null}", false)
+    @InlineData("{\"type\":\"selection\",\"filePath\":\"a\",\"displayName\":\"A\"}", true)
+    @InlineData("{\"type\":\"selection\",\"filePath\":\"a\",\"displayName\":\"A\",\"startLine\":\"client metadata\"}", true)
     @InlineData("{\"type\":\"selection\",\"filePath\":\"a\",\"displayName\":\"A\",\"selection\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}}}", true)
     @InlineData("{\"type\":\"blob\",\"mimeType\":\"text/plain\",\"data\":\"!\"}", false)
     @InlineData("{\"type\":\"blob\",\"mimeType\":\"text/plain\",\"data\":\"YQ==\"}", true)
     @InlineData("{\"type\":\"extension_context\",\"extensionId\":\"ext\",\"title\":\"Example\",\"capturedAt\":\"not-a-date\"}", false)
+    @InlineData("{\"type\":\"extension_context\",\"extensionId\":\"ext\",\"title\":\"Example\",\"capturedAt\":\"2026-12-23T12:00:00Z\",\"omittedReason\":{\"opaque\":true}}", true)
     @InlineData("{\"type\":\"session_reference\",\"sessionId\":\"earlier\",\"label\":42}", false)
     public func AttachmentAdmissionValidatesNestedPayloadsAndPreservesExtras(attachment string, valid bool) {
         let fields = "\"attachments\":[$attachment]"

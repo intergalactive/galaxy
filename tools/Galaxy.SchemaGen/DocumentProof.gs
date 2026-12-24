@@ -123,12 +123,16 @@ internal class DocumentProof {
             return
         }
         let changes = ChangedKeys(before, after).Where(key -> !SchemaDiffEngine.IsAnnotation(key) &&
+            !(persisted && key == "additionalProperties" &&
+                (Field(before, key).ValueKind is JsonValueKind.Undefined or JsonValueKind.True) &&
+                (Field(after, key).ValueKind is JsonValueKind.Undefined or JsonValueKind.True)) &&
             !(eventDeclaration && (key is "visibility" or "stability")) &&
             (rootGroups == nil || (!rootGroups.Contains(key) && !(persisted && key == "events") &&
                 !(key is "definitions" or "$$defs")))).ToArray()
         if changes.Length == 0 {
             return
         }
+        if persisted && ProvesHistoricalObjectAlternative(before, after) { return }
         if changes.Contains("x-stability", StringComparer.Ordinal) {
             let marker = Field(after, "x-stability")
             if marker.ValueKind != JsonValueKind.Undefined && !(Text(after, "x-stability") is "stable" or "experimental") {
@@ -189,6 +193,20 @@ internal class DocumentProof {
                 RejectEdit("unproven-change", here, wholeNodeExperimental, before, after)
             }
         }
+    }
+
+    private func ProvesHistoricalObjectAlternative(before JsonElement, after JsonElement) bool {
+        if !IsOpenObjectAlternatives(after) || Text(before, "type") != "object" || !Same(before, Field(after, "anyOf")[1]) ||
+           before.EnumerateObject().Any(entry -> baseUses.HasReferenceInto(entry.Value)) ||
+           !after.EnumerateObject().All(entry -> (entry.Name is "type" or "properties" or "required" or "additionalProperties" or "anyOf") ||
+               SchemaDiffEngine.IsAnnotation(entry.Name) || Same(Field(before, entry.Name), entry.Value)) {
+            return false
+        }
+        let properties = Field(after, "properties")
+        let required = StringSet(Field(after, "required"))
+        let originalRequired = StringSet(Field(before, "required"))
+        return IsMap(properties) && properties.EnumerateObject().All(entry -> Same(Field(Field(before, "properties"), entry.Name), entry.Value)) &&
+            required != nil && originalRequired?.IsSupersetOf(required) == true
     }
 
     private func ProvesComposedAdditions(before JsonElement, after JsonElement) bool {

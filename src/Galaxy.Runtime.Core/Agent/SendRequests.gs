@@ -83,6 +83,10 @@ internal shared class SendRequests {
                 if kind == nil || !SendAttachment.IsKnownType(kind) {
                     throw Invalid("attachments must have a supported type.")
                 }
+                if (kind == "file" && Field(item, "lineRange").ValueKind == JsonValueKind.Null) ||
+                   (kind == "selection" && Field(item, "selection").ValueKind == JsonValueKind.Null) {
+                    throw Invalid("Invalid attachment fields.")
+                }
                 try {
                     let attachment = ContractWire.Read(item, SessionEventsJsonContext.Default.SendAttachment)
                     if attachment.ValidateRequiredAssigned("attachment", HashSet[object](ReferenceEqualityComparer.Instance)) != nil {

@@ -138,6 +138,7 @@
   ],
   "05a-U025": [
     "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.AbortClearsBothLanesAndWriterFaultDoesNotSplitTheIdleTail",
+    "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.AdmissionDuringLateAbortRunsAfterStopClears",
     "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.ClearingParkedQueueRunsAbortAftermathBeforeIdle",
     "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.FailedAbortAftermathStillSettlesEmptyEpoch",
     "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.FailedIdleStagingLeavesEpochAvailableForRetry",

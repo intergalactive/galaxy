@@ -548,10 +548,61 @@ public class QueueDrainerTests {
         Assert.False(fixture.Drainer.IsProcessing)
     }
 
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public async func AdmissionDuringLateAbortRunsAfterStopClears(clearsInAftermath bool) Task {
+        let flushing = Gate()
+        let flushed = Gate()
+        let aftermathStarted = Gate()
+        let aftermathRelease = Gate()
+        let abortRequested = Gate()
+        let abortCleared = Gate()
+        let lateRun = TaskCompletionSource[int64](TaskCreationOptions.RunContinuationsAsynchronously)
+        await using let fixture = Fixture(flush: (token CancellationToken) -> {
+            let _ = flushing.TrySetResult()
+            return flushed.Task.WaitAsync(token)
+        })
+        using let feed = fixture.Events.SubscribeBroadcast()
+        let first = await fixture.Queue.EnqueueResumePendingAsync()
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver((work FifoWork, _ CancellationToken) -> {
+            if work.Item.Order != first.Order { lateRun.SetResult(work.Item.Order) }
+            return Task.FromResult[DrainStep](DrainStep.Continue())
+        }))
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(
+            PendingStop: () -> if abortRequested.Task.IsCompleted && !abortCleared.Task.IsCompleted {
+                DrainStop.Abort
+            } else { DrainStop.None },
+            AbortAftermath: async (token CancellationToken) -> {
+                aftermathStarted.SetResult()
+                await aftermathRelease.Task.WaitAsync(token)
+                if clearsInAftermath { abortCleared.SetResult() }
+            }))
+        let draining = fixture.Drainer.TryDrainAsync()
+        await flushing.Task.WaitAsync(timeout)
+        abortRequested.SetResult()
+        flushed.SetResult()
+        await aftermathStarted.Task.WaitAsync(timeout)
+        let late = await fixture.Queue.EnqueueResumePendingAsync()
+        aftermathRelease.SetResult()
+        Assert.True(await draining.WaitAsync(timeout))
+        if !clearsInAftermath {
+            Assert.False(lateRun.Task.IsCompleted)
+            abortCleared.SetResult()
+            // An idle check cannot pop the item; it must replay the remembered admission.
+            fixture.Queue.WakeDrainer.Value.Invoke(QueueWake.IdleCheck, 0L)
+        }
+        Assert.Equal(late.Order, await lateRun.Task.WaitAsync(timeout))
+        let records = await UntilSettledAsync(feed)
+        Assert.True(records[records.Count - 1].Snapshot().Data.GetProperty("aborted").GetBoolean())
+        Assert.Empty(fixture.Faults)
+    }
+
     @Fact
     public async func FailedAbortAftermathStillSettlesEmptyEpoch() Task {
         await using let fixture = Fixture()
         using let feed = fixture.Events.SubscribeBroadcast()
+        using let background = fixture.Drainer.BeginBackgroundWork(BackgroundWorkSource.Host)
         let _ = await fixture.Queue.EnqueueResumePendingAsync()
         let fault = InvalidOperationException("abort aftermath failed")
         var pending = DrainStop.None
@@ -569,10 +620,15 @@ public class QueueDrainerTests {
         })
         Assert.Same(fault, error)
         Assert.Same(fault, Assert.Single(fixture.Faults))
+        Assert.Equal(SessionProcessingState.IdleDeferred, fixture.Drainer.State)
+        await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
+        background.Dispose()
         let records = await UntilSettledAsync(feed)
+        await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
         Assert.True(records[records.Count - 2].Snapshot().Data.GetProperty("aborted").GetBoolean())
         Assert.True(records[records.Count - 1].Snapshot().Data.GetProperty("aborted").GetBoolean())
         Assert.Equal(1, attempts)
+        Assert.Same(fault, Assert.Single(fixture.Faults))
         Assert.False(fixture.Drainer.IsProcessing)
     }
 

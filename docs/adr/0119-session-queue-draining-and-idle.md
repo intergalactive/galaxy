@@ -67,3 +67,9 @@ queue and background-work checks. Retry a failed idle coordination once
 without repeating an already recorded foreground idle or a policy hook
 already attempted. If the retry fails, keep the epoch open for a later wake
 rather than claiming idle without a recorded event pair.
+
+Replay remembered admissions according to the stop state at reservation
+release, not the stop that triggered retirement. If a stop remains pending,
+keep the admission wake for the next resume without scheduling a retry loop.
+Record the aftermath attempt before invoking the hook and keep that record
+until the worker observes that the abort is no longer pending.

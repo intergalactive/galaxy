@@ -225,7 +225,11 @@ internal class DocumentProof {
 
     private func ProvesVersionedEventArray(before JsonElement, after EventArrayVersion, prior EventArrayVersion?) bool {
         if prior != nil && (prior.Member != after.Member || prior.ArrayName != after.ArrayName ||
-                            !Same(prior.VersionSchema, after.VersionSchema)) { return false }
+                            !Same(prior.MarkerSchema, after.MarkerSchema)) { return false }
+        // Adding an explicit current branch does not constrain records without the writer's marker.
+        if prior != nil && prior.CurrentArray.ValueKind != JsonValueKind.Undefined &&
+           !SameEffectiveSchema(Field(prior.CurrentArray, "items"), Field(after.CurrentArray, "items"),
+                                HashSet[(JsonElement, JsonElement)]()) { return false }
         let legacy = prior?.LegacyArray ?? Field(Field(before, "properties"), after.ArrayName)
         return SameEffectiveSchema(Field(legacy, "items"), Field(after.LegacyArray, "items"), HashSet[(JsonElement, JsonElement)]())
     }

@@ -205,6 +205,19 @@ public class SendQueueTests {
     }
 
     @Fact
+    public func AdmissionPreservesOpaqueTokensWhenMarkingAndAddingLabels() {
+        let directory = "{\"type\":\"directory\", \"path\":\"dir\", \"opaque\":\"\\ud800\"}"
+        let reference = "{\"type\":\"session_reference\",\"sessionId\":\"named\",\"opaque\":{\"text\":\"\\ud800\", \"number\":1e+2}}"
+        let request = Single("\"attachments\":[$directory,$reference]")
+        let admitted = SendRequests.AdmitAttachments(request, _ -> "Original name")
+        Assert.Equal(1, admitted.ParamsJson.GetProperty("__galaxyAttachmentShapes").GetInt32())
+        let attachments = admitted.ParamsJson.GetProperty("attachments")
+        Assert.Equal(directory, attachments[0].GetRawText())
+        Assert.Equal(JsonElement.Parse(reference).GetProperty("opaque").GetRawText(), attachments[1].GetProperty("opaque").GetRawText())
+        Assert.Equal("Original name", attachments[1].GetProperty("label").GetString())
+    }
+
+    @Fact
     public func CallerCannotProvideReservedAttachmentMetadata() {
         let error = Assert.Throws[StructuredRequestException](() -> {
             let _ = Single("\"__galaxyAttachmentShapes\":1,\"attachments\":[{\"type\":\"directory\",\"path\":\"dir\"}]")

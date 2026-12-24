@@ -231,8 +231,11 @@ internal class EventCatalog {
             CheckFields(references, tag, data, fields, path, errors)
         }
         if tag == "user.message" {
+            let version = VersionedEventArray(node)
             for name in data.Fields.Keys {
-                if name.StartsWith("__galaxy", StringComparison.Ordinal) {
+                if name.StartsWith("__galaxy", StringComparison.Ordinal) &&
+                   !(name == "__galaxyAttachmentShapes" && version?.Member == name &&
+                     Text(Field(Field(node, "properties"), name), "type") == "integer" && !data.Required.Contains(name)) {
                     errors.Add("SG032 $path/properties/data/properties/$name: private user.message member.")
                 }
             }

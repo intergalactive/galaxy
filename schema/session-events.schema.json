@@ -44,7 +44,10 @@
       "then": {
         "type": "object",
         "required": ["__galaxyAttachmentShapes"],
-        "properties": {"__galaxyAttachmentShapes": {"type": "integer", "minimum": 1, "maximum": 1}}
+        "properties": {
+          "__galaxyAttachmentShapes": {"type": "integer", "minimum": 1, "maximum": 1},
+          "attachments": {"type": "array", "items": {"$ref": "#/definitions/CurrentMessageAttachment"}}
+        }
       },
       "else": {
         "type": "object",
@@ -72,7 +75,8 @@
         "isAutopilotContinuation": {"type": "boolean"},
         "hasSubmittedTask": {"type": "boolean"},
         "responsesReasoning": {"$ref": "#/definitions/MessageResponsesReasoning"},
-        "codeContext": {"$ref": "#/definitions/MessageCodeContext", "x-stability": "experimental"}
+        "codeContext": {"$ref": "#/definitions/MessageCodeContext", "x-stability": "experimental"},
+        "__galaxyAttachmentShapes": {"type": "integer", "description": "Writer-owned version selector for durable attachments."}
       }
     },
     "system.message": {
@@ -280,6 +284,29 @@
     },
     "PublicMessageAttachment": {
       "$ref": "#/definitions/MessageAttachment"
+    },
+    "CurrentMessageAttachment": {
+      "visibility": "internal",
+      "type": "object",
+      "x-discriminator": "type",
+      "oneOf": [
+        {"$ref": "#/definitions/MessageAttachmentFileData"},
+        {"$ref": "#/definitions/SendAttachmentDirectoryData"},
+        {"$ref": "#/definitions/SendAttachmentSelectionData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubReferenceData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubCommitData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubReleaseData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubActionsJobData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubRepositoryData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubFileDiffData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubTreeComparisonData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubUrlData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubFileData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubSnippetData"},
+        {"$ref": "#/definitions/MessageAttachmentBlobData"},
+        {"$ref": "#/definitions/SendAttachmentExtensionContextData"},
+        {"$ref": "#/definitions/MessageAttachmentSessionReferenceData"}
+      ]
     },
     "LegacyMessageAttachment": {
       "type": "object",

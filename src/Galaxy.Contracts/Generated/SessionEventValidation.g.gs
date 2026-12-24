@@ -471,6 +471,9 @@ public shared class SessionEventRecordValidator {
             if value.TryGetProperty("codeContext", out let opt_17) && opt_17.ValueKind != JsonValueKind.Null {
                 if let err = ValidateNode_45(opt_17, path + "." + "codeContext") { return err }
             }
+            if value.TryGetProperty("__galaxyAttachmentShapes", out let opt_18) && opt_18.ValueKind != JsonValueKind.Null {
+                if !(ContractValidation.IsInt64(opt_18)) { return "Expected integer at '" + path + "." + "__galaxyAttachmentShapes" + "'." }
+            }
         }
         return nil
     }
@@ -535,6 +538,9 @@ public shared class SessionEventRecordValidator {
             }
             if value.TryGetProperty("codeContext", out let opt_17) && opt_17.ValueKind != JsonValueKind.Null {
                 if let err = ValidateNode_45(opt_17, path + "." + "codeContext") { return err }
+            }
+            if value.TryGetProperty("__galaxyAttachmentShapes", out let opt_18) && opt_18.ValueKind != JsonValueKind.Null {
+                if !(ContractValidation.IsInt64(opt_18)) { return "Expected integer at '" + path + "." + "__galaxyAttachmentShapes" + "'." }
             }
         }
         return nil
@@ -756,23 +762,14 @@ public shared class SessionEventRecordValidator {
                 return "Missing required field '" + path + "." + "__galaxyAttachmentShapes" + "'."
             }
             if let err = ValidateNode_62(req_0, path + "." + "__galaxyAttachmentShapes") { return err }
-        }
-        return nil
-    }
-
-    private func ValidateNode_37(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.Array) { return "Expected array at '" + path + "'." }
-        if value.ValueKind == JsonValueKind.Array {
-            var index = 0
-            for item in value.EnumerateArray() {
-                if let err = ValidateNode_63(item, path + "[" + index.ToString(CultureInfo.InvariantCulture) + "]") { return err }
-                index++
+            if value.TryGetProperty("attachments", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
+                if let err = ValidateNode_63(opt_1, path + "." + "attachments") { return err }
             }
         }
         return nil
     }
 
-    private func ValidateNode_38(value JsonElement, path string) string? {
+    private func ValidateNode_37(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Array) { return "Expected array at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Array {
             var index = 0
@@ -784,7 +781,7 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_39(value JsonElement, path string) string? {
+    private func ValidateNode_38(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Array) { return "Expected array at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Array {
             var index = 0
@@ -796,7 +793,7 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_40(value JsonElement, path string) string? {
+    private func ValidateNode_39(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Array) { return "Expected array at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Array {
             var index = 0
@@ -808,12 +805,24 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_41(value JsonElement, path string) string? {
+    private func ValidateNode_40(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Array) { return "Expected array at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Array {
             var index = 0
             for item in value.EnumerateArray() {
                 if let err = ValidateNode_67(item, path + "[" + index.ToString(CultureInfo.InvariantCulture) + "]") { return err }
+                index++
+            }
+        }
+        return nil
+    }
+
+    private func ValidateNode_41(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.Array) { return "Expected array at '" + path + "'." }
+        if value.ValueKind == JsonValueKind.Array {
+            var index = 0
+            for item in value.EnumerateArray() {
+                if let err = ValidateNode_68(item, path + "[" + index.ToString(CultureInfo.InvariantCulture) + "]") { return err }
                 index++
             }
         }
@@ -833,12 +842,12 @@ public shared class SessionEventRecordValidator {
     }
 
     private func ValidateNode_44(value JsonElement, path string) string? {
-        if let err = ValidateNode_68(value, path) { return err }
+        if let err = ValidateNode_69(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_45(value JsonElement, path string) string? {
-        if let err = ValidateNode_69(value, path) { return err }
+        if let err = ValidateNode_70(value, path) { return err }
         return nil
     }
 
@@ -847,7 +856,7 @@ public shared class SessionEventRecordValidator {
         if value.ValueKind == JsonValueKind.Array {
             var index = 0
             for item in value.EnumerateArray() {
-                if let err = ValidateNode_70(item, path + "[" + index.ToString(CultureInfo.InvariantCulture) + "]") { return err }
+                if let err = ValidateNode_71(item, path + "[" + index.ToString(CultureInfo.InvariantCulture) + "]") { return err }
                 index++
             }
         }
@@ -865,7 +874,7 @@ public shared class SessionEventRecordValidator {
     }
 
     private func ValidateNode_48(value JsonElement, path string) string? {
-        if let err = ValidateNode_71(value, path) { return err }
+        if let err = ValidateNode_72(value, path) { return err }
         return nil
     }
 
@@ -880,7 +889,7 @@ public shared class SessionEventRecordValidator {
             if !value.TryGetProperty("errorType", out let req_0) {
                 return "Missing required field '" + path + "." + "errorType" + "'."
             }
-            if let err = ValidateNode_72(req_0, path + "." + "errorType") { return err }
+            if let err = ValidateNode_73(req_0, path + "." + "errorType") { return err }
             if !value.TryGetProperty("message", out let req_1) {
                 return "Missing required field '" + path + "." + "message" + "'."
             }
@@ -898,7 +907,7 @@ public shared class SessionEventRecordValidator {
                 if !(opt_5.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "providerErrorParam" + "'." }
             }
             if value.TryGetProperty("remediation", out let opt_6) && opt_6.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_73(opt_6, path + "." + "remediation") { return err }
+                if let err = ValidateNode_74(opt_6, path + "." + "remediation") { return err }
             }
             if value.TryGetProperty("stack", out let opt_7) && opt_7.ValueKind != JsonValueKind.Null {
                 if !(opt_7.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "stack" + "'." }
@@ -941,7 +950,7 @@ public shared class SessionEventRecordValidator {
                 if !(ContractValidation.IsBoolean(opt_0)) { return "Expected boolean at '" + path + "." + "aborted" + "'." }
             }
             if value.TryGetProperty("mode", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_74(opt_1, path + "." + "mode") { return err }
+                if let err = ValidateNode_75(opt_1, path + "." + "mode") { return err }
             }
         }
         return nil
@@ -953,7 +962,7 @@ public shared class SessionEventRecordValidator {
             if !value.TryGetProperty("infoType", out let req_0) {
                 return "Missing required field '" + path + "." + "infoType" + "'."
             }
-            if let err = ValidateNode_75(req_0, path + "." + "infoType") { return err }
+            if let err = ValidateNode_76(req_0, path + "." + "infoType") { return err }
             if !value.TryGetProperty("message", out let req_1) {
                 return "Missing required field '" + path + "." + "message" + "'."
             }
@@ -968,14 +977,14 @@ public shared class SessionEventRecordValidator {
                 if !(opt_4.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "tip" + "'." }
             }
             if value.TryGetProperty("responsesReasoning", out let opt_5) && opt_5.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_76(opt_5, path + "." + "responsesReasoning") { return err }
+                if let err = ValidateNode_77(opt_5, path + "." + "responsesReasoning") { return err }
             }
         }
         return nil
     }
 
     private func ValidateNode_54(value JsonElement, path string) string? {
-        if let err = ValidateNode_77(value, path) { return err }
+        if let err = ValidateNode_78(value, path) { return err }
         return nil
     }
 
@@ -1038,16 +1047,16 @@ public shared class SessionEventRecordValidator {
                 if !(ContractValidation.IsBoolean(opt_9)) { return "Expected boolean at '" + path + "." + "reasoningEffortManaged" + "'." }
             }
             if value.TryGetProperty("reasoningSummary", out let opt_10) && opt_10.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_78(opt_10, path + "." + "reasoningSummary") { return err }
+                if let err = ValidateNode_79(opt_10, path + "." + "reasoningSummary") { return err }
             }
             if value.TryGetProperty("verbosity", out let opt_11) && opt_11.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_79(opt_11, path + "." + "verbosity") { return err }
+                if let err = ValidateNode_80(opt_11, path + "." + "verbosity") { return err }
             }
             if value.TryGetProperty("contextTierManaged", out let opt_12) && opt_12.ValueKind != JsonValueKind.Null {
                 if !(ContractValidation.IsBoolean(opt_12)) { return "Expected boolean at '" + path + "." + "contextTierManaged" + "'." }
             }
             if value.TryGetProperty("context", out let opt_13) && opt_13.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_80(opt_13, path + "." + "context") { return err }
+                if let err = ValidateNode_81(opt_13, path + "." + "context") { return err }
             }
             if value.TryGetProperty("alreadyInUse", out let opt_14) && opt_14.ValueKind != JsonValueKind.Null {
                 if !(ContractValidation.IsBoolean(opt_14)) { return "Expected boolean at '" + path + "." + "alreadyInUse" + "'." }
@@ -1066,7 +1075,7 @@ public shared class SessionEventRecordValidator {
                 if !(ContractValidation.IsBoolean(opt_0)) { return "Expected boolean at '" + path + "." + "aborted" + "'." }
             }
             if value.TryGetProperty("mode", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_81(opt_1, path + "." + "mode") { return err }
+                if let err = ValidateNode_82(opt_1, path + "." + "mode") { return err }
             }
             if value.TryGetProperty("cut", out let opt_2) && opt_2.ValueKind != JsonValueKind.Null {
                 if !(ContractValidation.IsBoolean(opt_2)) { return "Expected boolean at '" + path + "." + "cut" + "'." }
@@ -1081,7 +1090,7 @@ public shared class SessionEventRecordValidator {
             if !value.TryGetProperty("shutdownType", out let req_0) {
                 return "Missing required field '" + path + "." + "shutdownType" + "'."
             }
-            if let err = ValidateNode_82(req_0, path + "." + "shutdownType") { return err }
+            if let err = ValidateNode_83(req_0, path + "." + "shutdownType") { return err }
             if !value.TryGetProperty("totalApiDurationMs", out let req_1) {
                 return "Missing required field '" + path + "." + "totalApiDurationMs" + "'."
             }
@@ -1093,11 +1102,11 @@ public shared class SessionEventRecordValidator {
             if !value.TryGetProperty("codeChanges", out let req_3) {
                 return "Missing required field '" + path + "." + "codeChanges" + "'."
             }
-            if let err = ValidateNode_83(req_3, path + "." + "codeChanges") { return err }
+            if let err = ValidateNode_84(req_3, path + "." + "codeChanges") { return err }
             if !value.TryGetProperty("modelMetrics", out let req_4) {
                 return "Missing required field '" + path + "." + "modelMetrics" + "'."
             }
-            if let err = ValidateNode_84(req_4, path + "." + "modelMetrics") { return err }
+            if let err = ValidateNode_85(req_4, path + "." + "modelMetrics") { return err }
             if value.TryGetProperty("runtimeInstanceId", out let opt_5) && opt_5.ValueKind != JsonValueKind.Null {
                 if !(opt_5.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "runtimeInstanceId" + "'." }
             }
@@ -1105,7 +1114,7 @@ public shared class SessionEventRecordValidator {
                 if !(opt_6.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "errorReason" + "'." }
             }
             if value.TryGetProperty("agentMetrics", out let opt_7) && opt_7.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_85(opt_7, path + "." + "agentMetrics") { return err }
+                if let err = ValidateNode_86(opt_7, path + "." + "agentMetrics") { return err }
             }
             if value.TryGetProperty("currentModel", out let opt_8) && opt_8.ValueKind != JsonValueKind.Null {
                 if !(opt_8.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "currentModel" + "'." }
@@ -1126,16 +1135,16 @@ public shared class SessionEventRecordValidator {
                 if !(ContractValidation.IsInt64(opt_13)) { return "Expected integer at '" + path + "." + "eventsFileSizeBytes" + "'." }
             }
             if value.TryGetProperty("accountingSnapshot", out let opt_14) && opt_14.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_86(opt_14, path + "." + "accountingSnapshot") { return err }
+                if let err = ValidateNode_87(opt_14, path + "." + "accountingSnapshot") { return err }
             }
             if value.TryGetProperty("providerModelMetrics", out let opt_15) && opt_15.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_87(opt_15, path + "." + "providerModelMetrics") { return err }
+                if let err = ValidateNode_88(opt_15, path + "." + "providerModelMetrics") { return err }
             }
             if value.TryGetProperty("usageAccountingWatermarks", out let opt_16) && opt_16.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_88(opt_16, path + "." + "usageAccountingWatermarks") { return err }
+                if let err = ValidateNode_89(opt_16, path + "." + "usageAccountingWatermarks") { return err }
             }
             if value.TryGetProperty("toolUsageRequestIds", out let opt_17) && opt_17.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_89(opt_17, path + "." + "toolUsageRequestIds") { return err }
+                if let err = ValidateNode_90(opt_17, path + "." + "toolUsageRequestIds") { return err }
             }
         }
         return nil
@@ -1181,16 +1190,16 @@ public shared class SessionEventRecordValidator {
                 if !(ContractValidation.IsBoolean(opt_9)) { return "Expected boolean at '" + path + "." + "reasoningEffortManaged" + "'." }
             }
             if value.TryGetProperty("reasoningSummary", out let opt_10) && opt_10.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_90(opt_10, path + "." + "reasoningSummary") { return err }
+                if let err = ValidateNode_91(opt_10, path + "." + "reasoningSummary") { return err }
             }
             if value.TryGetProperty("verbosity", out let opt_11) && opt_11.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_91(opt_11, path + "." + "verbosity") { return err }
+                if let err = ValidateNode_92(opt_11, path + "." + "verbosity") { return err }
             }
             if value.TryGetProperty("contextTierManaged", out let opt_12) && opt_12.ValueKind != JsonValueKind.Null {
                 if !(ContractValidation.IsBoolean(opt_12)) { return "Expected boolean at '" + path + "." + "contextTierManaged" + "'." }
             }
             if value.TryGetProperty("context", out let opt_13) && opt_13.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_92(opt_13, path + "." + "context") { return err }
+                if let err = ValidateNode_93(opt_13, path + "." + "context") { return err }
             }
             if value.TryGetProperty("alreadyInUse", out let opt_14) && opt_14.ValueKind != JsonValueKind.Null {
                 if !(ContractValidation.IsBoolean(opt_14)) { return "Expected boolean at '" + path + "." + "alreadyInUse" + "'." }
@@ -1211,7 +1220,7 @@ public shared class SessionEventRecordValidator {
             if !value.TryGetProperty("warningType", out let req_0) {
                 return "Missing required field '" + path + "." + "warningType" + "'."
             }
-            if let err = ValidateNode_93(req_0, path + "." + "warningType") { return err }
+            if let err = ValidateNode_94(req_0, path + "." + "warningType") { return err }
             if !value.TryGetProperty("message", out let req_1) {
                 return "Missing required field '" + path + "." + "message" + "'."
             }
@@ -1223,7 +1232,7 @@ public shared class SessionEventRecordValidator {
                 if !(opt_3.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "url" + "'." }
             }
             if value.TryGetProperty("remediation", out let opt_4) && opt_4.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_94(opt_4, path + "." + "remediation") { return err }
+                if let err = ValidateNode_95(opt_4, path + "." + "remediation") { return err }
             }
         }
         return nil
@@ -1241,22 +1250,29 @@ public shared class SessionEventRecordValidator {
 
     private func ValidateNode_62(value JsonElement, path string) string? {
         if !(ContractValidation.IsInt64(value)) { return "Expected integer at '" + path + "'." }
-        if !JsonElement.DeepEquals(value, ExactNumber_0) { return "Unexpected numeric value at '" + path + "'." }
+        if value.ValueKind == JsonValueKind.Number && !JsonElement.DeepEquals(value, ExactNumber_0) { return "Unexpected numeric value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_63(value JsonElement, path string) string? {
-        if let err = ValidateNode_95(value, path) { return err }
+        if !(value.ValueKind == JsonValueKind.Array) { return "Expected array at '" + path + "'." }
+        if value.ValueKind == JsonValueKind.Array {
+            var index = 0
+            for item in value.EnumerateArray() {
+                if let err = ValidateNode_96(item, path + "[" + index.ToString(CultureInfo.InvariantCulture) + "]") { return err }
+                index++
+            }
+        }
         return nil
     }
 
     private func ValidateNode_64(value JsonElement, path string) string? {
-        if let err = ValidateNode_96(value, path) { return err }
+        if let err = ValidateNode_97(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_65(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if let err = ValidateNode_98(value, path) { return err }
         return nil
     }
 
@@ -1271,6 +1287,11 @@ public shared class SessionEventRecordValidator {
     }
 
     private func ValidateNode_68(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        return nil
+    }
+
+    private func ValidateNode_69(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("model", out let req_0) {
@@ -1289,7 +1310,7 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_69(value JsonElement, path string) string? {
+    private func ValidateNode_70(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if value.TryGetProperty("indexKey", out let opt_0) && opt_0.ValueKind != JsonValueKind.Null {
@@ -1311,12 +1332,12 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_70(value JsonElement, path string) string? {
-        if let err = ValidateNode_95(value, path) { return err }
+    private func ValidateNode_71(value JsonElement, path string) string? {
+        if let err = ValidateNode_97(value, path) { return err }
         return nil
     }
 
-    private func ValidateNode_71(value JsonElement, path string) string? {
+    private func ValidateNode_72(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object && value.TryGetProperty("type", out let discriminator) &&
            discriminator.ValueKind == JsonValueKind.String && discriminator.ValueEquals("custom") &&
@@ -1348,39 +1369,39 @@ public shared class SessionEventRecordValidator {
                 if !(opt_6.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "mcpToolName" + "'." }
             }
             if value.TryGetProperty("type", out let opt_7) && opt_7.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_97(opt_7, path + "." + "type") { return err }
+                if let err = ValidateNode_99(opt_7, path + "." + "type") { return err }
             }
         }
         return nil
     }
 
-    private func ValidateNode_72(value JsonElement, path string) string? {
-        if let err = ValidateNode_98(value, path) { return err }
-        return nil
-    }
-
     private func ValidateNode_73(value JsonElement, path string) string? {
-        if let err = ValidateNode_99(value, path) { return err }
+        if let err = ValidateNode_100(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_74(value JsonElement, path string) string? {
+        if let err = ValidateNode_101(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_75(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
         if !((ContractValidation.ReadString(value) == "interactive") || (ContractValidation.ReadString(value) == "plan") || (ContractValidation.ReadString(value) == "autopilot")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
-    private func ValidateNode_75(value JsonElement, path string) string? {
-        if let err = ValidateNode_100(value, path) { return err }
-        return nil
-    }
-
     private func ValidateNode_76(value JsonElement, path string) string? {
-        if let err = ValidateNode_101(value, path) { return err }
+        if let err = ValidateNode_102(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_77(value JsonElement, path string) string? {
+        if let err = ValidateNode_103(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_78(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("attemptId", out let req_0) {
@@ -1402,11 +1423,11 @@ public shared class SessionEventRecordValidator {
             if !value.TryGetProperty("relation", out let req_4) {
                 return "Missing required field '" + path + "." + "relation" + "'."
             }
-            if let err = ValidateNode_102(req_4, path + "." + "relation") { return err }
+            if let err = ValidateNode_104(req_4, path + "." + "relation") { return err }
             if !value.TryGetProperty("disposition", out let req_5) {
                 return "Missing required field '" + path + "." + "disposition" + "'."
             }
-            if let err = ValidateNode_103(req_5, path + "." + "disposition") { return err }
+            if let err = ValidateNode_105(req_5, path + "." + "disposition") { return err }
             if !value.TryGetProperty("reason", out let req_6) {
                 return "Missing required field '" + path + "." + "reason" + "'."
             }
@@ -1418,50 +1439,37 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_78(value JsonElement, path string) string? {
+    private func ValidateNode_79(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
         if !((ContractValidation.ReadString(value) == "none") || (ContractValidation.ReadString(value) == "concise") || (ContractValidation.ReadString(value) == "detailed")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
-    private func ValidateNode_79(value JsonElement, path string) string? {
+    private func ValidateNode_80(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
         if !((ContractValidation.ReadString(value) == "low") || (ContractValidation.ReadString(value) == "medium") || (ContractValidation.ReadString(value) == "high")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
-    private func ValidateNode_80(value JsonElement, path string) string? {
-        if let err = ValidateNode_104(value, path) { return err }
-        return nil
-    }
-
     private func ValidateNode_81(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((ContractValidation.ReadString(value) == "interactive") || (ContractValidation.ReadString(value) == "plan") || (ContractValidation.ReadString(value) == "autopilot")) { return "Invalid enum value at '" + path + "'." }
+        if let err = ValidateNode_106(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_82(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((ContractValidation.ReadString(value) == "routine") || (ContractValidation.ReadString(value) == "error")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "interactive") || (ContractValidation.ReadString(value) == "plan") || (ContractValidation.ReadString(value) == "autopilot")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_83(value JsonElement, path string) string? {
-        if let err = ValidateNode_105(value, path) { return err }
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "routine") || (ContractValidation.ReadString(value) == "error")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_84(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
-        if value.ValueKind == JsonValueKind.Object {
-            let keys = HashSet[string](StringComparer.Ordinal)
-            for entry in value.EnumerateObject() {
-                let name = entry.Name
-                if !keys.Add(name) { return "Duplicate map key at '" + path + "'." }
-                if let err = ValidateNode_106(entry.Value, path + "." + name) { return err }
-            }
-        }
+        if let err = ValidateNode_107(value, path) { return err }
         return nil
     }
 
@@ -1472,18 +1480,13 @@ public shared class SessionEventRecordValidator {
             for entry in value.EnumerateObject() {
                 let name = entry.Name
                 if !keys.Add(name) { return "Duplicate map key at '" + path + "'." }
-                if let err = ValidateNode_107(entry.Value, path + "." + name) { return err }
+                if let err = ValidateNode_108(entry.Value, path + "." + name) { return err }
             }
         }
         return nil
     }
 
     private func ValidateNode_86(value JsonElement, path string) string? {
-        if let err = ValidateNode_108(value, path) { return err }
-        return nil
-    }
-
-    private func ValidateNode_87(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             let keys = HashSet[string](StringComparer.Ordinal)
@@ -1496,6 +1499,11 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
+    private func ValidateNode_87(value JsonElement, path string) string? {
+        if let err = ValidateNode_110(value, path) { return err }
+        return nil
+    }
+
     private func ValidateNode_88(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
@@ -1503,56 +1511,71 @@ public shared class SessionEventRecordValidator {
             for entry in value.EnumerateObject() {
                 let name = entry.Name
                 if !keys.Add(name) { return "Duplicate map key at '" + path + "'." }
-                if let err = ValidateNode_110(entry.Value, path + "." + name) { return err }
+                if let err = ValidateNode_111(entry.Value, path + "." + name) { return err }
             }
         }
         return nil
     }
 
     private func ValidateNode_89(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.Array) { return "Expected array at '" + path + "'." }
-        if value.ValueKind == JsonValueKind.Array {
-            var index = 0
-            for item in value.EnumerateArray() {
-                if let err = ValidateNode_111(item, path + "[" + index.ToString(CultureInfo.InvariantCulture) + "]") { return err }
-                index++
+        if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
+        if value.ValueKind == JsonValueKind.Object {
+            let keys = HashSet[string](StringComparer.Ordinal)
+            for entry in value.EnumerateObject() {
+                let name = entry.Name
+                if !keys.Add(name) { return "Duplicate map key at '" + path + "'." }
+                if let err = ValidateNode_112(entry.Value, path + "." + name) { return err }
             }
         }
         return nil
     }
 
     private func ValidateNode_90(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((ContractValidation.ReadString(value) == "none") || (ContractValidation.ReadString(value) == "concise") || (ContractValidation.ReadString(value) == "detailed")) { return "Invalid enum value at '" + path + "'." }
+        if !(value.ValueKind == JsonValueKind.Array) { return "Expected array at '" + path + "'." }
+        if value.ValueKind == JsonValueKind.Array {
+            var index = 0
+            for item in value.EnumerateArray() {
+                if let err = ValidateNode_113(item, path + "[" + index.ToString(CultureInfo.InvariantCulture) + "]") { return err }
+                index++
+            }
+        }
         return nil
     }
 
     private func ValidateNode_91(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((ContractValidation.ReadString(value) == "low") || (ContractValidation.ReadString(value) == "medium") || (ContractValidation.ReadString(value) == "high")) { return "Invalid enum value at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "none") || (ContractValidation.ReadString(value) == "concise") || (ContractValidation.ReadString(value) == "detailed")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_92(value JsonElement, path string) string? {
-        if let err = ValidateNode_104(value, path) { return err }
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "low") || (ContractValidation.ReadString(value) == "medium") || (ContractValidation.ReadString(value) == "high")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_93(value JsonElement, path string) string? {
-        if let err = ValidateNode_112(value, path) { return err }
+        if let err = ValidateNode_106(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_94(value JsonElement, path string) string? {
-        if let err = ValidateNode_99(value, path) { return err }
+        if let err = ValidateNode_114(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_95(value JsonElement, path string) string? {
+        if let err = ValidateNode_101(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_96(value JsonElement, path string) string? {
+        if let err = ValidateNode_115(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_97(value JsonElement, path string) string? {
         var oneOfMatches = 0
-        if ValidateNode_113(value, path) == nil { oneOfMatches++ }
-        if ValidateNode_114(value, path) == nil { oneOfMatches++ }
-        if ValidateNode_115(value, path) == nil { oneOfMatches++ }
         if ValidateNode_116(value, path) == nil { oneOfMatches++ }
         if ValidateNode_117(value, path) == nil { oneOfMatches++ }
         if ValidateNode_118(value, path) == nil { oneOfMatches++ }
@@ -1566,6 +1589,9 @@ public shared class SessionEventRecordValidator {
         if ValidateNode_126(value, path) == nil { oneOfMatches++ }
         if ValidateNode_127(value, path) == nil { oneOfMatches++ }
         if ValidateNode_128(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_129(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_130(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_131(value, path) == nil { oneOfMatches++ }
         if oneOfMatches != 1 {
             return "Value at '" + path + "' must match exactly one schema alternative (matched " + oneOfMatches.ToString(CultureInfo.InvariantCulture) + ")."
         }
@@ -1573,11 +1599,8 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_96(value JsonElement, path string) string? {
+    private func ValidateNode_98(value JsonElement, path string) string? {
         var oneOfMatches = 0
-        if ValidateNode_129(value, path) == nil { oneOfMatches++ }
-        if ValidateNode_130(value, path) == nil { oneOfMatches++ }
-        if ValidateNode_131(value, path) == nil { oneOfMatches++ }
         if ValidateNode_132(value, path) == nil { oneOfMatches++ }
         if ValidateNode_133(value, path) == nil { oneOfMatches++ }
         if ValidateNode_134(value, path) == nil { oneOfMatches++ }
@@ -1591,6 +1614,9 @@ public shared class SessionEventRecordValidator {
         if ValidateNode_142(value, path) == nil { oneOfMatches++ }
         if ValidateNode_143(value, path) == nil { oneOfMatches++ }
         if ValidateNode_144(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_145(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_146(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_147(value, path) == nil { oneOfMatches++ }
         if oneOfMatches != 1 {
             return "Value at '" + path + "' must match exactly one schema alternative (matched " + oneOfMatches.ToString(CultureInfo.InvariantCulture) + ")."
         }
@@ -1598,19 +1624,9 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_97(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !((ContractValidation.ReadString(value) == "function") || (ContractValidation.ReadString(value) == "custom")) { return "Invalid enum value at '" + path + "'." }
-        return nil
-    }
-
-    private func ValidateNode_98(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        return nil
-    }
-
     private func ValidateNode_99(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if !((ContractValidation.ReadString(value) == "function") || (ContractValidation.ReadString(value) == "custom")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
@@ -1620,6 +1636,16 @@ public shared class SessionEventRecordValidator {
     }
 
     private func ValidateNode_101(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        return nil
+    }
+
+    private func ValidateNode_102(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        return nil
+    }
+
+    private func ValidateNode_103(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("model", out let req_0) {
@@ -1638,19 +1664,19 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_102(value JsonElement, path string) string? {
+    private func ValidateNode_104(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
         if !((ContractValidation.ReadString(value) == "initial") || (ContractValidation.ReadString(value) == "retry") || (ContractValidation.ReadString(value) == "alternative")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
-    private func ValidateNode_103(value JsonElement, path string) string? {
+    private func ValidateNode_105(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
         if !((ContractValidation.ReadString(value) == "deferred") || (ContractValidation.ReadString(value) == "prompted") || (ContractValidation.ReadString(value) == "approved") || (ContractValidation.ReadString(value) == "denied") || (ContractValidation.ReadString(value) == "blocked") || (ContractValidation.ReadString(value) == "succeeded")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
-    private func ValidateNode_104(value JsonElement, path string) string? {
+    private func ValidateNode_106(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("cwd", out let req_0) {
@@ -1664,7 +1690,7 @@ public shared class SessionEventRecordValidator {
                 if !(opt_2.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "repository" + "'." }
             }
             if value.TryGetProperty("hostType", out let opt_3) && opt_3.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_145(opt_3, path + "." + "hostType") { return err }
+                if let err = ValidateNode_148(opt_3, path + "." + "hostType") { return err }
             }
             if value.TryGetProperty("repositoryHost", out let opt_4) && opt_4.ValueKind != JsonValueKind.Null {
                 if !(opt_4.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "repositoryHost" + "'." }
@@ -1685,7 +1711,7 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_105(value JsonElement, path string) string? {
+    private func ValidateNode_107(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("linesAdded", out let req_0) {
@@ -1699,22 +1725,22 @@ public shared class SessionEventRecordValidator {
             if !value.TryGetProperty("filesModified", out let req_2) {
                 return "Missing required field '" + path + "." + "filesModified" + "'."
             }
-            if let err = ValidateNode_146(req_2, path + "." + "filesModified") { return err }
+            if let err = ValidateNode_149(req_2, path + "." + "filesModified") { return err }
         }
         return nil
     }
 
-    private func ValidateNode_106(value JsonElement, path string) string? {
-        if let err = ValidateNode_147(value, path) { return err }
-        return nil
-    }
-
-    private func ValidateNode_107(value JsonElement, path string) string? {
-        if let err = ValidateNode_148(value, path) { return err }
-        return nil
-    }
-
     private func ValidateNode_108(value JsonElement, path string) string? {
+        if let err = ValidateNode_150(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_109(value JsonElement, path string) string? {
+        if let err = ValidateNode_151(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_110(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if value.TryGetProperty("totalApiDurationMs", out let opt_0) && opt_0.ValueKind != JsonValueKind.Null {
@@ -1724,255 +1750,236 @@ public shared class SessionEventRecordValidator {
                 if !(ContractValidation.IsInt64(opt_1)) { return "Expected integer at '" + path + "." + "totalUserRequests" + "'." }
             }
             if value.TryGetProperty("modelMetrics", out let opt_2) && opt_2.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_149(opt_2, path + "." + "modelMetrics") { return err }
+                if let err = ValidateNode_152(opt_2, path + "." + "modelMetrics") { return err }
             }
             if value.TryGetProperty("agentMetrics", out let opt_3) && opt_3.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_150(opt_3, path + "." + "agentMetrics") { return err }
+                if let err = ValidateNode_153(opt_3, path + "." + "agentMetrics") { return err }
             }
             if value.TryGetProperty("codeChanges", out let opt_4) && opt_4.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_151(opt_4, path + "." + "codeChanges") { return err }
+                if let err = ValidateNode_154(opt_4, path + "." + "codeChanges") { return err }
             }
         }
         return nil
     }
 
-    private func ValidateNode_109(value JsonElement, path string) string? {
-        if let err = ValidateNode_147(value, path) { return err }
-        return nil
-    }
-
-    private func ValidateNode_110(value JsonElement, path string) string? {
-        if !(ContractValidation.IsInt64(value)) { return "Expected integer at '" + path + "'." }
-        return nil
-    }
-
     private func ValidateNode_111(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if let err = ValidateNode_150(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_112(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if !(ContractValidation.IsInt64(value)) { return "Expected integer at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_113(value JsonElement, path string) string? {
-        if let err = ValidateNode_152(value, path) { return err }
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_114(value JsonElement, path string) string? {
-        if let err = ValidateNode_153(value, path) { return err }
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_115(value JsonElement, path string) string? {
-        if let err = ValidateNode_154(value, path) { return err }
+        var oneOfMatches = 0
+        if ValidateNode_155(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_156(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_157(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_158(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_159(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_160(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_161(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_162(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_163(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_164(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_165(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_166(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_167(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_168(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_169(value, path) == nil { oneOfMatches++ }
+        if ValidateNode_170(value, path) == nil { oneOfMatches++ }
+        if oneOfMatches != 1 {
+            return "Value at '" + path + "' must match exactly one schema alternative (matched " + oneOfMatches.ToString(CultureInfo.InvariantCulture) + ")."
+        }
+        if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_116(value JsonElement, path string) string? {
-        if let err = ValidateNode_155(value, path) { return err }
+        if let err = ValidateNode_171(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_117(value JsonElement, path string) string? {
-        if let err = ValidateNode_156(value, path) { return err }
+        if let err = ValidateNode_172(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_118(value JsonElement, path string) string? {
-        if let err = ValidateNode_157(value, path) { return err }
+        if let err = ValidateNode_173(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_119(value JsonElement, path string) string? {
-        if let err = ValidateNode_158(value, path) { return err }
+        if let err = ValidateNode_174(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_120(value JsonElement, path string) string? {
-        if let err = ValidateNode_159(value, path) { return err }
+        if let err = ValidateNode_175(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_121(value JsonElement, path string) string? {
-        if let err = ValidateNode_160(value, path) { return err }
+        if let err = ValidateNode_176(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_122(value JsonElement, path string) string? {
-        if let err = ValidateNode_161(value, path) { return err }
+        if let err = ValidateNode_177(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_123(value JsonElement, path string) string? {
-        if let err = ValidateNode_162(value, path) { return err }
+        if let err = ValidateNode_178(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_124(value JsonElement, path string) string? {
-        if let err = ValidateNode_163(value, path) { return err }
+        if let err = ValidateNode_179(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_125(value JsonElement, path string) string? {
-        if let err = ValidateNode_164(value, path) { return err }
+        if let err = ValidateNode_180(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_126(value JsonElement, path string) string? {
-        if let err = ValidateNode_165(value, path) { return err }
+        if let err = ValidateNode_181(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_127(value JsonElement, path string) string? {
-        if let err = ValidateNode_166(value, path) { return err }
+        if let err = ValidateNode_182(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_128(value JsonElement, path string) string? {
-        if let err = ValidateNode_167(value, path) { return err }
+        if let err = ValidateNode_183(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_129(value JsonElement, path string) string? {
-        if let err = ValidateNode_152(value, path) { return err }
+        if let err = ValidateNode_184(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_130(value JsonElement, path string) string? {
-        if let err = ValidateNode_168(value, path) { return err }
+        if let err = ValidateNode_185(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_131(value JsonElement, path string) string? {
-        if let err = ValidateNode_169(value, path) { return err }
+        if let err = ValidateNode_186(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_132(value JsonElement, path string) string? {
-        if let err = ValidateNode_155(value, path) { return err }
+        if let err = ValidateNode_171(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_133(value JsonElement, path string) string? {
-        if let err = ValidateNode_156(value, path) { return err }
+        if let err = ValidateNode_187(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_134(value JsonElement, path string) string? {
-        if let err = ValidateNode_157(value, path) { return err }
+        if let err = ValidateNode_188(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_135(value JsonElement, path string) string? {
-        if let err = ValidateNode_158(value, path) { return err }
+        if let err = ValidateNode_174(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_136(value JsonElement, path string) string? {
-        if let err = ValidateNode_159(value, path) { return err }
+        if let err = ValidateNode_175(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_137(value JsonElement, path string) string? {
-        if let err = ValidateNode_160(value, path) { return err }
+        if let err = ValidateNode_176(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_138(value JsonElement, path string) string? {
-        if let err = ValidateNode_161(value, path) { return err }
+        if let err = ValidateNode_177(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_139(value JsonElement, path string) string? {
-        if let err = ValidateNode_162(value, path) { return err }
+        if let err = ValidateNode_178(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_140(value JsonElement, path string) string? {
-        if let err = ValidateNode_163(value, path) { return err }
+        if let err = ValidateNode_179(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_141(value JsonElement, path string) string? {
-        if let err = ValidateNode_164(value, path) { return err }
+        if let err = ValidateNode_180(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_142(value JsonElement, path string) string? {
-        if let err = ValidateNode_165(value, path) { return err }
+        if let err = ValidateNode_181(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_143(value JsonElement, path string) string? {
-        if let err = ValidateNode_170(value, path) { return err }
+        if let err = ValidateNode_182(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_144(value JsonElement, path string) string? {
-        if let err = ValidateNode_167(value, path) { return err }
+        if let err = ValidateNode_183(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_145(value JsonElement, path string) string? {
+        if let err = ValidateNode_184(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_146(value JsonElement, path string) string? {
+        if let err = ValidateNode_189(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_147(value JsonElement, path string) string? {
+        if let err = ValidateNode_186(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_148(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
         if !((ContractValidation.ReadString(value) == "github") || (ContractValidation.ReadString(value) == "ado")) { return "Invalid enum value at '" + path + "'." }
         return nil
     }
 
-    private func ValidateNode_146(value JsonElement, path string) string? {
+    private func ValidateNode_149(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Array) { return "Expected array at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Array {
             var index = 0
             for item in value.EnumerateArray() {
-                if let err = ValidateNode_171(item, path + "[" + index.ToString(CultureInfo.InvariantCulture) + "]") { return err }
+                if let err = ValidateNode_190(item, path + "[" + index.ToString(CultureInfo.InvariantCulture) + "]") { return err }
                 index++
-            }
-        }
-        return nil
-    }
-
-    private func ValidateNode_147(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
-        if value.ValueKind == JsonValueKind.Object {
-            if !value.TryGetProperty("requests", out let req_0) {
-                return "Missing required field '" + path + "." + "requests" + "'."
-            }
-            if let err = ValidateNode_172(req_0, path + "." + "requests") { return err }
-            if !value.TryGetProperty("usage", out let req_1) {
-                return "Missing required field '" + path + "." + "usage" + "'."
-            }
-            if let err = ValidateNode_173(req_1, path + "." + "usage") { return err }
-        }
-        return nil
-    }
-
-    private func ValidateNode_148(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
-        if value.ValueKind == JsonValueKind.Object {
-            if value.TryGetProperty("requests", out let opt_0) && opt_0.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_174(opt_0, path + "." + "requests") { return err }
-            }
-            if value.TryGetProperty("usage", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_175(opt_1, path + "." + "usage") { return err }
-            }
-            if value.TryGetProperty("modelMetrics", out let opt_2) && opt_2.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_176(opt_2, path + "." + "modelMetrics") { return err }
-            }
-        }
-        return nil
-    }
-
-    private func ValidateNode_149(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
-        if value.ValueKind == JsonValueKind.Object {
-            let keys = HashSet[string](StringComparer.Ordinal)
-            for entry in value.EnumerateObject() {
-                let name = entry.Name
-                if !keys.Add(name) { return "Duplicate map key at '" + path + "'." }
-                if let err = ValidateNode_177(entry.Value, path + "." + name) { return err }
             }
         }
         return nil
@@ -1981,29 +1988,153 @@ public shared class SessionEventRecordValidator {
     private func ValidateNode_150(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
-            let keys = HashSet[string](StringComparer.Ordinal)
-            for entry in value.EnumerateObject() {
-                let name = entry.Name
-                if !keys.Add(name) { return "Duplicate map key at '" + path + "'." }
-                if let err = ValidateNode_178(entry.Value, path + "." + name) { return err }
+            if !value.TryGetProperty("requests", out let req_0) {
+                return "Missing required field '" + path + "." + "requests" + "'."
             }
+            if let err = ValidateNode_191(req_0, path + "." + "requests") { return err }
+            if !value.TryGetProperty("usage", out let req_1) {
+                return "Missing required field '" + path + "." + "usage" + "'."
+            }
+            if let err = ValidateNode_192(req_1, path + "." + "usage") { return err }
         }
         return nil
     }
 
     private func ValidateNode_151(value JsonElement, path string) string? {
-        if let err = ValidateNode_105(value, path) { return err }
+        if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
+        if value.ValueKind == JsonValueKind.Object {
+            if value.TryGetProperty("requests", out let opt_0) && opt_0.ValueKind != JsonValueKind.Null {
+                if let err = ValidateNode_193(opt_0, path + "." + "requests") { return err }
+            }
+            if value.TryGetProperty("usage", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
+                if let err = ValidateNode_194(opt_1, path + "." + "usage") { return err }
+            }
+            if value.TryGetProperty("modelMetrics", out let opt_2) && opt_2.ValueKind != JsonValueKind.Null {
+                if let err = ValidateNode_195(opt_2, path + "." + "modelMetrics") { return err }
+            }
+        }
         return nil
     }
 
     private func ValidateNode_152(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
+        if value.ValueKind == JsonValueKind.Object {
+            let keys = HashSet[string](StringComparer.Ordinal)
+            for entry in value.EnumerateObject() {
+                let name = entry.Name
+                if !keys.Add(name) { return "Duplicate map key at '" + path + "'." }
+                if let err = ValidateNode_196(entry.Value, path + "." + name) { return err }
+            }
+        }
+        return nil
+    }
+
+    private func ValidateNode_153(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
+        if value.ValueKind == JsonValueKind.Object {
+            let keys = HashSet[string](StringComparer.Ordinal)
+            for entry in value.EnumerateObject() {
+                let name = entry.Name
+                if !keys.Add(name) { return "Duplicate map key at '" + path + "'." }
+                if let err = ValidateNode_197(entry.Value, path + "." + name) { return err }
+            }
+        }
+        return nil
+    }
+
+    private func ValidateNode_154(value JsonElement, path string) string? {
+        if let err = ValidateNode_107(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_155(value JsonElement, path string) string? {
+        if let err = ValidateNode_171(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_156(value JsonElement, path string) string? {
+        if let err = ValidateNode_198(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_157(value JsonElement, path string) string? {
+        if let err = ValidateNode_199(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_158(value JsonElement, path string) string? {
+        if let err = ValidateNode_174(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_159(value JsonElement, path string) string? {
+        if let err = ValidateNode_175(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_160(value JsonElement, path string) string? {
+        if let err = ValidateNode_176(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_161(value JsonElement, path string) string? {
+        if let err = ValidateNode_177(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_162(value JsonElement, path string) string? {
+        if let err = ValidateNode_178(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_163(value JsonElement, path string) string? {
+        if let err = ValidateNode_179(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_164(value JsonElement, path string) string? {
+        if let err = ValidateNode_180(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_165(value JsonElement, path string) string? {
+        if let err = ValidateNode_181(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_166(value JsonElement, path string) string? {
+        if let err = ValidateNode_182(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_167(value JsonElement, path string) string? {
+        if let err = ValidateNode_183(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_168(value JsonElement, path string) string? {
+        if let err = ValidateNode_184(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_169(value JsonElement, path string) string? {
+        if let err = ValidateNode_200(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_170(value JsonElement, path string) string? {
+        if let err = ValidateNode_186(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_171(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object && value.TryGetProperty("taggedFilesEntry", out _) && value.TryGetProperty("assetId", out _) { return "Mutually exclusive members at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("type", out let req_0) {
                 return "Missing required field '" + path + "." + "type" + "'."
             }
-            if let err = ValidateNode_179(req_0, path + "." + "type") { return err }
+            if let err = ValidateNode_201(req_0, path + "." + "type") { return err }
             if value.TryGetProperty("path", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
                 if !(opt_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "path" + "'." }
             }
@@ -2029,8 +2160,8 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_153(value JsonElement, path string) string? {
-        if ValidateNode_180(value, path) != nil && ValidateNode_181(value, path) != nil {
+    private func ValidateNode_172(value JsonElement, path string) string? {
+        if ValidateNode_202(value, path) != nil && ValidateNode_203(value, path) != nil {
             return "Value at '" + path + "' does not match any permitted schema alternative."
         }
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
@@ -2038,7 +2169,7 @@ public shared class SessionEventRecordValidator {
             if !value.TryGetProperty("type", out let req_0) {
                 return "Missing required field '" + path + "." + "type" + "'."
             }
-            if let err = ValidateNode_182(req_0, path + "." + "type") { return err }
+            if let err = ValidateNode_204(req_0, path + "." + "type") { return err }
             if value.TryGetProperty("path", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
                 if !(opt_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "path" + "'." }
             }
@@ -2049,8 +2180,8 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_154(value JsonElement, path string) string? {
-        if ValidateNode_183(value, path) != nil && ValidateNode_184(value, path) != nil {
+    private func ValidateNode_173(value JsonElement, path string) string? {
+        if ValidateNode_205(value, path) != nil && ValidateNode_206(value, path) != nil {
             return "Value at '" + path + "' does not match any permitted schema alternative."
         }
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
@@ -2058,7 +2189,7 @@ public shared class SessionEventRecordValidator {
             if !value.TryGetProperty("type", out let req_0) {
                 return "Missing required field '" + path + "." + "type" + "'."
             }
-            if let err = ValidateNode_185(req_0, path + "." + "type") { return err }
+            if let err = ValidateNode_207(req_0, path + "." + "type") { return err }
             if value.TryGetProperty("text", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
                 if !(opt_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "text" + "'." }
             }
@@ -2066,13 +2197,13 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_155(value JsonElement, path string) string? {
+    private func ValidateNode_174(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("type", out let req_0) {
                 return "Missing required field '" + path + "." + "type" + "'."
             }
-            if let err = ValidateNode_186(req_0, path + "." + "type") { return err }
+            if let err = ValidateNode_208(req_0, path + "." + "type") { return err }
             if value.TryGetProperty("title", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
                 if !(opt_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "title" + "'." }
             }
@@ -2092,13 +2223,13 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_156(value JsonElement, path string) string? {
+    private func ValidateNode_175(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("type", out let req_0) {
                 return "Missing required field '" + path + "." + "type" + "'."
             }
-            if let err = ValidateNode_187(req_0, path + "." + "type") { return err }
+            if let err = ValidateNode_209(req_0, path + "." + "type") { return err }
             if value.TryGetProperty("owner", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
                 if !(opt_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "owner" + "'." }
             }
@@ -2118,13 +2249,13 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_157(value JsonElement, path string) string? {
+    private func ValidateNode_176(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("type", out let req_0) {
                 return "Missing required field '" + path + "." + "type" + "'."
             }
-            if let err = ValidateNode_188(req_0, path + "." + "type") { return err }
+            if let err = ValidateNode_210(req_0, path + "." + "type") { return err }
             if value.TryGetProperty("owner", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
                 if !(opt_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "owner" + "'." }
             }
@@ -2144,13 +2275,13 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_158(value JsonElement, path string) string? {
+    private func ValidateNode_177(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("type", out let req_0) {
                 return "Missing required field '" + path + "." + "type" + "'."
             }
-            if let err = ValidateNode_189(req_0, path + "." + "type") { return err }
+            if let err = ValidateNode_211(req_0, path + "." + "type") { return err }
             if value.TryGetProperty("owner", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
                 if !(opt_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "owner" + "'." }
             }
@@ -2173,13 +2304,13 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_159(value JsonElement, path string) string? {
+    private func ValidateNode_178(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("type", out let req_0) {
                 return "Missing required field '" + path + "." + "type" + "'."
             }
-            if let err = ValidateNode_190(req_0, path + "." + "type") { return err }
+            if let err = ValidateNode_212(req_0, path + "." + "type") { return err }
             if value.TryGetProperty("owner", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
                 if !(opt_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "owner" + "'." }
             }
@@ -2199,13 +2330,13 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_160(value JsonElement, path string) string? {
+    private func ValidateNode_179(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("type", out let req_0) {
                 return "Missing required field '" + path + "." + "type" + "'."
             }
-            if let err = ValidateNode_191(req_0, path + "." + "type") { return err }
+            if let err = ValidateNode_213(req_0, path + "." + "type") { return err }
             if value.TryGetProperty("url", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
                 if !(opt_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "url" + "'." }
             }
@@ -2213,13 +2344,13 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_161(value JsonElement, path string) string? {
+    private func ValidateNode_180(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("type", out let req_0) {
                 return "Missing required field '" + path + "." + "type" + "'."
             }
-            if let err = ValidateNode_192(req_0, path + "." + "type") { return err }
+            if let err = ValidateNode_214(req_0, path + "." + "type") { return err }
             if value.TryGetProperty("url", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
                 if !(opt_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "url" + "'." }
             }
@@ -2227,13 +2358,13 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_162(value JsonElement, path string) string? {
+    private func ValidateNode_181(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("type", out let req_0) {
                 return "Missing required field '" + path + "." + "type" + "'."
             }
-            if let err = ValidateNode_193(req_0, path + "." + "type") { return err }
+            if let err = ValidateNode_215(req_0, path + "." + "type") { return err }
             if value.TryGetProperty("url", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
                 if !(opt_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "url" + "'." }
             }
@@ -2241,13 +2372,13 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_163(value JsonElement, path string) string? {
+    private func ValidateNode_182(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("type", out let req_0) {
                 return "Missing required field '" + path + "." + "type" + "'."
             }
-            if let err = ValidateNode_194(req_0, path + "." + "type") { return err }
+            if let err = ValidateNode_216(req_0, path + "." + "type") { return err }
             if value.TryGetProperty("owner", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
                 if !(opt_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "owner" + "'." }
             }
@@ -2267,13 +2398,13 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_164(value JsonElement, path string) string? {
+    private func ValidateNode_183(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("type", out let req_0) {
                 return "Missing required field '" + path + "." + "type" + "'."
             }
-            if let err = ValidateNode_195(req_0, path + "." + "type") { return err }
+            if let err = ValidateNode_217(req_0, path + "." + "type") { return err }
             if value.TryGetProperty("owner", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
                 if !(opt_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "owner" + "'." }
             }
@@ -2299,13 +2430,13 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_165(value JsonElement, path string) string? {
+    private func ValidateNode_184(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("type", out let req_0) {
                 return "Missing required field '" + path + "." + "type" + "'."
             }
-            if let err = ValidateNode_196(req_0, path + "." + "type") { return err }
+            if let err = ValidateNode_218(req_0, path + "." + "type") { return err }
             if value.TryGetProperty("displayName", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
                 if !(opt_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "displayName" + "'." }
             }
@@ -2328,8 +2459,8 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_166(value JsonElement, path string) string? {
-        if ValidateNode_197(value, path) != nil && ValidateNode_198(value, path) != nil {
+    private func ValidateNode_185(value JsonElement, path string) string? {
+        if ValidateNode_219(value, path) != nil && ValidateNode_220(value, path) != nil {
             return "Value at '" + path + "' does not match any permitted schema alternative."
         }
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
@@ -2337,7 +2468,7 @@ public shared class SessionEventRecordValidator {
             if !value.TryGetProperty("type", out let req_0) {
                 return "Missing required field '" + path + "." + "type" + "'."
             }
-            if let err = ValidateNode_199(req_0, path + "." + "type") { return err }
+            if let err = ValidateNode_221(req_0, path + "." + "type") { return err }
             if value.TryGetProperty("extensionId", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
                 if !(opt_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "extensionId" + "'." }
             }
@@ -2357,13 +2488,13 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_167(value JsonElement, path string) string? {
+    private func ValidateNode_186(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("type", out let req_0) {
                 return "Missing required field '" + path + "." + "type" + "'."
             }
-            if let err = ValidateNode_200(req_0, path + "." + "type") { return err }
+            if let err = ValidateNode_222(req_0, path + "." + "type") { return err }
             if value.TryGetProperty("sessionId", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
                 if !(opt_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "sessionId" + "'." }
             }
@@ -2374,14 +2505,14 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_168(value JsonElement, path string) string? {
+    private func ValidateNode_187(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object && value.TryGetProperty("taggedFilesEntry", out _) && value.TryGetProperty("assetId", out _) { return "Mutually exclusive members at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("type", out let req_0) {
                 return "Missing required field '" + path + "." + "type" + "'."
             }
-            if let err = ValidateNode_201(req_0, path + "." + "type") { return err }
+            if let err = ValidateNode_223(req_0, path + "." + "type") { return err }
             if value.TryGetProperty("path", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
                 if !(opt_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "path" + "'." }
             }
@@ -2395,13 +2526,13 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_169(value JsonElement, path string) string? {
+    private func ValidateNode_188(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("type", out let req_0) {
                 return "Missing required field '" + path + "." + "type" + "'."
             }
-            if let err = ValidateNode_202(req_0, path + "." + "type") { return err }
+            if let err = ValidateNode_224(req_0, path + "." + "type") { return err }
             if value.TryGetProperty("path", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
                 if !(opt_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "path" + "'." }
             }
@@ -2418,13 +2549,13 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_170(value JsonElement, path string) string? {
+    private func ValidateNode_189(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("type", out let req_0) {
                 return "Missing required field '" + path + "." + "type" + "'."
             }
-            if let err = ValidateNode_203(req_0, path + "." + "type") { return err }
+            if let err = ValidateNode_225(req_0, path + "." + "type") { return err }
             if value.TryGetProperty("extensionId", out let opt_1) && opt_1.ValueKind != JsonValueKind.Null {
                 if !(opt_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "extensionId" + "'." }
             }
@@ -2447,199 +2578,275 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_171(value JsonElement, path string) string? {
+    private func ValidateNode_190(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
         return nil
     }
 
-    private func ValidateNode_172(value JsonElement, path string) string? {
-        if let err = ValidateNode_204(value, path) { return err }
+    private func ValidateNode_191(value JsonElement, path string) string? {
+        if let err = ValidateNode_226(value, path) { return err }
         return nil
     }
 
-    private func ValidateNode_173(value JsonElement, path string) string? {
-        if let err = ValidateNode_205(value, path) { return err }
+    private func ValidateNode_192(value JsonElement, path string) string? {
+        if let err = ValidateNode_227(value, path) { return err }
         return nil
     }
 
-    private func ValidateNode_174(value JsonElement, path string) string? {
-        if let err = ValidateNode_204(value, path) { return err }
+    private func ValidateNode_193(value JsonElement, path string) string? {
+        if let err = ValidateNode_226(value, path) { return err }
         return nil
     }
 
-    private func ValidateNode_175(value JsonElement, path string) string? {
-        if let err = ValidateNode_205(value, path) { return err }
+    private func ValidateNode_194(value JsonElement, path string) string? {
+        if let err = ValidateNode_227(value, path) { return err }
         return nil
     }
 
-    private func ValidateNode_176(value JsonElement, path string) string? {
+    private func ValidateNode_195(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             let keys = HashSet[string](StringComparer.Ordinal)
             for entry in value.EnumerateObject() {
                 let name = entry.Name
                 if !keys.Add(name) { return "Duplicate map key at '" + path + "'." }
-                if let err = ValidateNode_206(entry.Value, path + "." + name) { return err }
+                if let err = ValidateNode_228(entry.Value, path + "." + name) { return err }
             }
         }
         return nil
     }
 
-    private func ValidateNode_177(value JsonElement, path string) string? {
-        if let err = ValidateNode_147(value, path) { return err }
-        return nil
-    }
-
-    private func ValidateNode_178(value JsonElement, path string) string? {
-        if let err = ValidateNode_148(value, path) { return err }
-        return nil
-    }
-
-    private func ValidateNode_179(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(ContractValidation.ReadString(value) == "file") { return "Unexpected constant value at '" + path + "'." }
-        return nil
-    }
-
-    private func ValidateNode_180(value JsonElement, path string) string? {
-        if let err = ValidateNode_207(value, path) { return err }
-        return nil
-    }
-
-    private func ValidateNode_181(value JsonElement, path string) string? {
-        if let err = ValidateNode_168(value, path) { return err }
-        return nil
-    }
-
-    private func ValidateNode_182(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(ContractValidation.ReadString(value) == "directory") { return "Unexpected constant value at '" + path + "'." }
-        return nil
-    }
-
-    private func ValidateNode_183(value JsonElement, path string) string? {
-        if let err = ValidateNode_208(value, path) { return err }
-        return nil
-    }
-
-    private func ValidateNode_184(value JsonElement, path string) string? {
-        if let err = ValidateNode_169(value, path) { return err }
-        return nil
-    }
-
-    private func ValidateNode_185(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(ContractValidation.ReadString(value) == "selection") { return "Unexpected constant value at '" + path + "'." }
-        return nil
-    }
-
-    private func ValidateNode_186(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(ContractValidation.ReadString(value) == "github_reference") { return "Unexpected constant value at '" + path + "'." }
-        return nil
-    }
-
-    private func ValidateNode_187(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(ContractValidation.ReadString(value) == "github_commit") { return "Unexpected constant value at '" + path + "'." }
-        return nil
-    }
-
-    private func ValidateNode_188(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(ContractValidation.ReadString(value) == "github_release") { return "Unexpected constant value at '" + path + "'." }
-        return nil
-    }
-
-    private func ValidateNode_189(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(ContractValidation.ReadString(value) == "github_actions_job") { return "Unexpected constant value at '" + path + "'." }
-        return nil
-    }
-
-    private func ValidateNode_190(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(ContractValidation.ReadString(value) == "github_repository") { return "Unexpected constant value at '" + path + "'." }
-        return nil
-    }
-
-    private func ValidateNode_191(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(ContractValidation.ReadString(value) == "github_file_diff") { return "Unexpected constant value at '" + path + "'." }
-        return nil
-    }
-
-    private func ValidateNode_192(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(ContractValidation.ReadString(value) == "github_tree_comparison") { return "Unexpected constant value at '" + path + "'." }
-        return nil
-    }
-
-    private func ValidateNode_193(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(ContractValidation.ReadString(value) == "github_url") { return "Unexpected constant value at '" + path + "'." }
-        return nil
-    }
-
-    private func ValidateNode_194(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(ContractValidation.ReadString(value) == "github_file") { return "Unexpected constant value at '" + path + "'." }
-        return nil
-    }
-
-    private func ValidateNode_195(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(ContractValidation.ReadString(value) == "github_snippet") { return "Unexpected constant value at '" + path + "'." }
-        return nil
-    }
-
     private func ValidateNode_196(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(ContractValidation.ReadString(value) == "blob") { return "Unexpected constant value at '" + path + "'." }
+        if let err = ValidateNode_150(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_197(value JsonElement, path string) string? {
-        if let err = ValidateNode_209(value, path) { return err }
+        if let err = ValidateNode_151(value, path) { return err }
         return nil
     }
 
     private func ValidateNode_198(value JsonElement, path string) string? {
-        if let err = ValidateNode_170(value, path) { return err }
+        if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
+        if value.ValueKind == JsonValueKind.Object {
+            if !value.TryGetProperty("type", out let req_0) {
+                return "Missing required field '" + path + "." + "type" + "'."
+            }
+            if let err = ValidateNode_229(req_0, path + "." + "type") { return err }
+            if !value.TryGetProperty("path", out let req_1) {
+                return "Missing required field '" + path + "." + "path" + "'."
+            }
+            if !(req_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "path" + "'." }
+            if value.TryGetProperty("displayName", out let opt_2) && opt_2.ValueKind != JsonValueKind.Null {
+                if !(opt_2.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "displayName" + "'." }
+            }
+            if value.TryGetProperty("taggedFilesEntry", out let opt_3) && opt_3.ValueKind != JsonValueKind.Null {
+                if !(opt_3.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "taggedFilesEntry" + "'." }
+            }
+        }
         return nil
     }
 
     private func ValidateNode_199(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(ContractValidation.ReadString(value) == "extension_context") { return "Unexpected constant value at '" + path + "'." }
+        if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
+        if value.ValueKind == JsonValueKind.Object {
+            if !value.TryGetProperty("type", out let req_0) {
+                return "Missing required field '" + path + "." + "type" + "'."
+            }
+            if let err = ValidateNode_230(req_0, path + "." + "type") { return err }
+            if !value.TryGetProperty("filePath", out let req_1) {
+                return "Missing required field '" + path + "." + "filePath" + "'."
+            }
+            if !(req_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "filePath" + "'." }
+            if !value.TryGetProperty("displayName", out let req_2) {
+                return "Missing required field '" + path + "." + "displayName" + "'."
+            }
+            if !(req_2.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "displayName" + "'." }
+            if value.TryGetProperty("text", out let opt_3) && opt_3.ValueKind != JsonValueKind.Null {
+                if !(opt_3.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "text" + "'." }
+            }
+            if value.TryGetProperty("selection", out let opt_4) && opt_4.ValueKind != JsonValueKind.Null {
+                if let err = ValidateNode_231(opt_4, path + "." + "selection") { return err }
+            }
+        }
         return nil
     }
 
     private func ValidateNode_200(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(ContractValidation.ReadString(value) == "session_reference") { return "Unexpected constant value at '" + path + "'." }
+        if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
+        if value.ValueKind == JsonValueKind.Object {
+            if !value.TryGetProperty("type", out let req_0) {
+                return "Missing required field '" + path + "." + "type" + "'."
+            }
+            if let err = ValidateNode_232(req_0, path + "." + "type") { return err }
+            if !value.TryGetProperty("extensionId", out let req_1) {
+                return "Missing required field '" + path + "." + "extensionId" + "'."
+            }
+            if !(req_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "extensionId" + "'." }
+            if !value.TryGetProperty("title", out let req_2) {
+                return "Missing required field '" + path + "." + "title" + "'."
+            }
+            if !(req_2.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "title" + "'." }
+            if !value.TryGetProperty("capturedAt", out let req_3) {
+                return "Missing required field '" + path + "." + "capturedAt" + "'."
+            }
+            if !(req_3.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "capturedAt" + "'." }
+            if !ContractValidation.IsDateTime(req_3) { return "Expected RFC 3339 date-time at '" + path + "." + "capturedAt" + "'." }
+            if value.TryGetProperty("canvasId", out let opt_4) && opt_4.ValueKind != JsonValueKind.Null {
+                if !(opt_4.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "canvasId" + "'." }
+            }
+            if value.TryGetProperty("instanceId", out let opt_5) && opt_5.ValueKind != JsonValueKind.Null {
+                if !(opt_5.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "instanceId" + "'." }
+            }
+        }
         return nil
     }
 
     private func ValidateNode_201(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
-        if !(ContractValidation.ReadString(value) == "directory") { return "Unexpected constant value at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "file") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
     private func ValidateNode_202(value JsonElement, path string) string? {
+        if let err = ValidateNode_198(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_203(value JsonElement, path string) string? {
+        if let err = ValidateNode_187(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_204(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "directory") { return "Unexpected constant value at '" + path + "'." }
+        return nil
+    }
+
+    private func ValidateNode_205(value JsonElement, path string) string? {
+        if let err = ValidateNode_199(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_206(value JsonElement, path string) string? {
+        if let err = ValidateNode_188(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_207(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
         if !(ContractValidation.ReadString(value) == "selection") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
-    private func ValidateNode_203(value JsonElement, path string) string? {
+    private func ValidateNode_208(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "github_reference") { return "Unexpected constant value at '" + path + "'." }
+        return nil
+    }
+
+    private func ValidateNode_209(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "github_commit") { return "Unexpected constant value at '" + path + "'." }
+        return nil
+    }
+
+    private func ValidateNode_210(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "github_release") { return "Unexpected constant value at '" + path + "'." }
+        return nil
+    }
+
+    private func ValidateNode_211(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "github_actions_job") { return "Unexpected constant value at '" + path + "'." }
+        return nil
+    }
+
+    private func ValidateNode_212(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "github_repository") { return "Unexpected constant value at '" + path + "'." }
+        return nil
+    }
+
+    private func ValidateNode_213(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "github_file_diff") { return "Unexpected constant value at '" + path + "'." }
+        return nil
+    }
+
+    private func ValidateNode_214(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "github_tree_comparison") { return "Unexpected constant value at '" + path + "'." }
+        return nil
+    }
+
+    private func ValidateNode_215(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "github_url") { return "Unexpected constant value at '" + path + "'." }
+        return nil
+    }
+
+    private func ValidateNode_216(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "github_file") { return "Unexpected constant value at '" + path + "'." }
+        return nil
+    }
+
+    private func ValidateNode_217(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "github_snippet") { return "Unexpected constant value at '" + path + "'." }
+        return nil
+    }
+
+    private func ValidateNode_218(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "blob") { return "Unexpected constant value at '" + path + "'." }
+        return nil
+    }
+
+    private func ValidateNode_219(value JsonElement, path string) string? {
+        if let err = ValidateNode_200(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_220(value JsonElement, path string) string? {
+        if let err = ValidateNode_189(value, path) { return err }
+        return nil
+    }
+
+    private func ValidateNode_221(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
         if !(ContractValidation.ReadString(value) == "extension_context") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
-    private func ValidateNode_204(value JsonElement, path string) string? {
+    private func ValidateNode_222(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "session_reference") { return "Unexpected constant value at '" + path + "'." }
+        return nil
+    }
+
+    private func ValidateNode_223(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "directory") { return "Unexpected constant value at '" + path + "'." }
+        return nil
+    }
+
+    private func ValidateNode_224(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "selection") { return "Unexpected constant value at '" + path + "'." }
+        return nil
+    }
+
+    private func ValidateNode_225(value JsonElement, path string) string? {
+        if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
+        if !(ContractValidation.ReadString(value) == "extension_context") { return "Unexpected constant value at '" + path + "'." }
+        return nil
+    }
+
+    private func ValidateNode_226(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("count", out let req_0) {
@@ -2653,7 +2860,7 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_205(value JsonElement, path string) string? {
+    private func ValidateNode_227(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("input", out let req_0) {
@@ -2679,131 +2886,55 @@ public shared class SessionEventRecordValidator {
         return nil
     }
 
-    private func ValidateNode_206(value JsonElement, path string) string? {
-        if let err = ValidateNode_147(value, path) { return err }
+    private func ValidateNode_228(value JsonElement, path string) string? {
+        if let err = ValidateNode_150(value, path) { return err }
         return nil
     }
 
-    private func ValidateNode_207(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
-        if value.ValueKind == JsonValueKind.Object {
-            if !value.TryGetProperty("type", out let req_0) {
-                return "Missing required field '" + path + "." + "type" + "'."
-            }
-            if let err = ValidateNode_210(req_0, path + "." + "type") { return err }
-            if !value.TryGetProperty("path", out let req_1) {
-                return "Missing required field '" + path + "." + "path" + "'."
-            }
-            if !(req_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "path" + "'." }
-            if value.TryGetProperty("displayName", out let opt_2) && opt_2.ValueKind != JsonValueKind.Null {
-                if !(opt_2.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "displayName" + "'." }
-            }
-            if value.TryGetProperty("taggedFilesEntry", out let opt_3) && opt_3.ValueKind != JsonValueKind.Null {
-                if !(opt_3.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "taggedFilesEntry" + "'." }
-            }
-        }
-        return nil
-    }
-
-    private func ValidateNode_208(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
-        if value.ValueKind == JsonValueKind.Object {
-            if !value.TryGetProperty("type", out let req_0) {
-                return "Missing required field '" + path + "." + "type" + "'."
-            }
-            if let err = ValidateNode_211(req_0, path + "." + "type") { return err }
-            if !value.TryGetProperty("filePath", out let req_1) {
-                return "Missing required field '" + path + "." + "filePath" + "'."
-            }
-            if !(req_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "filePath" + "'." }
-            if !value.TryGetProperty("displayName", out let req_2) {
-                return "Missing required field '" + path + "." + "displayName" + "'."
-            }
-            if !(req_2.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "displayName" + "'." }
-            if value.TryGetProperty("text", out let opt_3) && opt_3.ValueKind != JsonValueKind.Null {
-                if !(opt_3.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "text" + "'." }
-            }
-            if value.TryGetProperty("selection", out let opt_4) && opt_4.ValueKind != JsonValueKind.Null {
-                if let err = ValidateNode_212(opt_4, path + "." + "selection") { return err }
-            }
-        }
-        return nil
-    }
-
-    private func ValidateNode_209(value JsonElement, path string) string? {
-        if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
-        if value.ValueKind == JsonValueKind.Object {
-            if !value.TryGetProperty("type", out let req_0) {
-                return "Missing required field '" + path + "." + "type" + "'."
-            }
-            if let err = ValidateNode_213(req_0, path + "." + "type") { return err }
-            if !value.TryGetProperty("extensionId", out let req_1) {
-                return "Missing required field '" + path + "." + "extensionId" + "'."
-            }
-            if !(req_1.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "extensionId" + "'." }
-            if !value.TryGetProperty("title", out let req_2) {
-                return "Missing required field '" + path + "." + "title" + "'."
-            }
-            if !(req_2.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "title" + "'." }
-            if !value.TryGetProperty("capturedAt", out let req_3) {
-                return "Missing required field '" + path + "." + "capturedAt" + "'."
-            }
-            if !(req_3.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "capturedAt" + "'." }
-            if !ContractValidation.IsDateTime(req_3) { return "Expected RFC 3339 date-time at '" + path + "." + "capturedAt" + "'." }
-            if value.TryGetProperty("canvasId", out let opt_4) && opt_4.ValueKind != JsonValueKind.Null {
-                if !(opt_4.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "canvasId" + "'." }
-            }
-            if value.TryGetProperty("instanceId", out let opt_5) && opt_5.ValueKind != JsonValueKind.Null {
-                if !(opt_5.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "." + "instanceId" + "'." }
-            }
-        }
-        return nil
-    }
-
-    private func ValidateNode_210(value JsonElement, path string) string? {
+    private func ValidateNode_229(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
         if !(ContractValidation.ReadString(value) == "directory") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
-    private func ValidateNode_211(value JsonElement, path string) string? {
+    private func ValidateNode_230(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
         if !(ContractValidation.ReadString(value) == "selection") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
-    private func ValidateNode_212(value JsonElement, path string) string? {
+    private func ValidateNode_231(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("start", out let req_0) {
                 return "Missing required field '" + path + "." + "start" + "'."
             }
-            if let err = ValidateNode_214(req_0, path + "." + "start") { return err }
+            if let err = ValidateNode_233(req_0, path + "." + "start") { return err }
             if !value.TryGetProperty("end", out let req_1) {
                 return "Missing required field '" + path + "." + "end" + "'."
             }
-            if let err = ValidateNode_215(req_1, path + "." + "end") { return err }
+            if let err = ValidateNode_234(req_1, path + "." + "end") { return err }
         }
         return nil
     }
 
-    private func ValidateNode_213(value JsonElement, path string) string? {
+    private func ValidateNode_232(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.String) { return "Expected string at '" + path + "'." }
         if !(ContractValidation.ReadString(value) == "extension_context") { return "Unexpected constant value at '" + path + "'." }
         return nil
     }
 
-    private func ValidateNode_214(value JsonElement, path string) string? {
-        if let err = ValidateNode_216(value, path) { return err }
+    private func ValidateNode_233(value JsonElement, path string) string? {
+        if let err = ValidateNode_235(value, path) { return err }
         return nil
     }
 
-    private func ValidateNode_215(value JsonElement, path string) string? {
-        if let err = ValidateNode_216(value, path) { return err }
+    private func ValidateNode_234(value JsonElement, path string) string? {
+        if let err = ValidateNode_235(value, path) { return err }
         return nil
     }
 
-    private func ValidateNode_216(value JsonElement, path string) string? {
+    private func ValidateNode_235(value JsonElement, path string) string? {
         if !(value.ValueKind == JsonValueKind.Object) { return "Expected object at '" + path + "'." }
         if value.ValueKind == JsonValueKind.Object {
             if !value.TryGetProperty("line", out let req_0) {

@@ -290,7 +290,7 @@ internal class EventValidationEmitter {
                 index = exactNumbers.Count
                 exactNumbers.Add(exact)
             }
-            source.Line("        if !JsonElement.DeepEquals(value, ExactNumber_$index) { return \"Unexpected numeric value at '\" + path + \"'.\" }")
+            source.Line("        if value.ValueKind == JsonValueKind.Number && !JsonElement.DeepEquals(value, ExactNumber_$index) { return \"Unexpected numeric value at '\" + path + \"'.\" }")
         }
         EmitClosedEnumCheck(schema)
         EmitStringLengthChecks(schema)

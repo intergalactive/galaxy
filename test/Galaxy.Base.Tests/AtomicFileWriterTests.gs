@@ -1069,21 +1069,32 @@ public class DarwinLeasePublicationCollection {}
 
 @Collection("Darwin lease publication")
 public class AtomicFileWriterDarwinLeaseTests {
-    @OsFact(TestOs.MacOS, "Races two first-time Darwin lease publications.")
-    public async func DarwinRacingLeasePublishersLockOneInodeAndRemoveTheLosingStage() Task {
+    @OsTheory(TestOs.MacOS, "Races two first-time Darwin lease publications.")
+    @InlineData(false)
+    @InlineData(true)
+    public async func DarwinRacingLeasePublishersLockOneInodeAndRemoveTheLosingStage(gateSecond bool) Task {
         using let dir = TestTempDirectory("atomic-darwin-lease")
         let path = dir.ChildPath("entry.lock")
         using let barrier = Barrier(2)
+        using let firstLocked = ManualResetEventSlim()
         let rendezvous = () -> Assert.True(barrier.SignalAndWait(TestLiveness.Watchdog))
-        let publish = () -> {
-            using let lease = AdvisoryFileLock.TryOpenUnixLease(path, rendezvous)
+        let publish = (waitForFirst bool) -> {
+            using let lease = AdvisoryFileLock.TryOpenUnixLease(path, () -> {
+                rendezvous()
+                if waitForFirst { Assert.True(firstLocked.Wait(TestLiveness.Watchdog)) }
+            })
+            if gateSecond && !waitForFirst {
+                Assert.NotNull(lease)
+                // An overwrite by the second publisher would now let both hold a lock.
+                firstLocked.Set()
+            }
             // Neither publisher may release its lease until both have attempted acquisition.
             rendezvous()
             let identity UnixFileStatus? = if lease != nil { UnixFilePermissions.Read(lease) } else { nil }
             return identity
         }
-        let first = TestLiveness.RunDedicated[UnixFileStatus?](publish)
-        let second = TestLiveness.RunDedicated[UnixFileStatus?](publish)
+        let first = TestLiveness.RunDedicated[UnixFileStatus?](() -> publish(false))
+        let second = TestLiveness.RunDedicated[UnixFileStatus?](() -> publish(gateSecond))
 
         let results = await Task.WhenAll[UnixFileStatus?](first, second)
         let winner = Assert.Single(results.OfType[UnixFileStatus]())

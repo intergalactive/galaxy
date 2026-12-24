@@ -1,0 +1,49 @@
+# ADR-0123: SDK session event routing and dispatch
+
+- **Status:** Accepted
+- **Date:** 2026-12-24
+
+## Context
+
+The runtime delivers ordered `session.event` notifications to a connection
+([ADR-0109](0109-session-event-delivery.md)). A blocked callback must not hold
+up the RPC reader or prevent other sessions from receiving events.
+
+## Decision
+
+- Route by exact session ID on the active connection epoch. Skip unknown
+  sessions before decoding the event. Use the generated event union rather
+  than introducing a second .NET representation. Build the contract assembly
+  for the same target frameworks as the SDK.
+- Schedule any registered broadcast handler before enqueueing the event on
+  the session's unbounded, single-consumer channel. Invoke typed subscribers
+  before wildcard subscribers (`On<SessionEvent>`), preserving registration
+  order within each group. Log callback failures without replying to the
+  notification.
+- Preserve arrival order for deltas and final events. Append `deltaContent`
+  into a caller-owned buffer for the corresponding message or reasoning ID.
+  Final content remains authoritative. The helper also accepts the union's
+  unknown variant when the wire tag identifies a delta.
+- Apply root turn errors to matching pending waits after notifying
+  subscribers; unscoped root errors match all pending waits. Warnings and
+  subagent errors remain visible without failing waits. Preserve the remote
+  stack and payload on ordinary RPC response errors and turn errors.
+- Disconnecting a registered session closes its subscriptions, fails its
+  pending waits with the plain or structured disconnect error, and cancels
+  the session lifetime token used by tool invocations. Run cancellation
+  callbacks off the teardown path. Keep the existing startup exit-code and
+  stderr handling.
+
+## Alternatives Considered
+
+Running handlers inline would let application code stall the RPC reader.
+Dispatching each subscriber independently would lose the order in which
+callers observe events. A separate generated union for the SDK would split
+type identity between the SDK and the runtime.
+
+## Consequences
+
+Session creation and sending register with this dispatch layer in their own
+slices. Recovery, resync, prefix aliases and feature-specific broadcast
+handlers remain separate. Slow subscriber delivery can accumulate queued
+events; it does not apply backpressure to the runtime.

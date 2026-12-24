@@ -45,6 +45,13 @@ internal shared class RpcErrors {
         }
     }
 
+    internal func ReadStack(payload JsonElement) string? {
+        if payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("stack", out let stack) {
+            return DecodeString(stack)
+        }
+        return nil
+    }
+
     // The protocol has no generic timeout code; this deadline is observed by the SDK.
     internal func SendAndWaitTimeout(milliseconds int32 = SdkTimeouts.SendAndWaitMilliseconds) TimeoutException ->
         TimeoutException(SdkErrorMessages.S16012(milliseconds))

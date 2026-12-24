@@ -536,6 +536,18 @@
   "16 §9.1": [],
   "16 §9.2": [],
   "16 §9.3": [],
+  "16a-U034": [
+    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.RoutesKnownSessionsInOrderWithoutWaitingForBroadcast"
+  ],
+  "16a-U035": [
+    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.RoutesKnownSessionsInOrderWithoutWaitingForBroadcast",
+    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.RuntimeErrorsPreserveRemoteStacksAndOnlyFailMatchingRootWaits"
+  ],
+  "16a-U036": [
+    "xunit:Galaxy.Sdk.Tests.SdkLifecycleTests.BuiltRuntimeRefusalIncludesExitCodeAndStderr",
+    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.ForceStopFailsBothKindsOfWaitAndAbortsInvocations",
+    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.RuntimeErrorsPreserveRemoteStacksAndOnlyFailMatchingRootWaits"
+  ],
   "18-U004": [
     "xunit:Galaxy.Conformance.Tests.RequestGoldenCommandTests.UpdateRequiresALocalCommandAndPreservesCaptureBytes",
     "xunit:Galaxy.Runtime.Replay.Tests.RequestGoldenTests.IgnoresDatetimeOnlyInNormalizedMode",

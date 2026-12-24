@@ -32,6 +32,8 @@ public shared class StringKeys {
     public let S16_008 string = "S16-008"
     public let S16_009 string = "S16-009"
     public let S16_012 string = "S16-012"
+    public let S16_015 string = "S16-015"
+    public let S16_016 string = "S16-016"
     public let S16_021 string = "S16-021"
     public let S16_022 string = "S16-022"
     public let S16_024 string = "S16-024"
@@ -205,6 +207,8 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S16_008, "Runtime connection closed during startup"),
         StringEntry(StringKeys.S16_009, "Client disconnected during session initialization"),
         StringEntry(StringKeys.S16_012, "Timeout after <n>ms waiting for a response", "", []SlotBinding{SlotBinding("n", "n")}),
+        StringEntry(StringKeys.S16_015, "Session disconnected while waiting for a response"),
+        StringEntry(StringKeys.S16_016, "Session disconnected while waiting for a structured response"),
         StringEntry(StringKeys.S16_021, "Feature '<feature>' is not available on this runtime", "", []SlotBinding{SlotBinding("feature", "feature")}),
         StringEntry(StringKeys.S16_022, "Experimental surfaces need the client option experimental: <fields>", "", []SlotBinding{SlotBinding("fields", "fields")}),
         StringEntry(StringKeys.S16_024, "Runtime exited with code <n>", "", []SlotBinding{SlotBinding("n", "n")}),

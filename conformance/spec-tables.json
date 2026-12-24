@@ -314,6 +314,18 @@
       "xunit:Galaxy.Architecture.Tests.FetchTests.ClosingConnectionCancelsOnlyItsRequests",
       "xunit:Galaxy.Base.Tests.SecretStoreTests.ReadRacingRemovalDoesNotReturnRemovedValue"
     ],
+    "16a-U034": [
+      "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.RoutesKnownSessionsInOrderWithoutWaitingForBroadcast"
+    ],
+    "16a-U035": [
+      "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.RoutesKnownSessionsInOrderWithoutWaitingForBroadcast",
+      "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.RuntimeErrorsPreserveRemoteStacksAndOnlyFailMatchingRootWaits"
+    ],
+    "16a-U036": [
+      "xunit:Galaxy.Sdk.Tests.SdkLifecycleTests.BuiltRuntimeRefusalIncludesExitCodeAndStderr",
+      "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.ForceStopFailsBothKindsOfWaitAndAbortsInvocations",
+      "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.RuntimeErrorsPreserveRemoteStacksAndOnlyFailMatchingRootWaits"
+    ],
     "18-U005": [
       "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RunRetainedMessagesSurviveTheNextRunButNotDurableReplay"
     ],

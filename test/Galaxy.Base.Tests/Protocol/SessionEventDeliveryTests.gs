@@ -228,29 +228,49 @@ public class SessionEventDeliveryTests {
         let frames = Capture(ready)
         await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
         using let _ = ready.AttachSession(session)
-        let held = StrongBox[ConnectionScope?](engine.OpenConnection())
-        let (id, weak) = AttachWithoutWriter(held, session)
-        let _ = await Emit(session, "fixture.pending")
-        Assert.Equal("fixture.pending", (await NextEvent(frames)).GetProperty("type").GetString())
-        lock engine.SessionGate {
-            held.Value = nil
-            GC.Collect()
-            GC.WaitForPendingFinalizers()
-            GC.Collect()
-            Assert.False(weak.IsAlive)
-            Assert.Null(engine.Process.FindConnectionEngine(id))
-            clock.Advance(TimeSpan.FromSeconds(120))
+        let (held, id, weak) = AttachWithoutWriter(engine, session)
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        try {
+            let _ = await Emit(session, "fixture.pending")
+            Assert.Equal("fixture.pending", (await NextEvent(frames)).GetProperty("type").GetString())
+            let pending = session.EventDelivery.DrainBeforeReplayAsync()
+            session.EventDelivery.BeforeSelectionForTest = () -> {
+                if entered.TrySetResult() { Assert.True(release.Task.Wait(watchdog)) }
+            }
+            // A ready frame can arrive before the first fanout finishes. Pause on an
+            // internal event so collection happens after that fanout and its deadline arm.
+            let _ = await Emit(session, "session.binary_asset",
+                "{\"assetId\":\"collection-fence\",\"type\":\"resource\",\"mimeType\":\"text/plain\"," +
+                "\"byteLength\":1,\"data\":\"YQ==\"}")
+            await entered.Task.WaitAsync(watchdog)
+            Assert.False(pending.IsCompleted)
+            lock engine.SessionGate {
+                held.Value = nil
+                GC.Collect()
+                GC.WaitForPendingFinalizers()
+                GC.Collect()
+                Assert.False(weak.IsAlive)
+                Assert.Null(engine.Process.FindConnectionEngine(id))
+                clock.Advance(TimeSpan.FromSeconds(120))
+            }
+        } finally {
+            release.SetResult()
+            // A failed assertion must not leave a live recipient waiting on the test clock.
+            (weak.Target as ConnectionScope)?.Dispose()
         }
         let _ = await Emit(session, "fixture.after_collection")
         Assert.Equal("fixture.after_collection", (await NextEvent(frames)).GetProperty("type").GetString())
         Assert.False(session.EventDelivery.HasFailed)
+        session.Dispose()
+        await session.CloseCompletion.WaitAsync(watchdog)
     }
 
     @MethodImpl(MethodImplOptions.NoInlining)
-    private func AttachWithoutWriter(held StrongBox[ConnectionScope?], session SessionScope) (uint32, WeakReference) {
-        let connection = held.Value!!
+    private func AttachWithoutWriter(engine EngineScope, session SessionScope) (StrongBox[ConnectionScope?], uint32, WeakReference) {
+        let connection = engine.OpenConnection()
         let _ = connection.AttachSession(session, borrowed: true)
-        return (connection.ConnectionId, WeakReference(connection))
+        return (StrongBox[ConnectionScope?](connection), connection.ConnectionId, WeakReference(connection))
     }
 
     @Theory

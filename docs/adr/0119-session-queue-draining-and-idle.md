@@ -16,7 +16,10 @@ agents, or the host can report background work.
   background completion wake the same worker; stale generations cannot drain
   a replacement session. Use the existing queue writer for pops, restoration,
   and clears, so each visible mutation retains its publication order.
-  The pop eligibility predicate runs under that writer and only inspects state.
+  The pop eligibility predicate and final pending-stop check run under that
+  writer and only inspect state. A stop-and-clear records its admission
+  boundary under the same writer: newer admissions can start a fresh drain,
+  even if they arrive before the halted worker releases its reservation.
 - Keep run execution and policy decisions behind internal registrations.
   An unregistered policy has no effect. Retirement can supply late steering
   and abort cleanup without building either policy into the queue scheduler.
@@ -24,14 +27,19 @@ agents, or the host can report background work.
   policy owns that decision.
 - Flush detached host events before announcing foreground idle. When the FIFO
   has no remaining work, defer session idle until the last background lease
-  finishes. A producer that queues a completion notification holds its lease
+  finishes. The final lease also wakes the worker if background work made the
+  FIFO ineligible, even if the worker has not finished retiring. A producer
+  that queues a completion notification holds its lease
   until the notification is admitted. Flush the event writer, log a flush
   failure, and still attempt to announce idle. The idle claim checks pending
   work under the writer that commits `session.idle` and `session.run_settled`.
 - Do not announce session idle with parked FIFO items. Keep the epoch open
   until the queue makes progress or is cleared. A declined item stays in its
   prior FIFO position relative to older admissions and is not retried in a
-  tight loop. See [#415](https://github.com/intergalactive/galaxy/issues/415).
+  tight loop. Removing the last blocking item requests an idle check without
+  a pop. A failed run retires normally and can leave untouched work for a
+  fresh cycle, but never restores the item that failed. See
+  [#415](https://github.com/intergalactive/galaxy/issues/415).
 
 ## Consequences
 

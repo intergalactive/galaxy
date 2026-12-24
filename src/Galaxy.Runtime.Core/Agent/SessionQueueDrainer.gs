@@ -45,8 +45,11 @@ internal data class DrainHooks(
     SessionIdle Func[CancellationToken, Task[bool]]? = nil)
 
 internal sealed class SessionQueueDrainer {
-    private data class Scheduled(Completion TaskCompletionSource[bool]?)
-    private data class PopResult(Stop DrainStop, SalvageOrder int64?, Halted bool)
+    private data class Scheduled(Completion TaskCompletionSource[bool]?, IdleOnly bool)
+    private data class PopResult(Stop DrainStop, SalvageOrder int64?, Halted bool = false,
+                                 ClearedThrough int64? = nil, Failure Exception? = nil)
+    private data class CycleResult(Recheck bool = false, Restart bool = false,
+                                   ClearedThrough int64? = nil, Failure Exception? = nil)
     private sealed class BackgroundLease(owner SessionQueueDrainer, source BackgroundWorkSource) : IDisposable {
         private var closed int32
         public func Dispose() {
@@ -72,9 +75,13 @@ internal sealed class SessionQueueDrainer {
     private let background Dictionary[BackgroundWorkSource, int32] = Dictionary[BackgroundWorkSource, int32]()
     private var state SessionProcessingState
     private var workerStarted bool
-    private var reserved bool
-    private var wakePending bool
+    private var reservedUntil TaskCompletionSource?
+    private var admittedOrder int64
+    private var ignoreAdmissionsThrough int64
     private var resumePending bool
+    private var idleCheckPending bool
+    private var backgroundReleased bool
+    private var backgroundBlockedQueue bool
     private var idleOwed bool
     private var aborted bool
 
@@ -109,14 +116,18 @@ internal sealed class SessionQueueDrainer {
     }
 
     private func FinishBackgroundWork(source BackgroundWorkSource) {
-        var wake bool
+        var wake = false
         lock gate {
             let count = background[source]
             if count == 1 { let _ = background.Remove(source) }
             else { background[source] = count - 1 }
-            wake = !HasBackgroundWork() && state == SessionProcessingState.IdleDeferred
+            if !HasBackgroundWork() {
+                // The in-flight scan may not have published its rejection yet.
+                if reservedUntil != nil { backgroundReleased = true }
+                else { wake = backgroundBlockedQueue || state == SessionProcessingState.IdleDeferred }
+            }
         }
-        if wake { Wake(true) }
+        if wake { Wake(QueueWake.Resume, 0L) }
     }
 
     private func HasBackgroundWork() bool -> background.Count != 0
@@ -126,16 +137,25 @@ internal sealed class SessionQueueDrainer {
         return if TrySchedule(completion) { completion.Task } else { Task.FromResult(false) }
     }
 
-    private func Wake(resume bool) {
+    internal func WaitForReservationReleaseAsync() Task {
+        lock gate { return reservedUntil?.Task ?? Task.CompletedTask }
+    }
+
+    private func Wake(kind QueueWake, order int64) {
         lock gate {
-            if reserved {
-                wakePending = true
-                resumePending = resumePending || resume
+            if reservedUntil != nil {
+                RememberWake(kind, order)
                 return
             }
         }
-        try { let _ = TrySchedule(nil, resume) }
+        try { let _ = TrySchedule(nil, kind, order) }
         catch (error Exception) { reportFault(error) }
+    }
+
+    private func RememberWake(kind QueueWake, order int64) {
+        if kind == QueueWake.Admission { admittedOrder = Math.Max(admittedOrder, order) }
+        else if kind == QueueWake.Resume { resumePending = true }
+        else { idleCheckPending = true }
     }
 
     private func CanStart() bool {
@@ -144,24 +164,24 @@ internal sealed class SessionQueueDrainer {
         return !queue.IsPaused
     }
 
-    private func TrySchedule(completion TaskCompletionSource[bool]?, resume bool = false) bool {
+    private func TrySchedule(completion TaskCompletionSource[bool]?, kind QueueWake = QueueWake.Resume, order int64 = 0L) bool {
         if !CanStart() { return false }
         lock gate {
-            if reserved {
-                if completion == nil {
-                    wakePending = true
-                    resumePending = resumePending || resume
-                }
+            if kind == QueueWake.Admission && order <= ignoreAdmissionsThrough { return false }
+            if reservedUntil != nil {
+                if completion == nil { RememberWake(kind, order) }
                 return false
             }
+            let idleOnly = kind == QueueWake.IdleCheck
+            if idleOnly && !idleOwed { return false }
             if tasks.Token.IsCancellationRequested || queue.IsPaused { return false }
             if !workerStarted {
                 try { let _ = tasks.Spawn(PumpAsync) }
                 catch (ObjectDisposedException) { return false }
                 workerStarted = true
             }
-            if !scheduled.Writer.TryWrite(Scheduled(completion)) { return false }
-            reserved = true
+            if !scheduled.Writer.TryWrite(Scheduled(completion, idleOnly)) { return false }
+            reservedUntil = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
             if state == SessionProcessingState.Idle { state = SessionProcessingState.Draining }
             return true
         }
@@ -175,14 +195,18 @@ internal sealed class SessionQueueDrainer {
         } catch (OperationCanceledException) {
             if !token.IsCancellationRequested { rethrow }
         } finally {
-            lock gate { let _ = scheduled.Writer.TryComplete() }
+            lock gate {
+                let _ = scheduled.Writer.TryComplete()
+                let _ = reservedUntil?.TrySetResult()
+                reservedUntil = nil
+            }
             while scheduled.Reader.TryRead(out let leftover) { let _ = leftover.Completion?.TrySetCanceled(token) }
         }
     }
 
     private async func ExecuteAsync(work Scheduled, token CancellationToken) Task {
         var ran = false
-        var recheck = false
+        var result = CycleResult()
         var failure Exception? = nil
         try {
             if CanStart() {
@@ -190,59 +214,103 @@ internal sealed class SessionQueueDrainer {
                 if admission != nil {
                     let hooks = if Hooks.TryGet(out let installed) { installed } else { DrainHooks() }
                     ran = true
-                    lock gate { state = SessionProcessingState.Draining }
-                    recheck = await DrainAsync(hooks, token).ConfigureAwait(false)
+                    result = await RunCycleAsync(hooks, work.IdleOnly, token).ConfigureAwait(false)
+                    failure = result.Failure
                 }
             }
         } catch (error Exception) {
             if error is OperationCanceledException && token.IsCancellationRequested { ran = false }
             else { failure = error }
         } finally {
-            var wake bool
+            var released TaskCompletionSource?
+            var resume bool
+            var idleCheck bool
+            var order int64
             lock gate {
-                reserved = false
+                released = reservedUntil
+                reservedUntil = nil
                 if !idleOwed { state = SessionProcessingState.Idle }
-                wake = resumePending || (recheck && wakePending) ||
+                // Admission callbacks run after their writer commits and can arrive after the clear.
+                if let boundary = result.ClearedThrough { ignoreAdmissionsThrough = Math.Max(ignoreAdmissionsThrough, boundary) }
+                resume = result.Restart || resumePending || (backgroundReleased && backgroundBlockedQueue) ||
                     (state == SessionProcessingState.IdleDeferred && !HasBackgroundWork())
-                wakePending = false
+                order = if admittedOrder > ignoreAdmissionsThrough && (result.Recheck || result.ClearedThrough != nil) {
+                    admittedOrder
+                } else { 0L }
+                idleCheck = idleOwed && idleCheckPending
+                admittedOrder = 0L
                 resumePending = false
+                idleCheckPending = false
+                backgroundReleased = false
             }
+            let _ = released?.TrySetResult()
+            if failure != nil { reportFault(failure) }
             if failure == nil { let _ = work.Completion?.TrySetResult(ran) }
-            else if work.Completion != nil { let _ = work.Completion.TrySetException(failure) }
-            else { reportFault(failure) }
-            if wake { Wake(false) }
+            else { let _ = work.Completion?.TrySetException(failure) }
+            if resume { Wake(QueueWake.Resume, 0L) }
+            else if order != 0L { Wake(QueueWake.Admission, order) }
+            else if idleCheck { Wake(QueueWake.IdleCheck, 0L) }
         }
     }
 
-    private async func DrainAsync(hooks DrainHooks, token CancellationToken) Task[bool] {
-        if hooks.RewindActive?.Invoke() == true || !await CheckPolicyAsync(hooks, token).ConfigureAwait(false) { return false }
+    private async func RunCycleAsync(hooks DrainHooks, idleOnly bool, token CancellationToken) Task[CycleResult] {
+        if idleOnly {
+            if !await queue.HasIdleBlockingWorkAsync(token).ConfigureAwait(false) {
+                await CoordinateIdleAsync(hooks, GetStop(hooks), token).ConfigureAwait(false)
+            }
+            return CycleResult(Recheck: true)
+        }
+        lock gate {
+            state = SessionProcessingState.Draining
+            backgroundBlockedQueue = false
+        }
+        return await DrainAsync(hooks, token).ConfigureAwait(false)
+    }
+
+    private async func DrainAsync(hooks DrainHooks, token CancellationToken) Task[CycleResult] {
+        if hooks.RewindActive?.Invoke() == true || !await CheckPolicyAsync(hooks, token).ConfigureAwait(false) { return CycleResult() }
 
         var stop = GetStop(hooks)
         if stop == DrainStop.None { stop = await WaitForSetupAsync(hooks, token).ConfigureAwait(false) }
-        var result = PopResult(stop, nil, false)
+        var result = PopResult(stop, nil)
         if stop == DrainStop.None {
             result = await DrainItemsAsync(hooks, token).ConfigureAwait(false)
             stop = result.Stop
         }
 
-        if !isCurrent() { return false }
+        try {
+            return await RetireAsync(hooks, result, stop, token).ConfigureAwait(false)
+        } catch (error Exception) {
+            if token.IsCancellationRequested { rethrow }
+            let failure = if let runFailure = result.Failure { AggregateException(runFailure, error) } else { error }
+            return CycleResult(ClearedThrough: result.ClearedThrough, Failure: failure)
+        }
+    }
+
+    private async func RetireAsync(hooks DrainHooks, result PopResult, initialStop DrainStop, token CancellationToken) Task[CycleResult] {
+        let terminal = CycleResult(ClearedThrough: result.ClearedThrough, Failure: result.Failure)
+        if !isCurrent() { return terminal }
         let retire = hooks.Retire
         let reenter = retire != nil && await retire(result.SalvageOrder, token).ConfigureAwait(false)
-        if !isCurrent() { return false }
-        if stop == DrainStop.None { stop = GetStop(hooks) }
+        if !isCurrent() { return terminal }
+        let stop = if initialStop == DrainStop.None { GetStop(hooks) } else { initialStop }
         if stop == DrainStop.Abort {
             MarkActivity(SessionProcessingState.Draining)
             lock gate { aborted = true }
             let aftermath = hooks.AbortAftermath
             if aftermath != nil { await aftermath(token).ConfigureAwait(false) }
         }
-        if !isCurrent() { return false }
+        if !isCurrent() { return terminal }
         if reenter && !result.Halted && stop == DrainStop.None && !queue.IsPaused {
-            lock gate { wakePending = true }
-            return true
+            return CycleResult(Restart: true)
         }
         await CoordinateIdleAsync(hooks, stop, token).ConfigureAwait(false)
-        return !result.Halted && stop == DrainStop.None
+        var restart = false
+        if result.Failure != nil && stop == DrainStop.None && !queue.IsPaused {
+            restart = await queue.HasQueuedFifoAsync(token).ConfigureAwait(false)
+        }
+        let recheck = stop == DrainStop.None && (!result.Halted || result.Failure != nil)
+        return CycleResult(recheck, restart, result.ClearedThrough, result.Failure)
     }
 
     private async func DrainItemsAsync(hooks DrainHooks, token CancellationToken) Task[PopResult] {
@@ -258,13 +326,31 @@ internal sealed class SessionQueueDrainer {
                 hooks.CheckManualCompactionAndRequestResume?.Invoke() == true { break }
             let afterPolicy = GetStop(hooks)
             if afterPolicy != DrainStop.None { return PopResult(afterPolicy, salvage, false) }
-            let work = await queue.TryStartFifoItemAsync(token, hooks.CanPop).ConfigureAwait(false)
-            if work == nil { break }
-            let step = await ProcessReservedAsync(work, hooks, token).ConfigureAwait(false)
+            var rejected = false
+            var atReservation = DrainStop.None
+            let work = await queue.TryStartFifoItemAsync(token, candidate -> {
+                let eligible = hooks.CanPop?.Invoke(candidate) != false
+                rejected = rejected || !eligible
+                return eligible
+            }, () -> {
+                atReservation = GetStop(hooks)
+                return atReservation == DrainStop.None
+            }).ConfigureAwait(false)
+            if work == nil {
+                if atReservation != DrainStop.None { return PopResult(atReservation, salvage) }
+                if rejected { lock gate { backgroundBlockedQueue = true } }
+                break
+            }
+            var step DrainStep
+            try { step = await ProcessReservedAsync(work, hooks, token).ConfigureAwait(false) }
+            catch (error Exception) {
+                token.ThrowIfCancellationRequested()
+                return PopResult(GetStop(hooks), salvage, true, Failure: error)
+            }
             if let completed = step as DrainStep.TurnCompleted { salvage = completed.SalvagedUserPromptOrder }
-            let halted = await ApplyStepAsync(step, token).ConfigureAwait(false)
+            let (halted, boundary) = await ApplyStepAsync(step, token).ConfigureAwait(false)
             let stop = GetStop(hooks)
-            if halted || stop != DrainStop.None { return PopResult(stop, salvage, halted) }
+            if halted || stop != DrainStop.None { return PopResult(stop, salvage, halted, boundary) }
         }
         return PopResult(DrainStop.None, salvage, false)
     }
@@ -296,17 +382,19 @@ internal sealed class SessionQueueDrainer {
         return step
     }
 
-    private async func ApplyStepAsync(step DrainStep, token CancellationToken) Task[bool] {
+    private async func ApplyStepAsync(step DrainStep, token CancellationToken) Task[(bool, int64?)] {
         if step is DrainStep.RateLimited {
             let _ = await queue.PauseForRateLimitAsync(token).ConfigureAwait(false)
         } else if let clear = step as DrainStep.StopAndClearThrough {
-            let _ = await queue.ClearThroughAsync(clear.Order, token).ConfigureAwait(false)
+            let boundary = await queue.ClearForStopAsync(clear.Order, token).ConfigureAwait(false)
+            return (true, boundary)
         } else if step is DrainStep.StopAndClearAll {
-            let _ = await queue.ClearAllAsync(token).ConfigureAwait(false)
+            let boundary = await queue.ClearForStopAsync(int64.MaxValue, token).ConfigureAwait(false)
+            return (true, boundary)
         } else {
-            return step is DrainStep.NotProcessed
+            return (step is DrainStep.NotProcessed, nil)
         }
-        return true
+        return (true, nil)
     }
 
     private async func WaitForSetupAsync(hooks DrainHooks, token CancellationToken) Task[DrainStop] {

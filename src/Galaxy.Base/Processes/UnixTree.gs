@@ -14,6 +14,8 @@ import System.Threading.Tasks
 // In particular, reaping descendants cannot consume another library's child exit.
 internal class UnixTree : IDisposable {
     internal let RootPid int32
+    internal prop ExitCode int32? -> exitCode
+    private let darwinSingleChild bool
     private let mac MacTreeTracker?
     private let members Dictionary[int32, UnixMember] = Dictionary[int32, UnixMember]()
     private let linuxUnresolved HashSet[int32] = HashSet[int32]()
@@ -21,9 +23,10 @@ internal class UnixTree : IDisposable {
     private var hasLinuxChildren bool
     private var macRootReaped bool
 
-    private init(pid int32) {
+    private init(pid int32, darwinSingleChild bool) {
         RootPid = pid
-        mac = if OperatingSystem.IsMacOS() {
+        this.darwinSingleChild = darwinSingleChild
+        mac = if OperatingSystem.IsMacOS() && !darwinSingleChild {
             MacTreeTracker(pid, Environment.ProcessId, MacPids, ReadMacIdentity)
         } else { nil }
     }
@@ -37,6 +40,24 @@ internal class UnixTree : IDisposable {
     }
 
     internal func Refresh() {
+        if darwinSingleChild {
+            if !macRootReaped {
+                let result = UnixSpawnNative.WaitPid(RootPid, out let status, 1)
+                if result == RootPid {
+                    macRootReaped = true
+                    exitCode = DecodeExit(status)
+                } else if result < 0 {
+                    let error = Marshal.GetLastPInvokeError()
+                    if error == 10 { // ECHILD: no longer waitable, so never signal the PID again.
+                        macRootReaped = true
+                        exitCode = -1
+                    } else if error != 4 {
+                        throw Win32Exception(error, "Could not reap the containment probe.")
+                    }
+                }
+            }
+            return
+        }
         if let tracker = mac {
             if macRootReaped {
                 return
@@ -211,6 +232,11 @@ internal class UnixTree : IDisposable {
     }
 
     internal func Signal(signal int32) {
+        if darwinSingleChild {
+            // This process is the only waiter, and sandbox-exec prevents forks.
+            if !macRootReaped { let _ = UnixSpawnNative.Kill(RootPid, signal) }
+            return
+        }
         if let tracker = mac {
             if !macRootReaped {
                 let _ = SignalChildGroup(RootPid, signal)
@@ -223,20 +249,28 @@ internal class UnixTree : IDisposable {
             pid -> { let _ = UnixSpawnNative.Kill(pid, signal) })
     }
 
-    internal async func CleanupAsync() Task {
+    internal async func CleanupAsync(waitUntilGone bool = false) Task {
         let clock = Stopwatch.StartNew()
         for {
-            Refresh()
+            RefreshForCleanup(waitUntilGone)
             if members.Count == 0 && linuxUnresolved.Count == 0 && !hasLinuxChildren && exitCode != nil &&
                (mac == nil || macRootReaped) {
                 return
             }
             Signal(9)
-            if clock.Elapsed >= TimeSpan.FromSeconds(5) {
+            if !waitUntilGone && clock.Elapsed >= TimeSpan.FromSeconds(5) {
                 throw TimeoutException("The containment supervisor could not confirm cleanup. Final snapshot: ${FormatSnapshot()}.")
             }
             await Task.Delay(10)
         }
+    }
+
+    private func RefreshForCleanup(waitUntilGone bool) {
+        try {
+            Refresh()
+        } catch (IOException) when waitUntilGone { }
+          catch (UnauthorizedAccessException) when waitUntilGone { }
+          catch (Win32Exception) when waitUntilGone { }
     }
 
     private func ReapMacRoot() {
@@ -301,7 +335,8 @@ internal class UnixTree : IDisposable {
         }
 
         internal func Start(argv List[string], env List[string], cwd string,
-                            input int32, output int32, error int32) UnixTree {
+                            input int32, output int32, error int32, image ExecutableImage? = nil,
+                            darwinSingleChild bool = false) UnixTree {
             if OperatingSystem.IsLinux() {
                 let id = UnixSpawnNative.GetPid()
                 try {
@@ -319,7 +354,7 @@ internal class UnixTree : IDisposable {
                     throw Win32Exception(Marshal.GetLastPInvokeError(), "Could not enable child subreaping.")
                 }
             }
-            return UnixTree(SpawnGroup(argv, env, cwd, input, output, error))
+            return UnixTree(SpawnGroup(argv, env, cwd, input, output, error, image), darwinSingleChild)
         }
 
         internal func VerifyProcNamespace(nativePid int32, procSelf string?, status string?) {

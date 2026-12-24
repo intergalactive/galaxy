@@ -462,19 +462,22 @@ public class ProviderDispatchTests {
         let _ = await core.EmitAsync(session.Id, EventEmission("assistant.message", reply), CancellationToken.None)
         using let admitted = core.AdmitRun()!!
         using let conversation = admitted.BeginConversation()
-        let option = "{ \"nested\" : [\"\\udc00\", 3.00] }"
-        let input = ProviderModelClient.WithConversation(JsonElement.Parse("{\"opaqueOption\":$option}"), conversation)
+        let option = "{ \"nested\" : [\"\\udc00\", 3.00], \"deep\" : $opaque }"
+        let input = ProviderModelClient.WithConversation(JsonElement.Parse("{\"opaqueOption\":$option}",
+            JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting}), conversation)
         let attempt = turn.PrepareAttempt(input)
         using let response = await attempt.OpenAsync(CancellationToken.None)
-        let marker = converter.LastRequest.GetProperty("messages")[0]
+        let canonical = converter.LastRequest.GetProperty("messages")
         if provider == "anthropic" {
+            let marker = canonical[0]
             Assert.Equal(MessageRole.ResponsesReasoningBoundary, marker.GetProperty("role").GetString())
             Assert.Equal("medium", marker.GetProperty("responsesReasoning").GetProperty("effort").GetString())
         }
+        Assert.Equal(shape, canonical[canonical.GetArrayLength() - 1].GetProperty("reasoningBlocks").GetRawText())
         let body = JsonElement.Parse(Assert.Single(handler.Requests).Body, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
         let output = Assert.Single(body.GetProperty("messages").EnumerateArray())
         Assert.Equal("assistant", output.GetProperty("role").GetString())
-        Assert.Equal(shape, output.GetProperty("reasoningBlocks").GetRawText())
+        Assert.False(output.TryGetProperty("reasoningBlocks", out _))
         Assert.Equal(option, body.GetProperty("opaqueOption").GetRawText())
         Assert.True(body.GetProperty("stream").GetBoolean())
     }

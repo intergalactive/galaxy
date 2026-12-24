@@ -11,7 +11,7 @@ import System.Text.Json
 internal shared class ModelVisibleJson {
     internal func WithoutPrivateMembers(value JsonElement) JsonElement {
         if value.ValueKind is JsonValueKind.Object or JsonValueKind.Array {
-            if let stripped = Strip(value.GetRawText()) {
+            if let stripped = Strip(value.GetRawText(), request: true) {
                 return JsonElement.Parse(stripped, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
             }
         }
@@ -31,12 +31,28 @@ internal shared class ModelVisibleJson {
     }
 
     // Work on token spans so escapes, numbers and untouched subtrees stay opaque.
-    private func Strip(raw string) string? {
+    private func Strip(raw string, request bool = false) string? {
         let input = Encoding.UTF8.GetBytes(raw)
         var reader = Utf8JsonReader(input, JsonReaderOptions{MaxDepth: Limits.MaxJsonNestingDepth})
         var ranges List[(int32, int32)]? = nil
+        let path = List[(int32, string)]()
         while reader.Read() {
-            if reader.TokenType != JsonTokenType.PropertyName || !IsPrivate(ref reader) { continue }
+            if reader.TokenType != JsonTokenType.PropertyName { continue }
+            let name = MemberName(ref reader)
+            let depth = reader.CurrentDepth
+            if request {
+                while path.Count != 0 && path[path.Count - 1].Item1 >= depth { path.RemoveAt(path.Count - 1) }
+                if IsOpaqueRequestData(path, name) {
+                    reader.Skip()
+                    continue
+                }
+            }
+            let reasoning = request && (path.Count == 0 ||
+                (path.Count == 1 && depth == 3 && path[0].Item2 is ("messages" or "input")))
+            if !IsPrivate(name, reasoning) {
+                if request { path.Add((depth, name)) }
+                continue
+            }
             let start = int32(reader.TokenStartIndex)
             reader.Skip()
             let end = int32(reader.BytesConsumed)
@@ -72,17 +88,36 @@ internal shared class ModelVisibleJson {
         return Encoding.UTF8.GetString(output.GetBuffer(), 0, int32(output.Length))
     }
 
-    private func IsPrivate(ref reader Utf8JsonReader) bool {
+    // Schema definitions and tool arguments are caller data, not runtime envelopes.
+    private func IsOpaqueRequestData(path List[(int32, string)], name string) bool {
+        if path.Count == 0 { return false }
+        let root = path[0].Item2
+        let parent = path[path.Count - 1].Item2
+        return (root == "tools" && parent is ("function" or "tools") &&
+                name is ("parameters" or "input_schema" or "output_schema")) ||
+            (root == "response_format" && parent is ("response_format" or "json_schema") && name == "schema") ||
+            (root is ("output_config" or "text") && parent == "format" && name == "schema") ||
+            (root is ("messages" or "input") &&
+                ((parent == "content" && name == "input") ||
+                 (parent == "definition" && name == "input_schema" && path.Count == 4 &&
+                    path[1].Item2 == "content" && path[2].Item2 == "tool") ||
+                 (parent == "function" && name == "arguments")))
+    }
+
+    private func MemberName(ref reader Utf8JsonReader) string {
         var name string?
         try { name = reader.GetString() }
         catch (InvalidOperationException) {
             let quoted = "\"" + Encoding.UTF8.GetString(reader.ValueSpan) + "\""
             name = JsonElement.Parse(ContractWire.SanitizeLoneSurrogates(quoted)).GetString()
         }
-        return name?.StartsWith("__galaxy", StringComparison.Ordinal) == true ||
-            name?.StartsWith("galaxy", StringComparison.Ordinal) == true ||
-            name is ("reasoning_text" or "reasoning_opaque" or "reasoningBlocks" or "reasoningWireField" or "responsesReasoning")
+        return name ?? ""
     }
+
+    private func IsPrivate(name string, reasoning bool) bool ->
+        name.StartsWith("__galaxy", StringComparison.Ordinal) ||
+        name.StartsWith("galaxy", StringComparison.Ordinal) ||
+        (reasoning && name is ("reasoning_text" or "reasoning_opaque" or "reasoningBlocks" or "reasoningWireField" or "responsesReasoning"))
 
     private func SkipWhitespace(input []uint8, index int32) int32 {
         var next = index

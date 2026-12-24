@@ -160,7 +160,11 @@
       "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ListSkipsMalformedEntriesAndKeepsValidSubobjects",
       "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.SelectionUsesProviderOrderUnlessProviderIsExplicit"
     ],
-    "06-1-U042": ["xunit:Galaxy.Base.Tests.AnthropicRequestTests.InstructionPlacementIsAllOrNothing"],
+    "06-1-U042": [
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.DroppedUserDoesNotAuthorizeAnInlineInstruction",
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.InstructionPlacementIsAllOrNothing",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.InlineSystemRejectionHoistsInstructionsAndRetriesOnlyOnce"
+    ],
     "06-1-U043": [
       "xunit:Galaxy.Base.Tests.AnthropicRequestTests.ToolPartsFollowTheRouteAndEmptyTextIsRemoved",
       "xunit:Galaxy.Base.Tests.AnthropicRequestTests.UserPartsAndSchemaKeepOrderAndExactFallbacks",

@@ -13,8 +13,13 @@ blocks, and uses the user role for tool results.
 
 - Keep leading instruction segments in top-level `system`. Keep later
   instructions in place only when the model declares the capability and
-  every later instruction directly follows a user or tool turn. Otherwise
-  hoist all instructions in their original order.
+  every later instruction directly follows an emitted user or tool turn.
+  Otherwise hoist all instructions in their original order. If a Messages
+  endpoint rejects an actual inline instruction, retry once with all
+  instructions hoisted. Until the rejection signal is specified
+  ([question #426](https://github.com/intergalactive/galaxy/issues/426)), require
+  HTTP 400, an `invalid_request_error`, and an explicit diagnostic about
+  system messages not being accepted in conversation.
 - Translate ordered parts without fetching URLs. Allow PDFs in tool results
   only when the planned route lists their MIME type. Default the document
   title to its filename, allow an explicit `file.title`, and emit citations
@@ -26,8 +31,10 @@ blocks, and uses the user role for tool results.
   last tool result's content, or remains a user message if there is no
   preceding tool result.
 - Consume private controls before the shared outbound JSON scrubber runs.
-  The scrubber drops private members at any depth without rewriting
-  untouched payload values.
+  The scrubber removes reserved metadata from request envelopes. It checks
+  reasoning bookkeeping on the request and its conversation items, not inside
+  caller-supplied output schemas, tool schemas, or tool arguments. Untouched
+  data stays opaque.
 
 ## Consequences
 

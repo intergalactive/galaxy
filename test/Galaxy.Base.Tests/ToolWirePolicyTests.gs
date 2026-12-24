@@ -100,7 +100,9 @@ public class ToolWirePolicyTests {
     @InlineData("responses", "parameters")
     @InlineData("anthropic", "input_schema")
     public func SendsOpaqueLiteralsAndOmitsPrivateMembersInCompleteRequests(wire string, schemaKey string) {
-        let schema = JsonElement.Parse("{\"type\":\"object\",\"examples\":[\"\\uD800\"],\"const\":{\"\\uD800\":1.0}}")
+        let schema = JsonElement.Parse("{\"type\":\"object\",\"examples\":[\"\\uD800\"],\"const\":{\"\\uD800\":1.0}," +
+            "\"properties\":{\"reasoning_text\":{\"type\":\"string\"},\"__galaxyField\":{\"type\":\"string\"}}," +
+            "\"required\":[\"reasoning_text\",\"__galaxyField\"]}")
         let definition = ToolDefinition(FunctionTool("read", nil, schema, nil, nil), nil, nil, nil)
         let format = JsonElement.Parse("{\"type\":\"grammar\",\"grammar\":{\"__galaxyMessageSource\":{},\"syntax\":\"lark\",\"definition\":\"\\u0061\",\"version\":1.0}}")
         let custom = ToolDefinition(CustomTool("render", nil, format), nil, nil, nil)
@@ -126,6 +128,8 @@ public class ToolWirePolicyTests {
         let tool = if wire == ClientKind.Chat { definitionOnWire.GetProperty("function") } else { definitionOnWire }
         Assert.Equal("[\"\\uD800\"]", tool.GetProperty(schemaKey).GetProperty("examples").GetRawText())
         Assert.Equal("{\"\\uD800\":1}", tool.GetProperty(schemaKey).GetProperty("const").GetRawText())
+        Assert.Equal(schema.GetProperty("properties").GetRawText(), tool.GetProperty(schemaKey).GetProperty("properties").GetRawText())
+        Assert.Equal(schema.GetProperty("required").GetRawText(), tool.GetProperty(schemaKey).GetProperty("required").GetRawText())
         Assert.Equal("[{\"value\":\"keep\"}]", sent.GetProperty("provider_options").GetProperty("nested").GetRawText())
         if wire != ClientKind.Anthropic {
             let customOnWire = sent.GetProperty("tools")[1]

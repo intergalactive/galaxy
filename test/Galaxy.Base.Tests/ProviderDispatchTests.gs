@@ -560,6 +560,58 @@ public class ProviderDispatchTests {
     }
 
     @Theory
+    @InlineData(true, true, true, 2)
+    @InlineData(true, true, false, 2)
+    @InlineData(true, false, true, 1)
+    @InlineData(false, true, true, 1)
+    public async func InlineSystemRejectionHoistsInstructionsAndRetriesOnlyOnce(inlineSystem bool, placementError bool,
+                                                                                retrySucceeds bool, expectedAttempts int32) Task {
+        let message = if placementError {
+            "messages[1]: Unexpected role \"system\". Use the top-level system parameter instead of an input message role."
+        } else { "messages[0].content: Expected a text block." }
+        let error = RenderPlacementError(message)
+        let handler = CaptureHandler(script: (attempt int32) -> {
+            let success = attempt == 2 && retrySucceeds
+            let response = HttpResponseMessage(if success { HttpStatusCode.OK } else { HttpStatusCode.BadRequest })
+            response.Content = StringContent(if success { "{}" } else { error })
+            return response
+        })
+        using let fetch = FixtureFetch(handler)
+        let key = Key("anthropic")
+        let supports = if inlineSystem { "true" } else { "false" }
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic"), ApiKey: "fixture",
+            ModelCapabilities: JsonElement.Parse("{\"supports\":{\"mid_conversation_system_messages\":$supports}}")})
+        let request = JsonElement.Parse("{\"model\":\"fixture\",\"messages\":[{\"role\":\"system\",\"content\":\"first\"}," +
+            "{\"role\":\"user\",\"content\":\"one\"},{\"role\":\"developer\",\"content\":\"second\"}," +
+            "{\"role\":\"user\",\"content\":\"two\"},{\"role\":\"system\",\"content\":\"third\"}]}")
+        let client = ProviderModelClient(_ -> fetch.CreateProviderTurn(registry, key, "fixture/fixture", "fixture", "fixture", 42.0,
+            _kind -> AnthropicConverter(_response -> throw NotSupportedException()), userAgent: fixtureAgent),
+            _ -> request, SuccessfulReader())
+        let result = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+        Assert.Equal(expectedAttempts, handler.Attempts)
+        let first = JsonElement.Parse(handler.Requests[0].Body)
+        Assert.Equal(inlineSystem, AnthropicRequest.HasInlineSystem(first))
+        if expectedAttempts == 2 {
+            let retry = JsonElement.Parse(handler.Requests[1].Body)
+            Assert.False(AnthropicRequest.HasInlineSystem(retry))
+            Assert.Equal("[{\"type\":\"text\",\"text\":\"first\"},{\"type\":\"text\",\"text\":\"second\"}," +
+                "{\"type\":\"text\",\"text\":\"third\"}]", retry.GetProperty("system").GetRawText())
+            Assert.Equal("[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"one\"}," +
+                "{\"type\":\"text\",\"text\":\"two\"}]}]", retry.GetProperty("messages").GetRawText())
+            Assert.NotEqual(handler.Requests[0].Headers["x-request-id"], handler.Requests[1].Headers["x-request-id"])
+            if retrySucceeds {
+                let _ = Assert.IsType[AttemptOutcome.ResponseEmitted](result.Outcome)
+                return
+            }
+        }
+        let failure = Assert.IsType[AttemptOutcome.ApiError](result.Outcome)
+        Assert.Contains(message, failure.Message)
+    }
+
+    private func RenderPlacementError(message string) string ->
+        "{\"error\":{\"type\":\"invalid_request_error\",\"message\":" + JsonSerializer.Serialize(message) + "}}"
+
+    @Theory
     @InlineData(429, false)
     @InlineData(200, true)
     public async func ModelAdapterDisposesOpenedResponsesAndPreservesFailureContinuation(status int32, failRead bool) Task {
@@ -967,6 +1019,12 @@ public class ProviderDispatchTests {
         }
     }
 
+    private sealed class SuccessfulReader : IProviderStreamReader {
+        public func ReadAsync(attempt ProviderAttemptMetadata, response ProviderHttpResponse, context TurnAttemptContext,
+                              onChunk Func[StreamingChunk, ValueTask], httpToken CancellationToken) Task[ModelAttemptResult] ->
+            Task.FromResult(ModelAttemptResult(AttemptOutcome.ResponseEmitted(nil), context.Continuation))
+    }
+
     private sealed class TrackingBody : MemoryStream {
         internal var Closed bool
         protected override func Dispose(disposing bool) {
@@ -1008,13 +1066,14 @@ public class ProviderDispatchTests {
     }
 
     private sealed class CaptureHandler(beforeResponse Action? = nil, status HttpStatusCode = HttpStatusCode.OK,
-                                        responseContent Func[HttpContent]? = nil, responseRequestId string? = nil) : HttpMessageHandler {
+                                        responseContent Func[HttpContent]? = nil, responseRequestId string? = nil,
+                                        script Func[int32, HttpResponseMessage]? = nil) : HttpMessageHandler {
         internal let Requests List[Captured] = List[Captured]()
         private var attempts int32
         internal prop Attempts int32 -> Volatile.Read(in attempts)
 
         protected override async func SendAsync(message HttpRequestMessage, token CancellationToken) Task[HttpResponseMessage] {
-            let _ = Interlocked.Increment(ref attempts)
+            let attempt = Interlocked.Increment(ref attempts)
             let headers = Dictionary[string, string](StringComparer.Ordinal)
             for field in message.Headers.NonValidated { headers.Add(field.Key.ToLowerInvariant(), field.Value.ToString()) }
             let content = message.Content!!
@@ -1022,6 +1081,7 @@ public class ProviderDispatchTests {
             let body = await content.ReadAsByteArrayAsync(token)
             Requests.Add(Captured(message.Method, message.RequestUri!!, headers, body))
             beforeResponse?.Invoke()
+            if let send = script { return send(attempt) }
             let response = HttpResponseMessage(status)
             if responseRequestId != nil { response.Headers.Add("x-request-id", responseRequestId) }
             response.Content = responseContent?.Invoke() ?? StringContent("{}")

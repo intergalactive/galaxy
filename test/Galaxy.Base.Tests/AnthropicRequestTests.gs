@@ -113,14 +113,30 @@ public class AnthropicRequestTests {
     }
 
     @Fact
+    public func DroppedUserDoesNotAuthorizeAnInlineInstruction() {
+        let body = Convert("{\"role\":\"system\",\"content\":\"first\"}," +
+            "{\"role\":\"user\",\"content\":\"prompt\"},{\"role\":\"developer\",\"content\":\"second\"}," +
+            "{\"role\":\"assistant\",\"content\":\"reply\"},{\"role\":\"user\",\"content\":[]}," +
+            "{\"role\":\"developer\",\"content\":\"third\"}",
+            supports: "{\"supports\":{\"mid_conversation_system_messages\":true}}")
+        AssertJson("{\"model\":\"fixture\",\"max_tokens\":42,\"system\":[" +
+            "{\"type\":\"text\",\"text\":\"first\"},{\"type\":\"text\",\"text\":\"second\"},{\"type\":\"text\",\"text\":\"third\"}]," +
+            "\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"prompt\"}]}," +
+            "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"reply\"}]}]}", body)
+    }
+
+    @Fact
     public func PrivateMembersNeverLeaveTheRequest() {
+        let schema = "{\"type\":\"object\",\"properties\":{\"reasoning_text\":{\"type\":\"string\"}," +
+            "\"__galaxyField\":{\"type\":\"boolean\"},\"galaxyScreenshot\":{\"type\":\"string\"}},\"required\":[\"reasoning_text\"]}"
         let body = Convert("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"galaxy stays in text\"," +
             "\"cache_control\":{\"type\":\"ephemeral\",\"galaxyScreenshot\":true,\"__galaxyExtra\":true}}],\"reasoning_text\":\"hidden\"}",
             extra: ",\"galaxyTop\":true,\"__galaxyTop\":true,\"response_format\":{\"type\":\"json_schema\"," +
-            "\"json_schema\":{\"schema\":{\"properties\":{\"reasoningBlocks\":{},\"__galaxyPrivate\":{},\"galaxyPrivate\":{},\"kept\":{}}}}}")
+            "\"json_schema\":{\"schema\":$schema}}")
+        let outbound = JsonElement.Parse(ProviderRequestJson.Serialize(body, modelVisible: true))
         AssertJson("{\"model\":\"fixture\",\"max_tokens\":42,\"messages\":[{\"role\":\"user\",\"content\":[" +
             "{\"type\":\"text\",\"text\":\"galaxy stays in text\",\"cache_control\":{\"type\":\"ephemeral\"}}]}]," +
-            "\"output_config\":{\"format\":{\"type\":\"json_schema\",\"schema\":{\"properties\":{\"kept\":{}}}}}}", body)
+            "\"output_config\":{\"format\":{\"type\":\"json_schema\",\"schema\":$schema}}}", outbound)
     }
 
     private func Convert(messages string, supports string = "{}", cache bool = false,

@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Base.Strings
+import Galaxy.Base.Network
 import Galaxy.Runtime.Core.Events
 import System
 import System.Buffers
@@ -13,33 +14,16 @@ internal shared class AnthropicRequest {
         let turns = List[AnthropicTurn]()
         let messages = ProjectionField.Member(request, "messages")
         if messages.ValueKind == JsonValueKind.Array {
-            let inlineSystem = options.Capabilities.MidConversationSystemMessages && CanKeepInstructions(messages)
+            let candidates = ConvertTurns(messages, options.ToolResultDocumentTypes)
+            let inlineSystem = options.Capabilities.MidConversationSystemMessages && CanKeepInstructions(candidates)
             let cache = options.AnthropicCacheControl ?? options.Capabilities.AnthropicCacheControl
-            var leading = true
-            for message in messages.EnumerateArray() {
-                guard let role = ProjectionField.Text(message, "role") else { continue }
-                let content = ProjectionField.Member(message, "content")
-                if role is MessageRole.System or MessageRole.Developer {
-                    let instructions = InstructionBlocks(content)
-                    if leading || !inlineSystem { system.AddRange(instructions) }
-                    else if instructions.Count != 0 { turns.Add(AnthropicTurn(MessageRole.System, instructions)) }
-                    continue
+            for candidate in candidates {
+                if candidate.Role == MessageRole.System {
+                    if candidate.LeadingInstruction || !inlineSystem { system.AddRange(candidate.Blocks) }
+                    else { turns.Add(candidate) }
+                } else if !candidate.Compaction || !AppendCompaction(turns, candidate.Blocks) {
+                    AddTurn(turns, candidate, cache)
                 }
-                if role is not (MessageRole.User or MessageRole.Assistant or MessageRole.Tool) { continue }
-                leading = false
-                if role == MessageRole.Tool {
-                    if let id = ProjectionField.Text(message, "tool_call_id") {
-                        AddTurn(turns, AnthropicTurn(MessageRole.User,
-                            List[JsonElement]{ToolResult(id, content, options.ToolResultDocumentTypes)}, true), cache)
-                    }
-                    continue
-                }
-                let blocks = ContentBlocks(content, role, options.ToolResultDocumentTypes)
-                if blocks.Count == 0 { continue }
-                if role == MessageRole.User && ProjectionField.Flag(message, "galaxyCompactionInstruction") == true {
-                    if AppendCompaction(turns, blocks) { continue }
-                }
-                AddTurn(turns, AnthropicTurn(role, blocks), cache)
             }
         }
 
@@ -73,7 +57,7 @@ internal shared class AnthropicRequest {
                     writer.WriteStartObject("format")
                     writer.WriteString("type", "json_schema")
                     writer.WritePropertyName("schema")
-                    ModelVisibleJson.Write(writer, schema)
+                    ModelVisibleJson.Write(writer, schema, stripPrivate: false)
                     writer.WriteEndObject()
                     writer.WriteEndObject()
                 }
@@ -82,16 +66,63 @@ internal shared class AnthropicRequest {
         })
     }
 
-    private func CanKeepInstructions(messages JsonElement) bool {
-        var leading = true
-        var previous string? = nil
+    internal func HasInlineSystem(wire JsonElement) bool {
+        let messages = ProjectionField.Member(wire, "messages")
+        if messages.ValueKind != JsonValueKind.Array { return false }
         for message in messages.EnumerateArray() {
-            let role = ProjectionField.Text(message, "role")
-            if role == MessageRole.ResponsesReasoningBoundary { continue }
+            if ProjectionField.Text(message, "role") == MessageRole.System { return true }
+        }
+        return false
+    }
+
+    internal func RejectsInlineSystem(error WireError) bool {
+        if error.Status != 400 || error.Type != "invalid_request_error" { return false }
+        guard let details = error.Error else { return false }
+        guard let message = ProjectionField.Text(details, "message") else { return false }
+        return (Mentions(message, "unexpected role \"system\"") &&
+                (Mentions(message, "input message role") || Mentions(message, "messages["))) ||
+            Mentions(message, "system messages are not allowed in the messages array") ||
+            Mentions(message, "system messages in the messages array are not supported")
+    }
+
+    private func Mentions(message string, phrase string) bool -> message.Contains(phrase, StringComparison.OrdinalIgnoreCase)
+
+    private func ConvertTurns(messages JsonElement, documents IReadOnlySet[string]?) List[AnthropicTurn] {
+        let candidates = List[AnthropicTurn]()
+        var leading = true
+        for message in messages.EnumerateArray() {
+            guard let role = ProjectionField.Text(message, "role") else { continue }
+            let content = ProjectionField.Member(message, "content")
             if role is MessageRole.System or MessageRole.Developer {
-                if !leading && previous is not (MessageRole.User or MessageRole.Tool) { return false }
-            } else { leading = false }
-            previous = role
+                let instructions = InstructionBlocks(content)
+                if instructions.Count != 0 {
+                    candidates.Add(AnthropicTurn(MessageRole.System, instructions, LeadingInstruction: leading))
+                }
+                continue
+            }
+            if role is not (MessageRole.User or MessageRole.Assistant or MessageRole.Tool) { continue }
+            leading = false
+            if role == MessageRole.Tool {
+                if let id = ProjectionField.Text(message, "tool_call_id") {
+                    candidates.Add(AnthropicTurn(MessageRole.User, List[JsonElement]{ToolResult(id, content, documents)}, true))
+                }
+            } else {
+                let blocks = ContentBlocks(content, role, documents)
+                if blocks.Count != 0 {
+                    let compaction = role == MessageRole.User && ProjectionField.Flag(message, "galaxyCompactionInstruction") == true
+                    candidates.Add(AnthropicTurn(role, blocks, Compaction: compaction))
+                }
+            }
+        }
+        return candidates
+    }
+
+    private func CanKeepInstructions(candidates List[AnthropicTurn]) bool {
+        var previous string? = nil
+        for candidate in candidates {
+            if candidate.LeadingInstruction { continue }
+            if candidate.Role == MessageRole.System && previous != MessageRole.User { return false }
+            previous = candidate.Role
         }
         return true
     }
@@ -326,5 +357,6 @@ internal shared class AnthropicRequest {
         return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
     }
 
-    private data class AnthropicTurn(Role string, Blocks List[JsonElement], ToolResults bool = false)
+    private data class AnthropicTurn(Role string, Blocks List[JsonElement], ToolResults bool = false,
+                                     LeadingInstruction bool = false, Compaction bool = false)
 }

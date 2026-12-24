@@ -19,6 +19,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let Engine EngineScope
     internal let CallerCancellation CancellationToken
     internal let HostEvents SessionHostEvents
+    internal let EventDelivery SessionEventDelivery
     internal let Attachments WeakConnectionIndex = WeakConnectionIndex()
     internal let FeatureFlags SessionFeatureFlags
     internal let Settings SettingsSnapshot
@@ -73,6 +74,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         Tasks = engine.CreateOwnedTaskScope()
         CallerCancellation = caller
         HostEvents = engine.HostEvents.CreateSessionQueue(this)
+        EventDelivery = SessionEventDelivery(this)
         // A linked CTS can wait for a running parent callback during disposal.
         // RequestShutdown dispatches callbacks asynchronously on our own source.
         let _ = Tasks.Token.Register(HostEvents.Dispose)
@@ -288,9 +290,6 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         let completion = Tasks.RequestDisposal()
         try {
             HostEvents.Dispose()
-            lock Engine.SessionGate {
-                for connection in Attachments.Snapshot() { connection.DetachSession(this) }
-            }
         } finally {
             using let independent = LockOwnerScope.ResetForIndependentWork()
             // A synchronous rollback may be blocking the caller's synchronization context.
@@ -302,6 +301,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private async func FinishCloseAsync(route LiveSession?, completion Task) Task {
         await completion.ConfigureAwait(false)
         if route == nil {
+            EventDelivery.Stop()
             Providers.Dispose()
             return
         }
@@ -309,7 +309,19 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         try {
             await route.Events.DrainAsync().ConfigureAwait(false)
         } finally {
-            await Engine.Routes.CompleteDisposalAsync(route.Key).ConfigureAwait(false)
+            await FinishRoutingAsync(route.Key).ConfigureAwait(false)
+        }
+    }
+
+    private async func FinishRoutingAsync(key RegistryKey) Task {
+        try {
+            await EventDelivery.DrainAsync().ConfigureAwait(false)
+        } finally {
+            EventDelivery.Stop()
+            lock Engine.SessionGate {
+                for connection in Attachments.Snapshot() { connection.DetachSession(this) }
+            }
+            await Engine.Routes.CompleteDisposalAsync(key).ConfigureAwait(false)
         }
     }
 }

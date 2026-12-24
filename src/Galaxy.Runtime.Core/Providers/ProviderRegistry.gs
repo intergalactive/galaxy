@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Runtime.Core
+import Galaxy.Base.Tokens
 import System
 import System
 import System.Collections.Generic
@@ -31,6 +32,7 @@ internal sealed class ProviderInstance(id string, config ProviderConfiguration, 
 }
 
 internal sealed class ProviderRegistry : IDisposable {
+    internal let TokenCounts SessionTokenCounts = SessionTokenCounts()
     private let instances Dictionary[ProviderKey, ProviderInstance] = Dictionary[ProviderKey, ProviderInstance]()
     private let ordered ImmutableArray[ProviderInstance]
     private let namedProviders HashSet[string] = HashSet[string](StringComparer.Ordinal)

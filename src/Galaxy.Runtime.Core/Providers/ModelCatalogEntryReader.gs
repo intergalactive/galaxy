@@ -76,8 +76,13 @@ internal shared class ModelCatalogEntryReader {
     private func ReadPolicy(item JsonElement) ModelCatalogProviderPolicy ->
         ModelCatalogProviderPolicy(Choice(item, "state", "enabled", "disabled"), StringField(item, "terms"))
 
-    private func ReadBilling(item JsonElement) ModelCatalogBilling ->
-        ModelCatalogBilling(NumberField(item, "multiplier"), Strings(item, "restricted_to"))
+    private func ReadBilling(item JsonElement) ModelCatalogBilling {
+        let prices = Field(item, "token_prices")
+        let longContext = if prices.ValueKind == JsonValueKind.Object { Field(prices, ContextTier.LongContext) }
+            else { default(JsonElement) }
+        let limit = ReadObject[int64?](longContext, tier -> Count(tier, "max_prompt_tokens"))
+        return ModelCatalogBilling(NumberField(item, "multiplier"), Strings(item, "restricted_to"), limit)
+    }
 
     private func ReadPrices(item JsonElement) ModelCatalogPrices ->
         ModelCatalogPrices(NumberField(item, "input") ?? throw JsonException("Missing input price."),

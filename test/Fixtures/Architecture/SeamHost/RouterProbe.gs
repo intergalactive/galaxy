@@ -132,7 +132,7 @@ internal shared class RouterProbe {
         for method in []string{"session.event", "session.lifecycle", "session.resyncRequired"} {
             Check(CoreFeatures(ordinaryNotification: method).Count == 0, "core requires engine notification: $method")
         }
-        Check(CoreFeatures(unlinkedNotification: "session.event").Count == 0,
+        Check(CoreFeatures(unlinkedNotification: "session.resyncRequired").Count == 0,
             "an engine declaration without a registration does not complete core")
     }
 

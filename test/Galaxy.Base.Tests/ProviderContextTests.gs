@@ -7,6 +7,7 @@ import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
 import System
+import System.Collections.Immutable
 import System.IO
 import System.Text
 import System.Text.Json
@@ -54,6 +55,85 @@ public class ProviderContextTests {
         Assert.Equal("settings-model", configured.Settings.Get("model")!!.GetString())
         using let unconfigured = engine.OpenSession(CancellationToken.None, sessionOptions: JsonElement.Parse("{\"model\":\"explicit\"}"))
         AssertNoProvider(unconfigured)
+    }
+
+    @Fact
+    public func SessionCreateRejectsSubagentOnlyModelAndFiltersPickerRows() {
+        let builtIn = ModelCatalog.BuiltIn
+        let lists = builtIn.Lists
+            .SetItem(CatalogList.SubagentOnly, ImmutableArray.Create("claude-sonnet-5.5"))
+            .SetItem(CatalogList.Hidden, ImmutableArray.Create("claude-sonnet-5"))
+            .SetItem(CatalogList.Excluded, ImmutableArray.Create("claude-fable-5"))
+        let catalog = ModelCatalog(builtIn.Rows, builtIn.EffortSets, builtIn.EndpointSets, lists,
+            builtIn.VendorRules, ImmutableDictionary[string, string].Empty)
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry(), nil, catalog)
+        using let engine = process.OpenEngine(LaunchConfiguration())
+        let provider = "{\"provider\":{\"modelId\":\"claude-sonnet-5.5\",\"wireModel\":\"gpt-6.3-astra\"},\"model\":"
+        for id in []string{"claude-sonnet-5-5", "gpt-6.3-astra"} {
+            let options = JsonElement.Parse(provider + "\"$id\"}")
+            let failure = Assert.Throws[StructuredRequestException](() ->
+                engine.OpenSession(CancellationToken.None, publicId: "not-published", sessionOptions: options))
+            Assert.Equal(-32602, failure.Error.Code)
+            Assert.Contains("subagents", failure.Error.Message)
+            Assert.Null(engine.FindSession("not-published"))
+        }
+        for id in []string{"claude-opus-5.5", "gpt-6.4-astra"} {
+            using let unrelated = engine.OpenSession(CancellationToken.None,
+                sessionOptions: JsonElement.Parse(provider + "\"$id\"}"))
+            Assert.Equal(id, unrelated.Providers.Resolve(key).SessionModel)
+            Assert.Equal(id, Assert.Single(unrelated.Providers.ListModels()).Entry.Id)
+            Assert.Equal("claude-sonnet-5.5", unrelated.Providers.ResolveModel(id)?.Identity.BehaviorId)
+        }
+
+        let config = ProviderConfiguration.Read(JsonElement.Parse("{}"), process.Redaction, _ -> {})
+        using let registry = ProviderRegistry([]ProviderInstance{
+            ProviderInstance("helper", config, "claude-sonnet-5-5"),
+            ProviderInstance("hidden", config, "claude-sonnet-5"),
+            ProviderInstance("excluded", config, "claude-fable-5")
+        }, catalog: catalog)
+        Assert.Empty(registry.ListModels())
+        Assert.Equal("hidden/claude-sonnet-5", Assert.Single(registry.ListModels(includeHidden: true)).Entry.Id)
+        Assert.Null(registry.ResolveModel("helper/claude-sonnet-5-5"))
+        Assert.NotNull(registry.ResolveModel("hidden/claude-sonnet-5"))
+    }
+
+    @Theory
+    @InlineData("{}")
+    @InlineData("{\"modelId\":\"gpt-6.2-astra\",\"wireModel\":\"gpt-6.4-astra\"}")
+    public func SessionCreateAndPickerAllowDistinctModelNearSubagentOnlyVersion(provider string) {
+        let catalog = SubagentOnlyAstraCatalog()
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry(), nil, catalog)
+        using let engine = process.OpenEngine(LaunchConfiguration())
+        using let session = engine.OpenSession(CancellationToken.None,
+            sessionOptions: JsonElement.Parse("{\"provider\":" + provider + ",\"model\":\"gpt-6.4-astra\"}"))
+        Assert.Equal("gpt-6.4-astra", Assert.Single(session.Providers.ListModels()).Entry.Id)
+        Assert.NotNull(session.Providers.ResolveModel("gpt-6.4-astra"))
+    }
+
+    @Fact
+    public func SessionCreateAndPickerRestrictDeclaredAliasOfSubagentOnlyModel() {
+        let catalog = SubagentOnlyAstraCatalog()
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry(), nil, catalog)
+        using let engine = process.OpenEngine(LaunchConfiguration())
+        let options = JsonElement.Parse("{\"provider\":{},\"model\":\"astra-helper\"}")
+        let failure = Assert.Throws[StructuredRequestException](() ->
+            engine.OpenSession(CancellationToken.None, sessionOptions: options))
+        Assert.Equal(-32602, failure.Error.Code)
+        Assert.Contains("subagents", failure.Error.Message)
+
+        let config = ProviderConfiguration.Read(JsonElement.Parse("{}"), process.Redaction, _ -> {})
+        using let registry = ProviderRegistry([]ProviderInstance{
+            ProviderInstance("helper", config, "astra-helper")
+        }, catalog: catalog)
+        Assert.Empty(registry.ListModels(includeHidden: true))
+        Assert.Null(registry.ResolveModel("helper/astra-helper"))
+    }
+
+    private func SubagentOnlyAstraCatalog() ModelCatalog {
+        let builtIn = ModelCatalog.BuiltIn
+        let lists = builtIn.Lists.SetItem(CatalogList.SubagentOnly, ImmutableArray.Create("gpt-6.3-astra"))
+        return ModelCatalog(builtIn.Rows, builtIn.EffortSets, builtIn.EndpointSets, lists,
+            builtIn.VendorRules, ImmutableDictionary[string, string].Empty.Add("astra-helper", "gpt-6.3-astra"))
     }
 
     @Theory

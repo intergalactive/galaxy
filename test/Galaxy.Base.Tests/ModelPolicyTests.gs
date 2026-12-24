@@ -1,6 +1,7 @@
 package Galaxy.Base.Tests
 
 import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
@@ -400,6 +401,28 @@ public class ModelPolicyTests {
             "{\"model\":\"test\",\"text\":{\"verbosity\":\"high\",\"format\":{\"type\":\"text\"}},\"tools\":[{\"type\":\"web_search\"}]}"), selected))
         Assert.True(JsonElement.DeepEquals(wire, ResponsesRequestOptions.Apply(wire, "chat", modelEntry.Capabilities, "high", true)))
         Assert.True(JsonElement.DeepEquals(wire, ResponsesRequestOptions.Apply(wire, "responses", fallback.Capabilities, nil, false)))
+    }
+
+    @Fact
+    public func OptionRewritesPreserveDeepOpaqueValues() {
+        let opaque = String('[', 80) + "{ \"note\" : \"\\ud800\", \"number\" : 2.00 }" + String(']', 80)
+        let wire = JsonElement.Parse("{\"model\":\"test\",\"deep\":$opaque,\"text\":{\"format\":{\"schema\":$opaque}}," +
+            "\"output_config\":{\"effort\":\"low\"},\"reasoning_effort\":\"low\",\"tools\":[{\"schema\":$opaque}]}",
+            JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
+        let modelEntry = policies.Resolve("gpt-6.1-sol", "openai", CatalogVendor.OpenAI)
+        let responses = ResponsesRequestOptions.Apply(wire, "responses", modelEntry.Capabilities, nil, true)
+        Assert.Equal(opaque, responses.GetProperty("deep").GetRawText())
+        Assert.Equal(opaque, responses.GetProperty("text").GetProperty("format").GetProperty("schema").GetRawText())
+        Assert.Equal("low", responses.GetProperty("text").GetProperty("verbosity").GetString())
+        Assert.Equal(opaque, responses.GetProperty("tools")[0].GetProperty("schema").GetRawText())
+        Assert.Equal("web_search", responses.GetProperty("tools")[1].GetProperty("type").GetString())
+
+        let anthropic = ReasoningRequestOptions.DisableAnthropicThinking(wire)
+        Assert.Equal(opaque, anthropic.GetProperty("deep").GetRawText())
+        Assert.Equal(opaque, anthropic.GetProperty("tools")[0].GetProperty("schema").GetRawText())
+        Assert.Equal("{\"type\":\"disabled\"}", anthropic.GetProperty("thinking").GetRawText())
+        Assert.False(anthropic.TryGetProperty("output_config", out _))
+        Assert.False(anthropic.TryGetProperty("reasoning_effort", out _))
     }
 
     private func HostedVendor(provider string, host string?) CatalogVendor ->

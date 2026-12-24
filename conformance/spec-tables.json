@@ -201,6 +201,25 @@
       "xunit:Galaxy.Architecture.Tests.FetchTests.ProviderHandlerDoesNotPropagateActivityHeaders",
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.RequestHeadersMatchGolden"
     ],
+    "06-1-U089": [
+      "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.StaticCredentialsUseOneProviderHeader",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandPrecedenceAndReplayUseTheHostOnlyWhenNeeded"
+    ],
+    "06-1-U091": [
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.BadCommandsAreTerminalAndCancellationStaysCancellation",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ClosingProviderReleasesItsRotationButKeepsInFlightResponseRedacted",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandGenerationAdvancesAndOnlyTheLatestSixteenKeysRemainRedacted",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandOverflowCancelsExitWaitAndReapsWithoutAdvancingClock"
+    ],
+    "06-2-U001": ["xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ConfiguredRowsKeepProviderOrderAndOverrideStaticMetadata"],
+    "06-2-U003": [
+      "xunit:Galaxy.Base.Tests.ProviderContextTests.SessionCreateRejectsSubagentOnlyModelAndFiltersPickerRows",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.OfflineCatalogKeepsDeniedRowsWithoutHttp"
+    ],
+    "06-2-U004": [
+      "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ConfiguredRowsKeepProviderOrderAndOverrideStaticMetadata",
+      "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.UnknownModelUsesEndpointEffortFallback"
+    ],
     "06-2-U012": [
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ChatFinalizationPreservesPositiveWireEffort",
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.NoneEffortUsesProviderThinkingOffShape"
@@ -296,6 +315,10 @@
       "xunit:Galaxy.Base.Tests.SecretStoreTests.RestartLosesMemorySecretsWithoutOpeningPersistentStores",
       "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ExecutableRejectsFutureSecretStores"
     ],
+    "13-U026": [
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandPrecedenceAndReplayUseTheHostOnlyWhenNeeded",
+      "xunit:Galaxy.Base.Tests.ProviderDispatchTests.OfflineRefusalPrecedesCredentialCommandSpawn"
+    ],
     "13-U027": [
       "xunit:Galaxy.Sdk.Tests.SdkLifecycleTests.ExplicitMemoryStoreReachesSpawnedRuntime"
     ],
@@ -319,6 +342,24 @@
     "13-U047@P03": [
       "xunit:Galaxy.Architecture.Tests.FetchTests.ClosingConnectionCancelsOnlyItsRequests",
       "xunit:Galaxy.Base.Tests.SecretStoreTests.ReadRacingRemovalDoesNotReturnRemovedValue"
+    ],
+    "18-U005": [
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RunRetainedMessagesSurviveTheNextRunButNotDurableReplay"
+    ],
+    "18-U016": [
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ModelMessagesOmitPrivateAttribution",
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RecordedLogReplaysLiveChatByteForByte"
+    ],
+    "18-U017": [
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ProjectionRows",
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ToolCompletionTextHonorsResultErrorAndCatalogFallback"
+    ],
+    "18-U024": [
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.PersistentInstructionRoles"
+    ],
+    "19-U005": [
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RecordedLogReplaysLiveChatByteForByte",
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ToolCompletionTextHonorsResultErrorAndCatalogFallback"
     ],
     "19-U012@P03": [
       "xunit:Galaxy.Base.Tests.ToolVocabularyTests.ToolCatalogUsesExactTextsAndNamesTheirOwners",

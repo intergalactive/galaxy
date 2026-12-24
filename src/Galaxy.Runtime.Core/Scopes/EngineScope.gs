@@ -131,11 +131,11 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                   environment EnvironmentSnapshot?, runtimeInstanceId Guid, completeHostLaunch bool,
                   settingsResolution SettingsResolution, runtimeSettings SettingsSnapshot,
                   policySources ImmutableArray[(string?, string)], connectionToken ConnectionToken?, fetch EngineFetch,
-                  thinkingDisplayUpdates bool?, secrets RuntimeSecrets, executionLaunchers ExecutionLaunchers?) {
+                  thinkingDisplayUpdates bool?, secrets RuntimeSecrets, execution ExecutionRouter) {
         Process = process
         Fetch = fetch
         Secrets = secrets
-        Execution = ExecutionRouter(process.FeatureHooks, executionLaunchers ?? ExecutionLaunchers())
+        Execution = execution
         this.completeHostLaunch = completeHostLaunch
         if !completeHostLaunch { SetLaunchConfiguration(launch) }
         RuntimeInstanceId = runtimeInstanceId
@@ -297,6 +297,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                     throw SessionProviderOptions.Invalid(error.Message)
                 }
             }
+            SessionProviderOptions.RequireTopLevelModel(sessionOptions, provider, plan, Process.Catalog)
             let loop = TurnLoopConfig.Resolve(resolved, sessionOptions, plan?.WireApi)
             let creatingClientName = if let options = sessionOptions { EventEmissionFields.Text(options, "clientName") } else { nil }
             let session = PublishSession(caller, owner, mirroredState, localContext, id, native, disposeResource, routeMetadata,

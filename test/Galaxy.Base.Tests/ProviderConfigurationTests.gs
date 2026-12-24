@@ -90,7 +90,6 @@ public class ProviderConfigurationTests {
     @InlineData("{\"type\":\"azure\"}", "type")
     @InlineData("{\"type\":\"local_model\"}", "type")
     @InlineData("{\"hasBearerTokenProvider\":true,\"bearerToken\":\"static-canary\"}", "hasBearerTokenProvider")
-    @InlineData("{\"apiKeyCommand\":\"unused\"}", "apiKeyCommand")
     @InlineData("{\"modelProvider\":\"acme\"}", "modelProvider")
     @InlineData("{\"maxPromptTokens\":0}", "maxPromptTokens")
     @InlineData("{\"maxContextWindowTokens\":-1}", "maxContextWindowTokens")
@@ -248,7 +247,7 @@ public class ProviderConfigurationTests {
             ApiKey: canary, BearerToken: token, ModelId: canary, Headers: headers
         }, RpcJsonContext.Default.ProviderConfig)
         let options = JsonElement.Parse("{\"model\":\"canary-model\",\"provider\":$configuredProvider}")
-        // Startup publication can hold the session gate and cause the host log sink to drop warnings.
+        // OpenSession offers the provider warnings before returning, while startup can contend for the session gate.
         await using let session = engine.OpenSession(CancellationToken.None, settingsOptions: options,
             sessionOptions: options, suppressStart: true)
         let provider = session.Providers.Resolve(ProviderKey("openai", ProviderKind.OpenAi)).Configuration

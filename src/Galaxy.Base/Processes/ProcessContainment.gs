@@ -189,8 +189,7 @@ public class ProcessContainment : IAsyncDisposable {
             ArgumentOutOfRangeException.ThrowIfGreaterThan(gracePeriod, TimeSpan.FromSeconds(5))
         }
 
-        // The host re-enters the owning executable and dispatches
-        // SupervisorArgument to RunSupervisorAsync before normal startup.
+        // The supervisor executable handles SupervisorArgument before normal startup.
         public func StartAsync(driver ContainmentLaunch, host ContainmentLaunch,
                                cancellationToken CancellationToken) Task[ProcessContainment] ->
             StartAsync(driver, host, cancellationToken, nil)
@@ -207,6 +206,7 @@ public class ProcessContainment : IAsyncDisposable {
         }
 
         public const SupervisorArgument string = "--galaxy-containment-supervisor"
+        public const SupervisorVersionArgument string = "--version"
 
         @ProcessGlobalMutator
         public func RunSupervisorAsync(pipeName string) Task[int32] {

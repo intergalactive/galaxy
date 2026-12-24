@@ -1,5 +1,6 @@
 package Galaxy.Base.Tests
 
+import Galaxy.Base
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
 import Galaxy.Base.IO
@@ -12,7 +13,9 @@ import Galaxy.Testing.Common
 import System
 import System.Collections.Concurrent
 import System.Collections.Generic
+import System.Diagnostics
 import System.IO
+import System.IO.MemoryMappedFiles
 import System.Linq
 import System.Net.Http
 import System.Runtime.InteropServices
@@ -215,7 +218,9 @@ public class EmbeddedHostStartTests {
             ("S01-062", []string{dataArg, "--offline-allow-host=example.org", "--log-level=loud"}, "invalid --offline-allow-host 'example.org'; it needs --offline and a host name or IP literal with an optional port"),
             ("S01-062", []string{dataArg, "--offline", "--offline-allow-host=[::1]:65536", "--log-level=loud"}, "invalid --offline-allow-host '[::1]:65536'; it needs --offline and a host name or IP literal with an optional port"),
             ("S01-074", []string{dataArg, "--log-level=loud", "--log-dir=relative"}, "invalid --log-level 'loud'; expected none, error, warn, info, debug or trace"),
-            ("S01-075", []string{dataArg, "--log-dir=relative"}, "--log-dir requires an absolute path")
+            ("S01-075", []string{dataArg, "--log-dir=relative"}, "--log-dir requires an absolute path"),
+            ("S01-076", []string{dataArg, "--containment-helper", "relative"}, "--containment-helper requires an absolute path"),
+            ("S01-076", []string{dataArg, "--containment-helper="}, "--containment-helper requires an absolute path")
         }
         let before = TreeDigest(data)
         let process = NewProcess()
@@ -226,6 +231,283 @@ public class EmbeddedHostStartTests {
             Assert.True(errors.ToString() == prefix + expected + Environment.NewLine, "Unexpected $id: $errors")
             Assert.Equal(before, TreeDigest(data))
             Assert.False(Directory.Exists(missing))
+        }
+    }
+
+    @Theory
+    @InlineData("missing")
+    @InlineData("missing-default")
+    @InlineData("non-executable")
+    @InlineData("mismatch")
+    @InlineData("host")
+    public async func UnusableContainmentHelperFailsStartWithoutFallback(which string) Task {
+        using let temp = TestTempDirectory("embedded-helper-fail")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let path = switch which {
+            case "host": Environment.ProcessPath!!
+            case "mismatch": Path.Combine(AppContext.BaseDirectory, ExeName("ContainmentFixture"))
+            default: temp.ChildPath(ContainmentHelper.FileName)
+        }
+
+        if which == "non-executable" { File.WriteAllText(path, "not an executable") }
+        let reason = switch which {
+            case "missing" or "missing-default": "not found"
+            case "mismatch": "version 0.0.0-mismatched-fixture does not match runtime ${BuildIdentity.Version}"
+            default: "not executable"
+        }
+        let before = TreeDigest(data)
+        using let errors = StringWriter()
+        let process = NewProcess()
+        let args = if which == "missing-default" { []string{"--data-dir=$data"} }
+                   else { []string{"--data-dir=$data", "--containment-helper", path} }
+        let module = if which == "missing-default" { temp.ChildPath("Galaxy.Runtime.dll") } else { nil }
+        Assert.Equal(0U, await Start(process, args, errors, runtimeModulePath: module))
+        let escaped = LaunchDiagnostic.Escape(path)
+        let failure = InterfaceStrings.Format("S01-077", []StringSlot{StringSlot("path", escaped), StringSlot("reason", reason)})
+        Assert.Equal("process containment helper '$escaped' cannot be used: $reason", failure)
+        Assert.Equal("Failed to configure standalone runtime: " + failure + Environment.NewLine, errors.ToString())
+        Assert.Equal(before, TreeDigest(data))
+    }
+
+    @Fact
+    public func HardLinkedHostIsRejectedBeforeProbe() {
+        using let temp = TestTempDirectory("embedded-hard-linked-host")
+        let host = FixtureHelper(temp, "environment")
+        let alias = temp.ChildPath(ContainmentHelper.FileName)
+        let linked = if OperatingSystem.IsWindows() { WindowsHardLink(alias, host, 0) != 0 }
+                     else if OperatingSystem.IsMacOS() { MacHardLink(host, alias) == 0 }
+                     else { LinuxHardLink(host, alias) == 0 }
+        Assert.True(linked, "Unable to create the host hard link (error ${Marshal.GetLastPInvokeError()}).")
+        let error = Assert.Throws[IOException](() -> {
+            using let _ = Galaxy.Base.Processes.ExecutableImage.OpenHelper(alias, host)
+        })
+        Assert.Contains("embedding executable cannot be used", error.Message)
+    }
+
+    @OsFact(TestOs.Windows, "Windows batch dispatch.")
+    public async func WindowsScriptIsNeverInvokedAsHelper() Task {
+        using let temp = TestTempDirectory("embedded-helper-script")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let script = temp.ChildPath("helper.cmd")
+        let marker = temp.ChildPath("executed")
+        File.WriteAllText(script, "@echo off\r\necho executed>\"$marker\"\r\n")
+        using let errors = StringWriter()
+        Assert.Equal(0U, await Start(NewProcess(), []string{"--data-dir=$data", "--containment-helper=$script"}, errors))
+        Assert.Contains("cannot be used: not executable", errors.ToString())
+        Assert.False(File.Exists(marker))
+    }
+
+    @OsFact(TestOs.Unix, "Uses the native image-mapping lookup.")
+    public func MappedImageLocationComesFromTheAddress() {
+        AssertMappedImageLocation("module with spaces.so")
+    }
+
+    @OsTheory(TestOs.Linux, "Uses the filename spelling reported by Linux process maps.")
+    @InlineData("runtime\npackage/module with spaces.so", "runtime\\012package/module with spaces.so")
+    @InlineData("module\\012with spaces.so", "module\nwith spaces.so")
+    @InlineData("module\nwith\\012escapes.so", "module\nwith\nescapes.so")
+    public func MappedImageLocationDistinguishesNewlineFromLiteralEscape(name string, decoy string) {
+        AssertMappedImageLocation(name, decoy)
+    }
+
+    private func AssertMappedImageLocation(name string, decoy string? = nil) {
+        using let temp = TestTempDirectory("runtime-mapped-path")
+        let file = temp.ChildPath(name)
+        let _ = Directory.CreateDirectory(Path.GetDirectoryName(file)!!)
+        File.WriteAllText(file, "image")
+        if decoy != nil {
+            let other = temp.ChildPath(decoy)
+            let _ = Directory.CreateDirectory(Path.GetDirectoryName(other)!!)
+            File.WriteAllText(other, "wrong image")
+        }
+        using let mapping = MemoryMappedFile.CreateFromFile(file, FileMode.Open, nil, 0, MemoryMappedFileAccess.Read)
+        using let view = mapping.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read)
+        let path = RuntimeModule.MappedImagePath(view.SafeMemoryMappedViewHandle.DangerousGetHandle())
+        Assert.True(Path.IsPathFullyQualified(path), path)
+        Assert.EndsWith(name, path, StringComparison.Ordinal)
+        using let original = Galaxy.Base.Processes.ExecutableImage.Open(file, false)
+        using let mapped = Galaxy.Base.Processes.ExecutableImage.Open(path, false)
+        Assert.True(original.Identity.SameFile(mapped.Identity))
+    }
+
+    @OsFact(TestOs.Linux, "Uses the filename spelling reported by Linux process maps.")
+    public func MappedImageLocationRejectsAmbiguousSpellingsOfTheSameFile() {
+        using let temp = TestTempDirectory("runtime-mapped-ambiguous-path")
+        let file = temp.ChildPath("module\nimage.so")
+        File.WriteAllText(file, "image")
+        Assert.Equal(0, LinuxHardLink(file, temp.ChildPath("module\\012image.so")))
+        using let mapping = MemoryMappedFile.CreateFromFile(file, FileMode.Open, nil, 0, MemoryMappedFileAccess.Read)
+        using let view = mapping.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read)
+        Assert.Equal("", RuntimeModule.MappedImagePath(view.SafeMemoryMappedViewHandle.DangerousGetHandle()))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func EmbeddedShutdownTerminatesAllTreesUsingDiscoveredOrOverriddenHelper(useOverride bool) Task {
+        using let temp = TestTempDirectory("embedded-helper")
+        using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(40))
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let nativeDir = temp.ChildPath("runtimes/rid/native")
+        let module = Path.Combine(nativeDir, "Galaxy.Runtime.dll")
+        let helper = CopyRuntime(if useOverride { temp.ChildPath("custom helper") } else { nativeDir })
+        let args = if useOverride { []string{"--data-dir=$data", "--containment-helper", helper} } else { []string{"--data-dir=$data"} }
+        let process = NewProcess()
+        using let errors = StringWriter()
+        let server = await Start(process, args, errors, runtimeModulePath: module)
+        Assert.True(server != 0U, errors.ToString())
+        var shuttingDown = false
+        try {
+            let target = process.FindServer(server)!!.Execution.Bind(ExecutionPlacement.Host)
+            let request = ExecutionSpawn(FixtureArguments("tree", "inherit"), data, FixtureEnvironment())
+            let first = await target.SpawnAsync(request, watchdog.Token)
+            using let firstOut = StreamReader(first.StandardOutput)
+            using let firstRoot = Process.GetProcessById(int32.Parse((await firstOut.ReadLineAsync(watchdog.Token))!!))
+            using let firstLeaf = Process.GetProcessById(int32.Parse((await firstOut.ReadLineAsync(watchdog.Token))!!))
+            let second = await target.SpawnAsync(request, watchdog.Token)
+            using let secondOut = StreamReader(second.StandardOutput)
+            using let secondRoot = Process.GetProcessById(int32.Parse((await secondOut.ReadLineAsync(watchdog.Token))!!))
+            using let secondLeaf = Process.GetProcessById(int32.Parse((await secondOut.ReadLineAsync(watchdog.Token))!!))
+            let members = []Process{firstRoot, firstLeaf, secondRoot, secondLeaf}
+            for member in members { Assert.False(member.HasExited) }
+            shuttingDown = true
+            Assert.True(await process.HostShutdownAsync(server).WaitAsync(watchdog.Token))
+            for member in members { await member.WaitForExitAsync(watchdog.Token) }
+        } finally {
+            if !shuttingDown { Assert.True(await process.HostShutdownAsync(server).WaitAsync(watchdog.Token)) }
+        }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func ContainedSpawnDoesNotUseMissingOrReplacedHelper(replace bool) Task {
+        using let temp = TestTempDirectory("embedded-helper-removed")
+        let helper = CopyRuntime(temp.ChildPath("helper"))
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let marker = temp.ChildPath("launched")
+        let process = NewProcess()
+        using let errors = StringWriter()
+        let server = await Start(process, []string{"--data-dir=$data", "--containment-helper=$helper"}, errors)
+        Assert.True(server != 0U, errors.ToString())
+        try {
+            File.Move(helper, helper + ".verified")
+            if replace {
+                let fixture = Path.Combine(Path.GetDirectoryName(helper)!!, ExeName("ContainmentFixture"))
+                File.Copy(fixture, helper)
+                if !OperatingSystem.IsWindows() { File.SetUnixFileMode(helper, File.GetUnixFileMode(fixture)) }
+            }
+            using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+            let target = process.FindServer(server)!!.Execution.Bind(ExecutionPlacement.Host)
+            let request = ExecutionSpawn(FixtureArguments("mark-launch", marker), data, FixtureEnvironment())
+            let _ = await Assert.ThrowsAsync[IOException](() -> target.SpawnAsync(request, watchdog.Token))
+            Assert.False(File.Exists(marker))
+        } finally {
+            Assert.True(await process.HostShutdownAsync(server).WaitAsync(limit))
+        }
+    }
+
+    @Fact
+    public async func EmbeddedHelperUsesMinimalEnvironmentAndOnlyIntendedWindowsHandles() Task {
+        using let temp = TestTempDirectory("embedded-helper-environment")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let helper = FixtureHelper(temp, "environment")
+        let directory = Path.GetDirectoryName(helper)!!
+        let sentinel = temp.ChildPath("inheritable-sentinel")
+        using let ambientHandle = File.OpenHandle(sentinel, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read)
+        if OperatingSystem.IsWindows() {
+            Assert.NotEqual(0, WindowsSetHandleInformation(ambientHandle.DangerousGetHandle(), 1, 1))
+            File.WriteAllLines(Path.Combine(directory, "probe-handle"), []string{ambientHandle.DangerousGetHandle().ToString(), sentinel})
+        }
+        let process = NewProcess()
+        let secret = "GALAXY_EMBEDDED_HELPER_TEST_SECRET"
+        let previous = Environment.GetEnvironmentVariable(secret)
+        using let errors = StringWriter()
+        var server = 0U
+        try {
+            Environment.SetEnvironmentVariable(secret, "must-not-be-inherited")
+            server = await Start(process, []string{"--data-dir=$data", "--containment-helper=$helper"}, errors)
+            Assert.True(server != 0U, errors.ToString())
+            using let timeout = CancellationTokenSource(TimeSpan.FromSeconds(15))
+            let marker = temp.ChildPath("ran")
+            let target = process.FindServer(server)!!.Execution.Bind(ExecutionPlacement.Host)
+            let child = await target.SpawnAsync(ExecutionSpawn(FixtureArguments("mark-launch", marker), data,
+                                                               FixtureEnvironment()), timeout.Token)
+            Assert.Equal(0, await child.WaitForExitAsync(timeout.Token))
+            Assert.True(File.Exists(marker))
+            for name in []string{"probe-env", "supervisor-env"} {
+                let keys = File.ReadAllLines(Path.Combine(directory, name))
+                Assert.DoesNotContain(secret, keys)
+                // CoreFoundation and Windows ARM64 can add these at child startup.
+                Assert.All(keys, key -> Assert.True(key == "DOTNET_ROOT" ||
+                    (OperatingSystem.IsMacOS() && key == "__CF_USER_TEXT_ENCODING") ||
+                    (OperatingSystem.IsWindows() && (string.Equals(key, "SystemRoot", StringComparison.OrdinalIgnoreCase) ||
+                     (RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64 &&
+                      string.Equals(key, "PROCESSOR_ARCHITECTURE", StringComparison.OrdinalIgnoreCase)))), key))
+            }
+            Assert.False(File.Exists(Path.Combine(directory, "unexpected-handle")))
+        } finally {
+            Environment.SetEnvironmentVariable(secret, previous)
+            if server != 0U { Assert.True(await process.HostShutdownAsync(server).WaitAsync(limit)) }
+        }
+    }
+
+    @OsTheory(TestOs.Linux, "Linux executes the containment helper through /proc/self/fd.")
+    @InlineData(0)
+    @InlineData(1)
+    @InlineData(2)
+    public async func VersionProbeWorksWithAClosedStandardDescriptor(descriptor int32) Task {
+        using let temp = TestTempDirectory("embedded-helper-closed-stdio")
+        let helper = FixtureHelper(temp, "version")
+        // Closing a descriptor in the test runner would affect concurrent tests and diagnostics.
+        let options = ChildProcessOptions(ExecutionTests.Dotnet())
+        options.Arguments.Add(Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll"))
+        options.Arguments.Add("probe-closed-stdio")
+        options.Arguments.Add(descriptor.ToString())
+        options.Arguments.Add(helper)
+        options.Timeout = TimeSpan.FromSeconds(30)
+        let result = await ChildProcessRunner.RunAsync(options)
+        Assert.False(result.TimedOut)
+        Assert.True(result.ExitCode == 0, "Closed descriptor $descriptor: exit ${result.ExitCode}; ${result.StderrUtf8}")
+    }
+
+    @Theory
+    @InlineData("orphan")
+    @InlineData("hang")
+    public async func VersionProbeIsBoundedAndCleansUpDescendants(mode string) Task {
+        using let temp = TestTempDirectory("embedded-helper-probe-tree")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let helper = FixtureHelper(temp, mode)
+        let process = NewProcess()
+        using let errors = StringWriter()
+        let args = []string{"--data-dir=$data", "--containment-helper=$helper"}
+        let server = await Start(process, args, errors, deadline: TimeSpan.FromSeconds(20))
+        try {
+            if mode == "hang" {
+                Assert.Equal(0U, server)
+                Assert.Contains("cannot be used: not executable", errors.ToString())
+            } else {
+                Assert.True(server != 0U, errors.ToString())
+            }
+            let pid = int32.Parse(File.ReadAllText(Path.Combine(Path.GetDirectoryName(helper)!!, "probe-pid")))
+            using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(5))
+            while ProbeMemberIsLive(pid) { await Task.Delay(20, deadline.Token) }
+        } finally {
+            if server != 0U { Assert.True(await process.HostShutdownAsync(server).WaitAsync(limit)) }
+        }
+    }
+
+    private func ProbeMemberIsLive(pid int32) bool {
+        try {
+            using let process = Process.GetProcessById(pid)
+            return !process.HasExited && (!OperatingSystem.IsLinux() ||
+                !File.ReadAllText("/proc/$pid/status").Contains("State:\tZ", StringComparison.Ordinal))
+        } catch (ArgumentException) {
+            return false
+        } catch (FileNotFoundException) {
+            return false
+        } catch (DirectoryNotFoundException) {
+            return false
         }
     }
 
@@ -790,14 +1072,49 @@ public class EmbeddedHostStartTests {
     }
 
     private func Start(process ProcessScope, args []string, errors TextWriter, env ReadOnlyMemory[uint8]? = nil,
-                       options uint32 = 0U, knobs EnvironmentKnobRegistry? = nil) Task[uint32] ->
-        StartBytes(process, Encode(args), env, options, errors, knobs)
+                       options uint32 = 0U, knobs EnvironmentKnobRegistry? = nil, runtimeModulePath string? = nil,
+                       deadline TimeSpan? = nil) Task[uint32] ->
+        StartBytes(process, Encode(args), env, options, errors, knobs, runtimeModulePath, deadline)
 
     private func StartBytes(process ProcessScope, argv ReadOnlyMemory[uint8]?, env ReadOnlyMemory[uint8]?, options uint32,
-                            errors TextWriter, knobs EnvironmentKnobRegistry? = nil) Task[uint32] {
+                            errors TextWriter, knobs EnvironmentKnobRegistry? = nil, runtimeModulePath string? = nil,
+                            deadline TimeSpan? = nil) Task[uint32] {
         let registry = knobs ?? EnvironmentKnobRegistry(LogEnvironment(Dictionary[string, string?]()), TimeProvider.System)
         return TestLiveness.RunDedicated(() -> EmbeddedHostStart.Start(process, argv, env, options, errors,
-            registry, TimeProvider.System)).WaitAsync(limit)
+            registry, TimeProvider.System, runtimeModulePath: runtimeModulePath)).WaitAsync(deadline ?? limit)
+    }
+
+    private func ExeName(name string) string -> if OperatingSystem.IsWindows() { name + ".exe" } else { name }
+
+    private func FixtureArguments(command string, argument string) []string ->
+        []string{ExecutionTests.Dotnet(), Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll"), command, argument}
+
+    private func FixtureEnvironment() []KeyValuePair[string, string] ->
+        if OperatingSystem.IsWindows() {
+            []KeyValuePair[string, string]{KeyValuePair[string, string]("SystemRoot", Path.GetDirectoryName(Environment.SystemDirectory)!!)}
+        } else { Array.Empty[KeyValuePair[string, string]]() }
+
+    private func CopyRuntime(destination string) string {
+        let _ = Directory.CreateDirectory(destination)
+        let source = AppContext.BaseDirectory
+        for file in Directory.EnumerateFiles(source) {
+            File.Copy(file, Path.Combine(destination, Path.GetFileName(file)))
+        }
+        let helper = Path.Combine(destination, ContainmentHelper.FileName)
+        if !OperatingSystem.IsWindows() { File.SetUnixFileMode(helper, File.GetUnixFileMode(Path.Combine(source, ContainmentHelper.FileName))) }
+        return helper
+    }
+
+    private func FixtureHelper(temp TestTempDirectory, mode string) string {
+        let directory = temp.ChildPath("helper")
+        let _ = CopyRuntime(directory)
+        File.WriteAllText(Path.Combine(directory, "probe-mode"), mode)
+        let executable = ExeName("ContainmentFixture")
+        let helper = Path.Combine(directory, executable)
+        if !OperatingSystem.IsWindows() {
+            File.SetUnixFileMode(helper, File.GetUnixFileMode(Path.Combine(AppContext.BaseDirectory, executable)))
+        }
+        return helper
     }
 
     private func NewProcess() ProcessScope -> ProcessScope(FeatureRegistrationCatalog.CreateRegistry())
@@ -810,6 +1127,18 @@ public class EmbeddedHostStartTests {
 
         @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "mkfifo", CharSet: CharSet.Ansi, SetLastError: true)
         private func MacMkFifo(path string, mode uint16) int32;
+
+        @DllImport("libc", EntryPoint: "link", CharSet: CharSet.Ansi, SetLastError: true)
+        private func LinuxHardLink(existing string, alias string) int32;
+
+        @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "link", CharSet: CharSet.Ansi, SetLastError: true)
+        private func MacHardLink(existing string, alias string) int32;
+
+        @DllImport("kernel32.dll", EntryPoint: "CreateHardLinkW", CharSet: CharSet.Unicode, ExactSpelling: true, SetLastError: true)
+        private func WindowsHardLink(alias string, existing string, reserved nint) int32;
+
+        @DllImport("kernel32.dll", EntryPoint: "SetHandleInformation", ExactSpelling: true, SetLastError: true)
+        private func WindowsSetHandleInformation(handle nint, mask uint32, flags uint32) int32;
     }
 
     private func TreeDigest(root string) string {

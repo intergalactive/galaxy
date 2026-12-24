@@ -246,6 +246,8 @@ public class SessionEventDeliveryTests {
             await entered.Task.WaitAsync(watchdog)
             Assert.False(pending.IsCompleted)
             lock engine.SessionGate {
+                // The writerless recipient must hold a pending delivery when it is collected.
+                Assert.Equal(1, session.EventDelivery.PendingRecipientsForTest)
                 held.Value = nil
                 GC.Collect()
                 GC.WaitForPendingFinalizers()

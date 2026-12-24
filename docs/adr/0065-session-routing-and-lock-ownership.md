@@ -71,15 +71,17 @@ the current one.
 ## Update (2026-12-24): stale and overdue orphan retirement
 
 For [#257](https://github.com/intergalactive/galaxy/issues/257), connection cleanup
-captures the session's ownership revision under the engine transaction gate when
-it identifies an orphan. A new eligible owning attachment, including one made
-eligible by authentication, advances that revision. Retirement checks the revision
-as well as the route generation and current references before closing. This
-preserves a supervised owner's retention even if it has already disconnected by
-the time the check runs. The revision is not a second registry generation.
+captures an orphan claim under the engine transaction gate when it releases the
+last owning reference. This can happen when a framed connection enters `Closing`,
+before registration cleanup. Cleanup cannot claim again for a reference that has
+already been released. A new eligible owner, including one made eligible by
+authentication, invalidates the claim and cancels its waits. The claim identifies
+the ownership revision, not a second registry generation. Retirement checks the
+claim, route generation, and current references before closing. This preserves
+supervised retention even if the supervisor has already disconnected.
 
 If a lock or admission remains busy at the connection cleanup deadline, the
-connection stops joining retirement. The session's task scope retries the same
-claim, waiting for progress without a new deadline or polling. Session shutdown
-cancels the retry, and every retirement attempt still checks liveness and
-ownership before changing the route.
+connection stops joining retirement. The session's task scope starts at most one
+retry for the claim, waiting for progress without a new deadline or polling.
+Session shutdown or a new owner cancels the retry, including pending lifecycle
+acquisition and admission waits.

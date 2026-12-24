@@ -8,6 +8,7 @@ import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import System
 import System.Collections.Generic
+import System.IO.Pipelines
 import System.Runtime.CompilerServices
 import System.Threading
 import System.Threading.Tasks
@@ -689,6 +690,82 @@ public class RuntimeScopeTests {
         }
         await owner.CloseCompletion.WaitAsync(TestLiveness.Watchdog)
         Assert.Same(session, engine.FindSession(session.PublicId))
+    }
+
+    @Fact
+    public async func SupervisorRetainsSessionWhenFramedCleanupLagsReferenceRelease() Task {
+        let clock = ManualTimeProvider()
+        using let engine = NewProcess().OpenEngine(Launch("/a"), clock: clock)
+        using let owner = engine.OpenConnection()
+        using let supervisor = engine.OpenConnection(authenticated: true, transport: ConnectionTransport.InProcess,
+            supervisedHost: true)
+        let session = engine.OpenSession(CancellationToken.None, owner: owner)
+        let pipe = Pipe()
+        let closing = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let serving = owner.RunFramedAsync(pipe.Reader, FramingKind.Ndjson, InProcessFrameSink(_ -> {}), clock,
+            () -> {}, CancellationToken.None, onInputEnd: () -> {
+                closing.SetResult()
+                release.Task.GetAwaiter().GetResult()
+            })
+        pipe.Writer.Complete()
+        try {
+            await closing.Task.WaitAsync(TestLiveness.Watchdog)
+            Assert.Equal(ConnectionPhase.Closing, owner.Phase)
+            Assert.False(engine.Routes.HasReferences(session.Route!!.Key))
+            using let attachment = supervisor.AttachSession(session)
+            supervisor.Dispose()
+            await supervisor.CloseCompletion.WaitAsync(TestLiveness.Watchdog)
+        } finally {
+            release.SetResult()
+            await serving.WaitAsync(TestLiveness.Watchdog)
+        }
+        await owner.CloseCompletion.WaitAsync(TestLiveness.Watchdog)
+        Assert.Same(session, engine.FindSession(session.PublicId))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func ReplacementCancelsTheSingleRetryBeforeTheBlockerClears(holdLifecycle bool) Task {
+        let clock = ManualTimeProvider()
+        using let engine = NewProcess().OpenEngine(Launch("/a"), clock: clock)
+        var owner = engine.OpenConnection()
+        let session = engine.OpenSession(CancellationToken.None, owner: owner)
+        using let admission = if holdLifecycle { nil } else { engine.Routes.TryAdmit(session.Route!!.Key)!! }
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let resume = if holdLifecycle {
+            engine.Routes.Lifecycle.RunSessionAsync[bool](session.PublicId, true, false, _ -> {
+                entered.SetResult()
+                return release.Task
+            }, CancellationToken.None)
+        } else { Task.FromResult(true) }
+        try {
+            if holdLifecycle { await entered.Task.WaitAsync(TestLiveness.Watchdog) }
+            for i in 0 ... 3 {
+                owner.Dispose()
+                var claim OrphanRetirementClaim
+                lock engine.SessionGate { claim = session.ClaimOrphanRetirementLocked() }
+                let duplicate = session.RetireOrphanAsync(claim)
+                clock.Advance(Limits.ConnectionCloseCleanupTimeout)
+                await Task.WhenAll(owner.CloseCompletion, duplicate).WaitAsync(TestLiveness.Watchdog)
+                let retry = claim.Retry!!
+                Assert.False(retry.IsCompleted)
+                if i == 0 { Assert.Equal(1, session.Tasks.ActiveTaskCount) }
+
+                owner = engine.OpenConnection()
+                let _ = owner.AttachSession(session)
+                try { await retry.Completion.WaitAsync(TestLiveness.Watchdog) }
+                catch (OperationCanceledException) when (retry.IsCanceled) {}
+            }
+        } finally {
+            admission?.Dispose()
+            release.SetResult(true)
+            let _ = await resume.WaitAsync(TestLiveness.Watchdog)
+            owner.Dispose()
+        }
+        await session.CloseCompletion.WaitAsync(TestLiveness.Watchdog)
     }
 
     @Theory

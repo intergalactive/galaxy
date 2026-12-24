@@ -33,6 +33,13 @@ internal class WeakConnectionIndex {
         entry.Reference = reference
     }
 
+    internal func ReleaseReference(connection ConnectionScope) bool {
+        if !entries.TryGetValue(connection.ConnectionId, out let entry) || entry.Reference == nil { return false }
+        entry.Reference!!.Dispose()
+        entry.Reference = nil
+        return true
+    }
+
     internal func Remove(connection ConnectionScope) {
         if entries.TryGetValue(connection.ConnectionId, out let entry) &&
            entry.Target.TryGetTarget(out let current) && Object.ReferenceEquals(current, connection) {

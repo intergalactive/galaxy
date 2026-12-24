@@ -13,6 +13,21 @@ import System.Threading.Tasks
 
 internal enum SessionShutdownKind { ServerShutdown }
 
+// A claim identifies the ownership revision until another eligible owner arrives.
+internal class OrphanRetirementClaim(key RegistryKey) {
+    private let obsolete CancellationTokenSource = CancellationTokenSource()
+    internal prop Key RegistryKey -> key
+    internal prop Token CancellationToken -> obsolete.Token
+    internal var Retry OwnedTaskHandle? = nil
+
+    internal func Invalidate() {
+        // Cancellation must not run lifecycle and admission wait callbacks under SessionGate.
+        // There is no timer or wait handle to dispose; waiters can still link to this token.
+        let cancelled = obsolete.CancelAsync()
+        cancelled.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(() -> { let _ = cancelled.Exception })
+    }
+}
+
 internal class SessionScope : IDisposable, IAsyncDisposable {
     private data class OrphanRetirementWait(Released Task, RunStarted Task)
 
@@ -49,7 +64,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal var WorkerJoinReachedForTest TaskCompletionSource? = nil
     private var closing int32 = 0
     internal var OrphanNotifiedLocked bool
-    internal prop OwnershipRevisionLocked int64 { get; private set; }
+    private var orphanClaim OrphanRetirementClaim? = nil
     internal prop IsClosing bool -> Volatile.Read(in closing) != 0
 
     internal init(engine EngineScope, featureFlags SessionFeatureFlags, caller CancellationToken,
@@ -103,8 +118,14 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     }
 
     internal func OwnerAttachedLocked() {
-        OwnershipRevisionLocked++
+        orphanClaim?.Invalidate()
+        orphanClaim = nil
         OrphanNotifiedLocked = false
+    }
+
+    internal func ClaimOrphanRetirementLocked() OrphanRetirementClaim {
+        orphanClaim ??= OrphanRetirementClaim(Route!!.Key)
+        return orphanClaim!!
     }
 
     // Called under SessionGate after rechecking the running session and its binding.
@@ -144,33 +165,33 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
             _ -> ShutdownUnderLifecycleAsync(kind, token, checkActive, trackClose), token)
     }
 
-    internal async func RetireOrphanAsync(ownershipRevision int64) Task {
+    internal async func RetireOrphanAsync(claim OrphanRetirementClaim) Task {
+        if claim.Token.IsCancellationRequested { return }
         using let deadline = CancellationTokenSource(Limits.ConnectionCloseCleanupTimeout, Engine.Clock)
-        using let stopping = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, Tasks.Token)
-        let key = Route!!.Key
+        using let stopping = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, Tasks.Token, claim.Token)
         try {
-            await RetireOrphanUntilDoneAsync(key, ownershipRevision, stopping.Token).ConfigureAwait(false)
+            await RetireOrphanUntilDoneAsync(claim, stopping.Token).ConfigureAwait(false)
         } catch (OperationCanceledException) {
             if !stopping.IsCancellationRequested { rethrow }
-            if deadline.IsCancellationRequested { RetryOrphanRetirement(key, ownershipRevision) }
+            if deadline.IsCancellationRequested { RetryOrphanRetirement(claim) }
         }
     }
 
-    private func RetryOrphanRetirement(key RegistryKey, ownershipRevision int64) {
+    private func RetryOrphanRetirement(claim OrphanRetirementClaim) {
         lock Engine.SessionGate {
-            if !CanRetireOrphanLocked(key, ownershipRevision) { return }
+            if claim.Retry != nil || !CanRetireOrphanLocked(claim) { return }
             try {
-                let _ = Tasks.Spawn(token -> RetireOrphanUntilDoneAsync(key, ownershipRevision, token))
+                claim.Retry = Tasks.Spawn(token -> RetireOrphanUntilDoneAsync(claim, token), claim.Token)
             } catch (ObjectDisposedException) when (Tasks.IsShuttingDown) {
                 // Caller cancellation can stop the scope without taking SessionGate.
             }
         }
     }
 
-    private async func RetireOrphanUntilDoneAsync(key RegistryKey, ownershipRevision int64, token CancellationToken) Task {
+    private async func RetireOrphanUntilDoneAsync(claim OrphanRetirementClaim, token CancellationToken) Task {
         for {
-            let attempt = Engine.Routes.Lifecycle.RunSessionAsync[OrphanRetirementWait?](key.Id, false, true,
-                _ -> Task.FromResult(TryCloseOrphan(key, ownershipRevision, token)), token)
+            let attempt = Engine.Routes.Lifecycle.RunSessionAsync[OrphanRetirementWait?](claim.Key.Id, false, true,
+                _ -> Task.FromResult(TryCloseOrphan(claim, token)), token)
             let pending = await attempt.ConfigureAwait(false)
             if pending == nil { return }
             // A queued run may acquire admission while ordinary work is draining.
@@ -190,18 +211,19 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         }
     }
 
-    private func CanRetireOrphanLocked(key RegistryKey, ownershipRevision int64) bool ->
-        ownershipRevision == OwnershipRevisionLocked && Engine.ShutdownPhase == RequestShutdownPhase.Running &&
-        Route!!.Key.Generation == key.Generation && Engine.IsSessionLiveLocked(this) && !Engine.Routes.HasReferences(key)
+    private func CanRetireOrphanLocked(claim OrphanRetirementClaim) bool ->
+        Object.ReferenceEquals(orphanClaim, claim) && Engine.ShutdownPhase == RequestShutdownPhase.Running &&
+        Route!!.Key.Generation == claim.Key.Generation && Engine.IsSessionLiveLocked(this) &&
+        !Engine.Routes.HasReferences(claim.Key)
 
-    private func TryCloseOrphan(key RegistryKey, ownershipRevision int64, token CancellationToken) OrphanRetirementWait? {
+    private func TryCloseOrphan(claim OrphanRetirementClaim, token CancellationToken) OrphanRetirementWait? {
         lock Engine.SessionGate {
             token.ThrowIfCancellationRequested()
-            if !CanRetireOrphanLocked(key, ownershipRevision) { return nil }
+            if !CanRetireOrphanLocked(claim) { return nil }
             if !TurnCancellation.TryObserveActiveRun(out let started) {
                 let admitted = Task.WhenAll(requests.WaitForDrainAsync(token), settlements.WaitForDrainAsync(token))
                 if !admitted.IsCompletedSuccessfully { return OrphanRetirementWait(admitted, started) }
-                let retirement = Engine.Routes.TryBeginRetirement(key, out let released)
+                let retirement = Engine.Routes.TryBeginRetirement(claim.Key, out let released)
                 if retirement == SessionRetirement.AdmissionBusy { return OrphanRetirementWait(released!!, started) }
                 if retirement != SessionRetirement.Started { return nil }
             }

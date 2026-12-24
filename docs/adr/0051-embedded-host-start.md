@@ -13,6 +13,8 @@ transport switches or process lifecycle.
 
 [ADR-0084](0084-explicit-session-provider-context.md) supersedes the
 bulk environment capture and inherited-name collision handling below.
+[ADR-0116](0116-embedded-process-containment-helper.md) adds an embedded
+containment helper check before a server can start.
 
 - `RuntimeHost.HostStartWithOptions` accepts UTF-8 JSON bytes and returns a
   server ID, or zero. Null argv and environment inputs mean empty inputs.

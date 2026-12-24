@@ -317,21 +317,21 @@ internal class SessionEventDelivery(session SessionScope) {
         guard let fanout = SelectFanout(record, start, payloadBytes) else { return }
         let delivery = fanout.Delivery
         let recipients = fanout.Recipients
+        var rawReservation int64? = payloadBytes
         var index = 0
         while index < recipients.Count {
             lock session.Engine.SessionGate {
                 if stopped { return }
                 CheckExpiryLocked()
                 EvaluateWithdrawalsLocked(delivery.Ordinal, start, fanout.Envelope, fanout.Owner)
-                if index == 0 { TransferToFanoutLocked(payloadBytes, delivery) }
                 let end = Math.Min(index + EventCoreLimits.DeliveryBatchSize, recipients.Count)
                 while index < end {
-                    OfferRecipientLocked(recipients[index], delivery)
+                    OfferRecipientLocked(recipients[index], delivery, ref rawReservation)
                     index++
                 }
                 if index == recipients.Count {
                     delivery.FanningOut = false
-                    if delivery.References == 0 { ReleasePublicationLocked(delivery.Body.LongLength) }
+                    if delivery.References == 0 { ReleasePublicationLocked(rawReservation ?? delivery.Body.LongLength) }
                     evaluated = delivery.Ordinal
                 }
             }
@@ -377,8 +377,13 @@ internal class SessionEventDelivery(session SessionScope) {
         return Fanout(publicEnvelope, ownerRecipient, recipients, Pending(record.Ordinal, start, Encode(session.PublicId, publicEnvelope)))
     }
 
-    private func OfferRecipientLocked(recipient SessionEventRecipient, delivery Pending) {
-        if !recipient.Target.TryGetTarget(out let target) || !target.Connection.IsEventRecipientLocked(target) { return }
+    private func OfferRecipientLocked(recipient SessionEventRecipient, delivery Pending, ref rawReservation int64?) {
+        if !recipient.Target.TryGetTarget(out let target) || !target.Connection.IsEventRecipientLocked(target) ||
+           delivery.Ordinal <= target.LastDeliveredSequence { return }
+        if let bytes = rawReservation {
+            TransferToFanoutLocked(bytes, delivery)
+            rawReservation = nil
+        }
         if pending.TryGetValue(recipient, out let backlog) {
             RetainLocked(backlog, delivery)
         } else if !HandoffLocked(target, delivery) {

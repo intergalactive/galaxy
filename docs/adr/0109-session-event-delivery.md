@@ -73,12 +73,13 @@ deduplication, gap recovery and resync remain separate work.
 same 4,096-entry and 64 MiB budgets before selection rather than giving
 recorded publications a separate allowance. Every publication reserves
 one entry and the raw UTF-8 bytes of its recorded JSON data, type, and
-agent ID, even if it is later filtered out. After selection, release the
-reservation if there are no recipients; otherwise replace the byte charge
-with the encoded body size. Count each pending hand-off, and keep at least
-one entry and one body charge until fan-out finishes. Both pools share one
-budget during the transition: if externalization grows the body beyond
-the remaining allowance, fail before handing it to any recipient, even a
-ready one. On admission overflow, fence delivery under the routing lock
-and schedule session close independently of the selection worker;
-publication does not wait for selection or close.
+agent ID, even if it is later filtered out. Recheck eligibility under the
+routing lock after encoding. Replace the byte charge with the encoded body
+size just before the first eligible recipient's hand-off attempt. If no
+recipient remains eligible, release the raw reservation. Count each pending
+hand-off, and keep at least one entry and one body charge until fan-out
+finishes. Both pools share one budget during the transition: if
+externalization grows the body beyond the remaining allowance, fail before
+handing it to any recipient, even a ready one. On admission overflow, fence
+delivery under the routing lock and schedule session close independently of
+the selection worker; publication does not wait for selection or close.

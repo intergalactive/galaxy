@@ -414,18 +414,17 @@ public class SessionEventDeliveryTests {
         let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         session.EventDelivery.BeforeSelectionForTest = () -> {
             let _ = entered.TrySetResult()
-            Assert.True(release.Task.Wait(watchdog))
+            release.Task.GetAwaiter().GetResult()
         }
         try {
-            let active = await Emit(session, "fixture.selecting", data, true)
-            await entered.Task.WaitAsync(watchdog)
-            await active.Publication.WaitAsync(watchdog)
+            let active = await Emit(session, "fixture.selecting", data, true).WaitAsync(watchdog)
+            await Task.WhenAll(active.Publication, entered.Task).WaitAsync(watchdog)
             if !includePending {
-                let queued = await Emit(session, "fixture.queued", data, true)
+                let queued = await Emit(session, "fixture.queued", data, true).WaitAsync(watchdog)
                 await queued.Publication.WaitAsync(watchdog)
             }
             Assert.False(session.EventDelivery.HasFailed)
-            let overflow = await Emit(session, "fixture.overflow", data, true)
+            let overflow = await Emit(session, "fixture.overflow", data, true).WaitAsync(watchdog)
             await overflow.Publication.WaitAsync(watchdog)
             Assert.True(session.EventDelivery.HasFailed)
             await session.CloseCompletion.WaitAsync(watchdog)
@@ -434,6 +433,33 @@ public class SessionEventDeliveryTests {
         Assert.True(ready.RequestOutput.Complete())
         await ready.RequestOutput.Completion.WaitAsync(watchdog)
         Assert.False(frames.TryRead(out _))
+    }
+
+    @Fact
+    public async func DetachingDuringEncodingReleasesTheRawReservation() Task {
+        await using let engine = Open(ManualTimeProvider())
+        using let connection = engine.OpenConnection()
+        let frames = Capture(connection)
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        using let attachment = connection.AttachSession(session, borrowed: true)
+        let encoded = Counter()
+        session.EventDelivery.MaxPendingBytes = 450
+        session.EventDelivery.OnEncodeForTest = () -> {
+            encoded.Increment()
+            attachment.Dispose()
+        }
+
+        let data = "{\"text\":\"" + String('x', 300) + "\"}"
+        let record = await Emit(session, "fixture.detached", data, true)
+        await record.Publication.WaitAsync(watchdog)
+        await session.EventDelivery.DrainBeforeReplayAsync().WaitAsync(watchdog)
+        Assert.Equal(1, encoded.Value)
+        Assert.False(session.EventDelivery.HasFailed)
+
+        session.EventDelivery.OnEncodeForTest = nil
+        using let _ = connection.AttachSession(session, borrowed: true)
+        let _ = await Emit(session, "fixture.after_detach", ephemeral: true)
+        Assert.Equal("fixture.after_detach", (await NextEvent(frames)).GetProperty("type").GetString())
     }
 
     @Theory

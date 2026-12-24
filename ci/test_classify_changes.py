@@ -156,7 +156,8 @@ class ClassifyChangesTests(unittest.TestCase):
         for path in ("docs/runtime/Example.gs", "docs/checkpoints/report.json",
                      "docs/sdk/connections.md", "spikes/S9-quickjs/native/UPSTREAM.md",
                      "docs/new/README.md", "docs/runtime/native/README.md",
-                     "docs/runtime/NOTICE.md", "src/Galaxy.Sdk/README.md"):
+                     "docs/runtime/NOTICE.md", "src/Galaxy.Sdk/README.md", "ci/runners.md",
+                     ".github/pull_request_template.md", "test/Fixtures/Architecture/missing-r3.md"):
             with self.subTest(path=path):
                 self.assertTrue(classify([path])[0])
                 self.assertEqual(RIDS, select_rids([path], []))

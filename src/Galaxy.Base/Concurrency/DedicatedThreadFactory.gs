@@ -11,6 +11,7 @@ public shared class DedicatedThreadNames {
     public const RuntimeTcpPrefix string = "runtime-tcp-"
     public const ProcessLogHeartbeat string = "process-log-heartbeat"
     public const ProcessLogRetention string = "process-log-retention"
+    public const TokenizerWarmup string = "o200k-warmup"
 
     public func RuntimeTcp(id string) string {
         ArgumentException.ThrowIfNullOrWhiteSpace(id, "id")

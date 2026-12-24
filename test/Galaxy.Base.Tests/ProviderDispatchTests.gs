@@ -25,6 +25,45 @@ public class ProviderDispatchTests {
     private let fixtureAgent ProviderUserAgent = ProviderUserAgent("1.2.3", "Galaxy", "test-platform", "11.0", "test-term")
 
     @Fact
+    public async func ReplayCountUsesEstimateWithoutProviderRequest() Task {
+        using let directory = TestTempDirectory()
+        let recording = directory.ChildPath("recording.json")
+        File.WriteAllText(recording, "{}")
+        let (launch, error, _) = LaunchArguments.Parse([]string{"--data-dir", WrapperArgumentTests.PrivateDataDirectory(directory), "--replay", recording})
+        Assert.Null(error)
+        let handler = CaptureHandler()
+        using let fetch = EngineFetch(launch!!, TimeProvider.System, _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(handler))
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic")})
+        using let turn = Turn(fetch, registry, key, fixtureAgent)
+        let body = JsonElement.Parse("{\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}")
+        var providerCalls = 0
+        let count = await turn.CountTokensAsync(body, () -> {
+            providerCalls++
+            return Task.FromResult(100L)
+        })
+        Assert.Equal(5L, count)
+        Assert.Equal(0, providerCalls)
+        Assert.Empty(handler.Requests)
+    }
+
+    @Fact
+    public async func RecordAllowsLiveProviderAttempt() Task {
+        let launch = LaunchConfiguration(replayRecordingPath: "recording.json", replayMode: ReplayMode.Record)
+        let handler = CaptureHandler()
+        using let fetch = EngineFetch(launch, TimeProvider.System, _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(handler))
+        let key = Key("anthropic")
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType("anthropic")})
+        using let turn = Turn(fetch, registry, key, fixtureAgent)
+        let attempt = turn.PrepareAttempt(JsonElement.Parse("{}"))
+        using let response = await attempt.OpenAsync(CancellationToken.None)
+        Assert.Equal(200, response.Status)
+        let _ = Assert.Single(handler.Requests)
+    }
+
+    @Fact
     public func DispatchMatrixRefusesAllOtherPairs() {
         for kind in Enum.GetValues[ProviderKind]() {
             for family in []string?{ClientKind.Chat, ClientKind.Anthropic, ClientKind.Responses,

@@ -51,6 +51,13 @@ internal sealed class SessionQueueDrainer {
                                  RateLimited bool = false)
     private data class CycleResult(Recheck bool = false, Restart bool = false,
                                    ClearedThrough int64? = nil, Failure Exception? = nil)
+    private sealed class IdleProgress {
+        internal var NeedsDetachedFlush bool = true
+        internal var AssistantAnnounced bool
+        internal var PolicyAttempted bool
+        internal var LateAbort bool
+    }
+
     private sealed class BackgroundLease(owner SessionQueueDrainer, source BackgroundWorkSource) : IDisposable {
         private var closed int32
         public func Dispose() {
@@ -318,26 +325,63 @@ internal sealed class SessionQueueDrainer {
                                        failure Exception?, token CancellationToken) Task[CycleResult] {
         let terminal = CycleResult(ClearedThrough: result.ClearedThrough, Failure: failure)
         if !isCurrent() { return terminal }
-        let stop = if result.Stop == DrainStop.None { GetStop(hooks) } else { result.Stop }
-        if stop == DrainStop.Abort {
-            MarkActivity(SessionProcessingState.Draining)
-            lock gate { aborted = true }
-            let aftermath = hooks.AbortAftermath
-            if aftermath != nil { await aftermath(token).ConfigureAwait(false) }
-        }
-        if !isCurrent() { return terminal }
-        let canReenter = !idleOnly && stop == DrainStop.None && !queue.IsPaused
+        let initialStop = if result.Stop == DrainStop.None { GetStop(hooks) } else { result.Stop }
+        let canReenter = !idleOnly && initialStop == DrainStop.None && !queue.IsPaused
         if canReenter && reenter && !result.Halted {
             return CycleResult(Restart: true, Failure: failure)
         }
-        await CoordinateIdleAsync(hooks, stop, token).ConfigureAwait(false)
+        let (stop, retirementFailure) = await SettleEpochAsync(hooks, initialStop, failure, token).ConfigureAwait(false)
         var restart = false
-        if canReenter && (result.PartialClear || result.Failure != nil) && !queue.IsPaused {
+        if canReenter && stop == DrainStop.None && isCurrent() &&
+            (result.PartialClear || result.Failure != nil) && !queue.IsPaused {
             restart = await queue.HasQueuedFifoAsync(token).ConfigureAwait(false)
         }
         let recheck = stop == DrainStop.None &&
             (!result.Halted || result.Failure != nil || (result.RateLimited && !queue.IsPaused))
-        return CycleResult(recheck, restart, result.ClearedThrough, failure)
+        return CycleResult(recheck, restart, result.ClearedThrough, retirementFailure)
+    }
+
+    private async func SettleEpochAsync(hooks DrainHooks, initialStop DrainStop, earlierFailure Exception?,
+                                       token CancellationToken) Task[(DrainStop, Exception?)] {
+        let progress = IdleProgress()
+        var stop = initialStop
+        var failure = earlierFailure
+        var retried = false
+        var handledAbort = false
+        while isCurrent() {
+            if stop == DrainStop.Abort && !handledAbort {
+                handledAbort = true
+                failure = await RunAbortAftermathAsync(hooks, failure, token).ConfigureAwait(false)
+                progress.NeedsDetachedFlush = true
+            }
+            if !isCurrent() { break }
+            try { await CoordinateIdleAsync(hooks, stop, progress, token).ConfigureAwait(false) }
+            catch (error Exception) {
+                token.ThrowIfCancellationRequested()
+                failure = CombineFailures(failure, error)
+                if retried { break }
+                retried = true
+                continue
+            }
+            if !progress.LateAbort { break }
+            stop = DrainStop.Abort
+            progress.LateAbort = false
+        }
+        return (stop, failure)
+    }
+
+    private async func RunAbortAftermathAsync(hooks DrainHooks, failure Exception?, token CancellationToken) Task[Exception?] {
+        MarkActivity(SessionProcessingState.Draining)
+        lock gate { aborted = true }
+        let aftermath = hooks.AbortAftermath
+        if aftermath != nil {
+            try { await aftermath(token).ConfigureAwait(false) }
+            catch (error Exception) {
+                token.ThrowIfCancellationRequested()
+                return CombineFailures(failure, error)
+            }
+        }
+        return failure
     }
 
     private async func DrainItemsAsync(hooks DrainHooks, token CancellationToken) Task[PopResult] {
@@ -471,14 +515,21 @@ internal sealed class SessionQueueDrainer {
         return true
     }
 
-    private async func CoordinateIdleAsync(hooks DrainHooks, stop DrainStop, token CancellationToken) Task {
-        await FlushAsync(flushDetached, token).ConfigureAwait(false)
-        if !isCurrent() { return }
+    private async func CoordinateIdleAsync(hooks DrainHooks, stop DrainStop, progress IdleProgress,
+                                          token CancellationToken) Task {
         let wasAborted bool? = if aborted { true } else { nil }
-        let _ = await events.EmitAssistantIdleAsync(wasAborted, token).ConfigureAwait(false)
-        let foreground = hooks.ForegroundIdle
-        if foreground != nil { await foreground(token).ConfigureAwait(false) }
-        if stop == DrainStop.Suspend { return }
+        if progress.NeedsDetachedFlush {
+            await FlushAsync(flushDetached, token).ConfigureAwait(false)
+            progress.NeedsDetachedFlush = false
+        }
+        if !isCurrent() { return }
+        if !progress.AssistantAnnounced {
+            let _ = await events.EmitAssistantIdleAsync(wasAborted, token).ConfigureAwait(false)
+            progress.AssistantAnnounced = true
+            let foreground = hooks.ForegroundIdle
+            if foreground != nil { await foreground(token).ConfigureAwait(false) }
+        }
+        if stop == DrainStop.Suspend || !isCurrent() { return }
         if await queue.HasIdleBlockingWorkAsync(token).ConfigureAwait(false) { return }
         var epoch uint64
         lock gate {
@@ -493,14 +544,24 @@ internal sealed class SessionQueueDrainer {
         if !isCurrent() { return }
         if await queue.HasIdleBlockingWorkAsync(token).ConfigureAwait(false) { return }
         let decide = hooks.SessionIdle
-        if decide != nil && await decide(token).ConfigureAwait(false) { return }
+        if decide != nil && !progress.PolicyAttempted {
+            progress.PolicyAttempted = true
+            if await decide(token).ConfigureAwait(false) { return }
+        }
         if !isCurrent() { return }
-        let _ = await events.TryEmitSessionIdleAsync(wasAborted, mode(), () -> ClaimIdle(epoch), token).ConfigureAwait(false)
+        let _ = await events.TryEmitSessionIdleAsync(wasAborted, mode(),
+            () -> ClaimIdle(epoch, hooks, wasAborted == true, progress), token).ConfigureAwait(false)
     }
 
-    private func ClaimIdle(epoch uint64) bool {
+    private func ClaimIdle(epoch uint64, hooks DrainHooks, wasAborted bool, progress IdleProgress) bool {
         lock gate {
             if !idleOwed || queue.HasIdleBlockingWork || turnActive() { return false }
+            let pending = GetStop(hooks)
+            if pending == DrainStop.Suspend { return false }
+            if pending == DrainStop.Abort && !wasAborted {
+                progress.LateAbort = true
+                return false
+            }
             if HasBackgroundWork() {
                 state = SessionProcessingState.IdleDeferred
                 return false

@@ -457,14 +457,14 @@ public class QueueDrainerTests {
     }
 
     @Theory
-    @InlineData("session.idle")
-    @InlineData("session.run_settled")
-    public async func FailedIdleStagingLeavesEpochAvailableForRetry(failedType string) Task {
+    @InlineData("session.idle", 1)
+    @InlineData("session.run_settled", 2)
+    public async func FailedIdleStagingLeavesEpochAvailableForRetry(failedType string, failures int32) Task {
         let fault = InvalidOperationException("idle stamp failed")
-        var fail = true
+        var remaining = failures
         await using let fixture = Fixture(stamp: (emission EventEmission) -> {
-            if fail && emission.Type == failedType {
-                fail = false
+            if remaining > 0 && emission.Type == failedType {
+                remaining--
                 throw fault
             }
             return emission.Data
@@ -476,16 +476,103 @@ public class QueueDrainerTests {
             pops++
             return Task.FromResult[DrainStep](DrainStep.Continue())
         }))
+        let error = await Record.ExceptionAsync(async () -> {
+            let _ = await fixture.Drainer.TryDrainAsync().WaitAsync(timeout)
+        })
+        if failures == 1 { Assert.Same(fault, error) }
+        else {
+            let aggregate = Assert.IsType[AggregateException](error)
+            Assert.Equal([]Exception{fault, fault}, aggregate.InnerExceptions)
+            Assert.True(fixture.Drainer.IsProcessing)
+            let beforeRetry = TakeEvents(feed)
+            Assert.DoesNotContain(beforeRetry, item -> item.Type is "session.idle" or "session.run_settled")
+            Assert.Single(beforeRetry, item -> item.Type == "assistant.idle")
+            Assert.True(await fixture.Drainer.TryDrainAsync().WaitAsync(timeout))
+        }
+        let records = await UntilSettledAsync(feed)
+        Assert.Equal([]string{"assistant.idle", "session.idle", "session.run_settled"},
+            records.TakeLast(3).Select(item -> item.Type))
+        Assert.Single(records, item -> item.Type == "assistant.idle")
+        Assert.Equal(1, pops)
+        Assert.False(fixture.Drainer.IsProcessing)
+    }
+
+    @Theory
+    @InlineData(false, false)
+    @InlineData(true, false)
+    @InlineData(false, true)
+    public async func LateAbortRunsAftermathBeforeIdle(duringStaging bool, failAftermathFlush bool) Task {
+        let started = Gate()
+        let release = Gate()
+        let abortRequested = Gate()
+        let fault = InvalidOperationException("post-aftermath flush failed")
+        var flushes = 0
+        var aftermaths = 0
+        await using let fixture = Fixture(flush: (token CancellationToken) -> {
+            let _ = started.TrySetResult()
+            return release.Task.WaitAsync(token)
+        }, stamp: (emission EventEmission) -> {
+            if duringStaging && emission.Type == "session.idle" { let _ = abortRequested.TrySetResult() }
+            return emission.Data
+        }, flushDetached: (_ CancellationToken) -> {
+            if aftermaths != 0 {
+                flushes++
+                if failAftermathFlush { return Task.FromException(fault) }
+            }
+            return Task.CompletedTask
+        })
+        using let feed = fixture.Events.SubscribeBroadcast()
+        let _ = await fixture.Queue.EnqueueResumePendingAsync()
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver((_ FifoWork, token CancellationToken) ->
+            Task.FromResult[DrainStep](DrainStep.Continue())))
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(
+            PendingStop: () -> if abortRequested.Task.IsCompleted { DrainStop.Abort } else { DrainStop.None },
+            AbortAftermath: async (token CancellationToken) -> {
+                aftermaths++
+                let _ = await fixture.Events.EmitInfoAsync("test", "abort aftermath", nil, token)
+            }))
+        let draining = fixture.Drainer.TryDrainAsync()
+        await started.Task.WaitAsync(timeout)
+        if !duringStaging { abortRequested.SetResult() }
+        release.SetResult()
+        Assert.True(await draining.WaitAsync(timeout))
+        if failAftermathFlush { Assert.Same(fault, Assert.Single(fixture.Faults)) }
+        Assert.Equal(1, flushes)
+        let records = await UntilSettledAsync(feed)
+        Assert.Equal([]string{"assistant.idle", "session.info", "session.idle", "session.run_settled"},
+            records.TakeLast(4).Select(item -> item.Type))
+        Assert.Single(records, item -> item.Type == "assistant.idle")
+        Assert.Equal(1, aftermaths)
+        Assert.True(records[records.Count - 2].Snapshot().Data.GetProperty("aborted").GetBoolean())
+        Assert.True(records[records.Count - 1].Snapshot().Data.GetProperty("aborted").GetBoolean())
+        Assert.False(fixture.Drainer.IsProcessing)
+    }
+
+    @Fact
+    public async func FailedAbortAftermathStillSettlesEmptyEpoch() Task {
+        await using let fixture = Fixture()
+        using let feed = fixture.Events.SubscribeBroadcast()
+        let _ = await fixture.Queue.EnqueueResumePendingAsync()
+        let fault = InvalidOperationException("abort aftermath failed")
+        var pending = DrainStop.None
+        var attempts = 0
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver((_ FifoWork, token CancellationToken) -> {
+            pending = DrainStop.Abort
+            return Task.FromResult[DrainStep](DrainStep.StopAndClearAll())
+        }))
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(PendingStop: () -> pending, AbortAftermath: (_ CancellationToken) -> {
+            attempts++
+            return Task.FromException(fault)
+        }))
         let error = await Assert.ThrowsAsync[InvalidOperationException](async () -> {
             let _ = await fixture.Drainer.TryDrainAsync().WaitAsync(timeout)
         })
         Assert.Same(fault, error)
-        Assert.True(fixture.Drainer.IsProcessing)
-        Assert.DoesNotContain(TakeEvents(feed), item -> item.Type is "session.idle" or "session.run_settled")
-        Assert.True(await fixture.Drainer.TryDrainAsync().WaitAsync(timeout))
+        Assert.Same(fault, Assert.Single(fixture.Faults))
         let records = await UntilSettledAsync(feed)
-        Assert.Equal([]string{"assistant.idle", "session.idle", "session.run_settled"}, records.Select(item -> item.Type))
-        Assert.Equal(1, pops)
+        Assert.True(records[records.Count - 2].Snapshot().Data.GetProperty("aborted").GetBoolean())
+        Assert.True(records[records.Count - 1].Snapshot().Data.GetProperty("aborted").GetBoolean())
+        Assert.Equal(1, attempts)
         Assert.False(fixture.Drainer.IsProcessing)
     }
 

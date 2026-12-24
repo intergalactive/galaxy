@@ -54,3 +54,16 @@ agents, or the host can report background work.
 The processing state is internal. This adds neither queue RPCs nor new
 background notification producers. Policy owners can resume their own pause
 without clearing another owner's pause.
+
+## 2026-12-24 update: late aborts and retirement faults
+
+The idle claim rechecks pending stop under the event writer. If an abort
+would otherwise commit a normal idle, reject the pair, run abort aftermath
+outside the writer, and try to settle with the aborted flag. A pending
+suspend still prevents settlement.
+
+Report an aftermath failure without repeating the hook or bypassing the
+queue and background-work checks. Retry a failed idle coordination once
+without repeating an already recorded foreground idle or a policy hook
+already attempted. If the retry fails, keep the epoch open for a later wake
+rather than claiming idle without a recorded event pair.

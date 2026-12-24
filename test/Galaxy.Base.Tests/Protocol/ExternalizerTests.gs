@@ -10,6 +10,8 @@ import Galaxy.Runtime.Core.Events
 import System
 import System.Collections.Generic
 import System.Linq
+import System.Security.Cryptography
+import System.Text
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
@@ -135,7 +137,7 @@ public class ExternalizerTests {
     public func InvalidSkillContentLengthIsNotAccepted(length string) {
         let input = Envelope("skill.invoked_ref", "{\"contentId\":\"ref\",\"contentLength\":$length}")
         let failure = Assert.Throws[StructuredRequestException](() -> { let _ = externalizer.History(input, _ -> "😀") })
-        AssertUnavailableError(failure.Error, input.Id)
+        AssertUnavailableError(failure.Error, input.Id, "ref")
     }
 
     @Fact
@@ -154,11 +156,12 @@ public class ExternalizerTests {
         let secret = "skill-test-secret"
         try {
             using let registration = filter.Register(secret)
-            let inline = await core.EmitAsync(key.Id, "skill.invoked", JsonElement.Parse("{\"contentId\":\"ref\",\"content\":\"$secret\"}"),
+            let id = ContentId(secret)
+            let inline = await core.EmitAsync(key.Id, "skill.invoked", JsonElement.Parse("{\"content\":\"$secret\"}"),
                 nil, nil, CancellationToken.None)
             registration.Dispose()
             let reference = await core.EmitAsync(key.Id, "skill.invoked_ref",
-                JsonElement.Parse("{\"contentId\":\"ref\",\"contentLength\":${secret.Length}e0}"), nil, nil, CancellationToken.None)
+                JsonElement.Parse("{\"contentId\":\"$id\",\"contentLength\":${secret.Length}e0}"), nil, nil, CancellationToken.None)
             Assert.Equal("******", inline.Snapshot().Data.GetProperty("content").GetString())
             Assert.Equal(6, reference.Snapshot().Data.GetProperty("contentLength").GetInt32())
             let live = await liveReference.Task.WaitAsync(timeout)
@@ -166,10 +169,10 @@ public class ExternalizerTests {
             Assert.Equal("******", live.Data.GetProperty("content").GetString())
             Assert.Equal("******", core.ReadPublicHistory()[1].Data.GetProperty("content").GetString())
             let bad = await core.EmitAsync(key.Id, "skill.invoked_ref",
-                JsonElement.Parse("{\"contentId\":\"ref\",\"contentLength\":7}"), nil, nil, CancellationToken.None)
+                JsonElement.Parse("{\"contentId\":\"$id\",\"contentLength\":7}"), nil, nil, CancellationToken.None)
             Assert.Equal(7, bad.Snapshot().Data.GetProperty("contentLength").GetInt32())
             let failure = Assert.Throws[StructuredRequestException](() -> { let _ = core.ReadPublicHistory() })
-            AssertUnavailableError(failure.Error, bad.Id)
+            AssertUnavailableError(failure.Error, bad.Id, id)
         } finally {
             core.Dispose()
             await worker.Completion.WaitAsync(timeout)
@@ -187,8 +190,8 @@ public class ExternalizerTests {
         Assert.Equal("user.message", externalizer.Live(Envelope("user.message", "{}"), faults.Add)!!.Type)
         let liveFault = Assert.IsType[StructuredRequestException](Assert.Single(faults))
         let pageFault = Assert.Throws[StructuredRequestException](() -> { let _ = externalizer.Page(input, resolve) })
-        AssertUnavailableError(RequestErrorFinalization.FromException("session.eventLog.read", pageFault).Error, input.Id)
-        AssertUnavailableError(liveFault.Error, input.Id)
+        AssertUnavailableError(RequestErrorFinalization.FromException("session.eventLog.read", pageFault).Error, input.Id, "ref")
+        AssertUnavailableError(liveFault.Error, input.Id, "ref")
     }
 
     @Theory
@@ -200,41 +203,45 @@ public class ExternalizerTests {
         let faults = List[Exception]()
         using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true,
             reportFault: faults.Add)
-        let body = JsonElement.Parse("{\"contentId\":\"ref\",\"content\":\"😀\"}")
+        let id = ContentId(if mismatchedLength { "😀" } else { "body" })
+        let body = JsonElement.Parse("{\"content\":\"😀\"}")
         if mismatchedLength {
             let _ = await core.EmitAsync(key.Id, "skill.invoked", body, false, nil, CancellationToken.None)
             let valid = await core.EmitAsync(key.Id, "skill.invoked_ref",
-                JsonElement.Parse("{\"contentId\":\"ref\",\"contentLength\":2}"), false, nil, CancellationToken.None)
+                JsonElement.Parse("{\"contentId\":\"$id\",\"contentLength\":2}"), false, nil, CancellationToken.None)
             let expanded = Assert.Single(core.ReadPublicHistory().Where(event -> event.Id == valid.Id))
             Assert.Equal("😀", expanded.Data.GetProperty("content").GetString())
         } else {
-            let _ = await core.EmitAsync(key.Id, "skill.invoked", JsonElement.Parse("{\"contentId\":\"ref\",\"content\":\"body\"}"),
+            let _ = await core.EmitAsync(key.Id, "skill.invoked", JsonElement.Parse("{\"content\":\"body\"}"),
                 true, nil, CancellationToken.None)
         }
         let reference = await core.EmitAsync(key.Id, "skill.invoked_ref",
-            JsonElement.Parse("{\"contentId\":\"ref\",\"contentLength\":4}"), false, nil, CancellationToken.None)
+            JsonElement.Parse("{\"contentId\":\"$id\",\"contentLength\":4}"), false, nil, CancellationToken.None)
         if !mismatchedLength {
-            let _ = await core.EmitAsync(key.Id, "skill.invoked", JsonElement.Parse("{\"contentId\":\"ref\",\"content\":\"body\"}"),
+            let _ = await core.EmitAsync(key.Id, "skill.invoked", JsonElement.Parse("{\"content\":\"body\"}"),
                 false, nil, CancellationToken.None)
         }
         Assert.Empty(core.ReadConversation().ChatMessages)
-        AssertUnavailableError(Assert.IsType[StructuredRequestException](Assert.Single(faults)).Error, reference.Id)
+        AssertUnavailableError(Assert.IsType[StructuredRequestException](Assert.Single(faults)).Error, reference.Id, id)
         let failure = Assert.Throws[StructuredRequestException](() -> { let _ = core.ReadPublicHistory() })
         let error = RequestErrorFinalization.FromException("session.getMessages", failure).Error
-        AssertUnavailableError(error, reference.Id)
+        AssertUnavailableError(error, reference.Id, id)
         Assert.Equal(InterfaceStrings.Format("S03-010", []StringSlot{
-            StringSlot("eventId", reference.Id), StringSlot("contentId", "ref")
+            StringSlot("eventId", reference.Id), StringSlot("contentId", id)
         }), error.Message)
     }
 
-    private func AssertUnavailableError(error RequestErrorEnvelope, id string) {
+    private func ContentId(body string) string ->
+        "sha256:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(body)))
+
+    private func AssertUnavailableError(error RequestErrorEnvelope, id string, contentId string) {
         Assert.Equal(-32603, error.Code)
-        Assert.Equal("Session history is incomplete: skill invocation $id references content ref that is not in the session log.", error.Message)
+        Assert.Equal("Session history is incomplete: skill invocation $id references content $contentId that is not in the session log.", error.Message)
         let data = error.Data.Value
         Assert.Equal(3, data.EnumerateObject().Count())
         Assert.Equal("skill_content_unavailable", data.GetProperty("code").GetString())
         Assert.Equal(id, data.GetProperty("eventId").GetString())
-        Assert.Equal("ref", data.GetProperty("contentId").GetString())
+        Assert.Equal(contentId, data.GetProperty("contentId").GetString())
     }
 
     @Fact

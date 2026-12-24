@@ -17,6 +17,9 @@ internal class SessionEventCore : IDisposable {
     private data class Prepared(Input EventEmission, Envelope SessionEventEnvelope, Controls UserMessageControls?)
     private data class InlineSkillBody(Ordinal int64, Content string, OriginalLength int32)
     shared {
+        private func SkillContentId(body string) string ->
+            "sha256:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(body)))
+
         private let noPaths JsonElement = JsonElement.Parse("[]")
     }
     private let key RegistryKey
@@ -73,7 +76,7 @@ internal class SessionEventCore : IDisposable {
         this.selection = selection
         this.stamp = stamp
         this.applyProjection = applyProjection
-        this.externalizer = externalizer ?? Externalizer(resolveSkillBody: ResolveSkillBody)
+        this.externalizer = externalizer ?? Externalizer()
         modifiedAt = clock.GetUtcNow()
         envelopes = EventEnvelopeWriter(clock)
         sequencer = PublicationSequencer(clock, isRegistered ?? isCurrent, publisher ?? RecordedEventPublisher(),
@@ -307,12 +310,13 @@ internal class SessionEventCore : IDisposable {
             } else {
                 positions.Add(record.Id, durable.Count)
                 durable.Add(record)
-                if record.Type == Externalizer.SkillInline {
-                    let id = EventEmissionFields.Text(envelope.Data, "contentId")
-                    let body = EventEmissionFields.Text(envelope.Data, "content")
-                    if id != nil && body != nil {
-                        let originalLength = EventEmissionFields.Text(input.Data, "content")?.Length ?? body.Length
-                        let _ = skillBodies.TryAdd(id, InlineSkillBody(record.Ordinal, body, originalLength))
+                if record.Type is "skill.invoked" or "skill.context_delivered" {
+                    if let body = EventEmissionFields.Text(envelope.Data, "content") {
+                        let original = EventEmissionFields.Text(input.Data, "content") ?? body
+                        let inline = InlineSkillBody(record.Ordinal, body, original.Length)
+                        // Writers address the body they produced; redaction may have changed the stored text.
+                        let _ = skillBodies.TryAdd(SkillContentId(original), inline)
+                        let _ = skillBodies.TryAdd(SkillContentId(body), inline)
                     }
                 }
                 conversation = projected
@@ -581,25 +585,6 @@ internal class SessionEventCore : IDisposable {
 
     internal func ExternalizeLive(record RecordedSessionEvent) SessionEventEnvelope? ->
         externalizer.Live(record.Snapshot(), Report, id -> FindSkillBody(id, record.Ordinal), record.Assets)
-
-    private func ResolveSkillBody(reference SessionEventEnvelope) string? {
-        let contentId = EventEmissionFields.Text(reference.Data, "contentId")
-        if contentId == nil || !reference.Data.TryGetProperty("contentLength", out let size) ||
-           size.ValueKind != JsonValueKind.Number || !size.TryGetInt32(out let length) { return nil }
-        var candidates []RecordedSessionEvent
-        lock stateLock {
-            if !positions.TryGetValue(reference.Id, out let position) { return nil }
-            candidates = durable.Take(position).Where(record -> record.Type is "skill.invoked" or "skill.context_delivered").ToArray()
-        }
-        for candidate in candidates {
-            let content = EventEmissionFields.Text(candidate.Snapshot().Data, "content")
-            if content != nil && content.Length == length &&
-               contentId == "sha256:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(content))) {
-                return content
-            }
-        }
-        return nil
-    }
 
     // Transport supplies the actual round trip. No emitter waits for this
     // consumer; every invocation completes before the next one starts.

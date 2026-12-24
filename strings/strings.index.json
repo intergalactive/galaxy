@@ -709,11 +709,13 @@
     {
       "id": "S01-065",
       "slots": {
-        "absolute path": "absolute path",
         "flag": "flag",
-        "n": "n",
         "value": "value"
       },
+      "literals": [
+        "absolute path",
+        "n"
+      ],
       "parts": [
         {
           "text": "invalid <flag> '<value>'; expected dpapi, fd:<n> or file:<absolute path>, together with --secret-store encrypted-file"

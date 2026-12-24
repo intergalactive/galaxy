@@ -8,13 +8,17 @@ import System.IO
 import System.Net
 import System.Text
 
-public data class LaunchDiagnostic(Id string, SlotName string? = nil, SlotValue string = "") {
+public data class LaunchDiagnostic(Id string, SlotName string? = nil, SlotValue string = "",
+                                   AdditionalSlotName string? = nil, AdditionalSlotValue string = "") {
     public func Format(formatSlot Func[string, string]) string {
-        return if let name = SlotName {
-            InterfaceStrings.Format(Id, []StringSlot{StringSlot(name, formatSlot(SlotValue))})
-        } else {
-            InterfaceStrings.Format(Id)
+        if let name = SlotName {
+            let first = StringSlot(name, formatSlot(SlotValue))
+            if let additional = AdditionalSlotName {
+                return InterfaceStrings.Format(Id, []StringSlot{first, StringSlot(additional, formatSlot(AdditionalSlotValue))})
+            }
+            return InterfaceStrings.Format(Id, []StringSlot{first})
         }
+        return InterfaceStrings.Format(Id)
     }
 
     shared {
@@ -51,7 +55,7 @@ public data class LaunchDiagnostic(Id string, SlotName string? = nil, SlotValue 
 
 public shared class LaunchArguments {
     public func TakesValue(flag string) bool ->
-        flag is "--data-dir" or "--config-source" or "--secret-store" or "--proxy-mode" or
+        flag is "--data-dir" or "--config-source" or "--secret-store" or "--secret-store-key" or "--secret-store-new-key" or "--proxy-mode" or
             "--log-level" or "--log-dir" or "--offline-allow-host" or "--model-family" or "--containment-helper" or "--replay"
 
     public func ReadValue(args IReadOnlyList[string], ref index int32, equalsAt int32, flag string) string? {
@@ -73,6 +77,8 @@ public shared class LaunchArguments {
         var dataDir string? = nil
         var malformedDataDir string? = nil
         var secretStore string? = nil
+        var secretStoreKey string? = nil
+        var secretStoreNewKey string? = nil
         var proxyMode string? = nil
         var logLevel string? = nil
         var logDir string? = nil
@@ -100,6 +106,8 @@ public shared class LaunchArguments {
                 }
                 case "--config-source": configs.Add(value)
                 case "--secret-store": secretStore = value
+                case "--secret-store-key": secretStoreKey = value
+                case "--secret-store-new-key": secretStoreNewKey = value
                 case "--proxy-mode": proxyMode = value
                 case "--log-level": logLevel = value
                 case "--log-dir": logDir = value
@@ -130,9 +138,27 @@ public shared class LaunchArguments {
                 return (nil, LaunchDiagnostic("S01-039", "dir", source), nil)
             }
         }
-        if secretStore != nil && secretStore != "memory" {
-            return (nil, LaunchDiagnostic("S01-040", "value", secretStore), nil)
+        let store SecretStoreKind? = switch secretStore {
+            case nil or "memory": SecretStoreKind.Memory
+            case "file": SecretStoreKind.File
+            case "encrypted-file": SecretStoreKind.EncryptedFile
+            case "os-keychain": SecretStoreKind.OsKeychain
+            default: nil
         }
+        if store == nil {
+            return (nil, LaunchDiagnostic("S01-040", "value", secretStore!!), nil)
+        }
+        if let key = secretStoreKey {
+            if !ValidSecretStoreKey(store.Value, key) {
+                return (nil, LaunchDiagnostic("S01-065", "flag", "--secret-store-key", "value", key), nil)
+            }
+        }
+        if let key = secretStoreNewKey {
+            if !ValidSecretStoreKey(store.Value, key) {
+                return (nil, LaunchDiagnostic("S01-065", "flag", "--secret-store-new-key", "value", key), nil)
+            }
+        }
+        if let unavailable = UnavailableSecretStore(store.Value, absoluteData) { return (nil, unavailable, nil) }
         if proxyMode != nil && proxyMode != "environment" {
             return (nil, LaunchDiagnostic("S01-047", "value", proxyMode), nil)
         }
@@ -156,11 +182,33 @@ public shared class LaunchArguments {
             if !Path.IsPathFullyQualified(replayFile) { return (nil, LaunchDiagnostic("S01-066"), nil) }
             if !File.Exists(replayFile) { return (nil, LaunchDiagnostic("S01-067", "path", replayFile), nil) }
         }
-        let launch = LaunchConfiguration(absoluteData, configs, replayRecordingPath: replayFile,
+        let launch = LaunchConfiguration(absoluteData, configs, secretStore: store.Value, replayRecordingPath: replayFile,
             logLevel: level, logDirectory: logDir, offline: offline, offlineAllowedHosts: allowedHosts)
         launch.ModelFamily = modelFamily
         launch.ContainmentHelperPath = containmentHelper
         return (launch, nil, level)
+    }
+
+    private func ValidSecretStoreKey(store SecretStoreKind, value string) bool {
+        if store != SecretStoreKind.EncryptedFile { return false }
+        if value == "dpapi" { return OperatingSystem.IsWindows() }
+        if value.StartsWith("fd:", StringComparison.Ordinal) {
+            return !OperatingSystem.IsWindows() &&
+                int32.TryParse(value.AsSpan(3), NumberStyles.None, CultureInfo.InvariantCulture, out let _)
+        }
+        return value.StartsWith("file:", StringComparison.Ordinal) && value.IndexOf('\0') < 0 &&
+            Path.IsPathFullyQualified(value.AsSpan(5))
+    }
+
+    internal func UnavailableSecretStore(store SecretStoreKind, dataDirectory string) LaunchDiagnostic? {
+        let reason = "this build has no backend for the selected secret store"
+        return switch store {
+            case SecretStoreKind.Memory: nil
+            case SecretStoreKind.OsKeychain: LaunchDiagnostic("S01-041", "reason", reason)
+            case SecretStoreKind.EncryptedFile: LaunchDiagnostic("S01-064", "data-dir", dataDirectory, "reason", reason)
+            case SecretStoreKind.File: LaunchDiagnostic("S01-026", "error", "the file secret store is unavailable: $reason")
+            default: throw ArgumentOutOfRangeException(nameof(store))
+        }
     }
 
     private func NormalizeHost(value string) string? {

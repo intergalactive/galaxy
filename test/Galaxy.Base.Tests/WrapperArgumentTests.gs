@@ -7,6 +7,7 @@ import Galaxy.Base.Time
 import Galaxy.Runtime.Host
 import Galaxy.Testing.Common
 import System
+import System.Collections.Generic
 import System.Diagnostics
 import System.IO
 import System.Linq
@@ -77,23 +78,51 @@ public class WrapperArgumentTests {
     }
 
     @Theory
-    @InlineData("file")
-    @InlineData("encrypted-file")
-    @InlineData("os-keychain")
-    public async func ExecutableRejectsFutureSecretStores(value string) Task {
+    @InlineData("file", false)
+    @InlineData("encrypted-file", false)
+    @InlineData("encrypted-file", true)
+    @InlineData("os-keychain", false)
+    public async func ExecutableRejectsFutureSecretStores(value string, withKeySources bool) Task {
         using let temp = TestTempDirectory("wrapper-store")
         let data = PrivateDataDirectory(temp)
-        let args = []string{"--data-dir", data, "--secret-store", value}
-        let (_, diagnostic) = WrapperArguments.Parse(args)
-        Assert.Equal("S01-040", diagnostic!!.Id)
+        let args = List[string]{ "--data-dir", data, "--secret-store", value }
+        if withKeySources {
+            args.Add("--secret-store-key")
+            args.Add(if OperatingSystem.IsWindows() { "dpapi" } else { "fd:3" })
+            args.Add("--secret-store-new-key=file:" + temp.ChildPath("absent-passphrase"))
+        }
+        let (_, diagnostic) = WrapperArguments.Parse(args.ToArray())
+        let reason = "this build has no backend for the selected secret store"
+        let (id, message) = switch value {
+            case "os-keychain": ("S01-041", "the OS keychain is unavailable: $reason")
+            case "encrypted-file": ("S01-064",
+                "Cannot open the encrypted secret store in ${LaunchDiagnostic.Escape(data)}/secrets: $reason.")
+            default: ("S01-026", "Failed to configure standalone runtime: the file secret store is unavailable: $reason")
+        }
+        Assert.Equal(id, diagnostic!!.Id)
         let options = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
         options.Arguments.Add(WrapperDll())
         for arg in args { options.Arguments.Add(arg) }
         let result = await ChildProcessRunner.RunAsync(options)
         Assert.Equal(1, result.ExitCode)
         Assert.Empty(result.StdoutBytes)
-        Assert.Equal("galaxy-runtime: invalid --secret-store '$value'; expected memory, file, encrypted-file or os-keychain" +
-            Environment.NewLine, result.StderrUtf8)
+        Assert.Equal("galaxy-runtime: " + message + Environment.NewLine, result.StderrUtf8)
+    }
+
+    @Theory
+    @InlineData("encrypted-file", "--secret-store-key", "fd:-1")
+    @InlineData("encrypted-file", "--secret-store-new-key", "file:relative")
+    @InlineData("memory", "--secret-store-new-key", nil)
+    public func InvalidSecretKeySourcesFailBeforeBackendAvailability(store string, flag string, keySource string?) {
+        using let temp = TestTempDirectory("wrapper-key")
+        let data = PrivateDataDirectory(temp)
+        let key = keySource ?? "file:" + temp.ChildPath("passphrase")
+        let (_, diagnostic) = WrapperArguments.Parse([]string{"--data-dir", data, "--secret-store", store, flag, key})
+        Assert.Equal("S01-065", diagnostic!!.Id)
+        using let output = StringWriter()
+        Assert.Equal(1, diagnostic!!.Report(output))
+        Assert.Equal("galaxy-runtime: invalid $flag '${LaunchDiagnostic.Escape(key)}'; expected dpapi, fd:<n> or file:<absolute path>, together with --secret-store encrypted-file" +
+            Environment.NewLine, output.ToString())
     }
 
     @Fact

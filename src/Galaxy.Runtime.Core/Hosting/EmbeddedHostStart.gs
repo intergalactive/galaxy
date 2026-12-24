@@ -29,7 +29,11 @@ internal shared class EmbeddedHostStart {
         try {
             let (launch, diagnostic, _) = LaunchArguments.Parse(argv)
             if diagnostic != nil {
-                if !standalone { ReportFailure(stderr, diagnostic.Format(value -> SafeSlot(process, value))) }
+                if !standalone {
+                    let text = diagnostic.Format(value -> SafeSlot(process, value))
+                    if diagnostic.Id == "S01-026" { WriteDiagnostic(stderr, text) }
+                    else { ReportFailure(stderr, text) }
+                }
                 return 0U
             }
             var result = 0U
@@ -152,7 +156,8 @@ internal shared class EmbeddedHostStart {
                             "Warning: Using the process logging settings; ignoring differences in ${string.Join(", ", differences)}.")
                     }
                 }
-                let effectiveLaunch = LaunchConfiguration(data, launch.ConfigSources, proxyMode: launch.ProxyMode, logLevel: effective.Level,
+                let effectiveLaunch = LaunchConfiguration(data, launch.ConfigSources, secretStore: launch.SecretStore,
+                    proxyMode: launch.ProxyMode, logLevel: effective.Level,
                     logDirectory: effective.Directory, offline: launch.Offline, offlineAllowedHosts: launch.OfflineAllowedHosts,
                     fileLoggingEnabled: effective.FileLogging)
                 effectiveLaunch.ModelFamily = launch.ModelFamily

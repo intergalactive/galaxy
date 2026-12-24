@@ -103,7 +103,7 @@ internal shared class WrapperArguments {
 
         let (parsed, failure, _) = LaunchArguments.Parse(launch)
         if failure != nil {
-            return (nil, WrapperDiagnostic(failure.Id, failure.SlotName, failure.SlotValue), nil)
+            return (nil, WrapperDiagnostic(failure), nil)
         }
         return (WrapperLaunch(framing, workingDirectory, nil, ToArgvJson(launch), port, host), nil, parsed)
     }

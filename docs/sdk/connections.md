@@ -67,8 +67,10 @@ Extra arguments are passed before the SDK-generated launch flags. Owned TCP
 accepts `--host value` or `--host=value` to select the loopback bind address.
 A non-loopback address produces `GalaxyStartupException` with the runtime's
 S01-015 diagnostic, even when the SDK supplies a connection token. The explicit
-SDK framing selection takes precedence over any extra `--framing` flag. Only the
-`memory` secret store is currently accepted by the standalone wrapper.
+SDK framing selection takes precedence over any extra `--framing` flag.
+The client `SecretStore` option supplies `--secret-store` for owned runtimes.
+Only `memory` (the default) is currently available; selecting a different
+store fails startup rather than falling back.
 
 An owned runtime starts without sharing the application's terminal signals.
 Stdio uses three pipes; owned TCP uses stdout and stderr and starts with EOF

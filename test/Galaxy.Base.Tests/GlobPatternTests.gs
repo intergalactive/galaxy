@@ -201,13 +201,7 @@ public class GlobPatternTests {
                 let path = paths[index]
                 let pattern = records[index * 4 + 2]
                 Assert.Equal(path, records[index * 4 + 3])
-                let gitIgnored = pattern.Length != 0 && !pattern.StartsWith('!')
-                // Git can leave uppercase escaped and bracket literals unfolded.
-                let expected = !ignoreCase ? gitIgnored : switch path {
-                    case "escaped/a", "escaped/A", "positive/a", "positive/A": true
-                    case "negative/a", "negative/A": false
-                    default: gitIgnored
-                }
+                let expected = pattern.Length != 0 && !pattern.StartsWith('!')
                 let directory = Directory.Exists(work.ChildPath(path))
                 Assert.True(expected == matcher.IsIgnored(path, directory),
                     "core.ignoreCase=$mode: expected ignored=$expected for '$path' (Git rule '$pattern')")

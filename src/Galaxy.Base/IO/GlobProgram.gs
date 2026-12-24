@@ -173,8 +173,8 @@ internal class GlobProgram {
                 switch ch {
                     case '\\' {
                         if index == pattern.Length { return nil }
-                        let literal = pattern[index++]
-                        code.Add(Step(Op.Literal, fold ? Lower(literal) : literal))
+                        // Git folds the candidate but not the byte following a backslash.
+                        code.Add(Step(Op.Literal, pattern[index++]))
                     }
                     case '?' { code.Add(Step(Op.Any)) }
                     case '*' {
@@ -293,8 +293,9 @@ internal class GlobProgram {
         internal let Categories List[string] = List[string]()
 
         internal func Matches(ch char, fold bool) bool {
+            // Git checks singleton literals only against the folded candidate, unlike ranges.
+            if Literals.Contains(ch) { return !Negated }
             let upper = fold && IsLower(ch) ? char(ch - 32) : ch
-            if Literals.Contains(ch) || (upper != ch && Literals.Contains(upper)) { return !Negated }
             for (low, high) in Ranges {
                 if (ch >= low && ch <= high) || (upper >= low && upper <= high) {
                     return !Negated

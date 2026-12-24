@@ -306,7 +306,8 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                 proxyUrl = endpoint.Uri.AbsoluteUri
             }
             let key = FetchClientKey(proxyUrl, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(4),
-                TimeSpan.FromMinutes(2), request.NetworkingId, request.Decompress, authorization)
+                TimeSpan.FromMinutes(2), request.NetworkingId, request.Decompress, authorization,
+                AppleOriginTls: OperatingSystem.IsMacOS() && target.Scheme == "https")
             // A failed CONNECT can leave its proxy socket poolable, but the
             // dial callback only authenticates the first CONNECT on that socket.
             let exclusive = request.DisableConnectionReuse || (authorization != nil && target.Scheme == "https")

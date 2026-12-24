@@ -487,6 +487,66 @@ public class FetchTests {
     }
 
     @Fact
+    public func ApplePeerTrustIsNotInspectedUnlessFetchWasDisabled() {
+        let peer = nint(42)
+        var blocked = false
+        let accepted = AppleCachedRevocation.WithFetchDisabled(peer, (handle, allowed) -> {
+            Assert.Equal(peer, handle)
+            Assert.Equal(uint8(0), allowed)
+            blocked = true
+            return 0
+        }, handle -> blocked && handle == peer)
+        Assert.True(accepted)
+        Assert.False(AppleCachedRevocation.WithFetchDisabled(peer, (_, _) -> -1,
+            _ -> { throw InvalidOperationException("Trust was inspected after policy setup failed.") }))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func MacTlsDoesNotFetchAMissingIssuerBeforeValidation(offline bool) Task {
+        if !OperatingSystem.IsMacOS() { return }
+        using let aia = Listen()
+        using let listener = Listen()
+        using let rootKey = ECDsa.Create(ECCurve.NamedCurves.nistP256)
+        using let issuerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256)
+        using let leafKey = ECDsa.Create(ECCurve.NamedCurves.nistP256)
+        let now = DateTimeOffset.UtcNow
+        let rootRequest = CertificateRequest("CN=No Fetch Root ${Guid.NewGuid():N}", rootKey, HashAlgorithmName.SHA256)
+        rootRequest.CertificateExtensions.Add(X509BasicConstraintsExtension(true, false, 0, true))
+        using let root = rootRequest.CreateSelfSigned(now.AddDays(-1), now.AddDays(2))
+        let issuerRequest = CertificateRequest("CN=Missing Issuer ${Guid.NewGuid():N}", issuerKey, HashAlgorithmName.SHA256)
+        issuerRequest.CertificateExtensions.Add(X509BasicConstraintsExtension(true, false, 0, true))
+        using let issuedCa = issuerRequest.Create(root, now.AddHours(-2), now.AddDays(1), []uint8{1})
+        using let issuer = issuedCa.CopyWithPrivateKey(issuerKey)
+        let server = CertificateRequest("CN=localhost", leafKey, HashAlgorithmName.SHA256)
+        let san = SubjectAlternativeNameBuilder()
+        san.AddDnsName("localhost")
+        server.CertificateExtensions.Add(san.Build())
+        server.CertificateExtensions.Add(X509AuthorityInformationAccessExtension(nil,
+            []string{"http://127.0.0.1:${IPEndPoint(aia.LocalEndpoint).Port}/issuer.cer"}))
+        using let issued = server.Create(issuer, now.AddHours(-1), now.AddHours(1), []uint8{2})
+        using let certificate = issued.CopyWithPrivateKey(leafKey)
+        let bundle = Path.Combine(AppContext.BaseDirectory, "fixture-${Guid.NewGuid():N}.pem")
+        File.WriteAllText(bundle, root.ExportCertificatePem())
+        try {
+            using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
+            using let fetch = EngineFetch(LaunchConfiguration(offline: offline), TimeProvider.System,
+                key -> if key == "SSL_CERT_FILE" { bundle } else { nil }, _ -> {}, dial: DialLoopbackAsync)
+            let peer = ServeAsync(listener, []string{Ok}, watchdog.Token, certificate: certificate)
+            let failure = await Assert.ThrowsAsync[HttpRequestException](
+                () -> fetch.SendAsync(FetchRequest(LocalUrl(listener, "https")), watchdog.Token))
+            let _ = Assert.IsType[AuthenticationException](failure.InnerException)
+            Assert.False(aia.Pending())
+            try { await peer }
+            catch (AuthenticationException) {}
+            catch (IOException) {}
+        } finally {
+            File.Delete(bundle)
+        }
+    }
+
+    @Fact
     public async func OfflineGatesRequestsRedirectsAndRedialsBeforeResolutionOrProxy() Task {
         let launch = LaunchConfiguration(offline: true, proxyMode: ProxyMode.Ambient)
         let url = Uri("https://remote.invalid/resource")
@@ -867,8 +927,11 @@ public class FetchTests {
         for secret in []string{"wire-user", "wire:password", "wire%3Apassword", encoded} { Assert.DoesNotContain(secret, log.ToString()) }
     }
 
-    @Fact
-    public async func AuthenticatedConnectAfterKeepAliveFailureDoesNotLeakHeaderIntoTunnel() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func AuthenticatedConnectAfterKeepAliveFailureDoesNotLeakHeaderIntoTunnel(secureProxy bool) Task {
+        if secureProxy && !OperatingSystem.IsMacOS() { return }
         using let proxy = Listen()
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
         let token = watchdog.Token
@@ -882,6 +945,7 @@ public class FetchTests {
         let leaf = CertificateRequest("CN=origin.invalid", leafKey, HashAlgorithmName.SHA256)
         let san = SubjectAlternativeNameBuilder()
         san.AddDnsName("origin.invalid")
+        san.AddIpAddress(IPAddress.Loopback)
         leaf.CertificateExtensions.Add(san.Build())
         using let issued = leaf.Create(root, now.AddHours(-1), now.AddDays(1), []uint8{1})
         using let withKey = issued.CopyWithPrivateKey(leafKey)
@@ -890,9 +954,10 @@ public class FetchTests {
         File.WriteAllText(path, root.ExportCertificatePem())
         try {
             let port = IPEndPoint(proxy.LocalEndpoint).Port
-            let serve = ServeConnectRetryAsync(proxy, certificate, token)
+            let serve = ServeConnectRetryAsync(proxy, certificate, secureProxy, token)
+            let scheme = if secureProxy { "https" } else { "http" }
             await using let fetch = EngineFetch(LaunchConfiguration(), TimeProvider.System,
-                key -> if key == "HTTPS_PROXY" { "http://retry-user:retry-password@127.0.0.1:$port" }
+                key -> if key == "HTTPS_PROXY" { "$scheme://retry-user:retry-password@127.0.0.1:$port" }
                     else if key == "SSL_CERT_FILE" { path } else { nil },
                 _ -> {}, resolve: (_, _) -> { throw InvalidOperationException("Unexpected DNS lookup.") })
             let target = Uri("https://origin.invalid/resource")
@@ -906,7 +971,8 @@ public class FetchTests {
         }
     }
 
-    private async func ServeConnectRetryAsync(proxy TcpListener, certificate X509Certificate2, token CancellationToken) Task {
+    private async func ServeConnectRetryAsync(proxy TcpListener, certificate X509Certificate2,
+                                              secureProxy bool, token CancellationToken) Task {
         let checkConnect Action[[]string] = lines -> {
             Assert.Equal("CONNECT origin.invalid:443 HTTP/1.1", lines[0])
             let prefix = "Proxy-Authorization: "
@@ -916,13 +982,19 @@ public class FetchTests {
         }
         using let first = await proxy.AcceptTcpClientAsync(token)
         using let firstStream = first.GetStream()
-        await ReplyAsync(firstStream, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n", token, checkConnect, nil)
+        using let firstTls = if secureProxy { SslStream(firstStream) } else { nil }
+        let options = SslServerAuthenticationOptions{ServerCertificate: certificate}
+        if firstTls != nil { await firstTls.AuthenticateAsServerAsync(options, token) }
+        await ReplyAsync((firstTls as Stream) ?? firstStream, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n", token, checkConnect, nil)
         // Leave the failed connection open on the proxy side during the second attempt.
         using let second = await proxy.AcceptTcpClientAsync(token)
         using let secondStream = second.GetStream()
-        await ReplyAsync(secondStream, "HTTP/1.1 200 Connection Established\r\n\r\n", token, checkConnect, nil)
-        using let tls = SslStream(secondStream)
-        await tls.AuthenticateAsServerAsync(SslServerAuthenticationOptions{ServerCertificate: certificate}, token)
+        using let secondTls = if secureProxy { SslStream(secondStream) } else { nil }
+        if secondTls != nil { await secondTls.AuthenticateAsServerAsync(options, token) }
+        let tunnel = (secondTls as Stream) ?? secondStream
+        await ReplyAsync(tunnel, "HTTP/1.1 200 Connection Established\r\n\r\n", token, checkConnect, nil)
+        using let tls = SslStream(tunnel)
+        await tls.AuthenticateAsServerAsync(options, token)
         await ReplyAsync(tls, Ok, token, lines -> {
             Assert.Equal("GET /resource HTTP/1.1", lines[0])
             Assert.DoesNotContain(lines, line -> line.StartsWith("Proxy-Authorization:", StringComparison.OrdinalIgnoreCase))

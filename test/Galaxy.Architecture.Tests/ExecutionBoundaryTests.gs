@@ -261,8 +261,11 @@ public class ExecutionBoundaryTests {
                 "Galaxy.Base.Configuration.JsonFileStore": true
             // Host config-source and replay-file validation and pinned reads, before an engine exists.
             // Route these through the host target when startup configuration loading is moved behind the seam.
-            case "Galaxy.Base.Configuration.LaunchArguments": method == "Parse" && call.MethodName == "Exists" &&
-                call.DeclaringType is "System.IO.Directory" or "System.IO.File"
+            case "Galaxy.Base.Configuration.LaunchArguments": (method is "Parse" or "ValidateReplay") &&
+                call.MethodName == "Exists" && call.DeclaringType == "System.IO.Directory"
+            case "Galaxy.Base.Replay.RecordingReader": method == "Read" &&
+                ((call.DeclaringType == "Galaxy.Base.IO.AtomicFileRead" && call.MethodName == "Capture") ||
+                 (call.DeclaringType == "Galaxy.Base.IO.AtomicFileWriter" && call.MethodName == "ResolveUnixReadTarget"))
             case "Galaxy.Base.Configuration.SettingsResolution":
                 method == "ReadUsers" &&
                 ((call.DeclaringType == "Galaxy.Base.IO.AtomicFileRead" && call.MethodName == "Capture") ||

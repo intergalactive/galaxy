@@ -181,12 +181,12 @@ internal shared class UnixAtomicFile {
         }
     }
 
-    internal func CaptureBaseline(target string) AtomicFileBaseline? {
+    internal func CaptureBaseline(target string, maxBytes int32? = nil) AtomicFileBaseline? {
         using let handle = OpenBaseline(nil, target, target)
         if handle == nil { return nil }
         let identity = ReadBaselineIdentity(handle, target)
         using let stream = FileStream(handle, FileAccess.Read)
-        return AtomicFileBaseline(AtomicFileRead.ReadBytes(stream), identity)
+        return AtomicFileBaseline(AtomicFileRead.ReadBytes(stream, maxBytes), identity)
     }
 
     private func CheckBaseline(directory SafeFileHandle, name string, target string, expected AtomicFileBaseline?) {

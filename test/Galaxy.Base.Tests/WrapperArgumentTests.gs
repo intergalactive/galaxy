@@ -143,12 +143,74 @@ public class WrapperArgumentTests {
             ("S01-062", []string{"--offline", "--data-dir", data, "--offline-allow-host=[::1]:65536"}, "invalid --offline-allow-host '[::1]:65536'; it needs --offline and a host name or IP literal with an optional port"),
             ("S01-062", []string{"--offline", "--data-dir", data, "--offline-allow-host=bad\u2028host"}, "invalid --offline-allow-host 'bad\\u2028host'; it needs --offline and a host name or IP literal with an optional port"),
             ("S01-062", []string{"--offline", "--data-dir", data, "--offline-allow-host=bad_host"}, "invalid --offline-allow-host 'bad_host'; it needs --offline and a host name or IP literal with an optional port"),
-            ("S01-066", []string{"--data-dir", data, "--replay", "relative"}, "--replay requires an absolute path"),
-            ("S01-067", []string{"--data-dir", data, "--replay", missing}, "replay file '$escapedMissing' does not exist"),
             ("S01-074", []string{"--data-dir", data, "--log-level", "loud"}, "invalid --log-level 'loud'; expected none, error, warn, info, debug or trace")
         }
         for (id, args, expected) in rows { AssertError(id, args, expected) }
         Assert.False(Directory.Exists(missing))
+    }
+
+    @Fact
+    public func ReplayLaunchFailuresLeaveDataDirectoryUntouched() {
+        using let temp = TestTempDirectory("wrapper-replay")
+        let data = PrivateDataDirectory(temp)
+        let missingDir = temp.ChildPath("missing")
+        let missing = Path.Combine(missingDir, "missing.galaxy-replay.yaml")
+        let invalid = temp.ChildPath("invalid.galaxy-replay.yaml")
+        let large = temp.ChildPath("large.galaxy-replay.yaml")
+        File.WriteAllText(invalid, "format: 2\nruntimeVersion: test\n")
+        {
+            using let stream = File.Create(large)
+            stream.SetLength(64L * 1024L * 1024L + 1L)
+        }
+        let rows = [](string, []string, string){
+            ("S01-066", []string{"--replay", "relative", "--log-level", "loud"}, "--replay requires an absolute path"),
+            ("S01-067", []string{"--replay", missing}, "replay file '${LaunchDiagnostic.Escape(missing)}' does not exist"),
+            ("S01-068", []string{"--replay", missing, "--replay-mode", "record"},
+                "replay directory '${LaunchDiagnostic.Escape(missingDir)}' does not exist"),
+            ("S01-069", []string{"--replay", invalid}, "invalid replay file '${LaunchDiagnostic.Escape(invalid)}': unsupported format 2"),
+            ("S01-069", []string{"--replay", large}, "invalid replay file '${LaunchDiagnostic.Escape(large)}': larger than 64 MiB"),
+            ("S01-069", []string{"--replay", invalid, "--replay-mode=record"},
+                "invalid replay file '${LaunchDiagnostic.Escape(invalid)}': unsupported format 2"),
+            ("S01-070", []string{"--replay-mode", "replay"}, "--replay-mode requires --replay"),
+            ("S01-071", []string{"--replay", invalid, "--replay-mode=REPLAY\n"},
+                "invalid --replay-mode 'REPLAY\\n'; expected replay, record or rerecord"),
+            ("S01-072", []string{"--offline", "--replay", invalid, "--replay-mode=rerecord"},
+                "--replay-mode rerecord cannot be combined with --offline"),
+            ("S01-002", []string{"--replay", invalid, "--replay-mode=rerecord"}, "unsupported argument '--replay-mode=rerecord'"),
+            ("S01-002", []string{"--replay", temp.ChildPath("new.galaxy-replay.yaml"), "--replay-mode=record"},
+                "unsupported argument '--replay-mode=record'")
+        }
+        for (id, flags, expected) in rows {
+            let args = List[string]{"--data-dir", data}
+            args.AddRange(flags)
+            AssertError(id, args.ToArray(), expected)
+            Assert.Empty(Directory.EnumerateFileSystemEntries(data))
+        }
+    }
+
+    @Theory
+    @InlineData("&anchor text", "Anchors")
+    @InlineData("*anchor", "Aliases")
+    @InlineData("!tag text", "Tags")
+    public func ForbiddenRecordingConstructReportsSourceLine(value string, feature string) {
+        using let temp = TestTempDirectory("wrapper-replay-yaml")
+        let data = PrivateDataDirectory(temp)
+        let file = temp.ChildPath("recording.galaxy-replay.yaml")
+        File.WriteAllText(file, "format: 1\nruntimeVersion: test\nextra: $value\n")
+        AssertError("S01-069", []string{"--data-dir", data, "--replay", file},
+            "invalid replay file '${LaunchDiagnostic.Escape(file)}': YAML parse error at line 3, column 8: $feature not allowed by the selected profile.")
+        Assert.Empty(Directory.EnumerateFileSystemEntries(data))
+    }
+
+    @Fact
+    public func NonPrintableRecordingCharacterReportsSourceLine() {
+        using let temp = TestTempDirectory("wrapper-replay-control")
+        let data = PrivateDataDirectory(temp)
+        let file = temp.ChildPath("recording.galaxy-replay.yaml")
+        File.WriteAllText(file, "format: 1\nruntimeVersion: test\nextra: |-\n  first\n  x\u0001y\n")
+        AssertError("S01-069", []string{"--data-dir", data, "--replay", file},
+            "invalid replay file '${LaunchDiagnostic.Escape(file)}': YAML parse error at line 5, column 4: Character U+0001 is not permitted in YAML source; use an escape.")
+        Assert.Empty(Directory.EnumerateFileSystemEntries(data))
     }
 
     @Fact
@@ -409,15 +471,18 @@ public class WrapperArgumentTests {
         let data = PrivateDataDirectory(temp)
         let first = Directory.CreateDirectory(temp.ChildPath("first config")).FullName
         let second = Directory.CreateDirectory(temp.ChildPath("second config")).FullName
-        let (plan, diagnostic) = WrapperArguments.Parse([]string{"--offline", "--stdio", "--framing", "ndjson",
+        let (plan, diagnostic, configuration) = WrapperArguments.ParseWithConfiguration([]string{"--offline", "--stdio", "--framing", "ndjson",
             "--data-dir", data, "--config-source", first, "--config-source", second, "--secret-store", "memory",
             "--proxy-mode", "environment", "--log-level", "warning", "--session-idle-timeout", "17"})
         Assert.Null(diagnostic)
         Assert.Equal(FramingKind.Ndjson, plan!!.Framing)
-        using let doc = JsonDocument.Parse(plan!!.ArgvJson)
-        Assert.Equal([]string{"--offline", "--data-dir=" + data, "--config-source=" + first, "--config-source=" + second,
-            "--secret-store=memory", "--proxy-mode=environment", "--log-level=warning", "--session-idle-timeout=17"},
-            doc.RootElement.EnumerateArray().Select(e -> e.GetString()!!).ToArray())
+        let config = configuration!!
+        Assert.True(config.Offline)
+        Assert.Equal(data, config.DataDirectory)
+        Assert.Equal[string]([]string{first, second}, config.ConfigSources)
+        Assert.Equal(SecretStoreKind.Memory, config.SecretStore)
+        Assert.Equal(ProxyMode.Environment, config.ProxyMode)
+        Assert.Equal(RuntimeLogLevel.Warn, config.LogLevel)
 
         let (overridden, overrideError) = WrapperArguments.Parse([]string{"--framing", "ndjson", "--stdio",
             "--framing", "content-length", "--data-dir", data, "--secret-store", "memory"})
@@ -426,11 +491,11 @@ public class WrapperArgumentTests {
     }
 
     @Fact
-    public func ValueSpellingsPreserveOnlyOrderedLaunchTokens() {
+    public func ValueSpellingsPreserveOrderedLaunchConfiguration() {
         using let temp = TestTempDirectory("wrapper-argv")
         let data = PrivateDataDirectory(temp)
         let other = Directory.CreateDirectory(temp.ChildPath("config")).FullName
-        let (first, failed) = WrapperArguments.Parse([]string{"--stdio", "--framing", "ndjson", "-C", ".", "--data-dir", data,
+        let (first, failed, configuration) = WrapperArguments.ParseWithConfiguration([]string{"--stdio", "--framing", "ndjson", "-C", ".", "--data-dir", data,
             "--config-source", other, "--log-level=debug", "--config-source=" + data, "--log-dir=", "--offline",
             "--offline-allow-host", "[::1]:443", "--offline-allow-host", "::1", "--offline-allow-host", "münich.example:443",
             "--session-idle-timeout=garbage"})
@@ -439,17 +504,19 @@ public class WrapperArgumentTests {
         Assert.Equal(FramingKind.Ndjson, plan.Framing)
         Assert.Equal(".", plan.WorkingDirectory)
         Assert.Null(plan.Schema)
-        using let doc = JsonDocument.Parse(plan.ArgvJson)
-        Assert.Equal([]string{"--data-dir=" + data, "--config-source=" + other, "--log-level=debug", "--config-source=" + data,
-            "--log-dir=", "--offline", "--offline-allow-host=[::1]:443", "--offline-allow-host=::1", "--offline-allow-host=münich.example:443",
-            "--session-idle-timeout=garbage"}, doc.RootElement.EnumerateArray().Select(e -> e.GetString()!!).ToArray())
+        let config = configuration!!
+        Assert.True(config.Offline)
+        Assert.Equal[string]([]string{other, data}, config.ConfigSources)
+        Assert.Equal[string]([]string{"[::1]:443", "::1", "xn--mnich-kva.example:443"}, config.OfflineAllowedHosts)
+        Assert.Null(config.LogDirectory)
 
         for level in []string{"none", "error", "warn", "info", "debug", "trace", "off", "silent", "warning", "verbose", "all"} {
-            let (split, splitError) = WrapperArguments.Parse([]string{"--data-dir", data, "--log-level", level})
-            let (joined, joinedError) = WrapperArguments.Parse([]string{"--data-dir=" + data, "--log-level=" + level})
+            let (split, splitError, splitConfig) = WrapperArguments.ParseWithConfiguration([]string{"--data-dir", data, "--log-level", level})
+            let (joined, joinedError, joinedConfig) = WrapperArguments.ParseWithConfiguration([]string{"--data-dir=" + data, "--log-level=" + level})
             Assert.Null(splitError)
             Assert.Null(joinedError)
             Assert.Equal(joined, split)
+            Assert.Equal(joinedConfig!!.LogLevel, splitConfig!!.LogLevel)
         }
         for schema in []string{"api", "session-events", "lifecycle-diagnostics", "bundle"} {
             let (schemaPlan, schemaError) = WrapperArguments.Parse([]string{"--print-schema=" + schema})

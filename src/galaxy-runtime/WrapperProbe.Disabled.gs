@@ -15,8 +15,8 @@ internal shared class WrapperProbe {
     internal func CompleteShutdown(signals ProcessSignals) { signals.CompleteShutdown() }
     internal func ResolveStartupEnvironment(configuration LaunchConfiguration, tempDirectory string) StartupEnvironmentChanges? ->
         WrapperStartupEnvironment.Resolve(configuration, tempDirectory)
-    internal func StartHost(runtime StandaloneRuntime, argv ReadOnlyMemory[uint8], fileLogging bool) uint32 ->
-        runtime.HostStartWithOptions(argv, fileLogging)
+    internal func StartHost(runtime StandaloneRuntime, launch LaunchConfiguration, fileLogging bool) uint32 ->
+        runtime.HostStartParsed(launch, fileLogging)
     internal func OpenConnection(runtime StandaloneRuntime, serverId uint32, framing FramingKind,
                                  deliver Action[ReadOnlyMemory[uint8]], replyFlushed Action[int64],
                                  inputEnded Action, completed Action) uint32 ->

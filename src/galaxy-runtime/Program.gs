@@ -7,6 +7,9 @@ import System.IO
 import System.Threading.Tasks
 
 async func Main(args []string) Task[int32] {
+    if args.Length == 2 && args[0] == ContainmentProbe.OwnerArgument {
+        return await ContainmentProbe.RunOwnerAsync(args[1]).ConfigureAwait(false)
+    }
     if args.Length == 2 && args[0] == ProcessContainment.SupervisorArgument {
         let pipe = args[1]
         if pipe == ProcessContainment.SupervisorVersionArgument {

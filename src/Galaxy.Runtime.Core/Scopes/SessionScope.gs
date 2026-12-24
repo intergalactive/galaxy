@@ -28,6 +28,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let ModelSelection ModelSelectionResult
     internal let TurnLoop TurnLoopConfig
     internal let TurnCancellation SessionTurnCancellation = SessionTurnCancellation()
+    internal let PendingRequests PendingRequestStore = PendingRequestStore()
     internal let Tasks OwnedTaskScope
     internal let MirroredState JsonElement
     internal let LocalContext LocalSessionContext?
@@ -45,6 +46,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private var resourceReleased bool
     private let drained TaskCompletionSource[Task] = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
     private let disposal Task
+    internal var WorkerJoinReachedForTest TaskCompletionSource? = nil
     private var closing int32 = 0
     internal var OrphanNotifiedLocked bool
     internal prop IsClosing bool -> Volatile.Read(in closing) != 0
@@ -286,6 +288,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
 
     private func StartClose() {
         let _ = registration.Unregister()
+        let notifyWaiters = PendingRequests.SealForClose()
         TurnCancellation.Dispose()
         let completion = Tasks.RequestDisposal()
         try {
@@ -293,11 +296,13 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         } finally {
             using let independent = LockOwnerScope.ResetForIndependentWork()
             // A synchronous rollback may be blocking the caller's synchronization context.
-            drained.SetResult(Task.Run(() -> FinishCloseAsync(Route, completion)))
+            drained.SetResult(Task.Run(() -> FinishCloseAsync(Route, completion, notifyWaiters)))
         }
     }
 
-    private async func FinishCloseAsync(route LiveSession?, completion Task) Task {
+    private async func FinishCloseAsync(route LiveSession?, completion Task, notifyWaiters Func[Task]) Task {
+        await notifyWaiters().ConfigureAwait(false)
+        let _ = WorkerJoinReachedForTest?.TrySetResult()
         await completion.ConfigureAwait(false)
         if route == nil {
             EventDelivery.Stop()

@@ -26,17 +26,17 @@ public shared class ToolResultNormalization {
             return ToolResult(JsonStringCodeUnits.Read(value) ?? "", ToolResultType.Success)
         }
         if value.ValueKind != JsonValueKind.Object { throw JsonException("Tool result must be a string or an object.") }
-        let text = Text(value, "textResultForLlm") ?? throw JsonException("Tool result textResultForLlm must be a string.")
-        let hasError = value.TryGetProperty("error", out let error)
-        let kind = if value.TryGetProperty("resultType", out let declared) {
+        let text = Text(FindMember(value, "textResultForLlm")) ?? throw JsonException("Tool result textResultForLlm must be a string.")
+        let error = FindMember(value, "error")
+        let kind = if let declared = FindMember(value, "resultType") {
             ReadKind(declared)
-        } else if hasError && IsTruthy(error) { ToolResultType.Failure } else { ToolResultType.Success }
+        } else if error != nil && IsTruthy(error) { ToolResultType.Failure } else { ToolResultType.Success }
 
-        return ToolResult(text, kind, Text(value, "sessionLog"), Text(value, "error"),
+        return ToolResult(text, kind, Text(FindMember(value, "sessionLog")), Text(error),
             Payload(value, "binaryResultsForLlm", JsonValueKind.Array), Payload(value, "contents", JsonValueKind.Array),
-            if value.TryGetProperty("structuredContent", out let structured) { structured.Clone() } else { nil },
+            FindMember(value, "structuredContent")?.Clone(),
             ReadReferences(value), Payload(value, "newMessages", JsonValueKind.Array),
-            value.TryGetProperty("skipLargeOutputProcessing", out let skip) && skip.ValueKind == JsonValueKind.True,
+            FindMember(value, "skipLargeOutputProcessing")?.ValueKind == JsonValueKind.True,
             Payload(value, "mcpMeta", JsonValueKind.Object), Payload(value, "remediation", JsonValueKind.Object))
     }
 
@@ -61,20 +61,38 @@ public shared class ToolResultNormalization {
         default: true
     }
 
-    private func Text(value JsonElement, name string) string? ->
-        if value.TryGetProperty(name, out let field) && field.ValueKind == JsonValueKind.String { JsonStringCodeUnits.Read(field) }
+    private func Text(value JsonElement?) string? ->
+        if value?.ValueKind == JsonValueKind.String { JsonStringCodeUnits.Read(value!!) }
         else { nil }
 
-    private func Payload(value JsonElement, name string, kind JsonValueKind) JsonElement? ->
-        if value.TryGetProperty(name, out let field) && field.ValueKind == kind { field.Clone() } else { nil }
+    private func Payload(value JsonElement, name string, kind JsonValueKind) JsonElement? {
+        let field = FindMember(value, name)
+        return if field?.ValueKind == kind { field!!.Clone() } else { nil }
+    }
 
     private func ReadReferences(value JsonElement) IReadOnlyList[string]? {
-        if !value.TryGetProperty("toolReferences", out let field) || field.ValueKind != JsonValueKind.Array { return nil }
+        let field = FindMember(value, "toolReferences")
+        if field?.ValueKind != JsonValueKind.Array { return nil }
         let names = List[string]()
-        for item in field.EnumerateArray() {
+        for item in field!!.EnumerateArray() {
             if item.ValueKind != JsonValueKind.String { return nil }
             if let name = JsonStringCodeUnits.Read(item) { names.Add(name) } else { return nil }
         }
         return names.AsReadOnly()
+    }
+
+    private func FindMember(value JsonElement, name string) JsonElement? {
+        try {
+            return if value.TryGetProperty(name, out let member) { member } else { nil }
+        } catch (InvalidOperationException) {
+            // Skip undecodable names, while keeping the last matching member.
+            var found JsonElement? = nil
+            for property in value.EnumerateObject() {
+                try {
+                    if property.NameEquals(name) { found = property.Value }
+                } catch (InvalidOperationException) { }
+            }
+            return found
+        }
     }
 }

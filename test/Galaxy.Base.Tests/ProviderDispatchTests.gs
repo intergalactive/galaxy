@@ -1,8 +1,10 @@
 package Galaxy.Base.Tests
 
 import Galaxy.Base.Configuration
+import Galaxy.Base.Network
 import Galaxy.Base.Protocol
 import Galaxy.Base.Redaction
+import Galaxy.Base.Strings
 import Galaxy.Contracts
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
@@ -515,6 +517,33 @@ public class ProviderDispatchTests {
 
     private func ModelContext() TurnAttemptContext ->
         TurnAttemptContext("0", ScriptedModelClient.Config(), ContinuationState(ConsecutiveEmptyResponses: 2U), "turnStart")
+
+    @Theory
+    @InlineData("xxxxxxxx", "Stream line exceeded the 1 MiB limit without a line ending.", SseLimit.Line)
+    @InlineData("data: é\ndata: é\n", "Stream event exceeded the 4 MiB limit.", SseLimit.Event)
+    public async func ModelAdapterReportsDistinctIncompleteStreamReasons(body string, message string, limit SseLimit) Task {
+        using let fetch = FixtureFetch(CaptureHandler(responseContent: () -> StringContent(body, Encoding.UTF8, "text/event-stream")))
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"), LimitReader())
+        let context = ModelContext()
+        let result = await client.AttemptAsync(context, _ -> ValueTask.CompletedTask, CancellationToken.None)
+        let error = Assert.IsType[AttemptOutcome.NonRetryableError](result.Outcome)
+        let reason = InterfaceStrings.Format(if limit == SseLimit.Line { StringKeys.S06_090 } else { StringKeys.S06_091 })
+        Assert.Equal("incomplete_stream", error.ResultClass)
+        Assert.Equal(message, error.Message)
+        Assert.Equal(reason, error.Message)
+        Assert.Same(context.Continuation, result.Continuation)
+    }
+
+    private sealed class LimitReader : IProviderStreamReader {
+        public async func ReadAsync(attempt ProviderAttemptMetadata, response ProviderHttpResponse, context TurnAttemptContext,
+                                   onChunk Func[StreamingChunk, ValueTask], httpToken CancellationToken) Task[ModelAttemptResult] {
+            using let parser = SseParser(8, 4)
+            let _ = await response.ReadWireAsync(parser, _ -> ValueTask.CompletedTask, httpToken)
+            throw InvalidOperationException("The fixture stream should exceed a parser limit.")
+        }
+    }
 
     @Theory
     @InlineData(429, SocketError.ConnectionReset, false, "rate_limit")

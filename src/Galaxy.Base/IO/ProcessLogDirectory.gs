@@ -4,6 +4,7 @@ import Microsoft.Win32.SafeHandles
 import System
 import System.IO
 import System.Runtime.InteropServices
+import System.Threading
 
 internal class ProcessLogDirectory : IDisposable {
     private let handle SafeFileHandle
@@ -27,7 +28,21 @@ internal class ProcessLogDirectory : IDisposable {
         return true
     }
 
-    internal func OpenLock() SafeFileHandle -> Open(".galaxy-log.lock", FileMode.OpenOrCreate, true)
+    internal func OpenLock() LockLease -> LockLease(Open(".galaxy-log.lock", FileMode.OpenOrCreate, true))
+
+    internal sealed class LockLease(entry SafeFileHandle) : IDisposable {
+        private var held SafeFileHandle? = entry
+
+        public func Dispose() {
+            guard let file = Interlocked.Exchange(ref held, nil) else { return }
+            try {
+                // A concurrent process launch can inherit the file description until exec.
+                if !OperatingSystem.IsWindows() { let _ = Flock(file, 8) } // LOCK_UN
+            } finally {
+                file.Dispose()
+            }
+        }
+    }
 
     internal func Open(name string, mode FileMode, exclusive bool = false) SafeFileHandle {
         if OperatingSystem.IsWindows() {
@@ -80,8 +95,7 @@ internal class ProcessLogDirectory : IDisposable {
         try {
             CheckUnixRegular(UnixFilePermissions.Read(entry))
             let operation = if exclusive { 6 } else { 5 } // LOCK_EX/LOCK_SH | LOCK_NB, as with FileStream sharing.
-            let locked = if darwin { DarwinFlock(entry, operation) } else { LinuxFlock(entry, operation) }
-            if locked != 0 { throw UnixError("Cannot lock the log entry", name) }
+            if Flock(entry, operation) != 0 { throw UnixError("Cannot lock the log entry", name) }
             return entry
         } catch (Exception) {
             entry.Dispose()
@@ -90,6 +104,9 @@ internal class ProcessLogDirectory : IDisposable {
     }
 
     shared {
+        private func Flock(file SafeFileHandle, operation int32) int32 ->
+            if OperatingSystem.IsMacOS() { DarwinFlock(file, operation) } else { LinuxFlock(file, operation) }
+
         private func CheckUnixRegular(entry UnixFileStatus) {
             if (entry.Mode & 0xF000) != 0x8000 { throw IOException("A log file must be a regular file.") }
         }

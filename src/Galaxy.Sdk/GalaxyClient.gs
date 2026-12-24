@@ -500,11 +500,12 @@ public class GalaxyClient : IAsyncDisposable {
     }
 
     private func RouteSessionEvent(payload JsonElement) {
-        if payload.ValueKind != JsonValueKind.Object || !payload.TryGetProperty("sessionId", out let rawId) { return }
+        guard let rawId = SdkJsonMembers.FindLast(payload, "sessionId") else { return }
         if rawId.ValueKind != JsonValueKind.String { return }
         try {
             guard let id = rawId.GetString() else { return }
-            if !sessions.TryGetValue(id, out let session) || !payload.TryGetProperty("event", out let rawEvent) { return }
+            if !sessions.TryGetValue(id, out let session) { return }
+            guard let rawEvent = SdkJsonMembers.FindLast(payload, "event") else { return }
             if let event = rawEvent.Deserialize(SessionEventsJsonContext.Default.SessionEvent) { session.Enqueue(event) }
         } catch (JsonException) {
         } catch (InvalidOperationException) { }

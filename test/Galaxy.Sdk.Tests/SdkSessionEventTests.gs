@@ -6,11 +6,62 @@ import Galaxy.Sdk
 import System
 import System.Collections.Generic
 import System.Text
+import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
 import Xunit
 
 public class SdkSessionEventTests {
+    @Fact
+    public async func UnreadableNotificationMemberDoesNotHideTheLastSessionAndEvent() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer)
+        let seen = TaskCompletionSource[string](TaskCreationOptions.RunContinuationsAsynchronously)
+        let timeout = TimeSpan.FromSeconds(10)
+        try {
+            let session = client.RegisterSession("known")
+            using let subscriber = session.On[AssistantMessageEvent](event -> { let _ = seen.TrySetResult(event.Data.Content) })
+            await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"method\":\"session.event\",\"params\":{" +
+                "\"sessionId\":\"missing\",\"event\":null,\"sessionId\":\"known\",\"event\":{\"id\":\"e\"," +
+                "\"type\":\"assistant.message\",\"timestamp\":\"2026-01-01T00:00:00Z\"," +
+                "\"data\":{\"messageId\":\"m\",\"content\":\"last\"}},\"\\uD800extension\":0}}")
+            let call = client.CallAsync("ping")
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout))!!
+            let id = request.GetProperty("id").GetRawText()
+            await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":true}")
+            Assert.True((await call.WaitAsync(timeout)).GetBoolean())
+            Assert.Equal("last", await seen.Task.WaitAsync(timeout))
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func DisconnectWaitPostsOutsideTheSessionGate() Task {
+        let session = GalaxySession("known", nil, nil)
+        using let pending = session.RegisterWait("target")
+        let context = ReenterSessionContext(session)
+        let previous = SynchronizationContext.Current
+        SynchronizationContext.SetSynchronizationContext(context)
+        try { pending.Completion.GetAwaiter().OnCompleted(() -> {}) }
+        finally { SynchronizationContext.SetSynchronizationContext(previous) }
+
+        session.MarkDisconnected()
+
+        Assert.True(await context.Reentered.Task.WaitAsync(TimeSpan.FromSeconds(10)))
+        let failure = await Assert.ThrowsAsync[GalaxyError](() -> pending.Completion)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S16_015), failure.Message)
+    }
+
+    @Fact
+    public func DeltaUsesLastContentDespiteAnUnreadableMember() {
+        using let data = JsonDocument.Parse("{\"deltaContent\":\"first\",\"deltaContent\":\"hi\",\"\\uD800extension\":0}")
+        let event = UnknownSessionEvent(SessionEventEnvelope{Type: "assistant.message_delta"}, data.RootElement)
+        let streamed = StringBuilder()
+
+        Assert.True(SessionEventDeltas.TryAppend(event, streamed))
+        Assert.Equal("hi", streamed.ToString())
+    }
+
     @Fact
     public async func RoutesKnownSessionsToSubscribersInOrder() Task {
         using let data = SdkPrivateDirectory()
@@ -324,4 +375,17 @@ public class SdkSessionEventTests {
     }
 
     private func Signal() TaskCompletionSource[bool] -> TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+
+    private class ReenterSessionContext(session GalaxySession) : SynchronizationContext {
+        internal let Reentered TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+
+        public override func Post(callback SendOrPostCallback, state object?) {
+            let reentry = Task.Run(() -> {
+                try { using let subscription = session.On[SessionEvent](_ -> {}) }
+                catch (InvalidOperationException) { }
+            })
+            let _ = Reentered.TrySetResult(reentry.Wait(TimeSpan.FromSeconds(5)))
+            callback.Invoke(state)
+        }
+    }
 }

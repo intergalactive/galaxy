@@ -178,15 +178,18 @@ public class GalaxySession {
     }
 
     internal func MarkDisconnected() {
+        var pending List[SdkSessionWait]
         lock gate {
             if Interlocked.Exchange(ref disconnected, 1) != 0 { return }
             let _ = subscriberQueue.Writer.TryComplete()
             for subscriber in subscribers { subscriber.Disable() }
             subscribers = Array.Empty[SessionSubscription]()
             broadcasts.Clear()
-            for wait in waits { wait.FailDisconnected() }
+            pending = List[SdkSessionWait](waits)
             waits.Clear()
         }
+        // Completing a wait may synchronously enter a captured context's Post.
+        for wait in pending { wait.FailDisconnected() }
         SdkClientConnection.Observe(Task.Run(CancelInvocations))
         let _ = dispatchStopped.TrySetResult(true)
     }

@@ -11,8 +11,7 @@ public shared class SessionEventDeltas {
         if event == nil { throw ArgumentNullException("event") }
         if content == nil { throw ArgumentNullException("content") }
         if event.Type != "assistant.message_delta" && event.Type != "assistant.reasoning_delta" { return false }
-        let data = event.RawData
-        if data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("deltaContent", out let delta) { return false }
+        guard let delta = SdkJsonMembers.FindLast(event.RawData, "deltaContent") else { return false }
         if delta.ValueKind != JsonValueKind.String { return false }
         try {
             let _ = content.Append(delta.GetString())

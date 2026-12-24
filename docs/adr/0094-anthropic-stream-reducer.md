@@ -1,0 +1,61 @@
+# ADR-0094: Anthropic Messages stream reduction
+
+- **Status:** Accepted
+- **Date:** 2026-12-22
+
+## Context
+
+The shared SSE parser frames events but cannot decide whether an Anthropic
+message is complete or whether its tool arguments are safe to run. The same
+stream also contains signed thinking blocks that must survive a native replay,
+even when the user should not see the thinking text.
+
+## Decision
+
+- Reduce the six message and block events from the shared parser. Require
+  `message_start` and `message_stop`, and resolve deltas against open provider
+  block indexes. Block starts must be in ascending index order; gaps are
+  allowed. Merge reported usage separately from canonical token arithmetic.
+- Buffer tool input until block stop and use the shared argument checker.
+  Keep failed calls in the assistant history with cleared arguments and a
+  precomputed tool result; only the separately returned runnable calls can be
+  dispatched. At an output-token or context-window limit, every unclosed
+  call and any terminal repaired or missing-input call becomes a truncation
+  failure. A closed call whose input could not be repaired keeps its parse
+  failure. Read [#331](https://github.com/intergalactive/galaxy/issues/331)
+  conservatively: for terminal-call detection, ignore the exact interruption
+  sentinel even if progress display is disabled.
+- Delay thinking output only while it could still be the interruption
+  sentinel. Keep the sentinel in native ordered content but omit it from
+  display and the derived reasoning text. Assemble thinking and signatures
+  from raw JSON fragments and decode thinking separately for display.
+  Decode text, thinking, and client and server tool-input deltas as UTF-16
+  code units so surrogate pairs can span provider fragments.
+  Preserve signed bytes during history and request serialization, and
+  retain ordinary tool placement in the ordered content. Copy untouched
+  block members as raw JSON, and allow for response wrappers when parsing
+  assembled blocks so they do not impose a lower tool-input depth limit.
+  When history tool IDs are remapped, replace only their values in the
+  matching native client tool blocks, including in the raw reasoning envelope written
+  to history, so calls still match their results after reload.
+- Derive the canonical cache creation lifetime (`5m`, `1h`, or `mixed`) from
+  positive counts in `usage.cache_creation`. Assume `5m` only when the
+  breakdown is absent and the aggregate cache creation count is positive.
+  Leave the lifetime absent when no cache was written; do not include it in
+  `providerReportedUsage`. Map `usage.output_tokens_details.thinking_tokens`
+  to canonical reasoning tokens and `providerReportedUsage.reasoningTokens`
+  without adding them to the reported output total. Do not infer missing
+  provider counts or include advisor iteration accounting
+  ([#332](https://github.com/intergalactive/galaxy/issues/332)).
+
+## Alternatives considered
+
+Parsing each tool fragment independently would fail for valid JSON split
+across deltas. Streaming every fragment of progress immediately would make
+the interruption sentinel impossible to suppress without retracting output.
+
+## Consequences
+
+EOF cannot promote a partial response to a completion. Text and tool deltas
+remain incremental; thinking is delayed only while it could still be the sentinel.
+Advisor lifecycle and pause/resume are separate work.

@@ -164,6 +164,21 @@
       "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ListSkipsMalformedEntriesAndKeepsValidSubobjects",
       "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.SelectionUsesProviderOrderUnlessProviderIsExplicit"
     ],
+    "06-1-U052": [
+      "xunit:Galaxy.Base.Tests.AnthropicStreamTests.AppendsCitationsWithoutExtraChunks",
+      "xunit:Galaxy.Base.Tests.AnthropicStreamTests.ProgressIsSeparatedFromVisibleTextWhenEnabled",
+      "xunit:Galaxy.Base.Tests.AnthropicStreamTests.ReducesNamedTextEvents",
+      "xunit:Galaxy.Base.Tests.AnthropicStreamTests.RejectsSequenceViolations"
+    ],
+    "06-1-U053": [
+      "xunit:Galaxy.Base.Tests.AnthropicStreamTests.InterruptedProgressNeverDisplaysAndReplaysByteForByte",
+      "xunit:Galaxy.Base.Tests.AnthropicStreamTests.OnlyRunnableCallsCanReachTheExecutor"
+    ],
+    "06-1-U054": [
+      "xunit:Galaxy.Base.Tests.AnthropicStreamTests.KeepsMissingInputDistinctFromZero",
+      "xunit:Galaxy.Base.Tests.AnthropicStreamTests.MapsStopReasons",
+      "xunit:Galaxy.Base.Tests.AnthropicStreamTests.StreamsThinkingAndToolsAndNormalizesUsage"
+    ],
     "06-1-U066": ["xunit:Galaxy.Base.Tests.ProviderDispatchTests.DispatchMatrixRefusesAllOtherPairs"],
     "06-1-U067": ["xunit:Galaxy.Base.Tests.ProviderDispatchTests.SessionsOwnTheirCredentialsAndTurnsReleaseClients"],
     "06-1-U069": [

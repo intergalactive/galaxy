@@ -10,8 +10,11 @@ public shared class StringKeys {
     public let S03_001 string = "S03-001"
     public let S05_001 string = "S05-001"
     public let S05_006 string = "S05-006"
+    public let S05_007 string = "S05-007"
     public let S05_033 string = "S05-033"
     public let S06_087 string = "S06-087"
+    public let S06_090 string = "S06-090"
+    public let S06_091 string = "S06-091"
     public let S07_001 string = "S07-001"
     public let S08_001 string = "S08-001"
     public let S08_012 string = "S08-012"
@@ -42,6 +45,7 @@ public shared class StringKeys {
     public prop S18_019 string -> "S18-019"
     public let S18_029 string = "S18-029"
     public let S18_061 string = "S18-061"
+    public let SX_019 string = "SX-019"
     public let SX_045 string = "SX-045"
 }
 
@@ -115,6 +119,8 @@ public shared class InterfaceStrings {
             bindings: []SlotBinding{SlotBinding("data-dir", "data-dir"), SlotBinding("reason", "reason")}),
         StringEntry("S01-065", "invalid <flag> '<value>'; expected dpapi, fd:<n> or file:<absolute path>, together with --secret-store encrypted-file",
             bindings: []SlotBinding{SlotBinding("flag", "flag"), SlotBinding("value", "value")}),
+        StringEntry("S01-066", "--replay requires an absolute path"),
+        StringEntry("S01-067", "replay file '<path>' does not exist", "", []SlotBinding{SlotBinding("path", "path")}),
         StringEntry("S01-074", "invalid --log-level '<value>'; expected none, error, warn, info, debug or trace",
             "", []SlotBinding{SlotBinding("value", "value")}),
         StringEntry("S01-075", "--log-dir requires an absolute path"),
@@ -137,11 +143,14 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S05_001, "Tool '<tool name>' does not exist.", "",
             []SlotBinding{SlotBinding("tool name", "tool name")}),
         StringEntry(StringKeys.S05_006, []string{"Request was aborted.", "Error: Request was aborted."}),
+        StringEntry.Literal(StringKeys.S05_007, "send requires a string 'prompt'"),
         StringEntry.Literal(StringKeys.S05_033, "Session aborted"),
         StringEntry.Literal("S06-003", "<tool result has no content this model can read>"),
         StringEntry.Alias("S06-004", "S18-013"),
         StringEntry(StringKeys.S06_087, []string{"<status> status code (no body)", "(no status code or body)"},
             "", []SlotBinding{SlotBinding("status", "status")}),
+        StringEntry.Literal(StringKeys.S06_090, "Stream line exceeded the 1 MiB limit without a line ending."),
+        StringEntry.Literal(StringKeys.S06_091, "Stream event exceeded the 4 MiB limit."),
         StringEntry(StringKeys.S07_001,
             "Please create a detailed summary of the conversation so far. The history is being compacted{contract}",
             " and earlier conversation history will be dropped from this point, leaving only your summary to continue from."),
@@ -247,6 +256,10 @@ public shared class InterfaceStrings {
             []SlotBinding{SlotBinding("method", "method")}),
         StringEntry("SX-013", "Unable to parse tool parameter JSON from model. Please retry your request or adjust your prompt. Error: <parse error>. JSON: <raw json>", "",
             []SlotBinding{SlotBinding("parse error", "parse error"), SlotBinding("raw json", "raw json")}),
+        StringEntry(StringKeys.SX_019, []string{
+            "Output token reservation <output> leaves no room in the <context>-token context window",
+            "Output token limit <output> exceeds the advertised maximum of <maximum> tokens"
+        }, "", []SlotBinding{SlotBinding("context", "context"), SlotBinding("maximum", "maximum"), SlotBinding("output", "output")}),
         StringEntry(StringKeys.SX_045, []string{
             "(timed out waiting for completion)",
             "No turns starting at turn <n>.",

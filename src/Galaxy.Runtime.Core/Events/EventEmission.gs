@@ -10,6 +10,8 @@ internal data class EventEmission(Type string, Data JsonElement, Ephemeral bool?
                                   Id string? = nil, Timestamp string? = nil, ParentId string? = nil,
                                   HasParent bool = false)
 
+internal data class PendingMessageChange[T](Result T, Apply Action? = nil)
+
 internal class EventEmissionException(message string, cause Exception? = nil) : ArgumentException(message, cause) {}
 
 internal data class UserMessageControls(ContinuationCount JsonElement, ContinuationLease JsonElement,
@@ -36,6 +38,12 @@ internal shared class EventEmissionFields {
 
     internal func Text(data JsonElement, name string) string? ->
         ProjectionField.Text(data, name)
+
+    internal func BooleanOption(data JsonElement?, name string, fallback bool) bool {
+        guard let options = data else { return fallback }
+        return if options.ValueKind == JsonValueKind.Object && options.TryGetProperty(name, out let value) &&
+            (value.ValueKind is JsonValueKind.True or JsonValueKind.False) { value.GetBoolean() } else { fallback }
+    }
 
     internal func StringValue(value string) JsonElement -> JsonElement.Parse("\"" + JsonEncodedText.Encode(value).ToString() + "\"")
 

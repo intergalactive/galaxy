@@ -143,6 +143,8 @@ public class WrapperArgumentTests {
             ("S01-062", []string{"--offline", "--data-dir", data, "--offline-allow-host=[::1]:65536"}, "invalid --offline-allow-host '[::1]:65536'; it needs --offline and a host name or IP literal with an optional port"),
             ("S01-062", []string{"--offline", "--data-dir", data, "--offline-allow-host=bad\u2028host"}, "invalid --offline-allow-host 'bad\\u2028host'; it needs --offline and a host name or IP literal with an optional port"),
             ("S01-062", []string{"--offline", "--data-dir", data, "--offline-allow-host=bad_host"}, "invalid --offline-allow-host 'bad_host'; it needs --offline and a host name or IP literal with an optional port"),
+            ("S01-066", []string{"--data-dir", data, "--replay", "relative"}, "--replay requires an absolute path"),
+            ("S01-067", []string{"--data-dir", data, "--replay", missing}, "replay file '$escapedMissing' does not exist"),
             ("S01-074", []string{"--data-dir", data, "--log-level", "loud"}, "invalid --log-level 'loud'; expected none, error, warn, info, debug or trace")
         }
         for (id, args, expected) in rows { AssertError(id, args, expected) }

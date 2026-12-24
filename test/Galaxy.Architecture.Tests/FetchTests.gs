@@ -140,7 +140,7 @@ public class FetchTests {
             dial: (_, _, _) -> ValueTask[Stream](ScriptedHttpStream(written, reply)))
         using let response = await fetch.CreateProviderClient().OpenAsync(Uri("http://127.0.0.1/"),
             HttpMethod.Get, []FetchHeader{}, nil, CancellationToken.None)
-        using let parser = SseParser(8)
+        using let parser = SseParser(8, SseParser.DefaultEventBytes)
         let delivered = List[SseEvent]()
         let pending = response.ReadWireAsync(parser, frame -> {
             delivered.Add(frame)

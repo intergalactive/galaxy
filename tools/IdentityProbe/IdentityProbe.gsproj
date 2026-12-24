@@ -11,6 +11,7 @@
     <AssemblyName>IdentityProbe</AssemblyName>
     <RootNamespace>Galaxy.Tools.IdentityProbe</RootNamespace>
     <GalaxyNativeEntryPoint>true</GalaxyNativeEntryPoint>
+    <GalaxyLinkEcmaRegex>true</GalaxyLinkEcmaRegex>
   </PropertyGroup>
 
   <ItemGroup>

@@ -155,7 +155,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         RuntimeSettings = runtimeSettings
         ManagedPolicySources = policySources
         Clock = clock
-        Routes = SessionRoutingRegistry(SessionGate, clock)
+        Routes = SessionRoutingRegistry(SessionGate, clock, observe: ForwardSessionEvent)
         Router = router
         Queries = queries
         Token = connectionToken
@@ -183,6 +183,16 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     internal func CreateOwnedTaskScope() OwnedTaskScope -> ownedWork.CreateScope()
+
+    private func ForwardSessionEvent(record RecordedSessionEvent) {
+        if Router.FindOutbound(SessionEventDelivery.Method) == nil { return }
+        let start = Clock.GetTimestamp()
+        lock SessionGate {
+            if let route = Routes.FindForDelivery(record.Key) {
+                route.Scope.EventDelivery.OfferLocked(record, start)
+            }
+        }
+    }
 
     internal func BeginShutdownPreparation() {
         Volatile.Write(ref requestShutdown, int32(RequestShutdownPhase.Preparing))
@@ -253,7 +263,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                               includeClaudeSettings bool = true, clientManagedSettings JsonElement? = nil,
                               enforceManagedModelDefaults bool = false, settingsOptions JsonElement? = nil,
                               allowNativeAlias bool = false, routeMetadata SessionRouteMetadata? = nil,
-                              sessionOptions JsonElement? = nil, suppressStart bool = false) SessionScope {
+                              sessionOptions JsonElement? = nil, suppressStart bool = false,
+                              dispatch RequestDispatch? = nil) SessionScope {
         caller.ThrowIfCancellationRequested()
         let provider = SessionProviderOptions.Read(sessionOptions)
         let id = publicId ?? nativeId ?? SessionId.Mint()
@@ -289,7 +300,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             let loop = TurnLoopConfig.Resolve(resolved, sessionOptions, plan?.WireApi)
             let creatingClientName = if let options = sessionOptions { EventEmissionFields.Text(options, "clientName") } else { nil }
             let session = PublishSession(caller, owner, mirroredState, localContext, id, native, disposeResource, routeMetadata,
-                flags, resolved, repo, loop, provider?.Model, cwd, creatingClientName, suppressStart, ref plan)
+                flags, resolved, repo, loop, provider?.Model, cwd, creatingClientName, suppressStart, ref plan,
+                dispatch, sessionOptions)
             WriteProviderWarnings(warnings, session.PublicId)
             return session
         } catch (Exception) {
@@ -323,7 +335,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                                 routeMetadata SessionRouteMetadata?, flags SessionFeatureFlags,
                                 resolved SettingsSnapshot, repo RepositorySettings, loop TurnLoopConfig,
                                 providerModel string?, cwd string?, creatingClientName string?, suppressStart bool,
-                                ref plan ProviderConfiguration?) SessionScope {
+                                ref plan ProviderConfiguration?, dispatch RequestDispatch?, sessionOptions JsonElement?) SessionScope {
         let startedAt = Clock.GetUtcNow()
         using let work = EnterWork()
         using let lockOwner = LockOwnerScope.Enter()
@@ -358,7 +370,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                 if staged.IsClosing || staged.Tasks.IsShuttingDown { throw ObjectDisposedException("SessionScope") }
                 let route = staged.Route!!
                 if owner != nil && !owner.IsDirect {
-                    let _ = owner.AddAttachmentLocked(staged, false, constructing: true)
+                    let _ = owner.AddAttachmentLocked(staged, false, constructing: true, dispatch: dispatch,
+                        streaming: EventEmissionFields.BooleanOption(sessionOptions, "streaming", false),
+                        includeSubAgentStreamingEvents: EventEmissionFields.BooleanOption(sessionOptions, "includeSubAgentStreamingEvents", true))
                 }
                 let start = if suppressStart { nil } else {
                     SessionStartEventBuilder(id, 1, "galaxy", BuildIdentity.Version,

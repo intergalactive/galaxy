@@ -10,14 +10,24 @@ import Xunit
 internal class SchemaFixture : IDisposable {
     private let temp TestTempDirectory = TestTempDirectory("schema")
     internal prop Dir string -> temp.Path
-    internal prop Api JsonObject
+    internal var Api JsonObject
 
-    internal init() {
+    shared {
+        internal const MinimalApi string = "{\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\"," +
+            "\"server\":{},\"session\":{},\"clientSession\":{},\"clientGlobal\":{},\"definitions\":{}}"
+    }
+
+    internal init(preserveProductionApi bool = false) {
         let source = Path.Combine(RepoPaths.FindRepoRoot(), "schema")
         for file in []string{"api.schema.json", "session-events.schema.json", "lifecycle-diagnostics.schema.json", "protocol-version.json"} {
             File.Copy(Path.Combine(source, file), temp.ChildPath(file))
         }
         Api = JsonNode.Parse(File.ReadAllText(temp.ChildPath("api.schema.json")))!!.AsObject()
+        if !preserveProductionApi {
+            // These isolated fixtures can replace the event schema entirely.
+            let _ = Api["clientSession"]!!.AsObject().Remove("session.event")
+            Save()
+        }
     }
 
     internal func Leaf(group string, name string, method string, stability string, feature string) JsonObject {
@@ -36,6 +46,11 @@ internal class SchemaFixture : IDisposable {
 
     internal func Save() {
         File.WriteAllText(temp.ChildPath("api.schema.json"), Api.ToJsonString())
+    }
+
+    internal func UseMinimalApi() {
+        Api = JsonNode.Parse(MinimalApi)!!.AsObject()
+        Save()
     }
 
     internal func Reject(rule string, location string) {

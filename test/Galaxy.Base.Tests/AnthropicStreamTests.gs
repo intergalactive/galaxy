@@ -133,10 +133,15 @@ public class AnthropicStreamTests {
     }
 
     @Theory
-    @InlineData("thinking", "", false, false)
-    @InlineData("thinking", " ", true, true)
-    @InlineData("text", "", true, true)
-    public func OnlyExactThinkingInterruptionIsSkipped(kind string, suffix string, closeTool bool, runnable bool) {
+    @InlineData("thinking", "", false, "max_tokens", false)
+    @InlineData("thinking", " ", true, "max_tokens", true)
+    @InlineData("text", "", true, "max_tokens", true)
+    @InlineData("thinking", "", false, "end_turn", false)
+    @InlineData("thinking", "", true, "end_turn", false)
+    @InlineData("thinking", "", false, "tool_use", false)
+    @InlineData("thinking", "", true, "tool_use", false)
+    @InlineData("thinking", " ", true, "tool_use", true)
+    public func OnlyExactThinkingInterruptionIsSkipped(kind string, suffix string, closeTool bool, stop string, runnable bool) {
         let reducer = AnthropicStreamReducer("stream", ProgressPolicy())
         let _ = Start(reducer)
         let _ = Event(reducer, "content_block_start", "{\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"read\",\"input\":{}}}")
@@ -146,7 +151,7 @@ public class AnthropicStreamTests {
         let _ = Event(reducer, "content_block_start", "{\"index\":1,\"content_block\":{\"type\":\"" + kind +
             "\",\"" + kind + "\":\"" + text + "\"}}")
         let _ = Event(reducer, "content_block_stop", "{\"index\":1}")
-        let _ = Event(reducer, "message_delta", "{\"delta\":{\"stop_reason\":\"max_tokens\"}}")
+        let _ = Event(reducer, "message_delta", "{\"delta\":{\"stop_reason\":\"" + stop + "\"}}")
         let _ = Event(reducer, "message_stop", "{}")
         let result = reducer.Finish()
         if runnable {
@@ -154,8 +159,29 @@ public class AnthropicStreamTests {
             Assert.Empty(result.ToolFailures)
         } else {
             Assert.Empty(result.RunnableTools)
-            Assert.Contains("The tool call did not run", Assert.IsType[TextContent](Assert.Single(result.ToolFailures).Content).Value)
+            if stop == "max_tokens" {
+                Assert.Contains("The tool call did not run", Assert.IsType[TextContent](Assert.Single(result.ToolFailures).Content).Value)
+            } else {
+                Assert.Empty(result.ToolFailures)
+                let raw = result.WireResponse.GetProperty("content")
+                let assistant = result.Completion.Choices[0].Message
+                let replay = Render(writer -> {
+                    writer.WriteStartObject()
+                    Assert.True(AnthropicResponse.TryWriteReplayContent(writer, assistant))
+                    writer.WriteEndObject()
+                }).GetProperty("content")
+                Assert.Equal("test", raw[0].GetProperty("input").GetProperty("path").GetString())
+                Assert.Equal(raw.GetRawText(), replay.GetRawText())
+            }
         }
+    }
+
+    @Fact
+    public func CompleteToolCallWithoutInterruptionIsRunnable() {
+        let result = FinishToolInput("{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"read\",\"input\":{}}",
+            "{\"path\":\"test\"}")
+        Assert.Equal("t", Assert.Single(result.RunnableTools).Id)
+        Assert.Empty(result.ToolFailures)
     }
 
     @Fact

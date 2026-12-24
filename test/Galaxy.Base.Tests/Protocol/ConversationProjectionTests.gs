@@ -385,6 +385,54 @@ public class ConversationProjectionTests {
     }
 
     @Fact
+    public func CompletionMatchesTurnInheritedFromBoundary() {
+        let state = ConversationReducer.Replay([]SessionEventEnvelope{
+            ReplayEvent("assistant.turn_start", "{\"turnId\":\"t1\"}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"m1\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}]}"),
+            ReplayEvent("assistant.turn_end", "{\"turnId\":\"t1\"}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"legacy\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"\"}]}"),
+            ReplayEvent("assistant.turn_start", "{\"turnId\":\"t2\"}"),
+            ReplayEvent("assistant.turn_end", "{\"turnId\":\"t1\"}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"m2\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"\"}]}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t1\",\"toolCallId\":\"x\",\"success\":false,\"result\":{\"content\":\"read failed\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t2\",\"toolCallId\":\"x\",\"success\":false,\"result\":{\"content\":\"malformed call\"}}")})
+
+        Assert.Equal(6, state.ChatMessages.Count)
+        Assert.Equal("read failed", Assert.IsType[TextContent](state.ChatMessages[1].Content).Value)
+        Assert.True(state.ChatMessages[3].PrecomputedPlaceholder)
+        Assert.Equal("malformed call", Assert.IsType[TextContent](state.ChatMessages[5].Content).Value)
+    }
+
+    @Fact
+    public func ExactTurnCompletionReplacesAndRebindsTurnlessFailure() {
+        let state = ConversationReducer.Replay([]SessionEventEnvelope{
+            ReplayEvent("assistant.message", "{\"messageId\":\"m1\",\"turnId\":\"t1\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}]}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"m2\",\"turnId\":\"t2\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"\"}]}"),
+            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"success\":false,\"result\":{\"content\":\"malformed call\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t1\",\"toolCallId\":\"x\",\"success\":false,\"result\":{\"content\":\"read failed\"}}")})
+
+        Assert.Equal(4, state.ChatMessages.Count)
+        Assert.Equal("read failed", Assert.IsType[TextContent](state.ChatMessages[1].Content).Value)
+        Assert.Equal("malformed call", Assert.IsType[TextContent](state.ChatMessages[3].Content).Value)
+        Assert.Empty(state.PendingToolCalls)
+    }
+
+    @Fact
+    public func SuccessfulCompletionFallsBackToTurnlessCallAfterTurnEnds() {
+        let state = ConversationReducer.Replay([]SessionEventEnvelope{
+            ReplayEvent("assistant.message", "{\"messageId\":\"m1\",\"turnId\":\"t0\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"other\"}]}"),
+            ReplayEvent("assistant.turn_start", "{\"turnId\":\"t1\"}"),
+            ReplayEvent("assistant.turn_end", "{\"turnId\":\"t1\"}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"m2\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}]}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"m3\",\"turnId\":\"t2\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"\"}]}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t2\",\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"read output\"}}")})
+
+        Assert.Equal(5, state.ChatMessages.Count)
+        Assert.Equal("read output", Assert.IsType[TextContent](state.ChatMessages[2].Content).Value)
+        Assert.True(state.ChatMessages[4].PrecomputedPlaceholder)
+    }
+
+    @Fact
     public async func IntakeRejectsEmptyToolCallIdBeforeProjection() Task {
         let data = "{\"messageId\":\"m\",\"content\":\"ignored\",\"toolRequests\":[{\"toolCallId\":\"\",\"name\":\"read\"}]}"
         let key = RegistryKey.Issue("projection")
@@ -928,6 +976,9 @@ public class ConversationProjectionTests {
         let text = Assert.IsType[TextContent](Assert.Single(replay.ChatMessages).Content).Value
         Assert.Contains("extensionId=\"ext\" title=\"Legacy\" capturedAt=\"$renderedTimestamp\"><placeholder reason=\"size_exceeded\"/>", text)
     }
+
+    private func ReplayEvent(tag string, raw string) SessionEventEnvelope ->
+        SessionEventEnvelope{Type: tag, Data: JsonElement.Parse(raw)}
 
     private func Apply(state ConversationProjection, tag string, raw string, agent string? = nil) ConversationProjection ->
         ConversationReducer.Apply(state, SessionEventEnvelope{Type: tag, AgentId: agent, Data: JsonElement.Parse(raw)})

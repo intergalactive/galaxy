@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Strings
+import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
 import System
 import System.Collections.Generic
@@ -33,6 +34,10 @@ public open class SessionHost {
     internal open func HasExitPlanModeCallback(session SessionScope) bool -> false
     internal open func EnableExitPlanModeCallback(session SessionScope) {}
     internal open func TryForwardSessionEvent(session SessionScope, delivery ISessionEventDelivery) bool -> false
+    // Dispatch only; any asynchronous callback settlement belongs to its request owner.
+    internal open func DispatchRecordedEventCallbacks(session SessionScope, record RecordedSessionEvent,
+                                                       envelope SessionEventEnvelope) {}
+    internal open func FindExternalToolEventOwner(session SessionScope, envelope SessionEventEnvelope) SessionAttachment? -> nil
 
     internal open func InvokeAsync(session SessionScope, request SessionHostEffectRequest,
                                    token CancellationToken) Task[CallbackReply] {

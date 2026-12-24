@@ -1,7 +1,27 @@
 {
+  "01-U027@P03": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.OldestDeadlineStopsYoungerHandoffsMidBatch",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.SlowSinkDoesNotConsumeTheHandoffBudget",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WithdrawalBeforeSelectionKeepsItsPublicationDeadline",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WithdrawalUsesTheDeadlineEvenBeforeTheWorkerCanRecheck",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WriterUnavailableAtDeadlineFailsClosedWithoutSkipping"
+  ],
   "02-U041": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsStayOutOfLogsEventsAndSettings",
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.SessionsOwnTheirCredentialsAndTurnsReleaseClients"
+  ],
+  "02-U046": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WireGoldenAndEightRecipientFanoutEncodeOnce"
+  ],
+  "02-U047": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.FiltersStreamingAndExternalizesReferences"
+  ],
+  "02-U048": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.ProvisionalSubscriptionOpensAfterItsOwnResponse",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.ReplacementDoesNotInheritSubscribers",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.ReplayDrainStopsWaitingAtFiveSecondsWithoutSkipping",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.RetainedBacklogOverflowFailsClosed",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WireGoldenAndEightRecipientFanoutEncodeOnce"
   ],
   "03-U007": [
     "EventEmissionTests.EphemeralityIsOverriddenByEmissionSite"
@@ -42,6 +62,9 @@
   "03-U059": [
     "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.FrozenTaggedFilesProjectOneBlockAndDoNotMixInUnfrozenPaths",
     "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RecordedLogReplaysLiveChatByteForByte"
+  ],
+  "03-U077": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.FiltersStreamingAndExternalizesReferences"
   ],
   "03-U078": [
     "xunit:Galaxy.Architecture.Tests.EventPublicationTests.DetachedHostRoundTripsAreSerializedAndDoNotDelayPublication",

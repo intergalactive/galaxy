@@ -4,12 +4,14 @@ import Galaxy.Base.Concurrency
 import Galaxy.Contracts
 import System
 import System.Collections.Generic
+import System.Text.Json
 import System.Threading
 import System.Threading.Channels
 import System.Threading.Tasks
 
 internal class RecordedSessionEvent(key RegistryKey, ordinal int64, envelope SessionEventEnvelope,
-                                    ticket PublicationTicket?, controls UserMessageControls? = nil) {
+                                    ticket PublicationTicket?, controls UserMessageControls? = nil,
+                                    assets IReadOnlyDictionary[string, JsonElement]? = nil) {
     internal let Key RegistryKey = key
     internal let Ordinal int64 = ordinal
     internal prop Id string -> envelope.Id
@@ -20,6 +22,7 @@ internal class RecordedSessionEvent(key RegistryKey, ordinal int64, envelope Ses
     internal func Snapshot() SessionEventEnvelope -> envelope.CopyForRecord(envelope.Type, envelope.Data)
     internal let Publication Task = ticket?.Completion.Task ?? Task.CompletedTask
     internal let Controls UserMessageControls? = controls
+    internal let Assets IReadOnlyDictionary[string, JsonElement]? = assets
 }
 
 // Sinks only hand off work; they must not block or wait for clients.

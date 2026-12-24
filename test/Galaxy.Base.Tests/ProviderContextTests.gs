@@ -83,6 +83,16 @@ public class ProviderContextTests {
         Assert.Equal("deployment-astra", session.Providers.ResolveModel("gpt-6.3-astra")?.Identity.WireModel)
     }
 
+    @Fact
+    public func SessionCreateKeepsRequestWhenConfiguredModelOnlySharesNearestFallback() {
+        using let engine = Process().OpenEngine(LaunchConfiguration())
+        let options = JsonElement.Parse("{\"provider\":{\"modelId\":\"gpt-6.5-astra\",\"wireModel\":\"deployment-astra\"}," +
+            "\"model\":\"gpt-6.4-astra\"}")
+        using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options)
+        Assert.Equal("client", session.ModelSelection.Source)
+        Assert.Equal("gpt-6.4-astra", session.Route!!.Model.SelectedModel)
+    }
+
     @Theory
     @InlineData("auto")
     @InlineData("github-copilot/auto")

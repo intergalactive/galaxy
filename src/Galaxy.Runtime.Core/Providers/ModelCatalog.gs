@@ -116,9 +116,10 @@ internal sealed class ModelCatalog {
 
     internal func MatchesCatalogModel(id string, other string, providerType string) bool {
         if id == other { return true }
-        let row = Find(id, providerType)
-        let otherRow = Find(other, providerType)
-        if row != nil && row.Id == otherRow?.Id { return true }
+        let (row, _) = FindMatch(id, providerType)
+        let (otherRow, otherKind) = FindMatch(other, providerType)
+        // The configured model must itself be the row; two versions sharing a nearest-version fallback are distinct.
+        if row != nil && row.Id == otherRow?.Id && otherKind != MatchKind.NearestVersion { return true }
         let claude = ModelCatalogLookup.ClaudeVersion(row?.Id ?? id)
         return claude != nil && claude == ModelCatalogLookup.ClaudeVersion(otherRow?.Id ?? other)
     }

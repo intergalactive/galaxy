@@ -8,6 +8,7 @@ import Xunit
 
 public class EventLintTests {
     private func Write(fixture SchemaFixture, content string) {
+        fixture.UseMinimalApi()
         File.WriteAllText(Path.Combine(fixture.Dir, "session-events.schema.json"),
             "{\"$$schema\":\"https://json-schema.org/draft/2019-09/schema\",$content}")
     }

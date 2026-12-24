@@ -2,6 +2,7 @@ package Galaxy.Base.Tests
 
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
+import Galaxy.Base.Protocol
 import Galaxy.Base.Time
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
@@ -11,6 +12,7 @@ import Galaxy.Testing.Common
 import System
 import System.Collections.Generic
 import System.Globalization
+import System.IO.Pipelines
 import System.Linq
 import System.Threading
 import System.Threading.Tasks
@@ -141,6 +143,10 @@ public class TurnLoopDriverTests {
         let clock = ManualTimeProvider()
         using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
         using let connection = engine.OpenConnection(authenticated: true)
+        if !disconnectOwner {
+            let _ = connection.StartWriter(FramingSelector.Create(FramingKind.Ndjson, Pipe().Reader),
+                InProcessFrameSink(_ -> {}), error -> { throw error })
+        }
         using let session = engine.OpenSession(CancellationToken.None, owner: connection, suppressStart: true)
         let route = session.Route!!
         using let retention = if retain { engine.Routes.TryReference(route.Key, retain: true)!! } else { nil }
@@ -180,7 +186,7 @@ public class TurnLoopDriverTests {
         Assert.IsType[QueueDrainResult.Aborted](await drain)
         Assert.False(session.CloseCompletion.IsCompleted)
         admission.Dispose()
-        await session.CloseCompletion
+        await session.CloseCompletion.WaitAsync(TimeSpan.FromSeconds(15))
         Assert.False(engine.Routes.IsRegistered(route.Key))
         AssertPairs(route.Events, []string{"0"})
     }

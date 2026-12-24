@@ -251,6 +251,18 @@
     "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
     "testMethod": "LaunchValidationReportsFirstFailureInContractOrder"
   },
+  "S01-066": {
+    "sliceId": "P03.73",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "LaunchValidationReportsFirstFailureInContractOrder"
+  },
+  "S01-067": {
+    "sliceId": "P03.73",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "LaunchValidationReportsFirstFailureInContractOrder"
+  },
   "S01-074": {
     "sliceId": "P02.12",
     "testAssembly": "Galaxy.Base.Tests",
@@ -352,6 +364,12 @@
     "testAssembly": "Galaxy.Runtime.Replay.Tests",
     "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
     "testMethod": "InterruptionCatalogAliasAndRecognizerMatchExactText"
+  },
+  "S05-007": {
+    "sliceId": "P03.53",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.SendQueueTests",
+    "testMethod": "PromptErrorUsesExactInterfaceText"
   },
   "S05-033": {
     "sliceId": "P01.14",
@@ -676,6 +694,12 @@
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.ProviderConfigurationTests",
     "testMethod": "UnknownTypeUsesExactCatalogText"
+  },
+  "SX-019": {
+    "sliceId": "P03.73",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.TokenBudgetTests",
+    "testMethod": "AdvertisedLimitsHaveExactErrorsAndInvalidLimitsFail"
   },
   "SX-021": {
     "sliceId": "P03.121",

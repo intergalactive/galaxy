@@ -6,6 +6,12 @@ if ([string]::IsNullOrWhiteSpace($TargetRid)) {
 }
 
 $RunnerMode = if ([string]::IsNullOrWhiteSpace($env:RUNNER_MODE)) { "native" } else { $env:RUNNER_MODE }
+if ($env:RUN_PUBLISH -cne "false") {
+    $HostRid = (dotnet msbuild src\galaxy-runtime\galaxy-runtime.gsproj -nologo -nr:false -getProperty:NETCoreSdkRuntimeIdentifier | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $TargetRid -ne $HostRid) {
+        throw "Cannot publish for $TargetRid from ${HostRid}: the ECMAScript regex engine requires a native runner."
+    }
+}
 $CiRunId = if (-not [string]::IsNullOrWhiteSpace($env:CI_RUN_ID)) {
     $env:CI_RUN_ID
 } elseif (-not [string]::IsNullOrWhiteSpace($env:GITHUB_RUN_ID)) {
@@ -173,6 +179,14 @@ function Publish-Executable {
     $r2rDst = Join-Path $R2rDir "$AssemblyName-$TargetRid-r2r.exe"
     if (-not (Test-Path $r2rSrc)) { throw "Expected ReadyToRun executable at $r2rSrc" }
     Copy-Item -Path $r2rSrc -Destination $r2rDst -Force
+
+    if ($AssemblyName -eq "galaxy-runtime") {
+        foreach ($notice in @("QuickJS-LICENSE.txt", "UNICODE-LICENSE.txt")) {
+            Copy-Item -Path (Join-Path $aotOut $notice) -Destination $AotDir -Force
+            Copy-Item -Path (Join-Path $r2rOut $notice) -Destination $R2rDir -Force
+        }
+        Copy-Item -Path (Join-Path $r2rOut "galaxy_ecma_regex.dll") -Destination $R2rDir -Force
+    }
 }
 
 Publish-Executable -ProjectPath "src\galaxy-runtime\galaxy-runtime.gsproj" -ProjectDirName "galaxy-runtime" -AssemblyName "galaxy-runtime"
@@ -183,6 +197,31 @@ $outAot = Join-Path (Get-Location).Path "out\publish-aot-$TargetRid"
 $outR2r = Join-Path (Get-Location).Path "out\publish-r2r-$TargetRid"
 if (Test-Path $outAot) { Remove-Item -Recurse -Force $outAot }
 if (Test-Path $outR2r) { Remove-Item -Recurse -Force $outR2r }
+
+Write-Host "==> Staging third-party notices for both published forms"
+$noticeFiles = @("NOTICE")
+if (Test-Path -LiteralPath "docs\licenses" -PathType Container) {
+    foreach ($license in (Get-ChildItem -LiteralPath "docs\licenses" -File)) {
+        $noticeFiles += Join-Path "docs\licenses" $license.Name
+    }
+}
+foreach ($dir in @($AotDir, $R2rDir)) {
+    foreach ($notice in $noticeFiles) {
+        $destination = Join-Path $dir $notice
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+        Copy-Item -LiteralPath $notice -Destination $destination -Force
+    }
+}
+
+Write-Host "==> Verifying third-party notices in both published forms"
+foreach ($dir in @($AotDir, $R2rDir)) {
+    foreach ($notice in $noticeFiles) {
+        $destination = Join-Path $dir $notice
+        if (-not (Test-Path -LiteralPath $destination -PathType Leaf)) {
+            throw "Missing third-party notice $destination"
+        }
+    }
+}
 
 Write-Host "==> Verifying Authenticode status is NotSigned for all published executables"
 $publishedExes = @(
@@ -261,6 +300,9 @@ if ($RunnerMode -eq "native") {
         Verify-BinaryIdentity -Form $form -BinaryName "IdentityProbe"
         Verify-BinaryIdentity -Form $form -BinaryName "galaxy" -ExtraArgs @("--build-identity")
         Verify-BinaryIdentity -Form $form -BinaryName "galaxy-runtime" -ExtraArgs @("--build-identity")
+        $dir = if ($form -eq "aot") { $AotDir } else { $R2rDir }
+        & (Join-Path $dir "IdentityProbe-$TargetRid-$form.exe") --ecma-regex-smoke
+        if ($LASTEXITCODE -ne 0) { throw "Staged ECMAScript regex smoke failed for $TargetRid ($form)." }
     }
 
     Write-Host "==> Smoke-running published galaxy-runtime and galaxy executables"

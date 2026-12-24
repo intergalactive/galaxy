@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core
 
 import Galaxy.Base.Network
+import Galaxy.Base.Tokens
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Globalization
@@ -11,7 +12,8 @@ import System.Threading
 import System.Threading.Tasks
 
 internal data class TurnAttemptContext(TurnId string, Config TurnLoopConfig, Continuation ContinuationState, Phase string)
-internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState)
+internal data class ModelAttemptResult(Outcome AttemptOutcome, Continuation ContinuationState,
+                                       Usage ProviderReportedUsage? = nil, ProviderSubInference bool = false)
 
 internal interface IModelClient {
     func AttemptAsync(context TurnAttemptContext, onChunk Func[StreamingChunk, ValueTask],
@@ -31,7 +33,11 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         try {
             httpToken.ThrowIfCancellationRequested()
             using let turn = openTurn(context)
-            let attempt = turn.PrepareAttempt(request(context))
+            let canonicalRequest = request(context)
+            let attempt = turn.PrepareAttempt(canonicalRequest)
+            let warmup = O200kTokenizer.WarmUp()
+            await warmup.ConfigureAwait(false)
+            let count = turn.EstimateTokens(canonicalRequest).BaseCount
             let pendingResponse = attempt.OpenAsync(httpToken)
             using let response = await pendingResponse.ConfigureAwait(false)
             if response.Status < 200 || response.Status >= 300 {
@@ -44,6 +50,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
             }
             let pendingResult = reader.ReadAsync(attempt.Metadata, response, context, onChunk, httpToken)
             let result = await pendingResult.ConfigureAwait(false)
+            turn.ObserveUsage(count, result.Usage, result.ProviderSubInference)
             return result
         } catch (error ProviderHttpConfigurationException) {
             return Failure(context, TransportFailure.Classify(error.Message, configuration: true))

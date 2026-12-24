@@ -88,6 +88,11 @@ public class NativeCatalogTests {
         Assert.Equal("STABLE_MODE_TOOLS:Off:galaxy_stable_mode_tools" + Environment.NewLine, flagsJit)
         Assert.Equal(flagsJit, flagsNative)
 
+        let regexJit = await FixtureTools.Run(sdk, []string{image, "--ecma-regex"})
+        let regexNative = await FixtureTools.Run(nativePath, []string{"--ecma-regex"})
+        Assert.Contains("named capture and backreference: Match", regexJit, StringComparison.Ordinal)
+        Assert.Equal(regexJit, regexNative)
+
         await CompareDispatch(image, nativePath, sdk)
     }
 

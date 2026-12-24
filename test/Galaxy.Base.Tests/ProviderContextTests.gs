@@ -98,6 +98,45 @@ public class ProviderContextTests {
     }
 
     @Theory
+    @InlineData("{}")
+    @InlineData("{\"modelId\":\"gpt-6.2-astra\",\"wireModel\":\"gpt-6.4-astra\"}")
+    public func SessionCreateAndPickerAllowDistinctModelNearSubagentOnlyVersion(provider string) {
+        let catalog = SubagentOnlyAstraCatalog()
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry(), nil, catalog)
+        using let engine = process.OpenEngine(LaunchConfiguration())
+        using let session = engine.OpenSession(CancellationToken.None,
+            sessionOptions: JsonElement.Parse("{\"provider\":" + provider + ",\"model\":\"gpt-6.4-astra\"}"))
+        Assert.Equal("gpt-6.4-astra", Assert.Single(session.Providers.ListModels()).Entry.Id)
+        Assert.NotNull(session.Providers.ResolveModel("gpt-6.4-astra"))
+    }
+
+    @Fact
+    public func SessionCreateAndPickerRestrictDeclaredAliasOfSubagentOnlyModel() {
+        let catalog = SubagentOnlyAstraCatalog()
+        let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry(), nil, catalog)
+        using let engine = process.OpenEngine(LaunchConfiguration())
+        let options = JsonElement.Parse("{\"provider\":{},\"model\":\"astra-helper\"}")
+        let failure = Assert.Throws[StructuredRequestException](() ->
+            engine.OpenSession(CancellationToken.None, sessionOptions: options))
+        Assert.Equal(-32602, failure.Error.Code)
+        Assert.Contains("subagents", failure.Error.Message)
+
+        let config = ProviderConfiguration.Read(JsonElement.Parse("{}"), process.Redaction, _ -> {})
+        using let registry = ProviderRegistry([]ProviderInstance{
+            ProviderInstance("helper", config, "astra-helper")
+        }, catalog: catalog)
+        Assert.Empty(registry.ListModels(includeHidden: true))
+        Assert.Null(registry.ResolveModel("helper/astra-helper"))
+    }
+
+    private func SubagentOnlyAstraCatalog() ModelCatalog {
+        let builtIn = ModelCatalog.BuiltIn
+        let lists = builtIn.Lists.SetItem(CatalogList.SubagentOnly, ImmutableArray.Create("gpt-6.3-astra"))
+        return ModelCatalog(builtIn.Rows, builtIn.EffortSets, builtIn.EndpointSets, lists,
+            builtIn.VendorRules, ImmutableDictionary[string, string].Empty.Add("astra-helper", "gpt-6.3-astra"))
+    }
+
+    @Theory
     @InlineData("GALAXY_MODEL")
     @InlineData("GALAXY_PROVIDERS_CONFIG")
     @InlineData("GALAXY_PROVIDER_BASE_URL")

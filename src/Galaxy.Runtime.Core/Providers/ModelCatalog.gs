@@ -104,12 +104,12 @@ internal sealed class ModelCatalog {
         Lists[list].Contains(behaviorId) || (row != nil && Lists[list].Contains(row.Id))
 
     internal func IsSubagentOnly(nativeId string, behaviorId string, providerType string?) bool {
-        let (row, _) = FindBehaviorMatch(behaviorId, providerType)
+        let (row, _) = FindBehaviorMatch(behaviorId, providerType, allowNearestVersion: false)
         return InList(CatalogList.SubagentOnly, behaviorId, row) ||
-            (nativeId != behaviorId && InList(CatalogList.SubagentOnly, nativeId, Find(nativeId, providerType)))
+            (nativeId != behaviorId && InList(CatalogList.SubagentOnly, nativeId, FindIdentityRow(nativeId, providerType)))
     }
 
-    internal func FindIdentityRow(id string, providerType string) CatalogRow? {
+    internal func FindIdentityRow(id string, providerType string?) CatalogRow? {
         let (row, _) = FindBehaviorMatch(ProviderBehaviorId(id, providerType), providerType, allowNearestVersion: false)
         return row
     }

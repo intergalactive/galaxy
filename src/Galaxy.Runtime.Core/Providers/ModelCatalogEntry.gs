@@ -23,14 +23,16 @@ internal data class ModelCatalogSupports(
 
 internal data class ModelCatalogLimits(
     MaxContextWindowTokens int64? = nil, MaxPromptTokens int64? = nil, MaxOutputTokens int64? = nil,
-    ServedContextWindowTokens int64? = nil, ServedWindowSource string? = nil, Vision ModelCatalogVision? = nil)
+    ServedContextWindowTokens int64? = nil, ServedWindowSource string? = nil, Vision ModelCatalogVision? = nil,
+    LongContextPromptTokens int64? = nil)
 
 internal data class ModelCatalogVision(
     SupportedMediaTypes ImmutableArray[string] = default(ImmutableArray[string]),
     MaxPromptImages int64? = nil, MaxPromptImageSize int64? = nil)
 
 internal data class ModelCatalogProviderPolicy(State string?, Terms string?)
-internal data class ModelCatalogBilling(Multiplier float64?, RestrictedTo ImmutableArray[string])
+internal data class ModelCatalogBilling(Multiplier float64?, RestrictedTo ImmutableArray[string],
+                                        LongContextPromptTokens int64? = nil)
 internal data class ModelCatalogPrices(Input float64, Output float64, CacheRead float64?, CacheWrite float64?, CacheWrite1h float64?)
 
 internal data class CataloguedProviderModel(

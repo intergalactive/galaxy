@@ -10,6 +10,7 @@ public shared class StringKeys {
     public let S03_001 string = "S03-001"
     public let S05_001 string = "S05-001"
     public let S05_006 string = "S05-006"
+    public let S05_007 string = "S05-007"
     public let S05_033 string = "S05-033"
     public let S06_087 string = "S06-087"
     public let S07_001 string = "S07-001"
@@ -42,6 +43,7 @@ public shared class StringKeys {
     public prop S18_019 string -> "S18-019"
     public let S18_029 string = "S18-029"
     public let S18_061 string = "S18-061"
+    public let SX_019 string = "SX-019"
     public let SX_045 string = "SX-045"
 }
 
@@ -109,6 +111,8 @@ public shared class InterfaceStrings {
         StringEntry("S01-061", "--print-schema takes one of api, session-events, lifecycle-diagnostics or bundle, and no other argument"),
         StringEntry("S01-062", "invalid --offline-allow-host '<value>'; it needs --offline and a host name or IP literal with an optional port",
             "", []SlotBinding{SlotBinding("value", "value")}),
+        StringEntry("S01-066", "--replay requires an absolute path"),
+        StringEntry("S01-067", "replay file '<path>' does not exist", "", []SlotBinding{SlotBinding("path", "path")}),
         StringEntry("S01-074", "invalid --log-level '<value>'; expected none, error, warn, info, debug or trace",
             "", []SlotBinding{SlotBinding("value", "value")}),
         StringEntry("S01-075", "--log-dir requires an absolute path"),
@@ -131,6 +135,7 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S05_001, "Tool '<tool name>' does not exist.", "",
             []SlotBinding{SlotBinding("tool name", "tool name")}),
         StringEntry(StringKeys.S05_006, []string{"Request was aborted.", "Error: Request was aborted."}),
+        StringEntry.Literal(StringKeys.S05_007, "send requires a string 'prompt'"),
         StringEntry.Literal(StringKeys.S05_033, "Session aborted"),
         StringEntry.Literal("S06-003", "<tool result has no content this model can read>"),
         StringEntry.Alias("S06-004", "S18-013"),
@@ -241,6 +246,10 @@ public shared class InterfaceStrings {
             []SlotBinding{SlotBinding("method", "method")}),
         StringEntry("SX-013", "Unable to parse tool parameter JSON from model. Please retry your request or adjust your prompt. Error: <parse error>. JSON: <raw json>", "",
             []SlotBinding{SlotBinding("parse error", "parse error"), SlotBinding("raw json", "raw json")}),
+        StringEntry(StringKeys.SX_019, []string{
+            "Output token reservation <output> leaves no room in the <context>-token context window",
+            "Output token limit <output> exceeds the advertised maximum of <maximum> tokens"
+        }, "", []SlotBinding{SlotBinding("context", "context"), SlotBinding("maximum", "maximum"), SlotBinding("output", "output")}),
         StringEntry(StringKeys.SX_045, []string{
             "(timed out waiting for completion)",
             "No turns starting at turn <n>.",

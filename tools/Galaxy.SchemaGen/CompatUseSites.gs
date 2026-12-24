@@ -44,6 +44,7 @@ internal class CompatUseSites {
 
     internal func Stable(node JsonElement) bool -> stable.Contains(node)
     internal func Opaque(node JsonElement) bool -> opaque.Contains(node)
+    internal func HasDisjointEventRecords(node JsonElement) bool -> referenceEventUnions.Contains(node)
     internal func PermitsAddition(node JsonElement, key string) bool ->
         !opaqueForAdditions.Contains(node) && (!protectedKeys.TryGetValue(node, out let keys) || !keys.Contains(key))
     internal func HasDirection(node JsonElement, direction CompatDirection) bool -> directions.Contains((node, direction))

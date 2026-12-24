@@ -67,6 +67,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     private let proxySecrets Dictionary[string, IDisposable] = Dictionary[string, IDisposable](StringComparer.Ordinal)
     private let stopping CancellationTokenSource = CancellationTokenSource()
     private let shutdown CancellationToken
+    private let signalShutdown Func[CancellationTokenSource, Task]
     private let activeSends HashSet[ActiveSend] = HashSet[ActiveSend]()
     private let activeResponses HashSet[FetchStream] = HashSet[FetchStream]()
     private let closing TaskCompletionSource[Task] = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
@@ -82,7 +83,8 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                   proxyResolver Func[FetchProxyContext, CancellationToken, ValueTask[FetchProxyRoute?]]? = nil,
                   captureProviderProxy Func[FetchProxyEnvironment]? = nil,
                   buildClient Func[FetchClientKey, HttpMessageInvoker]? = nil, startupProxy FetchProxyEnvironment? = nil,
-                  redaction RedactionFilter? = nil, credentialCommand ProviderCredentialCommand? = nil) {
+                  redaction RedactionFilter? = nil, credentialCommand ProviderCredentialCommand? = nil,
+                  signalShutdown Func[CancellationTokenSource, Task]? = nil) {
         Admission = NetworkAdmission(launch)
         this.clock = clock
         proxyMode = launch.ProxyMode
@@ -93,6 +95,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         this.captureProviderProxy = captureProviderProxy ?? (() -> startupProxy ?? FetchProxyEnvironment.Capture(read))
         this.proxyResolver = proxyResolver
         shutdown = stopping.Token
+        this.signalShutdown = signalShutdown ?? (source -> source.CancelAsync())
         trust = FetchTrustRoots(read, warn)
         dialer = FetchDialer(Admission, trust, resolve, dial, shutdown)
         pool = FetchClientPool(buildClient ?? dialer.Build)
@@ -114,7 +117,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         var signaling Task
         lock gate {
             if shutdown.IsCancellationRequested { return closing.Task.Unwrap() }
-            signaling = stopping.CancelAsync()
+            signaling = signalShutdown(stopping)
             sends = activeSends.ToArray()
             activeSends.Clear()
             responses = activeResponses.ToArray()
@@ -140,7 +143,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     }
 
     private async func StopSendAsync(send ActiveSend) Task {
-        try { await send.Cancellation.CancelAsync().ConfigureAwait(false) }
+        try { await signalShutdown(send.Cancellation).ConfigureAwait(false) }
         finally {
             await send.Cleaned.Task.ConfigureAwait(false)
             send.Cancellation.Dispose()

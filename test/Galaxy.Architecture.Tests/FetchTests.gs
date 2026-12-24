@@ -763,15 +763,20 @@ public class FetchTests {
         let watchdog = TimeSpan.FromSeconds(15)
         let handler = GatedSendHandler()
         using let fetch = EngineFetch(LaunchConfiguration(offline: true), TimeProvider.System, _ -> nil, _ -> {},
-            buildClient: _ -> HttpMessageInvoker(handler, true))
+            buildClient: _ -> HttpMessageInvoker(handler, true),
+            signalShutdown: source -> {
+                // Drain cancellation inline so only send cleanup can keep disposal pending.
+                source.Cancel()
+                return Task.CompletedTask
+            })
         let opening = fetch.OpenAsync(FetchRequest(Uri("http://127.0.0.1/")), CancellationToken.None)
         var closing = Task.CompletedTask
         try {
             await handler.Entered.Task.WaitAsync(watchdog)
             await Task.Run(() -> fetch.Dispose()).WaitAsync(watchdog)
             closing = fetch.DisposeAsync().AsTask()
-            await handler.Cancelled.Task.WaitAsync(watchdog)
-            let _ = await Assert.ThrowsAsync[TimeoutException](() -> closing.WaitAsync(TimeSpan.FromSeconds(1)))
+            Assert.True(handler.Cancelled.Task.IsCompletedSuccessfully)
+            Assert.False(closing.IsCompleted)
             Assert.False(handler.Disposed.Task.IsCompleted)
         } finally {
             handler.Release.SetResult()

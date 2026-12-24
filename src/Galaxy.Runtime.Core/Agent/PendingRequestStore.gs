@@ -200,15 +200,34 @@ internal shared class ExternalToolPendingRequest {
 
     private func PrepareAnswer(answer JsonElement) JsonElement? {
         if answer.ValueKind != JsonValueKind.Object { return nil }
-        let hasResult = answer.TryGetProperty("result", out let result)
-        let hasError = answer.TryGetProperty("error", out let error)
-        if hasResult == hasError { return nil }
-        if hasError {
-            return if error.ValueKind == JsonValueKind.String && error.GetRawText().Length > 2 { answer } else { nil }
+        let result = FindMember(answer, "result")
+        let error = FindMember(answer, "error")
+        if let message = error {
+            return if result == nil && message.ValueKind == JsonValueKind.String &&
+                message.GetRawText().Length > 2 { answer } else { nil }
         }
-        if result.ValueKind == JsonValueKind.Null { return emptyAnswer }
-        return if result.ValueKind == JsonValueKind.String ||
-            (result.ValueKind == JsonValueKind.Object && result.TryGetProperty("textResultForLlm", out let text) &&
-                text.ValueKind == JsonValueKind.String) { answer } else { nil }
+        if let value = result {
+            if value.ValueKind == JsonValueKind.Null { return emptyAnswer }
+            if value.ValueKind == JsonValueKind.String ||
+                (value.ValueKind == JsonValueKind.Object && FindMember(value, "textResultForLlm")?.ValueKind == JsonValueKind.String) {
+                return answer
+            }
+        }
+        return nil
+    }
+
+    private func FindMember(value JsonElement, name string) JsonElement? {
+        try {
+            return if value.TryGetProperty(name, out let member) { member } else { nil }
+        } catch (InvalidOperationException) {
+            // Skip undecodable names, while keeping the last matching member.
+            var found JsonElement? = nil
+            for property in value.EnumerateObject() {
+                try {
+                    if property.NameEquals(name) { found = property.Value }
+                } catch (InvalidOperationException) { }
+            }
+            return found
+        }
     }
 }

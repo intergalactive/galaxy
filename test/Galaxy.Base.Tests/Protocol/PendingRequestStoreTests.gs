@@ -134,6 +134,21 @@ public class PendingRequestStoreTests {
         Assert.Empty(store.ListPending(External))
     }
 
+    @Theory
+    @InlineData("{\"result\":false,\"result\":\"ok\",\"\\uD800\":0}")
+    @InlineData("{\"error\":\"failed\",\"\\uD800\":0}")
+    @InlineData("{\"result\":{\"textResultForLlm\":\"ok\",\"\\uD800longUnrelatedName\":0}}")
+    public async func UndecodableMemberNamesDoNotPreventAnswerSettlement(raw string) Task {
+        using let store = PendingRequestStore()
+        let request = store.Open(External, "tool-call", payload)
+        let id = request.Plan.RequestId
+
+        Assert.Equal(PendingRequestAnswer.Accepted, store.TryAnswer(AnswerMethod, id, JsonElement.Parse(raw)))
+        let completion = await request.Response.WaitAsync(TestLiveness.Watchdog)
+        Assert.Equal(raw, completion.Answer!!.GetRawText())
+        Assert.Empty(store.ListPending(External))
+    }
+
     @Fact
     public async func TenMinutesDoesNotExpireAnOpenRequest() Task {
         let clock = ManualTimeProvider()
@@ -177,13 +192,16 @@ public class PendingRequestStoreTests {
             Assert.Equal("Session closed", settled.CancellationReason)
             let started = Assert.IsAssignableFrom[Task[Task]](scheduler.RunNext())
             Assert.False(started.GetAwaiter().GetResult().IsCompleted)
+            Assert.False(close.IsCompleted)
             // The finalizer ran but must not retire the route before the worker exits.
             {
                 using let probe = route.Lifetime.TryAdmit()
                 Assert.NotNull(probe)
             }
+            Assert.True(engine.Routes.IsRegistered(route.Key))
             cleanup.SetResult()
             await close.WaitAsync(TestLiveness.Watchdog)
+            Assert.False(engine.Routes.IsRegistered(route.Key))
             await worker.Completion.WaitAsync(TestLiveness.Watchdog)
         } finally {
             cleanup.TrySetResult()

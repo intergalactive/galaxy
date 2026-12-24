@@ -26,7 +26,9 @@ even when answers race with abort or responder loss.
   when a member name cannot be decoded. Store-generated IDs take precedence.
 - Validation and answer normalization run outside the store lock. Under the lock, removal and completion
   are one settlement step shared by answers, cancellation and drain.
-  Continuations are asynchronous. Invalid answers leave the request pending;
+  Continuations are asynchronous. Unrelated, undecodable JSON member names
+  do not prevent an otherwise valid answer from settling. Invalid answers
+  leave the request pending;
   an explicitly null external-tool result is normalized to an empty string
   before settlement so the tool sees a success with no output. An unknown or
   already-settled request maps to `{success:false}`, not a second completion.

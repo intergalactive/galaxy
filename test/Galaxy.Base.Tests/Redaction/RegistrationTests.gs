@@ -41,6 +41,36 @@ public class RegistrationTests {
     }
 
     @Fact
+    public func StoredValuesKeepOnlyTheNewestSixteenPerItem() {
+        let filter = RedactionFilter(clock)
+        let owner = Object()
+        filter.RegisterStoredValue(owner, "svc", "other", "other-item")
+        using let provider = filter.RegisterProviderKey("svc", "provider-key")
+        for i in 0 ... 17 {
+            filter.RegisterStoredValue(owner, "svc", "acct", "value-${i:D2}")
+        }
+        Assert.Equal("value-00 ****** ****** ****** ******",
+            filter.Redact("value-00 value-01 value-16 other-item provider-key"))
+    }
+
+    @Fact
+    public func RepeatedStoredValuesRefreshOneSlotWithoutNewLeases() {
+        let filter = RedactionFilter(clock)
+        let owner = Object()
+        let entries = typeof(RedactionFilter).GetField("entries", BindingFlags.Instance | BindingFlags.NonPublic)!!
+        for _ in 0 ... 50 {
+            filter.RegisterStoredValue(owner, "svc", "acct", "kept")
+        }
+        Assert.Equal(1, (entries.GetValue(filter) as System.Collections.ICollection)!!.Count)
+        for i in 0 ... 15 {
+            filter.RegisterStoredValue(owner, "svc", "acct", "value-${i:D2}")
+        }
+        filter.RegisterStoredValue(owner, "svc", "acct", "kept")
+        filter.RegisterStoredValue(owner, "svc", "acct", "newest")
+        Assert.Equal("****** value-00 ******", filter.Redact("kept value-00 newest"))
+    }
+
+    @Fact
     public func DuplicateProviderLeasesShareOneSlotWithIndependentLifetimes() {
         let filter = RedactionFilter(clock)
         using let first = filter.RegisterProviderKey("host", "first-key")

@@ -8,6 +8,7 @@ public shared class StringKeys {
     public let S02_008 string = "S02-008"
     public let S02_021 string = "S02-021"
     public let S03_001 string = "S03-001"
+    public let S03_004 string = "S03-004"
     public let S05_001 string = "S05-001"
     public let S05_006 string = "S05-006"
     public let S05_007 string = "S05-007"
@@ -139,6 +140,7 @@ public shared class InterfaceStrings {
         StringEntry("S02-022", "Session host effect not implemented."),
         StringEntry("S02-023", "runtime.shutdown cannot be called from inside work of the runtime it would shut down."),
         StringEntry.Alias(StringKeys.S03_001, StringKeys.S18_019),
+        StringEntry(StringKeys.S03_004, "Tool execution failed"),
         StringEntry("S04-001", "Rejected session.create request with invalid sessionId: <id>", "",
             []SlotBinding{SlotBinding("id", "id")}),
         StringEntry(StringKeys.S05_001, "Tool '<tool name>' does not exist.", "",

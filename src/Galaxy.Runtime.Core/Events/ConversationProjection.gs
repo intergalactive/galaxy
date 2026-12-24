@@ -105,6 +105,11 @@ internal class ConversationReducer {
                     if let id = ProjectionField.Text(data, "turnId") { state with { TurnOutput = ConversationTurnOutput(id) } }
                     else { state }
                 case "assistant.message": Assistant(state, data)
+                case "session.info":
+                    if let baseline = ReadReasoningBaseline(data) {
+                        state with { ChatMessages = state.ChatMessages.Add(CanonicalMessage(
+                            MessageRole.ResponsesReasoningBoundary, ResponsesReasoning: baseline)) }
+                    } else { state }
                 case "session.run_settled" or "session.holder_registered" or "attention.opened" or "attention.closed" or
                      "github.watch_started" or "github.checks_reported" or "github.review_reported" or "github.watch_ended": state
                 default: state
@@ -121,13 +126,8 @@ internal class ConversationReducer {
               else if source.StartsWith("agent-", StringComparison.Ordinal) { MessageSource("agent", source.Substring(6)) }
               else if source.StartsWith("automation-", StringComparison.Ordinal) { MessageSource("automation", source.Substring(11)) }
               else { nil }
-            let reasoning = ProjectionField.Member(data, "responsesReasoning")
-            let baseline = if let model = ProjectionField.Text(reasoning, "model") {
-                ResponsesReasoningBaseline(model, ProjectionField.Text(reasoning, "initialEffort") ?? "",
-                    ProjectionField.Text(reasoning, "effort") ?? "")
-            } else { nil }
             let message = CanonicalMessage(MessageRole.User, ConversationAttachments.Compose(state.BinaryAssets, data, text, rejectRenderedAttachments),
-                ResponsesReasoning: baseline, Source: attribution)
+                ResponsesReasoning: ReadReasoningBaseline(data), Source: attribution)
             let entry = OriginalUserMessage(display, ProjectionField.Text(data, "messageId"), if source == "" { nil } else { source })
             let original = !string.IsNullOrWhiteSpace(display) && (IsHumanSource(source) ||
                 source.StartsWith("agent-", StringComparison.Ordinal) || source.StartsWith("automation-", StringComparison.Ordinal))
@@ -138,6 +138,14 @@ internal class ConversationReducer {
                     state.AutoApprovalHumanUserMessages.Add(entry)
                 } else { state.AutoApprovalHumanUserMessages }
             }
+        }
+
+        private func ReadReasoningBaseline(data JsonElement) ResponsesReasoningBaseline? {
+            let reasoning = ProjectionField.Member(data, "responsesReasoning")
+            return if let model = ProjectionField.Text(reasoning, "model") {
+                ResponsesReasoningBaseline(model, ProjectionField.Text(reasoning, "initialEffort") ?? "",
+                    ProjectionField.Text(reasoning, "effort") ?? "")
+            } else { nil }
         }
 
         private func IsHumanSource(source string) bool ->

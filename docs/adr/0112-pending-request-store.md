@@ -27,10 +27,10 @@ even when answers race with abort or responder loss.
 - Validation and answer normalization run outside the store lock. Under the lock, removal and completion
   are one settlement step shared by answers, cancellation and drain.
   Continuations are asynchronous. Unrelated, undecodable JSON member names
-  do not prevent an otherwise valid answer from settling. Invalid answers
-  leave the request pending;
-  an explicitly null external-tool result is normalized to an empty string
-  before settlement so the tool sees a success with no output. An unknown or
+  do not prevent an otherwise valid answer from settling or its result from
+  normalizing. The store preserves the raw answer except for an explicitly null
+  external-tool result, which it normalizes to an empty string so the tool sees
+  a success with no output. Invalid answers leave the request pending. An unknown or
   already-settled request maps to `{success:false}`, not a second completion.
 - No request timer is started. Explicit responder and connection loss cancel
   only matching requests, including broadcast tools that depend on the owning

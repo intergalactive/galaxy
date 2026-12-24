@@ -135,17 +135,23 @@ public class PendingRequestStoreTests {
     }
 
     @Theory
-    @InlineData("{\"result\":false,\"result\":\"ok\",\"\\uD800\":0}")
-    @InlineData("{\"error\":\"failed\",\"\\uD800\":0}")
-    @InlineData("{\"result\":{\"textResultForLlm\":\"ok\",\"\\uD800longUnrelatedName\":0}}")
-    public async func UndecodableMemberNamesDoNotPreventAnswerSettlement(raw string) Task {
+    @InlineData("{\"result\":false,\"result\":\"ok\",\"\\uD800\":0}", nil)
+    @InlineData("{\"error\":\"failed\",\"\\uD800\":0}", nil)
+    @InlineData("{\"result\":{\"textResultForLlm\":\"old\",\"textResultForLlm\":\"ok\",\"\\uD800longUnrelatedName\":0}}", "ok")
+    public async func UndecodableMemberNamesDoNotPreventAnswerSettlement(raw string, expectedNestedText string?) Task {
         using let store = PendingRequestStore()
         let request = store.Open(External, "tool-call", payload)
         let id = request.Plan.RequestId
 
         Assert.Equal(PendingRequestAnswer.Accepted, store.TryAnswer(AnswerMethod, id, JsonElement.Parse(raw)))
         let completion = await request.Response.WaitAsync(TestLiveness.Watchdog)
-        Assert.Equal(raw, completion.Answer!!.GetRawText())
+        let settled = completion.Answer!!
+        Assert.Equal(raw, settled.GetRawText())
+        if expectedNestedText != nil {
+            let result = ToolResultNormalization.Read(settled.GetProperty("result"))
+            Assert.Equal(ToolResultType.Success, result.ResultType)
+            Assert.Equal(expectedNestedText, result.TextResultForLlm)
+        }
         Assert.Empty(store.ListPending(External))
     }
 

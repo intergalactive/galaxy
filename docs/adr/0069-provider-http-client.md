@@ -21,6 +21,8 @@ egress path or a separate pool lifecycle.
   a mismatch. Startup capture honors explicit launch overrides. If capture
   cannot confirm the values, non-loopback routing fails closed. Writers that
   need a transactional handoff must share Galaxy's lock.
+  A selected standalone proxy URL containing U+FFFD is a configuration error,
+  not an unset proxy.
   The SHA-256 identity covers the HTTP proxy, HTTPS proxy and bypass variables and the
   engine's loaded trust-bundle fingerprint, including whether the bundle
   replaces platform trust. The identity partitions the engine's existing

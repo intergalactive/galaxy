@@ -38,8 +38,11 @@ internal sealed class FetchStartupEnvironment(environment EnvironmentSnapshot?, 
 
         internal func CaptureLiveProxy(registry EnvironmentKnobRegistry, windows bool) FetchProxyEnvironment {
             lock OperationalKnobEnvironment.ProxyConfigurationGate {
-                return FetchProxyEnvironment.FromConfirmed(FetchProxyEnvironment.CaptureConfirmed(
-                    key -> EnvironmentSnapshot.ReadInherited(key, registry.ReadFetchEnvironment, windows)))
+                let values = FetchProxyEnvironment.CaptureConfirmed(key ->
+                    EnvironmentSnapshot.ReadInherited(key, registry.ReadFetchEnvironment, windows,
+                        keepReplacementCharacter: key is "http_proxy" or "HTTP_PROXY" or "https_proxy" or "HTTPS_PROXY"))
+                // Preserve malformed URLs through alias selection so routing can reject them rather than fall back.
+                return FetchProxyEnvironment.FromConfirmed(values) with { RejectReplacementCharacter = true }
             }
         }
 

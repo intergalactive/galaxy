@@ -85,6 +85,15 @@ public class EmbeddedHostStartTests {
         values["HTTPS_PROXY"] = "http://second.invalid"
         Assert.NotEqual(initial, standalone.Fetch.CreateProviderClient().NetworkingId)
         Assert.Equal(initial, embedded.Fetch.CreateProviderClient().NetworkingId)
+
+        values["HTTPS_PROXY"] = "http://user:\uFFFD@127.0.0.1:0"
+        let invalid = standalone.Fetch.CreateProviderClient()
+        let _ = values.Remove("HTTPS_PROXY")
+        Assert.NotEqual(standalone.Fetch.CreateProviderClient().NetworkingId, invalid.NetworkingId)
+        Assert.Equal(initial, embedded.Fetch.CreateProviderClient().NetworkingId)
+        let failure = await Assert.ThrowsAsync[ProviderHttpConfigurationException](() ->
+            invalid.OpenAsync(Uri("https://example.invalid"), HttpMethod.Get, Array.Empty[FetchHeader](), nil, CancellationToken.None))
+        Assert.Equal("Invalid environment proxy URL.", failure.Message)
     }
 
     @Fact

@@ -19,6 +19,8 @@ internal class OrphanRetirementClaim(key RegistryKey) {
     internal prop Key RegistryKey -> key
     internal prop Token CancellationToken -> obsolete.Token
     internal var Retry OwnedTaskHandle? = nil
+    internal var LifecycleWaitRegisteredForTest TaskCompletionSource? = nil
+    internal var ProgressWaitRegisteredForTest TaskCompletionSource? = nil
 
     internal func Invalidate() {
         // Cancellation must not run lifecycle and admission wait callbacks under SessionGate.
@@ -181,22 +183,30 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         lock Engine.SessionGate {
             if claim.Retry != nil || !CanRetireOrphanLocked(claim) { return }
             try {
-                claim.Retry = Tasks.Spawn(token -> RetireOrphanUntilDoneAsync(claim, token), claim.Token)
+                claim.Retry = Tasks.Spawn(token -> RetireOrphanUntilDoneAsync(claim, token, deferred: true), claim.Token)
             } catch (ObjectDisposedException) when (Tasks.IsShuttingDown) {
                 // Caller cancellation can stop the scope without taking SessionGate.
             }
         }
     }
 
-    private async func RetireOrphanUntilDoneAsync(claim OrphanRetirementClaim, token CancellationToken) Task {
+    private async func RetireOrphanUntilDoneAsync(claim OrphanRetirementClaim, token CancellationToken,
+                                                 deferred bool = false) Task {
         for {
             let attempt = Engine.Routes.Lifecycle.RunSessionAsync[OrphanRetirementWait?](claim.Key.Id, false, true,
                 _ -> Task.FromResult(TryCloseOrphan(claim, token)), token)
+            if deferred { SignalPendingWaitForTest(attempt, claim.LifecycleWaitRegisteredForTest) }
             let pending = await attempt.ConfigureAwait(false)
             if pending == nil { return }
             // A queued run may acquire admission while ordinary work is draining.
-            await WaitForOrphanProgressAsync(pending, token).ConfigureAwait(false)
+            let progress = WaitForOrphanProgressAsync(pending, token)
+            if deferred { SignalPendingWaitForTest(progress, claim.ProgressWaitRegisteredForTest) }
+            await progress.ConfigureAwait(false)
         }
+    }
+
+    private func SignalPendingWaitForTest(pending Task, entered TaskCompletionSource?) {
+        if entered != nil && !pending.IsCompleted { let _ = entered.TrySetResult() }
     }
 
     private async func WaitForOrphanProgressAsync(pending OrphanRetirementWait, token CancellationToken) Task {

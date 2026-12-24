@@ -260,6 +260,21 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(1140 * len(RIDS), with_intel["native_seconds"]["p90"])
         self.assertEqual(set(RIDS), {row["rid"] for row in aggregate_data["per_rid"]})
 
+    def test_wire_selection_splits_gate_wall_but_not_per_rid_cohorts(self):
+        jobs = [self.product_job(rid, "pr-verified-reduced")
+                for rid in ("linux-x64", "linux-musl-arm64", "win-x64")]
+        skipped = observe(self.run_info, 1, [*jobs, self.job("Wire conformance", "skipped"),
+                                            self.job("gate")], {}, set())
+        selected = observe(self.run_info, 1, [*jobs, self.job("Wire conformance"),
+                                             self.job("gate", end="2026-12-24T05:25:00Z")], {}, set())
+        unknown = observe(self.run_info, 1, [*jobs, self.job("gate")], {}, set())
+        self.assertEqual([False, True, None], [row["wire_selected"] for row in (skipped, selected, unknown)])
+        data = aggregate([skipped, selected, unknown], BUDGETS)
+        self.assertEqual({False: 1260, True: 1500, None: 1260},
+                         {row["wire_selected"]: row["gate_wall_seconds"]["p90"]
+                          for row in data["comparable_cohorts"]})
+        self.assertEqual([3, 3, 3], [row["runner_seconds"]["n"] for row in data["per_rid"]])
+
 
 if __name__ == "__main__":
     unittest.main()

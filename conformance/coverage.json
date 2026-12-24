@@ -123,6 +123,7 @@
     "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.FailedRunRetiresAndSettlesWithoutRetry",
     "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.FinalBackgroundReleaseRechecksGatedQueue",
     "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.LastPauseReleaseWakesTheQueueButActiveAndStaleStartsAreRefused",
+    "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.PartialClearRunsSurvivorAdmittedBeforeClear",
     "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.SingleFlightTransitionsThroughDeferredIdleAndSettlesOnce",
     "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.SuspendWhilePopWaitsForWriterPreservesItem"
   ],
@@ -132,7 +133,9 @@
   ],
   "05a-U025": [
     "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.AbortClearsBothLanesAndWriterFaultDoesNotSplitTheIdleTail",
+    "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.ClearingParkedQueueRunsAbortAftermathBeforeIdle",
     "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.FailedRunRetiresAndSettlesWithoutRetry",
+    "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.FailedRunStillSettlesWhenRetirementHookThrows",
     "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.NewQueuedWorkDuringFlushPrecedesTheIdleClaim",
     "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.RemovingLastParkedItemSettlesWithoutRetry",
     "xunit:Galaxy.Base.Tests.Protocol.QueueDrainerTests.SingleFlightTransitionsThroughDeferredIdleAndSettlesOnce",

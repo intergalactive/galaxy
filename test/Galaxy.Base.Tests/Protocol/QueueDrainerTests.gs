@@ -406,7 +406,82 @@ public class QueueDrainerTests {
     }
 
     @Fact
-    public async func RemovingLastParkedItemSettlesWithoutRetry() Task {
+    public async func PartialClearRunsSurvivorAdmittedBeforeClear() Task {
+        await using let fixture = Fixture()
+        using let feed = fixture.Events.SubscribeBroadcast()
+        let stopping = await fixture.Queue.EnqueueResumePendingAsync()
+        let cleared = await fixture.Queue.EnqueueResumePendingAsync()
+        let entered = Gate()
+        let release = Gate()
+        let processed = List[int64]()
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver(async (work FifoWork, token CancellationToken) -> {
+            processed.Add(work.Item.Order)
+            if work.Item.Order != stopping.Order { return DrainStep.Continue() }
+            entered.SetResult()
+            await release.Task.WaitAsync(token)
+            return DrainStep.StopAndClearThrough(cleared.Order)
+        }))
+        let draining = fixture.Drainer.TryDrainAsync()
+        await entered.Task.WaitAsync(timeout)
+        let survivor = await fixture.Queue.EnqueueResumePendingAsync()
+        release.SetResult()
+        Assert.True(await draining.WaitAsync(timeout))
+        let _ = await UntilSettledAsync(feed)
+        await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
+        Assert.Equal([]int64{stopping.Order, survivor.Order}, processed)
+    }
+
+    @Fact
+    public async func ClearingParkedQueueRunsAbortAftermathBeforeIdle() Task {
+        await using let fixture = Fixture()
+        using let feed = fixture.Events.SubscribeBroadcast()
+        let _ = await fixture.Queue.EnqueueResumePendingAsync()
+        let abortRequested = Gate()
+        var attempts = 0
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver((_ FifoWork, token CancellationToken) -> {
+            attempts++
+            return Task.FromResult[DrainStep](DrainStep.NotProcessed())
+        }))
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(
+            PendingStop: () -> if abortRequested.Task.IsCompleted { DrainStop.Abort } else { DrainStop.None },
+            AbortAftermath: async (token CancellationToken) -> {
+                let _ = await fixture.Events.EmitInfoAsync("test", "abort aftermath", nil, token)
+            }))
+        Assert.True(await fixture.Drainer.TryDrainAsync().WaitAsync(timeout))
+        abortRequested.SetResult()
+        Assert.Equal(1, await fixture.Queue.ClearAllAsync())
+        let records = await UntilSettledAsync(feed)
+        Assert.Single(records, item -> item.Type == "session.info")
+        Assert.True(records[records.Count - 2].Snapshot().Data.GetProperty("aborted").GetBoolean())
+        Assert.True(records[records.Count - 1].Snapshot().Data.GetProperty("aborted").GetBoolean())
+        Assert.Equal(1, attempts)
+    }
+
+    @Fact
+    public async func FailedRunStillSettlesWhenRetirementHookThrows() Task {
+        await using let fixture = Fixture()
+        using let feed = fixture.Events.SubscribeBroadcast()
+        let _ = await fixture.Queue.EnqueueResumePendingAsync()
+        let runError = InvalidOperationException("driver failed")
+        let retirementError = InvalidOperationException("retirement failed")
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver((_ FifoWork, token CancellationToken) ->
+            Task.FromException[DrainStep](runError)))
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(Retire: (_ int64?, token CancellationToken) ->
+            Task.FromException[bool](retirementError)))
+        let error = await Assert.ThrowsAsync[AggregateException](async () -> {
+            let _ = await fixture.Drainer.TryDrainAsync().WaitAsync(timeout)
+        })
+        Assert.Equal([]Exception{runError, retirementError}, error.InnerExceptions)
+        Assert.Same(error, Assert.Single(fixture.Faults))
+        let records = await UntilSettledAsync(feed)
+        Assert.Single(records, item -> item.Type == "session.idle")
+        Assert.False(fixture.Drainer.IsProcessing)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func RemovingLastParkedItemSettlesWithoutRetry(paused bool) Task {
         await using let fixture = Fixture()
         using let feed = fixture.Events.SubscribeBroadcast()
         let first = await fixture.Queue.EnqueueResumePendingAsync()
@@ -418,12 +493,14 @@ public class QueueDrainerTests {
         }))
         Assert.True(await fixture.Drainer.TryDrainAsync().WaitAsync(timeout))
         Assert.True(fixture.Drainer.IsProcessing)
+        if paused { Assert.True(await fixture.Queue.SetPauseAsync(QueuePause.Budget, true)) }
         Assert.Equal(1, await fixture.Queue.RemoveAsync(last.Order))
         Assert.Equal(1, await fixture.Queue.RemoveAsync(first.Order))
         let records = await UntilSettledAsync(feed)
         await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
         Assert.Equal(1, attempts)
         Assert.False(fixture.Drainer.IsProcessing)
+        Assert.Equal(paused, fixture.Queue.IsPaused)
         Assert.Single(records, item -> item.Type == "session.idle")
     }
 

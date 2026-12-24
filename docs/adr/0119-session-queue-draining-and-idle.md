@@ -20,6 +20,7 @@ agents, or the host can report background work.
   writer and only inspect state. A stop-and-clear records its admission
   boundary under the same writer: newer admissions can start a fresh drain,
   even if they arrive before the halted worker releases its reservation.
+  A partial clear also rechecks surviving FIFO work without waiting for a send.
 - Keep run execution and policy decisions behind internal registrations.
   An unregistered policy has no effect. Retirement can supply late steering
   and abort cleanup without building either policy into the queue scheduler.
@@ -37,8 +38,11 @@ agents, or the host can report background work.
   until the queue makes progress or is cleared. A declined item stays in its
   prior FIFO position relative to older admissions and is not retried in a
   tight loop. Removing the last blocking item requests an idle check without
-  a pop. A failed run retires normally and can leave untouched work for a
-  fresh cycle, but never restores the item that failed. See
+  a pop, even while paused. An idle check shares epoch retirement with a
+  regular cycle, so an outstanding abort runs aftermath before settling.
+  A failed run can leave untouched work for a fresh cycle, but never restores
+  the item that failed. A retirement-hook failure is reported without
+  bypassing the same queue and background checks for idle. See
   [#415](https://github.com/intergalactive/galaxy/issues/415).
 
 ## Consequences

@@ -6,6 +6,7 @@ import Galaxy.Base.Ids
 import Galaxy.Base.Protocol
 import Galaxy.Base.Redaction
 import Galaxy.Contracts
+import Galaxy.Runtime.Core.Events
 import System
 import System.Collections.Concurrent
 import System.Collections.Generic
@@ -93,6 +94,9 @@ public class ProcessScope {
         }
         for route in routes {
             if route.EngineHandled && route.Scope == "clientGlobal" && route.WireName == HostEventWire.Method {
+                registry.RegisterEngineHandled(route.Scope, route.WireName)
+            }
+            if route.EngineHandled && route.Scope == "clientSession" && route.WireName == SessionEventDelivery.Method {
                 registry.RegisterEngineHandled(route.Scope, route.WireName)
             }
         }

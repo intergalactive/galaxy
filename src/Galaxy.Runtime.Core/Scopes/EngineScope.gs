@@ -153,7 +153,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         RuntimeSettings = runtimeSettings
         ManagedPolicySources = policySources
         Clock = clock
-        Routes = SessionRoutingRegistry(SessionGate, clock)
+        Routes = SessionRoutingRegistry(SessionGate, clock, observe: ForwardSessionEvent)
         Router = router
         Queries = queries
         Token = connectionToken
@@ -181,6 +181,16 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     internal func CreateOwnedTaskScope() OwnedTaskScope -> ownedWork.CreateScope()
+
+    private func ForwardSessionEvent(record RecordedSessionEvent) {
+        if Router.FindOutbound(SessionEventDelivery.Method) == nil { return }
+        let start = Clock.GetTimestamp()
+        lock SessionGate {
+            if let route = Routes.FindForDelivery(record.Key) {
+                route.Scope.EventDelivery.OfferLocked(record, start)
+            }
+        }
+    }
 
     internal func BeginShutdownPreparation() {
         Volatile.Write(ref requestShutdown, int32(RequestShutdownPhase.Preparing))
@@ -253,7 +263,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                               allowNativeAlias bool = false, routeMetadata SessionRouteMetadata? = nil,
                               sessionOptions JsonElement? = nil, suppressStart bool = false,
                               operation SessionConstructionOperation? = nil,
-                              construction SessionCreatePlan? = nil) SessionScope {
+                              construction SessionCreatePlan? = nil, dispatch RequestDispatch? = nil) SessionScope {
         caller.ThrowIfCancellationRequested()
         let provider = SessionProviderOptions.Read(sessionOptions)
         let id = publicId ?? nativeId ?? SessionId.Mint()
@@ -290,7 +300,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             let creatingClientName = if let options = sessionOptions { EventEmissionFields.Text(options, "clientName") } else { nil }
             let session = PublishSession(caller, owner, mirroredState, localContext, id, native, disposeResource, routeMetadata,
                 flags, resolved, repo, loop, provider?.Model ?? construction?.Model, cwd, creatingClientName, suppressStart,
-                operation, construction, ref plan)
+                operation, construction, ref plan, dispatch, sessionOptions)
             WriteProviderWarnings(warnings, session.PublicId)
             return session
         } catch (Exception) {
@@ -325,7 +335,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                                 resolved SettingsSnapshot, repo RepositorySettings, loop TurnLoopConfig,
                                 providerModel string?, cwd string?, creatingClientName string?, suppressStart bool,
                                 operation SessionConstructionOperation?, construction SessionCreatePlan?,
-                                ref plan ProviderConfiguration?) SessionScope {
+                                ref plan ProviderConfiguration?, dispatch RequestDispatch?, sessionOptions JsonElement?) SessionScope {
         let startedAt = Clock.GetUtcNow()
         using let work = EnterWork()
         using let lockOwner = LockOwnerScope.Enter()
@@ -350,7 +360,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                         resolved, repo, loop, plan, providerModel)
                     plan = nil
                     let staged = session
-                    operation?.Stage(staged, () -> ActivateConstructed(staged, owner, caller, startedAt, suppressStart, construction))
+                    operation?.Stage(staged, () -> ActivateConstructed(staged, owner, caller, startedAt, suppressStart, construction,
+                        dispatch, sessionOptions))
                     let route = Routes.Reserve(staged, startedAt, routeMetadata ?? SessionRouteMetadata(), cwd, providerModel,
                         creatingClientName)
                     staged.Route = route
@@ -363,7 +374,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                 Process.SessionHost.PrepareSessionRoute(session!!)
             }
             let staged = session!!
-            if operation == nil { ActivateConstructed(staged, owner, caller, startedAt, suppressStart, construction) }
+            if operation == nil {
+                ActivateConstructed(staged, owner, caller, startedAt, suppressStart, construction, dispatch, sessionOptions)
+            }
             return staged
         } catch (error Exception) {
             if session != nil && operation == nil {
@@ -377,7 +390,8 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     }
 
     private func ActivateConstructed(staged SessionScope, owner ConnectionScope?, caller CancellationToken,
-                                     startedAt DateTimeOffset, suppressStart bool, construction SessionCreatePlan?) {
+                                     startedAt DateTimeOffset, suppressStart bool, construction SessionCreatePlan?,
+                                     dispatch RequestDispatch?, sessionOptions JsonElement?) {
         lock SessionGate {
             RequireSessionConstructionLocked(owner, caller)
             if staged.IsClosing || staged.Tasks.IsShuttingDown { throw ObjectDisposedException("SessionScope") }
@@ -388,7 +402,9 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             }
             if start != nil && construction != nil { construction.ConfigureStart(start) }
             if owner != nil && !owner.IsDirect {
-                let _ = owner.AddAttachmentLocked(staged, false, constructing: true)
+                let _ = owner.AddAttachmentLocked(staged, false, constructing: true, dispatch: dispatch,
+                    streaming: EventEmissionFields.BooleanOption(sessionOptions, "streaming", false),
+                    includeSubAgentStreamingEvents: EventEmissionFields.BooleanOption(sessionOptions, "includeSubAgentStreamingEvents", true))
             }
             Routes.Activate(route.Key, start, caller)
         }

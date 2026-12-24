@@ -3,6 +3,7 @@ package Galaxy.Runtime.Core
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Protocol
 import Galaxy.Contracts
+import Galaxy.Runtime.Core.Events
 import System
 import System.Collections.Generic
 import System.Diagnostics
@@ -18,15 +19,46 @@ internal enum ConnectionCloseReason { Owner, WriterRefused, FatalFrame, PeerEof,
 internal data class ConnectedClient(ClientInfo JsonElement?, SupportsClientTasks bool, Purpose string? = nil,
     Experimental bool = false, SupportedTaskKinds IReadOnlyList[string]? = nil) : IClientRequestContext
 
+internal class SessionEventRecipient {
+    internal let Target WeakReference[SessionAttachment]
+    internal let IsExtension bool
+    private let streaming bool
+    private let includeSubAgentStreamingEvents bool
+
+    internal init(target SessionAttachment, extension bool, streaming bool, includeSubAgentStreamingEvents bool) {
+        Target = WeakReference[SessionAttachment](target)
+        IsExtension = extension
+        this.streaming = streaming
+        this.includeSubAgentStreamingEvents = includeSubAgentStreamingEvents
+    }
+
+    internal func IncludesEvent(envelope SessionEventEnvelope, owner SessionEventRecipient?) bool {
+        if envelope.Type == "external_tool.requested" {
+            return owner != nil && (!owner.IsExtension || Object.ReferenceEquals(owner, this))
+        }
+        if envelope.Type is "assistant.message_delta" or "assistant.reasoning_delta" {
+            return if envelope.AgentId != nil { includeSubAgentStreamingEvents } else { !IsExtension || streaming }
+        }
+        return true
+    }
+}
+
 internal class SessionAttachment : IDisposable {
     internal let Connection ConnectionScope
     internal let Session SessionScope
     internal let Borrowed bool
+    internal let EventRecipient SessionEventRecipient
+    internal var LastDeliveredSequence int64
+    internal var CommitGate RequestDispatch?
 
-    internal init(connection ConnectionScope, session SessionScope, borrowed bool) {
+    internal init(connection ConnectionScope, session SessionScope, borrowed bool, dispatch RequestDispatch?,
+                  streaming bool, includeSubAgentStreamingEvents bool) {
         Connection = connection
         Session = session
         Borrowed = borrowed
+        CommitGate = dispatch
+        LastDeliveredSequence = session.Route!!.Events.LastRecordedSequence
+        EventRecipient = SessionEventRecipient(this, connection.IsExtension, streaming, includeSubAgentStreamingEvents)
     }
 
     internal prop IsAttached bool -> Connection.IsAttached(this)
@@ -546,13 +578,15 @@ internal class ConnectionScope : IDisposable {
         return await result.Response.ConfigureAwait(false)
     }
 
-    internal func AttachSession(session SessionScope, borrowed bool = false) SessionAttachment {
+    internal func AttachSession(session SessionScope, borrowed bool = false, dispatch RequestDispatch? = nil,
+                                streaming bool = false, includeSubAgentStreamingEvents bool = true) SessionAttachment {
         ArgumentNullException.ThrowIfNull(session)
         lock Engine.SessionGate {
             if IsDirect { throw InvalidOperationException("The direct connection does not attach to sessions.") }
             RequireRegistrationOpenLocked()
             Engine.RequireSessionLocked(session)
-            return AddAttachmentLocked(session, borrowed)
+            return AddAttachmentLocked(session, borrowed, dispatch: dispatch, streaming: streaming,
+                includeSubAgentStreamingEvents: includeSubAgentStreamingEvents)
         }
     }
 
@@ -563,15 +597,18 @@ internal class ConnectionScope : IDisposable {
         }
     }
 
-    internal func AddAttachmentLocked(session SessionScope, borrowed bool, constructing bool = false) SessionAttachment {
+    internal func AddAttachmentLocked(session SessionScope, borrowed bool, constructing bool = false,
+                                      dispatch RequestDispatch? = nil, streaming bool = false,
+                                      includeSubAgentStreamingEvents bool = true) SessionAttachment {
         if attachments.ContainsKey(session) {
             throw InvalidOperationException("Session is already attached.")
         }
+        let handle = SessionAttachment(this, session, borrowed, dispatch, streaming, includeSubAgentStreamingEvents)
+        dispatch?.RegisterEventGate(handle)
         let owns = !borrowed && CanOwnForCleanupLocked()
         let reference = if !owns { nil } else {
             Engine.Routes.TryReference(session.Route!!.Key, constructing: constructing) ?? throw ObjectDisposedException("SessionScope")
         }
-        let handle = SessionAttachment(this, session, borrowed)
         attachments.Add(session, handle)
         session.Attachments.Add(this, reference)
         if owns { session.OrphanNotifiedLocked = false }
@@ -621,6 +658,7 @@ internal class ConnectionScope : IDisposable {
         lock Engine.SessionGate {
             if expected == nil || (attachments.TryGetValue(session, out let current) && Object.ReferenceEquals(current, expected)) {
                 if attachments.Remove(session, out let removed) {
+                    WithdrawSessionEventsLocked(removed)
                     session.Attachments.Remove(this)
                     session.HostEvents.RoutingChanged()
                     if !removed.Borrowed && (CanOwnForCleanupLocked() || couldOwnAtClose) && IsOrphanedLocked(session) {
@@ -654,7 +692,41 @@ internal class ConnectionScope : IDisposable {
                 break
             }
         }
-        for session in attachments.Keys { session.HostEvents.RoutingChanged() }
+        for session in attachments.Keys {
+            session.HostEvents.RoutingChanged()
+            session.EventDelivery.RoutingChangedLocked()
+        }
+    }
+
+    internal func FindEventRecipientLocked(session SessionScope, record RecordedSessionEvent, envelope SessionEventEnvelope,
+                                           owner SessionEventRecipient?) SessionEventRecipient? {
+        if IsDirect || closeReason != nil || !PassesTokenGateLocked ||
+           !attachments.TryGetValue(session, out let target) || record.Ordinal <= target.LastDeliveredSequence {
+            return nil
+        }
+        return if target.EventRecipient.IncludesEvent(envelope, owner) { target.EventRecipient } else { nil }
+    }
+
+    private func WithdrawSessionEventsLocked(target SessionAttachment) {
+        if closeReason == nil && PassesTokenGateLocked { target.Session.EventDelivery.WithdrawLocked(target) }
+    }
+
+    internal func IsEventRecipientLocked(target SessionAttachment) bool ->
+        closeReason == nil && PassesTokenGateLocked && writer?.IsAccepting != false &&
+        attachments.TryGetValue(target.Session, out let current) && Object.ReferenceEquals(current, target)
+
+    internal func HandoffSessionEventLocked(target SessionAttachment, ordinal int64, body []uint8,
+                                            clock TimeProvider?, start int64) bool {
+        if !IsEventRecipientLocked(target) || ordinal <= target.LastDeliveredSequence { return true }
+        let output = writer
+        if output == nil || target.CommitGate != nil { return false }
+        switch output.TryEnqueueForDelivery(ReadOnlyMemory[uint8]((body.Clone() as []uint8)!!), clock, start,
+            Limits.SessionHostEventDeliveryDeadline, CancellationToken.None, CancellationToken.None) {
+            case OutboundEnqueueResult.Queued { target.LastDeliveredSequence = ordinal }
+            case OutboundEnqueueResult.Expired { throw SessionEventDelivery.DeadlineExceeded() }
+            default {}
+        }
+        return true
     }
 
     // Producers hold the bus lock, so these checks must not take SessionGate.
@@ -759,6 +831,7 @@ internal class ConnectionScope : IDisposable {
     private func ClaimCloseLocked(reason ConnectionCloseReason) bool {
         if closeReason != nil { return false }
         // Fence registrations without closing request admission during fatal drain.
+        for attachment in attachments.Values { WithdrawSessionEventsLocked(attachment) }
         closeReason = reason
         couldOwnAtClose = CanOwnForCleanupLocked()
         Engine.TrackConnectionDrainLocked(closeDrain)

@@ -32,6 +32,7 @@ internal class RequestDispatch {
     private let gate object = Object()
     private let notifications List[ReadOnlyMemory[uint8]] = List[ReadOnlyMemory[uint8]]()
     private let postWork List[Func[CancellationToken, Task]] = List[Func[CancellationToken, Task]]()
+    private let eventGates List[SessionAttachment] = List[SessionAttachment]()
     private let preserveResultBytes bool
     private var sealedDispatch bool
     internal prop HandshakeReply PreparedHandshake?
@@ -40,6 +41,27 @@ internal class RequestDispatch {
 
     internal init(preserveResultBytes bool = false) {
         this.preserveResultBytes = preserveResultBytes
+    }
+
+    internal func RegisterEventGate(attachment SessionAttachment) {
+        lock gate {
+            if sealedDispatch { throw InvalidOperationException("Request dispatch has completed.") }
+            if eventGates.Count != 0 && !Object.ReferenceEquals(eventGates[0].Connection, attachment.Connection) {
+                throw InvalidOperationException("A request cannot gate another connection's events.")
+            }
+            eventGates.Add(attachment)
+        }
+    }
+
+    internal func DiscardEventGates() {
+        var pending []SessionAttachment
+        lock gate {
+            sealedDispatch = true
+            if eventGates.Count == 0 { return }
+            pending = eventGates.ToArray()
+            eventGates.Clear()
+        }
+        for attachment in pending { attachment.Dispose() }
     }
 
     internal func NotifyAfterResponse(method string, parameters JsonElement) {
@@ -83,8 +105,26 @@ internal class RequestDispatch {
                 enqueued = publish(WriteResponse(request, response, nil), notifications, handshake.Client)
             }
         } else {
-            enqueued = publish(WriteResponse(request, result, error), error == nil ? notifications : nil, nil)
+            let body = WriteResponse(request, result, error)
+            if eventGates.Count == 0 {
+                enqueued = publish(body, error == nil ? notifications : nil, nil)
+            } else {
+                if !Object.ReferenceEquals(eventGates[0].Connection, connection) {
+                    throw InvalidOperationException("Only a request's connection can open its event gate.")
+                }
+                lock connection.Engine.SessionGate {
+                    enqueued = publish(body, error == nil ? notifications : nil, nil)
+                    if enqueued && error == nil {
+                        for attachment in eventGates {
+                            attachment.CommitGate = nil
+                            attachment.Session.EventDelivery.RoutingChangedLocked()
+                        }
+                        eventGates.Clear()
+                    }
+                }
+            }
         }
+        DiscardEventGates()
         if !enqueued || error != nil { return Task.CompletedTask }
         return RunPostWorkAsync(connection.Engine, token)
     }
@@ -308,6 +348,7 @@ internal class RequestPipeline {
                     retained, notifications, onFlushed, handshakeReply),
                 connection.LifetimeToken).ConfigureAwait(false)
         } finally {
+            dispatch.DiscardEventGates()
             dispatch.SessionLease?.Dispose()
             connection.RemoveInbound(id, lifetime)
             Release(request, retained)

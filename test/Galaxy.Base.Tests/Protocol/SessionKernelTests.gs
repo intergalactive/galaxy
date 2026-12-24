@@ -297,7 +297,9 @@ public class SessionKernelTests {
     private async func SendCreateAsync(writer PipeWriter, replies ChannelReader[JsonElement], name string) Task[JsonElement] {
         let request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session.create\",\"params\":{\"sessionId\":\"$name\",\"availableTools\":[]}}\n"
         let _ = await writer.WriteAsync(Encoding.UTF8.GetBytes(request)).AsTask().WaitAsync(watchdog)
-        let reply = await replies.ReadAsync().AsTask().WaitAsync(watchdog)
+        var reply = await replies.ReadAsync().AsTask().WaitAsync(watchdog)
+        // The creating connection is attached, so session notifications can precede the reply.
+        while !reply.TryGetProperty("id", out _) { reply = await replies.ReadAsync().AsTask().WaitAsync(watchdog) }
         Assert.Equal(1, reply.GetProperty("id").GetInt32())
         return reply.GetProperty("result")
     }

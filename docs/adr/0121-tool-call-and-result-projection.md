@@ -15,14 +15,18 @@ call IDs.
 - Define typed start and completion events. Keep extensible tool payloads as
   JSON; file edits preserve unknown kinds and fields. Tool execution emits
   these events in its own slice.
-- Normalize calls in their issued order. At record intake, use the empty-name
-  sentinel for a missing tool name without changing the required wire field.
+- Normalize calls in their issued order. At live and replay intake, use the
+  empty-name sentinel for a missing tool name without changing the required
+  wire field.
   A missing ID rejects the event. Use optional finish reason,
   refusal text, and positional tool-request metadata for truncation and raw
   arguments rather than guessing from empty text or incomplete JSON
   (intergalactive/galaxy#419).
-- Pair each durable completion with the oldest occurrence still awaiting one.
-  A precomputed failure is provisional and does not advance this queue.
+- Pair durable completions by occurrence. The tool phase emits precomputed
+  failures first, so for a reused ID a failed completion takes the earliest
+  pending precomputed occurrence before any executable occurrence. Successful
+  completions only answer executable occurrences. Preserve issue order within
+  each group, and keep precomputed results provisional until completion.
   At a replayed resume boundary, synthesize placeholders unless work is
   still active or will continue. Later durable results replace these
   placeholders before filling newer occurrences. A completion never

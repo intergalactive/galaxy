@@ -90,6 +90,31 @@ public class EventEnvelopeReader {
         internal func IsUuid(value string) bool ->
             value.Length == 36 && Guid.TryParseExact(value, "D", out let uuid) &&
             string.Equals(value, uuid.ToString("D"), StringComparison.OrdinalIgnoreCase)
+
+        internal func RecoverMissingToolNames(tag string, data JsonElement) JsonElement {
+            if tag != "assistant.message" { return data }
+            let requests = ProjectionField.Member(data, "toolRequests")
+            if requests.ValueKind != JsonValueKind.Array { return data }
+            var missing = false
+            for request in requests.EnumerateArray() {
+                if request.ValueKind == JsonValueKind.Object && !request.TryGetProperty("name", out _) {
+                    missing = true
+                    break
+                }
+            }
+            if !missing || ContractValidation.HasDuplicateMembers(data) { return data }
+
+            // The wire field remains required; an empty name preserves the malformed call for projection.
+            let emptyName = JsonElement.Parse("\"\"")
+            let normalized = List[string]()
+            for request in requests.EnumerateArray() {
+                let item = if request.ValueKind == JsonValueKind.Object && !request.TryGetProperty("name", out _) {
+                    ContractWire.ReplacePropertyRaw(request, "name", emptyName)
+                } else { request }
+                normalized.Add(item.GetRawText())
+            }
+            return ContractWire.ReplacePropertyRaw(data, "toolRequests", JsonElement.Parse("[" + string.Join(",", normalized) + "]"))
+        }
     }
 
     public func Read(record JsonElement, position int64) EnvelopeReadResult {
@@ -208,31 +233,6 @@ public class EventEnvelopeReader {
             Id: id, Timestamp: time, ParentId: parent.GetString(), Checkpoint: checkpoint
         }
         return (envelope, nil)
-    }
-
-    private func RecoverMissingToolNames(tag string, data JsonElement) JsonElement {
-        if tag != "assistant.message" { return data }
-        let requests = ProjectionField.Member(data, "toolRequests")
-        if requests.ValueKind != JsonValueKind.Array { return data }
-        var missing = false
-        for request in requests.EnumerateArray() {
-            if request.ValueKind == JsonValueKind.Object && !request.TryGetProperty("name", out _) {
-                missing = true
-                break
-            }
-        }
-        if !missing || ContractValidation.HasDuplicateMembers(data) { return data }
-
-        // The wire field remains required; an empty name preserves the malformed call for projection.
-        let emptyName = JsonElement.Parse("\"\"")
-        let normalized = List[string]()
-        for request in requests.EnumerateArray() {
-            let item = if request.ValueKind == JsonValueKind.Object && !request.TryGetProperty("name", out _) {
-                ContractWire.ReplacePropertyRaw(request, "name", emptyName)
-            } else { request }
-            normalized.Add(item.GetRawText())
-        }
-        return ContractWire.ReplacePropertyRaw(data, "toolRequests", JsonElement.Parse("[" + string.Join(",", normalized) + "]"))
     }
 
     private func InvalidPayload(tag string, data JsonElement, durable bool) string? {

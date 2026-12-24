@@ -339,32 +339,46 @@ public class ConversationProjectionTests {
         Assert.Same(next, Apply(next, "tool.execution_complete", "{\"toolCallId\":\"x\",\"success\":true}"))
     }
 
-    @Fact
-    public func DurableCompletionReplacesMalformedFailureWithoutAnsweringSibling() {
+    @Theory
+    @InlineData(true)
+    @InlineData(false)
+    public func DurableCompletionReplacesMalformedFailureWithoutAnsweringSibling(malformedFirst bool) {
+        let malformedCall = "{\"toolCallId\":\"x\",\"name\":\"\"}"
+        let readCall = "{\"toolCallId\":\"x\",\"name\":\"read\"}"
+        let calls = if malformedFirst { "$malformedCall,$readCall" } else { "$readCall,$malformedCall" }
         let assistant = SessionEventEnvelope{Type: "assistant.message", Data: JsonElement.Parse("{\"content\":\"\",\"toolRequests\":[" +
-            "{\"toolCallId\":\"x\",\"name\":\"\"},{\"toolCallId\":\"x\",\"name\":\"read\"}]}")}
+            calls + "]}")}
         let failed = SessionEventEnvelope{Type: "tool.execution_complete", Data: JsonElement.Parse(
             "{\"toolCallId\":\"x\",\"success\":false,\"result\":{\"content\":\"durable failure\"}}")}
         let read = SessionEventEnvelope{Type: "tool.execution_complete", Data: JsonElement.Parse(
             "{\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"read output\"}}")}
         let state = ConversationReducer.Replay([]SessionEventEnvelope{assistant, failed, read})
         Assert.Equal(3, state.ChatMessages.Count)
-        Assert.Equal("durable failure", Assert.IsType[TextContent](state.ChatMessages[1].Content).Value)
-        Assert.Equal("read output", Assert.IsType[TextContent](state.ChatMessages[2].Content).Value)
+        let failure = state.ChatMessages[if malformedFirst { 1 } else { 2 }]
+        let output = state.ChatMessages[if malformedFirst { 2 } else { 1 }]
+        Assert.Equal("durable failure", Assert.IsType[TextContent](failure.Content).Value)
+        Assert.Equal("read output", Assert.IsType[TextContent](output.Content).Value)
         Assert.Same(state.ChatMessages, ModelConversation.RepairToolPairs(state.ChatMessages).Messages)
     }
 
     @Fact
-    public func RecordReaderRecoversMissingToolNameWithRawArguments() {
+    public async func LiveIntakeAndReplayRecoverMissingToolNameWithRawArguments() Task {
+        let data = "{\"messageId\":\"m\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"arguments\":{ \"q\": 1e0 }}]}"
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let recorded = await Emit(core, key, "assistant.message", data)
+        Assert.Equal("", recorded.Snapshot().Data.GetProperty("toolRequests")[0].GetProperty("name").GetString())
+
         let wire = JsonElement.Parse("{\"type\":\"assistant.message\",\"id\":\"37cdf192-b100-4280-a59d-1e4f0cacdcdd\"," +
-            "\"timestamp\":\"2026-03-16T00:00:00Z\",\"parentId\":null,\"data\":{\"messageId\":\"m\",\"content\":\"\",\"toolRequests\":[" +
-            "{\"toolCallId\":\"x\",\"arguments\":{ \"q\": 1e0 }}]}}")
+            "\"timestamp\":\"2026-03-16T00:00:00Z\",\"parentId\":null,\"data\":" + data + "}")
         let result = EventEnvelopeReader().ClassifyDurable(wire, 0)
         Assert.True(result.Classification == RecordClassification.Keep, result.Reason)
         let state = ConversationReducer.Replay([]SessionEventEnvelope{result.Envelope!!})
         Assert.Equal("invalid_tool_call", Assert.Single(state.ChatMessages[0].ToolCalls!!).Input.Name)
         Assert.Equal("Tool call failed: the tool name is missing or empty. Retry with a registered tool name. Arguments: { \"q\": 1e0 }",
             Assert.IsType[TextContent](state.ChatMessages[1].Content).Value)
+        Assert.Equal(Bytes(state), Bytes(core.ReadConversation()))
     }
 
     @Fact

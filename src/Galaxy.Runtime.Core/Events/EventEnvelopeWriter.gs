@@ -102,14 +102,15 @@ public class EventEnvelopeWriter {
     }
 
     private func BuildEnvelope(tag string, data JsonElement, id string?, ephemeral bool?, agentId string?) SessionEventEnvelope {
-        ContractValidation.RequireWriterPayload(tag, data, "data")
+        let payload = EventEnvelopeReader.RecoverMissingToolNames(tag, data)
+        ContractValidation.RequireWriterPayload(tag, payload, "data")
         let eventId = id ?? Guid.NewGuid().ToString("D")
         if id != nil && (!Guid.TryParseExact(eventId, "D", out let uuid) || uuid.ToString("D") != eventId ||
                          eventId[14] != '4' || !"89ab".Contains(eventId[19])) {
             throw ArgumentException("Expected a lowercase UUIDv4 event ID.", "id")
         }
         return SessionEventEnvelope{
-            Type: tag, Data: data.Clone(), Ephemeral: if NeverPersist(tag) { true } else { ephemeral }, AgentId: agentId,
+            Type: tag, Data: payload.Clone(), Ephemeral: if NeverPersist(tag) { true } else { ephemeral }, AgentId: agentId,
             Id: eventId, Timestamp: clock.GetUtcNow().UtcDateTime.ToString(TimestampFormat, CultureInfo.InvariantCulture),
             ParentId: latest?.Id
         }

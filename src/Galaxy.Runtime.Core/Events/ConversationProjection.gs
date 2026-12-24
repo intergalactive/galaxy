@@ -28,7 +28,7 @@ internal data class ConversationProjection(
     DurableOpenCanvases ImmutableDictionary[string, JsonElement],
     ToolSearchActivations ImmutableHashSet[string],
     PermissionRecovery ImmutableDictionary[string, JsonElement],
-    PendingToolCalls ImmutableDictionary[string, ImmutableQueue[ToolCall]],
+    PendingToolCalls ImmutableDictionary[string, ImmutableList[ToolCall]],
     CompactionCheckpoints ImmutableDictionary[string, ProjectionCheckpoint],
     PendingClearedToolIds ImmutableHashSet[string],
     BinaryAssets ImmutableDictionary[string, JsonElement],
@@ -47,7 +47,7 @@ internal data class ConversationProjection(
             ImmutableDictionary[string, JsonElement].Empty,
             ImmutableHashSet[string].Empty,
             ImmutableDictionary[string, JsonElement].Empty,
-            ImmutableDictionary[string, ImmutableQueue[ToolCall]].Empty,
+            ImmutableDictionary[string, ImmutableList[ToolCall]].Empty,
             ImmutableDictionary[string, ProjectionCheckpoint].Empty,
             ImmutableHashSet[string].Empty,
             ImmutableDictionary[string, JsonElement].Empty,
@@ -194,8 +194,8 @@ internal class ConversationReducer {
                     hasFailure = hasFailure || call.PrecomputedFailure != nil
                     if call.Caller == nil {
                         let prior = index.GetValueOrDefault(id)
-                        let pending = prior ?? ImmutableQueue[ToolCall].Empty
-                        index = index.SetItem(id, pending.Enqueue(call))
+                        let pending = prior ?? ImmutableList[ToolCall].Empty
+                        index = index.SetItem(id, pending.Add(call))
                     }
                 }
                 if text == "" && calls.Count == 0 && ProjectionField.Text(data, "finishReason") == "content_filter" {
@@ -275,10 +275,15 @@ internal class ConversationReducer {
                     UserRequestedCommands = state.UserRequestedCommands.Remove(id) }
             }
             if state.PendingToolCalls.TryGetValue(id, out let pending) {
+                let success = ProjectionField.Flag(data, "success") == true
+                // The tool phase emits precomputed failures before executable results.
+                let match = pending.FindIndex(call -> (call.PrecomputedFailure == nil) == success)
+                if success && match < 0 { return state }
+                let occurrence = Math.Max(0, match)
                 let result = CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data),
-                    ToolCallId: id, PairedCall: pending.Peek())
+                    ToolCallId: id, PairedCall: pending[occurrence])
                 let history = ModelConversation.RepairToolPairs(state.ChatMessages.Add(result), synthesize: false).Messages
-                let remaining = pending.Dequeue()
+                let remaining = pending.RemoveAt(occurrence)
                 let index = if remaining.IsEmpty { state.PendingToolCalls.Remove(id) } else { state.PendingToolCalls.SetItem(id, remaining) }
                 return state with { ChatMessages = history, PendingToolCalls = index }
             }

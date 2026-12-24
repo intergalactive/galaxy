@@ -14,6 +14,10 @@ internal sealed class SessionTurnCancellation : IDisposable {
     private var runStarted TaskCompletionSource? = nil
     private var disposed bool
 
+    internal prop HasActiveRun bool {
+        get { lock gate { return active != nil } }
+    }
+
     internal func BeginSetup() CancellationToken {
         lock gate {
             ObjectDisposedException.ThrowIf(disposed, this)

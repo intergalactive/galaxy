@@ -75,7 +75,7 @@ public class EventEnvelopeWriter {
     internal func LiveParent() string? -> latest?.Id
 
     internal func CanParent(envelope SessionEventEnvelope) bool ->
-        envelope.Ephemeral != true && !SessionEventPersistence.IsInternal(envelope.Type)
+        envelope.Ephemeral != true && Externalizer.IsCatalogPublic(envelope.Type)
 
     public func CreateEvent(builder SessionEventBuilder) SessionEvent -> CreateEvent(builder, nil, nil)
 

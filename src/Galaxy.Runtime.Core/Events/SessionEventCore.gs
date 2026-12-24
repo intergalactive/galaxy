@@ -13,7 +13,7 @@ import System.Threading.Tasks
 
 internal class SessionEventCore : IDisposable {
     private data class Prepared(Input EventEmission, Envelope SessionEventEnvelope, Controls UserMessageControls?)
-    private data class InlineSkillBody(Ordinal int64, Content string)
+    private data class InlineSkillBody(Ordinal int64, Content string, OriginalLength int32)
     shared {
         private let noPaths JsonElement = JsonElement.Parse("[]")
     }
@@ -262,11 +262,6 @@ internal class SessionEventCore : IDisposable {
     }
 
     private func Project(state ConversationProjection, prepared Prepared) ConversationProjection {
-        let envelope = prepared.Envelope
-        if envelope.Type == Externalizer.SkillRef && envelope.Ephemeral != true {
-            try { let _ = Externalizer.RequireSkillBody(envelope, id -> FindSkillBody(id, ordinal + 1L)) }
-            catch (error StructuredRequestException) { Report(error) }
-        }
         try { return ConversationReducer.Apply(state, prepared.Envelope, rejectRenderedAttachments: true) }
         catch (error JsonException) { throw EventEmissionException("Cannot project event data.", error) }
         catch (error InvalidOperationException) { throw EventEmissionException("Cannot project event data.", error) }
@@ -275,12 +270,28 @@ internal class SessionEventCore : IDisposable {
     private func Record(prepared Prepared, ticket PublicationTicket, projected ConversationProjection) RecordedSessionEvent {
         let input = prepared.Input
         let envelope = prepared.Envelope
+        let nextOrdinal = ordinal + 1L
+        if envelope.Type == Externalizer.SkillRef {
+            if let id = EventEmissionFields.Text(envelope.Data, "contentId") {
+                if let body = FindInlineSkillBody(id, nextOrdinal) {
+                    let length = Externalizer.SkillContentLength(envelope.Data)
+                    // Repair only a length that matched before redaction; never repair bad references on reads.
+                    if length == body.OriginalLength && body.Content.Length != body.OriginalLength {
+                        envelope.Data = Externalizer.WithSkillContentLength(envelope.Data, body.Content.Length)
+                    }
+                }
+            }
+            if envelope.Ephemeral != true {
+                try { let _ = Externalizer.RequireSkillBody(envelope, id -> FindSkillBody(id, nextOrdinal)) }
+                catch (error StructuredRequestException) { Report(error) }
+            }
+        }
         if envelope.AgentId == nil && input.Type == "user.message" {
             let messageId = EventEmissionFields.Text(input.Data, "messageId")
             if !String.IsNullOrEmpty(messageId) { completion.Accept(messageId) }
         }
         envelopes.AdmitLive(envelope)
-        let record = RecordedSessionEvent(key, ordinal + 1L, envelope, ticket, prepared.Controls)
+        let record = RecordedSessionEvent(key, nextOrdinal, envelope, ticket, prepared.Controls)
         lock stateLock {
             if record.Ephemeral {
                 if ephemeralEvents.Count == EventCoreLimits.BroadcastCapacity {
@@ -297,7 +308,8 @@ internal class SessionEventCore : IDisposable {
                     let id = EventEmissionFields.Text(envelope.Data, "contentId")
                     let body = EventEmissionFields.Text(envelope.Data, "content")
                     if id != nil && body != nil {
-                        let _ = skillBodies.TryAdd(id, InlineSkillBody(record.Ordinal, body))
+                        let originalLength = EventEmissionFields.Text(input.Data, "content")?.Length ?? body.Length
+                        let _ = skillBodies.TryAdd(id, InlineSkillBody(record.Ordinal, body, originalLength))
                     }
                 }
                 conversation = projected
@@ -489,9 +501,11 @@ internal class SessionEventCore : IDisposable {
         return events.ToArray()
     }
 
-    private func FindSkillBody(id string, before int64) string? {
+    private func FindSkillBody(id string, before int64) string? -> FindInlineSkillBody(id, before)?.Content
+
+    private func FindInlineSkillBody(id string, before int64) InlineSkillBody? {
         lock stateLock {
-            return if skillBodies.TryGetValue(id, out let body) && body.Ordinal < before { body.Content } else { nil }
+            return if skillBodies.TryGetValue(id, out let body) && body.Ordinal < before { body } else { nil }
         }
     }
 

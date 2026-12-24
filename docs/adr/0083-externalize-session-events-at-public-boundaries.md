@@ -15,7 +15,8 @@ but archive and in-process readers still need the original durable form.
   event-log pages. In-process subscriptions and persistence keep the recorded
   representation. Archives bypass public projection and keep durable receipts.
 - Deliver only event types listed as public in the generated visibility
-  registry, even when their schema leaves have not landed. Treat the bridge
+  registry, even when their schema leaves have not landed. Unlisted durable
+  records remain stored without becoming public parents. Treat the bridge
   handshakes and unrecognized `model.` events as scratch: they are ephemeral, never become
   durable parents, and never reach public or archive readers. Named public
   model diagnostics keep their existing visibility.
@@ -30,7 +31,8 @@ but archive and in-process readers still need the original durable form.
   `data.eventId`, and `data.contentId`. Only event-log pages remove
   `shell_exit` blocks and omit empty `result.contents`. Keep retained JSON
   values as raw tokens so old records with lone-surrogate escapes remain
-  readable.
+  readable. If redaction changes a body before it is stored, record valid
+  references with the stored body's length.
 - Declare the two run receipts in the schema's internal event payload map.
   The existing pipeline validates their required fields and closed
   discriminants without adding public SDK union cases or modifying the

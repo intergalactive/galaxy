@@ -1,6 +1,7 @@
 package Galaxy.Base.Tests.Protocol
 
 import Galaxy.Base.Concurrency
+import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
 import Galaxy.Base.Time
 import Galaxy.Contracts
@@ -45,6 +46,21 @@ public class ExternalizerTests {
         Assert.Null(externalizer.Live(input))
         Assert.Null(externalizer.History(input))
         Assert.Null(externalizer.Page(input))
+    }
+
+    @Fact
+    public async func UnlistedDurableEventDoesNotBecomeAPublicParent() Task {
+        let clock = ManualTimeProvider()
+        let key = RegistryKey.Issue("skill-parent")
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let message = JsonElement.Parse("{\"content\":\"message\"}")
+        let first = await core.EmitAsync(key.Id, "user.message", message, nil, nil, CancellationToken.None)
+        let unlisted = await core.EmitAsync(key.Id, "extension.unlisted", JsonElement.Parse("{}"), nil, nil, CancellationToken.None)
+        let next = await core.EmitAsync(key.Id, "user.message", message, nil, nil, CancellationToken.None)
+        Assert.Equal[string]([]string{first.Id, unlisted.Id, next.Id}, core.Read(nil, 10).Select(event -> event.Id))
+        let history = core.ReadPublicHistory()
+        Assert.Equal[string]([]string{first.Id, next.Id}, history.Select(event -> event.Id))
+        Assert.Equal(first.Id, history[1].ParentId)
     }
 
     @Fact
@@ -96,9 +112,12 @@ public class ExternalizerTests {
         Assert.Equal("[$retained]", result.GetProperty("contents").GetRawText())
     }
 
-    @Fact
-    public func SkillRefsAreExpandedOrFailWithoutLeakingTheRef() {
-        let input = Envelope("skill.invoked_ref", "{\"name\":\"sample\",\"contentId\":\"ref\",\"contentLength\":2}")
+    @Theory
+    @InlineData("2")
+    @InlineData("2.0")
+    @InlineData("2e0")
+    public func SkillRefsAreExpandedOrFailWithoutLeakingTheRef(length string) {
+        let input = Envelope("skill.invoked_ref", "{\"name\":\"sample\",\"contentId\":\"ref\",\"contentLength\":$length}")
         let projected = externalizer.Page(input, id -> if id == "ref" { "😀" } else { nil })!!
         Assert.Equal("skill.invoked", projected.Type)
         Assert.Equal(input.Id, projected.Id)
@@ -107,6 +126,54 @@ public class ExternalizerTests {
         Assert.False(projected.Data.TryGetProperty("contentId", out _))
         Assert.False(projected.Data.TryGetProperty("contentLength", out _))
         Assert.Equal("skill.invoked_ref", externalizer.Archive(input)!!.Type)
+    }
+
+    @Theory
+    @InlineData("2.0000000000000000000000000000001")
+    @InlineData("2147483648")
+    @InlineData("\"2\"")
+    public func InvalidSkillContentLengthIsNotAccepted(length string) {
+        let input = Envelope("skill.invoked_ref", "{\"contentId\":\"ref\",\"contentLength\":$length}")
+        let failure = Assert.Throws[StructuredRequestException](() -> { let _ = externalizer.History(input, _ -> "😀") })
+        AssertUnavailableError(failure.Error, input.Id)
+    }
+
+    @Fact
+    public async func ReferencesUseTheStoredRedactedBodyLengthWithoutRepairingMismatches() Task {
+        let clock = ManualTimeProvider()
+        let filter = RedactionFilter(clock)
+        let key = RegistryKey.Issue("redacted-skill")
+        let timeout = TimeSpan.FromSeconds(10)
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true, redaction: filter)
+        await using let tasks = OwnedTaskScope(clock)
+        let liveReference = TaskCompletionSource[SessionEventEnvelope](TaskCreationOptions.RunContinuationsAsynchronously)
+        let worker = core.StartDetachedHostDelivery(tasks, (record, _) -> {
+            if record.Ordinal == 2L { let _ = liveReference.TrySetResult(record.Envelope) }
+            return Task.CompletedTask
+        })
+        let secret = "skill-test-secret"
+        try {
+            using let registration = filter.Register(secret)
+            let inline = await core.EmitAsync(key.Id, "skill.invoked", JsonElement.Parse("{\"contentId\":\"ref\",\"content\":\"$secret\"}"),
+                nil, nil, CancellationToken.None)
+            registration.Dispose()
+            let reference = await core.EmitAsync(key.Id, "skill.invoked_ref",
+                JsonElement.Parse("{\"contentId\":\"ref\",\"contentLength\":${secret.Length}e0}"), nil, nil, CancellationToken.None)
+            Assert.Equal("******", inline.Snapshot().Data.GetProperty("content").GetString())
+            Assert.Equal(6, reference.Snapshot().Data.GetProperty("contentLength").GetInt32())
+            let live = await liveReference.Task.WaitAsync(timeout)
+            Assert.Equal(reference.Id, live.Id)
+            Assert.Equal("******", live.Data.GetProperty("content").GetString())
+            Assert.Equal("******", core.ReadPublicHistory()[1].Data.GetProperty("content").GetString())
+            let bad = await core.EmitAsync(key.Id, "skill.invoked_ref",
+                JsonElement.Parse("{\"contentId\":\"ref\",\"contentLength\":7}"), nil, nil, CancellationToken.None)
+            Assert.Equal(7, bad.Snapshot().Data.GetProperty("contentLength").GetInt32())
+            let failure = Assert.Throws[StructuredRequestException](() -> { let _ = core.ReadPublicHistory() })
+            AssertUnavailableError(failure.Error, bad.Id)
+        } finally {
+            core.Dispose()
+            await worker.Completion.WaitAsync(timeout)
+        }
     }
 
     @Theory
@@ -193,7 +260,7 @@ public class ExternalizerTests {
     @InlineData("session.subagent_bridge_close")
     public func ScratchEventsNeverLeaveTheCoreOrBecomeParents(tag string) {
         let writer = EventEnvelopeWriter(TimeProvider.System)
-        let root = writer.Create("test.root", JsonElement.Parse("{}"))
+        let root = writer.Create("user.message", JsonElement.Parse("{\"content\":\"root\"}"))
         let scratch = writer.Create(tag, JsonElement.Parse("{}"))
         Assert.True(scratch.Ephemeral == true)
         Assert.Null(writer.PrepareForPersistence(scratch))
@@ -216,7 +283,7 @@ public class ExternalizerTests {
     @InlineData("session.run_ended", "{\"originatingMessageId\":\"a\",\"outcome\":\"interrupted\"}", "{\"originatingMessageId\":\"a\",\"outcome\":\"unknown\"}")
     public func RunReceiptsAreValidatedWithoutAddingPublicUnionCases(tag string, valid string, invalid string) {
         let writer = EventEnvelopeWriter(TimeProvider.System)
-        let root = writer.Create("test.root", JsonElement.Parse("{}"))
+        let root = writer.Create("user.message", JsonElement.Parse("{\"content\":\"root\"}"))
         let receipt = writer.Create(tag, JsonElement.Parse(valid))
         Assert.False(receipt.Ephemeral == true)
         Assert.NotNull(writer.PrepareForPersistence(receipt))

@@ -482,6 +482,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
             closing = Routes.SnapshotScopes(includeConstructing: true)
             connections = Connections.Snapshot()
         }
+        Fetch.Dispose()
         rejectionClose.SetResult(Requests.Stop())
         directConnection?.Dispose()
         Process.CloseEngine(this, connections, drainHostEvents: flushHostEvents)

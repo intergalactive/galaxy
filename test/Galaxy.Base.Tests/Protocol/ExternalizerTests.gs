@@ -97,16 +97,15 @@ public class ExternalizerTests {
     public func PageProjectionPreservesEscapedLoneSurrogatesInRetainedValues(retained string) {
         let content = "\"\\uDC00\""
         let input = Envelope("tool.execution_complete",
-            "{\"result\":{\"content\":$content,\"contents\":[{\"type\":\"shell_exit\"},$retained]}}")
+            "{\"root\\ud800\":1,\"result\":{\"detail\\uDC00\":2,\"content\":$content,\"contents\":[{\"type\":\"shell_exit\"},$retained]}}")
         Assert.Equal(input.Data.GetRawText(), externalizer.History(input)!!.Data.GetRawText())
-        let result = externalizer.Page(input)!!.Data.GetProperty("result")
-        Assert.Equal(content, result.GetProperty("content").GetRawText())
-        Assert.Equal("[$retained]", result.GetProperty("contents").GetRawText())
+        Assert.Equal("{\"root\\ud800\":1,\"result\":{\"detail\\uDC00\":2,\"content\":$content,\"contents\":[$retained]}}",
+            externalizer.Page(input)!!.Data.GetRawText())
     }
 
     @Fact
     public func SkillRefsAreExpandedOrFailWithoutLeakingTheRef() {
-        let input = Envelope("skill.invoked_ref", "{\"name\":\"sample\",\"contentId\":\"ref\",\"contentLength\":4}")
+        let input = Envelope("skill.invoked_ref", "{\"name\":\"sample\",\"contentId\":\"ref\",\"contentLength\":4,\"extra\\ud800\":true}")
         let faults = List[Exception]()
         Assert.Null(externalizer.Live(input, faults.Add))
         Assert.IsType[EventExternalizationException](Assert.Single(faults))
@@ -118,6 +117,7 @@ public class ExternalizerTests {
         Assert.Equal(input.Id, projected.Id)
         Assert.Equal("body", projected.Data.GetProperty("content").GetString())
         Assert.Equal("sample", projected.Data.GetProperty("name").GetString())
+        Assert.Contains("\"extra\\ud800\":true", projected.Data.GetRawText())
         Assert.False(projected.Data.TryGetProperty("contentId", out _))
         Assert.False(projected.Data.TryGetProperty("contentLength", out _))
         Assert.Equal("skill.invoked_ref", externalizer.Archive(input)!!.Type)
@@ -144,9 +144,12 @@ public class ExternalizerTests {
     @Fact
     public func MissingAssetKeepsInlineFallbackAndOnlyMarksMissingBytes() {
         let input = Envelope("tool.execution_complete",
-            "{\"result\":{\"binaryResultsForLlm\":[{\"assetId\":\"missing\",\"data\":\"YQ==\",\"byteLength\":1},{\"assetId\":\"missing\"}]}}")
-        let results = externalizer.History(input, Dictionary[string, JsonElement]())!!.Data
-            .GetProperty("result").GetProperty("binaryResultsForLlm")
+            "{\"root\\ud800\":1,\"result\":{\"binaryResultsForLlm\":[{\"assetId\":\"missing\",\"data\":\"YQ==\"," +
+            "\"byteLength\":1,\"assetId\\uDFFF\":true},{\"assetId\":\"missing\"}]}}")
+        let projected = externalizer.History(input, Dictionary[string, JsonElement]())!!.Data
+        let results = projected.GetProperty("result").GetProperty("binaryResultsForLlm")
+        Assert.Contains("\"root\\ud800\":1", projected.GetRawText())
+        Assert.Contains("\"assetId\\uDFFF\":true", results[0].GetRawText())
         Assert.Equal("YQ==", results[0].GetProperty("data").GetString())
         Assert.False(results[0].TryGetProperty("assetId", out _))
         Assert.False(results[0].TryGetProperty("omittedReason", out _))

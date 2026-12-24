@@ -46,6 +46,24 @@ public class SessionEventDeliveryTests {
     }
 
     @Fact
+    public async func LiveDeliveryPreservesPublicOpaqueNamesAndStripsPrivateOnes() Task {
+        await using let engine = Open()
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        using let connection = engine.OpenConnection()
+        let frames = Capture(connection)
+        using let _ = connection.AttachSession(session)
+        using let lease = engine.Process.Redaction.Register("fixture-secret")
+        let _ = await Emit(session, "fixture.opaque", "{\"public\\udC00\":\"fixture-secret\"," +
+            "\"\\u005f_galaxy\\uDFFF\":1,\"__galaxyInternal\":2,\"nested\":{\"__galaxyCaller\":3}}")
+        let _ = await Emit(session, "fixture.done")
+
+        let delivered = await NextEvent(frames)
+        Assert.Equal("fixture.opaque", delivered.GetProperty("type").GetString())
+        Assert.Equal("{\"public\\udC00\":\"******\",\"nested\":{\"__galaxyCaller\":3}}",
+            delivered.GetProperty("data").GetRawText())
+    }
+
+    @Fact
     public async func InitialFanoutReleasesRoutingGateAfterThirtyTwoHandoffs() Task {
         await using let engine = Open()
         await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)

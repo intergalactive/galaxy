@@ -48,3 +48,10 @@ transport, asset lookup, skill-body lookup, and archive transport will call
 these seams as they land. The failure behavior for non-paged reads and the
 scope of private namespaces are tracked in
 [#302](https://github.com/intergalactive/galaxy/issues/302).
+
+## 2026-12-24 Update: Opaque property names
+
+Test the top-level `__galaxy` prefix on decoded UTF-16 code units, even if a
+later unit is a lone surrogate. Projection copies the original JSON spelling
+of retained names as well as retained values. This also applies when inlining
+assets, expanding skill references, or filtering shell exits.

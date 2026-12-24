@@ -136,7 +136,7 @@ internal shared class StartupComparison {
         if rid == "linux-x64" || rid == "linux-arm64" || rid == "linux-musl-x64" || rid == "linux-musl-arm64" {
             return "linux"
         }
-        if rid == "osx-x64" || rid == "osx-arm64" { return "macos" }
+        if rid == "osx-arm64" { return "macos" }
         if rid == "win-x64" || rid == "win-arm64" { return "windows" }
         throw InvalidDataException("Unsupported startup benchmark RID '$rid'.")
     }

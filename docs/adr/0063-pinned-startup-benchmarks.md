@@ -49,3 +49,10 @@ first successful run can supply the missing pinned baselines without
 enforcing an invented threshold. Additional architectures and musl have
 advisory coverage. See the [benchmark runbook](../../bench/README.md) for
 artifact capture and re-recording.
+
+## Update (2026-12-24)
+
+With the retirement of Intel Mac support in
+[ADR-0003](0003-build-identity-and-ci-matrix.md#update-2026-12-24), pinned
+nightly benchmark enforcement covers Linux and Windows x64 only. Apple
+Silicon retains hosted advisory coverage.

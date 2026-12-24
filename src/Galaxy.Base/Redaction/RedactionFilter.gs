@@ -107,6 +107,16 @@ public class RedactionFilter {
         }
     }
 
+    internal func RemoveStoredValues(owner object, service string, account string) {
+        lock gate {
+            if !rotations.Remove(RotationKey(owner, service, account), out let rotation) { return }
+            for entry in rotation {
+                for lease in entry.Leases { let _ = entries.Remove(lease) }
+            }
+            InvalidateRotation()
+        }
+    }
+
     public func RegisterProviderKey(provider string, value string, expiry DateTimeOffset? = nil) IDisposable {
         ArgumentException.ThrowIfNullOrEmpty(provider)
         return Add(RotationKey(nil, provider, nil), value, expiry)

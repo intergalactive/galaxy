@@ -213,7 +213,7 @@ internal class UnixTree : IDisposable {
     internal func Signal(signal int32) {
         if let tracker = mac {
             if !macRootReaped {
-                let _ = UnixSpawnNative.Kill(-RootPid, signal)
+                let _ = SignalChildGroup(RootPid, signal)
                 tracker.SignalMembers(pid -> { let _ = UnixSpawnNative.Kill(pid, signal) })
             }
             return
@@ -258,6 +258,36 @@ internal class UnixTree : IDisposable {
     }
 
     shared {
+        internal func CanSignalChildGroup(pid int32, childGroup int32, callerGroup int32) bool ->
+            pid > 1 && childGroup == pid && callerGroup > 0 && childGroup != callerGroup
+
+        internal func SignalChildGroup(pid int32, signal int32) bool {
+            if pid <= 1 { return false }
+            // Darwin getpgid can miss a zombie. The existing proc_pidinfo
+            // query includes exited roots that have not yet been reaped.
+            let darwin = OperatingSystem.IsMacOS()
+            let macRoot = if darwin { ReadMacIdentity(pid).Identity } else { nil }
+            let childGroup = if darwin { macRoot?.Group ?? -1 }
+                             else { UnixSpawnNative.GetProcessGroup(pid) }
+            if !CanSignalChildGroup(pid, childGroup, UnixSpawnNative.GetProcessGroup(0)) { return false }
+            if UnixSpawnNative.Kill(-childGroup, signal) == 0 { return true }
+            let error = Marshal.GetLastPInvokeError()
+            // Darwin's POSIX kill reports EPERM for zombie-only groups.
+            return error == 3 || (error == 1 && macRoot?.Live == false &&
+                ConfirmMacGroupExited(childGroup, MacPids(childGroup, true), ReadMacIdentity))
+        }
+
+        internal func ConfirmMacGroupExited(group int32, members MacPidListing, read Func[int32, MacIdentityRead]) bool {
+            if !members.Succeeded { return false }
+            for pid in members.Pids {
+                let observed = read(pid)
+                if !observed.Gone && (observed.Identity?.Live != false || observed.Identity?.Group != group) {
+                    return false
+                }
+            }
+            return true
+        }
+
         internal func ReadTrackedLinuxParent(pid int32, tracked IReadOnlyDictionary[int32, UnixMember],
                                              read Func[int32, UnixIdentity?]) UnixIdentity? {
             if tracked.TryGetValue(pid, out let member) {
@@ -289,7 +319,7 @@ internal class UnixTree : IDisposable {
                     throw Win32Exception(Marshal.GetLastPInvokeError(), "Could not enable child subreaping.")
                 }
             }
-            return UnixTree(Spawn(argv, env, cwd, input, output, error))
+            return UnixTree(SpawnGroup(argv, env, cwd, input, output, error))
         }
 
         internal func VerifyProcNamespace(nativePid int32, procSelf string?, status string?) {
@@ -318,8 +348,8 @@ internal class UnixTree : IDisposable {
             }
         }
 
-        private func Spawn(argv List[string], env List[string], cwd string,
-                           input int32, output int32, error int32) int32 {
+        internal func SpawnGroup(argv List[string], env List[string], cwd string,
+                                 input int32, output int32, error int32, image ExecutableImage? = nil) int32 {
             let allocations = List[nint]()
             let attrs = Marshal.AllocHGlobal(512)
             let actions = Marshal.AllocHGlobal(512)
@@ -342,7 +372,10 @@ internal class UnixTree : IDisposable {
                 }
                 let argvPtr = Vector(argv, allocations)
                 let envPtr = Vector(env, allocations)
-                Check(UnixSpawnNative.Spawn(out let pid, Marshal.ReadIntPtr(argvPtr), actions, attrs, argvPtr, envPtr))
+                let file = if image == nil { Marshal.ReadIntPtr(argvPtr) } else { Utf8(image.SpawnPath, allocations) }
+                image?.VerifyUnchanged()
+                Check(UnixSpawnNative.Spawn(out let pid, file, actions, attrs, argvPtr, envPtr))
+                if pid <= 1 { throw IOException("The containment child did not report a valid PID.") }
                 return pid
             } finally {
                 if actionsReady {

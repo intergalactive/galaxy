@@ -376,7 +376,7 @@ internal class ContainmentSupervisor : ContainmentBackend {
             return reply
         }
 
-        private func Encode(driver ContainmentLaunch) string {
+        internal func Encode(driver ContainmentLaunch) string {
             let fields = List[string]{driver.FileName, driver.WorkingDirectory,
                                      driver.Arguments.Count.ToString(CultureInfo.InvariantCulture)}
             fields.AddRange(driver.Arguments)
@@ -561,13 +561,20 @@ internal class SupervisorHost : IDisposable {
     }
 
     shared {
-        internal func Start(launch ContainmentLaunch) SupervisorHost {
+        internal func Start(launch ContainmentLaunch, initializeStdio bool = false) SupervisorHost {
             using let image = launch.OpenVerifiedImage()
             if OperatingSystem.IsWindows() {
                 return SupervisorHost(nil, WindowsContainment.StartHost(launch, image))
             }
             let start = ProcessStartInfo(image?.SpawnPath ?? launch.FileName)
             start.WorkingDirectory = launch.WorkingDirectory
+            // A native embedder may have closed standard descriptors. In
+            // particular, CoreCLR cannot start its owner with stdin closed.
+            if initializeStdio {
+                start.RedirectStandardInput = true
+                start.RedirectStandardOutput = true
+                start.RedirectStandardError = true
+            }
             let environment = start.Environment
             environment.Clear()
             for entry in launch.EnvironmentForSpawn() {

@@ -25,9 +25,18 @@ async func Main(args []string) Task[int32] {
             }
             if mode is "orphan" or "hang" {
                 let start = ProcessStartInfo(Environment.ProcessPath!!)
-                start.ArgumentList.Add("probe-descendant")
-                using let descendant = Process.Start(start) ?? throw InvalidOperationException()
-                File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "probe-pid"), descendant.Id.ToString())
+                start.ArgumentList.Add(if OperatingSystem.IsWindows() { "child" } else { "detached-child" })
+                start.RedirectStandardOutput = true
+                try {
+                    using let descendant = Process.Start(start) ?? throw InvalidOperationException()
+                    using let childDeadline = CancellationTokenSource(TimeSpan.FromSeconds(4))
+                    let pid = await descendant.StandardOutput.ReadLineAsync(childDeadline.Token)
+                    File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "probe-pid"), pid ?? "missing")
+                } catch (error System.ComponentModel.Win32Exception) when OperatingSystem.IsMacOS() &&
+                    (error.NativeErrorCode == 1 || error.NativeErrorCode == 13) {
+                    File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "probe-fork-denied"), "")
+                }
+                File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "probe-root-pid"), Environment.ProcessId.ToString())
                 if mode == "hang" { await Task.Delay(TimeSpan.FromSeconds(35)) }
             }
             let version = if mode == "" { "0.0.0-mismatched-fixture" } else { BuildIdentity.Version }
@@ -40,22 +49,29 @@ async func Main(args []string) Task[int32] {
     if args.Length == 0 {
         return 2
     }
-    if args[0] == "probe-descendant" {
-        await Task.Delay(TimeSpan.FromSeconds(35))
-        return 0
-    }
-    if args[0] == "probe-closed-stdio" && OperatingSystem.IsLinux() {
-        let descriptor = int32.Parse(args[1])
+    if args[0] == "probe-host-setting" && OperatingSystem.IsLinux() {
         let helper = args[2]
         let launch = ContainmentLaunch(helper,
             []string{ProcessContainment.SupervisorArgument, ProcessContainment.SupervisorVersionArgument},
             environment: []KeyValuePair[string, string?]{
                 KeyValuePair[string, string?]("DOTNET_ROOT", Path.GetDirectoryName(Environment.ProcessPath!!))
             })
-        if UnixSpawnNative.Close(descriptor) != 0 { return 3 }
+        let ignoreChild = args[1] == "ignore-sigchld"
+        let descriptor = if ignoreChild { -1 } else { int32.Parse(args[1]) }
+        if ignoreChild {
+            // Initialize the managed child watcher before changing disposition,
+            // so the owner exec inherits the host's SIG_IGN.
+            using let child = Process.Start("/bin/true") ?? throw InvalidOperationException()
+            await child.WaitForExitAsync()
+            if FixtureNative.LinuxSignal(17, 1) == -1 { return 3 }
+        } else if UnixSpawnNative.Close(descriptor) != 0 { return 3 }
         using let image = ExecutableImage.Open(helper)
         if image.SpawnPath == "/proc/self/fd/$descriptor" { return 4 }
-        let reply = ContainmentProbe.Run(launch, image)
+        let ownerPath = Path.Combine(AppContext.BaseDirectory, "galaxy-runtime")
+        using let ownerImage = ExecutableImage.Open(ownerPath)
+        let owner = ContainmentLaunch(ownerPath, environment: launch.EnvironmentForSpawn())
+        owner.BindImage(ownerImage.Identity)
+        let reply = ContainmentProbe.Run(launch, owner, image.Identity)
         return if reply == "${ProcessContainment.SupervisorArgument} ${BuildIdentity.Version}\n" { 0 } else { 5 }
     }
     if args[0] == "normal" {
@@ -279,6 +295,8 @@ internal shared class FixtureNative {
 
     @DllImport("libc", EntryPoint: "setsid")
     internal func LinuxSetSid() int32;
+    @DllImport("libc", EntryPoint: "signal")
+    internal func LinuxSignal(number int32, disposition nint) nint;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "setsid")
     internal func MacSetSid() int32;
     @DllImport("libc", EntryPoint: "mkfifo", SetLastError: true)

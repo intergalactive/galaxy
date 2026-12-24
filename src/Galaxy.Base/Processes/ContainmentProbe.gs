@@ -3,81 +3,166 @@ package Galaxy.Base.Processes
 import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Generic
-import System.Diagnostics
+import System.ComponentModel
+import System.Globalization
 import System.IO
 import System.IO.Pipes
 import System.Runtime.InteropServices
 import System.Text
 import System.Threading
-
-internal enum UnixProbeRootState {
-    Unconfirmed,
-    Running,
-    Exited,
-    Lost
-}
+import System.Threading.Tasks
 
 internal shared class ContainmentProbe {
-    internal func Run(launch ContainmentLaunch, image ExecutableImage) string? {
-        let timer = Stopwatch.StartNew()
-        let timeout = TimeSpan.FromSeconds(10)
+    internal const OwnerArgument string = "--galaxy-containment-probe-owner"
+    private const SocketPrefix string = "gx-cp-"
+    private const DarwinProfile string = "(version 1) (allow default) (deny process-fork)"
+
+    // Called only on the dedicated synchronous host-start worker.
+    internal func Run(launch ContainmentLaunch, owner ContainmentLaunch, identity ExecutableIdentity) string? {
+        try {
+            return RequestAsync(launch, owner, identity).GetAwaiter().GetResult()
+        } catch (OperationCanceledException) {
+            return nil
+        } catch (FormatException) {
+            return nil
+        }
+    }
+
+    private async func RequestAsync(launch ContainmentLaunch, owner ContainmentLaunch, identity ExecutableIdentity) Task[string?] {
+        let name = SocketPrefix + Guid.NewGuid().ToString("N").Substring(0, 24)
+        let endpoint = if OperatingSystem.IsWindows() { name } else { Path.Combine(Path.GetFullPath(Path.GetTempPath()), name) }
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(18))
+        using let pipe = NamedPipeServerStream(endpoint, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+                                              PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly)
+        // No probe ends exist in this process, and the launcher inherits no probe handles.
+        using let host = SupervisorHost.Start(owner.WithArguments([]string{OwnerArgument, endpoint}), initializeStdio: true)
+        let token = deadline.Token
+        await pipe.WaitForConnectionAsync(token).ConfigureAwait(false)
+        using let reader = StreamReader(pipe, Encoding.UTF8, false, 4096, true)
+        let stamp = EncodeIdentity(identity)
+        let request = Encoding.UTF8.GetBytes("$stamp\n${ContainmentSupervisor.Encode(launch)}\n")
+        await pipe.WriteAsync(request.AsMemory(), token).ConfigureAwait(false)
+        let reply = await reader.ReadLineAsync(token).ConfigureAwait(false)
+        return if string.IsNullOrEmpty(reply) { nil } else { Encoding.UTF8.GetString(Convert.FromBase64String(reply)) }
+    }
+
+    internal async func RunOwnerAsync(endpoint string) Task[int32] {
+        let name = if !OperatingSystem.IsWindows() && Path.IsPathFullyQualified(endpoint) { Path.GetFileName(endpoint) } else { endpoint }
+        if name.Length != 30 || !name.StartsWith(SocketPrefix, StringComparison.Ordinal) { return 1 }
+        for digit in name.AsSpan(SocketPrefix.Length) {
+            if !char.IsAsciiHexDigit(digit) { return 1 }
+        }
+        using let handshake = CancellationTokenSource(TimeSpan.FromSeconds(5))
+        using let pipe = NamedPipeClientStream(".", endpoint, PipeDirection.InOut,
+                                              PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly)
+        try {
+            return await ExchangeAsync(pipe, handshake.Token).ConfigureAwait(false)
+        } catch (Exception) {
+            return 1
+        }
+    }
+
+    private async func ExchangeAsync(pipe NamedPipeClientStream, token CancellationToken) Task[int32] {
+        await pipe.ConnectAsync(token).ConfigureAwait(false)
+        using let reader = StreamReader(pipe, Encoding.UTF8, false, 4096, true)
+        let stamp = await reader.ReadLineAsync(token).ConfigureAwait(false)
+        let request = await reader.ReadLineAsync(token).ConfigureAwait(false)
+        if stamp == nil || request == nil { return 1 }
+        let launch = ContainmentSupervisor.Decode(request).WithArguments(
+            []string{ProcessContainment.SupervisorArgument, ProcessContainment.SupervisorVersionArgument})
+        using let image = ExecutableImage.OpenVerified(launch.FileName, DecodeIdentity(stamp))
+        let reply = await RunChildAsync(launch, image).ConfigureAwait(false)
+        // The child has been cleaned up before the caller can see a reply.
+        using let publish = CancellationTokenSource(TimeSpan.FromSeconds(1))
+        let encoded = if reply == nil { "" } else { Convert.ToBase64String(Encoding.UTF8.GetBytes(reply)) }
+        let response = Encoding.UTF8.GetBytes("$encoded\n")
+        await pipe.WriteAsync(response.AsMemory(), publish.Token).ConfigureAwait(false)
+        return if reply == nil { 1 } else { 0 }
+    }
+
+    private async func RunChildAsync(launch ContainmentLaunch, image ExecutableImage) Task[string?] {
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(8))
         let inheritance = if OperatingSystem.IsWindows() { HandleInheritability.Inheritable } else { HandleInheritability.None }
         using let input = AnonymousPipeServerStream(PipeDirection.Out, inheritance)
         using let output = AnonymousPipeServerStream(PipeDirection.In, inheritance)
         using let error = AnonymousPipeServerStream(PipeDirection.In, inheritance)
-        return if OperatingSystem.IsWindows() { RunWindows(launch, image, input, output, error, timer, timeout) }
-               else { RunUnix(launch, image, input, output, error, timer, timeout) }
+        let run = if OperatingSystem.IsWindows() { RunWindowsAsync(launch, image, input, output, error, deadline.Token) }
+                  else { RunUnixAsync(launch, image, input, output, error, deadline.Token) }
+        return await run.ConfigureAwait(false)
     }
 
-    private func RunWindows(launch ContainmentLaunch, image ExecutableImage, input AnonymousPipeServerStream,
-                            output AnonymousPipeServerStream, error AnonymousPipeServerStream,
-                            timer Stopwatch, timeout TimeSpan) string? {
+    private async func RunWindowsAsync(launch ContainmentLaunch, image ExecutableImage, input AnonymousPipeServerStream,
+                                       output AnonymousPipeServerStream, error AnonymousPipeServerStream, token CancellationToken) Task[string?] {
         using let job = WindowsContainment.CreateOwnedJob()
         using let process = WindowsContainment.StartProbe(launch, image, job,
             input.ClientSafePipeHandle, output.ClientSafePipeHandle, error.ClientSafePipeHandle)
-        CloseChildEnds(input, output, error)
         try {
-            let remaining = Math.Max(0.0, (timeout - timer.Elapsed).TotalMilliseconds)
-            if WindowsNative.WaitForSingleObject(process, uint32(remaining)) != 0 ||
-                WindowsContainment.TryExitCode(process) != 0 { return nil }
-            return ReadReply(output)
+            CloseChildEnds(input, output, error)
+            return await ReadOnExitAsync(() -> WindowsContainment.TryExitCode(process), output, token).ConfigureAwait(false)
         } finally {
-            // The job owns descendants independently of the probe root.
-            let _ = WindowsNative.TerminateJob(job, 1)
+            let result = await WindowsContainment.DrainOwnedJobAsync(job).ConfigureAwait(false)
+            if result != 0 {
+                throw IOException("The launcher could not drain the probe job.")
+            }
         }
     }
 
-    private func RunUnix(launch ContainmentLaunch, image ExecutableImage, input AnonymousPipeServerStream,
-                         output AnonymousPipeServerStream, error AnonymousPipeServerStream,
-                         timer Stopwatch, timeout TimeSpan) string? {
-        let argv = List[string]{launch.FileName}
+    private async func RunUnixAsync(launch ContainmentLaunch, image ExecutableImage, input AnonymousPipeServerStream,
+                                    output AnonymousPipeServerStream, error AnonymousPipeServerStream, token CancellationToken) Task[string?] {
+        using let tree = StartUnix(launch, image, input, output, error)
+        try {
+            CloseChildEnds(input, output, error)
+            return await ReadOnExitAsync(() -> {
+                tree.Refresh()
+                return tree.ExitCode
+            }, output, token).ConfigureAwait(false)
+        } finally {
+            await tree.CleanupAsync(waitUntilGone: true).ConfigureAwait(false)
+        }
+    }
+
+    private async func ReadOnExitAsync(exitCode Func[int32?], output AnonymousPipeServerStream, token CancellationToken) Task[string?] {
+        for !token.IsCancellationRequested {
+            if let code = exitCode() {
+                return if code == 0 { ReadReply(output) } else { nil }
+            }
+            await Task.Delay(10, token).ConfigureAwait(false)
+        }
+        return nil
+    }
+
+    private func StartUnix(launch ContainmentLaunch, image ExecutableImage, input AnonymousPipeServerStream,
+                           output AnonymousPipeServerStream, error AnonymousPipeServerStream) UnixTree {
+        let darwin = OperatingSystem.IsMacOS()
+        // SIG_IGN can survive exec. The owner needs waitable children even if
+        // the embedding process opts into automatic child reaping.
+        let previous = if darwin { MacSignal(20, 0) } else { LinuxSignal(17, 0) }
+        if previous == -1 { throw Win32Exception(Marshal.GetLastPInvokeError(), "Could not reset the probe owner SIGCHLD disposition.") }
+        let argv = if darwin { List[string]{"/usr/bin/sandbox-exec", "-p", DarwinProfile, launch.FileName} }
+                   else { List[string]{launch.FileName} }
         argv.AddRange(launch.Arguments)
         let environment = List[string]()
         for entry in launch.EnvironmentForSpawn() {
             if let value = entry.Value { environment.Add("${entry.Key}=$value") }
         }
-        let info = Marshal.AllocHGlobal(256)
-        try {
-            let pid = UnixTree.SpawnGroup(argv, environment, launch.WorkingDirectory,
-                int32(input.ClientSafePipeHandle.DangerousGetHandle()), int32(output.ClientSafePipeHandle.DangerousGetHandle()),
-                int32(error.ClientSafePipeHandle.DangerousGetHandle()), image)
-            var root = UnixProbeRootState.Unconfirmed
-            var status = -1
-            try {
-                CloseChildEnds(input, output, error)
-                root = WaitForUnixRoot(pid, info, timer, timeout)
-            } finally {
-                status = CleanupUnixRoot(root, () -> ObserveUnixRoot(pid, info), () -> {
-                    // WNOWAIT does not reserve the root: the host can reap it and the
-                    // group ID can be reused before this signal. Closing the window
-                    // requires exclusive tree ownership (subreaper or pidfd-based; #403).
-                    return UnixTree.SignalChildGroup(pid, 9)
-                }, () -> ReapUnixRoot(pid))
-            }
-            return if root == UnixProbeRootState.Exited && status == 0 { ReadReply(output) } else { nil }
-        } finally {
-            Marshal.FreeHGlobal(info)
-        }
+        image.VerifyUnchanged()
+        return UnixTree.Start(argv, environment, launch.WorkingDirectory,
+            int32(input.ClientSafePipeHandle.DangerousGetHandle()), int32(output.ClientSafePipeHandle.DangerousGetHandle()),
+            int32(error.ClientSafePipeHandle.DangerousGetHandle()), if darwin { nil } else { image }, darwin)
+    }
+
+    private func EncodeIdentity(identity ExecutableIdentity) string {
+        let culture = CultureInfo.InvariantCulture
+        return string.Join(' ', []string{identity.Device.ToString(culture), identity.Low.ToString(culture),
+            identity.High.ToString(culture), identity.Change.ToString(culture), identity.ChangeNanoseconds.ToString(culture)})
+    }
+
+    private func DecodeIdentity(stamp string) ExecutableIdentity {
+        let fields = stamp.Split(' ')
+        if fields.Length != 5 { throw FormatException("Invalid containment probe image identity.") }
+        let culture = CultureInfo.InvariantCulture
+        return ExecutableIdentity(uint64.Parse(fields[0], culture), uint64.Parse(fields[1], culture),
+            uint64.Parse(fields[2], culture), int64.Parse(fields[3], culture), int64.Parse(fields[4], culture))
     }
 
     private func CloseChildEnds(input AnonymousPipeServerStream, output AnonymousPipeServerStream,
@@ -88,64 +173,8 @@ internal shared class ContainmentProbe {
         error.DisposeLocalCopyOfClientHandle()
     }
 
-    private func WaitForUnixRoot(pid int32, info nint, timer Stopwatch, timeout TimeSpan) UnixProbeRootState {
-        while timer.Elapsed < timeout {
-            let root = ObserveUnixRoot(pid, info)
-            if root is UnixProbeRootState.Exited or UnixProbeRootState.Lost { return root }
-            Thread.Sleep(10)
-        }
-        return UnixProbeRootState.Unconfirmed
-    }
-
-    private func ObserveUnixRoot(pid int32, info nint) UnixProbeRootState {
-        Marshal.WriteInt32(info, 0, 0)
-        // P_PID; WEXITED | WNOHANG | WNOWAIT (the flags differ by OS).
-        let result = if OperatingSystem.IsMacOS() { UnixSpawnNative.MacWaitId(1, uint32(pid), info, 0x25) }
-                     else { UnixSpawnNative.LinuxWaitId(1, uint32(pid), info, 0x1000005) }
-        if result == 0 {
-            return if Marshal.ReadInt32(info, 0) == 0 { UnixProbeRootState.Running } else { UnixProbeRootState.Exited }
-        }
-        return UnixWaitFailure(Marshal.GetLastPInvokeError())
-    }
-
-    internal func UnixWaitFailure(error int32) UnixProbeRootState ->
-        // Only EINTR can be retried. ECHILD means the host may already have reaped the root.
-        if error == 4 { UnixProbeRootState.Unconfirmed } else { UnixProbeRootState.Lost }
-
-    internal func CleanupUnixRoot(root UnixProbeRootState, confirm Func[UnixProbeRootState],
-                                  signal Func[bool], reap Func[int32]) int32 {
-        if root == UnixProbeRootState.Lost { return -1 }
-        // Reconfirm without reaping: an exited root is still ours only while
-        // it remains waitable. Do not use the numeric group after ownership loss.
-        let current = confirm()
-        if current != UnixProbeRootState.Exited &&
-            (current != UnixProbeRootState.Running || root == UnixProbeRootState.Exited) { return -1 }
-        if !signal() {
-            if current == UnixProbeRootState.Exited { let _ = reap() }
-            return -1
-        }
-        return reap()
-    }
-
-    private func ReapUnixRoot(pid int32) int32 {
-        let timer = Stopwatch.StartNew()
-        do {
-            let result = UnixSpawnNative.WaitPid(pid, out let status, 1)
-            if result == pid { return status }
-            if result < 0 && Marshal.GetLastPInvokeError() != 4 { return -1 }
-            Thread.Sleep(5)
-        } while timer.ElapsedMilliseconds < 100
-        // A kernel-blocked process can take longer to receive SIGKILL. Do not
-        // make startup wait for that final reap.
-        let _ = ThreadPool.UnsafeQueueUserWorkItem[int32](pending -> {
-            while UnixSpawnNative.WaitPid(pending, out _, 0) < 0 && Marshal.GetLastPInvokeError() == 4 { }
-        }, pid, false)
-        return -1
-    }
-
     private func ReadReply(output AnonymousPipeServerStream) string? {
-        // Read only already-written bytes; even a descendant that escaped the
-        // group and kept stdout open cannot hold up the caller waiting for EOF.
+        // Read only already-written bytes; a descendant cannot hold up an EOF wait.
         let handle = output.SafePipeHandle
         var count int32
         if OperatingSystem.IsWindows() {
@@ -159,9 +188,14 @@ internal shared class ContainmentProbe {
         return Encoding.UTF8.GetString(bytes, 0, count)
     }
 
-    // Let the PAL call variadic ioctl; Darwin arm64 passes its output pointer on the stack.
     @DllImport("System.Native", EntryPoint: "SystemNative_GetBytesAvailable")
     private func UnixBytesAvailable(pipe SafePipeHandle, out count int32) int32;
+
+    @DllImport("libc", EntryPoint: "signal", SetLastError: true)
+    private func LinuxSignal(number int32, disposition nint) nint;
+
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "signal", SetLastError: true)
+    private func MacSignal(number int32, disposition nint) nint;
 
     @DllImport("kernel32.dll", EntryPoint: "PeekNamedPipe", SetLastError: true)
     private func PeekPipe(pipe SafePipeHandle, buffer nint, length uint32, read nint, out available int32, left nint) int32;

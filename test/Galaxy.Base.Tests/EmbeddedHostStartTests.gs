@@ -350,7 +350,8 @@ public class EmbeddedHostStartTests {
         let data = WrapperArgumentTests.PrivateDataDirectory(temp)
         let nativeDir = temp.ChildPath("runtimes/rid/native")
         let module = Path.Combine(nativeDir, "Galaxy.Runtime.dll")
-        let helper = CopyRuntime(if useOverride { temp.ChildPath("custom helper") } else { nativeDir })
+        let packaged = CopyRuntime(nativeDir)
+        let helper = if useOverride { CopyRuntime(temp.ChildPath("custom helper")) } else { packaged }
         let args = if useOverride { []string{"--data-dir=$data", "--containment-helper", helper} } else { []string{"--data-dir=$data"} }
         let process = NewProcess()
         using let errors = StringWriter()
@@ -408,6 +409,20 @@ public class EmbeddedHostStartTests {
     }
 
     @Fact
+    public async func EmbeddedOverrideDoesNotActAsItsOwnProbeOwner() Task {
+        using let temp = TestTempDirectory("embedded-helper-missing-owner")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let helper = FixtureHelper(temp, "environment")
+        let module = temp.ChildPath("different-package/Galaxy.Runtime.dll")
+        using let errors = StringWriter()
+        let args = []string{"--data-dir=$data", "--containment-helper=$helper"}
+
+        Assert.Equal(0U, await Start(NewProcess(), args, errors, runtimeModulePath: module))
+        Assert.Contains("cannot be used: not executable", errors.ToString())
+        Assert.False(File.Exists(Path.Combine(Path.GetDirectoryName(helper)!!, "probe-env")))
+    }
+
+    @Fact
     public async func EmbeddedHelperUsesMinimalEnvironmentAndOnlyIntendedWindowsHandles() Task {
         using let temp = TestTempDirectory("embedded-helper-environment")
         let data = WrapperArgumentTests.PrivateDataDirectory(temp)
@@ -456,19 +471,26 @@ public class EmbeddedHostStartTests {
     @InlineData(0)
     @InlineData(1)
     @InlineData(2)
-    public async func VersionProbeWorksWithAClosedStandardDescriptor(descriptor int32) Task {
-        using let temp = TestTempDirectory("embedded-helper-closed-stdio")
+    public func VersionProbeWorksWithAClosedStandardDescriptor(descriptor int32) Task ->
+        AssertProbeWorksWithHostSetting(descriptor.ToString())
+
+    @OsFact(TestOs.Linux, "The fixture sets the Linux SIGCHLD disposition.")
+    public func VersionProbeOwnsChildrenWhenHostIgnoresSigchld() Task ->
+        AssertProbeWorksWithHostSetting("ignore-sigchld")
+
+    private async func AssertProbeWorksWithHostSetting(setting string) Task {
+        using let temp = TestTempDirectory("embedded-helper-host-setting")
         let helper = FixtureHelper(temp, "version")
-        // Closing a descriptor in the test runner would affect concurrent tests and diagnostics.
+        // Isolate process-wide descriptor and signal changes from the test runner.
         let options = ChildProcessOptions(ExecutionTests.Dotnet())
         options.Arguments.Add(Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll"))
-        options.Arguments.Add("probe-closed-stdio")
-        options.Arguments.Add(descriptor.ToString())
+        options.Arguments.Add("probe-host-setting")
+        options.Arguments.Add(setting)
         options.Arguments.Add(helper)
         options.Timeout = TimeSpan.FromSeconds(30)
         let result = await ChildProcessRunner.RunAsync(options)
         Assert.False(result.TimedOut)
-        Assert.True(result.ExitCode == 0, "Closed descriptor $descriptor: exit ${result.ExitCode}; ${result.StderrUtf8}")
+        Assert.True(result.ExitCode == 0, "Host setting $setting: exit ${result.ExitCode}; ${result.StderrUtf8}")
     }
 
     @Theory
@@ -489,9 +511,25 @@ public class EmbeddedHostStartTests {
             } else {
                 Assert.True(server != 0U, errors.ToString())
             }
-            let pid = int32.Parse(File.ReadAllText(Path.Combine(Path.GetDirectoryName(helper)!!, "probe-pid")))
+            let directory = Path.GetDirectoryName(helper)!!
+            let root = int32.Parse(File.ReadAllText(Path.Combine(directory, "probe-root-pid")))
+            let childFile = Path.Combine(directory, "probe-pid")
+            if OperatingSystem.IsMacOS() {
+                Assert.True(File.Exists(Path.Combine(directory, "probe-fork-denied")))
+                Assert.False(File.Exists(childFile))
+            }
             using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(5))
-            while ProbeMemberIsLive(pid) { await Task.Delay(20, deadline.Token) }
+            while ProbeMemberIsLive(root) { await Task.Delay(20, deadline.Token) }
+            if OperatingSystem.IsLinux() {
+                Assert.False(Directory.Exists("/proc/$root"), "The owner must reap the probe root.")
+            }
+            if !OperatingSystem.IsMacOS() {
+                let pid = int32.Parse(File.ReadAllText(childFile))
+                while ProbeMemberIsLive(pid) { await Task.Delay(20, deadline.Token) }
+                if OperatingSystem.IsLinux() {
+                    Assert.False(Directory.Exists("/proc/$pid"), "The owner must reap its adopted child before replying.")
+                }
+            }
         } finally {
             if server != 0U { Assert.True(await process.HostShutdownAsync(server).WaitAsync(limit)) }
         }

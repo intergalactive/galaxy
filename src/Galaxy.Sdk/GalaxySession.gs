@@ -94,8 +94,8 @@ public class GalaxySession {
                     }
                 }
             }
-            let _ = broadcasts.TryGetValue(event.Type, out let handler)
-            let _ = subscriberQueue.Writer.TryWrite(SessionDelivery(event, handler, subscribers, matched, failure))
+            if broadcasts.TryGetValue(event.Type, out let handler) { StartBroadcast(handler, event) }
+            let _ = subscriberQueue.Writer.TryWrite(SessionDelivery(event, subscribers, matched, failure))
         }
     }
 
@@ -129,7 +129,6 @@ public class GalaxySession {
     }
 
     private func Deliver(delivery SessionDelivery) {
-        if let broadcast = delivery.Broadcast { StartBroadcast(broadcast, delivery.Event) }
         InvokeSubscribers(delivery, false)
         InvokeSubscribers(delivery, true)
         if let failure = delivery.Failure {
@@ -219,8 +218,7 @@ public class GalaxySession {
 
     private data class SessionBroadcast(Start Action[SessionEvent]?, Work Func[SessionEvent, CancellationToken, Task]) { }
 
-    private data class SessionDelivery(Event SessionEvent, Broadcast SessionBroadcast?,
-                                       Subscribers []SessionSubscription,
+    private data class SessionDelivery(Event SessionEvent, Subscribers []SessionSubscription,
                                        Matched []SdkSessionWait, Failure GalaxySessionException?) { }
 }
 

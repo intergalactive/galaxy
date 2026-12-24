@@ -136,6 +136,45 @@ public class SdkSessionEventTests {
     }
 
     @Fact
+    public async func BlockedSubscriberDoesNotDelayLaterPermissionBroadcast() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer)
+        let blocked = Signal()
+        let release = Signal()
+        let handled = Signal()
+        let delivered = Signal()
+        let timeout = TimeSpan.FromSeconds(10)
+        try {
+            let session = client.RegisterSession("known")
+            session.RegisterBroadcast("permission.requested", (_, _) -> {
+                let _ = handled.TrySetResult(true)
+                return Task.CompletedTask
+            })
+            using let blocker = session.On[AssistantMessageEvent](_ -> {
+                let _ = blocked.TrySetResult(true)
+                let _ = release.Task.GetAwaiter().GetResult()
+            })
+            using let wildcard = session.On[SessionEvent](event -> {
+                if event.Type == "permission.requested" { let _ = delivered.TrySetResult(true) }
+            })
+
+            await EventAsync(peer, "known", "assistant.message", "{\"messageId\":\"m\",\"content\":\"first\"}")
+            await blocked.Task.WaitAsync(timeout)
+            await EventAsync(peer, "known", "permission.requested",
+                "{\"requestId\":\"p\",\"permissionRequest\":{\"kind\":\"shell\"}}")
+
+            await handled.Task.WaitAsync(timeout)
+            Assert.False(delivered.Task.IsCompleted)
+            let _ = release.TrySetResult(true)
+            await delivered.Task.WaitAsync(timeout)
+        } finally {
+            let _ = release.TrySetResult(true)
+            await client.ForceStopAsync()
+        }
+    }
+
+    @Fact
     public async func NativeExitStillRoutesFinalTurnErrorBeforeStdoutCloses() Task {
         using let data = SdkPrivateDirectory()
         let peer = LifecyclePeer()

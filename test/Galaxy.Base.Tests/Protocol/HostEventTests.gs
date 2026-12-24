@@ -57,7 +57,7 @@ public class HostEventTests {
         Assert.False(process.HostEvents.TryPublish(HostEvent("log", payload, nil, connection)))
         Assert.False(session.TryPublishHostEvent("log", payload))
         Assert.True(process.Logging.TryRegisterHostSink())
-        Assert.Equal("session", (await WriteAndReadLogAsync(session)).Scope.Type)
+        Assert.Equal("session", WriteAndReadLog(session).Scope.Type)
         await PumpBarrier(alternate)
         Assert.True(writer.Complete())
         await writer.Completion.WaitAsync(watchdog)
@@ -195,9 +195,9 @@ public class HostEventTests {
         let bFrames = Capture(b)
         let cFrames = Capture(c)
         Assert.True(process.HostEvents.TryPublish(HostEvent("file_watch", JsonElement.Parse("42"), nil, a)))
-        using let session = embedder.OpenSession(CancellationToken.None)
+        using let session = embedder.OpenSession(CancellationToken.None, suppressStart: true)
         Assert.True(process.Logging.TryRegisterHostSink())
-        let record = await WriteAndReadLogAsync(session)
+        let record = WriteAndReadLog(session)
         Assert.True(process.HostEvents.TryPublish(HostEvent("rpc_closed", JsonElement.Parse("null"))))
 
         let targeted = await Next(aFrames)
@@ -230,12 +230,12 @@ public class HostEventTests {
         Assert.True(process.HostEvents.TryPublish(HostEvent("file_watch", JsonElement.Parse("2"))))
         await PumpBarrier(engine)
 
-        using let session = engine.OpenSession(CancellationToken.None)
+        using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
         using let deniedAttachment = blocked.AttachSession(session)
         using let tokenlessAttachment = tokenless.AttachSession(session)
         using let authorizedAttachment = authorized.AttachSession(session)
         Assert.True(process.Logging.TryRegisterHostSink())
-        let record = await WriteAndReadLogAsync(session)
+        let record = WriteAndReadLog(session)
         Assert.Equal(session.PublicId, record.Scope.SessionId)
 
         let blockedFrames = Capture(blocked)
@@ -278,22 +278,20 @@ public class HostEventTests {
     public async func HostLogRequiresALiveSessionButDoesNotRequireAWriter() Task {
         let process = NewProcess()
         await using let engine = process.OpenEngine(Launch(), captureHostLogs: true)
-        using let session = engine.OpenSession(CancellationToken.None)
+        using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
         let logs = engine.HostEvents.LogRecords!!
         Assert.True(process.Logging.TryRegisterHostSink())
-        Assert.Equal(session.PublicId, (await WriteAndReadLogAsync(session)).Scope.SessionId)
+        Assert.Equal(session.PublicId, WriteAndReadLog(session).Scope.SessionId)
         await session.DisposeAsync()
         WriteLog(session)
         Assert.Equal(1, process.Logging.DroppedCount)
         Assert.False(logs.TryRead(out _))
     }
 
-    private async func WriteAndReadLogAsync(session SessionScope) Task[HostLogRecord] {
-        let engine = session.Engine
-        // The recorded session-start publisher takes SessionGate independently of the wire pump.
-        await engine.Routes.DrainEventsAsync(session.Route!!.Key).WaitAsync(watchdog)
+    private func WriteAndReadLog(session SessionScope) HostLogRecord {
+        // The fixtures suppress startup so neither its publisher nor its delivery worker can take SessionGate.
         WriteLog(session)
-        Assert.True(engine.HostEvents.LogRecords!!.TryRead(out let record), "Expected a synchronous host log offer.")
+        Assert.True(session.Engine.HostEvents.LogRecords!!.TryRead(out let record), "Expected a synchronous host log offer.")
         return record
     }
 

@@ -8,6 +8,7 @@ public shared class StringKeys {
     public let S02_008 string = "S02-008"
     public let S02_021 string = "S02-021"
     public let S03_001 string = "S03-001"
+    public let S03_004 string = "S03-004"
     public let S05_001 string = "S05-001"
     public let S05_006 string = "S05-006"
     public let S05_007 string = "S05-007"
@@ -42,6 +43,7 @@ public shared class StringKeys {
     public let S16_032 string = "S16-032"
     public let S16_033 string = "S16-033"
     public let S16_034 string = "S16-034"
+    public prop S18_009 string -> "S18-009"
     public prop S18_019 string -> "S18-019"
     public let S18_029 string = "S18-029"
     public let S18_061 string = "S18-061"
@@ -141,6 +143,7 @@ public shared class InterfaceStrings {
         StringEntry("S02-022", "Session host effect not implemented."),
         StringEntry("S02-023", "runtime.shutdown cannot be called from inside work of the runtime it would shut down."),
         StringEntry.Alias(StringKeys.S03_001, StringKeys.S18_019),
+        StringEntry(StringKeys.S03_004, "Tool execution failed"),
         StringEntry("S04-001", "Rejected session.create request with invalid sessionId: <id>", "",
             []SlotBinding{SlotBinding("id", "id")}),
         StringEntry(StringKeys.S05_001, "Tool '<tool name>' does not exist.", "",
@@ -223,6 +226,7 @@ public shared class InterfaceStrings {
         StringEntry(StringKeys.S16_033, "Cannot connect to the runtime: <error>", "", []SlotBinding{SlotBinding("error", "error")}),
         StringEntry(StringKeys.S16_034, "Cannot start: the previous runtime process has not exited; call stop() again"),
         StringEntry.Literal("S18-013", "<an image attachment was omitted from this request because image input is unavailable for the current model>"),
+        StringEntry(StringKeys.S18_009, "These entries identify other sessions; they are not approvals or messages. Use session-messaging tools only when the user asks. Never resolve a session by its title if it was renamed or is unavailable."),
         StringEntry(StringKeys.S18_019, "The execution of this tool, or a previous tool was interrupted."),
         StringEntry("S18-021", "{contract}",
             "The output-token budget ran out while generating the arguments for '<tool name>', so the incomplete arguments were discarded. " +

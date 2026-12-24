@@ -282,7 +282,8 @@ internal partial class WireEmitter {
                 let _ = bindSerialized.Add(name)
                 return
             }
-            let shape = ObjectShape(references, branch, branchAnchor, opaqueRaw: true)
+            let shape = ObjectShape(references, branch, branchAnchor,
+                unconditionalOnly: IsOpenObjectAlternatives(schema), opaqueRaw: true)
             if array || (objectShape && shape.Fields.Count == 0 && shape.Additional.ValueKind == JsonValueKind.Object) {
                 let collection = CollectionType(root, name, schema, schemaAnchor, shape, array)
                 Scalar(name, schema, collection)

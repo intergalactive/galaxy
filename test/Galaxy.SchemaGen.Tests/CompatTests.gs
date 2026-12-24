@@ -93,6 +93,96 @@ public class CompatTests {
     @Theory
     @InlineData(false)
     @InlineData(true)
+    public func HistoricalObjectAlternativeCannotNarrowAnOptionalLegacyField(requirePath bool) {
+        using let pair = CompatFixturePair()
+        let legacy = "{\"type\":\"object\",\"required\":[\"type\"],\"properties\":{\"type\":{\"const\":\"example\"},\"path\":{\"type\":\"string\"}}}"
+        let current = legacy.Replace("[\"type\"]", "[\"type\",\"path\"]")
+        let required = if requirePath { "[\"type\",\"path\"]" } else { "[\"type\"]" }
+        let wrapper = "{\"type\":\"object\",\"required\":$required,\"additionalProperties\":true," +
+            "\"properties\":{\"type\":{\"const\":\"example\"},\"path\":{\"type\":\"string\"}}," +
+            "\"anyOf\":[{\"$$ref\":\"#/definitions/Current\"},$legacy]}"
+        let before = "{\"definitions\":{\"Current\":$current},\"events\":{\"example\":$legacy}}"
+        let after = "{\"definitions\":{\"Current\":$current},\"events\":{\"example\":$wrapper}}"
+        pair.Change("session-events.schema.json", before, after)
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.Equal(requirePath, report.HasBlocking)
+    }
+
+    @Theory
+    @InlineData("__galaxyAttachment")
+    @InlineData("galaxyAttachmentShape")
+    public func HistoricalAlternativeCannotConstrainCallerFields(member string) {
+        using let pair = CompatFixturePair()
+        let legacy = "{\"type\":\"object\",\"required\":[\"type\"],\"properties\":{\"type\":{\"const\":\"selection\"}}}"
+        let definitions = "\"Current\":" + legacy + ",\"CurrentMessageAttachmentMetadata\":{\"type\":\"object\"}"
+        let candidate = "{\"type\":\"object\",\"required\":[\"type\"],\"additionalProperties\":true," +
+            "\"properties\":{\"type\":{\"const\":\"selection\"},\"$member\":{\"$$ref\":\"#/definitions/CurrentMessageAttachmentMetadata\"}}," +
+            "\"anyOf\":[{\"$$ref\":\"#/definitions/Current\"},$legacy]}"
+        pair.Change("session-events.schema.json",
+            "{\"definitions\":{$definitions,\"MessageAttachmentSelectionData\":$legacy}}",
+            "{\"definitions\":{$definitions,\"MessageAttachmentSelectionData\":$candidate}}")
+
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.True(report.HasBlocking)
+    }
+
+    @Theory
+    @InlineData(nil, true)
+    @InlineData("Legacy", true)
+    @InlineData("Alias", false)
+    public func PublicItemOverrideCannotLoseAcceptedValues(replacement string?, blocking bool) {
+        using let pair = CompatFixturePair()
+        let definitions = "\"Legacy\":{\"type\":\"string\",\"enum\":[\"existing\"]}," +
+            "\"Public\":{\"type\":\"string\",\"enum\":[\"existing\",\"current\"]}," +
+            "\"Alias\":{\"$$ref\":\"#/definitions/Public\"}"
+        let prefix = "{\"definitions\":{$definitions},\"events\":{\"example\":{\"type\":\"object\",\"properties\":{" +
+            "\"items\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/definitions/Legacy\"}"
+        let suffix = "}}}}}"
+        let candidate = if replacement == nil { "" } else { ",\"x-public-items\":\"#/definitions/$replacement\"" }
+        pair.Change("session-events.schema.json", prefix + ",\"x-public-items\":\"#/definitions/Public\"" + suffix,
+            prefix + candidate + suffix)
+
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.Equal(blocking, report.HasBlocking)
+    }
+
+    @Fact
+    public func RemovingPublicItemOverrideFallsBackToTheUnversionedBranch() {
+        using let pair = CompatFixturePair()
+        let before = "{\"definitions\":{\"Legacy\":{\"type\":\"string\",\"enum\":[\"existing\"]},\"Current\":{\"type\":\"string\"}}," +
+            "\"events\":{\"example\":{\"type\":\"object\"," +
+            "\"if\":{\"required\":[\"__galaxyVersion\"]}," +
+            "\"then\":{\"type\":\"object\",\"required\":[\"__galaxyVersion\"]," +
+            "\"properties\":{\"__galaxyVersion\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1}}}," +
+            "\"else\":{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/definitions/Legacy\"}}}}," +
+            "\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/definitions/Current\"}," +
+            "\"x-public-items\":\"#/definitions/Current\"}}}}}"
+        pair.Change("session-events.schema.json", before, before.Replace(",\"x-public-items\":\"#/definitions/Current\"", ""))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.True(report.HasBlocking)
+    }
+
+    @Fact
+    public func PublicOverrideTargetCannotConstrainPreviouslyOpaqueFields() {
+        using let pair = CompatFixturePair()
+        let before = "{\"definitions\":{\"Public\":{\"type\":\"object\",\"properties\":{}}}," +
+            "\"events\":{\"example\":{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{}," +
+            "\"x-public-items\":\"#/definitions/Public\"}}}}}"
+        pair.Change("session-events.schema.json", before, before.Replace("\"Public\":{\"type\":\"object\",\"properties\":{}}",
+            "\"Public\":{\"type\":\"object\",\"properties\":{\"metadata\":{\"type\":\"string\"}}}"))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.True(report.HasBlocking)
+        Assert.Contains(report.Findings, finding -> finding.Path == "/events/example/properties/items/x-public-items")
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
     public func DualWriteReplacementCannotBeRequiredForHistoricalEvents(required bool) {
         using let pair = CompatFixturePair()
         let before = "{\"type\":\"object\",\"required\":[\"text\"],\"properties\":{\"text\":{\"type\":\"string\"}}}"

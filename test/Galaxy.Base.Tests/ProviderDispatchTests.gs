@@ -1,13 +1,16 @@
 package Galaxy.Base.Tests
 
 import Galaxy.Base.Configuration
+import Galaxy.Base.Concurrency
 import Galaxy.Base.Network
 import Galaxy.Base.Protocol
 import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
+import Galaxy.Base.Time
 import Galaxy.Contracts
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
 import System
@@ -25,6 +28,39 @@ import Xunit
 
 public class ProviderDispatchTests {
     private let fixtureAgent ProviderUserAgent = ProviderUserAgent("1.2.3", "Galaxy", "test-platform", "11.0", "test-term")
+
+    @Fact
+    public func OfflineCatalogKeepsDeniedRowsWithoutHttp() {
+        using let directory = TestTempDirectory()
+        let (launch, error, _) = LaunchArguments.Parse([]string{
+            "--data-dir", WrapperArgumentTests.PrivateDataDirectory(directory), "--offline", "--offline-allow-host=allowed.example:8443"
+        })
+        Assert.Null(error)
+        let handler = CaptureHandler()
+        using let fetch = EngineFetch(launch!!, TimeProvider.System, _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(handler))
+        let redaction = RedactionFilter(TimeProvider.System)
+        using let registry = ProviderRegistry([]ProviderInstance{
+            ProviderInstance("remote", ProviderConfiguration.Validate(ProviderConfig{
+                BaseUrl: "https://allowed.example/v1", ModelId: "gpt-unlisted"
+            }, redaction, _ -> {})),
+            ProviderInstance("local", ProviderConfiguration.Validate(ProviderConfig{
+                BaseUrl: "http://127.0.0.1:11434/v1"
+            }, redaction, _ -> {}), "gpt-unlisted"),
+            ProviderInstance("allowed", ProviderConfiguration.Validate(ProviderConfig{
+                BaseUrl: "https://allowed.example:8443/v1", ModelId: "gpt-unlisted"
+            }, redaction, _ -> {}))
+        }, fetch.Admission)
+        let models = registry.ListModels()
+        Assert.Equal(3, models.Length)
+        Assert.Equal("offline", models[0].UnavailableReason)
+        Assert.False(models[0].Executable)
+        Assert.Null(registry.ResolveModel("remote/gpt-unlisted"))
+        Assert.True(models[1].Executable)
+        Assert.NotNull(registry.ResolveModel("local/gpt-unlisted"))
+        Assert.True(models[2].Executable)
+        Assert.Equal(0, handler.Attempts)
+    }
 
     @Fact
     public async func ReplayCountUsesEstimateWithoutProviderRequest() Task {
@@ -163,17 +199,19 @@ public class ProviderDispatchTests {
         Assert.True(process.Logging.TryRegisterHostSink())
         await using let engine = process.OpenEngine(LaunchConfiguration(), captureHostLogs: true)
         await using let first = engine.OpenSession(CancellationToken.None,
-            sessionOptions: JsonElement.Parse("{\"model\":\"gpt-6.1-sol\",\"provider\":{\"apiKey\":\"first\"}}"))
+            sessionOptions: JsonElement.Parse("{\"model\":\"gpt-6.1-sol\",\"provider\":{\"apiKey\":\"first\"}}"),
+            suppressStart: true)
         await using let second = engine.OpenSession(CancellationToken.None,
             sessionOptions: JsonElement.Parse("{\"model\":\"gpt-6.1-sol\",\"provider\":{\"apiKey\":\"second\"," +
-                "\"baseUrl\":\"https://custom.invalid\",\"modelId\":\"declared-model\",\"maxPromptTokens\":1}}"))
+                "\"baseUrl\":\"https://custom.invalid\",\"modelId\":\"declared-model\",\"maxPromptTokens\":1}}"),
+            suppressStart: true)
         let wrongKind = ProviderKey(key.Id, ProviderKind.Anthropic)
         let _ = Assert.Throws[ProviderHttpConfigurationException](() -> {
             using let ignored = Turn(fetch, first.Providers, wrongKind, fixtureAgent)
         })
         Assert.Empty(handler.Requests)
-        Assert.Empty(first.Providers.Resolve(key).AvailableModels())
-        Assert.Equal("declared-model", Assert.Single(second.Providers.Resolve(key).AvailableModels()))
+        Assert.Null(first.Providers.Resolve(key).Configuration.DeclaredModelId)
+        Assert.Equal("declared-model", second.Providers.Resolve(key).Configuration.DeclaredModelId)
         using let one = Turn(fetch, first.Providers, key, fixtureAgent, "gpt-6.1-sol")
         Assert.Equal("gpt-6.1-sol", one.Model.WireModel)
         using let two = Turn(fetch, second.Providers, key, fixtureAgent)
@@ -379,6 +417,48 @@ public class ProviderDispatchTests {
         Assert.Equal("low", body.GetProperty("reasoning_effort").GetString())
         let disabled = JsonElement.Parse(turn.SerializeRequest(request, nil, false, effort: CatalogEffort.None))
         Assert.False(disabled.TryGetProperty("reasoning_effort", out _))
+    }
+
+    @Theory
+    @InlineData("openai")
+    @InlineData("anthropic")
+    public async func ProviderRequestsPreserveDeepOpaqueHistoryAndDoNotSendInternalMarkers(provider string) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key(provider)
+        using let registry = Registry(key, ProviderConfig{Type: ProviderConfigType(provider), ApiKey: "fixture"})
+        let converter = RecordingConverter()
+        using let turn = fetch.CreateProviderTurn(registry, key, "fixture/fixture", "fixture", "fixture", 42.0,
+            _ -> converter, userAgent: fixtureAgent)
+        let session = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(session, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let info = JsonElement.Parse("{\"infoType\":\"model\",\"message\":\"not chat\",\"responsesReasoning\":" +
+            "{\"model\":\"fixture\",\"initialEffort\":\"low\",\"effort\":\"medium\"}}")
+        let _ = await core.EmitAsync(session.Id, EventEmission("session.info", info), CancellationToken.None)
+        // The event fits the duplicate-member scan; the assembled request adds two containers.
+        let opaque = String('[', 60) + "{ \"note\" : \"\\ud800\", \"number\" : 2.00 }" + String(']', 60)
+        let shape = "{\"provider\":\"anthropic-messages\",\"extra\":$opaque}"
+        let reply = JsonElement.Parse("{\"messageId\":\"reply\",\"content\":\"\",\"reasoningBlocks\":$shape}",
+            JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
+        let _ = await core.EmitAsync(session.Id, EventEmission("assistant.message", reply), CancellationToken.None)
+        using let admitted = core.AdmitRun()!!
+        using let conversation = admitted.BeginConversation()
+        let option = "{ \"nested\" : [\"\\udc00\", 3.00] }"
+        let input = ProviderModelClient.WithConversation(JsonElement.Parse("{\"opaqueOption\":$option}"), conversation)
+        let attempt = turn.PrepareAttempt(input)
+        using let response = await attempt.OpenAsync(CancellationToken.None)
+        let marker = converter.LastRequest.GetProperty("messages")[0]
+        if provider == "anthropic" {
+            Assert.Equal(MessageRole.ResponsesReasoningBoundary, marker.GetProperty("role").GetString())
+            Assert.Equal("medium", marker.GetProperty("responsesReasoning").GetProperty("effort").GetString())
+        }
+        let body = JsonElement.Parse(Assert.Single(handler.Requests).Body, JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
+        let output = Assert.Single(body.GetProperty("messages").EnumerateArray())
+        Assert.Equal("assistant", output.GetProperty("role").GetString())
+        Assert.Equal(shape, output.GetProperty("reasoningBlocks").GetRawText())
+        Assert.Equal(option, body.GetProperty("opaqueOption").GetRawText())
+        Assert.True(body.GetProperty("stream").GetBoolean())
     }
 
     @Theory
@@ -623,9 +703,11 @@ public class ProviderDispatchTests {
 
     private sealed class RecordingConverter : IProviderConverter {
         internal let RequestOptions List[ProviderWireOptions] = List[ProviderWireOptions]()
+        internal var LastRequest JsonElement
 
         public func ToWireRequest(canonicalRequest JsonElement, options ProviderWireOptions) JsonElement {
             RequestOptions.Add(options)
+            LastRequest = canonicalRequest
             return canonicalRequest
         }
 
@@ -639,8 +721,11 @@ public class ProviderDispatchTests {
     private sealed class CaptureHandler(beforeResponse Action? = nil, status HttpStatusCode = HttpStatusCode.OK,
                                         responseContent Func[HttpContent]? = nil, responseRequestId string? = nil) : HttpMessageHandler {
         internal let Requests List[Captured] = List[Captured]()
+        private var attempts int32
+        internal prop Attempts int32 -> Volatile.Read(in attempts)
 
         protected override async func SendAsync(message HttpRequestMessage, token CancellationToken) Task[HttpResponseMessage] {
+            let _ = Interlocked.Increment(ref attempts)
             let headers = Dictionary[string, string](StringComparer.Ordinal)
             for field in message.Headers.NonValidated { headers.Add(field.Key.ToLowerInvariant(), field.Value.ToString()) }
             let content = message.Content!!

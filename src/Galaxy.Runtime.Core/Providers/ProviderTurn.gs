@@ -4,6 +4,7 @@ import Galaxy.Runtime.Core
 import Galaxy.Base.Tokens
 import System
 import System.Collections.Generic
+import System.Linq
 import System.Net.Http
 import System.Text.Json
 import System.Threading
@@ -113,7 +114,13 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                                 verbosity string?, hostedWebSearch bool, effort CatalogEffort?,
                                 summary ReasoningSummary?, generation bool) JsonElement {
         let chat = Route.ClientKind == ClientKind.Chat
-        let request = ChatRequestOptions.Prepare(canonicalRequest, chat, MaxOutputTokens, allowedTools)
+        let tools = RequestToolOptions.Project(canonicalRequest, allowedTools)
+        if canonicalRequest.ValueKind == JsonValueKind.Object && canonicalRequest.TryGetProperty("tool_choice", out let choice) {
+            let names = tools?.Select(tool -> RequestToolOptions.ToolName(tool)) ?? Array.Empty[string?]()
+            RequestToolOptions.ValidateForcedChoice(choice, names)
+        }
+        let filteredTools = if allowedTools != nil { tools } else { nil }
+        let request = ChatRequestOptions.Prepare(canonicalRequest, chat, MaxOutputTokens, filteredTools)
         let reasoning = Policy.Reasoning
         let resolved = if generation { reasoning.ResolveEffort(effort) } else { nil }
         let disablesThinking = resolved == CatalogEffort.None

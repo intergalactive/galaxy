@@ -115,7 +115,8 @@ public class ToolWirePolicyTests {
         }))
         let body = switch wire {
             case ClientKind.Chat: ChatRequestOptions.FinalizeWireBody(
-                ChatRequestOptions.Prepare(request, true, nil, HashSet[string](){"read", "render"}), "o3", false, nil)
+                ChatRequestOptions.Prepare(request, true, nil, RequestToolOptions.Project(request, HashSet[string](){"read", "render"})),
+                "o3", false, nil)
             case ClientKind.Anthropic: ReasoningRequestOptions.DisableAnthropicThinking(request)
             default: ResponsesRequestOptions.Apply(request, wire, ModelClientCapabilities(
                 false, false, false, false, false, ToolCallIdStyle.Standard, true, false, nil), "low", true)

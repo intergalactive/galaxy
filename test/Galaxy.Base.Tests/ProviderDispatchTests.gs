@@ -238,8 +238,10 @@ public class ProviderDispatchTests {
         Assert.NotNull(two.Client)
     }
 
-    @Fact
-    public async func AttemptsUseFreshIdsAndApplyChatRules() Task {
+    @Theory
+    @InlineData("{\"function\":{\"name\":\"enabled\"}}")
+    @InlineData("\"required\"")
+    public async func AttemptsUseFreshIdsAndApplyChatRules(choice string) Task {
         let handler = CaptureHandler()
         using let fetch = FixtureFetch(handler)
         let key = Key("openai")
@@ -250,7 +252,7 @@ public class ProviderDispatchTests {
             "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[]}," +
             "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call\"}]}]," +
             "\"tools\":[{\"function\":{\"name\":\"enabled\"}},{\"function\":{\"name\":\"disabled\"}}]," +
-            "\"tool_choice\":{\"function\":{\"name\":\"disabled\"}}}")
+            "\"tool_choice\":" + choice + "}")
         let allowed = HashSet[string](StringComparer.Ordinal){"enabled"}
         let first = turn.PrepareAttempt(request, allowedTools: allowed)
         let retry = turn.PrepareAttempt(request, allowedTools: allowed)
@@ -267,11 +269,42 @@ public class ProviderDispatchTests {
         Assert.Equal(42, body.GetProperty("max_completion_tokens").GetInt32())
         Assert.False(body.TryGetProperty("max_tokens", out _))
         Assert.False(body.TryGetProperty("temperature", out _))
-        Assert.False(body.TryGetProperty("tool_choice", out _))
+        Assert.Equal(request.GetProperty("tool_choice").GetRawText(), body.GetProperty("tool_choice").GetRawText())
         Assert.Equal("", body.GetProperty("messages")[0].GetProperty("content").GetString())
         Assert.Equal("", body.GetProperty("messages")[1].GetProperty("content").GetString())
         Assert.Equal(JsonValueKind.Null, body.GetProperty("messages")[2].GetProperty("content").ValueKind)
         Assert.Equal("enabled", Assert.Single(body.GetProperty("tools").EnumerateArray()).GetProperty("function").GetProperty("name").GetString())
+    }
+
+    @Theory
+    @InlineData("{\"tool_choice\":\"required\"}", nil)
+    @InlineData("{\"tool_choice\":\"required\",\"tools\":[{\"function\":{\"name\":\"disabled\"}}]}", "enabled")
+    @InlineData("{\"tool_choice\":{\"function\":{\"name\":\"disabled\"}},\"tools\":[{\"function\":{\"name\":\"enabled\"}},{\"function\":{\"name\":\"disabled\"}}]}", "enabled")
+    public async func UnavailableForcedToolFailsBeforeOmission(json string, allowedName string?) Task {
+        let handler = CaptureHandler()
+        using let fetch = FixtureFetch(handler)
+        let key = Key("openai")
+        using let registry = Registry(key, ProviderConfig{})
+        let converter = RecordingConverter()
+        using let turn = fetch.CreateProviderTurn(registry, key, "fixture/model", "model", "model", 42.0,
+            _ -> converter, userAgent: fixtureAgent)
+        let request = JsonElement.Parse(json)
+        let allowed = if allowedName != nil { HashSet[string](StringComparer.Ordinal){allowedName} } else { nil }
+        let error = Assert.Throws[ProviderHttpConfigurationException](() -> {
+            let _ = turn.PrepareAttempt(request, allowedTools: allowed)
+        })
+        let expected = InterfaceStrings.Format(StringKeys.S06_093)
+        Assert.Equal("The selected model and available tools cannot satisfy the required tool choice.", expected)
+        Assert.Equal(expected, error.Message)
+        Assert.Empty(converter.RequestOptions)
+        if allowed == nil {
+            let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> request, FailingReader())
+            let result = await client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, CancellationToken.None)
+            let outcome = Assert.IsType[AttemptOutcome.NonRetryableError](result.Outcome)
+            Assert.Equal("configuration_failure", outcome.ResultClass)
+            Assert.Equal(expected, outcome.Message)
+        }
+        Assert.Equal(0, handler.Attempts)
     }
 
     @Fact

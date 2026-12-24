@@ -248,7 +248,7 @@ public class ServerShutdownTests {
         using let session = engine.OpenSession(CancellationToken.None, publicId: "leased", disposeResource: (_, _) -> {
             WriteSessionLog(engine, "leased", "disposer")
             return Task.CompletedTask
-        })
+        }, suppressStart: true)
         using let origin = engine.HostEvents.EnterOrigin()
         using let releasePump = ManualResetEventSlim()
         let pumpBlocked = Signal()
@@ -814,17 +814,17 @@ public class ServerShutdownTests {
         using let last = engine.OpenSession(CancellationToken.None, publicId: "z", disposeResource: (_, _) -> {
             calls.Enqueue("z")
             return Task.CompletedTask
-        })
+        }, suppressStart: true)
         using let second = engine.OpenSession(CancellationToken.None, publicId: "b", disposeResource: (_, _) -> {
             calls.Enqueue("b")
             return fail ? Task.FromException(InvalidOperationException("second failure")) : Task.CompletedTask
-        })
+        }, suppressStart: true)
         using let first = engine.OpenSession(CancellationToken.None, publicId: "a", disposeResource: (_, _) -> {
             calls.Enqueue("a")
             if fail { return Task.FromException(InvalidOperationException("first failure")) }
             WriteSessionLog(engine, "a", "retry")
             return Task.CompletedTask
-        })
+        }, suppressStart: true)
         let pipe = Pipe()
         let flushStarted = Signal()
         let releaseFlush = Signal()
@@ -1259,7 +1259,7 @@ public class ServerShutdownTests {
         using let engine = process.OpenEngine(LaunchConfiguration(keepOwnerlessSessions: TimeSpan.FromMinutes(1)), captureHostLogs: true)
         using let first = engine.OpenConnection(authenticated: true)
         using let second = engine.OpenConnection(authenticated: true)
-        using let session = engine.OpenSession(CancellationToken.None, owner: first)
+        using let session = engine.OpenSession(CancellationToken.None, owner: first, suppressStart: true)
         let _ = second.AttachSession(session)
         first.Dispose()
         Assert.Equal([]string{"closed"}, host.Calls.ToArray())

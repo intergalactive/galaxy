@@ -6,6 +6,7 @@ import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Immutable
+import System.Threading
 import System.Threading.Tasks
 
 @Flags
@@ -32,7 +33,11 @@ internal sealed class SessionIdentityState(key RegistryKey, nativeId string, sta
     internal let StartedAt DateTimeOffset = startedAt
     internal prop ModifiedAt DateTimeOffset -> events.ModifiedAt()
     internal var Metadata SessionRouteMetadata = metadata
-    internal var Name string? = nil
+    private var name string? = nil
+    internal prop Name string? {
+        get -> Volatile.Read(in name)
+        set -> Volatile.Write(ref name, value)
+    }
     internal let CreatingClientName string? = creatingClientName
 }
 
@@ -182,8 +187,10 @@ internal sealed class LiveSession : IDisposable {
         Identity = SessionIdentityState(key, session.NativeId, startedAt, metadata, Conversation, creatingClientName)
         Settings = SessionSettingsState(session.Settings, session.Repository, session.FeatureFlags, session.LocalContext)
         WorkingDirectory = SessionWorkingDirectoryState(cwd)
+        let sessionName Func[string, string?] = id -> engine.FindSession(id)?.Route?.Identity.Name
         QueueAndTurn = SessionQueueAndTurnState(session.TurnLoop, session.TurnCancellation,
-            TurnLoopDriver(Conversation, session.TurnCancellation), SessionQueue(Conversation, StateLock))
+            TurnLoopDriver(Conversation, session.TurnCancellation),
+            SessionQueue(Conversation, StateLock, sessionName))
         Services = SessionServicesState(session.HostEvents, session.Tasks)
         LifecycleFlags = SessionLifecycleState(session)
     }

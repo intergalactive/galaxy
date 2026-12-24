@@ -95,9 +95,12 @@ public class EventEnvelopeReader {
     public func Read(record JsonElement, position int64) EnvelopeReadResult {
         typedRead = false
         try {
-            let (envelope, error) = ValidateEnvelopeAndPayload(record)
+            let (envelope, error) = ValidateEnvelope(record)
             if envelope == nil {
                 return EnvelopeReadResult(error!!)
+            }
+            if let reason = InvalidPayload(envelope.Type, envelope.Data, durable: false) {
+                return EnvelopeReadResult(reason)
             }
             return EnvelopeReadResult(envelope, envelopeIndex.Record(envelope.Id, position))
         } catch (InvalidOperationException) {
@@ -136,14 +139,14 @@ public class EventEnvelopeReader {
             if internalEvent && !durable {
                 return RecordReadResult(RecordClassification.Skip, "Internal event type '$tag'.")
             }
-            let (envelope, error) = ValidateEnvelopeAndPayload(record, validatePayload: false)
+            let (envelope, error) = ValidateEnvelope(record)
             if envelope == nil {
                 return RecordReadResult(RecordClassification.Invalid, error)
             }
             if tag == "user.message" && HasUnknownAttachment(envelope.Data) {
                 return RecordReadResult(RecordClassification.Skip, "Unknown user message attachment type.")
             }
-            if let reason = InvalidPayload(tag, envelope.Data) {
+            if let reason = InvalidPayload(tag, envelope.Data, durable) {
                 return RecordReadResult(RecordClassification.Invalid, reason)
             }
 
@@ -168,7 +171,7 @@ public class EventEnvelopeReader {
         return false
     }
 
-    private func ValidateEnvelopeAndPayload(record JsonElement, validatePayload bool = true) (SessionEventEnvelope?, string?) {
+    private func ValidateEnvelope(record JsonElement) (SessionEventEnvelope?, string?) {
         if record.ValueKind != JsonValueKind.Object { return (nil, "Expected an event object.") }
         for key in []string{"galaxyArchive", "galaxyTranscript", "galaxyTrajectory"} {
             if record.TryGetProperty(key, out _) { return (nil, "Reserved top-level member: $key.") }
@@ -200,9 +203,6 @@ public class EventEnvelopeReader {
         if !OptionalFlag(record, "checkpoint", out let checkpoint) {
             return (nil, "Expected boolean checkpoint.")
         }
-        if validatePayload {
-            if let reason = InvalidPayload(tag, data) { return (nil, reason) }
-        }
         let envelope = SessionEventEnvelope{
             Type: tag, Data: data.Clone(), Ephemeral: ephemeral, AgentId: agentId,
             Id: id, Timestamp: time, ParentId: parent.GetString(), Checkpoint: checkpoint
@@ -210,8 +210,9 @@ public class EventEnvelopeReader {
         return (envelope, nil)
     }
 
-    private func InvalidPayload(tag string, data JsonElement) string? {
-        let validation = SessionEventRecordValidator.ValidatePayload(tag, data)
+    private func InvalidPayload(tag string, data JsonElement, durable bool) string? {
+        let validation = if durable { SessionEventRecordValidator.ValidatePayload(tag, data) }
+            else { SessionEventRecordValidator.ValidatePublicPayload(tag, data) }
         return if validation.Status == SessionEventPayloadStatus.Invalid {
             validation.Reason ?? "Invalid payload for event '$tag'."
         } else { nil }

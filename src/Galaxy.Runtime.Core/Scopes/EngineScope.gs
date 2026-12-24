@@ -298,6 +298,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                     throw SessionProviderOptions.Invalid(error.Message)
                 }
             }
+            SessionProviderOptions.RequireTopLevelModel(sessionOptions, provider, plan, Process.Catalog)
             let loop = TurnLoopConfig.Resolve(resolved, sessionOptions, plan?.WireApi)
             let creatingClientName = if let options = sessionOptions { EventEmissionFields.Text(options, "clientName") } else { nil }
             let session = PublishSession(caller, owner, mirroredState, localContext, id, native, disposeResource, routeMetadata,

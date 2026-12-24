@@ -32,7 +32,15 @@ belong to the same event, but serve different readers.
   attachments, even if it is followed by whitespace; replay replaces that
   suffix with its own rendered block.
   Inline markup remains prompt text. The reducer never reads a path. When
-  no frozen information exists, only a recorded path is available as fallback.
+  no frozen information exists, a legacy attachment falls back to `* <path>`
+  and contributes no image or document part.
+- Send admission uses the stricter `SendAttachment` union in
+  [the schema](../../schema/session-events.schema.json), without tightening
+  validation of already-recorded events. It retains unrecognized members of
+  known variants and does not require runtime-produced attachment metadata.
+  If a session reference has no label, admission freezes the referenced
+  session's current name or, if unavailable, its ID. Replay renders that
+  recorded label without looking up the referenced session.
 - Persist arguments as JSON values for function calls and strings for custom
   calls. Interrupted replies never project tool calls; their trailing
   whitespace is distinct from the main text. Keep provider reasoning

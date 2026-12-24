@@ -20,10 +20,15 @@ internal sealed class NetworkAdmission {
     }
 
     internal func Demand(target Uri) {
+        if let host = RefusedHost(target) { throw OfflineRequestRefusal(host) }
+    }
+
+    internal func RefusedHost(target Uri) string? {
+        if !Offline { return nil }
         let host = Normalize(target.IdnHost)
-        if Offline && !IsLoopback(host) && !hosts.Contains((host, -1)) && !hosts.Contains((host, target.Port)) {
-            throw OfflineRequestRefusal(host)
-        }
+        return if !IsLoopback(host) && !hosts.Contains((host, -1)) && !hosts.Contains((host, target.Port)) {
+            host
+        } else { nil }
     }
 
     shared {

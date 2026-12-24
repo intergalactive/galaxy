@@ -4,6 +4,8 @@ import Galaxy.Base.Concurrency
 import Galaxy.Contracts
 import System
 import System.Collections.Generic
+import System.Runtime.InteropServices
+import System.Text
 import System.Text.Json
 import System.Threading
 import System.Threading.Channels
@@ -19,6 +21,9 @@ internal class RecordedSessionEvent(key RegistryKey, ordinal int64, envelope Ses
     internal prop Type string -> envelope.Type
     internal prop AgentId string? -> envelope.AgentId
     internal prop Ephemeral bool -> envelope.Ephemeral == true
+    internal prop DeliveryPayloadBytes int64 ->
+        int64(JsonMarshal.GetRawUtf8Value(envelope.Data).Length) + Encoding.UTF8.GetByteCount(envelope.Type) +
+        (if let agent = envelope.AgentId { Encoding.UTF8.GetByteCount(agent) } else { 0 })
     internal func Snapshot() SessionEventEnvelope -> envelope.CopyForRecord(envelope.Type, envelope.Data)
     internal let Publication Task = ticket?.Completion.Task ?? Task.CompletedTask
     internal let Controls UserMessageControls? = controls

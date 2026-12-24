@@ -386,6 +386,57 @@ public class SessionEventDeliveryTests {
     }
 
     @Theory
+    @InlineData(false, false)
+    @InlineData(true, false)
+    @InlineData(false, true)
+    @InlineData(true, true)
+    public async func AdmissionOverflowFencesBlockedSelection(countBytes bool, includePending bool) Task {
+        await using let engine = Open(ManualTimeProvider())
+        using let ready = engine.OpenConnection()
+        let frames = Capture(ready)
+        using let stalled = engine.OpenConnection()
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        let data = "{\"text\":\"" + String('x', 1_050) + "\"}"
+        if countBytes { session.EventDelivery.MaxPendingBytes = 2_500 }
+        else { session.EventDelivery.MaxPendingEntries = 2 }
+
+        let unobserved = await Emit(session, "fixture.unobserved", data, true)
+        await unobserved.Publication.WaitAsync(watchdog)
+        await session.EventDelivery.DrainBeforeReplayAsync().WaitAsync(watchdog)
+        using let _ = ready.AttachSession(session)
+        using let pendingAttachment = if includePending { stalled.AttachSession(session) } else { nil }
+        if includePending {
+            let _ = await Emit(session, "fixture.pending", data, true)
+            Assert.Equal("fixture.pending", (await NextEvent(frames)).GetProperty("type").GetString())
+        }
+
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        session.EventDelivery.BeforeSelectionForTest = () -> {
+            let _ = entered.TrySetResult()
+            Assert.True(release.Task.Wait(watchdog))
+        }
+        try {
+            let active = await Emit(session, "fixture.selecting", data, true)
+            await entered.Task.WaitAsync(watchdog)
+            await active.Publication.WaitAsync(watchdog)
+            if !includePending {
+                let queued = await Emit(session, "fixture.queued", data, true)
+                await queued.Publication.WaitAsync(watchdog)
+            }
+            Assert.False(session.EventDelivery.HasFailed)
+            let overflow = await Emit(session, "fixture.overflow", data, true)
+            await overflow.Publication.WaitAsync(watchdog)
+            Assert.True(session.EventDelivery.HasFailed)
+            await session.CloseCompletion.WaitAsync(watchdog)
+            Assert.Null(engine.FindSession(session.PublicId))
+        } finally { release.SetResult() }
+        Assert.True(ready.RequestOutput.Complete())
+        await ready.RequestOutput.Completion.WaitAsync(watchdog)
+        Assert.False(frames.TryRead(out _))
+    }
+
+    @Theory
     @InlineData(false)
     @InlineData(true)
     public async func RetainedBacklogOverflowFailsClosed(countBytes bool) Task {

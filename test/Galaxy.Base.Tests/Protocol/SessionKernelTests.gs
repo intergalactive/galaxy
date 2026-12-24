@@ -218,6 +218,33 @@ public class SessionKernelTests {
         }
     }
 
+    @Fact
+    public async func FailedConstructionQueuesRollbackOnDefaultScheduler() Task {
+        let host = GatedConstructionHost(true)
+        await using let engine = OpenTestEngine(host)
+        using let releaseOnExit = host
+        let schedulers = ConcurrentExclusiveSchedulerPair(TaskScheduler.Default, 2)
+        let opening = Task.Factory.StartNew[SessionScope](
+            () -> engine.OpenSession(CancellationToken.None, publicId: "public"),
+            CancellationToken.None, TaskCreationOptions.DenyChildAttach, schedulers.ConcurrentScheduler)
+        let staged = await host.Constructing.Task.WaitAsync(watchdog)
+        await staged.Tasks.RequestDisposal().WaitAsync(watchdog)
+        let finalizerScheduler = TaskCompletionSource[TaskScheduler](TaskCreationOptions.RunContinuationsAsynchronously)
+        engine.Routes.OnDisposalWriterQueuedForTest = () -> { finalizerScheduler.TrySetResult(TaskScheduler.Current) }
+        try {
+            using let owner = LockOwnerScope.Enter()
+            using let read = staged.StateLock.TryAcquireRead()!!
+            host.Release.TrySetResult()
+            Assert.Same(TaskScheduler.Default, await finalizerScheduler.Task.WaitAsync(watchdog))
+        } finally {
+            host.Release.TrySetResult()
+            schedulers.Complete()
+        }
+        let error = await Assert.ThrowsAsync[InvalidOperationException](() -> opening.WaitAsync(watchdog))
+        Assert.Equal("Host setup failed.", error.Message)
+        Assert.True(staged.CloseCompletion.IsCompletedSuccessfully)
+    }
+
     @Theory
     @InlineData(true)
     @InlineData(false)

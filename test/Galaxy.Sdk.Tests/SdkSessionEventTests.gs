@@ -3,6 +3,7 @@ package Galaxy.Sdk.Tests
 import Galaxy.Base.Strings
 import Galaxy.Contracts
 import Galaxy.Sdk
+import Microsoft.Extensions.Logging
 import System
 import System.Collections.Generic
 import System.Text
@@ -168,6 +169,44 @@ public class SdkSessionEventTests {
             Assert.False(delivered.Task.IsCompleted)
             let _ = release.TrySetResult(true)
             await delivered.Task.WaitAsync(timeout)
+        } finally {
+            let _ = release.TrySetResult(true)
+            await client.ForceStopAsync()
+        }
+    }
+
+    @Fact
+    public async func BlockedBroadcastStartLoggerDoesNotDelayDispatchOrRpcReplies() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let release = Signal()
+        let logger = BlockingBroadcastErrorLogger(release.Task)
+        let client = await ConnectAsync(data, peer, logger: logger)
+        let broadcast = Signal()
+        let delivered = Signal()
+        let otherDelivered = Signal()
+        let timeout = TimeSpan.FromSeconds(10)
+        try {
+            let session = client.RegisterSession("known")
+            let other = client.RegisterSession("other")
+            let failure = InvalidOperationException("broadcast state update")
+            session.RegisterBroadcast("assistant.message", (_, _) -> {
+                let _ = broadcast.TrySetResult(true)
+                return Task.CompletedTask
+            }, start: _ -> { throw failure })
+            let _ = session.On[AssistantMessageEvent](_ -> { let _ = delivered.TrySetResult(true) })
+            let _ = other.On[AssistantMessageEvent](_ -> { let _ = otherDelivered.TrySetResult(true) })
+
+            let call = client.CallAsync("ping")
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout)).Value
+            let id = request.GetProperty("id").GetRawText()
+            await EventAsync(peer, "known", "assistant.message", "{\"messageId\":\"m\",\"content\":\"first\"}")
+            Assert.Same(failure, await logger.Entered.Task.WaitAsync(timeout))
+            await EventAsync(peer, "other", "assistant.message", "{\"messageId\":\"m\",\"content\":\"next\"}")
+            await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":true}")
+
+            Assert.True((await call.WaitAsync(timeout)).GetBoolean())
+            await Task.WhenAll(broadcast.Task, delivered.Task, otherDelivered.Task).WaitAsync(timeout)
         } finally {
             let _ = release.TrySetResult(true)
             await client.ForceStopAsync()
@@ -386,8 +425,9 @@ public class SdkSessionEventTests {
     }
 
     private async func ConnectAsync(data SdkPrivateDirectory, peer LifecyclePeer,
-                                   clock TimeProvider? = nil) Task[GalaxyClient] {
-        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, clock ?? TimeProvider.System, spawn: () -> peer)
+                                   clock TimeProvider? = nil, logger ILogger? = nil) Task[GalaxyClient] {
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, clock ?? TimeProvider.System,
+            logger: logger, spawn: () -> peer)
         let startup = client.StartAsync()
         let _ = await peer.ReadAsync()
         await peer.ReplyAsync("{\"ok\":true,\"protocolVersion\":1}")
@@ -414,6 +454,19 @@ public class SdkSessionEventTests {
     }
 
     private func Signal() TaskCompletionSource[bool] -> TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+
+    private class BlockingBroadcastErrorLogger(release Task) : ILogger {
+        internal let Entered TaskCompletionSource[Exception?] =
+            TaskCompletionSource[Exception?](TaskCreationOptions.RunContinuationsAsynchronously)
+
+        public func BeginScope[TState](state TState) IDisposable? -> nil
+        public func IsEnabled(level LogLevel) bool -> level == LogLevel.Error
+        public func Log[TState](level LogLevel, id EventId, state TState, error Exception?, formatter Func[TState, Exception?, string]) {
+            if id.Name != "SdkSessionEventHandlerFailed" { return }
+            let _ = Entered.TrySetResult(error)
+            release.GetAwaiter().GetResult()
+        }
+    }
 
     private class ReenterSessionContext(session GalaxySession) : SynchronizationContext {
         internal let Reentered TaskCompletionSource[bool] = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)

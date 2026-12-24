@@ -22,7 +22,9 @@ up the RPC reader or prevent other sessions from receiving events.
   FIFO order on a session's unbounded, single-consumer channel. Invoke typed
   subscribers before wildcard subscribers (`On<SessionEvent>`), preserving
   registration order within each group. Log callback failures without replying
-  to the notification.
+  to the notification. Report state update failures off the notification route,
+  independently of broadcast work and subscriber delivery, so an application
+  logging sink cannot block RPC replies.
 - Preserve arrival order for deltas and final events. Append `deltaContent`
   into a caller-owned buffer for the corresponding message or reasoning ID.
   Final content remains authoritative. The helper also accepts the union's

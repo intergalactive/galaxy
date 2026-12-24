@@ -138,7 +138,9 @@ public class GalaxySession {
 
     private func StartBroadcast(broadcast SessionBroadcast, event SessionEvent) {
         try { broadcast.Start?.Invoke(event) }
-        catch (error Exception) { LogCallbackError("broadcast start", event.Type, error) }
+        catch (error Exception) {
+            SdkClientConnection.Observe(Task.Run(() -> LogCallbackError("broadcast start", event.Type, error)))
+        }
         SdkClientConnection.Observe(Task.Run(() -> RunBroadcastAsync(broadcast.Work, event)))
     }
 

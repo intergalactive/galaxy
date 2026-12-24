@@ -181,11 +181,6 @@ jobs:
           overwrite: true
           retention-days: 14
 
-      - name: Compile spike projects (compile only)
-        if: ${{ fromJSON(inputs.target).rid == 'linux-x64' }}
-        shell: bash
-        run: bash ci/build-spikes.sh
-
       - name: Upload TRX and test hang diagnostics
         if: ${{ always() && fromJSON(inputs.target).runner_mode == 'native' }}
         uses: actions/upload-artifact@v4

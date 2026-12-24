@@ -67,3 +67,16 @@ can only break a spike's build.
 remaining probes into Toolchain checks, removes push triggers, adds a weekly
 run, and retires the S1/S2 workflows without deleting their sources or evidence.
 The compile-only step and the exclusion of product paths are unchanged.
+
+## Update (2026-12-24)
+
+The [CI workflow](../../.github/workflows/ci.yml) runs `ci/build-spikes.sh`
+in a parallel Ubuntu job instead of at the end of the Linux x64 product
+leg. The fresh job has its own budget for native setup and restore, without
+changing the runner and verdict checks' five-minute budget. A local build
+with empty project outputs took about four minutes before runner setup.
+The separate job can repeat restore and compilation of shared references,
+but it doesn't reuse or wait on product artifacts. The project selection
+and compile-only flags are unchanged. The `gate` requires the job whenever
+the product matrix runs; docs-only PRs and release tags skip it. The
+separate toolchain workflows and their triggers are unchanged.

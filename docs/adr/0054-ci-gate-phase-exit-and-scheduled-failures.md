@@ -104,3 +104,12 @@ verdict and artifact links in [P02](../checkpoints/P02.md).
 product matrix on `main`. Its failures are always `P0`, deduplicate by leg and
 test or step, and close after verified recovery. This exception does not change
 the priority rule for other scheduled workflows or the required CI gate.
+
+## Update (2026-12-24)
+
+`gate` requires the result of the standalone Spike compile job on product
+runs and requires it to be skipped on docs-only PRs and release tags.
+The job runs in parallel with the product matrix, so it cannot delay the
+Linux product leg's evidence uploads. The runner and verdict checks, the
+product timeout headroom from [#432](https://github.com/intergalactive/galaxy/pull/432),
+and scheduled failure reporting are unchanged.

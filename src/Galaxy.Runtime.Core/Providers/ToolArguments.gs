@@ -19,7 +19,6 @@ internal class ToolArguments {
     shared {
         // The reducer sets this flag from wire completion metadata, before attempting any salvage.
         internal func Check(call ToolCall, wire string, truncated bool = false) CheckedToolCall {
-            if let failure = call.PrecomputedFailure { return Fail(call, failure) }
             if truncated {
                 let cleared = call with { Input = if call.Input is CustomInput {
                     CustomInput(call.Input.Name, "")
@@ -29,6 +28,7 @@ internal class ToolArguments {
                 }
                 return Fail(cleared, InterfaceStrings.Format(StringKeys.S18_021, []StringSlot{StringSlot("tool name", call.Input.Name)}))
             }
+            if let failure = call.PrecomputedFailure { return Fail(call, failure) }
             if call.Input is FunctionInput function {
                 let raw = function.Arguments
                 var error = "Expected a JSON object"

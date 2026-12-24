@@ -72,11 +72,12 @@ internal sealed class SessionWorkingDirectoryState(cwd string?) {
 }
 
 internal sealed class SessionQueueAndTurnState(config TurnLoopConfig, cancellation SessionTurnCancellation,
-                                              driver TurnLoopDriver, queue SessionQueue) {
+                                              driver TurnLoopDriver, queue SessionQueue, drainer SessionQueueDrainer) {
     internal let Config TurnLoopConfig = config
     internal let Cancellation SessionTurnCancellation = cancellation
     internal let Driver TurnLoopDriver = driver
     internal let Queue SessionQueue = queue
+    internal let Drainer SessionQueueDrainer = drainer
     internal let Slots ScopeSlots = ScopeSlots()
 }
 
@@ -172,9 +173,18 @@ internal sealed class LiveSession : IDisposable {
         Settings = SessionSettingsState(session.Settings, session.Repository, session.FeatureFlags, session.LocalContext)
         WorkingDirectory = SessionWorkingDirectoryState(cwd)
         let sessionName Func[string, string?] = id -> engine.FindSession(id)?.Route?.Identity.Name
+        let queue = SessionQueue(Conversation, StateLock, sessionName)
+        let drainer = SessionQueueDrainer(queue, Conversation, session.Tasks,
+            () -> engine.Routes.IsCurrent(key), () -> session.TurnCancellation.HasActiveRun,
+            () -> switch Mode.Current {
+                case SessionMode.Interactive: "interactive"
+                case SessionMode.Plan: "plan"
+                case SessionMode.Autopilot: "autopilot"
+            }, engine.HostEvents.DrainPendingAsync,
+            error -> logging.ReportDeliveryError("Galaxy.Runtime.Core.Queue", error, engine.Clock),
+            beginSetup: session.TurnCancellation.BeginSetup)
         QueueAndTurn = SessionQueueAndTurnState(session.TurnLoop, session.TurnCancellation,
-            TurnLoopDriver(Conversation, session.TurnCancellation),
-            SessionQueue(Conversation, StateLock, sessionName))
+            TurnLoopDriver(Conversation, session.TurnCancellation), queue, drainer)
         Services = SessionServicesState(session.HostEvents, session.Tasks)
         LifecycleFlags = SessionLifecycleState(session)
     }

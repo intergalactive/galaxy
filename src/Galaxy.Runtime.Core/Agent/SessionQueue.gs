@@ -15,7 +15,7 @@ internal enum FifoKind { Message, Messages, Command, ModelChange, ResumePending 
 internal enum FifoDelivery { Idle, Queued }
 internal enum ImmediateClass { Visible, Hidden, Passive, Memory }
 internal enum ImmediateDelivery { Steering }
-internal enum QueuePause { ManualCompaction, Rewind, Suspend, Sandbox, Budget }
+internal enum QueuePause { ManualCompaction, Rewind, Suspend, Sandbox, Budget, RateLimit }
 
 internal data class QueuedBatchMessage(MessageId string, Options SendMessageOptions)
 
@@ -90,15 +90,25 @@ internal data class ImmediateEntry(Order int64, MessageId string, Options Valida
     Class ImmediateClass, Delivery ImmediateDelivery?, Interrupt bool, WaitForNextTurn bool,
     Traceparent string?, Tracestate string?, SendNow bool, SendAdmissionId string?)
 internal data class PendingQueueSnapshot(Items []FifoWork, Immediate []ImmediateEntry, LastOrder int64)
+internal enum QueueWake { Admission, Resume, IdleCheck }
 
 // The session event writer guards both lanes and their publication order.
 internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveReadWriteLock,
                                    sessionName Func[string, string?]? = nil) {
+    private data class Removal(Count int32, LastOrder int64, NeedsIdleCheck bool = false)
     private let fifo LinkedList[FifoWork] = LinkedList[FifoWork]()
     private let immediate LinkedList[ImmediateEntry] = LinkedList[ImmediateEntry]()
     private let pauses HashSet[QueuePause] = HashSet[QueuePause]()
     private var lastOrder int64
     private var runningOrder int64?
+    private var restoreAfter LinkedListNode[FifoWork]?
+    private var paused int32
+    internal let WakeDrainer SetOnce[Action[QueueWake, int64]] = SetOnce[Action[QueueWake, int64]]()
+    internal prop IsPaused bool -> Volatile.Read(in paused) != 0
+
+    // The idle claim reads this while holding the event writer.
+    internal prop HasIdleBlockingWork bool -> fifo.Count != 0 || runningOrder != nil ||
+        immediate.Any(entry -> entry.Class != ImmediateClass.Memory && !entry.WaitForNextTurn)
 
     internal func EnqueueMessageAsync(request ValidatedSend, token CancellationToken = default(CancellationToken),
                                       messageId string? = nil, visible bool = true, delivery FifoDelivery? = nil,
@@ -125,16 +135,22 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
                                             token CancellationToken = default(CancellationToken)) Task[FifoItem.ResumePending] ->
         AppendFifoAsync[FifoItem.ResumePending](order -> FifoItem.ResumePending(order, lifecycleTurnId), prepend, token)
 
-    private func AppendFifoAsync[T FifoItem](create Func[int64, T], prepend bool, token CancellationToken,
-                                            options SendTurnOptions? = nil) Task[T] ->
-        events.ChangePendingMessagesAsync[T](() -> {
+    private async func AppendFifoAsync[T FifoItem](create Func[int64, T], prepend bool, token CancellationToken,
+                                                  options SendTurnOptions? = nil) Task[T] {
+        let item = await events.ChangePendingMessagesAsync[T](() -> {
             let item = create(NextOrder())
             let work = FifoWork(item, options)
             return PendingMessageChange[T](item, () -> {
-                if prepend { let _ = fifo.AddFirst(work) } else { let _ = fifo.AddLast(work) }
+                if prepend {
+                    let node = fifo.AddFirst(work)
+                    if runningOrder != nil && restoreAfter == nil { restoreAfter = node }
+                } else { let _ = fifo.AddLast(work) }
                 lastOrder = item.Order
             })
-        }, token)
+        }, token).ConfigureAwait(false)
+        if WakeDrainer.TryGet(out let wake) { wake(QueueWake.Admission, item.Order) }
+        return item
+    }
 
     internal func EnqueueImmediateAsync(request ValidatedSend, entryClass ImmediateClass,
                                         token CancellationToken = default(CancellationToken),
@@ -153,13 +169,18 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
         }, token)
     }
 
-    internal func TryStartFifoItemAsync(token CancellationToken = default(CancellationToken)) Task[FifoWork?] ->
+    internal func TryStartFifoItemAsync(token CancellationToken = default(CancellationToken),
+                                       canPop Func[FifoWork, bool]? = nil, canReserve Func[bool]? = nil) Task[FifoWork?] ->
         events.ChangePendingMessagesAsync[FifoWork?](() -> {
-            let first = fifo.First
-            if first == nil || runningOrder != nil || pauses.Count != 0 { return PendingMessageChange[FifoWork?](nil) }
-            let work = first.Value
+            if runningOrder != nil || pauses.Count != 0 { return PendingMessageChange[FifoWork?](nil) }
+            var next = fifo.First
+            while next != nil && canPop?.Invoke(next.Value) == false { next = next.Next }
+            if canReserve?.Invoke() == false || next == nil { return PendingMessageChange[FifoWork?](nil) }
+            let node = next
+            let work = node.Value
             return PendingMessageChange[FifoWork?](work, () -> {
-                fifo.RemoveFirst()
+                restoreAfter = node.Previous
+                fifo.Remove(node)
                 runningOrder = work.Item.Order
             })
         }, token)
@@ -168,27 +189,72 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
         events.ChangePendingMessagesAsync[bool](() -> {
             if runningOrder != order { return PendingMessageChange[bool](false) }
             runningOrder = nil
+            restoreAfter = nil
             return PendingMessageChange[bool](true)
         }, CancellationToken.None)
 
-    internal func SetPauseAsync(reason QueuePause, paused bool, token CancellationToken = default(CancellationToken)) Task[bool] ->
-        events.ChangePendingMessagesAsync[bool](() ->
-            PendingMessageChange[bool](if paused { pauses.Add(reason) } else { pauses.Remove(reason) }), token)
+    internal func RestoreFifoItemAsync(work FifoWork) Task[bool] ->
+        events.ChangePendingMessagesAsync[bool](() -> {
+            if runningOrder != work.Item.Order { return PendingMessageChange[bool](false) }
+            return PendingMessageChange[bool](true, () -> {
+                if let previous = restoreAfter { let _ = fifo.AddAfter(previous, work) }
+                else { let _ = fifo.AddFirst(work) }
+                runningOrder = nil
+                restoreAfter = nil
+            })
+        }, CancellationToken.None)
+
+    internal async func SetPauseAsync(reason QueuePause, paused bool,
+                                    token CancellationToken = default(CancellationToken)) Task[bool] {
+        let changed = await events.ChangePendingMessagesAsync[bool](() -> {
+            let changed = if paused { pauses.Add(reason) } else { pauses.Remove(reason) }
+            Volatile.Write(ref this.paused, pauses.Count)
+            return PendingMessageChange[bool](changed)
+        }, token).ConfigureAwait(false)
+        if changed && !paused && !IsPaused && WakeDrainer.TryGet(out let wake) { wake(QueueWake.Resume, 0L) }
+        return changed
+    }
+
+    internal func PauseForRateLimitAsync(token CancellationToken) Task[bool] ->
+        events.ChangePendingMessagesAsync[bool](() -> {
+            let changed = fifo.Count != 0 && pauses.Add(QueuePause.RateLimit)
+            Volatile.Write(ref paused, pauses.Count)
+            return PendingMessageChange[bool](changed)
+        }, token)
 
     internal func ClearThroughAsync(order int64, token CancellationToken = default(CancellationToken)) Task[int32] ->
-        RemoveMatchingAsync(candidate -> candidate <= order, token)
+        RemoveAndWakeAsync(candidate -> candidate <= order, token)
 
     internal func RemoveAsync(order int64, token CancellationToken = default(CancellationToken)) Task[int32] ->
-        RemoveMatchingAsync(candidate -> candidate == order, token)
+        RemoveAndWakeAsync(candidate -> candidate == order, token)
 
-    private func RemoveMatchingAsync(matches Func[int64, bool], token CancellationToken) Task[int32] ->
-        events.ChangePendingMessagesAsync[int32](() -> {
+    internal func ClearAllAsync(token CancellationToken = default(CancellationToken)) Task[int32] ->
+        ClearThroughAsync(int64.MaxValue, token)
+
+    internal async func ClearForStopAsync(order int64, token CancellationToken) Task[int64] {
+        let removal = await RemoveMatchingAsync(candidate -> candidate <= order, token).ConfigureAwait(false)
+        return removal.LastOrder
+    }
+
+    private async func RemoveAndWakeAsync(matches Func[int64, bool], token CancellationToken) Task[int32] {
+        let removal = await RemoveMatchingAsync(matches, token).ConfigureAwait(false)
+        if removal.NeedsIdleCheck && WakeDrainer.TryGet(out let wake) { wake(QueueWake.IdleCheck, 0L) }
+        return removal.Count
+    }
+
+    private func RemoveMatchingAsync(matches Func[int64, bool], token CancellationToken) Task[Removal] ->
+        events.ChangePendingMessagesAsync[Removal](() -> {
             let queued = MatchingNodes(fifo, work -> matches(work.Item.Order))
             let steering = MatchingNodes(immediate, entry -> matches(entry.Order))
             let count = queued.Count + steering.Count
-            if count == 0 { return PendingMessageChange[int32](0) }
-            return PendingMessageChange[int32](count, () -> {
-                for node in queued { fifo.Remove(node) }
+            if count == 0 { return PendingMessageChange[Removal](Removal(0, lastOrder)) }
+            let needsIdleCheck = HasIdleBlockingWork && runningOrder == nil && queued.Count == fifo.Count &&
+                immediate.All(entry -> entry.Class == ImmediateClass.Memory || entry.WaitForNextTurn || matches(entry.Order))
+            return PendingMessageChange[Removal](Removal(count, lastOrder, needsIdleCheck), () -> {
+                for node in queued {
+                    if Object.ReferenceEquals(node, restoreAfter) { restoreAfter = node.Previous }
+                    fifo.Remove(node)
+                }
                 for node in steering { immediate.Remove(node) }
             })
         }, token)
@@ -207,6 +273,18 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
         using let owner = LockOwnerScope.Enter()
         using let held = await stateLock.AcquireReadAsync(token).ConfigureAwait(false)
         return PendingQueueSnapshot(fifo.ToArray(), immediate.ToArray(), lastOrder)
+    }
+
+    internal async func HasIdleBlockingWorkAsync(token CancellationToken) Task[bool] {
+        using let owner = LockOwnerScope.Enter()
+        using let held = await stateLock.AcquireReadAsync(token).ConfigureAwait(false)
+        return HasIdleBlockingWork
+    }
+
+    internal async func HasQueuedFifoAsync(token CancellationToken) Task[bool] {
+        using let owner = LockOwnerScope.Enter()
+        using let held = await stateLock.AcquireReadAsync(token).ConfigureAwait(false)
+        return fifo.Count != 0
     }
 
     private func NextOrder() int64 {

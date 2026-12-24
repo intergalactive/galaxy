@@ -1,6 +1,8 @@
 package Galaxy.Base.Configuration
 
+import Galaxy.Base.Replay
 import Galaxy.Base.Strings
+import Galaxy.Base.Yaml
 import System
 import System.Collections.Generic
 import System.Globalization
@@ -56,7 +58,8 @@ public data class LaunchDiagnostic(Id string, SlotName string? = nil, SlotValue 
 public shared class LaunchArguments {
     public func TakesValue(flag string) bool ->
         flag is "--data-dir" or "--config-source" or "--secret-store" or "--secret-store-key" or "--secret-store-new-key" or "--proxy-mode" or
-            "--log-level" or "--log-dir" or "--offline-allow-host" or "--model-family" or "--containment-helper" or "--replay"
+            "--log-level" or "--log-dir" or "--offline-allow-host" or "--model-family" or "--containment-helper" or "--replay" or
+            "--replay-mode"
 
     public func ReadValue(args IReadOnlyList[string], ref index int32, equalsAt int32, flag string) string? {
         var value string
@@ -85,6 +88,7 @@ public shared class LaunchArguments {
         var modelFamily string? = nil
         var containmentHelper string? = nil
         var replayFile string? = nil
+        var replayMode string? = nil
         var offline = false
 
         for var i = 0; i < args.Count; i++ {
@@ -114,6 +118,7 @@ public shared class LaunchArguments {
                 case "--model-family": modelFamily = value
                 case "--containment-helper": containmentHelper = value
                 case "--replay": replayFile = value
+                case "--replay-mode": replayMode = value
                 case "--offline-allow-host": allowedHosts.Add(value)
             }
         }
@@ -168,6 +173,8 @@ public shared class LaunchArguments {
             if host == nil { return (nil, LaunchDiagnostic("S01-062", "value", original), nil) }
             allowedHosts[i] = host
         }
+        let (mode, index, replayFailure) = ValidateReplay(replayFile, replayMode, offline)
+        if replayFailure != nil { return (nil, replayFailure, nil) }
         let level = RuntimeLogLevels.Parse(logLevel)
         if logLevel != nil && (level == nil || logLevel == "default") {
             return (nil, LaunchDiagnostic("S01-074", "value", logLevel), nil)
@@ -178,15 +185,55 @@ public shared class LaunchArguments {
         if containmentHelper != nil && !Path.IsPathFullyQualified(containmentHelper) {
             return (nil, LaunchDiagnostic("S01-076"), nil)
         }
-        if replayFile != nil {
-            if !Path.IsPathFullyQualified(replayFile) { return (nil, LaunchDiagnostic("S01-066"), nil) }
-            if !File.Exists(replayFile) { return (nil, LaunchDiagnostic("S01-067", "path", replayFile), nil) }
+        if mode != ReplayMode.Replay {
+            return (nil, LaunchDiagnostic("S01-002", "argument", "--replay-mode=" + replayMode!!), nil)
         }
         let launch = LaunchConfiguration(absoluteData, configs, secretStore: store.Value, replayRecordingPath: replayFile,
-            logLevel: level, logDirectory: logDir, offline: offline, offlineAllowedHosts: allowedHosts)
+            replayMode: mode, logLevel: level, logDirectory: logDir, offline: offline, offlineAllowedHosts: allowedHosts)
+        launch.ReplayIndex = index
         launch.ModelFamily = modelFamily
         launch.ContainmentHelperPath = containmentHelper
+        launch.Parsed = true
         return (launch, nil, level)
+    }
+
+    private func ValidateReplay(path string?, value string?, offline bool) (ReplayMode, RecordingIndex?, LaunchDiagnostic?) {
+        if path == nil {
+            return (ReplayMode.Replay, nil, if value != nil { LaunchDiagnostic("S01-070") } else { nil })
+        }
+        if !Path.IsPathFullyQualified(path) { return (ReplayMode.Replay, nil, LaunchDiagnostic("S01-066")) }
+        let mode ReplayMode? = switch value {
+            case nil or "replay": ReplayMode.Replay
+            case "record": ReplayMode.Record
+            case "rerecord": ReplayMode.Rerecord
+            default: nil
+        }
+        guard let selected = mode else { return (ReplayMode.Replay, nil, LaunchDiagnostic("S01-071", "value", value!!)) }
+        if path.Contains('\0') {
+            return (selected, nil, LaunchDiagnostic("S01-069", "path", path, "reason", "file path contains NUL"))
+        }
+        if selected != ReplayMode.Replay {
+            let directory = Path.GetDirectoryName(path) ?? ""
+            if !Directory.Exists(directory) {
+                return (selected, nil, LaunchDiagnostic("S01-068", "dir", directory))
+            }
+        }
+        var index RecordingIndex? = nil
+        if selected != ReplayMode.Rerecord {
+            try {
+                index = RecordingReader.Read(path)
+            } catch (error Exception) when (error is IOException or UnauthorizedAccessException or ArgumentException or
+                                             InvalidDataException or YamlParseException) {
+                return (selected, nil, LaunchDiagnostic("S01-069", "path", path, "reason", error.Message))
+            }
+            if selected == ReplayMode.Replay && index == nil {
+                return (selected, nil, LaunchDiagnostic("S01-067", "path", path))
+            }
+        }
+        if selected != ReplayMode.Replay && offline {
+            return (selected, nil, LaunchDiagnostic("S01-072", "mode", value!!))
+        }
+        return (selected, index, nil)
     }
 
     private func ValidSecretStoreKey(store SecretStoreKind, value string) bool {

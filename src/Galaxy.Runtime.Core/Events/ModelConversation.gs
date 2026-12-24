@@ -84,13 +84,21 @@ internal class ModelConversation {
                     unmatched.Add(i)
                 }
             }
-            // Prefer a result after the call; a misplaced earlier result can fill only an otherwise empty slot.
+            // Prefer a result after the call, but an explicitly bound completion still replaces a placeholder.
             for i in unmatched {
                 let result = history[i]
                 if let id = result.ToolCallId {
-                    if result.PairedCall == nil {
-                        if let slot = NextPending(pending, ToolPairKey(id, result.Caller?.CallerId), requireEmpty: true) {
+                    let slot = if let call = result.PairedCall {
+                        issued.GetValueOrDefault(call)
+                    } else {
+                        NextPending(pending, ToolPairKey(id, result.Caller?.CallerId), requireEmpty: true)
+                    }
+                    if slot != nil {
+                        let provisional = result.ReplayPlaceholder || result.PrecomputedPlaceholder
+                        if slot.ResultIndex < 0 || (slot.Provisional && !provisional) {
+                            if slot.ResultIndex >= 0 { dropped++ }
                             slot.ResultIndex = i
+                            slot.Provisional = provisional
                             let _ = consumed.Add(i)
                             continue
                         }

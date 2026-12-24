@@ -50,6 +50,7 @@ internal class ToolCallIds {
                 var projected = message
                 if let calls = message.ToolCalls {
                     let mapped = List[ToolCall](calls.Count)
+                    var changed = false
                     for call in calls {
                         var id = call.Id
                         if call.Caller == nil {
@@ -79,9 +80,14 @@ internal class ToolCallIds {
                             }
                             queue.Enqueue(id)
                         }
+                        changed = changed || id != call.Id
                         mapped.Add(if id == call.Id { call } else { call with { Id = id } })
                     }
                     projected = projected with { ToolCalls = mapped.AsReadOnly() }
+                    if changed && message.ReasoningBlocks is ReasoningEnvelope envelope &&
+                       envelope.Provider == ReasoningFamily.AnthropicMessages && envelope.OrderedBlocks != nil {
+                        projected = projected with { ReasoningBlocks = AnthropicResponse.RemapReplayToolIds(envelope, calls, mapped) }
+                    }
                 }
                 if message.Role == MessageRole.Tool && message.ToolCallId != nil && message.Caller == nil &&
                    pending.TryGetValue(message.ToolCallId, out let matching) && matching.Count != 0 {

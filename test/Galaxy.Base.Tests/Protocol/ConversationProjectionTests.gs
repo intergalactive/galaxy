@@ -362,6 +362,20 @@ public class ConversationProjectionTests {
     }
 
     @Fact
+    public func IntakeRejectsEmptyToolCallIdBeforeProjection() {
+        let data = "{\"messageId\":\"m\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"\",\"name\":\"read\"}]}"
+        let writer = EventEnvelopeWriter(ManualTimeProvider())
+        let error = Assert.Throws[ArgumentException](() -> writer.Create("assistant.message", JsonElement.Parse(data)))
+        Assert.Contains("toolCallId", error.Message)
+
+        let wire = JsonElement.Parse("{\"type\":\"assistant.message\",\"id\":\"37cdf192-b100-4280-a59d-1e4f0cacdcdd\"," +
+            "\"timestamp\":\"2026-03-16T00:00:00Z\",\"parentId\":null,\"data\":" + data + "}")
+        let result = EventEnvelopeReader().ClassifyDurable(wire, 0)
+        Assert.Equal(RecordClassification.Invalid, result.Classification)
+        Assert.Contains("toolCallId", result.Reason)
+    }
+
+    @Fact
     public async func LiveIntakeAndReplayRecoverMissingToolNameWithRawArguments() Task {
         let data = "{\"messageId\":\"m\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"arguments\":{ \"q\": 1e0 }}]}"
         let key = RegistryKey.Issue("projection")
@@ -492,6 +506,19 @@ public class ConversationProjectionTests {
         let next = ModelConversation.RepairToolPairs(repair.Messages, synthesize)
         Assert.Same(repair.Messages, next.Messages)
         Assert.Equal((0, 0, 0), (next.Synthetic, next.Moved, next.Dropped))
+    }
+
+    @Fact
+    public func RepairMovesEarlyExplicitResultToItsOwnOccurrence() {
+        let first = ToolCall("x", FunctionInput("first", "{}"))
+        let second = ToolCall("x", FunctionInput("second", "{}"))
+        let assistant = CanonicalMessage(MessageRole.Assistant, ToolCalls: []ToolCall{first, second})
+        let earlier = CanonicalMessage(MessageRole.Tool, TextContent("second result"), ToolCallId: "x", PairedCall: second)
+        let repair = ModelConversation.RepairToolPairs(ImmutableList.Create[CanonicalMessage](earlier, assistant))
+        Assert.Equal((1, 1, 0), (repair.Synthetic, repair.Moved, repair.Dropped))
+        Assert.Same(assistant, repair.Messages[0])
+        Assert.Same(first, repair.Messages[1].PairedCall)
+        Assert.Same(earlier, repair.Messages[2])
     }
 
     @Fact

@@ -1,0 +1,56 @@
+# ADR-0119: Session queue draining and idle
+
+- **Status:** Accepted
+- **Date:** 2026-12-24
+
+## Context
+
+The live session owns the FIFO and steering lanes. Foreground completion
+doesn't always mean the session is idle: work can remain queued, and shells,
+agents, or the host can report background work.
+
+## Decision
+
+- Reserve one drain at a time and schedule it on the session's single-reader
+  channel. The session's task scope owns the worker. Pause release and the last
+  background completion wake the same worker; stale generations cannot drain
+  a replacement session. Use the existing queue writer for pops, restoration,
+  and clears, so each visible mutation retains its publication order.
+  The pop eligibility predicate and final pending-stop check run under that
+  writer and only inspect state. A stop-and-clear records its admission
+  boundary under the same writer: newer admissions can start a fresh drain,
+  even if they arrive before the halted worker releases its reservation.
+  A partial clear also rechecks surviving FIFO work without waiting for a send.
+  If a rate-limited run leaves no FIFO work to pause, admissions during
+  retirement can wake a fresh drain.
+- Keep run execution and policy decisions behind internal registrations.
+  An unregistered policy has no effect. Retirement can supply late steering
+  and abort cleanup without building either policy into the queue scheduler.
+  A pending stop alone does not clear items; the explicit step result or abort
+  policy owns that decision.
+- Flush detached host events before announcing foreground idle. When the FIFO
+  has no remaining work, defer session idle until the last background lease
+  finishes. The final lease also wakes the worker if background work made the
+  FIFO ineligible, even if the worker has not finished retiring. A producer
+  that queues a completion notification holds its lease
+  until the notification is admitted. Flush the event writer, log a flush
+  failure, and still attempt to announce idle. The idle claim checks pending
+  work under the writer that commits `session.idle` and `session.run_settled`.
+  Stage both events and their projections before consuming the idle claim;
+  failed preparation leaves the epoch available for another check.
+- Do not announce session idle with parked FIFO items. Keep the epoch open
+  until the queue makes progress or is cleared. A declined item stays in its
+  prior FIFO position relative to older admissions and is not retried in a
+  tight loop. Removing the last blocking item requests an idle check without
+  a pop, even while paused. An idle check shares epoch retirement with a
+  regular cycle, so an outstanding abort runs aftermath before settling.
+  A failed run can leave untouched work for a fresh cycle, but never restores
+  the item that failed. A retirement-hook failure is reported without
+  bypassing the same queue and background checks for idle. See
+  [#415](https://github.com/intergalactive/galaxy/issues/415).
+
+## Consequences
+
+The processing state is internal. This adds neither queue RPCs nor new
+background notification producers. Policy owners can resume their own pause
+without clearing another owner's pause.

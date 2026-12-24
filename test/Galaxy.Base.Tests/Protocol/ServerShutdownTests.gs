@@ -1299,7 +1299,10 @@ public class ServerShutdownTests {
 
     private func WriteSessionLog(engine EngineScope, sessionId string, message string) {
         let fields = JsonElement.Parse("{\"session_id\":\"" + JsonEncodedText.Encode(sessionId).ToString() + "\"}")
-        engine.Process.Logging.Write(RuntimeLogLevel.Info, "test", message, fields, engine)
+        // These fixtures assert on accepted logs; let the offer reenter the gate on this thread.
+        lock engine.SessionGate {
+            engine.Process.Logging.Write(RuntimeLogLevel.Info, "test", message, fields, engine)
+        }
     }
 
     private func OpenTracked(process ProcessScope, engine EngineScope, replies ChannelWriter[JsonElement]) uint32 ->

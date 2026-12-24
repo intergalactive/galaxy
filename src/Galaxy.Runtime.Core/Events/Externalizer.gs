@@ -98,7 +98,8 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
     private func InlineAt(source JsonElement, path []string, depth int32, assets IReadOnlyDictionary[string, JsonElement],
                           attachment bool) JsonElement {
         let name = path[depth]
-        if source.ValueKind != JsonValueKind.Object || !source.TryGetProperty(name, out let child) { return source }
+        let child = ProjectionField.Member(source, name)
+        if child.ValueKind == JsonValueKind.Undefined { return source }
         let leaf = depth + 1 == path.Length
         let replacement = if leaf { child } else { InlineAt(child, path, depth + 1, assets, attachment) }
         if leaf {
@@ -140,7 +141,8 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
                 if resolved != nil && !attachment && name == "byteLength" { continue }
                 fields.Copy(member)
             }
-            if !entry.TryGetProperty("mimeType", out _) && ProjectionField.Text(asset, "mimeType") is string mime {
+            if ProjectionField.Member(entry, "mimeType").ValueKind == JsonValueKind.Undefined &&
+                ProjectionField.Text(asset, "mimeType") is string mime {
                 fields.String("mimeType", mime)
             }
             if bytes != nil { fields.String("data", bytes) }
@@ -231,10 +233,8 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
     }
 
     private func IsShellExit(block JsonElement) bool {
-        if block.ValueKind != JsonValueKind.Object || !block.TryGetProperty("type", out let kind) ||
-           kind.ValueKind != JsonValueKind.String {
-            return false
-        }
+        let kind = ProjectionField.Member(block, "type")
+        if kind.ValueKind != JsonValueKind.String { return false }
         try {
             return kind.ValueEquals("shell_exit")
         } catch (InvalidOperationException) {

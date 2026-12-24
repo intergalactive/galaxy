@@ -633,9 +633,8 @@ internal class SessionEventCore : IDisposable {
         externalizer.Live(record.Snapshot(), Report, record.Assets)
 
     private func ResolveSkillBody(reference SessionEventEnvelope) string? {
-        let contentId = EventEmissionFields.Text(reference.Data, "contentId")
-        if contentId == nil || !reference.Data.TryGetProperty("contentLength", out let size) ||
-           size.ValueKind != JsonValueKind.Number || !size.TryGetInt32(out let length) { return nil }
+        guard let contentId = EventEmissionFields.Text(reference.Data, "contentId") else { return nil }
+        guard let length = ProjectionField.Int(reference.Data, "contentLength") else { return nil }
         var candidates []RecordedSessionEvent
         lock stateLock {
             if !positions.TryGetValue(reference.Id, out let position) { return nil }

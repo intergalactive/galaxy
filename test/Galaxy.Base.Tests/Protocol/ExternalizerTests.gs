@@ -104,6 +104,14 @@ public class ExternalizerTests {
     }
 
     @Fact
+    public func PageProjectionUsesLastTypePastOpaquePrefixSiblings() {
+        let retained = "{\"type\":\"shell_exit\",\"\\u0074ype\":\"text\",\"ty\\uD800pe\":true}"
+        let removed = "{\"type\":\"text\",\"\\u0074ype\":\"shell_exit\",\"ty\\udfffpe\":true}"
+        let input = Envelope("tool.execution_complete", "{\"result\":{\"contents\":[$removed,$retained]}}")
+        Assert.Equal("{\"result\":{\"contents\":[$retained]}}", externalizer.Page(input)!!.Data.GetRawText())
+    }
+
+    @Fact
     public func SkillRefsAreExpandedOrFailWithoutLeakingTheRef() {
         let input = Envelope("skill.invoked_ref", "{\"name\":\"sample\",\"contentId\":\"ref\",\"contentLength\":4,\"extra\\ud800\":true}")
         let faults = List[Exception]()

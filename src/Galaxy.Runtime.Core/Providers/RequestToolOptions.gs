@@ -4,7 +4,6 @@ import Galaxy.Base.Strings
 import Galaxy.Runtime.Core
 import System
 import System.Collections.Generic
-import System.Linq
 import System.Text.Json
 
 internal shared class RequestToolOptions {
@@ -13,29 +12,51 @@ internal shared class RequestToolOptions {
             definitions.ValueKind != JsonValueKind.Array { return nil }
         let tools = List[JsonElement]()
         for tool in definitions.EnumerateArray() {
-            if allowedTools == nil || (ToolName(tool) is string name && allowedTools.Contains(name)) { tools.Add(tool) }
+            if allowedTools == nil { tools.Add(tool) }
+            else {
+                let (_, name) = Identity(tool)
+                if name != nil && allowedTools.Contains(name) { tools.Add(tool) }
+            }
         }
         return tools
     }
 
-    internal func ValidateForcedChoice(choice JsonElement, toolNames IEnumerable[string?]) {
-        let name = ToolName(choice)
+    internal func ValidateForcedChoice(choice JsonElement, tools IReadOnlyList[JsonElement]?, client string?,
+                                       hasHostedTools bool) {
+        let (kind, name) = Identity(choice)
         let mode = if choice.ValueKind == JsonValueKind.Object && choice.TryGetProperty("type", out let type) { type }
                    else { choice }
         let required = mode.ValueKind == JsonValueKind.String && (mode.ValueEquals("required") || mode.ValueEquals("any"))
-        let unavailable = if name != nil { !toolNames.Any(tool -> string.Equals(tool, name, StringComparison.Ordinal)) }
-                          else { required && !toolNames.Any() }
-        if unavailable {
-            throw ProviderHttpConfigurationException(InterfaceStrings.Format(StringKeys.S06_093))
+        if name != nil {
+            let distinguishesKinds = client is (ClientKind.Chat or ClientKind.Responses or ClientKind.WebSocketResponses)
+            if tools != nil {
+                for tool in tools {
+                    let (toolKind, toolName) = Identity(tool)
+                    if string.Equals(toolName, name, StringComparison.Ordinal) &&
+                        (!distinguishesKinds || string.Equals(toolKind, kind, StringComparison.Ordinal)) { return }
+                }
+            }
+        } else if !required || hasHostedTools || (tools != nil && tools.Count != 0) {
+            return
         }
+        throw ProviderHttpConfigurationException(InterfaceStrings.Format(StringKeys.S06_093))
     }
 
-    internal func ToolName(tool JsonElement) string? {
-        if tool.ValueKind != JsonValueKind.Object { return nil }
+    private func Identity(tool JsonElement) (string, string?) {
+        if tool.ValueKind != JsonValueKind.Object { return ("", nil) }
+        var kind = "function"
         var shape = tool
-        if tool.TryGetProperty("function", out let function) { shape = function }
-        else if tool.TryGetProperty("custom", out let custom) { shape = custom }
-        return if shape.ValueKind == JsonValueKind.Object && shape.TryGetProperty("name", out let name) &&
-            name.ValueKind == JsonValueKind.String { name.GetString() } else { nil }
+        if tool.TryGetProperty("function", out let function) {
+            shape = function
+        } else if tool.TryGetProperty("custom", out let custom) {
+            kind = "custom"
+            shape = custom
+        }
+        if tool.TryGetProperty("type", out let type) && type.ValueKind == JsonValueKind.String {
+            kind = type.GetString()!!
+        }
+        let name = if shape.ValueKind == JsonValueKind.Object && shape.TryGetProperty("name", out let value) &&
+            value.ValueKind == JsonValueKind.String { value.GetString() } else { nil }
+        return (kind, name)
     }
 }

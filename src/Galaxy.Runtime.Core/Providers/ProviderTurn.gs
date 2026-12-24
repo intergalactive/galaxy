@@ -4,7 +4,6 @@ import Galaxy.Runtime.Core
 import Galaxy.Base.Tokens
 import System
 import System.Collections.Generic
-import System.Linq
 import System.Net.Http
 import System.Text.Json
 import System.Threading
@@ -115,12 +114,12 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                                 summary ReasoningSummary?, generation bool) JsonElement {
         let chat = Route.ClientKind == ClientKind.Chat
         let tools = RequestToolOptions.Project(canonicalRequest, allowedTools)
+        let includeHostedSearch = hostedWebSearch && Policy.Capabilities.AllowsHostedWebSearch(Route.ClientKind)
         if canonicalRequest.ValueKind == JsonValueKind.Object && canonicalRequest.TryGetProperty("tool_choice", out let choice) {
-            let names = tools?.Select(tool -> RequestToolOptions.ToolName(tool)) ?? Array.Empty[string?]()
-            RequestToolOptions.ValidateForcedChoice(choice, names)
+            RequestToolOptions.ValidateForcedChoice(choice, tools, Route.ClientKind, includeHostedSearch)
         }
         let filteredTools = if allowedTools != nil { tools } else { nil }
-        let request = ChatRequestOptions.Prepare(canonicalRequest, chat, MaxOutputTokens, filteredTools)
+        let request = ChatRequestOptions.Prepare(canonicalRequest, chat, MaxOutputTokens, filteredTools, includeHostedSearch)
         let reasoning = Policy.Reasoning
         let resolved = if generation { reasoning.ResolveEffort(effort) } else { nil }
         let disablesThinking = resolved == CatalogEffort.None
@@ -133,7 +132,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                    ChatRequestOptions.FinalizeWireBody(wire, Model.BehaviorId, disablesThinking, provider.Configuration.ServerKind)
                } else if anthropic && disablesThinking {
                    ReasoningRequestOptions.DisableAnthropicThinking(wire)
-               } else { ResponsesRequestOptions.Apply(wire, Route.ClientKind, Policy.Capabilities, verbosity, hostedWebSearch) }
+               } else { ResponsesRequestOptions.Apply(wire, Route.ClientKind, Policy.Capabilities, verbosity, includeHostedSearch) }
     }
 
     private func SendAsync(url Uri, method HttpMethod, headers []FetchHeader, body []uint8,

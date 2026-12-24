@@ -50,6 +50,7 @@
   </ItemGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
     <Compile Include="../Shared/WindowsProcessStructures.gs" Link="Processes/WindowsProcessStructures.gs" />
+    <EmbeddedResource Include="Tokens/o200k_base.bin.gz" LogicalName="Galaxy.Tokens.o200k_base" WithCulture="false" />
   </ItemGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0' or '$(TargetFramework)' == 'net8.0'">
     <PackageReference Include="System.IO.Pipelines" />
@@ -62,6 +63,8 @@
     <InternalsVisibleTo Include="Galaxy.SchemaGen.Tests" />
     <InternalsVisibleTo Include="ConnectionTokenProbe" />
     <InternalsVisibleTo Include="ContainmentFixture" />
+    <InternalsVisibleTo Include="Spike.S11.SqliteYaml" />
+    <InternalsVisibleTo Include="Spike.S7.Combined" />
   </ItemGroup>
 
   <ItemGroup>

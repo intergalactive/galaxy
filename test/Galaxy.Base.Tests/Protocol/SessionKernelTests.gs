@@ -68,6 +68,17 @@ public class SessionKernelTests {
     }
 
     @Fact
+    public async func SupervisedConnectionCanCreateItsOwnSession() Task {
+        await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine())
+        using let connection = engine.OpenConnection(authenticated: true, transport: ConnectionTransport.InProcess,
+            supervisedHost: true)
+        let descriptor = await CreateAsync(connection, "{\"sessionId\":\"supervised-create\",\"availableTools\":[]}")
+        Assert.Equal("supervised-create", descriptor.GetProperty("sessionId").GetString())
+        let live = engine.FindSession("supervised-create")!!
+        Assert.True(connection.HasOwningAttachment(live))
+    }
+
+    @Fact
     public async func CreateAdoptsLiveDescriptorAndRecordsOneRootStart() Task {
         let clock = ManualTimeProvider()
         await using let engine = OpenTestEngine(RuntimeCore.CreateStandaloneHostProtocolEngine(), clock)

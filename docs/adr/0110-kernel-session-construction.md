@@ -54,7 +54,9 @@ writer. It does not need to release that writer between checking and reserving
 the ID. The close-side lifecycle hooks do not add close RPCs in this slice.
 SessionFs association, durable history and in-use locks remain separate.
 
-The specification orders a supervised-host handoff check without defining the
-handoff inputs or consistency rule. Standalone refuses supervised creation
-rather than assuming ownership. See [intergalactive/galaxy#369](https://github.com/intergalactive/galaxy/issues/369).
+`session.create` has no handoff parameter. A new session is owned by the
+creating connection, including a supervised-host connection. The handoff
+validation hook is a no-op until P23.20, when `-32602` (S04-025) will reject
+a create from any connection only if its ID names a session published or
+materialized for a host.
 The operation does not infer a working directory when none was supplied.

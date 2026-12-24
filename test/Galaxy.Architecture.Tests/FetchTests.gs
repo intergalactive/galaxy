@@ -759,6 +759,29 @@ public class FetchTests {
     }
 
     @Fact
+    public async func AsyncDisposalJoinsCancelledSendUntilItReleasesItsClient() Task {
+        let watchdog = TimeSpan.FromSeconds(15)
+        let handler = GatedSendHandler()
+        using let fetch = EngineFetch(LaunchConfiguration(offline: true), TimeProvider.System, _ -> nil, _ -> {},
+            buildClient: _ -> HttpMessageInvoker(handler, true))
+        let opening = fetch.OpenAsync(FetchRequest(Uri("http://127.0.0.1/")), CancellationToken.None)
+        var closing = Task.CompletedTask
+        try {
+            await handler.Entered.Task.WaitAsync(watchdog)
+            await Task.Run(() -> fetch.Dispose()).WaitAsync(watchdog)
+            closing = fetch.DisposeAsync().AsTask()
+            await handler.Cancelled.Task.WaitAsync(watchdog)
+            let _ = await Assert.ThrowsAsync[TimeoutException](() -> closing.WaitAsync(TimeSpan.FromSeconds(1)))
+            Assert.False(handler.Disposed.Task.IsCompleted)
+        } finally {
+            handler.Release.SetResult()
+        }
+        await closing.WaitAsync(watchdog)
+        Assert.True(handler.Disposed.Task.IsCompletedSuccessfully)
+        let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> opening.WaitAsync(watchdog))
+    }
+
+    @Fact
     public async func ShutdownClosesTransportBeforeProxyCallbacksFinishAndCancelsLateLease() Task {
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(15))
         let token = watchdog.Token
@@ -1257,6 +1280,26 @@ public class FetchTests {
     private sealed class FixtureHandler : HttpMessageHandler {
         protected override func SendAsync(message HttpRequestMessage, token CancellationToken) Task[HttpResponseMessage] ->
             throw NotSupportedException()
+    }
+
+    private sealed class GatedSendHandler : HttpMessageHandler {
+        internal let Entered TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let Cancelled TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let Release TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let Disposed TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        protected override async func SendAsync(message HttpRequestMessage, token CancellationToken) Task[HttpResponseMessage] {
+            using let registration = token.Register(() -> Cancelled.SetResult())
+            Entered.SetResult()
+            await Release.Task.ConfigureAwait(false)
+            token.ThrowIfCancellationRequested()
+            throw InvalidOperationException("The send was not cancelled.")
+        }
+
+        protected override func Dispose(disposing bool) {
+            if disposing { Disposed.SetResult() }
+            base.Dispose(disposing)
+        }
     }
 
     private sealed class BlockingDisposeStream(entered TaskCompletionSource, release ManualResetEventSlim) : MemoryStream {

@@ -209,6 +209,17 @@
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsAreRedactedInLogsAndHostEvents",
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.StaticCredentialsUseOneProviderHeader"
   ],
+  "06-2-U001": [
+    "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ConfiguredRowsKeepProviderOrderAndOverrideStaticMetadata"
+  ],
+  "06-2-U003": [
+    "xunit:Galaxy.Base.Tests.ProviderContextTests.SessionCreateRejectsSubagentOnlyModelAndFiltersPickerRows",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.OfflineCatalogKeepsDeniedRowsWithoutHttp"
+  ],
+  "06-2-U004": [
+    "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ConfiguredRowsKeepProviderOrderAndOverrideStaticMetadata",
+    "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.UnknownModelUsesEndpointEffortFallback"
+  ],
   "06-2-U010": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.ManagedProviderOriginDoesNotRequireAnEndpoint",
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.ProviderOriginDistinguishesAttributionFromHostPolicy"

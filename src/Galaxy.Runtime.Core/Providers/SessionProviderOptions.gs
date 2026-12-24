@@ -37,5 +37,22 @@ internal data class SessionProviderOptions(Config ProviderConfig, Model string) 
 
         internal func Invalid(message string) StructuredRequestException ->
             StructuredRequestException(RequestErrorEnvelope(RequestErrorCode.InvalidParams, message, nil))
+
+        internal func RequireTopLevelModel(options JsonElement?, provider SessionProviderOptions?,
+                                           plan ProviderConfiguration?, catalog ModelCatalog) {
+            let model = provider?.Model ?? ExplicitModel(options)
+            if model == nil { return }
+            if plan?.IsSubagentOnlySelection(model, catalog) ?? catalog.IsSubagentOnly(model, model, nil) {
+                throw Invalid("model is only available to subagents.")
+            }
+        }
+
+        private func ExplicitModel(options JsonElement?) string? {
+            if options != nil && options.Value.TryGetProperty("model", out let model) && model.ValueKind == JsonValueKind.String {
+                try { return model.GetString() }
+                catch (InvalidOperationException) { return nil }
+            }
+            return nil
+        }
     }
 }

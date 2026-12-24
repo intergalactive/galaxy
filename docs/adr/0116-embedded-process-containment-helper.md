@@ -61,5 +61,11 @@ binds to file identity and fails closed on any detected replacement.
 These checks do not protect against an attacker who can write to the runtime
 package. That access permits in-place changes to the helper; write access to
 the package directory also lets an attacker replace the runtime library itself.
-See [intergalactive/galaxy#403](https://github.com/intergalactive/galaxy/issues/403)
-for Windows handle isolation and full Unix tree ownership.
+
+- On Unix, `waitid(..., WNOWAIT)` confirms the root but does not reserve it.
+  The embedding host can reap the root before `kill(-pid, SIGKILL)`, and the
+  group ID can then be reused, so the signal could hit an unrelated group.
+  Fully closing this window requires exclusive tree ownership, for example
+  through a subreaper or pidfd-based ownership, tracked in
+  [intergalactive/galaxy#403](https://github.com/intergalactive/galaxy/issues/403),
+  which also tracks Windows handle isolation.

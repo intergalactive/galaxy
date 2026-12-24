@@ -68,6 +68,9 @@ internal shared class ContainmentProbe {
                 root = WaitForUnixRoot(pid, info, timer, timeout)
             } finally {
                 status = CleanupUnixRoot(root, () -> ObserveUnixRoot(pid, info), () -> {
+                    // WNOWAIT does not reserve the root: the host can reap it and the
+                    // group ID can be reused before this signal. Closing the window
+                    // requires exclusive tree ownership (subreaper or pidfd-based; #403).
                     let _ = UnixSpawnNative.Kill(-pid, 9)
                 }, () -> ReapUnixRoot(pid))
             }

@@ -18,10 +18,10 @@ internal shared class ModelVisibleJson {
         return value
     }
 
-    internal func Write(writer Utf8JsonWriter, value JsonElement, stripPrivate bool = true) {
+    internal func Write(writer Utf8JsonWriter, value JsonElement, stripPrivate bool = true, nativeToolInputs bool = false) {
         let raw = value.GetRawText()
         if stripPrivate && value.ValueKind is JsonValueKind.Object or JsonValueKind.Array {
-            let stripped = Strip(raw)
+            let stripped = Strip(raw, nativeToolInputs: nativeToolInputs)
             if stripped != nil {
                 writer.WriteRawValue(stripped, skipInputValidation: true)
                 return
@@ -31,26 +31,38 @@ internal shared class ModelVisibleJson {
     }
 
     // Work on token spans so escapes, numbers and untouched subtrees stay opaque.
-    private func Strip(raw string, request bool = false) string? {
+    private func Strip(raw string, request bool = false, nativeToolInputs bool = false) string? {
         let input = Encoding.UTF8.GetBytes(raw)
         var reader = Utf8JsonReader(input, JsonReaderOptions{MaxDepth: Limits.MaxJsonNestingDepth})
         var ranges List[(int32, int32)]? = nil
         let path = List[(int32, string)]()
+        var toolInputDepth = -1
         while reader.Read() {
-            if reader.TokenType != JsonTokenType.PropertyName { continue }
-            let name = MemberName(ref reader)
             let depth = reader.CurrentDepth
-            if request {
+            let property = reader.TokenType == JsonTokenType.PropertyName
+            let nativeObject = nativeToolInputs && reader.TokenType == JsonTokenType.StartObject
+            if (request || nativeToolInputs) && (property || nativeObject) {
                 while path.Count != 0 && path[path.Count - 1].Item1 >= depth { path.RemoveAt(path.Count - 1) }
-                if IsOpaqueRequestData(path, name) {
-                    reader.Skip()
-                    continue
+            }
+            if nativeObject && toolInputDepth < 0 {
+                // Native blocks are written individually or under the raw reasoning envelope.
+                if depth == 0 || (depth == 2 && path.Count == 1 && path[0].Item2 is ("blocks" or "orderedBlocks")) {
+                    toolInputDepth = if IsNativeToolUse(reader) { depth + 1 } else { -1 }
                 }
+            }
+            if nativeToolInputs && reader.TokenType == JsonTokenType.EndObject && depth == toolInputDepth - 1 {
+                toolInputDepth = -1
+            }
+            if !property { continue }
+            let name = MemberName(ref reader)
+            if (request && IsOpaqueRequestData(path, name)) || (depth == toolInputDepth && name == "input") {
+                reader.Skip()
+                continue
             }
             let reasoning = request && (path.Count == 0 ||
                 (path.Count == 1 && depth == 3 && path[0].Item2 is ("messages" or "input")))
             if !IsPrivate(name, reasoning) {
-                if request { path.Add((depth, name)) }
+                if request || nativeToolInputs { path.Add((depth, name)) }
                 continue
             }
             let start = int32(reader.TokenStartIndex)
@@ -86,6 +98,18 @@ internal shared class ModelVisibleJson {
         }
         output.Write(input, keptFrom, input.Length - keptFrom)
         return Encoding.UTF8.GetString(output.GetBuffer(), 0, int32(output.Length))
+    }
+
+    private func IsNativeToolUse(start Utf8JsonReader) bool {
+        var reader = start
+        while reader.Read() && reader.TokenType == JsonTokenType.PropertyName {
+            if MemberName(ref reader) == "type" {
+                return reader.Read() && reader.TokenType == JsonTokenType.String &&
+                    MemberName(ref reader) is ("tool_use" or "server_tool_use" or "mcp_tool_use")
+            }
+            reader.Skip()
+        }
+        return false
     }
 
     // Schema definitions and tool arguments are caller data, not runtime envelopes.

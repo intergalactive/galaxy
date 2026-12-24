@@ -126,6 +126,30 @@ public class AnthropicRequestTests {
     }
 
     @Fact
+    public func DroppedLeadingUserDoesNotEndInstructionPrefix() {
+        let body = Convert("{\"role\":\"system\",\"content\":\"first\"}," +
+            "{\"role\":\"user\",\"content\":[]},{\"role\":\"developer\",\"content\":\"second\"}," +
+            "{\"role\":\"user\",\"content\":\"prompt\"},{\"role\":\"developer\",\"content\":\"third\"}",
+            supports: "{\"supports\":{\"mid_conversation_system_messages\":true}}")
+        AssertJson("{\"model\":\"fixture\",\"max_tokens\":42,\"system\":[" +
+            "{\"type\":\"text\",\"text\":\"first\"},{\"type\":\"text\",\"text\":\"second\"}]," +
+            "\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"prompt\"}]}," +
+            "{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"third\"}]}]}", body)
+    }
+
+    @Fact
+    public func AttachmentOnlyUserTurnOmitsEmptyText() {
+        let body = Convert("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"\"}," +
+            "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,YQ==\"}}]}," +
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"\"}," +
+            "{\"type\":\"file\",\"file\":{\"filename\":\"a.pdf\",\"file_data\":\"data:application/pdf;base64,Yg==\"}}]}")
+        AssertJson("{\"model\":\"fixture\",\"max_tokens\":42,\"messages\":[{\"role\":\"user\",\"content\":[" +
+            "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"YQ==\"}}," +
+            "{\"type\":\"document\",\"source\":{\"type\":\"base64\",\"media_type\":\"application/pdf\",\"data\":\"Yg==\"}," +
+            "\"title\":\"a.pdf\"}]}]}", body)
+    }
+
+    @Fact
     public func PrivateMembersNeverLeaveTheRequest() {
         let schema = "{\"type\":\"object\",\"properties\":{\"reasoning_text\":{\"type\":\"string\"}," +
             "\"__galaxyField\":{\"type\":\"boolean\"},\"galaxyScreenshot\":{\"type\":\"string\"}},\"required\":[\"reasoning_text\"]}"

@@ -161,11 +161,13 @@
       "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.SelectionUsesProviderOrderUnlessProviderIsExplicit"
     ],
     "06-1-U042": [
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.DroppedLeadingUserDoesNotEndInstructionPrefix",
       "xunit:Galaxy.Base.Tests.AnthropicRequestTests.DroppedUserDoesNotAuthorizeAnInlineInstruction",
       "xunit:Galaxy.Base.Tests.AnthropicRequestTests.InstructionPlacementIsAllOrNothing",
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.InlineSystemRejectionHoistsInstructionsAndRetriesOnlyOnce"
     ],
     "06-1-U043": [
+      "xunit:Galaxy.Base.Tests.AnthropicRequestTests.AttachmentOnlyUserTurnOmitsEmptyText",
       "xunit:Galaxy.Base.Tests.AnthropicRequestTests.ToolPartsFollowTheRouteAndEmptyTextIsRemoved",
       "xunit:Galaxy.Base.Tests.AnthropicRequestTests.UserPartsAndSchemaKeepOrderAndExactFallbacks",
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.AnthropicConverterUsesThePlannedRouteAndDispatcher"
@@ -351,6 +353,7 @@
     ],
     "18-U016": [
       "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ModelMessagesOmitPrivateAttribution",
+      "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.ModelMessagesPreserveNativeToolInputWhileStrippingEnvelopeMetadata",
       "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RecordedLogReplaysLiveChatByteForByte"
     ],
     "18-U017": [

@@ -11,7 +11,8 @@ blocks, and uses the user role for tool results.
 
 ## Decision
 
-- Keep leading instruction segments in top-level `system`. Keep later
+- Keep leading instruction segments in top-level `system`. Dropped turns
+  do not end that prefix. Keep later
   instructions in place only when the model declares the capability and
   every later instruction directly follows an emitted user or tool turn.
   Otherwise hoist all instructions in their original order. If a Messages
@@ -20,7 +21,9 @@ blocks, and uses the user role for tool results.
   ([question #426](https://github.com/intergalactive/galaxy/issues/426)), require
   HTTP 400, an `invalid_request_error`, and an explicit diagnostic about
   system messages not being accepted in conversation.
-- Translate ordered parts without fetching URLs. Allow PDFs in tool results
+- Translate ordered parts without fetching URLs. Omit empty text parts from
+  user turns, including the placeholder before an attachment-only prompt.
+  Allow PDFs in tool results
   only when the planned route lists their MIME type. Default the document
   title to its filename, allow an explicit `file.title`, and emit citations
   only when enabled on the file ([question #421](https://github.com/intergalactive/galaxy/issues/421)).
@@ -33,8 +36,8 @@ blocks, and uses the user role for tool results.
 - Consume private controls before the shared outbound JSON scrubber runs.
   The scrubber removes reserved metadata from request envelopes. It checks
   reasoning bookkeeping on the request and its conversation items, not inside
-  caller-supplied output schemas, tool schemas, or tool arguments. Untouched
-  data stays opaque.
+  caller-supplied output schemas, tool schemas, or tool arguments. Native
+  tool inputs also stay opaque during canonical conversation serialization.
 
 ## Consequences
 

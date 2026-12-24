@@ -125,16 +125,17 @@ internal shared class AnthropicRequest {
                 continue
             }
             if role is not (MessageRole.User or MessageRole.Assistant or MessageRole.Tool) { continue }
-            leading = false
             if role == MessageRole.Tool {
                 if let id = ProjectionField.Text(message, "tool_call_id") {
                     candidates.Add(AnthropicTurn(MessageRole.User, List[JsonElement]{ToolResult(id, content, documents)}, true))
+                    leading = false
                 }
             } else {
                 let blocks = ContentBlocks(content, role, documents)
                 if blocks.Count != 0 {
                     let compaction = role == MessageRole.User && ProjectionField.Flag(message, "galaxyCompactionInstruction") == true
                     candidates.Add(AnthropicTurn(role, blocks, Compaction: compaction))
+                    leading = false
                 }
             }
         }
@@ -165,13 +166,14 @@ internal shared class AnthropicRequest {
     private func ContentBlocks(content JsonElement, role string, documents IReadOnlySet[string]?) List[JsonElement] {
         let blocks = List[JsonElement]()
         if content.ValueKind == JsonValueKind.String {
-            blocks.Add(TextBlock(content))
+            if role != MessageRole.User || !content.ValueEquals("") { blocks.Add(TextBlock(content)) }
         } else if content.ValueKind == JsonValueKind.Array {
             for part in content.EnumerateArray() {
                 switch ProjectionField.Text(part, "type") {
                     case "text": {
                         let text = ProjectionField.Member(part, "text")
-                        if text.ValueKind == JsonValueKind.String && (role != MessageRole.Tool || !text.ValueEquals("")) {
+                        if text.ValueKind == JsonValueKind.String &&
+                            (role is not (MessageRole.User or MessageRole.Tool) || !text.ValueEquals("")) {
                             blocks.Add(TextBlock(text, part))
                         }
                     }

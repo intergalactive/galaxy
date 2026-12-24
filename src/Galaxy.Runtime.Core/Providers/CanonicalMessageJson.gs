@@ -83,7 +83,7 @@ internal class CanonicalMessageJson {
             if let envelope = message.ReasoningBlocks {
                 if let raw = envelope.Raw {
                     writer.WritePropertyName("reasoningBlocks")
-                    ModelVisibleJson.Write(writer, raw, modelVisible)
+                    ModelVisibleJson.Write(writer, raw, modelVisible, nativeToolInputs: true)
                 } else {
                     writer.WriteStartObject("reasoningBlocks")
                     writer.WriteString("provider", envelope.Provider)
@@ -282,7 +282,7 @@ internal class CanonicalMessageJson {
         private func WriteArray(writer Utf8JsonWriter, key string, values IReadOnlyList[JsonElement]?, modelVisible bool) {
             if values == nil { return }
             writer.WriteStartArray(key)
-            for value in values { ModelVisibleJson.Write(writer, value, modelVisible) }
+            for value in values { ModelVisibleJson.Write(writer, value, modelVisible, nativeToolInputs: true) }
             writer.WriteEndArray()
         }
     }

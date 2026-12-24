@@ -12,12 +12,10 @@ import Xunit
 
 public class SdkSessionEventTests {
     @Fact
-    public async func RoutesKnownSessionsInOrderWithoutWaitingForBroadcast() Task {
+    public async func RoutesKnownSessionsToSubscribersInOrder() Task {
         using let data = SdkPrivateDirectory()
         let peer = LifecyclePeer()
         let client = await ConnectAsync(data, peer)
-        let broadcastEntered = Signal()
-        let releaseBroadcast = Signal()
         let dispatched = Signal()
         try {
             let session = client.RegisterSession("known")
@@ -40,21 +38,87 @@ public class SdkSessionEventTests {
                     let _ = dispatched.TrySetResult(true)
                 }
             })
-            session.RegisterBroadcast("assistant.message", (_, _) -> {
-                let _ = broadcastEntered.TrySetResult(true)
-                return releaseBroadcast.Task
-            })
             await EventAsync(peer, "missing", "assistant.message", "{\"messageId\":\"m\",\"content\":\"wrong session\"}")
             await EventAsync(peer, "known", "assistant.message_delta", "{\"messageId\":\"m\",\"deltaContent\":\"hel\"}")
             await EventAsync(peer, "known", "assistant.message_delta", "{\"messageId\":\"m\",\"deltaContent\":\"lo\"}")
             await EventAsync(peer, "known", "assistant.message", "{\"messageId\":\"m\",\"content\":\"typed-second\"}")
-            await broadcastEntered.Task.WaitAsync(TimeSpan.FromSeconds(10))
             await dispatched.Task.WaitAsync(TimeSpan.FromSeconds(10))
-            Assert.False(releaseBroadcast.Task.IsCompleted)
             Assert.Equal([]string{"delta", "delta", "typed-first", "typed-second", "wildcard-first", "wildcard-last"}, order)
             Assert.Equal("hello", streamed.ToString())
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func BroadcastStartsBeforeSubscribersButDoesNotDelayThemUntilCompletion() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer)
+        let started = Signal()
+        let finish = Signal()
+        let seen = Signal()
+        try {
+            let session = client.RegisterSession("known")
+            session.RegisterBroadcast("assistant.message", (_, _) -> {
+                let _ = started.TrySetResult(true)
+                return finish.Task
+            })
+            using let subscriber = session.On[AssistantMessageEvent](_ -> {
+                let _ = seen.TrySetResult(started.Task.IsCompleted && !finish.Task.IsCompleted)
+            })
+            await EventAsync(peer, "known", "assistant.message", "{\"messageId\":\"m\",\"content\":\"first\"}")
+            Assert.True(await seen.Task.WaitAsync(TimeSpan.FromSeconds(10)))
         } finally {
-            let _ = releaseBroadcast.TrySetResult(true)
+            let _ = finish.TrySetResult(true)
+            await client.ForceStopAsync()
+        }
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func ConnectionLossDrainsFinalTurnErrorUnlessForceStopped(force bool) Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer)
+        let blocked = Signal()
+        let release = Signal()
+        let delivered = Signal()
+        let timeout = TimeSpan.FromSeconds(10)
+        try {
+            let session = client.RegisterSession("known")
+            using let matched = session.RegisterWait("target")
+            using let remaining = session.RegisterWait("other", structured: true)
+            using let blocker = session.On[AssistantMessageEvent](_ -> {
+                let _ = blocked.TrySetResult(true)
+                let _ = release.Task.GetAwaiter().GetResult()
+            })
+            using let errors = session.On[SessionErrorEvent](_ -> { let _ = delivered.TrySetResult(true) })
+            await EventAsync(peer, "known", "assistant.message", "{\"messageId\":\"target\",\"content\":\"first\"}")
+            await blocked.Task.WaitAsync(timeout)
+            let termination = client.ActiveConnection!!.Rpc.Termination
+            await EventAsync(peer, "known", "session.error",
+                "{\"errorType\":\"query\",\"message\":\"final turn error\",\"originatingMessageId\":\"target\"}")
+            peer.CloseOutput()
+            let _ = await termination.WaitAsync(timeout)
+            await WaitForLossAsync(client, timeout)
+
+            if force {
+                await client.ForceStopAsync().WaitAsync(timeout)
+                let stopped = await Assert.ThrowsAsync[GalaxyError](() -> matched.Completion)
+                Assert.Equal(InterfaceStrings.Format(StringKeys.S16_015), stopped.Message)
+                Assert.False(delivered.Task.IsCompleted)
+            } else {
+                Assert.False(matched.Completion.IsCompleted)
+                Assert.False(remaining.Completion.IsCompleted)
+                let _ = release.TrySetResult(true)
+                let failure = await Assert.ThrowsAsync[GalaxySessionException](() -> matched.Completion.WaitAsync(timeout))
+                Assert.True(delivered.Task.IsCompleted)
+                Assert.Equal("final turn error", failure.Message)
+            }
+            let disconnected = await Assert.ThrowsAsync[GalaxyError](() -> remaining.Completion.WaitAsync(timeout))
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S16_016), disconnected.Message)
+        } finally {
+            let _ = release.TrySetResult(true)
             await client.ForceStopAsync()
         }
     }
@@ -148,6 +212,19 @@ public class SdkSessionEventTests {
         peer.SendAsync("{\"jsonrpc\":\"2.0\",\"method\":\"session.event\",\"params\":{\"sessionId\":\"$sessionId\",\"event\":{" +
             "\"id\":\"e\",\"type\":\"$tag\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"data\":" + data +
             (child ? ",\"agentId\":\"child\"" : "") + "}}}")
+
+    private async func WaitForLossAsync(client GalaxyClient, timeout TimeSpan) Task {
+        using let deadline = CancellationTokenSource(timeout)
+        while true {
+            let start = client.StartAsync(deadline.Token)
+            if start.IsFaulted {
+                let _ = start.Exception
+                return
+            }
+            await start
+            await Task.Delay(1, deadline.Token)
+        }
+    }
 
     private func Signal() TaskCompletionSource[bool] -> TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
 }

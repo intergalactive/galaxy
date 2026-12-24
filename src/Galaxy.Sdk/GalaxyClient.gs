@@ -258,17 +258,18 @@ public class GalaxyClient : IAsyncDisposable {
         lock gate {
             if stopping != nil || activeEpoch != attempt.Epoch { return nil }
             losing = true
-            return sessions.Values.ToArray()
+            let draining = sessions.Values.ToArray()
+            for session in draining { session.SealDispatch() }
+            return draining
         }
     }
 
     private async func MonitorConnectionAsync(candidate SdkClientConnection, attempt SdkStartAttempt) Task {
         let cause = await ReadLossAsync(candidate).ConfigureAwait(false)
         guard let disconnected = BeginLoss(attempt) else { return }
-        for session in disconnected { session.MarkDisconnected() }
         let output = candidate.HasExited ? candidate.DrainOutputAtExitAsync() : Task.CompletedTask
         CancelLifetime(attempt.Lifetime)
-        await output.ConfigureAwait(false)
+        await Task.WhenAll(output, WaitForDispatchAsync(disconnected)).ConfigureAwait(false)
         var cleanup SdkConnectionStop
         lock gate {
             if stopping != nil { return }
@@ -277,6 +278,9 @@ public class GalaxyClient : IAsyncDisposable {
         let errors = await cleanup.Completion.ConfigureAwait(false)
         PublishLoss(candidate, attempt, cause ?? errors.FirstOrDefault())
     }
+
+    private func WaitForDispatchAsync(sessions IReadOnlyList[GalaxySession]) Task ->
+        Task.WhenAll(sessions.Select(session -> session.DispatchStopped))
 
     private func PublishLoss(candidate SdkClientConnection, attempt SdkStartAttempt, cause Exception?) {
         let supervisor = recoverySupervisor

@@ -18,6 +18,8 @@ public class GalaxySession {
         Dictionary[string, Func[SessionEvent, CancellationToken, Task]](StringComparer.Ordinal)
     private let waits HashSet[SdkSessionWait] = HashSet[SdkSessionWait]()
     private let invocationStop CancellationTokenSource = CancellationTokenSource()
+    private let dispatchStopped TaskCompletionSource[bool] =
+        TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
     private var subscribers []SessionSubscription = Array.Empty[SessionSubscription]()
     private var disconnected int32
 
@@ -39,6 +41,7 @@ public class GalaxySession {
 
     internal let InvocationCancellation CancellationToken
     internal let StopSession ISdkStopSession
+    internal prop DispatchStopped Task -> dispatchStopped.Task
 
     public func On[T SessionEvent](handler Action[T]) IDisposable {
         if handler == nil { throw ArgumentNullException("handler") }
@@ -55,6 +58,7 @@ public class GalaxySession {
     }
 
     internal func RegisterBroadcast(eventType string, handler Func[SessionEvent, CancellationToken, Task]) {
+        // The internal start step must return promptly; application work belongs in the returned task.
         lock gate {
             RequireConnected()
             broadcasts.Add(eventType, handler)
@@ -90,19 +94,12 @@ public class GalaxySession {
                     }
                 }
             }
-            if broadcasts.TryGetValue(event.Type, out let handler) {
-                ScheduleBroadcast(handler, event)
-            }
-            let _ = subscriberQueue.Writer.TryWrite(SessionDelivery(event, subscribers, matched, failure))
+            let _ = broadcasts.TryGetValue(event.Type, out let handler)
+            let _ = subscriberQueue.Writer.TryWrite(SessionDelivery(event, handler, subscribers, matched, failure))
         }
     }
 
-    private func ScheduleBroadcast(handler Func[SessionEvent, CancellationToken, Task], event SessionEvent) {
-        SdkClientConnection.Observe(Task.Run(() -> InvokeBroadcastAsync(handler, event)))
-    }
-
-    private func InvokeBroadcastAsync(handler Func[SessionEvent, CancellationToken, Task], event SessionEvent) Task {
-        if Interlocked.CompareExchange(ref disconnected, 0, 0) != 0 { return Task.FromResult(true) }
+    private func RunBroadcastAsync(handler Func[SessionEvent, CancellationToken, Task], event SessionEvent) Task {
         return FinishBroadcastAsync(StartBroadcast(handler, event), event.Type)
     }
 
@@ -124,12 +121,20 @@ public class GalaxySession {
         let reader = subscriberQueue.Reader
         while await reader.WaitToReadAsync().ConfigureAwait(false) {
             while reader.TryRead(out let delivery) {
-                InvokeSubscribers(delivery, false)
-                InvokeSubscribers(delivery, true)
-                if let failure = delivery.Failure {
-                    for wait in delivery.Matched { wait.Fail(failure) }
-                }
+                if Interlocked.CompareExchange(ref disconnected, 0, 0) == 0 { Deliver(delivery) }
             }
+        }
+        MarkDisconnected()
+    }
+
+    private func Deliver(delivery SessionDelivery) {
+        if let handler = delivery.Broadcast {
+            SdkClientConnection.Observe(RunBroadcastAsync(handler, delivery.Event))
+        }
+        InvokeSubscribers(delivery, false)
+        InvokeSubscribers(delivery, true)
+        if let failure = delivery.Failure {
+            for wait in delivery.Matched { wait.Fail(failure) }
         }
     }
 
@@ -163,6 +168,10 @@ public class GalaxySession {
         lock gate { let _ = waits.Remove(wait) }
     }
 
+    internal func SealDispatch() {
+        lock gate { let _ = subscriberQueue.Writer.TryComplete() }
+    }
+
     internal func MarkDisconnected() {
         lock gate {
             if Interlocked.Exchange(ref disconnected, 1) != 0 { return }
@@ -174,6 +183,7 @@ public class GalaxySession {
             waits.Clear()
         }
         SdkClientConnection.Observe(Task.Run(CancelInvocations))
+        let _ = dispatchStopped.TrySetResult(true)
     }
 
     private func CancelInvocations() {
@@ -199,7 +209,8 @@ public class GalaxySession {
         }
     }
 
-    private data class SessionDelivery(Event SessionEvent, Subscribers []SessionSubscription,
+    private data class SessionDelivery(Event SessionEvent, Broadcast Func[SessionEvent, CancellationToken, Task]?,
+                                       Subscribers []SessionSubscription,
                                        Matched []SdkSessionWait, Failure GalaxySessionException?) { }
 }
 

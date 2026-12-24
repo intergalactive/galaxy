@@ -551,14 +551,16 @@
   "16 §9.2": [],
   "16 §9.3": [],
   "16a-U034": [
-    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.RoutesKnownSessionsInOrderWithoutWaitingForBroadcast"
+    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.RoutesKnownSessionsToSubscribersInOrder"
   ],
   "16a-U035": [
-    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.RoutesKnownSessionsInOrderWithoutWaitingForBroadcast",
+    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.BroadcastStartsBeforeSubscribersButDoesNotDelayThemUntilCompletion",
+    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.RoutesKnownSessionsToSubscribersInOrder",
     "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.RuntimeErrorsPreserveRemoteStacksAndOnlyFailMatchingRootWaits"
   ],
   "16a-U036": [
     "xunit:Galaxy.Sdk.Tests.SdkLifecycleTests.BuiltRuntimeRefusalIncludesExitCodeAndStderr",
+    "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.ConnectionLossDrainsFinalTurnErrorUnlessForceStopped",
     "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.ForceStopFailsBothKindsOfWaitAndAbortsInvocations",
     "xunit:Galaxy.Sdk.Tests.SdkSessionEventTests.RuntimeErrorsPreserveRemoteStacksAndOnlyFailMatchingRootWaits"
   ],

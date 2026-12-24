@@ -5,9 +5,12 @@ import Galaxy.Base.Network
 import Galaxy.Base.Protocol
 import Galaxy.Base.Redaction
 import Galaxy.Base.Strings
+import Galaxy.Base.Time
+import Galaxy.Base.Tests.Protocol
 import Galaxy.Contracts
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
 import System
@@ -552,6 +555,194 @@ public class ProviderDispatchTests {
 
     private func ModelContext() TurnAttemptContext ->
         TurnAttemptContext("0", ScriptedModelClient.Config(), ContinuationState(ConsecutiveEmptyResponses: 2U), "turnStart")
+
+    @Theory
+    @InlineData(false, false, 2)
+    @InlineData(true, false, 0)
+    @InlineData(false, true, 0)
+    public async func CommandPrecedenceAndReplayUseTheHostOnlyWhenNeeded(bearer bool, replay bool, spawns int32) Task {
+        let fixture = CommandFixture()
+        let handler = CaptureHandler(() -> {
+            if !bearer { Assert.Equal("echo ******", fixture.Filter.RedactLogText("echo command-fixture-1-secret")) }
+        })
+        using let fetch = fixture.Fetch(handler, replay)
+        let key = Key("openai")
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id,
+            fixture.Configuration(if bearer { "bearer-fixture-secret" } else { nil }))})
+        using let turn = Turn(fetch, registry, key, fixtureAgent)
+        let request = JsonElement.Parse("{}")
+        if replay {
+            let _ = Assert.Throws[ProviderHttpConfigurationException](() -> { let _ = turn.PrepareAttempt(request) })
+            Assert.Empty(handler.Requests)
+        } else {
+            for i in 1 ... 3 {
+                using let response = await turn.PrepareAttempt(request).OpenAsync(CancellationToken.None)
+                let expected = if bearer { "bearer-fixture-secret" } else { "command-fixture-$i-secret" }
+                Assert.Equal("Bearer " + expected, handler.Requests[i - 1].Headers["authorization"])
+            }
+        }
+        Assert.Equal(spawns, fixture.Target.Requests.Count)
+        Assert.All(fixture.Target.Requests, spawn -> {
+            Assert.Equal(fixture.Executable, Assert.Single(spawn.Argv))
+            Assert.Equal(Path.GetDirectoryName(fixture.Executable), spawn.Cwd)
+            Assert.Empty(spawn.Environment)
+            Assert.Null(spawn.Terminal)
+            Assert.False(spawn.Detached)
+        })
+        await fixture.Router.CloseAsync()
+    }
+
+    @Theory
+    @InlineData("nonzero")
+    @InlineData("invalid-output")
+    @InlineData("too-large")
+    @InlineData("relative")
+    @InlineData("timeout")
+    @InlineData("cancelled")
+    public async func BadCommandsAreTerminalAndCancellationStaysCancellation(mode string) Task {
+        using let cancel = CancellationTokenSource()
+        let fixture = CommandFixture(mode)
+        let handler = CaptureHandler()
+        using let fetch = fixture.Fetch(handler)
+        let key = Key("openai")
+        using let registry = ProviderRegistry([]ProviderInstance{ProviderInstance(key.Id, fixture.Configuration())})
+        let client = ProviderModelClient(_ -> Turn(fetch, registry, key, fixtureAgent), _ -> JsonElement.Parse("{}"), FailingReader())
+        let pending = client.AttemptAsync(ModelContext(), _ -> ValueTask.CompletedTask, cancel.Token)
+        if mode is "timeout" or "cancelled" {
+            Assert.Same(fixture.Target.Waiting.Task, await Task.WhenAny(fixture.Target.Waiting.Task, pending))
+            if mode == "timeout" { fixture.Clock.Advance(TimeSpan.FromSeconds(30)) } else { cancel.Cancel() }
+        }
+        if mode == "cancelled" {
+            let _ = await Assert.ThrowsAnyAsync[OperationCanceledException](() -> pending)
+        } else {
+            let result = await pending
+            let error = Assert.IsType[AttemptOutcome.NonRetryableError](result.Outcome)
+            Assert.Equal("configuration_failure", error.ResultClass)
+            Assert.Equal("Provider apiKeyCommand failed.", error.Message)
+        }
+        Assert.Equal(if mode == "relative" { 0 } else { 1 }, fixture.Target.Disposals)
+        Assert.Equal(if mode == "relative" { 0 } else { 1 }, fixture.Target.Requests.Count)
+        Assert.Empty(handler.Requests)
+        await fixture.Router.CloseAsync()
+    }
+
+    @Fact
+    public async func CommandGenerationAdvancesAndOnlyTheLatestSixteenKeysRemainRedacted() Task {
+        let fixture = CommandFixture()
+        using let config = fixture.Configuration()
+        for i in 1 ... 18 {
+            using let acquired = await fixture.Command.AcquireAsync(config, Uri(config.BaseUrl), CancellationToken.None)
+            Assert.Equal(int64(i), acquired.Generation)
+        }
+        Assert.Equal("command-fixture-1-secret", fixture.Filter.RedactLogText("command-fixture-1-secret"))
+        for i in 2 ... 18 {
+            let key = "command-fixture-$i-secret"
+            Assert.Equal("echo ******", fixture.Filter.RedactLogText("echo " + key))
+        }
+        let process = fixture.Process
+        Assert.True(process.Logging.TryRegisterHostSink())
+        await using let engine = process.OpenEngine(LaunchConfiguration(), captureHostLogs: true)
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        using let events = SessionEventCore(session.Route!!.Key, session.StateLock, engine.Clock, () -> true,
+            redaction: fixture.Filter)
+        let data = JsonElement.Parse("{\"errorType\":\"model_output\",\"message\":\"echo command-fixture-17-secret\"}")
+        let emitted = await events.EmitAsync(session.PublicId, EventEmission("session.error", data), CancellationToken.None)
+        Assert.Equal("echo ******", emitted.Snapshot().Data.GetProperty("message").GetString())
+        let id = JsonEncodedText.Encode(session.PublicId).ToString()
+        process.Logging.Write(RuntimeLogLevel.Warn, "provider", "echo command-fixture-17-secret",
+            JsonElement.Parse("{\"session_id\":\"$id\"}"), engine)
+        Assert.True(engine.HostEvents.LogRecords!!.TryRead(out let record))
+        Assert.Contains("echo ******", record.Payload.GetRawText())
+        await fixture.Router.CloseAsync()
+    }
+
+    private sealed class CommandFixture {
+        internal let Clock ManualTimeProvider = ManualTimeProvider()
+        internal let Executable string = Path.GetFullPath("fixture credential helper")
+        internal let Filter RedactionFilter
+        internal let Target CommandTarget
+        internal let Router ExecutionRouter
+        internal let Command ProviderCredentialCommand
+        internal let Process ProcessScope
+        private let mode string
+
+        internal init(mode string = "success") {
+            this.mode = mode
+            let registry = SeamRegistry()
+            let hooks = ExecutionSessionHooks()
+            registry.SessionConstruction.Register(hooks)
+            registry.SessionControl.Register(hooks)
+            registry.NativeSessionExecution.Register(hooks)
+            registry.MethodInvocation.Register(hooks)
+            registry.LifecycleProvider.Register(hooks)
+            Target = CommandTarget(mode)
+            registry.ExecutionTargets.Register(Target)
+            registry.Build()
+            Process = ProcessScope(registry)
+            Filter = Process.Redaction
+            Router = ExecutionRouter(registry, ExecutionLaunchers())
+            Command = ProviderCredentialCommand(Router, RuntimeSecrets(MemorySecretStore(), Filter), Clock)
+        }
+
+        internal func Configuration(bearer string? = nil) ProviderConfiguration ->
+            ProviderConfiguration.Validate(ProviderConfig{BearerToken: bearer, ApiKey: "fallback-fixture-secret",
+                ApiKeyCommand: if mode == "relative" { "local-helper" } else { Executable }}, Filter, _ -> {})
+
+        internal func Fetch(handler CaptureHandler, replay bool = false) EngineFetch ->
+            EngineFetch(LaunchConfiguration(replayRecordingPath: if replay { "recording.json" } else { nil }),
+                Clock, _ -> nil, _ -> {}, buildClient: _ -> HttpMessageInvoker(handler), credentialCommand: Command)
+    }
+
+    private sealed class CommandTarget(mode string) : IExecutionTarget {
+        public prop Kind string -> "local"
+        public prop FeatureId string -> "credential-test-execution"
+        internal let Requests List[ExecutionSpawn] = List[ExecutionSpawn]()
+        internal let Waiting TaskCompletionSource = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        internal var Disposals int32
+
+        public func Files(descriptor ExecutionTargetDescriptor) IWorkspaceFiles -> throw NotSupportedException()
+
+        public func SpawnAsync(descriptor ExecutionTargetDescriptor, request ExecutionSpawn, launchers ExecutionLaunchers,
+                               token CancellationToken) Task[IExecutionProcess] {
+            Assert.Same(ExecutionTargetDescriptor.Local, descriptor)
+            Requests.Add(request)
+            let number = Requests.Count
+            let output = switch mode {
+                case "invalid-output": "private-output\nsecond-line\n"
+                case "too-large": String('a', 8193) + "\n"
+                default: "command-fixture-$number-secret\r\n"
+            }
+            return Task.FromResult[IExecutionProcess](CommandProcess(this, output, mode))
+        }
+    }
+
+    private sealed class CommandProcess(owner CommandTarget, output string, mode string) : IExecutionProcess {
+        private let input Stream = MemoryStream()
+        private let stdout Stream = MemoryStream(Encoding.ASCII.GetBytes(output))
+        private let stderr Stream = MemoryStream(Encoding.ASCII.GetBytes("private-stderr"))
+        public prop StandardInput Stream -> input
+        public prop StandardOutput Stream -> stdout
+        public prop StandardError Stream -> stderr
+
+        public func WaitForExitAsync(token CancellationToken) Task[int32] {
+            if mode is "timeout" or "cancelled" {
+                owner.Waiting.SetResult()
+                return TaskCompletionSource[int32]().Task.WaitAsync(token)
+            }
+            return Task.FromResult(if mode == "nonzero" { 7 } else { 0 })
+        }
+
+        public func KillTreeAsync() Task -> throw NotSupportedException()
+
+        public func DisposeAsync() ValueTask {
+            Assert.False(StandardInput.CanWrite)
+            StandardInput.Dispose()
+            StandardOutput.Dispose()
+            StandardError.Dispose()
+            owner.Disposals += 1
+            return ValueTask.CompletedTask
+        }
+    }
 
     @Theory
     @InlineData("xxxxxxxx", "Stream line exceeded the 1 MiB limit without a line ending.", SseLimit.Line)

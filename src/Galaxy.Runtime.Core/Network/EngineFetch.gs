@@ -53,6 +53,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
     private let clock TimeProvider
     private let proxyMode ProxyMode
     private let replay bool
+    private let credentialCommand ProviderCredentialCommand?
     private let proxyEnvironment FetchProxyEnvironment
     private let readEnvironment Func[string, string?]
     private let captureProviderProxy Func[FetchProxyEnvironment]
@@ -76,11 +77,12 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
                   proxyResolver Func[FetchProxyContext, CancellationToken, ValueTask[FetchProxyRoute?]]? = nil,
                   captureProviderProxy Func[FetchProxyEnvironment]? = nil,
                   buildClient Func[FetchClientKey, HttpMessageInvoker]? = nil, startupProxy FetchProxyEnvironment? = nil,
-                  redaction RedactionFilter? = nil) {
+                  redaction RedactionFilter? = nil, credentialCommand ProviderCredentialCommand? = nil) {
         Admission = NetworkAdmission(launch)
         this.clock = clock
         proxyMode = launch.ProxyMode
         replay = launch.ReplayRecordingPath != nil && launch.ReplayMode == ReplayMode.Replay
+        this.credentialCommand = credentialCommand
         proxyEnvironment = startupProxy ?? FetchProxyEnvironment.Capture(read)
         readEnvironment = read
         this.captureProviderProxy = captureProviderProxy ?? (() -> startupProxy ?? FetchProxyEnvironment.Capture(read))
@@ -158,7 +160,7 @@ internal sealed class EngineFetch : IDisposable, IAsyncDisposable {
         pending.Register(cancellationId: cancellationId, ownerToken: owner?.LifetimeToken ?? CancellationToken.None, run: run)
 
     internal func CreateProviderClient() ProviderHttpClient ->
-        ProviderHttpClient(this, captureProviderProxy(), trust.Fingerprint, readEnvironment)
+        ProviderHttpClient(this, captureProviderProxy(), trust.Fingerprint, readEnvironment, credentialCommand, replay)
 
     internal func CreateProviderTurn(providers ProviderRegistry, key ProviderKey, selectionId string, behaviorId string,
                                     sessionModelId string, maxOutputTokens float64?,

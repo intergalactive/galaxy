@@ -36,19 +36,21 @@ core ([ADR-0098](0098-live-session-state-and-lifecycle.md)).
   including changes covering both lanes; no-op removals and internal drain
   bookkeeping do not change pending items.
 - Represent a batch as one FIFO item, with the last message primary and the
-  earlier messages preceding it. An empty batch remains an item and starts
-  a continuation. Preserve request-level controls in the in-memory work
-  record, separate from the closed FIFO item fields.
+  earlier messages preceding it. An empty batch remains a FIFO item. Store
+  `turnRequestHeaders`, `turnResponseFormat`, `turnReasoningEffort`,
+  `turnAgentMode`, `turnTraceparent`, `turnTracestate`, and `turnClientTurnId`
+  on the batch item. These controls belong to that item's one turn, even
+  for an empty batch, and do not carry over to the next item.
+- Accept the same turn controls and validate them the same way for both
+  send shapes. Treat explicit `mode: null` as omission (`enqueue`). The
+  source vocabulary for single sends and batch messages is `user`, `system`,
+  `autopilot`, `autopilot-objective`, `recovery`, `command-<id>`,
+  `schedule-<n>`, `agent-<id>`, and `automation-<id>`.
 
 ## Consequences
 
 The queue has no configured length limit and no persistence in this slice.
-RPC registration, display and pause RPCs, plan-transition discard, and durable
-acceptance remain with their respective slices. For the inconsistencies tracked
-in [intergalactive/galaxy#367](https://github.com/intergalactive/galaxy/issues/367),
-use the full Agent Loop source list and preserve the batch reasoning effort
-explicitly accepted by Protocol §8.1, including on an empty batch.
-Treat explicit `mode: null` as omission (`enqueue`) in both send shapes,
-following Agent Loop §5.1 rather than the concrete-only table in §4.1.
-The documentation mismatch is tracked in
-[intergalactive/galaxy#375](https://github.com/intergalactive/galaxy/issues/375).
+RPC registration, continuation execution, display and pause RPCs, plan-transition
+discard, and durable acceptance remain with their respective slices. When the
+queue is persisted, keep request headers and trace context in memory only, as
+for single sends, and persist the other batch turn fields.

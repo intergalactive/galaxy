@@ -52,7 +52,7 @@ public data class LaunchDiagnostic(Id string, SlotName string? = nil, SlotValue 
 public shared class LaunchArguments {
     public func TakesValue(flag string) bool ->
         flag is "--data-dir" or "--config-source" or "--secret-store" or "--proxy-mode" or
-            "--log-level" or "--log-dir" or "--offline-allow-host" or "--model-family" or "--containment-helper"
+            "--log-level" or "--log-dir" or "--offline-allow-host" or "--model-family" or "--containment-helper" or "--replay"
 
     public func ReadValue(args IReadOnlyList[string], ref index int32, equalsAt int32, flag string) string? {
         var value string
@@ -78,6 +78,7 @@ public shared class LaunchArguments {
         var logDir string? = nil
         var modelFamily string? = nil
         var containmentHelper string? = nil
+        var replayFile string? = nil
         var offline = false
 
         for var i = 0; i < args.Count; i++ {
@@ -104,6 +105,7 @@ public shared class LaunchArguments {
                 case "--log-dir": logDir = value
                 case "--model-family": modelFamily = value
                 case "--containment-helper": containmentHelper = value
+                case "--replay": replayFile = value
                 case "--offline-allow-host": allowedHosts.Add(value)
             }
         }
@@ -150,7 +152,11 @@ public shared class LaunchArguments {
         if containmentHelper != nil && !Path.IsPathFullyQualified(containmentHelper) {
             return (nil, LaunchDiagnostic("S01-076"), nil)
         }
-        let launch = LaunchConfiguration(absoluteData, configs,
+        if replayFile != nil {
+            if !Path.IsPathFullyQualified(replayFile) { return (nil, LaunchDiagnostic("S01-066"), nil) }
+            if !File.Exists(replayFile) { return (nil, LaunchDiagnostic("S01-067", "path", replayFile), nil) }
+        }
+        let launch = LaunchConfiguration(absoluteData, configs, replayRecordingPath: replayFile,
             logLevel: level, logDirectory: logDir, offline: offline, offlineAllowedHosts: allowedHosts)
         launch.ModelFamily = modelFamily
         launch.ContainmentHelperPath = containmentHelper

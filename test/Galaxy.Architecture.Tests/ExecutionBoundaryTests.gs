@@ -258,9 +258,10 @@ public class ExecutionBoundaryTests {
                 "Galaxy.Base.IO.UnixAtomicFile" or "Galaxy.Base.IO.WindowsAtomicFile" or "Galaxy.Base.IO.StartupTempDirectory" or
                 "Galaxy.Base.IO.ProcessLogFiles" or "Galaxy.Base.Configuration.PersistenceLayout" or
                 "Galaxy.Base.Configuration.JsonFileStore": true
-            // Host config-source validation and pinned reads, before an engine exists.
+            // Host config-source and replay-file validation and pinned reads, before an engine exists.
             // Route these through the host target when startup configuration loading is moved behind the seam.
-            case "Galaxy.Base.Configuration.LaunchArguments": method == "Parse" && call.DeclaringType == "System.IO.Directory" && call.MethodName == "Exists"
+            case "Galaxy.Base.Configuration.LaunchArguments": method == "Parse" && call.MethodName == "Exists" &&
+                call.DeclaringType is "System.IO.Directory" or "System.IO.File"
             case "Galaxy.Base.Configuration.SettingsResolution":
                 method == "ReadUsers" &&
                 ((call.DeclaringType == "Galaxy.Base.IO.AtomicFileRead" && call.MethodName == "Capture") ||

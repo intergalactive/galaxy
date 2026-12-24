@@ -7,6 +7,8 @@ import System
 import System.Collections.Generic
 import System.Globalization
 import System.Linq
+import System.Security.Cryptography
+import System.Text
 import System.Text.Json
 import System.Threading
 import System.Threading.Tasks
@@ -69,7 +71,7 @@ internal class SessionEventCore : IDisposable {
         this.selection = selection
         this.stamp = stamp
         this.applyProjection = applyProjection
-        this.externalizer = externalizer ?? Externalizer()
+        this.externalizer = externalizer ?? Externalizer(resolveSkillBody: ResolveSkillBody)
         modifiedAt = clock.GetUtcNow()
         envelopes = EventEnvelopeWriter(clock)
         sequencer = PublicationSequencer(clock, isRegistered ?? isCurrent, publisher ?? RecordedEventPublisher(),
@@ -273,7 +275,8 @@ internal class SessionEventCore : IDisposable {
             if !String.IsNullOrEmpty(messageId) { completion.Accept(messageId) }
         }
         envelopes.AdmitLive(envelope)
-        let record = RecordedSessionEvent(key, ordinal + 1L, envelope, ticket, prepared.Controls)
+        let assets = if Externalizer.CarriesAssets(envelope.Type) { projected.BinaryAssets } else { nil }
+        let record = RecordedSessionEvent(key, ordinal + 1L, envelope, ticket, prepared.Controls, assets)
         lock stateLock {
             if record.Ephemeral {
                 if ephemeralEvents.Count == EventCoreLimits.BroadcastCapacity {
@@ -288,7 +291,7 @@ internal class SessionEventCore : IDisposable {
                 durable.Add(record)
                 conversation = projected
             }
-            ordinal = record.Ordinal
+            Volatile.Write(ref ordinal, record.Ordinal)
         }
         if envelope.AgentId == nil && input.Type == "user.message" &&
             EventEmissionFields.Text(input.Data, "delivery") == "steering" {
@@ -468,7 +471,7 @@ internal class SessionEventCore : IDisposable {
     internal func ReadPublicHistory() []SessionEventEnvelope {
         let events = List[SessionEventEnvelope]()
         for record in Read(nil, int32.MaxValue) {
-            if let projected = externalizer.History(record.Snapshot()) { events.Add(projected) }
+            if let projected = externalizer.History(record.Snapshot(), record.Assets) { events.Add(projected) }
         }
         return events.ToArray()
     }
@@ -538,6 +541,30 @@ internal class SessionEventCore : IDisposable {
 
     internal func DrainAsync() Task -> sequencer.DrainAsync()
 
+    internal prop LastRecordedSequence int64 -> Volatile.Read(in ordinal)
+
+    internal func ExternalizeLive(record RecordedSessionEvent) SessionEventEnvelope? ->
+        externalizer.Live(record.Snapshot(), Report, record.Assets)
+
+    private func ResolveSkillBody(reference SessionEventEnvelope) string? {
+        let contentId = EventEmissionFields.Text(reference.Data, "contentId")
+        if contentId == nil || !reference.Data.TryGetProperty("contentLength", out let size) ||
+           size.ValueKind != JsonValueKind.Number || !size.TryGetInt32(out let length) { return nil }
+        var candidates []RecordedSessionEvent
+        lock stateLock {
+            if !positions.TryGetValue(reference.Id, out let position) { return nil }
+            candidates = durable.Take(position).Where(record -> record.Type is "skill.invoked" or "skill.context_delivered").ToArray()
+        }
+        for candidate in candidates {
+            let content = EventEmissionFields.Text(candidate.Snapshot().Data, "content")
+            if content != nil && content.Length == length &&
+               contentId == "sha256:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(content))) {
+                return content
+            }
+        }
+        return nil
+    }
+
     // Transport supplies the actual round trip. No emitter waits for this
     // consumer; every invocation completes before the next one starts.
     internal func StartDetachedHostDelivery(tasks OwnedTaskScope,
@@ -583,7 +610,7 @@ internal class SessionEventCore : IDisposable {
                                        deliver Func[ExternalizedSessionEvent, CancellationToken, Task],
                                        token CancellationToken) Task {
         try {
-            if let projected = externalizer.Live(record.Snapshot(), Report) {
+            if let projected = ExternalizeLive(record) {
                 await deliver(ExternalizedSessionEvent(record.Ordinal, projected), token).ConfigureAwait(false)
             }
         } catch (error Exception) {

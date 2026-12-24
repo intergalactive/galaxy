@@ -6,6 +6,14 @@ RUNNER_MODE="${RUNNER_MODE:-native}"
 CI_RUN_ID="${CI_RUN_ID:-${GITHUB_RUN_ID:-local}}"
 EXPECTED_SHA="${EXPECTED_SHA:-${GITHUB_SHA:-}}"
 
+if [ "${RUN_PUBLISH:-true}" != "false" ] || [ "${RUN_CONNECTION_TOKEN_PROBE:-false}" = "true" ]; then
+  host_rid="$(dotnet msbuild src/galaxy-runtime/galaxy-runtime.gsproj -nologo -nr:false -getProperty:NETCoreSdkRuntimeIdentifier | tr -d '\r\n')"
+  if [ "$TARGET_RID" != "$host_rid" ]; then
+    echo "ERROR: Cannot publish for $TARGET_RID from $host_rid: the ECMAScript regex engine requires a native runner." >&2
+    exit 1
+  fi
+fi
+
 GIT_HEAD="$(git -c "safe.directory=*" rev-parse HEAD)"
 if [ -n "$EXPECTED_SHA" ] && [ "$GIT_HEAD" != "$EXPECTED_SHA" ]; then
   echo "ERROR: git rev-parse HEAD ($GIT_HEAD) does not match EXPECTED_SHA ($EXPECTED_SHA)." >&2
@@ -164,6 +172,16 @@ publish_one() {
   fi
   cp -p "$r2r_src" "$r2r_dst"
   chmod +x "$r2r_dst"
+
+  if [ "$assembly_name" = "galaxy-runtime" ]; then
+    local regex_sidecar="libgalaxy_ecma_regex.so"
+    if [ "$(uname -s)" = "Darwin" ]; then
+      regex_sidecar="libgalaxy_ecma_regex.dylib"
+    fi
+    cp -p "$aot_out/QuickJS-LICENSE.txt" "$aot_out/UNICODE-LICENSE.txt" "artifacts/bin/${TARGET_RID}/aot/"
+    cp -p "$r2r_out/QuickJS-LICENSE.txt" "$r2r_out/UNICODE-LICENSE.txt" \
+      "$r2r_out/$regex_sidecar" "artifacts/bin/${TARGET_RID}/r2r/"
+  fi
 }
 
 publish_one "src/galaxy-runtime/galaxy-runtime.gsproj" "galaxy-runtime" "galaxy-runtime"
@@ -328,6 +346,7 @@ if [ "$RUNNER_MODE" = "native" ]; then
     verify_binary_identity "$form" "IdentityProbe"
     verify_binary_identity "$form" "galaxy" --build-identity
     verify_binary_identity "$form" "galaxy-runtime" --build-identity
+    "artifacts/bin/${TARGET_RID}/${form}/IdentityProbe-${TARGET_RID}-${form}" --ecma-regex-smoke
   done
 
   echo "==> Smoke-running published galaxy-runtime and galaxy executables"

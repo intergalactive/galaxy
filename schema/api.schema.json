@@ -204,6 +204,128 @@
       }
     }
   },
+  "$defs": {
+    "SendRequest": {
+      "type": "object",
+      "required": ["sessionId", "prompt"],
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {"type": "string"},
+        "prompt": {"type": "string"},
+        "displayPrompt": {"type": "string"},
+        "attachments": {"type": "array", "items": {"$ref": "session-events.schema.json#/definitions/MessageAttachment"}},
+        "mode": {"anyOf": [{"$ref": "#/$defs/SendDeliveryMode"}, {"type": "null"}], "default": "enqueue"},
+        "prepend": {"type": "boolean"},
+        "requiredTool": {"type": "string"},
+        "source": {"$ref": "#/$defs/SendSource"},
+        "agentMode": {"type": "string", "enum": ["interactive", "plan", "autopilot", "shell"]},
+        "requestHeaders": {"type": "object", "additionalProperties": {"type": "string"}},
+        "responseFormat": {"$ref": "#/$defs/SendResponseFormat"},
+        "reasoningEffort": {"$ref": "#/$defs/SendReasoningEffort"},
+        "traceparent": {"type": "string"},
+        "tracestate": {"type": "string"},
+        "clientTurnId": {"type": "string"},
+        "wait": {"type": "boolean", "default": false},
+        "actor": {
+          "type": "object",
+          "description": "Participant attributed by the session's owning host.",
+          "required": ["id", "name", "kind"],
+          "additionalProperties": false,
+          "properties": {
+            "id": {"type": "string"},
+            "name": {"type": "string"},
+            "kind": {"type": "string", "enum": ["idp", "guest"]}
+          }
+        }
+      }
+    },
+    "SendMessageItem": {
+      "type": "object",
+      "required": ["prompt"],
+      "additionalProperties": false,
+      "properties": {
+        "prompt": {"type": "string"},
+        "displayPrompt": {"type": "string"},
+        "attachments": {"type": "array", "items": {"$ref": "session-events.schema.json#/definitions/MessageAttachment"}},
+        "requiredTool": {"type": "string"},
+        "source": {"$ref": "#/$defs/SendSource"}
+      }
+    },
+    "SendMessagesRequest": {
+      "type": "object",
+      "required": ["sessionId", "messages"],
+      "additionalProperties": false,
+      "properties": {
+        "sessionId": {"type": "string"},
+        "messages": {"type": "array", "items": {"$ref": "#/$defs/SendMessageItem"}},
+        "mode": {"anyOf": [{"$ref": "#/$defs/SendDeliveryMode"}, {"type": "null"}], "default": "enqueue"},
+        "prepend": {"type": "boolean"},
+        "agentMode": {"type": "string", "enum": ["interactive", "plan", "autopilot", "shell"]},
+        "requestHeaders": {"type": "object", "additionalProperties": {"type": "string"}},
+        "responseFormat": {"$ref": "#/$defs/SendResponseFormat"},
+        "reasoningEffort": {"$ref": "#/$defs/SendReasoningEffort"},
+        "traceparent": {"type": "string"},
+        "tracestate": {"type": "string"},
+        "clientTurnId": {"type": "string"},
+        "wait": {"type": "boolean", "default": false}
+      }
+    },
+    "SendDeliveryMode": {
+      "type": "string",
+      "enum": ["enqueue", "immediate", "interrupt"]
+    },
+    "SendSource": {
+      "type": "string",
+      "pattern": "^(?:user|system|autopilot|autopilot-objective|recovery|(?:command|agent|automation)-[^\\r\\n]+|schedule-[0-9]+)(?![\\s\\S])"
+    },
+    "SendResponseFormat": {
+      "type": "object",
+      "description": "For enqueue only; the serialized JSON schema must not exceed 32 MiB.",
+      "required": ["type", "jsonSchema"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {"type": "string", "const": "json_schema"},
+        "jsonSchema": {"type": ["object", "boolean"], "x-raw-json": true}
+      }
+    },
+    "SendReasoningEffort": {
+      "type": "string",
+      "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+    },
+    "SendResult": {
+      "type": "object",
+      "required": ["messageId"],
+      "additionalProperties": false,
+      "properties": {"messageId": {"$ref": "#/definitions/Uuid"}}
+    },
+    "SendMessagesResult": {
+      "type": "object",
+      "required": ["messageIds"],
+      "additionalProperties": false,
+      "properties": {"messageIds": {"type": "array", "items": {"$ref": "#/definitions/Uuid"}}}
+    },
+    "SendAndWaitResult": {
+      "type": "object",
+      "required": ["messageId", "aborted"],
+      "additionalProperties": false,
+      "properties": {
+        "messageId": {"$ref": "#/definitions/Uuid"},
+        "response": {
+          "type": "object",
+          "x-raw-json": true,
+          "description": "The exact root assistant.message session event owned by the send, if any.",
+          "allOf": [{"$ref": "session-events.schema.json#/definitions/SessionEventEnvelope"}],
+          "properties": {
+            "type": {"const": "assistant.message"},
+            "agentId": false,
+            "data": {"type": "object"}
+          }
+        },
+        "aborted": {"type": "boolean"},
+        "completionEventId": {"$ref": "#/definitions/Uuid"}
+      }
+    }
+  },
   "definitions": {
     "SessionProviderOptions": {
       "description": "Optional explicit provider configuration for a session.",

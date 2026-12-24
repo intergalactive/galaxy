@@ -56,3 +56,11 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+The ECMAScript regular expression engine uses the MIT-licensed regex and
+Unicode components of QuickJS-NG v0.18.0 and Unicode data covered by the
+Unicode License V3. See the [MIT notice](src/Galaxy.Base/Patterns/native/quickjs/LICENSE)
+and [Unicode notice](src/Galaxy.Base/Patterns/native/quickjs/UNICODE-LICENSE.txt).
+Binary builds include both as `QuickJS-LICENSE.txt` and `UNICODE-LICENSE.txt`.

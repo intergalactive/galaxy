@@ -415,6 +415,14 @@
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsStayOutOfLogsEventsAndSettings",
     "xunit:Galaxy.Base.Tests.ProviderContextTests.ProviderVariablesAreNotReadOrUsed"
   ],
+  "13-U024": [
+    "xunit:Galaxy.Base.Tests.SecretStoreTests.CachedMissIsReplacedOnlyBySuccessfulBypass",
+    "xunit:Galaxy.Base.Tests.SecretStoreTests.RestartLosesMemorySecretsWithoutOpeningPersistentStores",
+    "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ExecutableRejectsFutureSecretStores"
+  ],
+  "13-U027": [
+    "xunit:Galaxy.Sdk.Tests.SdkLifecycleTests.ExplicitMemoryStoreReachesSpawnedRuntime"
+  ],
   "13-U035": [
     "xunit:Galaxy.Architecture.Tests.FetchTests.NoProxyIpRulesBypassWithoutResolvingNames",
     "xunit:Galaxy.Architecture.Tests.FetchTests.OfflineGatesRequestsRedirectsAndRedialsBeforeResolutionOrProxy",
@@ -431,6 +439,10 @@
     "xunit:Galaxy.Base.Tests.WireTransportTests.BackoffSleepCancelsWithoutAdvancingClock",
     "xunit:Galaxy.Base.Tests.WireTransportTests.ExponentialBackoffBounds",
     "xunit:Galaxy.Base.Tests.WireTransportTests.RetryAfterUsesInjectedClockAndRefusesExcessiveDelay"
+  ],
+  "13-U047@P03": [
+    "xunit:Galaxy.Architecture.Tests.FetchTests.ClosingConnectionCancelsOnlyItsRequests",
+    "xunit:Galaxy.Base.Tests.SecretStoreTests.ReadRacingRemovalDoesNotReturnRemovedValue"
   ],
   "16 §1": [],
   "16 §10": [],

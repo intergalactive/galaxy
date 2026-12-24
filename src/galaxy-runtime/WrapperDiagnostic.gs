@@ -20,6 +20,7 @@ internal class WrapperDiagnostic {
     private let slotName string?
     private let slotValue string
     private let variant int32
+    private let launchFailure LaunchDiagnostic? = nil
     private var prepared []StringSlot = Array.Empty[StringSlot]()
 
     internal init(id string, slotName string? = nil, slotValue string = "", variant int32 = 0) {
@@ -29,12 +30,18 @@ internal class WrapperDiagnostic {
         this.variant = variant
     }
 
+    internal convenience init(failure LaunchDiagnostic) {
+        init(failure.Id)
+        launchFailure = failure
+    }
+
     internal func Report(stderr TextWriter) int32 {
         stderr.WriteLine(Render())
         return 1
     }
 
     private func Render() string {
+        if let failure = launchFailure { return "galaxy-runtime: " + failure.Format(SafeText) }
         let slots = if let name = slotName { []StringSlot{SafeSlot(name, slotValue)} } else { prepared }
         let text = InterfaceStrings.Format(Id, variant, slots)
         return if Id is "S01-023" or "S01-024" { text } else { "galaxy-runtime: " + text }
@@ -116,13 +123,14 @@ internal class WrapperDiagnostic {
             }
         }
 
-        private func SafeSlot(name string, raw string) StringSlot {
+        private func SafeSlot(name string, raw string) StringSlot -> StringSlot(name, SafeText(raw))
+
+        private func SafeText(raw string) string {
             let value = RuntimeCore.RedactDiagnostic(RuntimeHost.Process, raw)
             let escaped = LaunchDiagnostic.Escape(value)
-            let safe = if escaped != value && RuntimeCore.HasRegisteredDiagnosticSecret(RuntimeHost.Process, escaped) {
+            return if escaped != value && RuntimeCore.HasRegisteredDiagnosticSecret(RuntimeHost.Process, escaped) {
                 RedactionFilter.Marker
             } else { escaped }
-            return StringSlot(name, safe)
         }
 
         internal func WorkingDirectoryFailure(path string, reason string) WrapperDiagnostic {

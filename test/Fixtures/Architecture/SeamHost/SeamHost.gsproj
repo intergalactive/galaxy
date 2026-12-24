@@ -2,8 +2,10 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TrimMode>full</TrimMode>
+    <GalaxyLinkEcmaRegex>true</GalaxyLinkEcmaRegex>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\..\..\src\Galaxy.Runtime\Galaxy.Runtime.gsproj" />
+    <Compile Include="../../../Shared/EcmaRegexCases.gs" Link="EcmaRegexCases.gs" />
   </ItemGroup>
 </Project>

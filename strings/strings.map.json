@@ -353,6 +353,12 @@
     "testType": "Galaxy.Runtime.Replay.Tests.CatalogRecognizerTests",
     "testMethod": "InterruptionCatalogAliasAndRecognizerMatchExactText"
   },
+  "S05-007": {
+    "sliceId": "P03.53",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.SendQueueTests",
+    "testMethod": "PromptErrorUsesExactInterfaceText"
+  },
   "S05-033": {
     "sliceId": "P01.14",
     "testAssembly": "Galaxy.Runtime.Replay.Tests",

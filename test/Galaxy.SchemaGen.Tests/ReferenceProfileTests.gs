@@ -11,7 +11,7 @@ import Xunit
 
 public class ReferenceProfileTests {
     @Theory
-    @InlineData("{\"$$ref\":\"#/$$defs/Target\"}", "$$ref", "SG026")
+    @InlineData("{\"$$ref\":\"#/$$defs/Missing\"}", "$$ref", "SG023")
     @InlineData("{\"$$ref\":\"https://example.test/api.schema.json#/definitions/Target\"}", "$$ref", "SG026")
     @InlineData("{\"$$ref\":\"//example.test/api.schema.json#/definitions/Target\"}", "$$ref", "SG026")
     @InlineData("{\"$$ref\":\"./api.schema.json#/definitions/Target\"}", "$$ref", "SG026")

@@ -80,6 +80,20 @@
       "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.ConstructingRoutesStayHiddenAndFailuresRollBack",
       "xunit:Galaxy.Base.Tests.Protocol.SessionKernelTests.LifecycleTransitionTable"
     ],
+    "05a-U004": [
+      "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.FifoPrependBatchAndPausesPreserveOneItemPerRun",
+      "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.InvalidOptionsAreRejected",
+      "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.PromptErrorUsesExactInterfaceText",
+      "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.SchemaOneByteOverLimitIsRejected",
+      "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.ValidSourcesSurviveValidation"
+    ],
+    "05a-U005": [
+      "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.ChangesEmitOneEphemeralEventAndNoOpsEmitNone",
+      "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.ConcurrentEnqueuesShareOneIncreasingOrder"
+    ],
+    "05a-U006": [
+      "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.ChangesEmitOneEphemeralEventAndNoOpsEmitNone"
+    ],
     "05a-U007": [
       "xunit:Galaxy.Base.Tests.LaunchAndFeatureFlagTests.BlankCliRetryStatusesLeaveTheSettingInEffect",
       "xunit:Galaxy.Base.Tests.LaunchAndFeatureFlagTests.RuntimeDoesNotReadTheCliRetryStatusesVariable",
@@ -96,6 +110,13 @@
     "05a-U019": [
       "xunit:Galaxy.Architecture.Tests.EventSubscriptionTests.RecordedSessionMatchesEventOrderGolden",
       "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.RollsOverWithoutACapAndStopsOnTheFirstRetryOutcome"
+    ],
+    "05a-U038": [
+      "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.ConcurrentEnqueuesShareOneIncreasingOrder",
+      "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.PreRequestLeavesMemoryAndWaitForNextTurnInOrder"
+    ],
+    "05a-U039": [
+      "xunit:Galaxy.Base.Tests.Protocol.SendQueueTests.FifoPrependBatchAndPausesPreserveOneItemPerRun"
     ],
     "05a-U048": [
       "xunit:Galaxy.Base.Tests.TurnLoopDriverTests.CancelledBeforeAttemptDoesNotDispatch",

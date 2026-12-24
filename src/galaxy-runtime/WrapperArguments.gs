@@ -5,9 +5,6 @@ import Galaxy.Base.Protocol
 import System
 import System.Collections.Generic
 import System.Globalization
-import System.IO
-import System.Text
-import System.Text.Json
 
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Base.Tests")
 
@@ -16,8 +13,7 @@ internal enum WrapperTransport {
     None = 0, Stdio = 1, Port = 2, Host = 4, Socket = 8, WebSocket = 16, Acp = 32, Framing = 64, Daemon = 128
 }
 
-internal data class WrapperLaunch(Framing FramingKind, WorkingDirectory string?, Schema string?, ArgvJson string,
-                                  Port int32?, Host string)
+internal data class WrapperLaunch(Framing FramingKind, WorkingDirectory string?, Schema string?, Port int32?, Host string)
 
 internal shared class WrapperArguments {
     internal func Parse(args []string) (WrapperLaunch?, WrapperDiagnostic?) {
@@ -93,7 +89,7 @@ internal shared class WrapperArguments {
             if flagCount != 1 || (schema != "api" && schema != "session-events" && schema != "lifecycle-diagnostics" && schema != "bundle") {
                 return (nil, WrapperDiagnostic("S01-061"), nil)
             }
-            return (WrapperLaunch(FramingKind.ContentLength, nil, schema, "[]", nil, host), nil, nil)
+            return (WrapperLaunch(FramingKind.ContentLength, nil, schema, nil, host), nil, nil)
         }
 
         var framing = FramingKind.ContentLength
@@ -105,7 +101,7 @@ internal shared class WrapperArguments {
         if failure != nil {
             return (nil, WrapperDiagnostic(failure), nil)
         }
-        return (WrapperLaunch(framing, workingDirectory, nil, ToArgvJson(launch), port, host), nil, parsed)
+        return (WrapperLaunch(framing, workingDirectory, nil, port, host), nil, parsed)
     }
 
     internal func InvalidFraming(value string) WrapperDiagnostic -> WrapperDiagnostic("S01-056", "value", value)
@@ -137,13 +133,4 @@ internal shared class WrapperArguments {
         (flag != "--containment-helper" && LaunchArguments.TakesValue(flag)) ||
             flag is "--port" or "--host" or "--framing" or "--print-schema" or "-C" or "--session-idle-timeout"
 
-    private func ToArgvJson(args List[string]) string {
-        using let stream = MemoryStream()
-        using let writer = Utf8JsonWriter(stream)
-        writer.WriteStartArray()
-        for arg in args { writer.WriteStringValue(arg) }
-        writer.WriteEndArray()
-        writer.Flush()
-        return Encoding.UTF8.GetString(stream.ToArray())
-    }
 }

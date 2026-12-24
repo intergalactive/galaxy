@@ -4,6 +4,7 @@ import Galaxy.Base.Configuration
 import Galaxy.Base.Protocol
 import Galaxy.Runtime.Core.Hosting
 import System
+import System.Collections.Generic
 import System.IO
 import System.Threading
 import System.Threading.Tasks
@@ -38,6 +39,11 @@ public sealed class StandaloneRuntime {
             ProcessOptions | (if fileLogging { EmbeddedHostStart.FileLoggingOption } else { 0U }),
             stderr, EnvironmentKnobRegistry.Process, clock, standalone: true, connectionToken: connectionToken,
             executionLaunchers: executionLaunchers)
+
+    public func HostStartParsed(launch LaunchConfiguration, fileLogging bool) uint32 ->
+        EmbeddedHostStart.StartParsed(process, launch, Dictionary[string, string](StringComparer.Ordinal),
+            ProcessOptions | (if fileLogging { EmbeddedHostStart.FileLoggingOption } else { 0U }),
+            stderr, EnvironmentKnobRegistry.Process, clock, OperatingSystem.IsWindows(), true, connectionToken, executionLaunchers)
 
     public prop HasConnectionToken bool -> connectionToken != nil
 

@@ -113,8 +113,8 @@ internal shared class WrapperProbe {
     internal func ResolveStartupEnvironment(configuration LaunchConfiguration, tempDirectory string) StartupEnvironmentChanges? ->
         if Fails("startup-environment") { nil } else { WrapperStartupEnvironment.Resolve(configuration, tempDirectory) }
 
-    internal func StartHost(runtime StandaloneRuntime, argv ReadOnlyMemory[uint8], fileLogging bool) uint32 ->
-        if Fails("host-start") { 0U } else { runtime.HostStartWithOptions(argv, fileLogging) }
+    internal func StartHost(runtime StandaloneRuntime, launch LaunchConfiguration, fileLogging bool) uint32 ->
+        if Fails("host-start") { 0U } else { runtime.HostStartParsed(launch, fileLogging) }
 
     internal func OpenConnection(runtime StandaloneRuntime, serverId uint32, framing FramingKind,
                                  deliver Action[ReadOnlyMemory[uint8]], replyFlushed Action[int64],

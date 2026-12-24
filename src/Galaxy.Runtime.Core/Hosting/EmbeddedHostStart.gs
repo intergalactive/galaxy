@@ -20,7 +20,7 @@ internal shared class EmbeddedHostStart {
     internal func Start(process ProcessScope, argvJson ReadOnlyMemory[uint8]?, envJson ReadOnlyMemory[uint8]?,
                         options uint32, stderr TextWriter, knobs EnvironmentKnobRegistry, clock TimeProvider,
                         standalone bool = false, connectionToken ConnectionToken? = nil,
-                        executionLaunchers ExecutionLaunchers? = nil) uint32 {
+                        executionLaunchers ExecutionLaunchers? = nil, runtimeModulePath string? = nil) uint32 {
         if (options & ~KnownOptions) != 0U || ManagedConnection.InCallback { return 0U }
         let windows = OperatingSystem.IsWindows()
         let argv = List[string]()
@@ -37,7 +37,7 @@ internal shared class EmbeddedHostStart {
                 return 0U
             }
             return StartParsed(process, launch!!, overrides, options, stderr, knobs, clock, windows,
-                standalone, connectionToken, executionLaunchers)
+                standalone, connectionToken, executionLaunchers, runtimeModulePath)
         } catch (error Exception) {
             if !standalone { ReportFailure(stderr, SafeSlot(process, error.Message)) }
             return 0U
@@ -47,15 +47,26 @@ internal shared class EmbeddedHostStart {
     internal func StartParsed(process ProcessScope, launch LaunchConfiguration, overrides IReadOnlyDictionary[string, string],
                               options uint32, stderr TextWriter, knobs EnvironmentKnobRegistry, clock TimeProvider,
                               windows bool, standalone bool, connectionToken ConnectionToken?,
-                              executionLaunchers ExecutionLaunchers?) uint32 {
+                              executionLaunchers ExecutionLaunchers?, runtimeModulePath string? = nil) uint32 {
         if !launch.Parsed || (options & ~KnownOptions) != 0U || ManagedConnection.InCallback { return 0U }
         try {
             var result = 0U
             let worker = DedicatedThreadFactory.Start(DedicatedThreadNames.RuntimeHostStart,
                 ThreadStart(() -> {
                     try {
+                        var launchers = executionLaunchers
+                        if !standalone {
+                            let (helper, path, reason) = ContainmentHelper.Resolve(launch.ContainmentHelperPath, runtimeModulePath)
+                            if helper == nil {
+                                ReportFailure(stderr, InterfaceStrings.Format("S01-077",
+                                    []StringSlot{StringSlot("path", SafeSlot(process, path)), StringSlot("reason", SafeSlot(process, reason!!))}))
+                                return
+                            }
+                            let pipeDirectory = if windows { nil } else { Path.GetFullPath(Path.GetTempPath()) }
+                            launchers = ExecutionLaunchers(helper, unixPipeDirectory: pipeDirectory)
+                        }
                         result = StartValidated(process, launch, overrides, options, stderr, knobs, clock, windows,
-                            standalone, connectionToken, executionLaunchers)
+                            standalone, connectionToken, launchers)
                     } catch (error Exception) {
                         if !standalone { ReportFailure(stderr, SafeSlot(process, error.Message)) }
                     }

@@ -13,8 +13,9 @@ public shared class RuntimeCore {
     public func CreateLocalExecutionTarget() IExecutionTarget -> LocalExecutionTarget()
 
     public func HostStartWithOptions(process ProcessScope, argvJson ReadOnlyMemory[uint8]?, envJson ReadOnlyMemory[uint8]?,
-                                     options uint32) uint32 ->
-        EmbeddedHostStart.Start(process, argvJson, envJson, options, Console.Error, EnvironmentKnobRegistry.Process, TimeProvider.System)
+                                     options uint32, runtimeModulePath string? = nil) uint32 ->
+        EmbeddedHostStart.Start(process, argvJson, envJson, options, Console.Error, EnvironmentKnobRegistry.Process,
+            TimeProvider.System, runtimeModulePath: runtimeModulePath)
 
     public func RedactDiagnostic(process ProcessScope, text string) string -> process.Redaction.RedactLogText(text)
 

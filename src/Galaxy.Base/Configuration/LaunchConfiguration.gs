@@ -66,6 +66,7 @@ public sealed class LaunchConfiguration {
     internal prop ModelFamily string?
     internal prop ReplayIndex RecordingIndex?
     internal prop Parsed bool
+    internal prop ContainmentHelperPath string?
 
     public init(dataDirectory string? = nil, configSources IEnumerable[string]? = nil,
                 secretStore SecretStoreKind = SecretStoreKind.Memory, secretStoreKey SecretStoreKeySource? = nil,

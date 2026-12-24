@@ -113,19 +113,21 @@ internal sealed class TurnLoopDriver(events SessionEventCore, cancellation Sessi
                                        writer SessionEventCore.RunWriter) Task[RunResult] {
         using let frame = RunFrame(activeRun, activeRun.Value)
         activeRun.Value = frame
-        let result = await TurnLoopAsync(work, cancellation, writer).ConfigureAwait(false)
+        using let conversation = if string.IsNullOrEmpty(work.AgentId) { writer.BeginConversation() } else { nil }
+        let result = await TurnLoopAsync(work, cancellation, writer, conversation).ConfigureAwait(false)
         if let settle = work.Settle { await settle(result).ConfigureAwait(false) }
         return result
     }
 
     private async func TurnLoopAsync(work TurnRunWork, cancellation RunCancellation,
-                                    writer SessionEventCore.RunWriter) Task[RunResult] {
+                                    writer SessionEventCore.RunWriter,
+                                    conversation SessionEventCore.RunConversation?) Task[RunResult] {
         var number = work.Config.FirstTurn
         var state = work.Continuation
         var phase = if work.AgentId != nil { "subagent" } else if work.ContinuationRun { "continuation" } else { "turnStart" }
         for {
             let id = number.ToString(CultureInfo.InvariantCulture)
-            let context = TurnAttemptContext(id, work.Config, state, phase)
+            let context = TurnAttemptContext(id, work.Config, state, phase, conversation)
             let pending = DriveTurnAsync(work, context, cancellation, writer)
             let result = await pending.ConfigureAwait(false)
             if let failed = result as RetryResult.Failed {

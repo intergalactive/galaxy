@@ -130,6 +130,7 @@ internal shared class WrapperArguments {
     private func Has(options WrapperTransport, flag WrapperTransport) bool -> (options & flag) != WrapperTransport.None
 
     private func TakesValue(flag string) bool ->
-        LaunchArguments.TakesValue(flag) || flag is "--port" or "--host" or "--framing" or "--print-schema" or "-C" or "--session-idle-timeout"
+        (flag != "--containment-helper" && LaunchArguments.TakesValue(flag)) ||
+            flag is "--port" or "--host" or "--framing" or "--print-schema" or "-C" or "--session-idle-timeout"
 
 }

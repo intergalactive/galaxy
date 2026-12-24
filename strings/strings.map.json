@@ -323,6 +323,18 @@
     "testType": "Galaxy.Base.Tests.EmbeddedHostStartTests",
     "testMethod": "ValidationUsesExactDiagnosticsInOrderAndDoesNotWrite"
   },
+  "S01-076": {
+    "sliceId": "P02.14",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.EmbeddedHostStartTests",
+    "testMethod": "ValidationUsesExactDiagnosticsInOrderAndDoesNotWrite"
+  },
+  "S01-077": {
+    "sliceId": "P02.14",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.EmbeddedHostStartTests",
+    "testMethod": "UnusableContainmentHelperFailsStartWithoutFallback"
+  },
   "S02-003": {
     "sliceId": "P02.04",
     "testAssembly": "Galaxy.Architecture.Tests",
@@ -391,9 +403,15 @@
   },
   "S03-001": {
     "sliceId": "P03.11",
-    "testAssembly": "Galaxy.StringCatalog.Tests",
-    "testType": "Galaxy.StringCatalog.Tests.FormatterTests",
-    "testMethod": "InterruptionAliasesShareResource"
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ConversationProjectionTests",
+    "testMethod": "RecordedLogReplaysLiveChatByteForByte"
+  },
+  "S03-004": {
+    "sliceId": "P03.11",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.Protocol.ConversationProjectionTests",
+    "testMethod": "ToolCompletionTextHonorsResultErrorAndCatalogFallback"
   },
   "S04-001": {
     "sliceId": "P03.01",

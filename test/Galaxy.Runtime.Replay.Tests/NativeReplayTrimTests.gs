@@ -24,6 +24,7 @@ public class NativeReplayTrimTests {
             let jitDll = Path.Combine(jitArtifacts, "bin", "ReplayAotHost", "release", "ReplayAotHost.dll")
             let jitOutput = await Run(root, sdk, []string{jitDll})
             Assert.Contains("rules=49;equal=True", jitOutput, StringComparison.Ordinal)
+            Assert.Contains("tokens=13", jitOutput, StringComparison.Ordinal)
 
             let aotArtifacts = Path.Combine(scratchRoot, "aot")
             let aotOutputDir = Path.Combine(scratchRoot, "published")

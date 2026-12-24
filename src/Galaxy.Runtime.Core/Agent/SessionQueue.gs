@@ -38,12 +38,16 @@ internal sealed class FifoItem {
         internal let LifecycleTurnId string? = lifecycleTurnId
     }
 
-    internal class Messages(order int64, messages ImmutableArray[QueuedBatchMessage],
-                            turnRequestHeaders ImmutableDictionary[string, string]?, turnResponseFormat JsonElement?)
+    internal class Messages(order int64, messages ImmutableArray[QueuedBatchMessage], options SendTurnOptions)
         : FifoItem(order, FifoKind.Messages) {
         internal let Items ImmutableArray[QueuedBatchMessage] = messages
-        internal let TurnRequestHeaders ImmutableDictionary[string, string]? = turnRequestHeaders
-        internal let TurnResponseFormat JsonElement? = turnResponseFormat
+        internal let TurnRequestHeaders ImmutableDictionary[string, string]? = options.RequestHeaders
+        internal let TurnResponseFormat JsonElement? = options.ResponseFormat
+        internal let TurnReasoningEffort CatalogEffort? = options.ReasoningEffort
+        internal let TurnAgentMode SendAgentMode? = options.AgentMode
+        internal let TurnTraceparent string? = options.Traceparent
+        internal let TurnTracestate string? = options.Tracestate
+        internal let TurnClientTurnId string? = options.ClientTurnId
         internal prop Primary QueuedBatchMessage? -> if Items.IsEmpty { nil } else { Items[Items.Length - 1] }
         internal prop Preceding ImmutableArray[QueuedBatchMessage] ->
             if Items.IsEmpty { Items } else { Items.Slice(0, Items.Length - 1) }
@@ -112,9 +116,9 @@ internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveR
             items.Add(QueuedBatchMessage(SessionId.Mint(), SendRequests.FreezeAttachmentLabels(item, sessionName)))
         }
         let messages = items.MoveToImmutable()
-        return AppendFifoAsync[FifoItem.Messages](order -> FifoItem.Messages(order, messages,
-            request.Options.RequestHeaders, request.Options.ResponseFormat),
-            request.Options.Prepend, token, request.Options)
+        let options = request.Options
+        return AppendFifoAsync[FifoItem.Messages](order -> FifoItem.Messages(order, messages, options),
+            options.Prepend, token)
     }
 
     internal func EnqueueResumePendingAsync(lifecycleTurnId string? = nil, prepend bool = false,

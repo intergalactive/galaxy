@@ -40,6 +40,7 @@ public shared class ContractMetadataTable {
         result.Add(("runtime.getSchema", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "router"))
         result.Add(("runtime.shutdown", true), ContractMetadata("stable", "core", "public", ContractAccess(false, true, false), "router"))
         result.Add(("secrets.addFilterValues", true), ContractMetadata("experimental", "secrets", "public", ContractAccess(false, false, false), "router"))
+        result.Add(("session.event", false), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "engine"))
         result.Add(("status.get", true), ContractMetadata("stable", "core", "public", ContractAccess(false, false, false), "engine"))
         return result
     }

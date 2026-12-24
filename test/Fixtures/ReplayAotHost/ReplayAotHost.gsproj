@@ -4,6 +4,7 @@
     <TrimMode>full</TrimMode>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\..\src\Galaxy.Base\Galaxy.Base.gsproj" />
     <ProjectReference Include="..\..\..\src\Galaxy.Base.Strings\Galaxy.Base.Strings.gsproj" />
     <ProjectReference Include="..\..\..\src\Galaxy.Runtime.Replay\Galaxy.Runtime.Replay.gsproj" />
   </ItemGroup>

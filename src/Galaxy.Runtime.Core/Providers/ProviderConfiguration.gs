@@ -65,6 +65,16 @@ internal sealed class ProviderConfiguration : IDisposable {
     internal func PlanModel(selectionId string, behaviorId string, sessionModelId string) ModelIdentity ->
         ModelIdentity(selectionId, behaviorId, ProviderPlanning.WireModel(sessionModelId, DeclaredModelId, wireModel))
 
+    internal func MatchDeclaredModel(selectionId string, catalog ModelCatalog) string? {
+        let declared = if string.IsNullOrWhiteSpace(DeclaredModelId) { nil } else { DeclaredModelId }
+        let wire = if string.IsNullOrWhiteSpace(wireModel) { nil } else { wireModel }
+        if (declared != nil && catalog.MatchesIdentity(selectionId, declared, Type)) ||
+            (wire != nil && catalog.MatchesIdentity(selectionId, wire, Type)) {
+            return declared ?? wire
+        }
+        return nil
+    }
+
     internal func IsSubagentOnlySelection(selectionId string, catalog ModelCatalog) bool {
         let behaviorId = ConfiguredSelectionBehaviorId(selectionId, catalog) ?? catalog.ProviderBehaviorId(selectionId, Type)
         return catalog.IsSubagentOnly(selectionId, behaviorId, Type)

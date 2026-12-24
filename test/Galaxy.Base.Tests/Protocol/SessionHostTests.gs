@@ -115,6 +115,40 @@ public class SessionHostTests {
     }
 
     @Fact
+    public async func RawHostEmitAfterOpenCancellationReturnsUnknownSessionWithoutRecording() Task {
+        using let openCancellation = CancellationTokenSource()
+        await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration())
+        using let session = engine.OpenSession(openCancellation.Token, publicId: "cancelled-bridge", suppressStart: true)
+        let core = session.Route!!.Events
+        let args = JsonElement.Parse("{\"sessionId\":\"cancelled-bridge\",\"eventType\":\"test.event\",\"data\":{}}")
+
+        await openCancellation.CancelAsync()
+
+        let error = await Assert.ThrowsAsync[StructuredRequestException](
+            () -> session.InvokeHostEffectAsync("emit_event", args, CancellationToken.None))
+        let expected = SessionPreparation.UnknownSession("emit_event", session.PublicId)
+        Assert.Equal(expected.Code, error.Error.Code)
+        Assert.Equal(expected.Message, error.Error.Message)
+        Assert.Empty(core.Tail(1))
+        Assert.Empty(core.TailEphemeral())
+    }
+
+    @Fact
+    public async func RecordedHostForwardAfterOpenCancellationReturnsOriginalId() Task {
+        using let openCancellation = CancellationTokenSource()
+        await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration())
+        using let session = engine.OpenSession(openCancellation.Token, publicId: "cancelled-forward")
+        let record = Assert.Single(session.Route!!.Events.Tail(1))
+
+        await openCancellation.CancelAsync()
+
+        let reply = await session.InvokeHostEffectAsync("emit_event", JsonElement.Parse("null"), CancellationToken.None,
+            recordedEvent: record)
+        Assert.Equal(record.Id, Assert.IsType[CallbackResult](reply).Value.GetProperty("id").GetString())
+        Assert.Same(record, Assert.Single(session.Route!!.Events.Tail(2)))
+    }
+
+    @Fact
     public async func ExtensionCustomNotificationReturnsItsEphemeralRecordId() Task {
         await using let engine = RuntimeHost.Process.OpenEngine(LaunchConfiguration())
         using let session = engine.OpenSession(CancellationToken.None, publicId: "extension-bridge")

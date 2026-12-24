@@ -80,3 +80,12 @@ produces `-32602` without recording anything. An extension may only emit
 
 [ADR-0070](0070-in-process-event-subscriptions-and-order-goldens.md)
 defines the bounded typed feed layered on ordered publication.
+
+## Update — 2026-12-24
+
+Raw host emission checks session liveness under the routing transaction
+gate when acquiring its admission lease. A cancelled session open token
+makes the session inactive for new raw emissions even if the request itself
+is not cancelled ([intergalactive/galaxy#347](https://github.com/intergalactive/galaxy/issues/347)).
+Forwarding an existing record still joins its original publication ticket;
+it does not require a new emission admission.

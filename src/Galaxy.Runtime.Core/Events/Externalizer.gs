@@ -19,6 +19,9 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
         internal func IsCatalogPublic(tag string) bool ->
             catalogTags.Contains(tag) && !SessionEventPersistence.IsInternal(tag)
 
+        internal func CarriesAssets(tag string) bool ->
+            tag is "user.message" or "tool.execution_complete" or "hook.start" or "hook.end"
+
         internal func IsScratch(tag string) bool ->
             (tag is "session.subagent_bridge_flush" or "session.subagent_bridge_close") ||
             (tag.StartsWith("model.", StringComparison.Ordinal) && !catalogTags.Contains(tag))
@@ -80,24 +83,93 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
     }
 
     internal func Live(event SessionEventEnvelope, reportFault Action[Exception]? = nil,
-                       resolveBody Func[string, string?]? = nil) SessionEventEnvelope? {
+                       resolveBody Func[string, string?]? = nil,
+                       assets IReadOnlyDictionary[string, JsonElement]? = nil) SessionEventEnvelope? {
         try {
-            return Project(event, false, resolveBody)
+            return Project(event, false, resolveBody, assets)
         } catch (error Exception) when (!(error is OperationCanceledException)) {
             reportFault?.Invoke(error)
             return nil
         }
     }
 
-    internal func History(event SessionEventEnvelope, resolveBody Func[string, string?]? = nil) SessionEventEnvelope? ->
-        Project(event, false, resolveBody)
+    internal func History(event SessionEventEnvelope, resolveBody Func[string, string?]? = nil,
+                          assets IReadOnlyDictionary[string, JsonElement]? = nil) SessionEventEnvelope? ->
+        Project(event, false, resolveBody, assets)
     internal func Page(event SessionEventEnvelope, resolveBody Func[string, string?]? = nil) SessionEventEnvelope? ->
-        Project(event, true, resolveBody)
+        Project(event, true, resolveBody, nil)
 
     internal func Archive(event SessionEventEnvelope) SessionEventEnvelope? ->
         if event.Ephemeral == true || IsScratch(event.Type) { nil } else { event.CopyForRecord(event.Type, event.Data) }
 
-    private func Project(event SessionEventEnvelope, page bool, resolveBody Func[string, string?]?) SessionEventEnvelope? {
+    private func InlineAssets(event SessionEventEnvelope, assets IReadOnlyDictionary[string, JsonElement]) JsonElement {
+        return switch event.Type {
+            case "user.message": InlineAt(event.Data, []string{"attachments"}, 0, assets, true)
+            case "tool.execution_complete": InlineAt(event.Data, []string{"result", "binaryResultsForLlm"}, 0, assets, false)
+            case "hook.start": InlineAt(event.Data, []string{"input", "toolResult", "binaryResultsForLlm"}, 0, assets, false)
+            case "hook.end": InlineAt(
+                InlineAt(event.Data, []string{"output", "toolResult", "binaryResultsForLlm"}, 0, assets, false),
+                []string{"output", "modifiedResult", "binaryResultsForLlm"}, 0, assets, false)
+            default: event.Data
+        }
+    }
+
+    private func InlineAt(source JsonElement, path []string, depth int32, assets IReadOnlyDictionary[string, JsonElement],
+                          attachment bool) JsonElement {
+        let name = path[depth]
+        if source.ValueKind != JsonValueKind.Object || !source.TryGetProperty(name, out let child) { return source }
+        let leaf = depth + 1 == path.Length
+        let replacement = if leaf { child } else { InlineAt(child, path, depth + 1, assets, attachment) }
+        if leaf {
+            if child.ValueKind != JsonValueKind.Array || !child.EnumerateArray().Any(entry -> AssetId(entry, attachment) != nil) {
+                return source
+            }
+        } else if replacement.Equals(child) { return source }
+        return RewriteObject(writer -> {
+            for member in source.EnumerateObject() {
+                if member.Name != name { WriteMember(writer, member) }
+                else {
+                    writer.WritePropertyName(name)
+                    if leaf {
+                        writer.WriteStartArray()
+                        for entry in child.EnumerateArray() { WriteInlineAsset(writer, entry, assets, attachment) }
+                        writer.WriteEndArray()
+                    } else { WriteToken(writer, replacement) }
+                }
+            }
+        })
+    }
+
+    private func AssetId(entry JsonElement, attachment bool) string? ->
+        if !attachment || ProjectionField.Text(entry, "type") is "file" or "blob" {
+            ProjectionField.Text(entry, "assetId")
+        } else { nil }
+
+    private func WriteInlineAsset(writer Utf8JsonWriter, entry JsonElement, assets IReadOnlyDictionary[string, JsonElement],
+                                  attachment bool) {
+        guard let id = AssetId(entry, attachment) else {
+            WriteToken(writer, entry)
+            return
+        }
+        let asset = assets.GetValueOrDefault(id)
+        let resolved = ProjectionField.Text(asset, "data")
+        let bytes = resolved ?? ProjectionField.Text(entry, "data")
+        writer.WriteStartObject()
+        for member in entry.EnumerateObject() {
+            if member.Name is "assetId" or "data" or "omittedReason" { continue }
+            if resolved != nil && !attachment && member.Name == "byteLength" { continue }
+            WriteMember(writer, member)
+        }
+        if !entry.TryGetProperty("mimeType", out _) && ProjectionField.Text(asset, "mimeType") is string mime {
+            writer.WriteString("mimeType", mime)
+        }
+        if bytes != nil { writer.WriteString("data", bytes) }
+        else { writer.WriteString("omittedReason", "asset_unavailable") }
+        writer.WriteEndObject()
+    }
+
+    private func Project(event SessionEventEnvelope, page bool, resolveBody Func[string, string?]?,
+                         assets IReadOnlyDictionary[string, JsonElement]?) SessionEventEnvelope? {
         let tag = event.Type
         if tag != SkillRef && !IsCatalogPublic(tag) { return nil }
         // A public envelope does not carry the durable record's persistence origin.
@@ -107,6 +179,8 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
         }
         if let resolve = resolveAssets {
             projected.Data = StripPrivateMembers(resolve(projected.CopyForRecord(tag, projected.Data)).Clone())
+        } else if assets != nil {
+            projected.Data = InlineAssets(projected, assets)
         }
         if tag == SkillRef {
             let content = RequireSkillBody(projected, resolveBody)

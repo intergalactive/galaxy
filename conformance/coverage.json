@@ -1,7 +1,27 @@
 {
+  "01-U027@P03": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.OldestDeadlineStopsYoungerHandoffsMidBatch",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.SlowSinkDoesNotConsumeTheHandoffBudget",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WithdrawalBeforeSelectionKeepsItsPublicationDeadline",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WithdrawalUsesTheDeadlineEvenBeforeTheWorkerCanRecheck",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WriterUnavailableAtDeadlineFailsClosedWithoutSkipping"
+  ],
   "02-U041": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsStayOutOfLogsEventsAndSettings",
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.SessionsOwnTheirCredentialsAndTurnsReleaseClients"
+  ],
+  "02-U046": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WireGoldenAndEightRecipientFanoutEncodeOnce"
+  ],
+  "02-U047": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.FiltersStreamingAndExternalizesReferences"
+  ],
+  "02-U048": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.ProvisionalSubscriptionOpensAfterItsOwnResponse",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.ReplacementDoesNotInheritSubscribers",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.ReplayDrainStopsWaitingAtFiveSecondsWithoutSkipping",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.RetainedBacklogOverflowFailsClosed",
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WireGoldenAndEightRecipientFanoutEncodeOnce"
   ],
   "03-U007": [
     "EventEmissionTests.EphemeralityIsOverriddenByEmissionSite"
@@ -44,6 +64,9 @@
   "03-U059": [
     "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.FrozenTaggedFilesProjectOneBlockAndDoNotMixInUnfrozenPaths",
     "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RecordedLogReplaysLiveChatByteForByte"
+  ],
+  "03-U077": [
+    "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.FiltersStreamingAndExternalizesReferences"
   ],
   "03-U078": [
     "xunit:Galaxy.Architecture.Tests.EventPublicationTests.DetachedHostRoundTripsAreSerializedAndDoNotDelayPublication",
@@ -286,6 +309,11 @@
     "xunit:Galaxy.Base.Tests.ReasoningPolicyTests.ReasoningDefaultsDistinguishExplicitNoneFromDefaultAndUseFamilyBeforeLookup",
     "xunit:Galaxy.Base.Tests.ReasoningPolicyTests.SummaryWireDefaultAndVisibilityAreIndependent"
   ],
+  "06-2-U050": [
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.CalibrationSharesRatiosAndRejectsUnusableUsage",
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.MessageToolImageAndFileBaseCounts",
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.TextDataUrlsCountUtf16UnitsAndBinaryDataUrlsCountBytes"
+  ],
   "06-2-U052": [
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.ExactRowsMatchPolicySnapshots",
     "xunit:Galaxy.Base.Tests.ModelPolicyTests.ResolvedProfilesAndToolVariantsMatchGolden"
@@ -304,6 +332,19 @@
   ],
   "06-3-U006": [
     "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ProviderMetadataUsesBehaviorRowAndDeclaredLimits"
+  ],
+  "06-4-U012": [
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ReplayCountUsesEstimateWithoutProviderRequest",
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.CalibrationSharesRatiosAndRejectsUnusableUsage",
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.EmptyAndSampledTextDoNotPolluteExactCounts",
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.MessageToolImageAndFileBaseCounts",
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.SharedTokenizerMatchesGoldenWithoutProvider",
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.TextDataUrlsCountUtf16UnitsAndBinaryDataUrlsCountBytes"
+  ],
+  "06-4-U013": [
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.AdvertisedLimitsHaveExactErrorsAndInvalidLimitsFail",
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.BudgetUsesPromptLimitAndOutputReservation",
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.LongContextUsesDeclaredLimitWithoutLiftingWindowCap"
   ],
   "06-4-U025": [
     "xunit:Galaxy.Base.Tests.EnvironmentKnobRegistryTests.CatalogPinsOperationalKnobsAndKeepsTheExistingTestHookSeparate",

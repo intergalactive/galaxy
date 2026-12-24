@@ -19,6 +19,10 @@ public interface IModelHandler {
 public interface IProviderTokenHandler {
 }
 
+public interface ISessionHandler {
+    func EventAsync(parameters SessionEventParams, token CancellationToken) Task;
+}
+
 public interface ISessionFsHandler {
 }
 
@@ -60,6 +64,10 @@ public shared class ClientRpcHandlers {
 
     @Experimental("GALAXY0001")
     public func RegisterProviderToken(transport IContractRpcTransport, sessionId string, handler IProviderTokenHandler) {
+    }
+
+    public func RegisterSession(transport IContractRpcTransport, sessionId string, handler ISessionHandler) {
+        transport.Register("session.event", sessionId, (raw, token) -> ContractWire.CompleteAsync(handler.EventAsync(ContractWire.Read(raw, RpcJsonContext.Default.SessionEventParams), token)))
     }
 
     @Experimental("GALAXY0001")

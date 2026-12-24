@@ -254,6 +254,29 @@ public class ExternalizerTests {
         Assert.Equal(1, resolveCount)
     }
 
+    @Fact
+    public func MissingAssetKeepsInlineFallbackAndOnlyMarksMissingBytes() {
+        let input = Envelope("tool.execution_complete",
+            "{\"result\":{\"binaryResultsForLlm\":[{\"assetId\":\"missing\",\"data\":\"YQ==\",\"byteLength\":1},{\"assetId\":\"missing\"}]}}")
+        let results = externalizer.History(input, nil, Dictionary[string, JsonElement]())!!.Data
+            .GetProperty("result").GetProperty("binaryResultsForLlm")
+        Assert.Equal("YQ==", results[0].GetProperty("data").GetString())
+        Assert.False(results[0].TryGetProperty("assetId", out _))
+        Assert.False(results[0].TryGetProperty("omittedReason", out _))
+        Assert.Equal("asset_unavailable", results[1].GetProperty("omittedReason").GetString())
+    }
+
+    @Fact
+    public func ResolvedAssetSuppliesOnlyMissingMimeType() {
+        let input = Envelope("user.message",
+            "{\"attachments\":[{\"type\":\"blob\",\"assetId\":\"asset\"},{\"type\":\"blob\",\"assetId\":\"asset\",\"mimeType\":\"image/gif\"}]}")
+        let assets = Dictionary[string, JsonElement]()
+        assets["asset"] = JsonElement.Parse("{\"data\":\"YQ==\",\"mimeType\":\"image/png\"}")
+        let attachments = externalizer.History(input, nil, assets)!!.Data.GetProperty("attachments")
+        Assert.Equal("image/png", attachments[0].GetProperty("mimeType").GetString())
+        Assert.Equal("image/gif", attachments[1].GetProperty("mimeType").GetString())
+    }
+
     @Theory
     @InlineData("model.model_call_started")
     @InlineData("session.subagent_bridge_flush")

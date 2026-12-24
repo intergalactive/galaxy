@@ -132,7 +132,25 @@
     }
   },
   "session": {},
-  "clientSession": {},
+  "clientSession": {
+    "session.event": {
+      "rpcMethod": "session.event",
+      "description": "A live public event from a subscribed session.",
+      "stability": "stable",
+      "feature": "core",
+      "notification": true,
+      "handling": "engine",
+      "params": {
+        "type": "object",
+        "required": ["sessionId", "event"],
+        "additionalProperties": false,
+        "properties": {
+          "sessionId": { "type": "string" },
+          "event": { "$ref": "session-events.schema.json#/definitions/SessionEvent" }
+        }
+      }
+    }
+  },
   "clientGlobal": {
     "host.event": {
       "rpcMethod": "host.event",

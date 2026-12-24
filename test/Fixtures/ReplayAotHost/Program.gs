@@ -1,6 +1,7 @@
 package ReplayAotHost
 
 import Galaxy.Base.Strings
+import Galaxy.Base.Tokens
 import Galaxy.Runtime.Replay
 import System
 import System.Text.Json.Nodes
@@ -43,5 +44,7 @@ func Main() {
     let normalized = ReplayRequestNormalizer.NormalizeJson(request, options)
     let cmp = ReplayRequestComparer.Compare(normalized, normalized)
     Console.WriteLine("rules=${ReplayRequestNormalizer.Rules.Count};equal=${cmp.IsEqual}")
+    let tokens = O200kTokenizer.Count("Hello, 世界! 𐐀𐐨")
+    Console.WriteLine("tokens=$tokens")
     Console.WriteLine(normalized.ToJson())
 }

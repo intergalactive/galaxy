@@ -65,7 +65,9 @@ metadata, it uses the event and historical ceilings explicitly recorded in
 the budget file. Missing publish, ceiling or timestamp metadata is listed
 under `unclassifiable_attempts`; available elapsed time remains visible
 without treating unknown metadata as a match for a known budget.
-Compare runs by event, plan, exact RID and publish sets; per-RID phase
+Compare gate wall time by the entire executed matrix, including retired
+targets in historical runs. Supported runner-minute totals still exclude
+retired targets. Compare runs by event, plan, exact RID and publish sets; per-RID phase
 detail additionally separates measured cache states. Budget percentiles
 do not split missing artifacts into a separate cache cohort. The collector
 warns about malformed timing files and continues without them.

@@ -245,6 +245,21 @@ class HistoryTests(unittest.TestCase):
         self.assertIsNone(data["comparable_cohorts"][0]["published"])
         self.assertEqual(1140, data["comparable_cohorts"][0]["native_seconds"]["p90"])
 
+    def test_retired_rid_splits_gate_wall_cohorts_without_charging_runner_time(self):
+        supported = [self.product_job(rid, "push") for rid in RIDS]
+        push = {**self.run_info, "event": "push"}
+        retired = self.product_job("osx-x64", "push", end="2026-12-24T05:43:00Z")
+        before = observe(push, 1, [*supported, retired, self.job("gate", end="2026-12-24T05:44:00Z")], {}, set())
+        after = observe(push, 1, [*supported, {**retired, "conclusion": "skipped"}, self.job("gate")], {}, set())
+        aggregate_data = aggregate([before, after], BUDGETS)
+        with_intel = next(row for row in aggregate_data["comparable_cohorts"] if "osx-x64" in row["executed_rids"])
+        without_intel = next(row for row in aggregate_data["comparable_cohorts"] if "osx-x64" not in row["executed_rids"])
+        self.assertEqual({"n": 1, "p50": 2640, "p90": 2640, "p95": 2640}, with_intel["gate_wall_seconds"])
+        self.assertEqual({"n": 1, "p50": 1260, "p90": 1260, "p95": 1260}, without_intel["gate_wall_seconds"])
+        self.assertEqual(with_intel["native_seconds"], without_intel["native_seconds"])
+        self.assertEqual(1140 * len(RIDS), with_intel["native_seconds"]["p90"])
+        self.assertEqual(set(RIDS), {row["rid"] for row in aggregate_data["per_rid"]})
+
 
 if __name__ == "__main__":
     unittest.main()

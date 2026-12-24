@@ -55,6 +55,7 @@ def cohort_metadata(job, legacy_plan, legacy_ceiling):
 
 def observe(run, attempt, jobs, reports, seen, legacy_ceiling=None):
     native, failures = {}, []
+    executed_rids = set()
     gate = None
     for job in jobs:
         conclusion = job["conclusion"]
@@ -69,9 +70,17 @@ def observe(run, attempt, jobs, reports, seen, legacy_ceiling=None):
             failures.append((failed_at, name, red["name"] if red else None, conclusion))
         if name in ("gate", "Full product CI / gate"):
             gate = (conclusion, end)
-        if not match or match[1] not in RIDS:
+        if not match:
             continue
         rid = match[1]
+        # A cancelled queued job can expose synthetic timestamps but no executed steps.
+        started = conclusion == "success" or any(
+            step.get("started_at") and step["conclusion"] != "skipped" for step in job.get("steps", [])
+        )
+        if started:
+            executed_rids.add(rid)
+        if rid not in RIDS:
+            continue
         if rid in native:
             raise ValueError(f"Duplicate native job for {rid}, run {run['id']} attempt {attempt}")
         report = reports.get((run["id"], attempt, rid))
@@ -79,10 +88,6 @@ def observe(run, attempt, jobs, reports, seen, legacy_ceiling=None):
             report = None
         legacy_plan = "pr-legacy" if run["event"] == "pull_request" else run["event"]
         plan, ceiling, publish = cohort_metadata(job, legacy_plan, legacy_ceiling)
-        # A cancelled queued job can expose synthetic timestamps but no executed steps.
-        started = conclusion == "success" or any(
-            step.get("started_at") and step["conclusion"] != "skipped" for step in job.get("steps", [])
-        )
         key = (rid, start, end)
         inherited = key in seen
         if started and start is not None and end is not None:
@@ -119,6 +124,7 @@ def observe(run, attempt, jobs, reports, seen, legacy_ceiling=None):
         "native_seconds": native_seconds if attempt == 1 else None,
         "retry_native_seconds": native_seconds if attempt > 1 else None,
         "native": native,
+        "executed_rids": sorted(executed_rids),
         "classification_issues": issues,
         "comparable": bool(attempt == 1 and verified and native and all(
             leg["runner_seconds"] is not None for leg in native.values()
@@ -138,12 +144,12 @@ def aggregate(attempts, budgets):
             leg["publish"] is not None for leg in legs.values()
         ) else None
         key = (row["event"], plans, cohort, published)
-        groups[key].append(row)
+        groups[(*key, tuple(row["executed_rids"]))].append(row)
         for rid, leg in legs.items():
             rid_groups[key, rid, leg["ceiling_seconds"]].append(leg)
     return {
         "comparable_cohorts": [
-            {"event": event, "plan": plans, "rids": cohort, "published": published,
+            {"event": event, "plan": plans, "rids": cohort, "executed_rids": executed, "published": published,
              "gate_wall_seconds": distributions(row["gate_wall_seconds"] for row in rows),
              "native_seconds": distributions(row["native_seconds"] for row in rows),
              "advisory_budget": (
@@ -151,9 +157,9 @@ def aggregate(attempts, budgets):
                                      budgets["reduced_publish_pr"]["p90_gate_seconds"], budgets),
                   "p50_native": assess((row["native_seconds"] for row in rows), "p50",
                                        budgets["reduced_publish_pr"]["p50_native_seconds"], budgets)}
-                 if event == "pull_request" and len(cohort) == 3 and published else None
+                 if event == "pull_request" and len(cohort) == len(executed) == 3 and published else None
              )}
-            for (event, plans, cohort, published), rows in sorted(groups.items(), key=lambda item: repr(item[0]))
+            for (event, plans, cohort, published, executed), rows in sorted(groups.items(), key=lambda item: repr(item[0]))
         ],
         "per_rid": [
             {"event": key[0], "plan": key[1], "rids": key[2], "published": key[3], "rid": rid,

@@ -14,8 +14,7 @@ public class GalaxySession {
     private let detach Func[CancellationToken, Task]?
     private let subscriberQueue Channel[SessionDelivery] =
         Channel.CreateUnbounded[SessionDelivery](UnboundedChannelOptions{SingleReader: true})
-    private let broadcasts Dictionary[string, Func[SessionEvent, CancellationToken, Task]] =
-        Dictionary[string, Func[SessionEvent, CancellationToken, Task]](StringComparer.Ordinal)
+    private let broadcasts Dictionary[string, SessionBroadcast] = Dictionary[string, SessionBroadcast](StringComparer.Ordinal)
     private let waits HashSet[SdkSessionWait] = HashSet[SdkSessionWait]()
     private let invocationStop CancellationTokenSource = CancellationTokenSource()
     private let dispatchStopped TaskCompletionSource[bool] =
@@ -57,11 +56,12 @@ public class GalaxySession {
         return next
     }
 
-    internal func RegisterBroadcast(eventType string, handler Func[SessionEvent, CancellationToken, Task]) {
-        // The internal start step must return promptly; application work belongs in the returned task.
+    internal func RegisterBroadcast(eventType string, work Func[SessionEvent, CancellationToken, Task],
+                                    start Action[SessionEvent]? = nil) {
+        // Only nonblocking SDK state updates belong in start; work runs independently.
         lock gate {
             RequireConnected()
-            broadcasts.Add(eventType, handler)
+            broadcasts.Add(eventType, SessionBroadcast(start, work))
         }
     }
 
@@ -100,10 +100,11 @@ public class GalaxySession {
     }
 
     private func RunBroadcastAsync(handler Func[SessionEvent, CancellationToken, Task], event SessionEvent) Task {
-        return FinishBroadcastAsync(StartBroadcast(handler, event), event.Type)
+        if Interlocked.CompareExchange(ref disconnected, 0, 0) != 0 { return Task.FromResult(true) }
+        return FinishBroadcastAsync(InvokeBroadcastWork(handler, event), event.Type)
     }
 
-    private func StartBroadcast(handler Func[SessionEvent, CancellationToken, Task], event SessionEvent) Task {
+    private func InvokeBroadcastWork(handler Func[SessionEvent, CancellationToken, Task], event SessionEvent) Task {
         try {
             return handler.Invoke(event, InvocationCancellation)
         } catch (error Exception) {
@@ -128,14 +129,18 @@ public class GalaxySession {
     }
 
     private func Deliver(delivery SessionDelivery) {
-        if let handler = delivery.Broadcast {
-            SdkClientConnection.Observe(RunBroadcastAsync(handler, delivery.Event))
-        }
+        if let broadcast = delivery.Broadcast { StartBroadcast(broadcast, delivery.Event) }
         InvokeSubscribers(delivery, false)
         InvokeSubscribers(delivery, true)
         if let failure = delivery.Failure {
             for wait in delivery.Matched { wait.Fail(failure) }
         }
+    }
+
+    private func StartBroadcast(broadcast SessionBroadcast, event SessionEvent) {
+        try { broadcast.Start?.Invoke(event) }
+        catch (error Exception) { LogCallbackError("broadcast start", event.Type, error) }
+        SdkClientConnection.Observe(Task.Run(() -> RunBroadcastAsync(broadcast.Work, event)))
     }
 
     private func InvokeSubscribers(delivery SessionDelivery, wildcard bool) {
@@ -209,7 +214,9 @@ public class GalaxySession {
         }
     }
 
-    private data class SessionDelivery(Event SessionEvent, Broadcast Func[SessionEvent, CancellationToken, Task]?,
+    private data class SessionBroadcast(Start Action[SessionEvent]?, Work Func[SessionEvent, CancellationToken, Task]) { }
+
+    private data class SessionDelivery(Event SessionEvent, Broadcast SessionBroadcast?,
                                        Subscribers []SessionSubscription,
                                        Matched []SdkSessionWait, Failure GalaxySessionException?) { }
 }

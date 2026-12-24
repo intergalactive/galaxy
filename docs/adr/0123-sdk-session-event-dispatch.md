@@ -16,9 +16,9 @@ up the RPC reader or prevent other sessions from receiving events.
   than introducing a second .NET representation. Build the contract assembly
   for the same target frameworks as the SDK.
 - Queue events on a session's unbounded, single-consumer channel. Run the
-  internal broadcast start step before invoking subscribers, without awaiting
-  the broadcast's asynchronous work. The start step runs off the reader and
-  outside locks; it must return promptly. Invoke typed subscribers before
+  optional, nonblocking SDK state update before invoking subscribers and
+  schedule the broadcast callback separately. Even a callback that blocks
+  before returning a task cannot stall the consumer. Invoke typed subscribers before
   wildcard subscribers (`On<SessionEvent>`), preserving registration order
   within each group. Log callback failures without replying to the notification.
 - Preserve arrival order for deltas and final events. Append `deltaContent`
@@ -32,10 +32,12 @@ up the RPC reader or prevent other sessions from receiving events.
 - Disconnecting a registered session closes its subscriptions, fails its
   pending waits with the plain or structured disconnect error, and cancels
   the session lifetime token used by tool invocations. On unexpected loss,
-  drain accepted events before disconnecting so a final turn error can reach
-  its subscribers and matching waits. Force-stop bypasses the drain. Run
-  cancellation callbacks off the teardown path. Keep the existing startup
-  exit-code and stderr handling.
+  reject new calls while allowing the bounded reader drain to route final
+  notifications. Then close RPC and give subscribers a separate bounded
+  drain so a final turn error can reach its subscribers and matching waits.
+  A callback waiting on teardown cannot keep the session alive past that
+  deadline. Force-stop bypasses the drain. Run cancellation callbacks off
+  the teardown path. Keep the existing startup exit-code and stderr handling.
 
 ## Alternatives Considered
 

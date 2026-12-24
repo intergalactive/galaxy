@@ -54,23 +54,119 @@ public class SdkSessionEventTests {
         let peer = LifecyclePeer()
         let client = await ConnectAsync(data, peer)
         let started = Signal()
+        let workEntered = Signal()
         let finish = Signal()
         let seen = Signal()
+        let later = Signal()
+        let timeout = TimeSpan.FromSeconds(10)
         try {
             let session = client.RegisterSession("known")
             session.RegisterBroadcast("assistant.message", (_, _) -> {
+                let _ = workEntered.TrySetResult(true)
+                let _ = finish.Task.GetAwaiter().GetResult()
+                return Task.CompletedTask
+            }, start: _ -> {
                 let _ = started.TrySetResult(true)
-                return finish.Task
             })
             using let subscriber = session.On[AssistantMessageEvent](_ -> {
                 let _ = seen.TrySetResult(started.Task.IsCompleted && !finish.Task.IsCompleted)
             })
+            using let warning = session.On[SessionWarningEvent](_ -> { let _ = later.TrySetResult(true) })
             await EventAsync(peer, "known", "assistant.message", "{\"messageId\":\"m\",\"content\":\"first\"}")
-            Assert.True(await seen.Task.WaitAsync(TimeSpan.FromSeconds(10)))
+            await workEntered.Task.WaitAsync(timeout)
+            await EventAsync(peer, "known", "session.warning", "{\"warningType\":\"policy_blocked\",\"message\":\"next\"}")
+            Assert.True(await seen.Task.WaitAsync(timeout))
+            await later.Task.WaitAsync(timeout)
+            Assert.False(finish.Task.IsCompleted)
         } finally {
             let _ = finish.TrySetResult(true)
             await client.ForceStopAsync()
         }
+    }
+
+    @Fact
+    public async func NativeExitStillRoutesFinalTurnErrorBeforeStdoutCloses() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let client = await ConnectAsync(data, peer, LifecycleClock(SdkTimeouts.StdoutExitDrainMilliseconds))
+        let timeout = TimeSpan.FromSeconds(10)
+        try {
+            let session = client.RegisterSession("known")
+            using let matched = session.RegisterWait("target")
+            let delivered = Signal()
+            using let errors = session.On[SessionErrorEvent](_ -> { let _ = delivered.TrySetResult(true) })
+
+            peer.Exit(0, close: false)
+            await WaitForLossAsync(client, timeout)
+            let _ = Assert.Throws[InvalidOperationException](() -> { let _ = client.CallAsync("ping") })
+            await EventAsync(peer, "known", "session.error",
+                "{\"errorType\":\"query\",\"message\":\"error after exit signal\",\"originatingMessageId\":\"target\"}")
+            peer.CloseOutput()
+
+            let failure = await Assert.ThrowsAsync[GalaxySessionException](() -> matched.Completion.WaitAsync(timeout))
+            Assert.True(delivered.Task.IsCompleted)
+            Assert.Equal("error after exit signal", failure.Message)
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func NativeExitClosesPendingRpcEvenWhileSubscriberIsWaitingForIt() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer(stderr: PumpStream(true))
+        let clock = LifecycleClock(SdkTimeouts.StdoutExitDrainMilliseconds)
+        let client = await ConnectAsync(data, peer, clock)
+        let timeout = TimeSpan.FromSeconds(10)
+        try {
+            let call = client.CallAsync("ping")
+            let _ = await peer.ReadAsync().AsTask().WaitAsync(timeout)
+            let session = client.RegisterSession("known")
+            let entered = Signal()
+            let returned = Signal()
+            using let subscriber = session.On[AssistantMessageEvent](_ -> {
+                let _ = entered.TrySetResult(true)
+                try { let _ = call.GetAwaiter().GetResult() }
+                finally { let _ = returned.TrySetResult(true) }
+            })
+            await EventAsync(peer, "known", "assistant.message", "{\"messageId\":\"m\",\"content\":\"first\"}")
+            await entered.Task.WaitAsync(timeout)
+            peer.Exit(0, close: false)
+            await clock.BothArmed.Task.WaitAsync(timeout)
+            Assert.False(call.IsCompleted)
+            clock.Advance(SdkTimeouts.StdoutExitDrainMilliseconds)
+
+            let _ = await Assert.ThrowsAsync[GalaxyProtocolException](() -> call.WaitAsync(timeout))
+            await returned.Task.WaitAsync(timeout)
+        } finally { await client.ForceStopAsync() }
+    }
+
+    @Fact
+    public async func SubscriberDrainDeadlineFailsWaitsEvenIfACallbackIsWaiting() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let clock = LifecycleClock(SdkTimeouts.SessionDispatchDrainMilliseconds)
+        let client = await ConnectAsync(data, peer, clock)
+        let timeout = TimeSpan.FromSeconds(10)
+        try {
+            let session = client.RegisterSession("known")
+            using let pending = session.RegisterWait("target", structured: true)
+            let entered = Signal()
+            let returned = Signal()
+            using let subscriber = session.On[AssistantMessageEvent](_ -> {
+                let _ = entered.TrySetResult(true)
+                try { let _ = pending.Completion.GetAwaiter().GetResult() }
+                finally { let _ = returned.TrySetResult(true) }
+            })
+            await EventAsync(peer, "known", "assistant.message", "{\"messageId\":\"m\",\"content\":\"first\"}")
+            await entered.Task.WaitAsync(timeout)
+            peer.CloseOutput()
+            await clock.Armed.Task.WaitAsync(timeout)
+            Assert.False(pending.Completion.IsCompleted)
+            clock.Advance(SdkTimeouts.SessionDispatchDrainMilliseconds)
+
+            let failure = await Assert.ThrowsAsync[GalaxyError](() -> pending.Completion.WaitAsync(timeout))
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S16_016), failure.Message)
+            await returned.Task.WaitAsync(timeout)
+        } finally { await client.ForceStopAsync() }
     }
 
     @Theory
@@ -199,8 +295,9 @@ public class SdkSessionEventTests {
         }
     }
 
-    private async func ConnectAsync(data SdkPrivateDirectory, peer LifecyclePeer) Task[GalaxyClient] {
-        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, TimeProvider.System, spawn: () -> peer)
+    private async func ConnectAsync(data SdkPrivateDirectory, peer LifecyclePeer,
+                                   clock TimeProvider? = nil) Task[GalaxyClient] {
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data.Path}, clock ?? TimeProvider.System, spawn: () -> peer)
         let startup = client.StartAsync()
         let _ = await peer.ReadAsync()
         await peer.ReplyAsync("{\"ok\":true,\"protocolVersion\":1}")

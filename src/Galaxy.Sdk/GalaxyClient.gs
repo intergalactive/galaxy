@@ -254,33 +254,49 @@ public class GalaxyClient : IAsyncDisposable {
         }
     }
 
-    private func BeginLoss(attempt SdkStartAttempt) IReadOnlyList[GalaxySession]? {
+    private func BeginLoss(attempt SdkStartAttempt) bool {
+        lock gate {
+            if stopping != nil || activeEpoch != attempt.Epoch { return false }
+            losing = true
+            return true
+        }
+    }
+
+    private func BeginLossTeardown(candidate SdkClientConnection, attempt SdkStartAttempt) SdkLossTeardown? {
         lock gate {
             if stopping != nil || activeEpoch != attempt.Epoch { return nil }
-            losing = true
+            activeEpoch = 0
             let draining = sessions.Values.ToArray()
             for session in draining { session.SealDispatch() }
-            return draining
+            return SdkLossTeardown(draining, candidate.ClaimStop())
         }
     }
 
     private async func MonitorConnectionAsync(candidate SdkClientConnection, attempt SdkStartAttempt) Task {
         let cause = await ReadLossAsync(candidate).ConfigureAwait(false)
-        guard let disconnected = BeginLoss(attempt) else { return }
-        let output = candidate.HasExited ? candidate.DrainOutputAtExitAsync() : Task.CompletedTask
+        if !BeginLoss(attempt) { return }
         CancelLifetime(attempt.Lifetime)
-        await Task.WhenAll(output, WaitForDispatchAsync(disconnected)).ConfigureAwait(false)
-        var cleanup SdkConnectionStop
-        lock gate {
-            if stopping != nil { return }
-            cleanup = candidate.ClaimStop()
-        }
-        let errors = await cleanup.Completion.ConfigureAwait(false)
+        if candidate.HasExited { await candidate.DrainOutputAtExitAsync().ConfigureAwait(false) }
+        guard let teardown = BeginLossTeardown(candidate, attempt) else { return }
+        let _ = await candidate.Rpc.Termination.ConfigureAwait(false)
+        await DrainSessionsAsync(teardown.Sessions).ConfigureAwait(false)
+        let errors = await teardown.Stop.Completion.ConfigureAwait(false)
         PublishLoss(candidate, attempt, cause ?? errors.FirstOrDefault())
     }
 
-    private func WaitForDispatchAsync(sessions IReadOnlyList[GalaxySession]) Task ->
-        Task.WhenAll(sessions.Select(session -> session.DispatchStopped))
+    private async func DrainSessionsAsync(sessions []GalaxySession) Task {
+        if sessions.Length == 0 { return }
+        let _ = await SdkClientConnection.CaptureFailureAsync(WaitForDispatchAsync(sessions)).ConfigureAwait(false)
+        for session in sessions { session.MarkDisconnected() }
+    }
+
+    private func WaitForDispatchAsync(sessions []GalaxySession) Task ->
+        LimitSessionDrain(Task.WhenAll(sessions.Select(session -> session.DispatchStopped)))
+
+    private func LimitSessionDrain(work Task) Task ->
+        work.WaitAsync(TimeSpan.FromMilliseconds(SdkTimeouts.SessionDispatchDrainMilliseconds), clock)
+
+    private data class SdkLossTeardown(Sessions []GalaxySession, Stop SdkConnectionStop) { }
 
     private func PublishLoss(candidate SdkClientConnection, attempt SdkStartAttempt, cause Exception?) {
         let supervisor = recoverySupervisor
@@ -460,9 +476,7 @@ public class GalaxyClient : IAsyncDisposable {
             // The internal notification sink enqueues; it never runs application handlers.
             if activeEpoch != sourceEpoch || sourceEpoch == 0 { return }
             if method == "session.event" {
-                if !losing {
-                    if let payload = parameters { RouteSessionEvent(payload) }
-                }
+                if let payload = parameters { RouteSessionEvent(payload) }
                 return
             }
             notify?.Invoke(method, parameters)
@@ -497,7 +511,7 @@ public class GalaxyClient : IAsyncDisposable {
     }
 
     private func IsCurrent(sourceEpoch int64) bool {
-        lock gate { return activeEpoch == sourceEpoch && sourceEpoch != 0 }
+        lock gate { return !losing && activeEpoch == sourceEpoch && sourceEpoch != 0 }
     }
 
     private func QueueDigestMismatch(digest string?) {

@@ -541,15 +541,17 @@ public class FetchTests {
         server.CertificateExtensions.Add(X509AuthorityInformationAccessExtension(nil,
             []string{"http://127.0.0.1:${IPEndPoint(aia.LocalEndpoint).Port}$issuerPath"}))
         using let issued = server.Create(issuer, now.AddHours(-1), now.AddHours(1), []uint8{2})
-        using let certificate = issued.CopyWithPrivateKey(leafKey)
         using let watchdog = CancellationTokenSource(TimeSpan.FromSeconds(25))
         let observed = List[string]()
         let responder = ServeIssuerAsync(aia, issuer.RawData, observed, watchdog.Token)
         try {
             if allowFetch {
-                let evaluation = Task.Run(() -> MacIssuerTrustControl.Evaluate(certificate, root))
+                let leafDer = issued.RawData
+                let rootDer = root.RawData
+                let evaluation = Task.Run(() -> MacIssuerTrustControl.Evaluate(leafDer, rootDer))
                 Assert.True(await evaluation.WaitAsync(watchdog.Token), "The fetch-enabled issuer control did not build its chain.")
             } else {
+                using let certificate = issued.CopyWithPrivateKey(leafKey)
                 let bundle = Path.Combine(AppContext.BaseDirectory, "fixture-${Guid.NewGuid():N}.pem")
                 File.WriteAllText(bundle, (if bundleIntermediate { issuer.ExportCertificatePem() + "\n" } else { "" }) +
                     root.ExportCertificatePem())
@@ -805,15 +807,21 @@ public class FetchTests {
     }
 
     private shared class MacIssuerTrustControl {
-        internal func Evaluate(leaf X509Certificate2, root X509Certificate2) bool {
+        internal func Evaluate(leafDer []uint8, rootDer []uint8) bool {
+            // Native trust takes certificate handles, not the identity handles .NET exposes for private-key pairs.
+            using let leaf = X509CertificateLoader.LoadCertificate(leafDer)
+            using let root = X509CertificateLoader.LoadCertificate(rootDer)
             let policy = SecPolicyCreateSSL(1, IntPtr.Zero)
-            if policy == IntPtr.Zero { return false }
+            Assert.NotEqual(IntPtr.Zero, policy)
             let anchors = CFArrayCreate(IntPtr.Zero, []nint{root.Handle}, 1, IntPtr.Zero)
             var trust = IntPtr.Zero
             try {
-                return anchors != IntPtr.Zero && SecTrustCreateWithCertificates(leaf.Handle, policy, out trust) == 0 &&
-                    trust != IntPtr.Zero && SecTrustSetAnchorCertificates(trust, anchors) == 0 &&
-                    SecTrustSetNetworkFetchAllowed(trust, 1) == 0 && SecTrustEvaluateWithError(trust, IntPtr.Zero) != 0
+                Assert.NotEqual(IntPtr.Zero, anchors)
+                Assert.Equal(0, SecTrustCreateWithCertificates(leaf.Handle, policy, out trust))
+                Assert.NotEqual(IntPtr.Zero, trust)
+                Assert.Equal(0, SecTrustSetAnchorCertificates(trust, anchors))
+                Assert.Equal(0, SecTrustSetNetworkFetchAllowed(trust, 1))
+                return SecTrustEvaluateWithError(trust, IntPtr.Zero) != 0
             } finally {
                 if trust != IntPtr.Zero { CFRelease(trust) }
                 if anchors != IntPtr.Zero { CFRelease(anchors) }

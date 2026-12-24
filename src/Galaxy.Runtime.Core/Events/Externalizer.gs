@@ -6,6 +6,7 @@ import System
 import System.Collections.Generic
 import System.IO
 import System.Linq
+import System.Text
 import System.Text.Json
 
 internal data class ExternalizedSessionEvent(Ordinal int64, Envelope SessionEventEnvelope)
@@ -198,15 +199,29 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
     }
 
     private func StripPrivateMembers(data JsonElement) JsonElement {
-        if data.ValueKind != JsonValueKind.Object || !data.EnumerateObject().Any(member -> IsPrivate(member.Name)) { return data }
-        return RewriteObject(writer -> {
-            for member in data.EnumerateObject() {
-                if !IsPrivate(member.Name) { WriteMember(writer, member) }
-            }
-        })
+        if data.ValueKind != JsonValueKind.Object || !data.EnumerateObject().Any(IsPrivate) { return data }
+        let output = StringBuilder("{")
+        for member in data.EnumerateObject() {
+            if IsPrivate(member) { continue }
+            if output.Length > 1 { let _ = output.Append(',') }
+            // JsonProperty.ToString preserves the raw name and value.
+            let _ = output.Append(member.ToString())
+        }
+        let _ = output.Append('}')
+        return JsonElement.Parse(output.ToString(), JsonDocumentOptions{MaxDepth: EventCoreLimits.RecordNesting})
     }
 
-    private func IsPrivate(name string) bool -> name.StartsWith("__galaxy", StringComparison.Ordinal)
+    private func IsPrivate(member JsonProperty) bool {
+        try { return member.Name.StartsWith("__galaxy", StringComparison.Ordinal) }
+        catch (InvalidOperationException) {
+            var reader = Utf8JsonReader(Encoding.UTF8.GetBytes("{" + member.ToString() + "}"))
+            let _ = reader.Read()
+            let _ = reader.Read()
+            let name = "\"" + Encoding.UTF8.GetString(reader.ValueSpan) + "\""
+            let repaired = JsonElement.Parse(ContractWire.SanitizeLoneSurrogates(name)).GetString()
+            return repaired?.StartsWith("__galaxy", StringComparison.Ordinal) == true
+        }
+    }
 
     private func StripShellExits(data JsonElement) JsonElement {
         if data.ValueKind != JsonValueKind.Object || !data.EnumerateObject().Any(member ->

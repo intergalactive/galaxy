@@ -68,8 +68,8 @@ internal sealed class ProviderConfiguration : IDisposable {
     internal func MatchDeclaredModel(selectionId string, catalog ModelCatalog) string? {
         let declared = if string.IsNullOrWhiteSpace(DeclaredModelId) { nil } else { DeclaredModelId }
         let wire = if string.IsNullOrWhiteSpace(wireModel) { nil } else { wireModel }
-        if (declared != nil && catalog.MatchesIdentity(selectionId, declared, Type)) ||
-            (wire != nil && catalog.MatchesIdentity(selectionId, wire, Type)) {
+        if (declared != nil && catalog.MatchesCatalogModel(selectionId, declared, Type)) ||
+            (wire != nil && catalog.MatchesCatalogModel(selectionId, wire, Type)) {
             return declared ?? wire
         }
         return nil

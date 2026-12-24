@@ -72,6 +72,17 @@ public class ProviderContextTests {
         Assert.Equal(wireId ?? "claude-sonnet-5.5", session.Providers.ResolveModel("claude-sonnet-5.5")?.Identity.WireModel)
     }
 
+    @Fact
+    public func SessionCreateUsesNearestCatalogMatchAndKeepsProviderWireId() {
+        using let engine = Process().OpenEngine(LaunchConfiguration())
+        let options = JsonElement.Parse("{\"provider\":{\"modelId\":\"gpt-6.3-astra\",\"wireModel\":\"deployment-astra\"}," +
+            "\"model\":\"gpt-6.4-astra\"}")
+        using let session = engine.OpenSession(CancellationToken.None, sessionOptions: options)
+        Assert.Equal("provider_config", session.ModelSelection.Source)
+        Assert.Equal("gpt-6.3-astra", session.Route!!.Model.SelectedModel)
+        Assert.Equal("deployment-astra", session.Providers.ResolveModel("gpt-6.3-astra")?.Identity.WireModel)
+    }
+
     @Theory
     @InlineData("auto")
     @InlineData("github-copilot/auto")
@@ -91,7 +102,7 @@ public class ProviderContextTests {
         let process = ProcessScope(FeatureRegistrationCatalog.CreateRegistry(), nil, catalog)
         using let engine = process.OpenEngine(LaunchConfiguration())
         let provider = "{\"provider\":{\"modelId\":\"claude-sonnet-5.5\",\"wireModel\":\"gpt-6.3-astra\"},\"model\":"
-        for id in []string{"claude-sonnet-5-5", "gpt-6.3-astra"} {
+        for id in []string{"claude-sonnet-5-5", "gpt-6.3-astra", "gpt-6.4-astra"} {
             let options = JsonElement.Parse(provider + "\"$id\"}")
             let failure = Assert.Throws[StructuredRequestException](() ->
                 engine.OpenSession(CancellationToken.None, publicId: "not-published", sessionOptions: options))
@@ -99,7 +110,7 @@ public class ProviderContextTests {
             Assert.Contains("subagents", failure.Error.Message)
             Assert.Null(engine.FindSession("not-published"))
         }
-        for id in []string{"claude-opus-5.5", "gpt-6.4-astra"} {
+        for id in []string{"claude-opus-5.5", "gpt-6.2-astra"} {
             using let unrelated = engine.OpenSession(CancellationToken.None,
                 sessionOptions: JsonElement.Parse(provider + "\"$id\"}"))
             Assert.Equal(id, unrelated.Providers.Resolve(key).SessionModel)

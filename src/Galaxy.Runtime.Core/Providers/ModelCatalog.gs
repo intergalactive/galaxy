@@ -114,10 +114,10 @@ internal sealed class ModelCatalog {
         return row
     }
 
-    internal func MatchesIdentity(id string, other string, providerType string) bool {
+    internal func MatchesCatalogModel(id string, other string, providerType string) bool {
         if id == other { return true }
-        let row = FindIdentityRow(id, providerType)
-        let otherRow = FindIdentityRow(other, providerType)
+        let row = Find(id, providerType)
+        let otherRow = Find(other, providerType)
         if row != nil && row.Id == otherRow?.Id { return true }
         let claude = ModelCatalogLookup.ClaudeVersion(row?.Id ?? id)
         return claude != nil && claude == ModelCatalogLookup.ClaudeVersion(otherRow?.Id ?? other)

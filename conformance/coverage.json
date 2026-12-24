@@ -227,7 +227,8 @@
   ],
   "06-2-U007": [
     "xunit:Galaxy.Base.Tests.ModelSelectionTests.FirstApplicableInputWins",
-    "xunit:Galaxy.Base.Tests.ProviderContextTests.SessionCreateNormalizesClaudeAliasAndKeepsProviderWireId"
+    "xunit:Galaxy.Base.Tests.ProviderContextTests.SessionCreateNormalizesClaudeAliasAndKeepsProviderWireId",
+    "xunit:Galaxy.Base.Tests.ProviderContextTests.SessionCreateUsesNearestCatalogMatchAndKeepsProviderWireId"
   ],
   "06-2-U010": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.ManagedProviderOriginDoesNotRequireAnEndpoint",
@@ -247,6 +248,7 @@
   ],
   "06-2-U019": [
     "xunit:Galaxy.Base.Tests.ModelSelectionTests.AutomaticSourcesSkipRoutersAndKeepProviderOrder",
+    "xunit:Galaxy.Base.Tests.ModelSelectionTests.OpenRouterModelsCanBeSelectedExplicitly",
     "xunit:Galaxy.Base.Tests.ProviderContextTests.ExplicitCopilotAutoFailsBeforeSessionPublication"
   ],
   "06-2-U024": [

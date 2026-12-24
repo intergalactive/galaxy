@@ -52,12 +52,17 @@ public class ModelSelectionTests {
     }
 
     @Theory
-    @InlineData("auto")
-    @InlineData("openrouter/auto")
-    @InlineData("github-copilot/auto")
-    public func AutomaticSourcesSkipRoutersAndKeepProviderOrder(router string) {
+    @InlineData("auto", false)
+    @InlineData("openrouter/auto", false)
+    @InlineData("github-copilot/auto", false)
+    @InlineData("openrouter/auto-code", false)
+    @InlineData("openrouter/auto-code", true)
+    @InlineData("openrouter/auto-beta", false)
+    @InlineData("openrouter/auto-beta", true)
+    public func AutomaticSourcesSkipRoutersAndKeepProviderOrder(router string, wireOnly bool) {
         let catalog = ModelCatalog.BuiltIn
-        let automatic = Candidate(router)
+        let automatic = if wireOnly { ModelIdentity("router-alias", "router-alias", router) }
+            else { ModelIdentity(router, router, "wire-model") }
         let configured = Candidate("custom-model")
         let discovered = Candidate("claude-sonnet-5-5")
         let listed = ModelSelection.Resolve(catalog, true, defaultModel: automatic,
@@ -73,6 +78,16 @@ public class ModelSelectionTests {
         let none = ModelSelection.Resolve(catalog, true, defaultModel: automatic,
             firstProviderDiscovered: ImmutableArray.Create(automatic))
         Assert.Equal("none", none.Source)
+    }
+
+    @Theory
+    @InlineData("openrouter/auto")
+    @InlineData("openrouter/auto-code")
+    @InlineData("openrouter/auto-beta")
+    public func OpenRouterModelsCanBeSelectedExplicitly(router string) {
+        let result = ModelSelection.Resolve(ModelCatalog.BuiltIn, true, sessionModel: router)
+        Assert.Equal("client", result.Source)
+        Assert.Equal(router, result.Model)
     }
 
     private func Candidate(id string) ModelIdentity -> ModelIdentity(id, id, id)

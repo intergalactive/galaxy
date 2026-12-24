@@ -5,9 +5,9 @@
 
 ## Context
 
-A session can receive a model from several sources. Resolving catalog metadata
-must not silently replace an explicitly requested version or change the model
-ID that the selected provider expects on the wire.
+A session can receive a model from several sources. Catalog lookup can resolve
+a requested model to the configured provider model without changing the model
+ID that the provider expects on the wire.
 
 ## Decision
 
@@ -15,13 +15,15 @@ ID that the selected provider expects on the wire.
   single-provider model, saved model from named settings, supplied default,
   the first provider's configured and then discovered models, or no model.
   Never read model settings from the runtime environment.
-- An exact or identity-preserving alias match to the single provider's model
-  or wire ID uses the provider's selection and wire IDs. A nearest-version
-  match supplies metadata, not request identity.
+- Match the single provider's model or wire ID exactly or through the full
+  catalog lookup, including nearest-version matching. A match uses the
+  provider's selection and wire IDs. A nearest-version metadata match alone
+  does not make an otherwise unconfigured model subagent-only.
 - Announce selections from settings, the default, or the provider's lists at
   info level. Warn if the selected discovered model has no matching catalog
-  row. Skip routers when using a default or a provider list, and reject
-  explicit Copilot `auto` while that mode is unsupported.
+  row. Skip routers by selection or wire ID when using a default or a provider
+  list. OpenRouter's `auto`, `auto-code`, and `auto-beta` remain selectable by
+  name. Explicit Copilot `auto` stays unsupported.
 - Keep the single-provider session admission rule requiring a session
   `model`. The resolver accepts precomputed defaults and discovered models;
   it does not compute defaults, query providers, or classify missing

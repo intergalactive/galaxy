@@ -202,7 +202,8 @@
     ],
     "06-2-U007": [
       "xunit:Galaxy.Base.Tests.ModelSelectionTests.FirstApplicableInputWins",
-      "xunit:Galaxy.Base.Tests.ProviderContextTests.SessionCreateNormalizesClaudeAliasAndKeepsProviderWireId"
+      "xunit:Galaxy.Base.Tests.ProviderContextTests.SessionCreateNormalizesClaudeAliasAndKeepsProviderWireId",
+      "xunit:Galaxy.Base.Tests.ProviderContextTests.SessionCreateUsesNearestCatalogMatchAndKeepsProviderWireId"
     ],
     "06-2-U012": [
       "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ChatFinalizationPreservesPositiveWireEffort",
@@ -216,6 +217,7 @@
     "06-2-U014": ["xunit:Galaxy.Base.Tests.ReasoningPolicyTests.AdaptiveFallbackAndDeclarations"],
     "06-2-U019": [
       "xunit:Galaxy.Base.Tests.ModelSelectionTests.AutomaticSourcesSkipRoutersAndKeepProviderOrder",
+      "xunit:Galaxy.Base.Tests.ModelSelectionTests.OpenRouterModelsCanBeSelectedExplicitly",
       "xunit:Galaxy.Base.Tests.ProviderContextTests.ExplicitCopilotAutoFailsBeforeSessionPublication"
     ],
     "06-2-U045": [

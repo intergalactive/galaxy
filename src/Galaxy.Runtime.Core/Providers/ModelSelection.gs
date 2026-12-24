@@ -63,9 +63,10 @@ internal shared class ModelSelection {
         return provider.PlanModel(id, behavior, id)
     }
 
-    private func IsRouter(model ModelIdentity) bool ->
-        IsCopilotAuto(model.SelectionId) || IsCopilotAuto(model.WireModel) ||
-        model.SelectionId == "openrouter/auto" || model.WireModel == "openrouter/auto"
+    private func IsRouter(model ModelIdentity) bool -> IsRouterId(model.SelectionId) || IsRouterId(model.WireModel)
+
+    private func IsRouterId(id string) bool ->
+        IsCopilotAuto(id) || id is "openrouter/auto" or "openrouter/auto-code" or "openrouter/auto-beta"
 
     private func IsCopilotAuto(id string) bool -> id is "auto" or "github-copilot/auto"
 

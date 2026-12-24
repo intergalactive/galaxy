@@ -1,5 +1,6 @@
 package Galaxy.Runtime.Core.Providers
 
+import Galaxy.Base.Protocol
 import System
 import System.Buffers
 import System.Collections.Generic
@@ -143,20 +144,57 @@ internal class AnthropicResponse {
             }
             let blocks = envelope.OrderedBlocks!!
             let ordered = List[JsonElement](blocks.Count)
+            var changed = false
             for block in blocks {
                 if StringValue(block, "type") == "tool_use" && StringValue(block, "id") is string id &&
                    ids.TryGetValue(id, out let queue) && queue.TryDequeue(out let mappedId) && id != mappedId {
-                    ordered.Add(Render(writer -> {
-                        writer.WriteStartObject()
-                        for property in block.EnumerateObject() {
-                            if property.NameEquals("id") { writer.WriteString("id", mappedId) }
-                            else { WriteProperty(writer, property.Name, property.Value) }
-                        }
-                        writer.WriteEndObject()
-                    }))
+                    let encoded = "\"" + JsonEncodedText.Encode(mappedId).ToString() + "\""
+                    ordered.Add(ReplaceReplayMember(block, "id", Encoding.UTF8.GetBytes(encoded)))
+                    changed = true
                 } else { ordered.Add(block) }
             }
-            return envelope with { OrderedBlocks = ordered.AsReadOnly() }
+            if !changed { return envelope }
+            let raw = if let persisted = envelope.Raw {
+                let source = Encoding.UTF8.GetBytes(persisted.GetProperty("orderedBlocks").GetRawText())
+                var reader = Utf8JsonReader(source, JsonReaderOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+                let array = ArrayBufferWriter[uint8]()
+                let _ = reader.Read()
+                var cursor = 0
+                for block in ordered {
+                    let _ = reader.Read()
+                    let start = int32(reader.TokenStartIndex)
+                    array.Write(source.AsSpan(cursor, start - cursor))
+                    array.Write(Encoding.UTF8.GetBytes(block.GetRawText()))
+                    reader.Skip()
+                    cursor = int32(reader.BytesConsumed)
+                }
+                array.Write(source.AsSpan(cursor))
+                ReplaceReplayMember(persisted, "orderedBlocks", array.WrittenSpan)
+            } else { nil }
+            return envelope with { OrderedBlocks = ordered.AsReadOnly(), Raw = raw }
+        }
+
+        private func ReplaceReplayMember(value JsonElement, name string, replacement ReadOnlySpan[uint8]) JsonElement {
+            // Replace the same last occurrence JsonElement reads without decoding opaque keys or values.
+            let source = Encoding.UTF8.GetBytes(value.GetRawText())
+            var reader = Utf8JsonReader(source, JsonReaderOptions{MaxDepth: Limits.MaxJsonNestingDepth})
+            let _ = reader.Read()
+            var start = 0
+            var end = 0
+            while reader.Read() && reader.TokenType == JsonTokenType.PropertyName {
+                // Escaped lone surrogates in opaque names cannot match a known member.
+                var matches = false
+                try { matches = reader.ValueTextEquals(name) } catch (InvalidOperationException) {}
+                let _ = reader.Read()
+                if matches { start = int32(reader.TokenStartIndex) }
+                reader.Skip()
+                if matches { end = int32(reader.BytesConsumed) }
+            }
+            let buffer = ArrayBufferWriter[uint8]()
+            buffer.Write(source.AsSpan(0, start))
+            buffer.Write(replacement)
+            buffer.Write(source.AsSpan(end))
+            return JsonElement.Parse(buffer.WrittenSpan, JsonDocumentOptions{MaxDepth: Limits.MaxJsonNestingDepth})
         }
 
         internal func NormalizeUsage(message JsonElement) (JsonElement?, ProviderReportedUsage) {

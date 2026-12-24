@@ -199,6 +199,40 @@ public class AnthropicStreamTests {
     }
 
     @Fact
+    public func ReplaysRemappedToolIdsAfterCanonicalHistoryRoundTrip() {
+        let signed = "{ \"type\": \"thinking\", \"thinking\": \"\\u0061\\/\", \"signature\": \"\\u0073ig\" }"
+        let nativeCall = "{ \"\\uD800\": \"\\uD800\", \"type\": \"tool_use\", \"\\u0069d\" : \"old id\", " +
+            "\"name\": \"read\", \"input\": { \"id\": \"old id\" } }"
+        let envelope = "{ \"provider\": \"anthropic-messages\", \"\\uD800\": { \"id\": \"old id\" }, " +
+            "\"blocks\": [" + signed + "], \"ordere\\u0064Blocks\" : [ " + signed + ",\n " + nativeCall + " ] }"
+        let assistant = CanonicalMessageJson.Read(JsonElement.Parse(
+            "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"old id\",\"type\":\"function\"," +
+            "\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}],\"reasoningBlocks\":" + envelope + "}"))
+        let result = CanonicalMessageJson.Read(JsonElement.Parse("{\"role\":\"tool\",\"tool_call_id\":\"old id\",\"content\":\"ok\"}"))
+        let mapped = ToolCallIds.Remap([]CanonicalMessage{assistant, result}, ClientKind.Anthropic)
+        let saved = Render(writer -> {
+            writer.WriteStartArray()
+            for message in mapped { CanonicalMessageJson.Write(writer, message) }
+            writer.WriteEndArray()
+        })
+        let restored = CanonicalMessageJson.Read(saved[0])
+        let restoredResult = CanonicalMessageJson.Read(saved[1])
+        let newId = Assert.Single(restored.ToolCalls!!).Id
+        Assert.NotEqual("old id", newId)
+        let expectedCall = nativeCall.Replace("\"\\u0069d\" : \"old id\"", "\"\\u0069d\" : \"" + newId + "\"")
+        Assert.Equal(envelope.Replace(nativeCall, expectedCall), restored.ReasoningBlocks!!.Raw.Value.GetRawText())
+        let replay = Render(writer -> {
+            writer.WriteStartObject()
+            Assert.True(AnthropicResponse.TryWriteReplayContent(writer, restored))
+            writer.WriteEndObject()
+        }).GetProperty("content")
+        Assert.Equal(restoredResult.ToolCallId, replay[1].GetProperty("id").GetString())
+        Assert.Equal(newId, restoredResult.ToolCallId)
+        Assert.Equal(signed, replay[0].GetRawText())
+        Assert.Equal(expectedCall, replay[1].GetRawText())
+    }
+
+    @Fact
     public func JoinsTextSurrogatesAcrossDeltas() {
         let reducer = AnthropicStreamReducer("stream")
         let _ = Start(reducer)

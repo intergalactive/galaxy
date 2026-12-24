@@ -33,8 +33,9 @@ even when the user should not see the thinking text.
   code units so surrogate pairs can span provider fragments.
   Preserve signed bytes during history and request serialization, and
   retain ordinary tool placement in the ordered content. When history tool
-  IDs are remapped, update the matching native client tool blocks so those
-  calls still match their results on replay.
+  IDs are remapped, replace only their values in the matching native
+  client tool blocks, including in the raw reasoning envelope written
+  to history, so calls still match their results after reload.
 - Derive the canonical cache creation lifetime (`5m`, `1h`, or `mixed`) from
   positive counts in `usage.cache_creation`. Assume `5m` only when the
   breakdown is absent and the aggregate cache creation count is positive.

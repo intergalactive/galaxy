@@ -611,18 +611,82 @@ public class RuntimeScopeTests {
         Assert.Equal(reattach, object.ReferenceEquals(session, engine.FindSession(session.PublicId)))
     }
 
-    @Fact
-    public async func OrphanRetirementStopsWaitingForAdmissionAtTheConnectionCleanupDeadline() Task {
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func OrphanRetirementReleasesBothIdsAfterTheConnectionCleanupDeadline(holdLifecycle bool) Task {
         let clock = ManualTimeProvider()
         using let engine = NewProcess().OpenEngine(Launch("/a"), clock: clock)
         using let owner = engine.OpenConnection()
-        let session = engine.OpenSession(CancellationToken.None, owner: owner)
-        using let admission = engine.Routes.TryAdmit(session.Route!!.Key)!!
+        let session = engine.OpenSession(CancellationToken.None, owner: owner,
+            publicId: "public", nativeId: "native", allowNativeAlias: true)
+        using let admission = if holdLifecycle { nil } else { engine.Routes.TryAdmit(session.Route!!.Key)!! }
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let resume = if holdLifecycle {
+            engine.Routes.Lifecycle.RunSessionAsync[bool](session.PublicId, true, false, _ -> {
+                entered.SetResult()
+                return release.Task
+            }, CancellationToken.None)
+        } else { Task.FromResult(true) }
 
-        owner.Dispose()
-        clock.Advance(Limits.ConnectionCloseCleanupTimeout - TimeSpan.FromTicks(1))
-        Assert.False(owner.CloseCompletion.IsCompleted)
-        clock.Advance(TimeSpan.FromTicks(1))
+        try {
+            if holdLifecycle { await entered.Task.WaitAsync(TestLiveness.Watchdog) }
+            owner.Dispose()
+            clock.Advance(Limits.ConnectionCloseCleanupTimeout - TimeSpan.FromTicks(1))
+            Assert.False(owner.CloseCompletion.IsCompleted)
+            clock.Advance(TimeSpan.FromTicks(1))
+            await owner.CloseCompletion.WaitAsync(TestLiveness.Watchdog)
+            Assert.Same(session, engine.FindSession(session.PublicId))
+        } finally {
+            admission?.Dispose()
+            release.SetResult(true)
+            let _ = await resume.WaitAsync(TestLiveness.Watchdog)
+        }
+        await session.CloseCompletion.WaitAsync(TestLiveness.Watchdog)
+        Assert.Null(engine.FindSession(session.PublicId))
+        Assert.Null(engine.Routes.FindByNative(session.NativeId))
+        using let replacement = engine.OpenSession(CancellationToken.None,
+            publicId: session.PublicId, nativeId: session.NativeId, allowNativeAlias: true)
+        Assert.Same(replacement, engine.FindSession(session.PublicId))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func DepartedReplacementOwnerInvalidatesPendingOrphanRetirement(authenticateAfterAttach bool) Task {
+        using let engine = NewProcess().OpenEngine(Launch("/a"), connectionToken: ConnectionToken.From("t"))
+        using let owner = engine.OpenConnection()
+        owner.MarkAuthenticated()
+        using let replacement = if authenticateAfterAttach {
+            engine.OpenConnection()
+        } else {
+            engine.OpenConnection(authenticated: true, transport: ConnectionTransport.InProcess, supervisedHost: true)
+        }
+        let session = engine.OpenSession(CancellationToken.None, owner: owner)
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        let resume = engine.Routes.Lifecycle.RunSessionAsync[bool](session.PublicId, true, false, _ -> {
+            entered.SetResult()
+            return release.Task
+        }, CancellationToken.None)
+        try {
+            await entered.Task.WaitAsync(TestLiveness.Watchdog)
+            owner.Dispose()
+            Assert.False(owner.CloseCompletion.IsCompleted)
+            using let attachment = replacement.AttachSession(session)
+            if authenticateAfterAttach {
+                replacement.MarkAuthenticated()
+                // Only in-process connections can be supervised; detach this TCP owner before close.
+                attachment.Dispose()
+            }
+            replacement.Dispose()
+            await replacement.CloseCompletion.WaitAsync(TestLiveness.Watchdog)
+            Assert.False(engine.Routes.HasReferences(session.Route!!.Key))
+        } finally {
+            release.SetResult(true)
+            let _ = await resume.WaitAsync(TestLiveness.Watchdog)
+        }
         await owner.CloseCompletion.WaitAsync(TestLiveness.Watchdog)
         Assert.Same(session, engine.FindSession(session.PublicId))
     }

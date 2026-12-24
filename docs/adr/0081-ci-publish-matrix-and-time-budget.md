@@ -110,6 +110,10 @@ forms on the seven remaining RIDs are unchanged. Compare future measurements
 against the seven-RID matrix; the eight-leg totals above remain historical.
 The 45-minute ceilings for `linux-musl-arm64` and `win-x64` from the earlier
 update still apply; removing the Intel leg doesn't shorten either of them.
+`linux-x64`, which publishes every NativeAOT and ReadyToRun form, now also
+reaches the 30-minute ceiling during publish after its tests pass (for example
+[run 51658884329][linux-timeout]), so it joins the 45-minute group as a
+stopgap. Separating publish-form selection is tracked in #433.
 
 ### Advisory timing and budgets
 
@@ -127,3 +131,4 @@ or publish coverage.
 [first-pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51077234891
 [ci-pr]: https://github.com/intergalactive/galaxy/pull/297
 [win-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51587155620
+[linux-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51658884329/job/159683096499

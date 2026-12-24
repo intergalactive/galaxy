@@ -299,17 +299,46 @@ public class EmbeddedHostStartTests {
 
     @OsFact(TestOs.Unix, "Uses the native image-mapping lookup.")
     public func MappedImageLocationComesFromTheAddress() {
+        AssertMappedImageLocation("module with spaces.so")
+    }
+
+    @OsTheory(TestOs.Linux, "Uses the filename spelling reported by Linux process maps.")
+    @InlineData("runtime\npackage/module with spaces.so", "runtime\\012package/module with spaces.so")
+    @InlineData("module\\012with spaces.so", "module\nwith spaces.so")
+    @InlineData("module\nwith\\012escapes.so", "module\nwith\nescapes.so")
+    public func MappedImageLocationDistinguishesNewlineFromLiteralEscape(name string, decoy string) {
+        AssertMappedImageLocation(name, decoy)
+    }
+
+    private func AssertMappedImageLocation(name string, decoy string? = nil) {
         using let temp = TestTempDirectory("runtime-mapped-path")
-        let file = temp.ChildPath("module with spaces.so")
+        let file = temp.ChildPath(name)
+        let _ = Directory.CreateDirectory(Path.GetDirectoryName(file)!!)
         File.WriteAllText(file, "image")
+        if decoy != nil {
+            let other = temp.ChildPath(decoy)
+            let _ = Directory.CreateDirectory(Path.GetDirectoryName(other)!!)
+            File.WriteAllText(other, "wrong image")
+        }
         using let mapping = MemoryMappedFile.CreateFromFile(file, FileMode.Open, nil, 0, MemoryMappedFileAccess.Read)
         using let view = mapping.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read)
         let path = RuntimeModule.MappedImagePath(view.SafeMemoryMappedViewHandle.DangerousGetHandle())
         Assert.True(Path.IsPathFullyQualified(path), path)
-        Assert.Equal(Path.GetFileName(file), Path.GetFileName(path))
+        Assert.EndsWith(name, path, StringComparison.Ordinal)
         using let original = Galaxy.Base.Processes.ExecutableImage.Open(file, false)
         using let mapped = Galaxy.Base.Processes.ExecutableImage.Open(path, false)
         Assert.True(original.Identity.SameFile(mapped.Identity))
+    }
+
+    @OsFact(TestOs.Linux, "Uses the filename spelling reported by Linux process maps.")
+    public func MappedImageLocationRejectsAmbiguousSpellingsOfTheSameFile() {
+        using let temp = TestTempDirectory("runtime-mapped-ambiguous-path")
+        let file = temp.ChildPath("module\nimage.so")
+        File.WriteAllText(file, "image")
+        Assert.Equal(0, LinuxHardLink(file, temp.ChildPath("module\\012image.so")))
+        using let mapping = MemoryMappedFile.CreateFromFile(file, FileMode.Open, nil, 0, MemoryMappedFileAccess.Read)
+        using let view = mapping.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read)
+        Assert.Equal("", RuntimeModule.MappedImagePath(view.SafeMemoryMappedViewHandle.DangerousGetHandle()))
     }
 
     @Theory

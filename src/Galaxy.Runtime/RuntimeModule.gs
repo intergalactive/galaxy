@@ -1,10 +1,12 @@
 package Galaxy.Runtime
 
+import Galaxy.Base.IO
 import System
 import System.Diagnostics.CodeAnalysis
 import System.Globalization
 import System.IO
 import System.Runtime.InteropServices
+import System.Text
 
 @assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Galaxy.Base.Tests")
 
@@ -58,23 +60,61 @@ internal unsafe sealed class RuntimeModule {
             if OperatingSystem.IsLinux() { LinuxMappedPath(address) } else { MacMappedPath(address) }
 
         private func LinuxMappedPath(address nint) string {
-            for line in File.ReadLines("/proc/self/maps") {
+            // Only LF delimits a maps record; a pathname may contain a literal CR.
+            for line in File.ReadAllText("/proc/self/maps").Split('\n') {
                 let path = MappedPath(line, uint64(address))
                 if path != nil { return path }
             }
             return ""
         }
 
-        internal func MappedPath(line string, address uint64) string? {
+        private func MappedPath(line string, address uint64) string? {
             let dash = line.IndexOf('-')
             let end = line.IndexOf(' ')
             if dash <= 0 || end <= dash ||
                 !uint64.TryParse(line.AsSpan(0, dash), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out let start) ||
                 !uint64.TryParse(line.AsSpan(dash + 1, end - dash - 1), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out let limit) ||
                 address < start || address >= limit { return nil }
-            let slash = line.IndexOf('/', end)
-            if slash < 0 || line.EndsWith(" (deleted)", StringComparison.Ordinal) { return nil }
-            return line.Substring(slash)
+            let fields = line.Split(' ', 6, StringSplitOptions.RemoveEmptyEntries)
+            if fields.Length != 6 || !fields[5].StartsWith('/') || fields[5].Contains('\uFFFD') ||
+                fields[5].EndsWith(" (deleted)", StringComparison.Ordinal) ||
+                !uint64.TryParse(fields[4], NumberStyles.None, CultureInfo.InvariantCulture, out let inode) ||
+                inode == 0 { return nil }
+            let device = fields[3].Split(':')
+            if device.Length != 2 ||
+                !uint32.TryParse(device[0], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out let major) ||
+                !uint32.TryParse(device[1], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out let minor) { return nil }
+            // Pack Linux's hexadecimal major/minor fields into the stat device number.
+            let deviceNumber = uint64(minor & 0xFFu) | (uint64(major & 0xFFFu) << 8) |
+                (uint64(minor & 0xFFFFFF00u) << 12) | (uint64(major & 0xFFFFF000u) << 32)
+            return RecoverLinuxPath(fields[5], inode, deviceNumber)
+        }
+
+        private func RecoverLinuxPath(display string, inode uint64, device uint64) string? {
+            // maps renders a newline and a literal \012 identically. Check every
+            // spelling within a fixed budget and accept exactly one identity match.
+            let parts = display.Split("\\012", StringSplitOptions.None)
+            if parts.Length > 7 { return nil }
+            var match string? = nil
+            for variant in 0 ... (1 << (parts.Length - 1)) {
+                let path = StringBuilder(parts[0])
+                for i in 1 ... parts.Length {
+                    path.Append(if (variant & (1 << (i - 1))) == 0 { "\n" } else { "\\012" }).Append(parts[i])
+                }
+                let candidate = path.ToString()
+                try {
+                    // maps reports the mapped dentry, not a symlink used to open it.
+                    if let status = UnixFilePermissions.ReadLink(candidate) {
+                        if uint64(status.Inode) == inode && uint64(status.Device) == device {
+                            if match != nil { return nil }
+                            match = candidate
+                        }
+                    }
+                } catch (IOException) {
+                    return nil
+                }
+            }
+            return match
         }
 
         private func MacMappedPath(address nint) string {

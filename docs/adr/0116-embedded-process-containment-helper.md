@@ -16,7 +16,10 @@ sandbox.
   Windows) beside the loaded runtime library in `runtimes/<rid>/native/`.
   Use the library's location, not the current directory, the executable
   directory, or `PATH`. If the native loader only recorded a relative name,
-  use the absolute path reported for the mapped image by the OS. Standalone
+  use the absolute path reported for the mapped image by the OS. On Linux,
+  require a unique spelling matching the mapping's device and inode because
+  process maps render a newline and a literal `\012` identically. If the
+  path cannot be recovered, the default helper is unavailable. Standalone
   launches continue to re-execute themselves.
 - The embedding can pass `--containment-helper <absolute path>` in its launch
   argument array. The .NET SDK exposes `ContainmentHelperPath` when building

@@ -195,8 +195,9 @@ public class ExecutionBoundaryTests {
                 call.DeclaringType == "System.IO.Directory" && call.MethodName == "SetCurrentDirectory"
         }
         if assembly == "Galaxy.Runtime" {
-            return owner == "Galaxy.Runtime.RuntimeModule" && method == "LinuxMappedPath" &&
-                call.DeclaringType == "System.IO.File" && call.MethodName == "ReadLines"
+            return owner == "Galaxy.Runtime.RuntimeModule" &&
+                ((method == "LinuxMappedPath" && call.DeclaringType == "System.IO.File" && call.MethodName == "ReadAllText") ||
+                 (method == "RecoverLinuxPath" && call.DeclaringType == "Galaxy.Base.IO.UnixFilePermissions" && call.MethodName == "ReadLink"))
         }
         if assembly != "Galaxy.Base" { return false }
         let nativeLauncher = switch call.DeclaringType {

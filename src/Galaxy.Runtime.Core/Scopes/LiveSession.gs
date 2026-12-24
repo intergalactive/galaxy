@@ -196,7 +196,7 @@ internal sealed class LiveSession : IDisposable {
                 EventModelSelection(selected, nil, nil, nil, nil, nil)
             } else {
                 nil
-            }))
+            }), admitFromBridge: () -> engine.TryAdmitRawHostEvent(session))
         Identity = SessionIdentityState(key, session.NativeId, startedAt, metadata, Conversation, creatingClientName)
         Settings = SessionSettingsState(session.Settings, session.Repository, session.FeatureFlags, session.LocalContext)
         WorkingDirectory = SessionWorkingDirectoryState(cwd)

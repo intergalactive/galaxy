@@ -25,11 +25,16 @@ internal sealed class ProviderHttpClient {
     private let proxy FetchProxyEnvironment
     private let headersMs int32
     private let bodyLimit int64
+    private let credentialCommand ProviderCredentialCommand?
+    private let replay bool
     internal let NetworkingId string
 
-    internal init(fetch EngineFetch, proxy FetchProxyEnvironment, trustFingerprint string, read Func[string, string?]) {
+    internal init(fetch EngineFetch, proxy FetchProxyEnvironment, trustFingerprint string, read Func[string, string?],
+                  credentialCommand ProviderCredentialCommand? = nil, replay bool = false) {
         this.fetch = fetch
         this.proxy = proxy
+        this.credentialCommand = credentialCommand
+        this.replay = replay
         headersMs = int32(ReadPositive(read, EnvironmentKnobRegistry.NativeHttpTimeoutName, 600000, int32.MaxValue))
         bodyLimit = ReadPositive(read, EnvironmentKnobRegistry.LlmResponseMaxBytesName, 134217728, int64.MaxValue)
         // Length-prefixed fields distinguish absent, empty, and delimiter-containing values.
@@ -44,16 +49,27 @@ internal sealed class ProviderHttpClient {
 
     // Keep the configuration alive through response consumption and diagnostics.
     internal func OpenAsync(config ProviderConfiguration, url Uri, method HttpMethod, headers IEnumerable[FetchHeader],
-                            body ReadOnlyMemory[uint8]?, cancellation CancellationToken) Task[ProviderHttpResponse] ->
-        OpenRegisteredAsync(config, url, method, config.BuildHeaders(url, headers), body, cancellation)
+                            body ReadOnlyMemory[uint8]?, cancellation CancellationToken) Task[ProviderHttpResponse] {
+        RequireLive()
+        return OpenRegisteredAsync(config, url, method, config.BuildHeaders(url, headers), body, cancellation)
+    }
 
     internal async func OpenRegisteredAsync(config ProviderConfiguration, url Uri, method HttpMethod, headers []FetchHeader,
                                            body ReadOnlyMemory[uint8]?, token CancellationToken,
                                            requestRegistration FetchCancellation.Registration? = nil) Task[ProviderHttpResponse] {
         config.RequireRequestOrigin(url)
-        let registration = config.RegisterRequestCredentials(headers)
+        RequireLive()
+        fetch.Admission.Demand(url)
+        using let acquired = await AcquireAsync(config, url, token, requestRegistration).ConfigureAwait(false)
+        let requestHeaders = if acquired == nil { headers } else {
+            let updated = Dictionary[string, FetchHeader](StringComparer.OrdinalIgnoreCase)
+            ProviderHeaders.Apply(updated, headers)
+            updated[acquired.Header.Name] = acquired.Header
+            updated.Values.ToArray()
+        }
+        let registration = config.RegisterRequestCredentials(requestHeaders)
         try {
-            let pending = OpenAsync(url, method, headers, body, token, requestRegistration)
+            let pending = OpenAsync(url, method, requestHeaders, body, token, requestRegistration)
             let response = await pending.ConfigureAwait(false)
             response.RetainCredentials(registration)
             return response
@@ -61,6 +77,18 @@ internal sealed class ProviderHttpClient {
             registration.Dispose()
             rethrow
         }
+    }
+
+    private func RequireLive() {
+        if replay { throw ProviderHttpConfigurationException("Replay model dispatch is not available.") }
+    }
+
+    private async func AcquireAsync(config ProviderConfiguration, url Uri, token CancellationToken,
+                                    registration FetchCancellation.Registration?) Task[AcquiredProviderCredential?] {
+        if config.ApiKeyCommand == nil { return nil }
+        let command = credentialCommand ?? throw ProviderCredentialCommand.Failure()
+        using let lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, registration?.Token ?? CancellationToken.None)
+        return await command.AcquireAsync(config, url, lifetime.Token).ConfigureAwait(false)
     }
 
     // The caller owns credential acquisition and its redaction leases.

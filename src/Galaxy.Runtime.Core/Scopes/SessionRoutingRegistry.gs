@@ -124,12 +124,17 @@ internal class SessionRoutingRegistry(transaction object, clock TimeProvider, st
 
     internal func IsCurrent(expected RegistryKey) bool -> Find(expected.Id)?.Key.Generation == expected.Generation
 
-    internal func IsRegistered(expected RegistryKey) bool {
+    internal func FindForDelivery(expected RegistryKey) LiveSession? {
         lock transaction {
             using let owner = LockOwnerScope.Enter()
             using let read = mapLock.TryAcquireRead()!!
-            return Match(expected)?.Phase == LiveSessionPhase.LiveUnsaved
+            let entry = Match(expected)
+            return if entry?.Phase == LiveSessionPhase.LiveUnsaved { entry } else { nil }
         }
+    }
+
+    internal func IsRegistered(expected RegistryKey) bool {
+        return FindForDelivery(expected) != nil
     }
 
     internal func DrainEventsAsync(key RegistryKey) Task {

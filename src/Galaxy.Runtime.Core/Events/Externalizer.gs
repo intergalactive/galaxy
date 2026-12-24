@@ -155,7 +155,14 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
 
     private func IsPrivate(member JsonProperty) bool {
         try { return member.Name.StartsWith("__galaxy", StringComparison.Ordinal) }
-        catch (InvalidOperationException) { return false }
+        catch (InvalidOperationException) {
+            var reader = Utf8JsonReader(Encoding.UTF8.GetBytes("{" + member.ToString() + "}"))
+            let _ = reader.Read()
+            let _ = reader.Read()
+            let name = "\"" + Encoding.UTF8.GetString(reader.ValueSpan) + "\""
+            let repaired = JsonElement.Parse(ContractWire.SanitizeLoneSurrogates(name)).GetString()
+            return repaired?.StartsWith("__galaxy", StringComparison.Ordinal) == true
+        }
     }
 
     private func StripShellExits(data JsonElement) JsonElement {

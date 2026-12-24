@@ -125,12 +125,14 @@ internal sealed class PendingRequestStore : IDisposable {
         }
         // A kind's validation and normalization never run under the store monitor.
         let snapshot = state.Kind.PrepareAnswer(answer)?.Clone()
+        var entry Entry
         lock gate {
             if !state.Entries.TryGetValue(id, out let node) { return PendingRequestAnswer.NotPending }
             if snapshot == nil { return PendingRequestAnswer.Invalid }
-            FinishLocked(state, node, snapshot, nil)
-            return PendingRequestAnswer.Accepted
+            entry = RemoveLocked(state, node)
         }
+        Complete(entry, snapshot, nil)
+        return PendingRequestAnswer.Accepted
     }
 
     internal func CancelResponder(responder PendingRequestResponder, reason string) int32 ->
@@ -149,46 +151,54 @@ internal sealed class PendingRequestStore : IDisposable {
     internal func DrainForAbort(kind string) int32 -> Drain(kind, InterfaceStrings.Format("S05-033"))
 
     internal func Drain(kind string, reason string) int32 {
+        let removed = List[Entry]()
         lock gate {
-            return CancelLocked(kinds[kind], _ -> true, reason)
+            RemoveMatchingLocked(kinds[kind], _ -> true, removed)
         }
+        return CompleteCancelled(removed, reason)
     }
 
     private func CancelMatching(matches Func[Entry, bool], reason string) int32 {
+        let removed = List[Entry]()
         lock gate {
-            var count = 0
-            for state in kinds.Values { count += CancelLocked(state, matches, reason) }
-            return count
+            for state in kinds.Values { RemoveMatchingLocked(state, matches, removed) }
         }
+        return CompleteCancelled(removed, reason)
     }
 
-    private func CancelLocked(state KindState, matches Func[Entry, bool], reason string) int32 {
-        var count = 0
+    private func RemoveMatchingLocked(state KindState, matches Func[Entry, bool], removed List[Entry]) {
         var node = state.Order.First
         while node != nil {
             let next = node.Next
-            if matches(node.Value) {
-                FinishLocked(state, node, nil, reason)
-                count++
-            }
+            if matches(node.Value) { removed.Add(RemoveLocked(state, node)) }
             node = next
         }
-        return count
     }
 
-    private func FinishLocked(state KindState, node LinkedListNode[Entry], answer JsonElement?, reason string?) {
+    private func RemoveLocked(state KindState, node LinkedListNode[Entry]) Entry {
         let entry = node.Value
         let _ = state.Entries.Remove(entry.Info.RequestId)
         state.Order.Remove(node)
+        return entry
+    }
+
+    private func Complete(entry Entry, answer JsonElement?, reason string?) {
         entry.Response.SetResult(PendingRequestCompletion(answer, reason, entry.CompletedEvent))
     }
 
+    private func CompleteCancelled(removed List[Entry], reason string) int32 {
+        for entry in removed { Complete(entry, nil, reason) }
+        return removed.Count
+    }
+
     public func Dispose() {
+        let removed = List[Entry]()
         lock gate {
             if disposed { return }
             disposed = true
-            for state in kinds.Values { let _ = CancelLocked(state, _ -> true, "Session closed") }
+            for state in kinds.Values { RemoveMatchingLocked(state, _ -> true, removed) }
         }
+        let _ = CompleteCancelled(removed, "Session closed")
     }
 }
 

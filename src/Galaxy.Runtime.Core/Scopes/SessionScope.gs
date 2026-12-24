@@ -45,6 +45,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     private var resourceReleased bool
     private let drained TaskCompletionSource[Task] = TaskCompletionSource[Task](TaskCreationOptions.RunContinuationsAsynchronously)
     private let disposal Task
+    internal var WorkerJoinReachedForTest TaskCompletionSource? = nil
     private var closing int32 = 0
     internal var OrphanNotifiedLocked bool
     internal prop IsClosing bool -> Volatile.Read(in closing) != 0
@@ -250,14 +251,14 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         }
     }
 
-    internal async func DisposeAsync(budget TimeSpan, clock TimeProvider, closeScheduler TaskScheduler? = nil) ValueTask {
+    internal async func DisposeAsync(budget TimeSpan, clock TimeProvider) ValueTask {
         ArgumentNullException.ThrowIfNull(clock)
         if budget < TimeSpan.Zero {
             throw ArgumentOutOfRangeException("budget")
         }
         Tasks.ThrowIfReentrantShutdown()
         Route!!.TurnDriver.ThrowIfReentrantClose()
-        BeginClose(closeScheduler: closeScheduler)
+        BeginClose()
         let report = await BoundedTeardown.DrainAsync(
             "session tasks", budget, clock, disposal
         ).ConfigureAwait(false)
@@ -269,12 +270,12 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         }
     }
 
-    private func BeginClose(trackClose Action[Task]? = nil, closeScheduler TaskScheduler? = nil) {
+    private func BeginClose(trackClose Action[Task]? = nil) {
         trackClose?.Invoke(disposal)
         lock Engine.SessionGate {
             if !TryClaimCloseLocked() { return }
         }
-        StartClose(closeScheduler)
+        StartClose()
     }
 
     private func TryClaimCloseLocked() bool {
@@ -283,7 +284,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         return true
     }
 
-    private func StartClose(closeScheduler TaskScheduler? = nil) {
+    private func StartClose() {
         let _ = registration.Unregister()
         PendingRequests.Dispose()
         TurnCancellation.Dispose()
@@ -293,12 +294,12 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
         } finally {
             using let independent = LockOwnerScope.ResetForIndependentWork()
             // A synchronous rollback may be blocking the caller's synchronization context.
-            drained.SetResult(Task.Factory.StartNew[Task](() -> FinishCloseAsync(Route, completion),
-                CancellationToken.None, TaskCreationOptions.DenyChildAttach, closeScheduler ?? TaskScheduler.Default).Unwrap())
+            drained.SetResult(Task.Run(() -> FinishCloseAsync(Route, completion)))
         }
     }
 
     private async func FinishCloseAsync(route LiveSession?, completion Task) Task {
+        let _ = WorkerJoinReachedForTest?.TrySetResult()
         await completion.ConfigureAwait(false)
         if route == nil {
             EventDelivery.Stop()

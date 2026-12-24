@@ -7,7 +7,6 @@ import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Tools
 import System
-import System.Collections.Concurrent
 import System.Collections.Generic
 import System.Text.Json
 import System.Threading
@@ -20,18 +19,10 @@ public class PendingRequestStoreTests {
     private let payload JsonElement = JsonElement.Parse("{\"sessionId\":\"session\",\"toolName\":\"client_tool\",\"arguments\":{}}")
     private let answer JsonElement = JsonElement.Parse("{\"result\":\"first\"}")
 
-    private class CloseScheduler : TaskScheduler {
-        private let queued ConcurrentQueue[Task] = ConcurrentQueue[Task]()
-
-        protected override func QueueTask(task Task) { queued.Enqueue(task) }
+    private class ImmediateScheduler : TaskScheduler {
+        protected override func QueueTask(task Task) { let _ = TryExecuteTask(task) }
         protected override func TryExecuteTaskInline(task Task, taskWasPreviouslyQueued bool) bool -> false
-        protected override func GetScheduledTasks() IEnumerable[Task] -> queued.ToArray()
-
-        internal func RunNext() Task? {
-            if !queued.TryDequeue(out let work) { return nil }
-            let _ = TryExecuteTask(work)
-            return work
-        }
+        protected override func GetScheduledTasks() IEnumerable[Task] -> Array.Empty[Task]()
     }
 
     @Fact
@@ -110,6 +101,7 @@ public class PendingRequestStoreTests {
     @Theory
     @InlineData("")
     @InlineData(",\"\\u005f_galaxyPrivate\":true")
+    @InlineData(",\"\\u005f_galaxyPrivate\\uD800\":true")
     public func RequestEventPreservesRawMembersThroughLiveProjection(privateMember string) {
         let members = "\"\\uD800\" : {\"number\":1e+2},\"\\u0061\":\"\\uDC00\""
         let raw = "{\"request\\u0049d\":\"spoof\",\"toolCall\\u0049d\":\"spoof\"," + members + privateMember + "}"
@@ -120,11 +112,14 @@ public class PendingRequestStoreTests {
         let plan = request.Plan.Event
         Assert.Equal(publicMembers + privateMember + "}", plan.Data.GetRawText())
         Assert.Equal(plan.Data.GetRawText(), Assert.Single(store.ListPending(External)).Payload.GetRawText())
-        let projected = Assert.IsType[SessionEventEnvelope](Externalizer().Live(SessionEventEnvelope{
+        let envelope = SessionEventEnvelope{
             Type: plan.Type, Data: plan.Data, Id: "event", Timestamp: "2026-12-24T00:00:00.000Z"
-        }))
+        }
+        let externalizer = Externalizer()
+        let projected = Assert.IsType[SessionEventEnvelope](externalizer.Live(envelope))
         Assert.Equal("external_tool.requested", projected.Type)
         Assert.Equal(publicMembers + "}", projected.Data.GetRawText())
+        Assert.Equal(publicMembers + "}", externalizer.History(envelope)!!.Data.GetRawText())
     }
 
     @Fact
@@ -186,8 +181,9 @@ public class PendingRequestStoreTests {
         let clock = ManualTimeProvider()
         let process = ProcessScope(HostScopeFixture.CreateRegistry())
         await using let engine = process.OpenEngine(LaunchConfiguration(), clock: clock)
-        let scheduler = CloseScheduler()
         let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        let joining = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        session.WorkerJoinReachedForTest = joining
         let route = session.Route!!
         let request = route.PendingRequests.Store.Open(External, "tool-call", payload)
         let waiting = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
@@ -203,11 +199,11 @@ public class PendingRequestStoreTests {
         })
         try {
             await waiting.Task.WaitAsync(TestLiveness.Watchdog)
-            let close = session.DisposeAsync(TimeSpan.FromSeconds(30), clock, closeScheduler: scheduler).AsTask()
+            let close = session.DisposeAsync(TimeSpan.FromSeconds(30), clock).AsTask()
             let settled = await observed.Task.WaitAsync(TestLiveness.Watchdog)
             Assert.Equal("Session closed", settled.CancellationReason)
-            let started = Assert.IsAssignableFrom[Task[Task]](scheduler.RunNext())
-            Assert.False(started.GetAwaiter().GetResult().IsCompleted)
+            await joining.Task.WaitAsync(TestLiveness.Watchdog)
+            Assert.False(worker.Completion.IsCompleted)
             Assert.False(close.IsCompleted)
             // The finalizer ran but must not retire the route before the worker exits.
             {
@@ -222,8 +218,21 @@ public class PendingRequestStoreTests {
         } finally {
             cleanup.TrySetResult()
             session.Dispose()
-            let _ = scheduler.RunNext()
         }
+    }
+
+    @Fact
+    public async func BulkDrainRemovesEveryRequestBeforeNotifyingWaiters() Task {
+        using let store = PendingRequestStore()
+        let first = store.Open(External, "first", payload)
+        let second = store.Open(External, "second", payload)
+        let visible = first.Response.ContinueWith[int32](
+            _ -> store.ListPending(External).Count, CancellationToken.None,
+            TaskContinuationOptions.None, ImmediateScheduler())
+
+        Assert.Equal(2, store.DrainForAbort(External))
+        Assert.Equal(0, await visible.WaitAsync(TestLiveness.Watchdog))
+        Assert.Equal("Session aborted", (await second.Response.WaitAsync(TestLiveness.Watchdog)).CancellationReason)
     }
 
     @Fact

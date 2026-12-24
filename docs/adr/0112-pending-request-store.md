@@ -25,9 +25,10 @@ even when answers race with abort or responder loss.
 - Request event construction copies non-reserved JSON members verbatim, even
   when a member name cannot be decoded. Store-generated IDs take precedence.
   Live projection preserves those raw members and strips only top-level fields
-  whose decoded names start with `__galaxy`.
-- Validation and answer normalization run outside the store lock. Under the lock, removal and completion
-  are one settlement step shared by answers, cancellation and drain.
+  whose names start with `__galaxy`, even when the suffix cannot be decoded.
+- Validation and answer normalization run outside the store lock. Removal
+  under the lock decides settlement. Answers, cancellation, and drain notify
+  waiters only after releasing the lock and removing all matching entries.
   Continuations are asynchronous. Unrelated, undecodable JSON member names
   do not prevent an otherwise valid answer from settling or its result from
   normalizing. The store preserves the raw answer except for an explicitly null

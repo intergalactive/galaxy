@@ -193,7 +193,7 @@ public class GlobPatternTests {
             let warnings = List[string]()
             let matcher = GitIgnoreMatcher(files, exclude, ignoreCase: ignoreCase, warn: warnings.Add)
             let start = GitStart(work, []string{"-c", "core.ignoreCase=$mode", "-c", "core.excludesFile=$emptyExcludes",
-                                 "check-ignore", "--stdin", "-v", "--non-matching", "-z"})
+                                 "check-ignore", "--stdin", "-v", "--no-index", "--non-matching", "-z"})
             let output = await RunGitAsync(start, input, token, 0)
             let records = output.Split('\0')
             Assert.Equal(paths.Count * 4 + 1, records.Length)
@@ -211,6 +211,37 @@ public class GlobPatternTests {
                 }
             }
             Assert.Single(warnings)
+        }
+
+        File.Delete(work.ChildPath(".git/info/exclude"))
+        for (rootRules, dirRules, gitDirectory) in [](string, string, string){
+            ("", "*\n", "dir"),
+            ("*\n!dir/\n", "", "dir"),
+            ("dir/**\n", "", "dir/")
+        } {
+            let rules = List[GitIgnoreFile]()
+            for (ruleDirectory, contents) in [](string, string){("", rootRules), ("dir/", dirRules)} {
+                let ignoreFile = work.ChildPath("${ruleDirectory}.gitignore")
+                if contents.Length == 0 { File.Delete(ignoreFile) }
+                else {
+                    File.WriteAllText(ignoreFile, contents)
+                    rules.Add(GitIgnoreFile(ruleDirectory, contents))
+                }
+            }
+            let matcher = GitIgnoreMatcher(rules)
+            let start = GitStart(work, []string{"-c", "core.excludesFile=$emptyExcludes",
+                                 "check-ignore", "--stdin", "-v", "--no-index", "--non-matching", "-z"})
+            // Git can consult basename rules on an empty final component. Use its bare
+            // directory lookup as the oracle for basename rules, and keep the slash for dir/**.
+            let output = await RunGitAsync(start, "$gitDirectory\0dir/child\0", token, 0)
+            let records = output.Split('\0')
+            Assert.Equal(9, records.Length)
+            for (index, path) in [](int32, string){(0, "dir/"), (1, "dir/child")} {
+                let pattern = records[index * 4 + 2]
+                let expected = pattern.Length != 0 && !pattern.StartsWith('!')
+                Assert.True(expected == matcher.IsIgnored(path, isDirectory: index == 0),
+                    "'$path' with root '$rootRules' and local '$dirRules': expected ignored=$expected (Git rule '$pattern')")
+            }
         }
     }
 

@@ -46,10 +46,13 @@ public class GitIgnoreMatcher {
             let end = slash < 0 ? relative.Length : slash
             // Slash positions differ in the byte-oriented representation for non-ASCII paths.
             let unitEnd = units == relative ? end : (slash < 0 ? units.Length : units.IndexOf('/', unitStart))
-            // An explicit trailing slash also lets rules such as dir/** match dir/.
-            let directory = slash >= 0 || isDirectory || start == relative.Length
+            let directory = slash >= 0 || isDirectory
             if IsExcluded(active, units.AsSpan(0, unitEnd), unitStart, directory) { return true }
             if slash < 0 { return false }
+            // Keep the slash for pathname rules like dir/**, but don't enter the directory's scope.
+            if slash == relative.Length - 1 {
+                return IsExcluded(active, units.AsSpan(), units.Length, true)
+            }
             if layers.TryGetValue(ScopeKey(relative.Substring(0, slash)), out let rules) {
                 active.Add(Scope(unitEnd + 1, rules))
             }
@@ -65,6 +68,7 @@ public class GitIgnoreMatcher {
             for var index = current.Rules.Count - 1; index >= 0; index-- {
                 let rule = current.Rules[index]
                 if rule.DirectoryOnly && !directory { continue }
+                if rule.Basename && basename == path.Length { continue }
                 let matched = rule.Pattern.Matches(path.Slice(rule.Basename ? basename : current.Offset))
                 if matched == nil { throw GlobMatchBudgetExceededException() }
                 if matched == true { return !rule.Include }

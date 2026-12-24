@@ -1,0 +1,235 @@
+package Galaxy.Base.Replay
+
+import Galaxy.Base.IO
+import Galaxy.Base.Yaml
+import System
+import System.Buffers
+import System.Collections.Generic
+import System.Collections.Immutable
+import System.Globalization
+import System.IO
+import System.Numerics
+import System.Text.Json
+
+internal shared class RecordingReader {
+    internal const MaxBytes int32 = 64 * 1024 * 1024
+    // Every line needs at least one byte and every node at least two, so these budgets never reject a recording within the file limit.
+    private let readLimits YamlReadLimits = YamlReadLimits(MaxScalarBytes: MaxBytes, MaxTotalScalarBytes: MaxBytes,
+        MaxSourceLines: MaxBytes, MaxNodeRecords: MaxBytes / 2)
+
+    internal func Read(path string) RecordingIndex? {
+        try {
+            var source = path
+            if !OperatingSystem.IsWindows() {
+                guard let resolved = AtomicFileWriter.ResolveUnixReadTarget(path) else { return nil }
+                source = resolved
+            }
+            let snapshot = AtomicFileRead.Capture(source, MaxBytes)
+            return if snapshot == nil { nil } else { RecordingIndex(Parse(snapshot.Bytes.Span)) }
+        } catch (FileReadLimitException) {
+            throw InvalidDataException("larger than 64 MiB")
+        } catch (DirectoryNotFoundException) {
+            return nil
+        } catch (FileNotFoundException) {
+            return nil
+        }
+    }
+
+    internal func Parse(bytes ReadOnlySpan[byte]) Recording {
+        let root = YamlNodeReader.Parse(bytes, MaxBytes, YamlConstructs.Recordings, readLimits)
+        let fields = Fields(root)
+        let version = Required(fields, "format", root)
+        if version.ScalarKind != YamlScalarKind.Integer ||
+            !BigInteger.TryParse(version.Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out let format) {
+            throw Invalid(version, "'format' must be a decimal integer")
+        }
+        if format != BigInteger.One {
+            throw InvalidDataException("unsupported format ${format.ToString(CultureInfo.InvariantCulture)}")
+        }
+        return Recording(1, Text(Required(fields, "runtimeVersion", root)),
+            ReadArray(Get(fields, "models"), ReadModel), ReadArray(Get(fields, "conversations"), ReadConversation))
+    }
+
+    private func ReadModel(node YamlNode) ModelEntry {
+        let fields = Fields(node)
+        let limits = if let value = Optional(fields, "limits") {
+            let data = Fields(value)
+            ModelLimits(OptionalInteger(data, "contextWindow"), OptionalInteger(data, "maxPromptTokens"),
+                OptionalInteger(data, "maxOutputTokens"), OptionalInteger(data, "servedWindow"))
+        } else { nil }
+        return ModelEntry(OptionalText(fields, "provider"), Text(Required(fields, "id", node)), limits)
+    }
+
+    private func ReadConversation(node YamlNode) Conversation {
+        let fields = Fields(node)
+        let response = if let value = Optional(fields, "responseFormat") { ReadResponseFormat(value) } else { nil }
+        let error = if let value = Optional(fields, "error") { ReadError(value) } else { nil }
+        let hold = if let value = Get(fields, "hold") { Boolean(value) } else { false }
+        return Conversation(ReadArray(Required(fields, "messages", node), ReadMessage), response, error, hold)
+    }
+
+    private func ReadMessage(node YamlNode) RecordedMessage {
+        let fields = Fields(node)
+        let roleNode = Required(fields, "role", node)
+        let role = switch Text(roleNode) {
+            case "system": RecordedRole.System
+            case "user": RecordedRole.User
+            case "assistant": RecordedRole.Assistant
+            case "tool": RecordedRole.Tool
+            default: throw Invalid(roleNode, "invalid message role")
+        }
+        let finish = if let value = Get(fields, "finishReason") {
+            switch Text(value) {
+                case "stop": RecordedFinishReason.Stop
+                case "length": RecordedFinishReason.Length
+                case "tool_calls": RecordedFinishReason.ToolCalls
+                default: throw Invalid(value, "invalid finish reason")
+            }
+        } else { RecordedFinishReason.Stop }
+        let usage = if let value = Optional(fields, "usage") { ReadUsage(value) } else { nil }
+        let stamps = if let value = Optional(fields, "stamps") { ReadStamps(value) } else { nil }
+        let content = if let value = Get(fields, "content") { Text(value) } else { "" }
+        return RecordedMessage(role, content, ReadArray(Get(fields, "toolCalls"), ReadToolCall),
+            OptionalText(fields, "toolCallId"), OptionalText(fields, "reasoning"), finish, usage, stamps)
+    }
+
+    private func ReadToolCall(node YamlNode) RecordedToolCall {
+        let fields = Fields(node)
+        return RecordedToolCall(Text(Required(fields, "id", node)), Text(Required(fields, "name", node)),
+            Text(Required(fields, "arguments", node)))
+    }
+
+    private func ReadUsage(node YamlNode) RecordedUsage {
+        let fields = Fields(node)
+        return RecordedUsage(IntegerOrZero(fields, "inputTokens"), IntegerOrZero(fields, "outputTokens"),
+            IntegerOrZero(fields, "cacheReadTokens"), IntegerOrZero(fields, "cacheWriteTokens"),
+            IntegerOrZero(fields, "reasoningTokens"), OptionalNumber(fields, "costUsd"))
+    }
+
+    private func ReadStamps(node YamlNode) RecordedStamps {
+        let fields = Fields(node)
+        return RecordedStamps(OptionalText(fields, "system"), OptionalText(fields, "tools"),
+            OptionalText(fields, "injected"), OptionalText(fields, "options"), OptionalText(fields, "model"),
+            OptionalText(fields, "origin"), OptionalText(fields, "wire"))
+    }
+
+    private func ReadError(node YamlNode) ErrorReply {
+        let fields = Fields(node)
+        let statusNode = Required(fields, "status", node)
+        let status = Integer(statusNode)
+        if status < int32.MinValue || status > int32.MaxValue { throw Invalid(statusNode, "status is out of range") }
+        return ErrorReply(int32(status), OptionalText(fields, "code"), Text(Required(fields, "message", node)),
+            OptionalNumber(fields, "retryAfter"))
+    }
+
+    private func ReadResponseFormat(node YamlNode) JsonElement {
+        if node.Mapping == nil { throw Invalid(node, "expected an object for 'responseFormat'") }
+        let bytes = ArrayBufferWriter[byte]()
+        using let writer = Utf8JsonWriter(bytes)
+        WriteJson(writer, node)
+        writer.Flush()
+        return JsonElement.Parse(bytes.WrittenMemory.Span)
+    }
+
+    private func WriteJson(writer Utf8JsonWriter, node YamlNode) {
+        if node.Mapping != nil {
+            let fields = Fields(node)
+            let keys = List[string](fields.Keys)
+            keys.Sort(StringComparer.Ordinal)
+            writer.WriteStartObject()
+            for key in keys {
+                writer.WritePropertyName(key)
+                WriteJson(writer, fields[key])
+            }
+            writer.WriteEndObject()
+        } else if let items = node.Sequence {
+            writer.WriteStartArray()
+            for item in items { WriteJson(writer, item) }
+            writer.WriteEndArray()
+        } else {
+            guard let kind = node.ScalarKind else { throw Invalid(node, "expected a JSON value") }
+            switch kind {
+                case YamlScalarKind.String: writer.WriteStringValue(Text(node))
+                case YamlScalarKind.Null: writer.WriteNullValue()
+                case YamlScalarKind.Boolean: writer.WriteBooleanValue(Boolean(node))
+                case YamlScalarKind.Integer:
+                    writer.WriteRawValue(DecimalInteger(node).ToString(CultureInfo.InvariantCulture))
+                case YamlScalarKind.Float:
+                    writer.WriteRawValue(YamlNumbers.FormatDecimal(Number(node)))
+                default: throw Invalid(node, "expected a JSON value")
+            }
+        }
+    }
+
+    private func Fields(node YamlNode) Dictionary[string, YamlNode] {
+        guard let entries = node.Mapping else { throw Invalid(node, "expected an object") }
+        let fields = Dictionary[string, YamlNode](entries.Count, StringComparer.Ordinal)
+        for entry in entries {
+            if entry.KeyScalarKind != YamlScalarKind.String || !fields.TryAdd(entry.Key, entry.Value) {
+                throw InvalidDataException("line ${entry.KeyLine}: expected a unique string key")
+            }
+        }
+        return fields
+    }
+
+    private func ReadArray[T](node YamlNode?, read Func[YamlNode, T]) ImmutableArray[T] {
+        if node == nil { return ImmutableArray[T].Empty }
+        guard let items = node.Sequence else { throw Invalid(node, "expected an array") }
+        let result = ImmutableArray.CreateBuilder[T](items.Count)
+        for item in items { result.Add(read(item)) }
+        return result.MoveToImmutable()
+    }
+
+    private func Get(fields Dictionary[string, YamlNode], key string) YamlNode? -> fields.GetValueOrDefault(key)
+    private func Required(fields Dictionary[string, YamlNode], key string, node YamlNode) YamlNode ->
+        Get(fields, key) ?? throw Invalid(node, "missing required field '$key'")
+
+    private func Optional(fields Dictionary[string, YamlNode], key string) YamlNode? {
+        let value = Get(fields, key)
+        return if value?.ScalarKind == YamlScalarKind.Null { nil } else { value }
+    }
+
+    private func OptionalText(fields Dictionary[string, YamlNode], key string) string? ->
+        if let value = Optional(fields, key) { Text(value) } else { nil }
+
+    private func Text(node YamlNode) string ->
+        if node.ScalarKind == YamlScalarKind.String { node.Value!! } else { throw Invalid(node, "expected a string") }
+
+    private func OptionalInteger(fields Dictionary[string, YamlNode], key string) int64? ->
+        if let value = Optional(fields, key) { Integer(value) } else { nil }
+
+    private func IntegerOrZero(fields Dictionary[string, YamlNode], key string) int64 ->
+        if let value = Get(fields, key) { Integer(value) } else { 0L }
+
+    private func Integer(node YamlNode) int64 {
+        if node.ScalarKind == YamlScalarKind.Integer &&
+            int64.TryParse(node.Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out let value) {
+            return value
+        }
+        throw Invalid(node, "expected a decimal integer in range")
+    }
+
+    private func DecimalInteger(node YamlNode) BigInteger {
+        if node.ScalarKind == YamlScalarKind.Integer &&
+            BigInteger.TryParse(node.Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out let value) {
+            return value
+        }
+        throw Invalid(node, "expected a decimal integer")
+    }
+
+    private func OptionalNumber(fields Dictionary[string, YamlNode], key string) float64? ->
+        if let value = Optional(fields, key) { Number(value) } else { nil }
+
+    private func Number(node YamlNode) float64 {
+        if YamlNumbers.TryGetDecimal(node, out let value) { return value }
+        throw Invalid(node, "expected a finite number")
+    }
+
+    private func Boolean(node YamlNode) bool {
+        if node.ScalarKind == YamlScalarKind.Boolean { return bool.Parse(node.Value!!) }
+        throw Invalid(node, "expected a boolean")
+    }
+
+    private func Invalid(node YamlNode, reason string) InvalidDataException ->
+        InvalidDataException("line ${node.Line}: $reason")
+}

@@ -31,6 +31,59 @@ public class SdkStdioLaunchTests {
     }
 
     @Fact
+    public func TestingReplayAddsOnlySpawnArguments() {
+        let data = AppContext.BaseDirectory
+        let file = Path.Combine(data, "fixture with spaces and 🐈.galaxy-replay.yaml")
+        let replay = GalaxyReplayOptions{File: file, Mode: ReplayMode.Replay}
+        let testing = GalaxyTestingOptions{Replay: replay}
+        let env = Dictionary[string, string]()
+        env.Add("TEST_ENV", "unchanged")
+        let client = GalaxyClient(GalaxyClientOptions{DataDirectory: data, Env: env, Testing: testing})
+        let baseline = GalaxyClient(GalaxyClientOptions{DataDirectory: data, Env: env})
+        replay.Mode = ReplayMode.Record
+        replay.File = "relative"
+        let plan = SdkStdioLaunch.Prepare(client.Configuration, bundledRuntime: Path.Combine(data, "runtime"))
+        Assert.Equal([]string{"--stdio", "--framing", "content-length", "--data-dir", data, "--secret-store", "memory",
+            "--replay", file, "--replay-mode", "replay"}, SdkLaunchArguments.Build(client.Configuration))
+        let same = SdkStdioLaunch.Prepare(baseline.Configuration, bundledRuntime: Path.Combine(data, "runtime"))
+        Assert.Equal(same.StartInfo.Arguments + " --replay \"$file\" --replay-mode replay", plan.StartInfo.Arguments)
+        Assert.Equal(same.StartInfo.FileName, plan.StartInfo.FileName)
+        Assert.Equal(same.StartInfo.WorkingDirectory, plan.StartInfo.WorkingDirectory)
+        let actualEnv = SdkStdioLaunch.BuildEnvironment(client.Configuration, OptionCollections.WindowsEnvironment, _ -> {})
+        let defaultEnv = SdkStdioLaunch.BuildEnvironment(baseline.Configuration, OptionCollections.WindowsEnvironment, _ -> {})
+        Assert.Equal(defaultEnv.Count, actualEnv.Count)
+        for entry in defaultEnv { Assert.Equal(entry.Value, actualEnv[entry.Key]) }
+
+        let tcp = GalaxyClient(GalaxyClientOptions{DataDirectory: data, Connection: RuntimeConnection.ForTcp(),
+            Testing: GalaxyTestingOptions{Replay: GalaxyReplayOptions{File: file}}})
+        Assert.Equal([]string{"--port", "0", "--framing", "content-length", "--data-dir", data, "--secret-store", "memory",
+            "--replay", file}, SdkLaunchArguments.Build(tcp.Configuration))
+    }
+
+    @Fact
+    public func TestingReplayValidatesOwnershipAndShapeWithoutIo() {
+        let error = Assert.Throws[GalaxyClientOptionsException](() -> {
+            let _ = GalaxyClient(GalaxyClientOptions{Connection: RuntimeConnection.ForUri("127.0.0.1:8080"),
+                Testing: GalaxyTestingOptions{Replay: GalaxyReplayOptions{File: "relative", Mode: ReplayMode(99)}}})
+        })
+        Assert.Equal(3, error.Problems.Count)
+        Assert.Contains(error.Problems, problem -> problem.StartsWith("Testing ", StringComparison.Ordinal))
+        Assert.Contains(error.Problems, problem -> problem.StartsWith("Testing.Replay.File ", StringComparison.Ordinal))
+        Assert.Contains(error.Problems, problem -> problem.StartsWith("Testing.Replay.Mode ", StringComparison.Ordinal))
+    }
+
+    @Fact
+    public func TestingReplayRejectsAbsolutePathThatCannotRoundTripThroughUtf8() {
+        let data = AppContext.BaseDirectory
+        let file = Path.Combine(data, "invalid\uD800.galaxy-replay.yaml")
+        let error = Assert.Throws[GalaxyClientOptionsException](() -> {
+            let _ = GalaxyClient(GalaxyClientOptions{DataDirectory: data,
+                Testing: GalaxyTestingOptions{Replay: GalaxyReplayOptions{File: file}}})
+        })
+        Assert.Equal("Testing.Replay.File must be representable as UTF-8.", Assert.Single(error.Problems))
+    }
+
+    @Fact
     public func SelectedFramingOverridesConflictingExtraArguments() {
         let data = AppContext.BaseDirectory
         let client = GalaxyClient(GalaxyClientOptions{

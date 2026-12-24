@@ -270,16 +270,46 @@
     "testMethod": "InvalidSecretKeySourcesFailBeforeBackendAvailability"
   },
   "S01-066": {
-    "sliceId": "P03.73",
+    "sliceId": "P03.24",
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
-    "testMethod": "LaunchValidationReportsFirstFailureInContractOrder"
+    "testMethod": "ReplayLaunchFailuresLeaveDataDirectoryUntouched"
   },
   "S01-067": {
-    "sliceId": "P03.73",
+    "sliceId": "P03.24",
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
-    "testMethod": "LaunchValidationReportsFirstFailureInContractOrder"
+    "testMethod": "ReplayLaunchFailuresLeaveDataDirectoryUntouched"
+  },
+  "S01-068": {
+    "sliceId": "P03.24",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "ReplayLaunchFailuresLeaveDataDirectoryUntouched"
+  },
+  "S01-069": {
+    "sliceId": "P03.24",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "ReplayLaunchFailuresLeaveDataDirectoryUntouched"
+  },
+  "S01-070": {
+    "sliceId": "P03.24",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "ReplayLaunchFailuresLeaveDataDirectoryUntouched"
+  },
+  "S01-071": {
+    "sliceId": "P03.24",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "ReplayLaunchFailuresLeaveDataDirectoryUntouched"
+  },
+  "S01-072": {
+    "sliceId": "P03.24",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "ReplayLaunchFailuresLeaveDataDirectoryUntouched"
   },
   "S01-074": {
     "sliceId": "P02.12",

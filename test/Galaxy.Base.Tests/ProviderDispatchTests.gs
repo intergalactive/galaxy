@@ -66,8 +66,8 @@ public class ProviderDispatchTests {
     @Fact
     public async func ReplayCountUsesEstimateWithoutProviderRequest() Task {
         using let directory = TestTempDirectory()
-        let recording = directory.ChildPath("recording.json")
-        File.WriteAllText(recording, "{}")
+        let recording = directory.ChildPath("recording.galaxy-replay.yaml")
+        File.WriteAllText(recording, "format: 1\nruntimeVersion: test\n")
         let (launch, error, _) = LaunchArguments.Parse([]string{"--data-dir", WrapperArgumentTests.PrivateDataDirectory(directory), "--replay", recording})
         Assert.Null(error)
         let handler = CaptureHandler()

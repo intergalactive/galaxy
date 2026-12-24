@@ -67,6 +67,10 @@
       "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WithdrawalUsesTheDeadlineEvenBeforeTheWorkerCanRecheck",
       "xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WriterUnavailableAtDeadlineFailsClosedWithoutSkipping"
     ],
+    "01-U039@P03": [
+      "xunit:Galaxy.Base.Tests.RecordingReaderTests.LoadsImmutableRecordingWithDefaultsAndTypedReplies",
+      "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ReplayLaunchFailuresLeaveDataDirectoryUntouched"
+    ],
     "02-U046": ["xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.WireGoldenAndEightRecipientFanoutEncodeOnce"],
     "02-U047": ["xunit:Galaxy.Base.Tests.Protocol.SessionEventDeliveryTests.FiltersStreamingAndExternalizesReferences"],
     "02-U048": [
@@ -344,6 +348,22 @@
       "xunit:Galaxy.Architecture.Tests.FetchTests.ClosingConnectionCancelsOnlyItsRequests",
       "xunit:Galaxy.Base.Tests.SecretStoreTests.ReadRacingRemovalDoesNotReturnRemovedValue"
     ],
+    "16a-U007@P03": [
+      "xunit:Galaxy.Sdk.Tests.SdkStdioLaunchTests.TestingReplayAddsOnlySpawnArguments",
+      "xunit:Galaxy.Sdk.Tests.SdkStdioLaunchTests.TestingReplayValidatesOwnershipAndShapeWithoutIo"
+    ],
+    "16b-U013": [
+      "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ReplayLaunchFailuresLeaveDataDirectoryUntouched",
+      "xunit:Galaxy.Sdk.Tests.SdkStdioLaunchTests.TestingReplayAddsOnlySpawnArguments",
+      "xunit:Galaxy.Sdk.Tests.SdkStdioLaunchTests.TestingReplayValidatesOwnershipAndShapeWithoutIo"
+    ],
+    "16b-U015": [
+      "xunit:Galaxy.Base.Tests.RecordingReaderTests.LoadsImmutableRecordingWithDefaultsAndTypedReplies",
+      "xunit:Galaxy.Base.Tests.RecordingReaderTests.OmittedTopLevelArraysAreEmpty",
+      "xunit:Galaxy.Base.Tests.RecordingReaderTests.RejectsAmbiguousOrIllTypedData",
+      "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ForbiddenRecordingConstructReportsSourceLine",
+      "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ReplayLaunchFailuresLeaveDataDirectoryUntouched"
+    ],
     "18-U002": [
       "xunit:Galaxy.Base.Tests.AnthropicRequestTests.PrivateMembersNeverLeaveTheRequest",
       "xunit:Galaxy.Base.Tests.ToolWirePolicyTests.OutboundSerializationStripsPrivateMembersAtEveryDepth"
@@ -362,6 +382,10 @@
     ],
     "18-U024": [
       "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.PersistentInstructionRoles"
+    ],
+    "19-U003@P03": [
+      "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ForbiddenRecordingConstructReportsSourceLine",
+      "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ReplayLaunchFailuresLeaveDataDirectoryUntouched"
     ],
     "19-U005": [
       "xunit:Galaxy.Base.Tests.Protocol.ConversationProjectionTests.RecordedLogReplaysLiveChatByteForByte",

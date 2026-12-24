@@ -23,6 +23,8 @@ The byte budget is checked before decoding and parsing. Separate limits cap
 nesting, source lines, tree records, and decoded scalar bytes. Maps preserve
 entry order and duplicates; keys have their own source position and scalar
 style. Nodes and parse exceptions report one-based lines and UTF-16 columns.
+The reader checks source characters against YAML's printable set before
+interpreting escapes. Profiles can set resource limits for their inputs.
 Scalar kind and style are independent: for example, `true` is a boolean and
 `"true"` is a string. Scalar text is retained without narrowing integer values
 or binding to a consumer's schema.

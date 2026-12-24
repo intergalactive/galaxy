@@ -37,6 +37,7 @@ internal class SessionEventCore : IDisposable {
     private var conversation ConversationProjection = ConversationProjection.Empty
     private let positions Dictionary[string, int32] = Dictionary[string, int32](StringComparer.Ordinal)
     private let skillBodies Dictionary[string, InlineSkillBody] = Dictionary[string, InlineSkillBody](StringComparer.Ordinal)
+    private let skillAliases Dictionary[string, InlineSkillBody] = Dictionary[string, InlineSkillBody](StringComparer.Ordinal)
     private let ephemeralById Dictionary[string, RecordedSessionEvent] =
         Dictionary[string, RecordedSessionEvent](StringComparer.Ordinal)
     private let ephemeralEvents Queue[RecordedSessionEvent] = Queue[RecordedSessionEvent]()
@@ -278,11 +279,14 @@ internal class SessionEventCore : IDisposable {
         let nextOrdinal = ordinal + 1L
         if envelope.Type == Externalizer.SkillRef {
             if let id = EventEmissionFields.Text(envelope.Data, "contentId") {
-                if let body = FindInlineSkillBody(id, nextOrdinal) {
-                    let length = Externalizer.SkillContentLength(envelope.Data)
-                    // Repair only a length that matched before redaction; never repair bad references on reads.
-                    if length == body.OriginalLength && body.Content.Length != body.OriginalLength {
-                        envelope.Data = Externalizer.WithSkillContentLength(envelope.Data, body.Content.Length)
+                // A writer may address a body by its pre-redaction text. Rebind such a reference to the stored body
+                // so the durable log resolves on its own; exact stored matches are never rewritten.
+                if FindSkillBody(id, nextOrdinal) == nil {
+                    if let alias = FindSkillAlias(id, nextOrdinal) {
+                        if Externalizer.SkillContentLength(envelope.Data) == alias.OriginalLength {
+                            envelope.Data = Externalizer.WithSkillReference(envelope.Data, SkillContentId(alias.Content),
+                                alias.Content.Length)
+                        }
                     }
                 }
             }
@@ -314,9 +318,8 @@ internal class SessionEventCore : IDisposable {
                     if let body = EventEmissionFields.Text(envelope.Data, "content") {
                         let original = EventEmissionFields.Text(input.Data, "content") ?? body
                         let inline = InlineSkillBody(record.Ordinal, body, original.Length)
-                        // Writers address the body they produced; redaction may have changed the stored text.
-                        let _ = skillBodies.TryAdd(SkillContentId(original), inline)
                         let _ = skillBodies.TryAdd(SkillContentId(body), inline)
+                        if original != body { let _ = skillAliases.TryAdd(SkillContentId(original), inline) }
                     }
                 }
                 conversation = projected
@@ -508,11 +511,13 @@ internal class SessionEventCore : IDisposable {
         return events.ToArray()
     }
 
-    private func FindSkillBody(id string, before int64) string? -> FindInlineSkillBody(id, before)?.Content
+    private func FindSkillBody(id string, before int64) string? -> FindInline(skillBodies, id, before)?.Content
 
-    private func FindInlineSkillBody(id string, before int64) InlineSkillBody? {
+    private func FindSkillAlias(id string, before int64) InlineSkillBody? -> FindInline(skillAliases, id, before)
+
+    private func FindInline(index Dictionary[string, InlineSkillBody], id string, before int64) InlineSkillBody? {
         lock stateLock {
-            return if skillBodies.TryGetValue(id, out let body) && body.Ordinal < before { body } else { nil }
+            return if index.TryGetValue(id, out let body) && body.Ordinal < before { body } else { nil }
         }
     }
 

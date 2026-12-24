@@ -51,10 +51,11 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
                 number >= decimal(int32.MinValue) && number <= decimal(int32.MaxValue) { int32(number) } else { nil }
         }
 
-        internal func WithSkillContentLength(data JsonElement, length int32) JsonElement ->
+        internal func WithSkillReference(data JsonElement, contentId string, length int32) JsonElement ->
             RewriteObject(writer -> {
                 for member in data.EnumerateObject() {
                     if member.NameEquals("contentLength") { writer.WriteNumber("contentLength", length) }
+                    else if member.NameEquals("contentId") { writer.WriteString("contentId", contentId) }
                     else { WriteMember(writer, member) }
                 }
             })

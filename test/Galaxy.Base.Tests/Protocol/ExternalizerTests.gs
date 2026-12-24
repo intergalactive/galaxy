@@ -164,6 +164,7 @@ public class ExternalizerTests {
                 JsonElement.Parse("{\"contentId\":\"$id\",\"contentLength\":${secret.Length}e0}"), nil, nil, CancellationToken.None)
             Assert.Equal("******", inline.Snapshot().Data.GetProperty("content").GetString())
             Assert.Equal(6, reference.Snapshot().Data.GetProperty("contentLength").GetInt32())
+            Assert.Equal(ContentId("******"), reference.Snapshot().Data.GetProperty("contentId").GetString())
             let live = await liveReference.Task.WaitAsync(timeout)
             Assert.Equal(reference.Id, live.Id)
             Assert.Equal("******", live.Data.GetProperty("content").GetString())
@@ -177,6 +178,33 @@ public class ExternalizerTests {
             core.Dispose()
             await worker.Completion.WaitAsync(timeout)
         }
+    }
+
+    @Fact
+    public async func StoredBodyReferencesAreNotRepairedAndExactMatchesWinOverAliases() Task {
+        let clock = ManualTimeProvider()
+        let filter = RedactionFilter(clock)
+        let key = RegistryKey.Issue("skill-aliases")
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true,
+            redaction: filter, reportFault: _ -> {})
+        let secret = "skill-test-secret"
+        let registration = filter.Register(secret)
+        let _ = await core.EmitAsync(key.Id, "skill.invoked", JsonElement.Parse("{\"content\":\"$secret\"}"), nil, nil,
+            CancellationToken.None)
+        registration.Dispose()
+        let _ = await core.EmitAsync(key.Id, "skill.invoked", JsonElement.Parse("{\"content\":\"$secret\"}"), nil, nil,
+            CancellationToken.None)
+        let exact = await core.EmitAsync(key.Id, "skill.invoked_ref",
+            JsonElement.Parse("{\"contentId\":\"${ContentId(secret)}\",\"contentLength\":${secret.Length}}"), nil, nil,
+            CancellationToken.None)
+        Assert.Equal(ContentId(secret), exact.Snapshot().Data.GetProperty("contentId").GetString())
+        Assert.Equal(secret, core.ReadPublicHistory().Single(event -> event.Id == exact.Id).Data.GetProperty("content").GetString())
+        let stored = await core.EmitAsync(key.Id, "skill.invoked_ref",
+            JsonElement.Parse("{\"contentId\":\"${ContentId("******")}\",\"contentLength\":${secret.Length}}"), nil, nil,
+            CancellationToken.None)
+        Assert.Equal(secret.Length, stored.Snapshot().Data.GetProperty("contentLength").GetInt32())
+        let failure = Assert.Throws[StructuredRequestException](() -> { let _ = core.ReadPublicHistory() })
+        AssertUnavailableError(failure.Error, stored.Id, ContentId("******"))
     }
 
     @Theory

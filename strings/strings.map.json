@@ -270,16 +270,46 @@
     "testMethod": "InvalidSecretKeySourcesFailBeforeBackendAvailability"
   },
   "S01-066": {
-    "sliceId": "P03.73",
+    "sliceId": "P03.24",
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
-    "testMethod": "LaunchValidationReportsFirstFailureInContractOrder"
+    "testMethod": "ReplayLaunchFailuresLeaveDataDirectoryUntouched"
   },
   "S01-067": {
-    "sliceId": "P03.73",
+    "sliceId": "P03.24",
     "testAssembly": "Galaxy.Base.Tests",
     "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
-    "testMethod": "LaunchValidationReportsFirstFailureInContractOrder"
+    "testMethod": "ReplayLaunchFailuresLeaveDataDirectoryUntouched"
+  },
+  "S01-068": {
+    "sliceId": "P03.24",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "ReplayLaunchFailuresLeaveDataDirectoryUntouched"
+  },
+  "S01-069": {
+    "sliceId": "P03.24",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "ReplayLaunchFailuresLeaveDataDirectoryUntouched"
+  },
+  "S01-070": {
+    "sliceId": "P03.24",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "ReplayLaunchFailuresLeaveDataDirectoryUntouched"
+  },
+  "S01-071": {
+    "sliceId": "P03.24",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "ReplayLaunchFailuresLeaveDataDirectoryUntouched"
+  },
+  "S01-072": {
+    "sliceId": "P03.24",
+    "testAssembly": "Galaxy.Base.Tests",
+    "testType": "Galaxy.Base.Tests.WrapperArgumentTests",
+    "testMethod": "ReplayLaunchFailuresLeaveDataDirectoryUntouched"
   },
   "S01-074": {
     "sliceId": "P02.12",
@@ -660,10 +690,10 @@
     "testMethod": "InterruptionAliasesShareResource"
   },
   "S18-021": {
-    "sliceId": "P03.09",
+    "sliceId": "P03.42",
     "testAssembly": "Galaxy.Base.Tests",
-    "testType": "Galaxy.Base.Tests.ToolWirePolicyTests",
-    "testMethod": "NeverSalvagesAtTheOutputLimit"
+    "testType": "Galaxy.Base.Tests.AnthropicStreamTests",
+    "testMethod": "InterruptedProgressNeverDisplaysAndReplaysByteForByte"
   },
   "S18-027": {
     "sliceId": "P03.102",
@@ -732,10 +762,10 @@
     "testMethod": "HandlerFailuresUseCatalogTextAndOnlyOfflineCarriesData"
   },
   "SX-013": {
-    "sliceId": "P03.09",
+    "sliceId": "P03.42",
     "testAssembly": "Galaxy.Base.Tests",
-    "testType": "Galaxy.Base.Tests.ToolWirePolicyTests",
-    "testMethod": "MalformedAnthropicArgumentsProduceExactFailure"
+    "testType": "Galaxy.Base.Tests.AnthropicStreamTests",
+    "testMethod": "OnlyRunnableCallsCanReachTheExecutor"
   },
   "SX-017": {
     "sliceId": "P03.29",

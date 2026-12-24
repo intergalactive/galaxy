@@ -36,13 +36,27 @@ internal shared class EmbeddedHostStart {
                 }
                 return 0U
             }
+            return StartParsed(process, launch!!, overrides, options, stderr, knobs, clock, windows,
+                standalone, connectionToken, executionLaunchers, runtimeModulePath)
+        } catch (error Exception) {
+            if !standalone { ReportFailure(stderr, SafeSlot(process, error.Message)) }
+            return 0U
+        }
+    }
+
+    internal func StartParsed(process ProcessScope, launch LaunchConfiguration, overrides IReadOnlyDictionary[string, string],
+                              options uint32, stderr TextWriter, knobs EnvironmentKnobRegistry, clock TimeProvider,
+                              windows bool, standalone bool, connectionToken ConnectionToken?,
+                              executionLaunchers ExecutionLaunchers?, runtimeModulePath string? = nil) uint32 {
+        if !launch.Parsed || (options & ~KnownOptions) != 0U || ManagedConnection.InCallback { return 0U }
+        try {
             var result = 0U
             let worker = DedicatedThreadFactory.Start(DedicatedThreadNames.RuntimeHostStart,
                 ThreadStart(() -> {
                     try {
                         var launchers = executionLaunchers
                         if !standalone {
-                            let (helper, path, reason) = ContainmentHelper.Resolve(launch!!.ContainmentHelperPath, runtimeModulePath)
+                            let (helper, path, reason) = ContainmentHelper.Resolve(launch.ContainmentHelperPath, runtimeModulePath)
                             if helper == nil {
                                 ReportFailure(stderr, InterfaceStrings.Format("S01-077",
                                     []StringSlot{StringSlot("path", SafeSlot(process, path)), StringSlot("reason", SafeSlot(process, reason!!))}))
@@ -51,7 +65,7 @@ internal shared class EmbeddedHostStart {
                             let pipeDirectory = if windows { nil } else { Path.GetFullPath(Path.GetTempPath()) }
                             launchers = ExecutionLaunchers(helper, unixPipeDirectory: pipeDirectory)
                         }
-                        result = StartValidated(process, launch!!, overrides, options, stderr, knobs, clock, windows,
+                        result = StartValidated(process, launch, overrides, options, stderr, knobs, clock, windows,
                             standalone, connectionToken, launchers)
                     } catch (error Exception) {
                         if !standalone { ReportFailure(stderr, SafeSlot(process, error.Message)) }
@@ -159,7 +173,9 @@ internal shared class EmbeddedHostStart {
                 let effectiveLaunch = LaunchConfiguration(data, launch.ConfigSources, secretStore: launch.SecretStore,
                     proxyMode: launch.ProxyMode, logLevel: effective.Level,
                     logDirectory: effective.Directory, offline: launch.Offline, offlineAllowedHosts: launch.OfflineAllowedHosts,
+                    replayRecordingPath: launch.ReplayRecordingPath, replayMode: launch.ReplayMode,
                     fileLoggingEnabled: effective.FileLogging)
+                effectiveLaunch.ReplayIndex = launch.ReplayIndex
                 effectiveLaunch.ModelFamily = launch.ModelFamily
                 return effectiveLaunch
             })

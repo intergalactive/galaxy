@@ -23,39 +23,103 @@ async func Main(args []string) Task[int32] {
             if mode == "environment" {
                 RecordHelperEnvironment("probe-env")
             }
-            if mode is "orphan" or "hang" {
+            if mode == "socket-lifetime" &&
+                Directory.Exists(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "probe-socket-directory"))) {
+                return 7
+            }
+            if mode is "orphan" or "hang" or "host-group" {
                 let start = ProcessStartInfo(Environment.ProcessPath!!)
-                start.ArgumentList.Add("probe-descendant")
-                using let descendant = Process.Start(start) ?? throw InvalidOperationException()
-                File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "probe-pid"), descendant.Id.ToString())
+                start.ArgumentList.Add(if OperatingSystem.IsWindows() { "child" } else { "detached-child" })
+                start.RedirectStandardOutput = true
+                try {
+                    using let descendant = Process.Start(start) ?? throw InvalidOperationException()
+                    using let childDeadline = CancellationTokenSource(TimeSpan.FromSeconds(4))
+                    let pid = await descendant.StandardOutput.ReadLineAsync(childDeadline.Token)
+                    File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "probe-pid"), pid ?? "missing")
+                } catch (error System.ComponentModel.Win32Exception) when OperatingSystem.IsMacOS() &&
+                    (error.NativeErrorCode == 1 || error.NativeErrorCode == 13) {
+                    File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "probe-fork-denied"), "")
+                }
+                File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "probe-root-pid"), Environment.ProcessId.ToString())
                 if mode == "hang" { await Task.Delay(TimeSpan.FromSeconds(35)) }
+                if mode == "host-group" {
+                    let directory = AppContext.BaseDirectory
+                    File.WriteAllText(Path.Combine(directory, "probe-ready"), "")
+                    using let proceed = CancellationTokenSource(TimeSpan.FromSeconds(5))
+                    while !File.Exists(Path.Combine(directory, "probe-proceed")) {
+                        await Task.Delay(20, proceed.Token)
+                    }
+                    if FixtureNative.LinuxKill(-int32.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "host-group"))), 15) != 0 {
+                        return 6
+                    }
+                    await Task.Delay(TimeSpan.FromSeconds(1))
+                }
             }
             let version = if mode == "" { "0.0.0-mismatched-fixture" } else { BuildIdentity.Version }
             Console.WriteLine("${ProcessContainment.SupervisorArgument} $version")
             return 0
         }
         if mode == "environment" { RecordHelperEnvironment("supervisor-env") }
+        if mode == "socket-lifetime" {
+            File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "supervisor-socket-directory"), Path.GetDirectoryName(args[1])!!)
+        }
         return await ProcessContainment.RunSupervisorAsync(args[1])
     }
     if args.Length == 0 {
         return 2
     }
-    if args[0] == "probe-descendant" {
-        await Task.Delay(TimeSpan.FromSeconds(35))
-        return 0
+    if args[0] == "probe-windows-owner" && OperatingSystem.IsWindows() {
+        return await ContainmentProbe.RunOwnerAsync(args[4], (input, output, error) -> {
+            using let ready = EventWaitHandle.OpenExisting("${args[1]}-ready")
+            using let release = EventWaitHandle.OpenExisting("${args[1]}-release")
+            let handles = []nint{input, output, error}
+            let lines = List[string]{Environment.ProcessId.ToString()}
+            for handle in handles {
+                if FixtureNative.GetHandleInformation(handle, out let flags) == 0 || (flags & 1U) == 0 {
+                    throw IOException("The fixture did not observe an inheritable pipe end.")
+                }
+                lines.Add(handle.ToString())
+            }
+            File.WriteAllLines(args[2], lines)
+            let _ = ready.Set()
+            if !release.WaitOne(TimeSpan.FromSeconds(5)) { throw TimeoutException() }
+        })
     }
-    if args[0] == "probe-closed-stdio" && OperatingSystem.IsLinux() {
-        let descriptor = int32.Parse(args[1])
+    if args[0] == "probe-socket-owner" {
+        File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "probe-socket-directory"), Path.GetDirectoryName(args[2])!!)
+        return await ContainmentProbe.RunOwnerAsync(args[2])
+    }
+    if args[0] == "socket-umask" {
+        return await CheckShortSocketsAsync(args[1])
+    }
+    if args[0] == "probe-host-setting" && OperatingSystem.IsLinux() {
         let helper = args[2]
         let launch = ContainmentLaunch(helper,
             []string{ProcessContainment.SupervisorArgument, ProcessContainment.SupervisorVersionArgument},
             environment: []KeyValuePair[string, string?]{
                 KeyValuePair[string, string?]("DOTNET_ROOT", Path.GetDirectoryName(Environment.ProcessPath!!))
             })
-        if UnixSpawnNative.Close(descriptor) != 0 { return 3 }
+        let ignoreChild = args[1] == "ignore-sigchld"
+        let groupSignal = args[1] == "host-group"
+        let descriptor = if ignoreChild || groupSignal { -1 } else { int32.Parse(args[1]) }
+        if ignoreChild {
+            // Initialize the managed child watcher before changing disposition,
+            // so the owner exec inherits the host's SIG_IGN.
+            using let child = Process.Start("/bin/true") ?? throw InvalidOperationException()
+            await child.WaitForExitAsync()
+            if FixtureNative.LinuxSignal(17, 1) == -1 { return 3 }
+        } else if groupSignal {
+            if FixtureNative.LinuxGetProcessGroup() != Environment.ProcessId &&
+                FixtureNative.LinuxSetSid() != Environment.ProcessId { return 3 }
+            File.WriteAllText(Path.Combine(Path.GetDirectoryName(helper)!!, "host-group"), Environment.ProcessId.ToString())
+        } else if UnixSpawnNative.Close(descriptor) != 0 { return 3 }
         using let image = ExecutableImage.Open(helper)
         if image.SpawnPath == "/proc/self/fd/$descriptor" { return 4 }
-        let reply = ContainmentProbe.Run(launch, image)
+        let ownerPath = Path.Combine(AppContext.BaseDirectory, "galaxy-runtime")
+        using let ownerImage = ExecutableImage.Open(ownerPath)
+        let owner = ContainmentLaunch(ownerPath, environment: launch.EnvironmentForSpawn())
+        owner.BindImage(ownerImage.Identity)
+        let reply = ContainmentProbe.Run(launch, owner, image.Identity)
         return if reply == "${ProcessContainment.SupervisorArgument} ${BuildIdentity.Version}\n" { 0 } else { 5 }
     }
     if args[0] == "normal" {
@@ -231,6 +295,31 @@ async func Main(args []string) Task[int32] {
     return 2
 }
 
+async func CheckShortSocketsAsync(helper string) Task[int32] {
+    let mask = 0x92u // 0222
+    let previous = FixtureNative.SetUmask(mask)
+    try {
+        let directory = Path.GetDirectoryName(helper)!!
+        let env = []KeyValuePair[string, string?]{
+            KeyValuePair[string, string?]("DOTNET_ROOT", Path.GetDirectoryName(Environment.ProcessPath!!))
+        }
+        using let image = ExecutableImage.Open(helper)
+        let launch = ContainmentLaunch(helper, environment: env)
+        let owner = ContainmentLaunch(helper, []string{"probe-socket-owner"}, environment: env)
+        owner.BindImage(image.Identity)
+        let reply = ContainmentProbe.Run(launch, owner, image.Identity)
+        if reply != "${ProcessContainment.SupervisorArgument} ${BuildIdentity.Version}\n" { return 7 }
+        using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(15))
+        let driver = ContainmentLaunch(helper, []string{"normal"}, environment: env)
+        await using let child = await ProcessContainment.StartAsync(driver, launch, deadline.Token, Path.GetTempPath())
+        let socketDirectory = File.ReadAllText(Path.Combine(directory, "supervisor-socket-directory"))
+        if Directory.Exists(socketDirectory) { return 8 }
+        return if FixtureNative.SetUmask(mask) == mask { 0 } else { 9 }
+    } finally {
+        let _ = FixtureNative.SetUmask(previous)
+    }
+}
+
 func Self() ProcessStartInfo {
     let exe = Environment.ProcessPath ?? throw InvalidOperationException()
     let start = ProcessStartInfo(exe)
@@ -279,6 +368,20 @@ internal shared class FixtureNative {
 
     @DllImport("libc", EntryPoint: "setsid")
     internal func LinuxSetSid() int32;
+    @DllImport("libc", EntryPoint: "signal")
+    internal func LinuxSignal(number int32, disposition nint) nint;
+    @DllImport("libc", EntryPoint: "kill", SetLastError: true)
+    internal func LinuxKill(pid int32, signal int32) int32;
+    @DllImport("libc", EntryPoint: "getpgrp")
+    internal func LinuxGetProcessGroup() int32;
+    internal func SetUmask(mode uint32) uint32 ->
+        if OperatingSystem.IsMacOS() { uint32(MacUmask(uint16(mode))) } else { LinuxUmask(mode) }
+    @DllImport("libc", EntryPoint: "umask")
+    private func LinuxUmask(mode uint32) uint32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "umask")
+    private func MacUmask(mode uint16) uint16;
+    @DllImport("kernel32.dll", EntryPoint: "GetHandleInformation")
+    internal func GetHandleInformation(handle nint, out flags uint32) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "setsid")
     internal func MacSetSid() int32;
     @DllImport("libc", EntryPoint: "mkfifo", SetLastError: true)

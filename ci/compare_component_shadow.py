@@ -1,7 +1,7 @@
 """Compare saved advisory plans with completed, full-matrix PR attempts."""
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 import json
 from pathlib import Path
 import re
@@ -122,31 +122,43 @@ def compare(run, attempt, plan, jobs, reports):
     if any(not PRODUCT_JOB.fullmatch(name) and name not in ("gate", "Wire conformance")
            for name in failed_jobs) or failed_jobs == {"gate"}:
         gaps.append("failed non-product check requires review")
+    omissions = {
+        "rids": sorted(executed - chosen_rids),
+        "suites": sorted(suite_hits.keys() - chosen_suites),
+        "publish": sorted(set(published) - plan["publish"].keys()),
+        "wire": "junit-conformance-wire" in seen_reports and not plan["wire"],
+    }
     return {"run": run["id"], "pr": plan["pr"], "attempt": attempt, "policy": plan["policy"], "reason": plan["reason"],
             "counterfactual_full_label": under_override,
             "full_matrix": full_matrix, "candidate_rids": plan["rids"], "actual_rids": sorted(executed),
             "candidate_publish": plan["publish"], "actual_publish_uploads": published,
             "candidate_suites": plan["suites"], "observed_suite_hits": dict(suite_hits),
             "expected_reports": plan["reports"], "observed_reports": sorted(seen_reports),
-            "missed": sorted(missed), "gaps": sorted(set(gaps))}
+            "omissions": omissions, "missed": sorted(missed), "gaps": sorted(set(gaps))}
 
 
 def summarize(plans, rows):
-    hits, selected, missed = Counter(), Counter(), 0
-    complete = []
+    cohorts = defaultdict(lambda: {"hits": Counter(), "selected": Counter(), "qualifying": set(), "missed": 0})
     for plan, row in zip(plans, rows):
-        missed += len(row["missed"])
+        cohort = cohorts[row["policy"]]
+        cohort["missed"] += len(row["missed"])
         if not row["full_matrix"]:
             continue
-        if not row["gaps"]:
-            complete.append(row)
+        if not row["gaps"] and any(row["omissions"].values()):
+            cohort["qualifying"].add(row["pr"])
         components = plan.get("without_full_label", plan)["components"]
-        hits.update(components.keys())
-        selected.update(name for name, why in components.items() if why != "outside-closure")
-    return {"complete_full_prs": len({row["pr"] for row in complete}),
-            "policies": sorted({row["policy"] for row in complete}),
-            "missed_failures": missed,
-            "component_hits": {name: {"selected": selected[name], "full_samples": hits[name]} for name in sorted(hits)}}
+        cohort["hits"].update(components.keys())
+        cohort["selected"].update(name for name, why in components.items() if why != "outside-closure")
+    return {
+        "missed_failures": sum(cohort["missed"] for cohort in cohorts.values()),
+        "per_policy": {
+            digest: {"qualifying_full_prs": len(cohort["qualifying"]), "missed_failures": cohort["missed"],
+                     "component_hits": {name: {"selected": cohort["selected"][name],
+                                               "full_samples": cohort["hits"][name]}
+                                        for name in sorted(cohort["hits"])}}
+            for digest, cohort in sorted(cohorts.items())
+        },
+    }
 
 
 def main():

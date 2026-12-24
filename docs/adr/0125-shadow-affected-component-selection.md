@@ -31,13 +31,17 @@ platform-sensitive, or changed policy/build inputs imply full coverage.
 Stale or unavailable input yields no usable narrowing candidate. Keep
 complete Release compilation and existing mandatory evidence in the
 candidate; never use coverage or absent reports as proof of safety.
-An advisory main-push check regenerates and diffs the graph when inputs
-change. The classifier never evaluates a PR's MSBuild files.
+The PR shadow plan and the main-push graph check run in an isolated
+advisory job with no product or gate dependencies. PR plans use a
+SHA-verified base worktree outside the PR checkout. The main-push
+check uses the same input list as the fingerprint, including the RID
+definition. The classifier never evaluates a PR's MSBuild files.
 
 ## Validation before activation
 
 Use the [shadow runbook](../verify/ci-component-shadow.md) to compare at least
-30 distinct full-matrix PRs under a reviewed policy, plus synthetic
+30 distinct full-matrix PRs under one reviewed policy where the candidate
+would omit observed work, plus synthetic
 change fixtures. Retain the report for failed and unclassifiable attempts
 as well as greens. Require zero missed failures, explain any evidence
 gaps before counting an attempt, review per-component hit rates, and

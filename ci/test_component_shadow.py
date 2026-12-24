@@ -1,19 +1,33 @@
 import copy
 import json
+import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
+from textwrap import dedent
 import unittest
 from unittest.mock import patch
 
 from checkpoint_p02 import RIDS
 from compare_component_shadow import REPORT_STEPS, SELECTION_FIELDS, compare, summarize
-from component_shadow import ROOT, candidate, expected_reports, plan, platform_risk
+from component_shadow import (POLICY as DIGEST_INPUTS, RID_DEFINITION, ROOT, candidate,
+                              expected_reports, fingerprint, graph_changed, plan, platform_risk)
 
 
 GRAPH = json.loads((ROOT / "ci/project-graph.json").read_text())
 POLICY = json.loads((ROOT / "ci/component-map.json").read_text())
 SDK_ERROR = "src/Galaxy.Sdk/Errors/GalaxyErrors.gs"
+
+
+def fixture_git(root, *args):
+    return subprocess.check_output(["git", "-C", root, *args], text=True).strip()
+
+
+def fixture_commit(root):
+    fixture_git(root, "add", ".")
+    fixture_git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
+    return fixture_git(root, "rev-parse", "HEAD")
 
 
 class SelectionTests(unittest.TestCase):
@@ -40,6 +54,34 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(list(RIDS), self.select([SDK_ERROR], ["ci:full"])["rids"])
         self.assertEqual(list(RIDS), self.select([SDK_ERROR], event="merge_group")["rids"])
         self.assertEqual([], self.select(["docs/adr/example.md"])["rids"])
+
+    def test_risky_fallback_keeps_wire_and_both_publish_forms_on_all_rids(self):
+        for path in (".github/workflows/schema-recheck.yml", "global.json", "src/Galaxy.Base/IO/Atomics.gs"):
+            with self.subTest(path=path):
+                result = self.select([path])
+                self.assertTrue(result["wire"])
+                self.assertEqual(dict.fromkeys(RIDS, ["aot", "r2r"]), result["publish"])
+                self.assertEqual(result["catalog_suites"], result["suites"])
+
+    def test_rid_definition_changes_both_graph_freshness_and_drift_detection(self):
+        (ROOT / "artifacts").mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=ROOT / "artifacts") as temp:
+            path = Path(temp)
+            fixture_git(path, "init", "-q")
+            rid = path / RID_DEFINITION
+            rid.parent.mkdir()
+            rid.write_text('RIDS = ("linux-x64",)\n')
+            base = fixture_commit(path)
+            snapshot = fingerprint(path)
+            (path / "README.md").write_text("ordinary docs\n")
+            docs = fixture_commit(path)
+            self.assertFalse(graph_changed(path, base, docs))
+            self.assertEqual(snapshot, fingerprint(path))
+            rid.write_text('RIDS = ("linux-x64", "win-arm64")\n')
+            changed = fixture_commit(path)
+            self.assertTrue(graph_changed(path, docs, changed))
+            self.assertNotEqual(snapshot, fingerprint(path))
+            self.assertIn(RID_DEFINITION, DIGEST_INPUTS)
 
     def test_old_blob_and_rename_source_keep_platform_risk(self):
         (ROOT / "artifacts").mkdir(exist_ok=True)
@@ -75,6 +117,46 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual("stale-graph", result["reason"])
         self.assertEqual(list(RIDS), result["rids"])
         self.assertEqual(1, git.call_count)
+
+
+class WorkflowIsolationTests(unittest.TestCase):
+    def test_shadow_is_not_required_and_only_runs_the_verified_base_worktree(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        shadow = workflow.split("\n  component-shadow:\n", 1)[1].split("\n  build-and-test:", 1)[0]
+        authoritative = workflow.replace("\n  component-shadow:\n" + shadow, "")
+        self.assertNotIn("ci/component_shadow.py", authoritative)
+        for line in authoritative.splitlines():
+            if line.lstrip().startswith("needs:"):
+                self.assertNotIn("component-shadow", line)
+        self.assertIn("continue-on-error: true", shadow)
+        step = shadow.split("      - name: Compute advisory component plan from base policy\n", 1)[1]
+        script = dedent(step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0])
+        (ROOT / "artifacts").mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=ROOT / "artifacts") as temp:
+            checkout, runner = Path(temp) / "checkout", Path(temp) / "runner"
+            checkout.mkdir()
+            runner.mkdir()
+            fixture_git(checkout, "init", "-q")
+            source = checkout / "ci/component_shadow.py"
+            source.parent.mkdir()
+            source.write_text("print('verified base policy fixture')\n")
+            base = fixture_commit(checkout)
+            source.write_text("raise RuntimeError('PR policy must not run')\n")
+            planted = checkout / ".ci-base-policy/ci/component_shadow.py"
+            planted.parent.mkdir(parents=True)
+            planted.write_text("raise RuntimeError('planted worktree must not run')\n")
+            head = fixture_commit(checkout)
+            summary = runner / "summary"
+            env = dict(os.environ, BASE_SHA=base, HEAD_SHA=head, RUNNER_TEMP=str(runner),
+                       GITHUB_WORKSPACE=str(checkout), GITHUB_STEP_SUMMARY=str(summary),
+                       GITHUB_OUTPUT=str(runner / "out"))
+            command = ["bash", "-eo", "pipefail", "-c", script]
+            subprocess.run(command, cwd=checkout, env=env, check=True, capture_output=True, timeout=30)
+            self.assertEqual("verified base policy fixture\n", summary.read_text())
+            self.assertEqual(base, fixture_git(runner / "component-shadow-policy", "rev-parse", "HEAD"))
+            stale = subprocess.run(command, cwd=checkout, env=env, capture_output=True, timeout=30)
+            self.assertNotEqual(0, stale.returncode)
+            self.assertEqual("verified base policy fixture\n", summary.read_text())
 
 
 class ComparisonTests(unittest.TestCase):
@@ -120,7 +202,7 @@ class ComparisonTests(unittest.TestCase):
         row = compare(run, 1, plan, jobs, reports)
         self.assertFalse(row["full_matrix"])
         self.assertEqual(4 + 1, len(row["gaps"]))
-        self.assertEqual(0, summarize([plan], [row])["complete_full_prs"])
+        self.assertEqual(0, summarize([plan], [row])["per_policy"][plan["policy"]]["qualifying_full_prs"])
         with self.assertRaisesRegex(ValueError, "identity"):
             compare(run, 2, plan, jobs, reports)
         with self.assertRaisesRegex(ValueError, "invalid"):
@@ -134,5 +216,20 @@ class ComparisonTests(unittest.TestCase):
         row = compare(run, 1, overridden, jobs, reports)
         self.assertTrue(row["counterfactual_full_label"])
         self.assertEqual(plan["rids"], row["candidate_rids"])
-        self.assertEqual(1, summarize([overridden, overridden], [row, {**row, "run": 56}])["complete_full_prs"])
+        self.assertEqual(1, summarize([overridden, overridden], [row, {**row, "run": 56}])
+                         ["per_policy"][plan["policy"]]["qualifying_full_prs"])
         self.assertEqual(list(RIDS), overridden["rids"])
+
+    def test_non_narrowing_fallbacks_do_not_count_and_policies_stay_separate(self):
+        run, plan, jobs, reports = self.fixture()
+        full = {**plan, "reason": "unreviewed-input", "rids": list(RIDS),
+                "suites": plan["catalog_suites"], "reports": expected_reports(RIDS, False)}
+        first = compare(run, 1, plan, jobs, reports)
+        fallback = compare(run, 1, full, jobs, reports)
+        second_policy = "2" * 64
+        different = {**plan, "policy": second_policy}
+        second = compare(run, 1, different, jobs, reports)
+        self.assertEqual([], fallback["gaps"])
+        result = summarize([plan, full, different], [first, {**fallback, "pr": 11}, {**second, "pr": 12}])
+        self.assertEqual({plan["policy"]: 1, second_policy: 1},
+                         {digest: cohort["qualifying_full_prs"] for digest, cohort in result["per_policy"].items()})

@@ -129,9 +129,22 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
         run: python3 ci/classify_changes.py
 
+  component-shadow:
+    name: Advisory component shadow
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - name: Checkout for advisory classification
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
       - name: Compute advisory component plan from base policy
         id: component-shadow
-        if: ${{ github.event_name == 'pull_request' && steps.checkout.outcome == 'success' }}
+        if: ${{ github.event_name == 'pull_request' }}
         continue-on-error: true
         timeout-minutes: 1
         shell: bash
@@ -140,7 +153,11 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          policy="$GITHUB_WORKSPACE/.ci-base-policy"
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          policy="$RUNNER_TEMP/component-shadow-policy"
+          [[ ! -e "$policy" && ! -L "$policy" ]]
+          git -c core.hooksPath=/dev/null worktree add --quiet --detach "$policy" "$BASE_SHA"
+          test "$(git -C "$policy" rev-parse --verify HEAD)" = "$BASE_SHA"
           if [[ ! -f "$policy/ci/component_shadow.py" ]]; then
             echo 'Component shadow policy not yet available on the PR base.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -162,7 +179,7 @@ jobs:
 
       - name: Detect trusted graph changes
         id: graph-inputs
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.checkout.outcome == 'success' }}
+        if: ${{ github.event_name == 'push' }}
         continue-on-error: true
         timeout-minutes: 1
         shell: bash
@@ -170,11 +187,8 @@ jobs:
           BASE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
         run: |
-          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
-          files=$(git diff --name-only --no-renames "$BASE_SHA" "$HEAD_SHA" -- \
-            '*.gsproj' '*.csproj' '*.props' '*.targets' '*.slnx' '*global.json' \
-            '*[Nn]u[Gg]et.[Cc]onfig' .gitattributes ci/Graph ci/component_shadow.py ci/project-graph.json)
-          if [[ -n "$files" ]]; then echo "changed=true" >> "$GITHUB_OUTPUT"; fi
+          changed=$(python3 ci/component_shadow.py drift)
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
 
       - name: Set up SDK for trusted graph check
         id: graph-sdk

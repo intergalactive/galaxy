@@ -17,7 +17,9 @@ from checkpoint_p02 import RIDS
 
 
 ROOT = Path(__file__).resolve().parents[1]
-POLICY = ("ci/component-map.json", "ci/rid-change-map.json", "ci/project-graph.json",
+RID_DEFINITION = "ci/checkpoint_p02.py"
+PROJECT_GRAPH = "ci/project-graph.json"
+POLICY = ("ci/component-map.json", "ci/rid-change-map.json", PROJECT_GRAPH, RID_DEFINITION,
           "ci/classify_changes.py", "ci/component_shadow.py")
 SHA = re.compile(r"[0-9a-f]{40}")
 FORMS = ["aot", "r2r"]
@@ -32,13 +34,23 @@ def git(root, *args):
     return subprocess.check_output(["git", "-C", root, *args], timeout=30)
 
 
-def graph_inputs(root):
-    tracked = os.fsdecode(git(root, "ls-files", "-z")).split("\0")
-    return sorted(path for path in tracked if path and (
+def is_graph_input(path):
+    return bool(path) and (
         Path(path).suffix in (".props", ".targets", ".csproj", ".gsproj", ".slnx")
-        or Path(path).name in ("global.json", "NuGet.Config", "nuget.config")
-        or path.startswith("ci/Graph/") or path == ".gitattributes"
-    ))
+        or Path(path).name.lower() in ("global.json", "nuget.config")
+        or path.startswith("ci/Graph/") or path in (".gitattributes", RID_DEFINITION, "ci/component_shadow.py")
+    )
+
+
+def graph_inputs(root):
+    return sorted(filter(is_graph_input, os.fsdecode(git(root, "ls-files", "-z")).split("\0")))
+
+
+def graph_changed(root, base, head):
+    if not all(SHA.fullmatch(commit) for commit in (base, head)):
+        raise ValueError("Invalid graph diff identity")
+    paths = os.fsdecode(git(root, "diff", "--name-only", "-z", "--no-renames", base, head, "--")).split("\0")
+    return any(path == PROJECT_GRAPH or is_graph_input(path) for path in paths)
 
 
 def fingerprint(root):
@@ -152,7 +164,7 @@ def candidate(graph, policy, paths, labels, platform_source, event="pull_request
     elif reason == "known-docs":
         affected = tests = needed = set()
     else:
-        return full(reason, direct, suites, wire=wire, publish=publish)
+        return full(reason, direct, suites)
 
     return {
         "reason": reason, "rids": list(rids), "wire": wire,
@@ -175,10 +187,10 @@ def expected_reports(rids, wire):
                   + (["junit-conformance-wire"] if wire else []))
 
 
-def full(reason, projects=(), suites=(), *, wire=True, publish=True):
-    return {"reason": reason, "rids": list(RIDS), "wire": wire, "compile": "full",
-            "publish": {rid: FORMS for rid in PR_PUBLISH_RIDS} if publish else {},
-            "reports": expected_reports(RIDS, wire),
+def full(reason, projects=(), suites=()):
+    return {"reason": reason, "rids": list(RIDS), "wire": True, "compile": "full",
+            "publish": {rid: FORMS for rid in RIDS},
+            "reports": expected_reports(RIDS, True),
             "suites": sorted(Path(suite).parent.name for suite in suites),
             "catalog_suites": sorted(Path(suite).parent.name for suite in suites),
             "components": dict.fromkeys(projects, "full-fallback")}
@@ -198,7 +210,7 @@ def plan(workspace, base, head, checkout, event, labels):
             raise ValueError("Policy is not checked out at the base commit")
         policy_hash = sha256(b"".join((ROOT / path).read_bytes() for path in POLICY)).hexdigest()
         identity["policy"] = policy_hash
-        graph = json.loads((ROOT / "ci/project-graph.json").read_text())
+        graph = json.loads((ROOT / PROJECT_GRAPH).read_text())
         if graph["version"] != 1 or graph["inputs"] != fingerprint(ROOT):
             return {**identity, **full("stale-graph", graph["projects"], graph["suites"])}
         mapping = json.loads((ROOT / "ci/component-map.json").read_text())
@@ -221,10 +233,13 @@ def plan(workspace, base, head, checkout, event, labels):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("generate", "check", "plan"))
+    parser.add_argument("mode", choices=("generate", "check", "plan", "drift"))
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
-    snapshot = ROOT / "ci/project-graph.json"
+    snapshot = ROOT / PROJECT_GRAPH
+    if args.mode == "drift":
+        print(str(graph_changed(ROOT, os.environ["BASE_SHA"], os.environ["HEAD_SHA"])).lower())
+        return
     if args.mode == "plan":
         if not args.out:
             parser.error("--out is required for a shadow plan")

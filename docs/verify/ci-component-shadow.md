@@ -23,7 +23,9 @@ MSBUILDDISABLENODEREUSE=1 python3 ci/component_shadow.py check
 Stage new graph inputs before regenerating so Git lists them. Review
 reference changes and the non-reference map together. The checked-in
 graph fingerprints tracked project/build inputs; routine source changes
-do not force reevaluation. The main-push drift check is advisory.
+do not force reevaluation. The RID definition is both a graph input and
+part of the policy digest. The main-push drift check and PR plan run in a
+separate advisory job that product jobs and `gate` do not depend on.
 Platform conditions not faithfully represented by a Linux evaluation,
 native sources, publish inputs outside the reviewed pilot, and unfamiliar
 paths remain full. The ten named test suites are whole-suite candidates;
@@ -55,8 +57,9 @@ leg without usable suite evidence, stale or missing telemetry, an empty
 suite, or a reused job is not a clean observation. Never treat a lower
 failure count from incomplete evidence as parity.
 
-The rollout threshold is **at least 30 distinct comparable full PRs for
-one reviewed policy, with zero missed failures**, plus the synthetic
-fixtures. Check `policies`, `unclassifiable`, and per-attempt `gaps`; do
-not combine policy revisions to meet the threshold. Until that evidence
-exists, do not enable narrowing from this plan.
+The rollout threshold is **at least 30 distinct, gap-free full PRs for
+one reviewed policy where the candidate omits work the baseline ran,
+with zero missed failures**, plus the synthetic fixtures. A full fallback
+that omits nothing does not count. Check `per_policy`,
+`unclassifiable`, and per-attempt `gaps` and `omissions`; never pool policy
+revisions. Until that evidence exists, do not enable narrowing.

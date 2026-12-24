@@ -458,8 +458,10 @@
     "xunit:Galaxy.Base.Tests.TokenBudgetTests.AdvertisedLimitsHaveExactErrorsAndInvalidLimitsFail",
     "xunit:Galaxy.Base.Tests.TokenBudgetTests.BudgetUsesPromptLimitAndOutputReservation",
     "xunit:Galaxy.Base.Tests.TokenBudgetTests.CopilotCatalogLimitFallsBetweenDeclaredAndStatic",
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.DiscoveredLongContextCapabilityIsNotAConfiguredOverride",
     "xunit:Galaxy.Base.Tests.TokenBudgetTests.LongContextPrefersDeclaredThenStaticAndIgnoresNonCopilotBilling",
-    "xunit:Galaxy.Base.Tests.TokenBudgetTests.LongContextStillRespectsTierSupportAndBudgetCaps"
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.LongContextStillRespectsTierSupportAndBudgetCaps",
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.ServedWindowCanOnlyReduceTheDefaultPromptBudget"
   ],
   "06-4-U025": [
     "xunit:Galaxy.Base.Tests.EnvironmentKnobRegistryTests.CatalogPinsOperationalKnobsAndKeepsTheExistingTestHookSeparate",

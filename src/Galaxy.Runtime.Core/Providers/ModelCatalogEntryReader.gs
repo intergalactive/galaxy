@@ -53,11 +53,11 @@ internal shared class ModelCatalogEntryReader {
             ReadObject[ModelCatalogSupports?](Field(item, "supports"), field -> ReadSupports(field, adaptive)),
             ReadObject[ModelCatalogLimits?](Field(item, "limits"), ReadLimits)))
 
-    internal func ValidateConfiguredLongContextLimit(capabilities JsonElement) {
-        if capabilities.ValueKind != JsonValueKind.Object { return }
+    internal func ReadConfiguredLongContextLimit(capabilities JsonElement) int64? {
+        if capabilities.ValueKind != JsonValueKind.Object { return nil }
         let limits = Field(capabilities, "limits")
-        if limits.ValueKind != JsonValueKind.Object { return }
-        try { let _ = ReadLongContextLimit(limits) }
+        if limits.ValueKind != JsonValueKind.Object { return nil }
+        try { return ReadLongContextLimit(limits) }
         catch (JsonException) {
             throw ProviderHttpConfigurationException("capabilities.limits.$LongContextLimit must be a whole number from 0 to 4294967295.")
         }

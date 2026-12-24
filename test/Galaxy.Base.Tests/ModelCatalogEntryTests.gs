@@ -97,6 +97,7 @@ public class ModelCatalogEntryTests {
         }, RedactionFilter(TimeProvider.System), _ -> {})
         let entry = config.CatalogModel("fixture", "chat-latest", 0, true, catalog, nil).Entry
         Assert.Equal(expected, entry.Capabilities!!.Limits!!.LongContextPromptTokens)
+        Assert.Equal(expected, entry.ConfiguredLongContextPromptTokens)
         Assert.Equal(320000L, entry.StaticLongContextPromptTokens)
         Assert.True(entry.SupportedContextTiers.IsDefaultOrEmpty)
     }

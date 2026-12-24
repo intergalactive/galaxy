@@ -13,7 +13,8 @@ internal data class ModelCatalogEntry(
     Prices ModelCatalogPrices? = nil, Metadata JsonElement = default(JsonElement), Tier string? = nil,
     ModelProviderId string? = nil, ModelProviderOrdering int32? = nil,
     SupportedContextTiers ImmutableArray[string] = default(ImmutableArray[string]),
-    StaticLongContextPromptTokens int64? = nil, SourceProviderType string? = nil)
+    StaticLongContextPromptTokens int64? = nil, SourceProviderType string? = nil,
+    ConfiguredLongContextPromptTokens int64? = nil)
 
 internal data class ModelCatalogCapabilities(
     Family string? = nil, Supports ModelCatalogSupports? = nil, Limits ModelCatalogLimits? = nil)
@@ -67,7 +68,7 @@ internal shared class ModelCatalogSynthesis {
 
     internal func Create(model ModelIdentity, nativeId string, providerId string?, ordering int32?,
                          providerType string, hostedVendor CatalogVendor, origin ProviderOrigin, subagentOnly bool,
-                         name string? = nil, limits ModelCatalogLimits? = nil,
+                         name string? = nil, configuredLimits ModelCatalogLimits? = nil,
                          declaredCapabilities JsonElement = default(JsonElement), tier string? = nil,
                          prices ModelCatalogPrices? = nil, metadata JsonElement = default(JsonElement),
                          planUsage bool = false, modelFamily string? = nil, sourceCatalog ModelCatalog? = nil,
@@ -84,15 +85,15 @@ internal shared class ModelCatalogSynthesis {
         let staticLimits = row?.Limits
         let visionLimits = declaredLimits?.Vision
         let effectiveLimits = ModelCatalogLimits(
-            limits?.MaxContextWindowTokens ?? declaredLimits?.MaxContextWindowTokens ?? Wide(staticLimits?.Context) ?? 200000L,
-            limits?.MaxPromptTokens ?? declaredLimits?.MaxPromptTokens ?? Wide(staticLimits?.Prompt),
-            limits?.MaxOutputTokens ?? declaredLimits?.MaxOutputTokens ?? Wide(staticLimits?.Output),
+            configuredLimits?.MaxContextWindowTokens ?? declaredLimits?.MaxContextWindowTokens ?? Wide(staticLimits?.Context) ?? 200000L,
+            configuredLimits?.MaxPromptTokens ?? declaredLimits?.MaxPromptTokens ?? Wide(staticLimits?.Prompt),
+            configuredLimits?.MaxOutputTokens ?? declaredLimits?.MaxOutputTokens ?? Wide(staticLimits?.Output),
             declaredLimits?.ServedContextWindowTokens, declaredLimits?.ServedWindowSource,
             ModelCatalogVision(visionLimits?.SupportedMediaTypes ?? default(ImmutableArray[string]),
                 visionLimits?.MaxPromptImages ?? (if providerType is ProviderType.Google or ProviderType.GoogleVertex {
                     3600L
                 } else { 50L }), visionLimits?.MaxPromptImageSize),
-            declaredLimits?.LongContextPromptTokens)
+            configuredLimits?.LongContextPromptTokens)
         let rowEfforts = row?.Efforts
         let fallbackEfforts = if rowEfforts != nil && rowEfforts.Kind != CatalogEffortKind.Vendor {
             rowEfforts.Levels
@@ -120,7 +121,8 @@ internal shared class ModelCatalogSynthesis {
                            else if origin.Class == ProviderOriginClass.Local { ModelTier.Small }
                            else { nil }),
             ModelProviderId: providerId, ModelProviderOrdering: ordering,
-            StaticLongContextPromptTokens: staticLimits?.LongContextPromptTokens, SourceProviderType: providerType)
+            StaticLongContextPromptTokens: staticLimits?.LongContextPromptTokens, SourceProviderType: providerType,
+            ConfiguredLongContextPromptTokens: configuredLimits?.LongContextPromptTokens)
         return CataloguedProviderModel(nativeId, model, entry, policy.Policy.Profile, unavailableReason, subagentOnly, excluded)
     }
 

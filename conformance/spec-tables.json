@@ -337,8 +337,10 @@
       "xunit:Galaxy.Base.Tests.TokenBudgetTests.AdvertisedLimitsHaveExactErrorsAndInvalidLimitsFail",
       "xunit:Galaxy.Base.Tests.TokenBudgetTests.BudgetUsesPromptLimitAndOutputReservation",
       "xunit:Galaxy.Base.Tests.TokenBudgetTests.CopilotCatalogLimitFallsBetweenDeclaredAndStatic",
+      "xunit:Galaxy.Base.Tests.TokenBudgetTests.DiscoveredLongContextCapabilityIsNotAConfiguredOverride",
       "xunit:Galaxy.Base.Tests.TokenBudgetTests.LongContextPrefersDeclaredThenStaticAndIgnoresNonCopilotBilling",
-      "xunit:Galaxy.Base.Tests.TokenBudgetTests.LongContextStillRespectsTierSupportAndBudgetCaps"
+      "xunit:Galaxy.Base.Tests.TokenBudgetTests.LongContextStillRespectsTierSupportAndBudgetCaps",
+      "xunit:Galaxy.Base.Tests.TokenBudgetTests.ServedWindowCanOnlyReduceTheDefaultPromptBudget"
     ],
     "08a-U002": ["xunit:Galaxy.Base.Tests.ToolVocabularyTests.EditClassExcludesNonRuntimeEffects"],
     "08a-U003": ["xunit:Galaxy.Architecture.Tests.ToolPlanningTests.ToolPlanningHasNoFileNetworkOrClockAccess"],

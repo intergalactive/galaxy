@@ -17,12 +17,15 @@ the configured `capabilities.limits.max_long_context_prompt_tokens`,
 the GitHub Copilot catalog's long-context billing limit (that provider type
 only), the behavior model's static tier limit, or the ordinary prompt limit.
 Validate configured values as whole numbers in the unsigned 32-bit range
-(06 §14.4); zero is absent for resolution.
+(06 §14.4); zero is absent for resolution. Keep the validated override separate
+from discovery metadata. A discovered capability is not a budget source; only
+the Copilot billing field is eligible under the catalog exception.
 
 Substitute before output reservation and applicable caps (06 §17.2, 07 §8.1).
 Tier support and default selection do not depend on the presence of a limit.
 A reported served window constrains the budget only when the check is on, not
-in shadow mode (06 §15.1).
+in shadow mode (06 §15.1). Resolve the prompt fallback without the served window
+so applying the cap cannot increase the budget.
 
 ## Alternatives Considered
 

@@ -18,11 +18,11 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
                                       headers []FetchHeader, body []uint8,
                                       send Func[Uri, HttpMethod, []FetchHeader, []uint8, CancellationToken,
                                                 FetchCancellation.Registration?,
-                                                Task[ProviderHttpResponse]], hasInlineSystem bool = false) {
+                                                Task[ProviderHttpResponse]], inlineSystemIndices ([]int32)? = nil) {
     internal let Metadata ProviderAttemptMetadata = metadata
     internal let Url Uri = url
     internal let Method HttpMethod = method
-    internal let HasInlineSystem bool = hasInlineSystem
+    internal let InlineSystemIndices ([]int32)? = inlineSystemIndices
     private var opened int32
 
     internal func OpenAsync(token CancellationToken, registration FetchCancellation.Registration? = nil) Task[ProviderHttpResponse] {
@@ -109,9 +109,9 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
         let headers = provider.ResolveHeaders(target, extras ?? Array.Empty[FetchHeader](),
             defaults, wireHeaders.ToArray(), requestId)
         let metadata = ProviderAttemptMetadata(callId, Guid.NewGuid().ToString("N"), requestId, endpoint.Path, "http")
-        let hasInlineSystem = Route.ClientKind == ClientKind.Anthropic && AnthropicRequest.HasInlineSystem(wire)
+        let inlineSystem = if Route.ClientKind == ClientKind.Anthropic { AnthropicRequest.InlineSystemIndices(wire) } else { Array.Empty[int32]() }
         return ProviderAttempt(metadata, target, endpoint.Method, headers, ProviderRequestJson.Serialize(wire, stream, modelVisible: true),
-            SendAsync, hasInlineSystem)
+            SendAsync, inlineSystem)
     }
 
     private func ConvertRequest(canonicalRequest JsonElement, allowedTools IReadOnlySet[string]?,

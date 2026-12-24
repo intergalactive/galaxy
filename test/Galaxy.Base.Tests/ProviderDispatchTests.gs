@@ -560,15 +560,14 @@ public class ProviderDispatchTests {
     }
 
     @Theory
-    @InlineData(true, true, true, 2)
-    @InlineData(true, true, false, 2)
-    @InlineData(true, false, true, 1)
-    @InlineData(false, true, true, 1)
-    public async func InlineSystemRejectionHoistsInstructionsAndRetriesOnlyOnce(inlineSystem bool, placementError bool,
+    @InlineData(true, "messages[1]: Unexpected role \"system\". Use the top-level system parameter instead of an input message role.", true, 2)
+    @InlineData(true, "messages[1]: Unexpected role \"system\". Use the top-level system parameter instead of an input message role.", false, 2)
+    @InlineData(true, "messages[0].content: Expected a text block.", true, 1)
+    @InlineData(true, "messages[1].content[0].input: Unexpected role \"system\"", true, 1)
+    @InlineData(true, "messages[0]: Unexpected role \"system\"", true, 1)
+    @InlineData(false, "messages[1]: Unexpected role \"system\". Use the top-level system parameter instead of an input message role.", true, 1)
+    public async func InlineSystemRejectionHoistsInstructionsAndRetriesOnlyOnce(inlineSystem bool, message string,
                                                                                 retrySucceeds bool, expectedAttempts int32) Task {
-        let message = if placementError {
-            "messages[1]: Unexpected role \"system\". Use the top-level system parameter instead of an input message role."
-        } else { "messages[0].content: Expected a text block." }
         let error = RenderPlacementError(message)
         let handler = CaptureHandler(script: (attempt int32) -> {
             let success = attempt == 2 && retrySucceeds

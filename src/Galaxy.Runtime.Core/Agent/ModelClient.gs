@@ -73,7 +73,7 @@ internal sealed class ProviderModelClient(openTurn Func[TurnAttemptContext, Prov
         if response.Status < 200 || response.Status >= 300 {
             let pendingError = response.ReadWireErrorAsync(httpToken)
             let error = await pendingError.ConfigureAwait(false)
-            if attempt.HasInlineSystem && AnthropicRequest.RejectsInlineSystem(error) { return nil }
+            if AnthropicRequest.RejectsInlineSystem(error, attempt.InlineSystemIndices) { return nil }
             let status = response.Status.ToString(CultureInfo.InvariantCulture)
             let payload = JsonElement.Parse("{\"status\":$status}")
             return ModelAttemptResult(AttemptOutcome.ApiError(error.Category, payload, nil, nil, false, false, false,

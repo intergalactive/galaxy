@@ -6,9 +6,14 @@ import Galaxy.Runtime.Core.Events
 import System
 import System.Buffers
 import System.Collections.Generic
+import System.Globalization
+import System.Text.RegularExpressions
 import System.Text.Json
 
 internal shared class AnthropicRequest {
+    private let messagePath Regex = Regex("\\bmessages(?:\\[(\\d+)\\]|\\.(\\d+))((?:\\.[A-Za-z_]+|\\[\\d+\\])*)",
+        RegexOptions.CultureInvariant)
+
     internal func Convert(request JsonElement, options ProviderWireOptions) JsonElement {
         let system = List[JsonElement]()
         let turns = List[AnthropicTurn]()
@@ -66,23 +71,42 @@ internal shared class AnthropicRequest {
         })
     }
 
-    internal func HasInlineSystem(wire JsonElement) bool {
+    internal func HasInlineSystem(wire JsonElement) bool -> InlineSystemIndices(wire).Length != 0
+
+    internal func InlineSystemIndices(wire JsonElement) []int32 {
         let messages = ProjectionField.Member(wire, "messages")
-        if messages.ValueKind != JsonValueKind.Array { return false }
+        if messages.ValueKind != JsonValueKind.Array { return Array.Empty[int32]() }
+        let indices = List[int32]()
+        var index = 0
         for message in messages.EnumerateArray() {
-            if ProjectionField.Text(message, "role") == MessageRole.System { return true }
+            if ProjectionField.Text(message, "role") == MessageRole.System { indices.Add(index) }
+            index += 1
         }
-        return false
+        return indices.ToArray()
     }
 
-    internal func RejectsInlineSystem(error WireError) bool {
-        if error.Status != 400 || error.Type != "invalid_request_error" { return false }
+    internal func RejectsInlineSystem(error WireError, systemIndices ([]int32)?) bool {
+        if systemIndices == nil || systemIndices.Length == 0 || error.Status != 400 || error.Type != "invalid_request_error" { return false }
         guard let details = error.Error else { return false }
         guard let message = ProjectionField.Text(details, "message") else { return false }
-        return (Mentions(message, "unexpected role \"system\"") &&
-                (Mentions(message, "input message role") || Mentions(message, "messages["))) ||
-            Mentions(message, "system messages are not allowed in the messages array") ||
-            Mentions(message, "system messages in the messages array are not supported")
+        if Mentions(message, "system messages are not allowed in the messages array") ||
+            Mentions(message, "system messages in the messages array are not supported") {
+            return true
+        }
+        if !Mentions(message, "unexpected role \"system\"") { return false }
+        let paths = messagePath.Matches(message)
+        if paths.Count == 0 { return Mentions(message, "input message role") }
+        // Every named path must be a top-level role of an emitted system turn; nested paths are other validation errors.
+        for path in paths {
+            let suffix = path.Groups[3].Value
+            if suffix.Length != 0 && suffix != ".role" { return false }
+            let digits = if path.Groups[1].Success { path.Groups[1].Value } else { path.Groups[2].Value }
+            if !int32.TryParse(digits, NumberStyles.None, CultureInfo.InvariantCulture, out let index) ||
+                Array.IndexOf(systemIndices, index) < 0 {
+                return false
+            }
+        }
+        return true
     }
 
     private func Mentions(message string, phrase string) bool -> message.Contains(phrase, StringComparison.OrdinalIgnoreCase)

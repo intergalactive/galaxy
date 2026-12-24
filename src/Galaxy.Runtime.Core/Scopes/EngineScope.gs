@@ -188,9 +188,10 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
     private func ForwardSessionEvent(record RecordedSessionEvent) {
         if Router.FindOutbound(SessionEventDelivery.Method) == nil { return }
         let start = Clock.GetTimestamp()
+        let payloadBytes = record.DeliveryPayloadBytes
         lock SessionGate {
             if let route = Routes.FindForDelivery(record.Key) {
-                route.Scope.EventDelivery.OfferLocked(record, start)
+                route.Scope.EventDelivery.OfferLocked(record, start, payloadBytes)
             }
         }
     }

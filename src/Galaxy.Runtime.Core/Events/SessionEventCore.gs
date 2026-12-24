@@ -45,6 +45,7 @@ internal class SessionEventCore : IDisposable {
     private let reportFault Action[Exception]?
     private let isCurrent Func[bool]
     private let admit Func[AdmissionLease?]?
+    private let admitFromBridge Func[AdmissionLease?]?
     private let sequencer PublicationSequencer
     private var ordinal int64
     private var handlerNumber int64
@@ -61,11 +62,13 @@ internal class SessionEventCore : IDisposable {
                   workerScope OwnedTaskScope? = nil, redaction RedactionFilter? = nil,
                   selection Func[EventModelSelection?]? = nil, stamp Func[EventEmission, JsonElement]? = nil,
                   followUp Func[RecordedSessionEvent, CancellationToken, Task]? = nil,
-                  applyProjection Action[RecordedSessionEvent]? = nil, externalizer Externalizer? = nil) {
+                  applyProjection Action[RecordedSessionEvent]? = nil, externalizer Externalizer? = nil,
+                  admitFromBridge Func[AdmissionLease?]? = nil) {
         this.key = key
         this.writeLock = writeLock
         this.isCurrent = isCurrent
         this.admit = admit
+        this.admitFromBridge = admitFromBridge ?? admit
         this.trackCompletion = trackCompletion
         this.reportFault = reportFault
         this.clock = clock
@@ -200,11 +203,11 @@ internal class SessionEventCore : IDisposable {
     internal async func EmitFromBridgeAsync(sessionId string, emission EventEmission,
                                           token CancellationToken) Task[RecordedSessionEvent] {
         RejectListenerReentry()
-        if sessionId != key.Id || (admit == nil && !isCurrent()) {
+        if sessionId != key.Id || (admitFromBridge == nil && !isCurrent()) {
             throw StructuredRequestException(SessionPreparation.UnknownSession("emit_event", sessionId))
         }
-        using let admission = if admit == nil { nil } else {
-            admit() ?? throw StructuredRequestException(SessionPreparation.UnknownSession("emit_event", sessionId))
+        using let admission = if admitFromBridge == nil { nil } else {
+            admitFromBridge() ?? throw StructuredRequestException(SessionPreparation.UnknownSession("emit_event", sessionId))
         }
         return await EmitAdmittedAsync(emission, token, nil).ConfigureAwait(false)
     }

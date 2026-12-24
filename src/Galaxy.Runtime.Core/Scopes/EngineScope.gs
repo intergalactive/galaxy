@@ -447,6 +447,13 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         !closed && !session.IsClosing && !session.Tasks.IsShuttingDown &&
         Routes.IsCurrent(session.Route!!.Key)
 
+    internal func TryAdmitRawHostEvent(session SessionScope) AdmissionLease? {
+        lock SessionGate {
+            if !IsSessionLiveLocked(session) || session.CallerCancellation.IsCancellationRequested { return nil }
+            return Routes.TryAdmit(session.Route!!.Key)
+        }
+    }
+
     internal func SnapshotSessionsForShutdown() []SessionScope {
         let snapshot = Routes.SnapshotScopes().ToArray()
         Array.Sort(snapshot, (left, right) -> StringComparer.Ordinal.Compare(left.PublicId, right.PublicId))

@@ -12,6 +12,11 @@ on:
     types: [checks_requested]
   workflow_dispatch:
   workflow_call:
+    inputs:
+      full:
+        description: Run Wire conformance even without a PR or push diff
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-build
@@ -36,7 +41,7 @@ jobs:
       # Only a verified base plan can opt out of checks.
       run_product_matrix: ${{ steps.plan.outputs.docs_only == 'true' && 'false' || 'true' }}
       run_publish: ${{ steps.plan.outputs.run_publish || 'true' }}
-      run_wire: ${{ github.event_name == 'merge_group' && 'true' || github.event_name == 'pull_request' && (steps.plan.outputs.run_wire || 'true') || (github.event_name == 'push' && github.ref == 'refs/heads/main') && (steps.push_diff.outcome == 'success' && steps.push_diff.outputs.run_wire || 'true') || 'false' }}
+      run_wire: ${{ (inputs.full || github.event_name == 'merge_group') && 'true' || github.event_name == 'pull_request' && (steps.plan.outputs.run_wire || 'true') || (github.event_name == 'push' && github.ref == 'refs/heads/main') && (steps.push_diff.outcome == 'success' && steps.push_diff.outputs.run_wire || 'true') || 'false' }}
       selected_rids: ${{ steps.plan.outputs.selected_rids }}
       plan_base_sha: ${{ steps.plan.outputs.plan_base_sha }}
       docs_only: ${{ steps.plan.outputs.docs_only }}

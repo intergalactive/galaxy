@@ -52,7 +52,7 @@ public data class LaunchDiagnostic(Id string, SlotName string? = nil, SlotValue 
 public shared class LaunchArguments {
     public func TakesValue(flag string) bool ->
         flag is "--data-dir" or "--config-source" or "--secret-store" or "--proxy-mode" or
-            "--log-level" or "--log-dir" or "--offline-allow-host" or "--model-family"
+            "--log-level" or "--log-dir" or "--offline-allow-host" or "--model-family" or "--replay"
 
     public func ReadValue(args IReadOnlyList[string], ref index int32, equalsAt int32, flag string) string? {
         var value string
@@ -77,6 +77,7 @@ public shared class LaunchArguments {
         var logLevel string? = nil
         var logDir string? = nil
         var modelFamily string? = nil
+        var replayFile string? = nil
         var offline = false
 
         for var i = 0; i < args.Count; i++ {
@@ -102,6 +103,7 @@ public shared class LaunchArguments {
                 case "--log-level": logLevel = value
                 case "--log-dir": logDir = value
                 case "--model-family": modelFamily = value
+                case "--replay": replayFile = value
                 case "--offline-allow-host": allowedHosts.Add(value)
             }
         }
@@ -145,7 +147,11 @@ public shared class LaunchArguments {
         if !string.IsNullOrEmpty(logDir) && !Path.IsPathFullyQualified(logDir) {
             return (nil, LaunchDiagnostic("S01-075"), nil)
         }
-        let launch = LaunchConfiguration(absoluteData, configs,
+        if replayFile != nil {
+            if !Path.IsPathFullyQualified(replayFile) { return (nil, LaunchDiagnostic("S01-066"), nil) }
+            if !File.Exists(replayFile) { return (nil, LaunchDiagnostic("S01-067", "path", replayFile), nil) }
+        }
+        let launch = LaunchConfiguration(absoluteData, configs, replayRecordingPath: replayFile,
             logLevel: level, logDirectory: logDir, offline: offline, offlineAllowedHosts: allowedHosts)
         launch.ModelFamily = modelFamily
         return (launch, nil, level)

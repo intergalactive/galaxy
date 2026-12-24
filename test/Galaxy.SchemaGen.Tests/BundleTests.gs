@@ -108,7 +108,7 @@ public class BundleTests {
 
     @Fact
     public func RemoteIsLintedButNeverBundledOrHashed() {
-        using let fixture = SchemaFixture()
+        using let fixture = SchemaFixture(preserveProductionApi: true)
         let output = Path.Combine(fixture.Dir, "generated")
         Assert.Empty(SchemaBundle.Generate(fixture.Dir, BuildIdentity.Version, output))
         let before = File.ReadAllBytes(Path.Combine(output, "bundle.json"))
@@ -125,6 +125,7 @@ public class BundleTests {
     @Fact
     public func CanonicalBytesIgnoreFormattingButIncludePropertyOrderAndRuntimeVersion() {
         using let fixture = SchemaFixture()
+        fixture.UseMinimalApi()
         let output = Path.Combine(fixture.Dir, "out")
         let source = Path.Combine(fixture.Dir, "session-events.schema.json")
         let bundle = Path.Combine(output, "bundle.json")

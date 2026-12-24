@@ -191,7 +191,8 @@
         { "$ref": "#/definitions/AssistantIdleRecord" },
         { "$ref": "#/definitions/SessionErrorRecord" },
         { "$ref": "#/definitions/SessionWarningRecord" },
-        { "$ref": "#/definitions/SessionInfoRecord" }
+        { "$ref": "#/definitions/SessionInfoRecord" },
+        { "$ref": "#/definitions/PendingMessagesModifiedRecord" }
       ]
     },
     "MessageResponsesReasoning": {
@@ -500,6 +501,23 @@
         "data": { "$ref": "#/definitions/SessionIdleData" },
         "ephemeral": { "type": "boolean", "const": true, "x-raw-json": true }
       }
+    },
+    "PendingMessagesModifiedRecord": {
+      "type": "object",
+      "stability": "experimental",
+      "description": "Pending FIFO or immediate-lane entries changed; clients re-query the queue.",
+      "allOf": [{ "$ref": "#/definitions/SessionEventEnvelope" }],
+      "required": ["ephemeral"],
+      "properties": {
+        "type": { "type": "string", "const": "pending_messages.modified" },
+        "data": { "$ref": "#/definitions/PendingMessagesModifiedData" },
+        "ephemeral": { "type": "boolean", "const": true, "x-raw-json": true }
+      }
+    },
+    "PendingMessagesModifiedData": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
     },
     "SessionRunSettledRecord": {
       "type": "object",

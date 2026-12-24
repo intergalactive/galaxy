@@ -115,32 +115,39 @@ internal class ApiReferences {
 
     private func ContractTargetPath(resource string, text string) string? {
         let hash = text.IndexOf('#')
-        if hash < 0 || !text.Substring(hash).StartsWith("#/definitions/", StringComparison.Ordinal) {
-            return nil
-        }
+        if hash < 0 { return nil }
+        let fragment = text.Substring(hash + 1)
+        let prefix = DefinitionPrefix(fragment)
+        if prefix == nil { return nil }
         let file = text.Substring(0, hash)
         if file != "" && (!SchemaBundle.IsBundleSchema(file) || !SchemaBundle.IsBundleSchema(resource.TrimEnd('#')) || resource == "$file#") {
             return nil
         }
-        let token = Uri.UnescapeDataString(text.Substring(hash + "#/definitions/".Length))
+        let token = Uri.UnescapeDataString(fragment.Substring(prefix.Length))
         let name = token.Replace("~1", "/").Replace("~0", "~")
         if SchemaRules.Escape(name) != token {
             return nil
         }
         let targetResource = if file == "" { resource } else { "$file#" }
-        return "$targetResource/definitions/$token"
+        return targetResource + prefix + token
     }
 
     internal func DefinitionName(node JsonElement) string? {
         if schemas.TryGetValue(node, out let position) {
-            let prefix = position.Resource + "/definitions/"
-            if position.Path.StartsWith(prefix, StringComparison.Ordinal) {
-                let token = position.Path.Substring(prefix.Length)
+            let path = position.Path.Substring(position.Resource.Length)
+            if let prefix = DefinitionPrefix(path) {
+                let token = path.Substring(prefix.Length)
                 if !token.Contains('/') {
                     return token.Replace("~1", "/").Replace("~0", "~")
                 }
             }
         }
+        return nil
+    }
+
+    private func DefinitionPrefix(path string) string? {
+        if path.StartsWith("/definitions/", StringComparison.Ordinal) { return "/definitions/" }
+        if path.StartsWith("/$$defs/", StringComparison.Ordinal) { return "/$$defs/" }
         return nil
     }
 

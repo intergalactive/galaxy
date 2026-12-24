@@ -1,6 +1,7 @@
 package Galaxy.Runtime.Core.Providers
 
 import Galaxy.Runtime.Core
+import Galaxy.Base.Tokens
 import System
 import System.Collections.Generic
 import System.Net.Http
@@ -31,7 +32,8 @@ internal sealed class ProviderAttempt(metadata ProviderAttemptMetadata, url Uri,
 
 internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, maxOutputTokens float64?,
                                    converter IProviderConverter, client ProviderHttpClient, provider ProviderInstance,
-                                   endpoint DispatchEndpoint, userAgent ProviderUserAgent, policy ResolvedModelPolicy) : IDisposable {
+                                   endpoint DispatchEndpoint, userAgent ProviderUserAgent, policy ResolvedModelPolicy,
+                                   estimator ModelTokenEstimator, replay bool) : IDisposable {
     internal let Route ProviderRoute = route
     internal let Model ModelIdentity = model
     internal let MaxOutputTokens float64? = maxOutputTokens
@@ -41,6 +43,23 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
     private let callId string = Guid.NewGuid().ToString("N")
     private var turnClient ProviderHttpClient? = client
     internal prop Client ProviderHttpClient? -> Volatile.Read(in turnClient)
+
+    internal func EstimateTokens(canonicalRequest JsonElement, sampleBudget int32 = 0) ModelTokenEstimate ->
+        estimator.Count(canonicalRequest, sampleBudget)
+
+    internal func CountTokensAsync(canonicalRequest JsonElement, providerCount Func[Task[int64]]? = nil) Task[int64] ->
+        if replay || providerCount == nil { CountLocalAsync(canonicalRequest) }
+        else { providerCount() }
+
+    private async func CountLocalAsync(canonicalRequest JsonElement) Task[int64] {
+        let warmup = O200kTokenizer.WarmUp()
+        await warmup.ConfigureAwait(false)
+        return EstimateTokens(canonicalRequest).Estimate
+    }
+
+    internal func ObserveUsage(count TokenCount, usage ProviderReportedUsage?, providerSubInference bool) {
+        estimator.Observe(count, usage?.InputTokens, providerSubInference)
+    }
 
     private prop AnthropicThinkingBudget int32? ->
         if Route.ClientKind == ClientKind.Anthropic && Policy.Policy.ClientOptions.TryGetValue("thinkingBudget", out let budget) {
@@ -64,6 +83,7 @@ internal sealed class ProviderTurn(route ProviderRoute, model ModelIdentity, max
                                  allowedTools IReadOnlySet[string]?, messagesBetas IReadOnlyList[string]?,
                                  mode ProviderAttemptMode, verbosity string?, hostedWebSearch bool,
                                  effort CatalogEffort?, summary ReasoningSummary?) ProviderAttempt {
+        if replay { throw ProviderHttpConfigurationException("Replay model dispatch is not available.") }
         let _ = RequireClient()
         let stream = mode == ProviderAttemptMode.Generation
         let wire = ConvertRequest(canonicalRequest, allowedTools, verbosity, hostedWebSearch, effort, summary, stream)

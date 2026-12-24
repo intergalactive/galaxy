@@ -84,7 +84,8 @@ public class RuntimeScopeTests {
         let process = NewProcess()
         using let engine = process.OpenEngine(Launch("/a"))
         using let retained = engine.OpenConnection()
-        let session = engine.OpenSession(CancellationToken.None, owner: retained)
+        // Startup delivery can temporarily hold a recipient snapshot across the collection.
+        let session = engine.OpenSession(CancellationToken.None, owner: retained, suppressStart: true)
         let (id, weak) = AbandonConnection(engine, session)
         GC.Collect()
         GC.WaitForPendingFinalizers()

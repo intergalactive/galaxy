@@ -807,6 +807,462 @@ public partial class HostEventConnectionScope {
     }
 }
 
+@JsonConverter(typeof(OptionalSendRequestModeConverter))
+public struct OptionalSendRequestMode {
+    public let Present bool
+    public let Value SendDeliveryMode?
+    public init(value SendDeliveryMode?) {
+        Present = true
+        Value = value
+    }
+}
+
+public class OptionalSendRequestModeConverter : JsonConverter[OptionalSendRequestMode] {
+    public override prop HandleNull bool -> true
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) OptionalSendRequestMode {
+        if reader.TokenType == JsonTokenType.Null { return OptionalSendRequestMode(nil) }
+        return OptionalSendRequestMode(JsonSerializer.Deserialize(ref reader, ContractWire.Info[SendDeliveryMode](options)))
+    }
+    public override func Write(writer Utf8JsonWriter, value OptionalSendRequestMode, options JsonSerializerOptions) {
+        if let item = value.Value {
+            JsonSerializer.Serialize(writer, item, ContractWire.Info[SendDeliveryMode](options))
+        } else {
+            writer.WriteNullValue()
+        }
+    }
+}
+
+@JsonConverter(typeof(SendRequestAgentModeConverter))
+public partial class SendRequestAgentMode {
+    public const Interactive string = "interactive"
+    public const Plan string = "plan"
+    public const Autopilot string = "autopilot"
+    public const Shell string = "shell"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class SendRequestAgentModeConverter : JsonConverter[SendRequestAgentMode] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SendRequestAgentMode {
+        return SendRequestAgentMode(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value SendRequestAgentMode, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+@JsonConverter(typeof(SendRequestActorKindConverter))
+public partial class SendRequestActorKind {
+    public const Idp string = "idp"
+    public const Guest string = "guest"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class SendRequestActorKindConverter : JsonConverter[SendRequestActorKind] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SendRequestActorKind {
+        return SendRequestActorKind(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value SendRequestActorKind, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class SendRequestActor {
+    @JsonPropertyName("id")
+    @JsonPropertyOrder(0)
+    public prop Id string
+
+    @JsonPropertyName("name")
+    @JsonPropertyOrder(1)
+    public prop Name string
+
+    @JsonPropertyName("kind")
+    @JsonPropertyOrder(2)
+    public prop Kind SendRequestActorKind?
+
+    public init() {
+        Id = ""
+        Name = ""
+        Kind = nil
+    }
+}
+
+public partial class SendRequest {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("prompt")
+    @JsonPropertyOrder(1)
+    public prop Prompt string
+
+    @JsonPropertyName("displayPrompt")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop DisplayPrompt string?
+
+    @JsonPropertyName("attachments")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Attachments List[MessageAttachment]?
+
+    @JsonPropertyName("mode")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Mode OptionalSendRequestMode
+
+    @JsonPropertyName("prepend")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Prepend bool?
+
+    @JsonPropertyName("requiredTool")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop RequiredTool string?
+
+    @JsonPropertyName("source")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Source string?
+
+    @JsonPropertyName("agentMode")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop AgentMode SendRequestAgentMode?
+
+    @JsonPropertyName("requestHeaders")
+    @JsonPropertyOrder(9)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop RequestHeaders Dictionary[string, string]?
+
+    @JsonPropertyName("responseFormat")
+    @JsonPropertyOrder(10)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ResponseFormat SendResponseFormat?
+
+    @JsonPropertyName("reasoningEffort")
+    @JsonPropertyOrder(11)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ReasoningEffort SendReasoningEffort?
+
+    @JsonPropertyName("traceparent")
+    @JsonPropertyOrder(12)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Traceparent string?
+
+    @JsonPropertyName("tracestate")
+    @JsonPropertyOrder(13)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Tracestate string?
+
+    @JsonPropertyName("clientTurnId")
+    @JsonPropertyOrder(14)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ClientTurnId string?
+
+    @JsonPropertyName("wait")
+    @JsonPropertyOrder(15)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Wait bool?
+
+    @JsonPropertyName("actor")
+    @JsonPropertyOrder(16)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Actor SendRequestActor?
+
+    public init() {
+        SessionId = ""
+        Prompt = ""
+        DisplayPrompt = nil
+        Attachments = nil
+        Mode = default(OptionalSendRequestMode)
+        Prepend = nil
+        RequiredTool = nil
+        Source = nil
+        AgentMode = nil
+        RequestHeaders = nil
+        ResponseFormat = nil
+        ReasoningEffort = nil
+        Traceparent = nil
+        Tracestate = nil
+        ClientTurnId = nil
+        Wait = nil
+        Actor = nil
+    }
+}
+
+public partial class SendMessageItem {
+    @JsonPropertyName("prompt")
+    @JsonPropertyOrder(0)
+    public prop Prompt string
+
+    @JsonPropertyName("displayPrompt")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop DisplayPrompt string?
+
+    @JsonPropertyName("attachments")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Attachments List[MessageAttachment]?
+
+    @JsonPropertyName("requiredTool")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop RequiredTool string?
+
+    @JsonPropertyName("source")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Source string?
+
+    public init() {
+        Prompt = ""
+        DisplayPrompt = nil
+        Attachments = nil
+        RequiredTool = nil
+        Source = nil
+    }
+}
+
+@JsonConverter(typeof(OptionalSendMessagesRequestModeConverter))
+public struct OptionalSendMessagesRequestMode {
+    public let Present bool
+    public let Value SendDeliveryMode?
+    public init(value SendDeliveryMode?) {
+        Present = true
+        Value = value
+    }
+}
+
+public class OptionalSendMessagesRequestModeConverter : JsonConverter[OptionalSendMessagesRequestMode] {
+    public override prop HandleNull bool -> true
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) OptionalSendMessagesRequestMode {
+        if reader.TokenType == JsonTokenType.Null { return OptionalSendMessagesRequestMode(nil) }
+        return OptionalSendMessagesRequestMode(JsonSerializer.Deserialize(ref reader, ContractWire.Info[SendDeliveryMode](options)))
+    }
+    public override func Write(writer Utf8JsonWriter, value OptionalSendMessagesRequestMode, options JsonSerializerOptions) {
+        if let item = value.Value {
+            JsonSerializer.Serialize(writer, item, ContractWire.Info[SendDeliveryMode](options))
+        } else {
+            writer.WriteNullValue()
+        }
+    }
+}
+
+@JsonConverter(typeof(SendMessagesRequestAgentModeConverter))
+public partial class SendMessagesRequestAgentMode {
+    public const Interactive string = "interactive"
+    public const Plan string = "plan"
+    public const Autopilot string = "autopilot"
+    public const Shell string = "shell"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class SendMessagesRequestAgentModeConverter : JsonConverter[SendMessagesRequestAgentMode] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SendMessagesRequestAgentMode {
+        return SendMessagesRequestAgentMode(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value SendMessagesRequestAgentMode, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class SendMessagesRequest {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("messages")
+    @JsonPropertyOrder(1)
+    public prop Messages List[SendMessageItem]?
+
+    @JsonPropertyName("mode")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Mode OptionalSendMessagesRequestMode
+
+    @JsonPropertyName("prepend")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Prepend bool?
+
+    @JsonPropertyName("agentMode")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop AgentMode SendMessagesRequestAgentMode?
+
+    @JsonPropertyName("requestHeaders")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop RequestHeaders Dictionary[string, string]?
+
+    @JsonPropertyName("responseFormat")
+    @JsonPropertyOrder(6)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ResponseFormat SendResponseFormat?
+
+    @JsonPropertyName("reasoningEffort")
+    @JsonPropertyOrder(7)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ReasoningEffort SendReasoningEffort?
+
+    @JsonPropertyName("traceparent")
+    @JsonPropertyOrder(8)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Traceparent string?
+
+    @JsonPropertyName("tracestate")
+    @JsonPropertyOrder(9)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Tracestate string?
+
+    @JsonPropertyName("clientTurnId")
+    @JsonPropertyOrder(10)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ClientTurnId string?
+
+    @JsonPropertyName("wait")
+    @JsonPropertyOrder(11)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Wait bool?
+
+    public init() {
+        SessionId = ""
+        Messages = nil
+        Mode = default(OptionalSendMessagesRequestMode)
+        Prepend = nil
+        AgentMode = nil
+        RequestHeaders = nil
+        ResponseFormat = nil
+        ReasoningEffort = nil
+        Traceparent = nil
+        Tracestate = nil
+        ClientTurnId = nil
+        Wait = nil
+    }
+}
+
+@JsonConverter(typeof(SendDeliveryModeConverter))
+public partial class SendDeliveryMode {
+    public const Enqueue string = "enqueue"
+    public const Immediate string = "immediate"
+    public const Interrupt string = "interrupt"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class SendDeliveryModeConverter : JsonConverter[SendDeliveryMode] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SendDeliveryMode {
+        return SendDeliveryMode(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value SendDeliveryMode, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+@JsonConverter(typeof(SendSourceConverter))
+public partial class SendSource {
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class SendSourceConverter : JsonConverter[SendSource] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SendSource {
+        return SendSource(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value SendSource, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class SendResponseFormat {
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string
+
+    @JsonPropertyName("jsonSchema")
+    @JsonPropertyOrder(1)
+    public prop JsonSchema JsonElement
+
+    public init() {
+        Type = "json_schema"
+        JsonSchema = default(JsonElement)
+    }
+}
+
+@JsonConverter(typeof(SendReasoningEffortConverter))
+public partial class SendReasoningEffort {
+    public const None string = "none"
+    public const Minimal string = "minimal"
+    public const Low string = "low"
+    public const Medium string = "medium"
+    public const High string = "high"
+    public const Xhigh string = "xhigh"
+    public const Max string = "max"
+    public prop Value string
+    public init(value string) { Value = value }
+}
+
+public class SendReasoningEffortConverter : JsonConverter[SendReasoningEffort] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) SendReasoningEffort {
+        return SendReasoningEffort(reader.GetString() ?? throw JsonException())
+    }
+    public override func Write(writer Utf8JsonWriter, value SendReasoningEffort, options JsonSerializerOptions) {
+        writer.WriteStringValue(value.Value)
+    }
+}
+
+public partial class SendResult {
+    @JsonPropertyName("messageId")
+    @JsonPropertyOrder(0)
+    public prop MessageId string
+
+    public init() {
+        MessageId = ""
+    }
+}
+
+public partial class SendMessagesResult {
+    @JsonPropertyName("messageIds")
+    @JsonPropertyOrder(0)
+    public prop MessageIds List[string]?
+
+    public init() {
+        MessageIds = nil
+    }
+}
+
+public partial class SendAndWaitResult {
+    @JsonPropertyName("messageId")
+    @JsonPropertyOrder(0)
+    public prop MessageId string
+
+    @JsonPropertyName("response")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
+    public prop Response JsonElement
+
+    @JsonPropertyName("aborted")
+    @JsonPropertyOrder(2)
+    public prop Aborted bool
+
+    @JsonPropertyName("completionEventId")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop CompletionEventId string?
+
+    public init() {
+        MessageId = ""
+        Response = default(JsonElement)
+        Aborted = default(bool)
+        CompletionEventId = nil
+    }
+}
+
 public partial class LifecycleDiagnostic {
     @JsonPropertyName("message")
     @JsonPropertyOrder(0)
@@ -1105,6 +1561,21 @@ public partial class SecretsAddFilterValuesResult {
     }
 }
 
+public partial class SessionEventParams {
+    @JsonPropertyName("sessionId")
+    @JsonPropertyOrder(0)
+    public prop SessionId string
+
+    @JsonPropertyName("event")
+    @JsonPropertyOrder(1)
+    public prop Event SessionEvent?
+
+    public init() {
+        SessionId = ""
+        Event = nil
+    }
+}
+
 public partial class StatusGetParams {
     @JsonExtensionData
     public prop AdditionalProperties Dictionary[string, JsonElement]
@@ -1149,6 +1620,9 @@ public partial class StatusGetResult {
 @JsonSerializable(typeof(LifecycleDiagnostic))
 @JsonSerializable(typeof(ManagedPolicySource))
 @JsonSerializable(typeof(ManagedPolicySourceKind))
+@JsonSerializable(typeof(MessageAttachment))
+@JsonSerializable(typeof(OptionalSendMessagesRequestMode))
+@JsonSerializable(typeof(OptionalSendRequestMode))
 @JsonSerializable(typeof(PingParams))
 @JsonSerializable(typeof(PingResult))
 @JsonSerializable(typeof(ProviderAwsConfig))
@@ -1177,6 +1651,22 @@ public partial class StatusGetResult {
 @JsonSerializable(typeof(RuntimeShutdownResult))
 @JsonSerializable(typeof(SecretsAddFilterValuesParams))
 @JsonSerializable(typeof(SecretsAddFilterValuesResult))
+@JsonSerializable(typeof(SendAndWaitResult))
+@JsonSerializable(typeof(SendDeliveryMode))
+@JsonSerializable(typeof(SendMessageItem))
+@JsonSerializable(typeof(SendMessagesRequest))
+@JsonSerializable(typeof(SendMessagesRequestAgentMode))
+@JsonSerializable(typeof(SendMessagesResult))
+@JsonSerializable(typeof(SendReasoningEffort))
+@JsonSerializable(typeof(SendRequest))
+@JsonSerializable(typeof(SendRequestActor))
+@JsonSerializable(typeof(SendRequestActorKind))
+@JsonSerializable(typeof(SendRequestAgentMode))
+@JsonSerializable(typeof(SendResponseFormat))
+@JsonSerializable(typeof(SendResult))
+@JsonSerializable(typeof(SendSource))
+@JsonSerializable(typeof(SessionEvent))
+@JsonSerializable(typeof(SessionEventParams))
 @JsonSerializable(typeof(SessionId))
 @JsonSerializable(typeof(SessionProviderOptions))
 @JsonSerializable(typeof(StatusGetParams))

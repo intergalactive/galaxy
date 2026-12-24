@@ -33,6 +33,8 @@
     <ProjectReference Include="..\..\src\galaxy-runtime\galaxy-runtime.gsproj" />
     <ProjectReference Include="..\Galaxy.Testing.Common\Galaxy.Testing.Common.gsproj" />
     <Compile Include="../Shared/ScriptedModelClient.gs" Link="ScriptedModelClient.gs" />
+    <Compile Include="../Shared/YamlReaderFixtures.gs" Link="YamlReaderFixtures.gs" />
+    <Compile Include="../Shared/EcmaRegexCases.gs" Link="EcmaRegexCases.gs" />
   </ItemGroup>
 
   <Target Name="BuildClockFixtures" AfterTargets="Build">

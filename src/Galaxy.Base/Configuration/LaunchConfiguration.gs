@@ -63,6 +63,7 @@ public sealed class LaunchConfiguration {
     public let FileLoggingEnabled bool
     public let Framing LaunchFraming
     internal prop ModelFamily string?
+    internal prop ContainmentHelperPath string?
 
     public init(dataDirectory string? = nil, configSources IEnumerable[string]? = nil,
                 secretStore SecretStoreKind = SecretStoreKind.Memory, secretStoreKey SecretStoreKeySource? = nil,

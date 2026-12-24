@@ -13,6 +13,62 @@ import System.Threading.Tasks
 import Xunit
 
 public class ContainmentDecisionsTests {
+    @Theory
+    @InlineData(0, 0, 20, false)
+    @InlineData(1, 1, 20, false)
+    @InlineData(42, -1, 20, false)
+    @InlineData(42, 20, 20, false)
+    @InlineData(42, 41, 20, false)
+    @InlineData(42, 42, 42, false)
+    @InlineData(42, 42, -1, false)
+    @InlineData(42, 42, 20, true)
+    public func UnixGroupSignalRequiresAnIndependentChildLedGroup(pid int32, childGroup int32, callerGroup int32,
+                                                                 expected bool) {
+        Assert.Equal(expected, UnixTree.CanSignalChildGroup(pid, childGroup, callerGroup))
+    }
+
+    @Theory
+    @InlineData(false, false, false, false)
+    @InlineData(true, false, true, true)
+    @InlineData(true, true, true, false)
+    @InlineData(true, false, false, false)
+    public func MacGroupWithNoSignalPermissionMustBeConfirmedExited(listed bool, live bool, observable bool, expected bool) {
+        let members = MacPidListing(listed, []int32{42})
+        Assert.Equal(expected, UnixTree.ConfirmMacGroupExited(42, members, _ ->
+            MacIdentityRead(if observable { UnixIdentity(10, 0, 20, 42, 0, live) } else { nil }, false)))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func UnixProbeRejectsAnUnverifiedGroupAndOnlyReapsAnExitedRoot(exited bool) {
+        let root = if exited { UnixProbeRootState.Exited } else { UnixProbeRootState.Running }
+        var reaped = false
+        Assert.Equal(-1, ContainmentProbe.CleanupUnixRoot(root, () -> root, () -> false, () -> {
+            reaped = true
+            return 0
+        }))
+        Assert.Equal(exited, reaped)
+    }
+
+    @Theory
+    @InlineData(true, true)
+    @InlineData(false, false)
+    @InlineData(false, true)
+    public func UnixProbeNeverSignalsAReapedOrReusedRootGroup(lostDuringWait bool, confirmationIsRunning bool) {
+        let lost = ContainmentProbe.UnixWaitFailure(10) // ECHILD on Linux and macOS.
+        let root = if lostDuringWait { lost } else { UnixProbeRootState.Exited }
+        var confirmations = 0
+        let status = ContainmentProbe.CleanupUnixRoot(root, () -> {
+            confirmations++
+            return if confirmationIsRunning { UnixProbeRootState.Running } else { lost }
+        }, () -> { throw InvalidOperationException("The group no longer belongs to the probe.") },
+           () -> { throw InvalidOperationException("The root was already reaped.") })
+
+        Assert.Equal(-1, status)
+        Assert.Equal(if lostDuringWait { 0 } else { 1 }, confirmations)
+    }
+
     @Fact
     public func WindowsSnapshotOmitsExitedRootAndStaleMembersButPreservesUncertainty() {
         let snapshot = WindowsJobMembers.Format(42, 10, []int32{10, 11, 12, 13}, pid -> switch pid {

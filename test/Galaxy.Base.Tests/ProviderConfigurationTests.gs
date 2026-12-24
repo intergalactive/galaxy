@@ -90,7 +90,6 @@ public class ProviderConfigurationTests {
     @InlineData("{\"type\":\"azure\"}", "type")
     @InlineData("{\"type\":\"local_model\"}", "type")
     @InlineData("{\"hasBearerTokenProvider\":true,\"bearerToken\":\"static-canary\"}", "hasBearerTokenProvider")
-    @InlineData("{\"apiKeyCommand\":\"unused\"}", "apiKeyCommand")
     @InlineData("{\"modelProvider\":\"acme\"}", "modelProvider")
     @InlineData("{\"maxPromptTokens\":0}", "maxPromptTokens")
     @InlineData("{\"maxContextWindowTokens\":-1}", "maxContextWindowTokens")

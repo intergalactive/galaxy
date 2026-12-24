@@ -125,12 +125,13 @@ public class QueueDrainerTests {
         var ran = 0
         fixture.Drainer.Driver.SetOrThrow(CallbackDriver((_ FifoWork, token CancellationToken) -> {
             ran++
-            abort = DrainStop.Abort
+            abort = DrainStop(DrainAbortRequest())
             return Task.FromResult[DrainStep](DrainStep.StopAndClearAll())
         }))
-        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(PendingStop: () -> abort, AbortAftermath: async (token CancellationToken) -> {
-            let _ = await fixture.Events.EmitInfoAsync("test", "abort aftermath", nil, token)
-        }))
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(PendingStop: () -> abort,
+            AbortAftermath: async (_ DrainAbortRequest, token CancellationToken) -> {
+                let _ = await fixture.Events.EmitInfoAsync("test", "abort aftermath", nil, token)
+            }))
         Assert.True(await fixture.Drainer.TryDrainAsync().WaitAsync(timeout))
         Assert.Equal(1, ran)
         Assert.Same(fault, Assert.Single(fixture.Faults))
@@ -258,7 +259,9 @@ public class QueueDrainerTests {
             AwaitMcpLoad: (token CancellationToken) -> {
                 loading.SetResult()
                 return Gate().Task.WaitAsync(token)
-            }, AbortAftermath: async (token CancellationToken) -> { let _ = await fixture.Queue.ClearAllAsync(token) }))
+            }, AbortAftermath: async (_ DrainAbortRequest, token CancellationToken) -> {
+                let _ = await fixture.Queue.ClearAllAsync(token)
+            }))
         fixture.Drainer.Driver.SetOrThrow(CallbackDriver((_ FifoWork, token CancellationToken) -> {
             throw InvalidOperationException("Run started after setup abort.")
         }))
@@ -505,6 +508,7 @@ public class QueueDrainerTests {
         let started = Gate()
         let release = Gate()
         let abortRequested = Gate()
+        let abort = DrainStop(DrainAbortRequest())
         let fault = InvalidOperationException("post-aftermath flush failed")
         var flushes = 0
         var aftermaths = 0
@@ -526,8 +530,8 @@ public class QueueDrainerTests {
         fixture.Drainer.Driver.SetOrThrow(CallbackDriver((_ FifoWork, token CancellationToken) ->
             Task.FromResult[DrainStep](DrainStep.Continue())))
         fixture.Drainer.Hooks.SetOrThrow(DrainHooks(
-            PendingStop: () -> if abortRequested.Task.IsCompleted { DrainStop.Abort } else { DrainStop.None },
-            AbortAftermath: async (token CancellationToken) -> {
+            PendingStop: () -> if abortRequested.Task.IsCompleted { abort } else { DrainStop.None },
+            AbortAftermath: async (_ DrainAbortRequest, token CancellationToken) -> {
                 aftermaths++
                 let _ = await fixture.Events.EmitInfoAsync("test", "abort aftermath", nil, token)
             }))
@@ -558,6 +562,7 @@ public class QueueDrainerTests {
         let aftermathRelease = Gate()
         let abortRequested = Gate()
         let abortCleared = Gate()
+        let abort = DrainStop(DrainAbortRequest())
         let lateRun = TaskCompletionSource[int64](TaskCreationOptions.RunContinuationsAsynchronously)
         await using let fixture = Fixture(flush: (token CancellationToken) -> {
             let _ = flushing.TrySetResult()
@@ -571,9 +576,9 @@ public class QueueDrainerTests {
         }))
         fixture.Drainer.Hooks.SetOrThrow(DrainHooks(
             PendingStop: () -> if abortRequested.Task.IsCompleted && !abortCleared.Task.IsCompleted {
-                DrainStop.Abort
+                abort
             } else { DrainStop.None },
-            AbortAftermath: async (token CancellationToken) -> {
+            AbortAftermath: async (_ DrainAbortRequest, token CancellationToken) -> {
                 aftermathStarted.SetResult()
                 await aftermathRelease.Task.WaitAsync(token)
                 if clearsInAftermath { abortCleared.SetResult() }
@@ -599,6 +604,35 @@ public class QueueDrainerTests {
     }
 
     @Fact
+    public async func AdmissionStartingWhileAbortingRunsAfterStopClears() Task {
+        await using let fixture = Fixture()
+        using let feed = fixture.Events.SubscribeBroadcast()
+        let entered = Gate()
+        let release = Gate()
+        let abortCleared = Gate()
+        let abort = DrainStop(DrainAbortRequest())
+        let processed = TaskCompletionSource[int64](TaskCreationOptions.RunContinuationsAsynchronously)
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(
+            PendingStop: () -> if abortCleared.Task.IsCompleted { DrainStop.None } else { abort },
+            AbortAftermath: async (_ DrainAbortRequest, token CancellationToken) -> {
+                entered.SetResult()
+                await release.Task.WaitAsync(token)
+                abortCleared.SetResult()
+            }))
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver((work FifoWork, _ CancellationToken) -> {
+            processed.SetResult(work.Item.Order)
+            return Task.FromResult[DrainStep](DrainStep.Continue())
+        }))
+        let item = await fixture.Queue.EnqueueResumePendingAsync()
+        await entered.Task.WaitAsync(timeout)
+        Assert.False(processed.Task.IsCompleted)
+        release.SetResult()
+        Assert.Equal(item.Order, await processed.Task.WaitAsync(timeout))
+        let _ = await UntilSettledAsync(feed)
+        Assert.Empty(fixture.Faults)
+    }
+
+    @Fact
     public async func FailedAbortAftermathStillSettlesEmptyEpoch() Task {
         await using let fixture = Fixture()
         using let feed = fixture.Events.SubscribeBroadcast()
@@ -608,13 +642,14 @@ public class QueueDrainerTests {
         var pending = DrainStop.None
         var attempts = 0
         fixture.Drainer.Driver.SetOrThrow(CallbackDriver((_ FifoWork, token CancellationToken) -> {
-            pending = DrainStop.Abort
+            pending = DrainStop(DrainAbortRequest())
             return Task.FromResult[DrainStep](DrainStep.StopAndClearAll())
         }))
-        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(PendingStop: () -> pending, AbortAftermath: (_ CancellationToken) -> {
-            attempts++
-            return Task.FromException(fault)
-        }))
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(PendingStop: () -> pending,
+            AbortAftermath: (_ DrainAbortRequest, _ CancellationToken) -> {
+                attempts++
+                return Task.FromException(fault)
+            }))
         let error = await Assert.ThrowsAsync[InvalidOperationException](async () -> {
             let _ = await fixture.Drainer.TryDrainAsync().WaitAsync(timeout)
         })
@@ -633,14 +668,57 @@ public class QueueDrainerTests {
     }
 
     @Fact
-    public async func PartialClearRunsSurvivorAdmittedBeforeClear() Task {
+    public async func DistinctAbortsRunAftermathWithoutObservingClear() Task {
+        await using let fixture = Fixture()
+        using let feed = fixture.Events.SubscribeBroadcast()
+        using let background = fixture.Drainer.BeginBackgroundWork(BackgroundWorkSource.Host)
+        let first = DrainAbortRequest()
+        let second = DrainAbortRequest()
+        var pending = DrainStop(first)
+        let attempted = List[DrainAbortRequest]()
+        fixture.Drainer.Driver.SetOrThrow(CallbackDriver((_ FifoWork, _ CancellationToken) ->
+            Task.FromResult[DrainStep](DrainStep.Continue())))
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(PendingStop: () -> pending,
+            AbortAftermath: (request DrainAbortRequest, _ CancellationToken) -> {
+                attempted.Add(request)
+                return Task.CompletedTask
+            }))
+        Assert.True(await fixture.Drainer.TryDrainAsync().WaitAsync(timeout))
+        await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
+        Assert.Same(first, Assert.Single(attempted))
+        Assert.Equal(SessionProcessingState.IdleDeferred, fixture.Drainer.State)
+        pending = DrainStop.None
+        pending = DrainStop(second)
+        background.Dispose()
+        let records = await UntilSettledAsync(feed)
+        await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
+        Assert.Equal([]DrainAbortRequest{first, second}, attempted)
+        Assert.True(records[records.Count - 1].Snapshot().Data.GetProperty("aborted").GetBoolean())
+        Assert.Empty(fixture.Faults)
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public async func PartialClearRunsSurvivorAdmittedBeforeClear(aborts bool) Task {
         await using let fixture = Fixture()
         using let feed = fixture.Events.SubscribeBroadcast()
         let stopping = await fixture.Queue.EnqueueResumePendingAsync()
         let cleared = await fixture.Queue.EnqueueResumePendingAsync()
         let entered = Gate()
         let release = Gate()
+        let abortRequested = Gate()
+        let abortCleared = Gate()
+        let abort = DrainStop(DrainAbortRequest())
         let processed = List[int64]()
+        fixture.Drainer.Hooks.SetOrThrow(DrainHooks(
+            PendingStop: () -> if abortRequested.Task.IsCompleted && !abortCleared.Task.IsCompleted {
+                abort
+            } else { DrainStop.None },
+            AbortAftermath: (_ DrainAbortRequest, _ CancellationToken) -> {
+                abortCleared.SetResult()
+                return Task.CompletedTask
+            }))
         fixture.Drainer.Driver.SetOrThrow(CallbackDriver(async (work FifoWork, token CancellationToken) -> {
             processed.Add(work.Item.Order)
             if work.Item.Order != stopping.Order { return DrainStep.Continue() }
@@ -651,11 +729,13 @@ public class QueueDrainerTests {
         let draining = fixture.Drainer.TryDrainAsync()
         await entered.Task.WaitAsync(timeout)
         let survivor = await fixture.Queue.EnqueueResumePendingAsync()
+        if aborts { abortRequested.SetResult() }
         release.SetResult()
         Assert.True(await draining.WaitAsync(timeout))
         let _ = await UntilSettledAsync(feed)
         await fixture.Drainer.WaitForReservationReleaseAsync().WaitAsync(timeout)
         Assert.Equal([]int64{stopping.Order, survivor.Order}, processed)
+        Assert.Equal(aborts, abortCleared.Task.IsCompleted)
     }
 
     @Fact
@@ -664,14 +744,15 @@ public class QueueDrainerTests {
         using let feed = fixture.Events.SubscribeBroadcast()
         let _ = await fixture.Queue.EnqueueResumePendingAsync()
         let abortRequested = Gate()
+        let abort = DrainStop(DrainAbortRequest())
         var attempts = 0
         fixture.Drainer.Driver.SetOrThrow(CallbackDriver((_ FifoWork, token CancellationToken) -> {
             attempts++
             return Task.FromResult[DrainStep](DrainStep.NotProcessed())
         }))
         fixture.Drainer.Hooks.SetOrThrow(DrainHooks(
-            PendingStop: () -> if abortRequested.Task.IsCompleted { DrainStop.Abort } else { DrainStop.None },
-            AbortAftermath: async (token CancellationToken) -> {
+            PendingStop: () -> if abortRequested.Task.IsCompleted { abort } else { DrainStop.None },
+            AbortAftermath: async (_ DrainAbortRequest, token CancellationToken) -> {
                 let _ = await fixture.Events.EmitInfoAsync("test", "abort aftermath", nil, token)
             }))
         Assert.True(await fixture.Drainer.TryDrainAsync().WaitAsync(timeout))

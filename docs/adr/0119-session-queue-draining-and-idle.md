@@ -69,7 +69,13 @@ already attempted. If the retry fails, keep the epoch open for a later wake
 rather than claiming idle without a recorded event pair.
 
 Replay remembered admissions according to the stop state at reservation
-release, not the stop that triggered retirement. If a stop remains pending,
-keep the admission wake for the next resume without scheduling a retry loop.
-Record the aftermath attempt before invoking the hook and keep that record
-until the worker observes that the abort is no longer pending.
+release, not the stop that triggered retirement. This includes the admission
+that started the cycle if a stop interrupted its scan and FIFO work remains.
+If a stop remains pending, keep the wake for the next resume without
+scheduling a retry loop. Recheck partial-clear survivors against the stop
+state after retirement, since their admission wakes may precede the cutoff.
+
+The stop hook supplies a stable identity for each pending abort. Record that
+identity before invoking aftermath and pass it to the hook. A wake for the
+same abort cannot repeat cleanup, but a new abort does not need the worker
+to have seen the previous request clear.

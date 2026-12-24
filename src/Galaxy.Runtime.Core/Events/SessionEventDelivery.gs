@@ -49,6 +49,8 @@ internal class SessionEventDelivery(session SessionScope) {
     internal var BeforeSelectionForTest Action? = nil
     internal var BeforeHandoffForTest Action[SessionAttachment]? = nil
     internal var BetweenFanoutBatchesForTest Action? = nil
+    // Callers hold the session gate.
+    internal prop PendingRecipientsForTest int32 -> pending.Count
     internal var MaxPendingEntries int32 = EventCoreLimits.PendingDeliveryEntries
     internal var MaxPendingBytes int64 = EventCoreLimits.PendingDeliveryBytes
 

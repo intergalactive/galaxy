@@ -7,6 +7,7 @@ import Galaxy.Base.Ids
 import Galaxy.Base.Protocol
 import Galaxy.Contracts
 import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
 import System.Collections.Immutable
@@ -298,13 +299,20 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                     throw SessionProviderOptions.Invalid(error.Message)
                 }
             }
-            SessionProviderOptions.RequireTopLevelModel(sessionOptions, provider, plan, Process.Catalog)
+            let requested = provider?.Model ?? SessionProviderOptions.ExplicitModel(sessionOptions)
+            SessionProviderOptions.RequireTopLevelModel(requested, plan, Process.Catalog)
+            let selection = ModelSelection.Resolve(Process.Catalog, plan != nil, sessionModel: requested,
+                singleProvider: plan, configModel: settingsResolution.NamedModel)
+            if selection.Model != requested {
+                SessionProviderOptions.RequireTopLevelModel(selection.Model, plan, Process.Catalog)
+            }
             let loop = TurnLoopConfig.Resolve(resolved, sessionOptions, plan?.WireApi)
             let creatingClientName = if let options = sessionOptions { EventEmissionFields.Text(options, "clientName") } else { nil }
             let session = PublishSession(caller, owner, mirroredState, localContext, id, native, disposeResource, routeMetadata,
-                flags, resolved, repo, loop, provider?.Model ?? construction?.Model, cwd, creatingClientName, suppressStart,
+                flags, resolved, repo, loop, selection, cwd, creatingClientName, suppressStart,
                 operation, construction, ref plan, dispatch, sessionOptions)
             WriteProviderWarnings(warnings, session.PublicId)
+            selection.Report((level, message) -> WriteProviderDiagnostic(level, message, session.PublicId))
             return session
         } catch (Exception) {
             WriteProviderWarnings(warnings, nil)
@@ -319,12 +327,15 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
         for warning in warnings { WriteProviderWarning(warning, sessionId) }
     }
 
-    private func WriteProviderWarning(warning string, sessionId string?) {
+    private func WriteProviderWarning(warning string, sessionId string?) ->
+        WriteProviderDiagnostic(RuntimeLogLevel.Warn, warning, sessionId)
+
+    private func WriteProviderDiagnostic(level RuntimeLogLevel, message string, sessionId string?) {
         let fields = if sessionId == nil { default(JsonElement) } else {
             let encoded = JsonEncodedText.Encode(sessionId).ToString()
             JsonElement.Parse("{\"session_id\":\"$encoded\"}")
         }
-        Process.Logging.Write(RuntimeLogLevel.Warn, "provider", warning, fields, engine: this)
+        Process.Logging.Write(level, "provider", message, fields, engine: this)
     }
 
     private sealed class SessionProviderWarnings(engine EngineScope, sessionId string) {
@@ -336,7 +347,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                                 disposeResource Func[SessionShutdownKind, CancellationToken, Task]?,
                                 routeMetadata SessionRouteMetadata?, flags SessionFeatureFlags,
                                 resolved SettingsSnapshot, repo RepositorySettings, loop TurnLoopConfig,
-                                providerModel string?, cwd string?, creatingClientName string?, suppressStart bool,
+                                selection ModelSelectionResult, cwd string?, creatingClientName string?, suppressStart bool,
                                 operation SessionConstructionOperation?, construction SessionCreatePlan?,
                                 ref plan ProviderConfiguration?, dispatch RequestDispatch?, sessionOptions JsonElement?) SessionScope {
         let startedAt = Clock.GetUtcNow()
@@ -360,12 +371,12 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                     Routes.RequireAvailable(id, native)
                     session = SessionScope(this, flags, if operation == nil { caller } else { CancellationToken.None },
                         mirroredState, localContext, id, native, disposeResource,
-                        resolved, repo, loop, plan, providerModel)
+                        resolved, repo, loop, plan, selection)
                     plan = nil
                     let staged = session
                     operation?.Stage(staged, () -> ActivateConstructed(staged, owner, caller, startedAt, suppressStart, construction,
                         dispatch, sessionOptions))
-                    let route = Routes.Reserve(staged, startedAt, routeMetadata ?? SessionRouteMetadata(), cwd, providerModel,
+                    let route = Routes.Reserve(staged, startedAt, routeMetadata ?? SessionRouteMetadata(), cwd,
                         creatingClientName)
                     staged.Route = route
                     preparation = route.Lifetime.TryAdmit()!!

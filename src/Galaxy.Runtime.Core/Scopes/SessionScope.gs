@@ -25,6 +25,7 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
     internal let Settings SettingsSnapshot
     internal let Repository RepositorySettings
     internal let Providers ProviderRegistry
+    internal let ModelSelection ModelSelectionResult
     internal let TurnLoop TurnLoopConfig
     internal let TurnCancellation SessionTurnCancellation = SessionTurnCancellation()
     internal let Tasks OwnedTaskScope
@@ -52,13 +53,14 @@ internal class SessionScope : IDisposable, IAsyncDisposable {
                   mirroredState JsonElement, localContext LocalSessionContext?, publicId string, nativeId string,
                   disposeResource Func[SessionShutdownKind, CancellationToken, Task]?,
                   settings SettingsSnapshot, repository RepositorySettings, turnLoop TurnLoopConfig,
-                  provider ProviderConfiguration?, providerModel string?) {
+                  provider ProviderConfiguration?, selection ModelSelectionResult) {
         Engine = engine
         FeatureFlags = featureFlags
         Settings = settings
         Repository = repository
+        ModelSelection = selection
         Providers = ProviderRegistry(if provider == nil { Array.Empty[ProviderInstance]() } else {
-            []ProviderInstance{ProviderInstance(provider.Type, provider, providerModel, named: false)}
+            []ProviderInstance{ProviderInstance(provider.Type, provider, selection.Model, named: false)}
         }, engine.Fetch.Admission, engine.Process.Catalog)
         TurnLoop = turnLoop
         MirroredState = if mirroredState.ValueKind == JsonValueKind.Undefined { mirroredState } else { mirroredState.Clone() }

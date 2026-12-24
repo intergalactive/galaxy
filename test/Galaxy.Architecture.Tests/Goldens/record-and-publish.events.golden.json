@@ -9,29 +9,43 @@
     "type": "session.info"
   },
   {
+    "data": {},
+    "ephemeral": true,
+    "id": "__id_2__",
+    "parentId": "__id_1__",
+    "type": "pending_messages.modified"
+  },
+  {
+    "data": {},
+    "ephemeral": true,
+    "id": "__id_3__",
+    "parentId": "__id_1__",
+    "type": "pending_messages.modified"
+  },
+  {
     "data": {
       "phase": "turnStart",
-      "turnId": "__id_2__"
+      "turnId": "__id_4__"
     },
-    "id": "__id_3__",
+    "id": "__id_5__",
     "parentId": "__id_1__",
     "type": "assistant.turn_start"
   },
   {
     "data": {
-      "turnId": "__id_2__"
+      "turnId": "__id_4__"
     },
-    "id": "__id_4__",
-    "parentId": "__id_3__",
+    "id": "__id_6__",
+    "parentId": "__id_5__",
     "type": "assistant.turn_end"
   },
   {
     "data": {
       "phase": "toolFollowUp",
-      "turnId": "__id_5__"
+      "turnId": "__id_7__"
     },
-    "id": "__id_6__",
-    "parentId": "__id_4__",
+    "id": "__id_8__",
+    "parentId": "__id_6__",
     "type": "assistant.turn_start"
   },
   {
@@ -40,16 +54,16 @@
       "source": "top_level"
     },
     "ephemeral": true,
-    "id": "__id_7__",
-    "parentId": "__id_6__",
+    "id": "__id_9__",
+    "parentId": "__id_8__",
     "type": "model.call_failure"
   },
   {
     "data": {
-      "turnId": "__id_5__"
+      "turnId": "__id_7__"
     },
-    "id": "__id_8__",
-    "parentId": "__id_6__",
+    "id": "__id_10__",
+    "parentId": "__id_8__",
     "type": "assistant.turn_end"
   },
   {
@@ -58,8 +72,33 @@
       "message": "publication"
     },
     "ephemeral": true,
-    "id": "__id_9__",
-    "parentId": "__id_8__",
+    "id": "__id_11__",
+    "parentId": "__id_10__",
     "type": "session.info"
+  },
+  {
+    "data": {},
+    "ephemeral": true,
+    "id": "__id_12__",
+    "parentId": "__id_10__",
+    "type": "assistant.idle"
+  },
+  {
+    "data": {
+      "mode": "interactive"
+    },
+    "ephemeral": true,
+    "id": "__id_13__",
+    "parentId": "__id_10__",
+    "type": "session.idle"
+  },
+  {
+    "data": {
+      "mode": "interactive"
+    },
+    "ephemeral": false,
+    "id": "__id_14__",
+    "parentId": "__id_10__",
+    "type": "session.run_settled"
   }
 ]

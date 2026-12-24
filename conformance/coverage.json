@@ -205,9 +205,19 @@
     "xunit:Galaxy.Architecture.Tests.FetchTests.ProviderHandlerDoesNotPropagateActivityHeaders",
     "xunit:Galaxy.Base.Tests.ProviderDispatchTests.RequestHeadersMatchGolden"
   ],
+  "06-1-U089": [
+    "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.StaticCredentialsUseOneProviderHeader",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandPrecedenceAndReplayUseTheHostOnlyWhenNeeded"
+  ],
   "06-1-U090": [
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.SessionCredentialsAreRedactedInLogsAndHostEvents",
     "xunit:Galaxy.Base.Tests.ProviderConfigurationTests.StaticCredentialsUseOneProviderHeader"
+  ],
+  "06-1-U091": [
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.BadCommandsAreTerminalAndCancellationStaysCancellation",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.ClosingProviderReleasesItsRotationButKeepsInFlightResponseRedacted",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandGenerationAdvancesAndOnlyTheLatestSixteenKeysRemainRedacted",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandOverflowCancelsExitWaitAndReapsWithoutAdvancingClock"
   ],
   "06-2-U001": [
     "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ConfiguredRowsKeepProviderOrderAndOverrideStaticMetadata"
@@ -418,6 +428,10 @@
     "xunit:Galaxy.Base.Tests.SecretStoreTests.CachedMissIsReplacedOnlyBySuccessfulBypass",
     "xunit:Galaxy.Base.Tests.SecretStoreTests.RestartLosesMemorySecretsWithoutOpeningPersistentStores",
     "xunit:Galaxy.Base.Tests.WrapperArgumentTests.ExecutableRejectsFutureSecretStores"
+  ],
+  "13-U026": [
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.CommandPrecedenceAndReplayUseTheHostOnlyWhenNeeded",
+    "xunit:Galaxy.Base.Tests.ProviderDispatchTests.OfflineRefusalPrecedesCredentialCommandSpawn"
   ],
   "13-U027": [
     "xunit:Galaxy.Sdk.Tests.SdkLifecycleTests.ExplicitMemoryStoreReachesSpawnedRuntime"

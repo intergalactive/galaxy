@@ -77,6 +77,20 @@ internal sealed class RuntimeSecrets(store ISecretStore, redaction RedactionFilt
         return observation
     }
 
+    internal func RegisterAcquiredKey(account string, value string) IDisposable {
+        let lease = redaction.Register(value)
+        try {
+            RegisterStoredValue(SecretItem("provider-command", account), value)
+            return lease
+        } catch (Exception) {
+            lease.Dispose()
+            rethrow
+        }
+    }
+
+    internal func RemoveAcquiredKeys(account string) ->
+        redaction.RemoveStoredValues(rotationOwner, "provider-command", account)
+
     internal async func ReadAsync(item SecretItem, bypassCache bool = false,
                                   token CancellationToken = default(CancellationToken)) Task[string?] {
         token.ThrowIfCancellationRequested()

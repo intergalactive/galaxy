@@ -24,7 +24,10 @@ up the RPC reader or prevent other sessions from receiving events.
   registration order within each group. Log callback failures without replying
   to the notification. Report state update failures off the notification route,
   independently of broadcast work and subscriber delivery, so an application
-  logging sink cannot block RPC replies.
+  logging sink cannot block RPC replies. When logging is configured, one
+  worker per client drains a bounded FIFO shared by all sessions. The reader
+  drops new failure records when the queue is full without waiting for space,
+  and the worker reports the dropped count.
 - Preserve arrival order for deltas and final events. Append `deltaContent`
   into a caller-owned buffer for the corresponding message or reasoning ID.
   Final content remains authoritative. The helper also accepts the union's

@@ -5,6 +5,7 @@ import Galaxy.Contracts
 import Galaxy.Sdk
 import Microsoft.Extensions.Logging
 import System
+import System.Collections.Concurrent
 import System.Collections.Generic
 import System.Text
 import System.Text.Json
@@ -211,6 +212,57 @@ public class SdkSessionEventTests {
             let _ = release.TrySetResult(true)
             await client.ForceStopAsync()
         }
+    }
+
+    @Fact
+    public async func BroadcastStartErrorLogBoundsBacklogAndReportsDrops() Task {
+        using let data = SdkPrivateDirectory()
+        let peer = LifecyclePeer()
+        let release = Signal()
+        let retained = SdkSessionEventLog.Capacity + 1
+        let excess = 7
+        let logger = BlockingBroadcastErrorLogger(release.Task, retained)
+        let client = await ConnectAsync(data, peer, logger: logger)
+        let timeout = TimeSpan.FromSeconds(10)
+        try {
+            RegisterFailingBroadcast(client.RegisterSession("first"))
+            RegisterFailingBroadcast(client.RegisterSession("second"))
+            let call = client.CallAsync("ping")
+            let request = (await peer.ReadAsync().AsTask().WaitAsync(timeout)).Value
+            let id = request.GetProperty("id").GetRawText()
+
+            await EventAsync(peer, "first", "assistant.message", "{\"messageId\":\"m\",\"content\":\"failure-0\"}")
+            let _ = await logger.Entered.Task.WaitAsync(timeout)
+            let expected = List[string]()
+            expected.Add("failure-0")
+            var index = 1
+            while index < retained + excess {
+                let message = "failure-$index"
+                if index < retained { expected.Add(message) }
+                let sessionId = if index % 2 == 0 { "first" } else { "second" }
+                await EventAsync(peer, sessionId, "assistant.message", "{\"messageId\":\"m\",\"content\":\"$message\"}")
+                index += 1
+            }
+            await peer.SendAsync("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":true}")
+
+            Assert.True((await call.WaitAsync(timeout)).GetBoolean())
+            let _ = Assert.Single(logger.Messages)
+            let _ = release.TrySetResult(true)
+            await logger.Retained.Task.WaitAsync(timeout)
+            Assert.Contains("dropped $excess broadcast state update errors", await logger.DroppedSummary.Task.WaitAsync(timeout),
+                StringComparison.Ordinal)
+            Assert.False(logger.Overlapped)
+            Assert.Equal(expected.ToArray(), logger.Messages.ToArray())
+        } finally {
+            let _ = release.TrySetResult(true)
+            await client.ForceStopAsync()
+        }
+    }
+
+    private func RegisterFailingBroadcast(session GalaxySession) {
+        session.RegisterBroadcast("assistant.message", (_, _) -> Task.CompletedTask, start: event -> {
+            if let message = event as AssistantMessageEvent { throw InvalidOperationException(message.Data.Content) }
+        })
     }
 
     @Fact
@@ -455,16 +507,33 @@ public class SdkSessionEventTests {
 
     private func Signal() TaskCompletionSource[bool] -> TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
 
-    private class BlockingBroadcastErrorLogger(release Task) : ILogger {
+    private class BlockingBroadcastErrorLogger(release Task, retainedCount int32 = 1) : ILogger {
+        private var active int32
+        private var overlap int32
+        private var logged int32
+        internal prop Overlapped bool -> Volatile.Read(in overlap) != 0
+        internal let Messages ConcurrentQueue[string] = ConcurrentQueue[string]()
         internal let Entered TaskCompletionSource[Exception?] =
             TaskCompletionSource[Exception?](TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let Retained TaskCompletionSource[bool] =
+            TaskCompletionSource[bool](TaskCreationOptions.RunContinuationsAsynchronously)
+        internal let DroppedSummary TaskCompletionSource[string] =
+            TaskCompletionSource[string](TaskCreationOptions.RunContinuationsAsynchronously)
 
         public func BeginScope[TState](state TState) IDisposable? -> nil
         public func IsEnabled(level LogLevel) bool -> level == LogLevel.Error
         public func Log[TState](level LogLevel, id EventId, state TState, error Exception?, formatter Func[TState, Exception?, string]) {
-            if id.Name != "SdkSessionEventHandlerFailed" { return }
-            let _ = Entered.TrySetResult(error)
-            release.GetAwaiter().GetResult()
+            if id.Name != "SdkSessionEventHandlerFailed" && id.Name != "SdkBroadcastStartErrorsDropped" { return }
+            if Interlocked.Increment(ref active) != 1 { let _ = Interlocked.Exchange(ref overlap, 1) }
+            try {
+                if id.Name == "SdkBroadcastStartErrorsDropped" {
+                    let _ = DroppedSummary.TrySetResult(formatter.Invoke(state, error))
+                } else {
+                    Messages.Enqueue(error?.Message ?? "")
+                    if Entered.TrySetResult(error) { release.GetAwaiter().GetResult() }
+                    if Interlocked.Increment(ref logged) == retainedCount { let _ = Retained.TrySetResult(true) }
+                }
+            } finally { let _ = Interlocked.Decrement(ref active) }
         }
     }
 

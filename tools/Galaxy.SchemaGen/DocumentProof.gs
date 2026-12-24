@@ -33,7 +33,10 @@ internal class DocumentProof {
             CompareGroup(Field(before, key), Field(after, key), Path("", key), key)
         }
         if persisted {
-            CompareEntries(Field(before, "events"), Field(after, "events"), "/events", false, CompatDirection.Invariant)
+            let oldEvents = Field(before, "events")
+            let newEvents = Field(after, "events")
+            ComparePublicEventItems(oldEvents, newEvents)
+            CompareEntries(oldEvents, newEvents, "/events", false, CompatDirection.Invariant)
         }
         for key in []string{"definitions", "$$defs"} {
             CompareEntries(Field(before, key), Field(after, key), Path("", key), false, CompatDirection.Invariant)
@@ -122,7 +125,14 @@ internal class DocumentProof {
             RejectEdit("unproven-change", path, wholeNodeExperimental, before, after)
             return
         }
+        let beforeVersion = if eventDeclaration { VersionedEventArray(before) } else { nil }
+        let afterVersion = if eventDeclaration { VersionedEventArray(after) } else { nil }
+        let handledVersion = afterVersion != nil && ProvesVersionedEventArray(before, afterVersion, beforeVersion)
+        let publicItemSite = file == "session-events.schema.json" && path.StartsWith("/events/", StringComparison.Ordinal) &&
+            path.Split('/').Length == 5 && path.Split('/')[3] == "properties"
         let changes = ChangedKeys(before, after).Where(key -> !SchemaDiffEngine.IsAnnotation(key) &&
+            !(publicItemSite && key == "x-public-items") &&
+            !(handledVersion && (key is "if" or "then" or "else")) &&
             !(persisted && key == "additionalProperties" &&
                 (Field(before, key).ValueKind is JsonValueKind.Undefined or JsonValueKind.True) &&
                 (Field(after, key).ValueKind is JsonValueKind.Undefined or JsonValueKind.True)) &&
@@ -132,7 +142,7 @@ internal class DocumentProof {
         if changes.Length == 0 {
             return
         }
-        if persisted && ProvesHistoricalObjectAlternative(before, after, path) { return }
+        if persisted && ProvesHistoricalObjectAlternative(before, after) { return }
         if changes.Contains("x-stability", StringComparer.Ordinal) {
             let marker = Field(after, "x-stability")
             if marker.ValueKind != JsonValueKind.Undefined && !(Text(after, "x-stability") is "stable" or "experimental") {
@@ -152,7 +162,8 @@ internal class DocumentProof {
         }
         let bothDirections = (direction == CompatDirection.Request || UsedInDirection(before, after, CompatDirection.Request)) &&
             (direction == CompatDirection.Response || UsedInDirection(before, after, CompatDirection.Response))
-        if bothDirections || SchemaDiffEngine.OpaqueShape(before) || SchemaDiffEngine.OpaqueShape(after) ||
+        if bothDirections || SchemaDiffEngine.OpaqueShape(before, ignoreConditions: handledVersion && beforeVersion != nil) ||
+           SchemaDiffEngine.OpaqueShape(after, ignoreConditions: handledVersion) ||
            HasReference(before) || HasReference(after) {
             RejectEdit("unproven-change", Path(path, structural[0]), wholeNodeExperimental, before, after)
             return
@@ -195,8 +206,11 @@ internal class DocumentProof {
         }
     }
 
-    private func ProvesHistoricalObjectAlternative(before JsonElement, after JsonElement, path string) bool {
-        if !IsOpenObjectAlternatives(after) || Text(before, "type") != "object" || !Same(before, Field(after, "anyOf")[1]) ||
+    private func ProvesHistoricalObjectAlternative(before JsonElement, after JsonElement) bool {
+        if !IsOpenObjectAlternatives(after) || Text(before, "type") != "object" { return false }
+        let oldArm = Field(after, "anyOf")[1]
+        let legacy = if RefArm(oldArm) { candUses.Resolve(oldArm, "$$ref") ?? oldArm } else { oldArm }
+        if !Same(before, legacy) ||
            before.EnumerateObject().Any(entry -> baseUses.HasReferenceInto(entry.Value)) ||
            !after.EnumerateObject().All(entry -> (entry.Name is "type" or "properties" or "required" or "additionalProperties" or "anyOf") ||
                SchemaDiffEngine.IsAnnotation(entry.Name) || Same(Field(before, entry.Name), entry.Value)) {
@@ -205,20 +219,104 @@ internal class DocumentProof {
         let properties = Field(after, "properties")
         let required = StringSet(Field(after, "required"))
         let originalRequired = StringSet(Field(before, "required"))
-        let originalProperties = Field(before, "properties")
-        return IsMap(properties) && properties.EnumerateObject().All(entry ->
-            Same(Field(originalProperties, entry.Name), entry.Value) ||
-            (Field(originalProperties, entry.Name).ValueKind == JsonValueKind.Undefined && IsReservedAttachmentMetadata(path, entry))) &&
+        return IsMap(properties) && properties.EnumerateObject().All(entry -> Same(Field(Field(before, "properties"), entry.Name), entry.Value)) &&
             required != nil && originalRequired?.IsSupersetOf(required) == true
     }
 
-    private func IsReservedAttachmentMetadata(path string, entry JsonProperty) bool ->
-        // The private selector is not a caller extension. The unmodified legacy arm still accepts unmarked records.
-        file == "session-events.schema.json" &&
-        (path is "/definitions/MessageAttachmentDirectoryData" or "/definitions/MessageAttachmentSelectionData" or
-                 "/definitions/MessageAttachmentExtensionContextData") &&
-        entry.NameEquals("__galaxyAttachment") && RefArm(entry.Value) &&
-        Text(entry.Value, "$$ref") == "#/definitions/CurrentMessageAttachmentMetadata"
+    private func ProvesVersionedEventArray(before JsonElement, after EventArrayVersion, prior EventArrayVersion?) bool {
+        if prior != nil && (prior.Member != after.Member || prior.ArrayName != after.ArrayName ||
+                            !Same(prior.VersionSchema, after.VersionSchema)) { return false }
+        let legacy = prior?.LegacyArray ?? Field(Field(before, "properties"), after.ArrayName)
+        return SameEffectiveSchema(Field(legacy, "items"), Field(after.LegacyArray, "items"), HashSet[(JsonElement, JsonElement)]())
+    }
+
+    private func EffectivePublicItems(array JsonElement, legacy JsonElement, uses CompatUseSites) JsonElement {
+        return uses.Resolve(array, "x-public-items") ?? Field(legacy, "items")
+    }
+
+    private func ComparePublicEventItems(before JsonElement, after JsonElement) {
+        if before.ValueKind != JsonValueKind.Object || after.ValueKind != JsonValueKind.Object { return }
+        for event in before.EnumerateObject() {
+            let candidate = Field(after, event.Name)
+            let properties = Field(event.Value, "properties")
+            if properties.ValueKind != JsonValueKind.Object { continue }
+            let oldVersion = VersionedEventArray(event.Value)
+            let newVersion = VersionedEventArray(candidate)
+            for property in properties.EnumerateObject() {
+                let oldArray = property.Value
+                let newArray = Field(Field(candidate, "properties"), property.Name)
+                if Text(oldArray, "type") != "array" || Text(newArray, "type") != "array" ||
+                   (Field(oldArray, "x-public-items").ValueKind == JsonValueKind.Undefined &&
+                    Field(newArray, "x-public-items").ValueKind == JsonValueKind.Undefined) { continue }
+                let oldItems = EffectivePublicItems(oldArray, if oldVersion?.ArrayName == property.Name { oldVersion!!.LegacyArray } else { oldArray }, baseUses)
+                let newItems = EffectivePublicItems(newArray, if newVersion?.ArrayName == property.Name { newVersion!!.LegacyArray } else { newArray }, candUses)
+                if !ProvesPublicItemInclusion(oldItems, newItems) {
+                    Reject("unproven-change", Path(Path(Path("/events", event.Name), "properties"), property.Name) + "/x-public-items", false)
+                }
+            }
+        }
+    }
+
+    private func ResolveAliases(node JsonElement, uses CompatUseSites) JsonElement {
+        let visited = HashSet[JsonElement]()
+        var target = node
+        while RefArm(target) && visited.Add(target) {
+            if let resolved = uses.Resolve(target, "$$ref") { target = resolved }
+            else { break }
+        }
+        return target
+    }
+
+    private func ProvesPublicItemInclusion(before JsonElement, after JsonElement) bool {
+        if SameEffectiveSchema(before, after, HashSet[(JsonElement, JsonElement)]()) { return true }
+        let left = ResolveAliases(before, baseUses)
+        let right = ResolveAliases(after, candUses)
+        if IsSimpleScalar(left) && IsSimpleScalar(right) {
+            return ChangedKeys(left, right).All(key -> SchemaDiffEngine.IsAnnotation(key) ||
+                ProvesScalarInclusion(key, Field(left, key), Field(right, key)))
+        }
+        // A discriminated union may widen each arm without making two arms overlap.
+        let oldArms = Field(left, "oneOf")
+        let newArms = Field(right, "oneOf")
+        let tag = Text(left, "x-discriminator")
+        if tag.Length == 0 || !ChangedKeys(left, right).All(key -> key == "oneOf" || SchemaDiffEngine.IsAnnotation(key)) ||
+           oldArms.ValueKind != JsonValueKind.Array || newArms.ValueKind != JsonValueKind.Array ||
+           oldArms.GetArrayLength() != newArms.GetArrayLength() { return false }
+        let tags = HashSet[string](StringComparer.Ordinal)
+        return oldArms.EnumerateArray().Zip(newArms.EnumerateArray(), (a, b) -> {
+            let oldArm = ResolveAliases(a, baseUses)
+            let newArm = ResolveAliases(b, candUses)
+            let oldTag = Field(Field(Field(oldArm, "properties"), tag), "const")
+            let newTag = Field(Field(Field(newArm, "properties"), tag), "const")
+            return oldTag.ValueKind == JsonValueKind.String && tags.Add(oldTag.GetString()!!) && Same(oldTag, newTag) &&
+                StringSet(Field(oldArm, "required"))?.Contains(tag) == true &&
+                StringSet(Field(newArm, "required"))?.Contains(tag) == true &&
+                (SameEffectiveSchema(oldArm, newArm, HashSet[(JsonElement, JsonElement)]()) ||
+                 ProvesHistoricalObjectAlternative(oldArm, newArm))
+        }).All(included -> included)
+    }
+
+    private func SameEffectiveSchema(before JsonElement, after JsonElement, visited HashSet[(JsonElement, JsonElement)]) bool {
+        if !visited.Add((before, after)) { return true }
+        let schemaSite = baseUses.IsSchemaSite(before) && candUses.IsSchemaSite(after)
+        let left = if schemaSite && RefArm(before) { baseUses.Resolve(before, "$$ref") ?? before } else { before }
+        let right = if schemaSite && RefArm(after) { candUses.Resolve(after, "$$ref") ?? after } else { after }
+        if !left.Equals(before) || !right.Equals(after) { return SameEffectiveSchema(left, right, visited) }
+        if left.ValueKind != right.ValueKind { return false }
+        if left.ValueKind == JsonValueKind.Object {
+            let skip Func[JsonProperty, bool] = field -> schemaSite &&
+                ((field.Name != "x-raw-json" && SchemaDiffEngine.IsAnnotation(field.Name)) ||
+                 (field.NameEquals("additionalProperties") && field.Value.ValueKind == JsonValueKind.True))
+            let old = left.EnumerateObject().Where(field -> !skip(field)).ToArray()
+            return old.Length == right.EnumerateObject().Count(field -> !skip(field)) && old.All(field ->
+                right.TryGetProperty(field.Name, out let other) && SameEffectiveSchema(field.Value, other, visited))
+        }
+        if left.ValueKind == JsonValueKind.Array {
+            return left.GetArrayLength() == right.GetArrayLength() &&
+                Enumerable.Range(0, left.GetArrayLength()).All(i -> SameEffectiveSchema(left[i], right[i], visited))
+        }
+        return Same(left, right)
+    }
 
     private func ProvesComposedAdditions(before JsonElement, after JsonElement) bool {
         if Text(before, "type") != "object" || Text(after, "type") != "object" ||
@@ -582,6 +680,7 @@ internal class DocumentProof {
             return objectShape && (required.ValueKind == JsonValueKind.Undefined || StringSet(required) != nil) &&
                 node.EnumerateObject().All(p -> SchemaDiffEngine.IsAnnotation(p.Name) ||
                     (eventDeclaration && (p.Name is "visibility" or "stability")) ||
+                    (eventDeclaration && (p.Name is "if" or "then" or "else") && VersionedEventArray(node) != nil) ||
                     (p.Name is "type" or "properties" or "required" or "additionalProperties" or "definitions" or "$$defs" or
                         "x-stability" or "$$schema" or "$$id" or "$$anchor") ||
                     (rootGroups != nil && (rootGroups.Contains(p.Name) || p.Name == "events")))

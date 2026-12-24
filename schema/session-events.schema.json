@@ -40,6 +40,16 @@
       "description": "Prompt text and its durable attachment inputs.",
       "type": "object",
       "required": ["content"],
+      "if": {"required": ["__galaxyAttachmentShapes"]},
+      "then": {
+        "type": "object",
+        "required": ["__galaxyAttachmentShapes"],
+        "properties": {"__galaxyAttachmentShapes": {"type": "integer", "minimum": 1, "maximum": 1}}
+      },
+      "else": {
+        "type": "object",
+        "properties": {"attachments": {"type": "array", "items": {"$ref": "#/definitions/LegacyMessageAttachment"}}}
+      },
       "properties": {
         "content": {"type": "string"},
         "transformedContent": {"type": "string", "description": "Model-facing prompt without attachment blocks; the projector reconstructs them."},
@@ -269,23 +279,28 @@
       ]
     },
     "PublicMessageAttachment": {
-      "description": "Historical or current attachment data as delivered without the private shape marker.",
+      "$ref": "#/definitions/MessageAttachment"
+    },
+    "LegacyMessageAttachment": {
       "type": "object",
-      "additionalProperties": true,
-      "properties": {
-        "__galaxyAttachment": {"$ref": "#/definitions/CurrentMessageAttachmentMetadata"}
-      },
-      "anyOf": [
-        {"$ref": "#/definitions/MessageAttachment"},
-        {
-          "type": "object",
-          "x-discriminator": "type",
-          "oneOf": [
-            {"$ref": "#/definitions/SendAttachmentDirectoryData"},
-            {"$ref": "#/definitions/SendAttachmentSelectionData"},
-            {"$ref": "#/definitions/SendAttachmentExtensionContextData"}
-          ]
-        }
+      "x-discriminator": "type",
+      "oneOf": [
+        {"$ref": "#/definitions/MessageAttachmentFileData"},
+        {"$ref": "#/definitions/LegacyMessageAttachmentDirectoryData"},
+        {"$ref": "#/definitions/LegacyMessageAttachmentSelectionData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubReferenceData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubCommitData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubReleaseData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubActionsJobData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubRepositoryData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubFileDiffData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubTreeComparisonData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubUrlData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubFileData"},
+        {"$ref": "#/definitions/MessageAttachmentGithubSnippetData"},
+        {"$ref": "#/definitions/MessageAttachmentBlobData"},
+        {"$ref": "#/definitions/LegacyMessageAttachmentExtensionContextData"},
+        {"$ref": "#/definitions/MessageAttachmentSessionReferenceData"}
       ]
     },
     "MessageAttachmentFileData": {
@@ -309,24 +324,24 @@
       "required": ["type"],
       "additionalProperties": true,
       "anyOf": [
-        {"$ref": "#/definitions/CurrentMessageAttachmentDirectoryData"},
-        {
-          "type": "object",
-          "not": {"required": ["taggedFilesEntry", "assetId"]},
-          "required": ["type"],
-          "properties": {
-            "type": {"type": "string", "const": "directory"},
-            "path": {"type": "string"},
-            "taggedFilesEntry": {"type": "string", "description": "Exact line rendered at send time, never combined with an asset reference."},
-            "assetId": {"type": "string"}
-          }
-        }
+        {"$ref": "#/definitions/SendAttachmentDirectoryData"},
+        {"$ref": "#/definitions/LegacyMessageAttachmentDirectoryData"}
       ],
       "properties": {
         "type": {"type": "string", "const": "directory"},
-        "__galaxyAttachment": {"$ref": "#/definitions/CurrentMessageAttachmentMetadata"},
         "path": {"type": "string"},
         "taggedFilesEntry": {"type": "string", "description": "Exact line rendered at send time, never combined with an asset reference."}
+      }
+    },
+    "LegacyMessageAttachmentDirectoryData": {
+      "type": "object",
+      "not": {"required": ["taggedFilesEntry", "assetId"]},
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "const": "directory"},
+        "path": {"type": "string"},
+        "taggedFilesEntry": {"type": "string", "description": "Exact line rendered at send time, never combined with an asset reference."},
+        "assetId": {"type": "string"}
       }
     },
     "MessageAttachmentSelectionData": {
@@ -334,23 +349,23 @@
       "required": ["type"],
       "additionalProperties": true,
       "anyOf": [
-        {"$ref": "#/definitions/CurrentMessageAttachmentSelectionData"},
-        {
-          "type": "object",
-          "required": ["type"],
-          "properties": {
-            "type": {"type": "string", "const": "selection"},
-            "path": {"type": "string"},
-            "text": {"type": "string"},
-            "startLine": {"type": "integer"},
-            "endLine": {"type": "integer"}
-          }
-        }
+        {"$ref": "#/definitions/SendAttachmentSelectionData"},
+        {"$ref": "#/definitions/LegacyMessageAttachmentSelectionData"}
       ],
       "properties": {
         "type": {"type": "string", "const": "selection"},
-        "__galaxyAttachment": {"$ref": "#/definitions/CurrentMessageAttachmentMetadata"},
         "text": {"type": "string"}
+      }
+    },
+    "LegacyMessageAttachmentSelectionData": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"type": "string", "const": "selection"},
+        "path": {"type": "string"},
+        "text": {"type": "string"},
+        "startLine": {"type": "integer"},
+        "endLine": {"type": "integer"}
       }
     },
     "MessageAttachmentGithubReferenceData": {
@@ -507,26 +522,11 @@
       "required": ["type"],
       "additionalProperties": true,
       "anyOf": [
-        {"$ref": "#/definitions/CurrentMessageAttachmentExtensionContextData"},
-        {
-          "type": "object",
-          "required": ["type"],
-          "properties": {
-            "type": {"type": "string", "const": "extension_context"},
-            "extensionId": {"type": "string"},
-            "canvasId": {"type": "string"},
-            "instanceId": {"type": "string"},
-            "title": {"type": "string"},
-            "capturedAt": {"type": "string"},
-            "omittedReason": {"type": "string"},
-            "payload": {"x-raw-json": true}
-          },
-          "x-stability": "experimental"
-        }
+        {"$ref": "#/definitions/SendAttachmentExtensionContextData"},
+        {"$ref": "#/definitions/LegacyMessageAttachmentExtensionContextData"}
       ],
       "properties": {
         "type": {"type": "string", "const": "extension_context"},
-        "__galaxyAttachment": {"$ref": "#/definitions/CurrentMessageAttachmentMetadata"},
         "extensionId": {"type": "string"},
         "canvasId": {"type": "string"},
         "instanceId": {"type": "string"},
@@ -536,46 +536,20 @@
       },
       "x-stability": "experimental"
     },
-    "CurrentMessageAttachmentMetadata": {
-      "description": "Runtime-owned attachment shape marker, not accepted from send callers or exposed in public delivery.",
+    "LegacyMessageAttachmentExtensionContextData": {
       "type": "object",
-      "required": ["attachmentShapeVersion"],
+      "required": ["type"],
       "properties": {
-        "attachmentShapeVersion": {"type": "integer", "minimum": 1, "maximum": 1}
-      }
-    },
-    "CurrentMessageAttachmentDirectoryData": {
-      "type": "object",
-      "allOf": [
-        {
-          "type": "object",
-          "required": ["__galaxyAttachment"],
-          "properties": {"__galaxyAttachment": {"$ref": "#/definitions/CurrentMessageAttachmentMetadata"}}
-        },
-        {"$ref": "#/definitions/SendAttachmentDirectoryData"}
-      ]
-    },
-    "CurrentMessageAttachmentSelectionData": {
-      "type": "object",
-      "allOf": [
-        {
-          "type": "object",
-          "required": ["__galaxyAttachment"],
-          "properties": {"__galaxyAttachment": {"$ref": "#/definitions/CurrentMessageAttachmentMetadata"}}
-        },
-        {"$ref": "#/definitions/SendAttachmentSelectionData"}
-      ]
-    },
-    "CurrentMessageAttachmentExtensionContextData": {
-      "type": "object",
-      "allOf": [
-        {
-          "type": "object",
-          "required": ["__galaxyAttachment"],
-          "properties": {"__galaxyAttachment": {"$ref": "#/definitions/CurrentMessageAttachmentMetadata"}}
-        },
-        {"$ref": "#/definitions/SendAttachmentExtensionContextData"}
-      ]
+        "type": {"type": "string", "const": "extension_context"},
+        "extensionId": {"type": "string"},
+        "canvasId": {"type": "string"},
+        "instanceId": {"type": "string"},
+        "title": {"type": "string"},
+        "capturedAt": {"type": "string"},
+        "omittedReason": {"type": "string"},
+        "payload": {"x-raw-json": true}
+      },
+      "x-stability": "experimental"
     },
     "MessageAttachmentSessionReferenceData": {
       "type": "object",

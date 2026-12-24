@@ -572,6 +572,12 @@ internal shared class GenerationProfile {
                 continue
             }
             if key == "not" && ForbiddenRequiredMembers(node) != nil { continue }
+            if (key is "if" or "then" or "else") &&
+               path.StartsWith("session-events.schema.json#/events/", StringComparison.Ordinal) &&
+               path.Split('/').Length == 3 && VersionedEventArray(node) != nil {
+                if key != "if" { Walk(value, here, false, sites, errors) }
+                continue
+            }
             if (key is "if" or "then") && path.StartsWith("session-events.schema.json#", StringComparison.Ordinal) &&
                ConditionalStringMember(node) != nil { continue }
             if IsAnnotation(key) || key == "x-raw-json" {
@@ -955,6 +961,42 @@ func ForbiddenRequiredMembers(node JsonElement) List[string]? {
 
 internal data class StringMemberCondition(Discriminator string, Tag string, Member string)
 
+internal data class EventArrayVersion(Member string, ArrayName string, VersionSchema JsonElement, LegacyArray JsonElement)
+
+func VersionedEventArray(node JsonElement) EventArrayVersion? {
+    let condition = Field(node, "if")
+    let required = Field(condition, "required")
+    if condition.ValueKind != JsonValueKind.Object || condition.GetPropertyCount() != 1 ||
+       required.ValueKind != JsonValueKind.Array || required.GetArrayLength() != 1 ||
+       required[0].ValueKind != JsonValueKind.String { return nil }
+    let member = required[0].GetString()!!
+    if !member.StartsWith("__galaxy", StringComparison.Ordinal) { return nil }
+
+    let versioned = Field(node, "then")
+    let versionedRequired = Field(versioned, "required")
+    let scopedProperties = Field(versioned, "properties")
+    let version = Field(scopedProperties, member)
+    let minimum = Field(version, "minimum")
+    let maximum = Field(version, "maximum")
+    if Text(versioned, "type") != "object" || versioned.GetPropertyCount() != 3 ||
+       versionedRequired.ValueKind != JsonValueKind.Array || !JsonElement.DeepEquals(required, versionedRequired) ||
+       scopedProperties.ValueKind != JsonValueKind.Object || scopedProperties.GetPropertyCount() != 1 ||
+       Text(version, "type") != "integer" || version.GetPropertyCount() != 3 ||
+       minimum.ValueKind != JsonValueKind.Number || !minimum.TryGetInt32(out _) ||
+       maximum.ValueKind != JsonValueKind.Number || !JsonElement.DeepEquals(minimum, maximum) { return nil }
+
+    let unversioned = Field(node, "else")
+    let legacyProperties = Field(unversioned, "properties")
+    if Text(unversioned, "type") != "object" || unversioned.GetPropertyCount() != 2 ||
+       legacyProperties.ValueKind != JsonValueKind.Object || legacyProperties.GetPropertyCount() != 1 { return nil }
+    let legacy = legacyProperties.EnumerateObject().First()
+    let array = Field(Field(node, "properties"), legacy.Name)
+    if Text(legacy.Value, "type") != "array" || legacy.Value.GetPropertyCount() != 2 ||
+       !RefArm(Field(legacy.Value, "items")) || Text(array, "type") != "array" ||
+       !RefArm(Field(array, "items")) { return nil }
+    return EventArrayVersion(member, legacy.Name, versioned, legacy.Value)
+}
+
 func ConditionalStringMember(node JsonElement) StringMemberCondition? {
     let fields = Field(node, "properties")
     if Text(node, "type") != "object" || fields.ValueKind != JsonValueKind.Object ||
@@ -992,7 +1034,7 @@ func IsOpenObjectAlternatives(node JsonElement) bool {
     let branches = Field(node, "anyOf")
     return Text(node, "type") == "object" && Field(node, "additionalProperties").ValueKind == JsonValueKind.True &&
         branches.ValueKind == JsonValueKind.Array && branches.GetArrayLength() == 2 &&
-        RefArm(branches[0]) && Text(branches[1], "type") == "object"
+        RefArm(branches[0]) && (Text(branches[1], "type") == "object" || RefArm(branches[1]))
 }
 
 func NullArm(node JsonElement) bool ->

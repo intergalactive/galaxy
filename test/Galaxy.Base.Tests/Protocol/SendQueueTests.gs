@@ -8,6 +8,7 @@ import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
+import System.IO
 import System.Linq
 import System.Text.Json
 import System.Text.Json.Nodes
@@ -169,7 +170,7 @@ public class SendQueueTests {
     @Fact
     public async func AdmissionMarksCurrentDurableShapesInEveryLane() Task {
         using let fixture = QueueFixture()
-        let fields = "\"attachments\":[{\"type\":\"directory\",\"path\":\"dir\",\"taggedFilesEntry\":\"* dir\",\"assetId\":\"opaque\"}," +
+        let fields = "\"attachments\":[{\"type\":\"directory\",\"path\":\"dir\",\"taggedFilesEntry\":\"* dir\",\"assetId\":\"opaque\",\"__galaxyAttachment\":\"caller content\"}," +
             "{\"type\":\"selection\",\"filePath\":\"a\",\"displayName\":\"A\",\"startLine\":\"opaque\"}," +
             "{\"type\":\"extension_context\",\"extensionId\":\"ext\",\"title\":\"Example\",\"capturedAt\":\"2026-12-23T12:00:00Z\"," +
             "\"galaxyAttachmentShape\":{\"text\":\"caller metadata\",\"number\":1e+2},\"omittedReason\":42}]"
@@ -177,15 +178,28 @@ public class SendQueueTests {
         let immediate = await fixture.Queue.EnqueueImmediateAsync(Single(fields + ",\"mode\":\"immediate\""), ImmediateClass.Visible)
         let batch = await fixture.Queue.EnqueueMessagesAsync(SendRequests.ReadBatch(JsonElement.Parse(
             "{\"sessionId\":\"queue\",\"messages\":[{\"prompt\":\"\",$fields}]}")))
-        for attachments in []JsonElement{single.ParamsJson.GetProperty("attachments"),
-            immediate.Options.Message.Attachments!!, immediate.Options.ParamsJson.GetProperty("attachments"),
-            Assert.Single(batch.Items).Options.Attachments!!} {
-            for item in attachments.EnumerateArray() { Assert.Equal(1, item.GetProperty("__galaxyAttachment").GetProperty("attachmentShapeVersion").GetInt32()) }
+        Assert.Equal(1, single.ParamsJson.GetProperty("__galaxyAttachmentShapes").GetInt32())
+        Assert.Equal(1, immediate.Options.ParamsJson.GetProperty("__galaxyAttachmentShapes").GetInt32())
+        let admitted = single.ParamsJson.GetProperty("attachments")
+        Assert.True(JsonElement.DeepEquals(admitted, immediate.Options.ParamsJson.GetProperty("attachments")))
+        for options in []SendMessageOptions{immediate.Options.Message, Assert.Single(batch.Items).Options} {
+            using let stream = MemoryStream()
+            using let writer = Utf8JsonWriter(stream)
+            writer.WriteStartObject()
+            writer.WriteString("content", "hi")
+            options.WriteAttachmentData(writer)
+            writer.WriteEndObject()
+            writer.Flush()
+            using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](stream.ToArray()))
+            let data = doc.RootElement
+            Assert.Equal(1, data.GetProperty("__galaxyAttachmentShapes").GetInt32())
+            let attachments = data.GetProperty("attachments")
+            Assert.True(JsonElement.DeepEquals(admitted, attachments))
             Assert.Equal("opaque", attachments[0].GetProperty("assetId").GetString())
+            Assert.Equal("caller content", attachments[0].GetProperty("__galaxyAttachment").GetString())
             Assert.Equal("opaque", attachments[1].GetProperty("startLine").GetString())
             Assert.Equal("{\"text\":\"caller metadata\",\"number\":1e+2}", attachments[2].GetProperty("galaxyAttachmentShape").GetRawText())
             Assert.Equal(42, attachments[2].GetProperty("omittedReason").GetInt32())
-            let data = JsonElement.Parse("{\"content\":\"hi\",\"attachments\":" + attachments.GetRawText() + "}")
             Assert.True(SessionEventRecordValidator.ValidatePayload("user.message", data).IsValid)
         }
     }
@@ -193,7 +207,7 @@ public class SendQueueTests {
     @Fact
     public func CallerCannotProvideReservedAttachmentMetadata() {
         let error = Assert.Throws[StructuredRequestException](() -> {
-            let _ = Single("\"attachments\":[{\"type\":\"directory\",\"path\":\"dir\",\"__galaxyAttachment\":{\"attachmentShapeVersion\":1}}]")
+            let _ = Single("\"__galaxyAttachmentShapes\":1,\"attachments\":[{\"type\":\"directory\",\"path\":\"dir\"}]")
         })
         Assert.Equal(-32602, error.Error.Code)
     }

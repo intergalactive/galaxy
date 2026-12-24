@@ -29,10 +29,12 @@ public class ConversationAttachmentTests {
         Assert.Equal(tag, attachment.Type)
         let output = JsonSerializer.SerializeToElement(attachment, context.SendAttachment)
         Assert.True(JsonElement.DeepEquals(JsonElement.Parse(json), output))
-        let version = if tag is "directory" or "selection" or "extension_context" { ",\"__galaxyAttachment\":{\"attachmentShapeVersion\":1}" } else { "" }
-        let durable = "{\"type\":\"$tag\",$members,\"galaxyAttachmentShape\":{\"opaque\":true},\"extra\":[1,null]$version}"
-        let recorded = JsonSerializer.Deserialize("{\"content\":\"prompt\",\"attachments\":[" + durable + "]}", context.UserMessageData)!!
-        let encoded = UserMessageEventBuilder("prompt").WithAttachments(recorded.Attachments).BuildRawData()
+        let version = if tag is "directory" or "selection" or "extension_context" { ",\"__galaxyAttachmentShapes\":1" } else { "" }
+        let durable = "{\"type\":\"$tag\",$members,\"galaxyAttachmentShape\":{\"opaque\":true},\"extra\":[1,null]}"
+        let raw = "{\"content\":\"prompt\",\"attachments\":[" + durable + "]$version}"
+        Assert.True(SessionEventRecordValidator.ValidatePayload("user.message", JsonElement.Parse(raw)).IsValid)
+        let recorded = JsonSerializer.Deserialize(raw, context.UserMessageData)!!
+        let encoded = JsonSerializer.SerializeToElement(recorded, context.UserMessageData)
         Assert.True(JsonElement.DeepEquals(JsonElement.Parse(durable), encoded.GetProperty("attachments")[0]))
     }
 
@@ -54,8 +56,7 @@ public class ConversationAttachmentTests {
         for fields in []string{"\"type\":\"directory\",\"path\":\"dir\"",
                               "\"type\":\"selection\",\"filePath\":\"log.txt\",\"displayName\":\"Log\"",
                               "\"type\":\"extension_context\",\"extensionId\":\"ext\",\"title\":\"Extension\",\"capturedAt\":\"2026-12-23T12:00:00Z\""} {
-            let payload = JsonElement.Parse("{\"content\":\"prompt\",\"attachments\":[{$fields," +
-                "\"__galaxyAttachment\":{\"attachmentShapeVersion\":$version}}]}")
+            let payload = JsonElement.Parse("{\"content\":\"prompt\",\"attachments\":[{$fields}],\"__galaxyAttachmentShapes\":$version}")
             Assert.Equal(valid, SessionEventRecordValidator.ValidatePayload("user.message", payload).IsValid)
             Assert.Equal(valid, SessionEventRecordValidator.ValidatePublicPayload("user.message", payload).IsValid)
         }

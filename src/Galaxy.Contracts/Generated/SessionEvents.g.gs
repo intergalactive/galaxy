@@ -524,18 +524,317 @@ public class MessageAttachmentConverter : JsonConverter[MessageAttachment] {
     }
 }
 
-public partial class PublicMessageAttachment {
-    @JsonPropertyName("__galaxyAttachment")
-    @JsonPropertyOrder(0)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop GalaxyAttachment CurrentMessageAttachmentMetadata?
+@JsonConverter(typeof(PublicMessageAttachmentConverter))
+public sealed partial class PublicMessageAttachment {
+    public let Type string
+    internal init(kind string) { Type = kind }
+    shared {
+        public func IsKnownType(tag string) bool -> tag is "blob" or "directory" or "extension_context" or "file" or "github_actions_job" or "github_commit" or "github_file" or "github_file_diff" or "github_reference" or "github_release" or "github_repository" or "github_snippet" or "github_tree_comparison" or "github_url" or "selection" or "session_reference"
+    }
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? -> switch this {
+        case item is PublicMessageAttachmentBlob: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is PublicMessageAttachmentDirectory: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is PublicMessageAttachmentExtensionContext: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is PublicMessageAttachmentFile: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is PublicMessageAttachmentGithubActionsJob: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is PublicMessageAttachmentGithubCommit: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is PublicMessageAttachmentGithubFile: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is PublicMessageAttachmentGithubFileDiff: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is PublicMessageAttachmentGithubReference: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is PublicMessageAttachmentGithubRelease: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is PublicMessageAttachmentGithubRepository: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is PublicMessageAttachmentGithubSnippet: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is PublicMessageAttachmentGithubTreeComparison: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is PublicMessageAttachmentGithubUrl: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is PublicMessageAttachmentSelection: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is PublicMessageAttachmentSessionReference: item.Data.ValidateRequiredAssigned(path, visited)
+    }
+}
 
-    @JsonExtensionData
-    public prop AdditionalProperties Dictionary[string, JsonElement]
+public class PublicMessageAttachmentBlob : PublicMessageAttachment {
+    public let Data MessageAttachmentBlobData
+    public init(data MessageAttachmentBlobData) : base("blob") { Data = data }
+}
 
-    public init() {
-        GalaxyAttachment = nil
-        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+public class PublicMessageAttachmentDirectory : PublicMessageAttachment {
+    public let Data MessageAttachmentDirectoryData
+    public init(data MessageAttachmentDirectoryData) : base("directory") { Data = data }
+}
+
+public class PublicMessageAttachmentExtensionContext : PublicMessageAttachment {
+    public let Data MessageAttachmentExtensionContextData
+    public init(data MessageAttachmentExtensionContextData) : base("extension_context") { Data = data }
+}
+
+public class PublicMessageAttachmentFile : PublicMessageAttachment {
+    public let Data MessageAttachmentFileData
+    public init(data MessageAttachmentFileData) : base("file") { Data = data }
+}
+
+public class PublicMessageAttachmentGithubActionsJob : PublicMessageAttachment {
+    public let Data MessageAttachmentGithubActionsJobData
+    public init(data MessageAttachmentGithubActionsJobData) : base("github_actions_job") { Data = data }
+}
+
+public class PublicMessageAttachmentGithubCommit : PublicMessageAttachment {
+    public let Data MessageAttachmentGithubCommitData
+    public init(data MessageAttachmentGithubCommitData) : base("github_commit") { Data = data }
+}
+
+public class PublicMessageAttachmentGithubFile : PublicMessageAttachment {
+    public let Data MessageAttachmentGithubFileData
+    public init(data MessageAttachmentGithubFileData) : base("github_file") { Data = data }
+}
+
+public class PublicMessageAttachmentGithubFileDiff : PublicMessageAttachment {
+    public let Data MessageAttachmentGithubFileDiffData
+    public init(data MessageAttachmentGithubFileDiffData) : base("github_file_diff") { Data = data }
+}
+
+public class PublicMessageAttachmentGithubReference : PublicMessageAttachment {
+    public let Data MessageAttachmentGithubReferenceData
+    public init(data MessageAttachmentGithubReferenceData) : base("github_reference") { Data = data }
+}
+
+public class PublicMessageAttachmentGithubRelease : PublicMessageAttachment {
+    public let Data MessageAttachmentGithubReleaseData
+    public init(data MessageAttachmentGithubReleaseData) : base("github_release") { Data = data }
+}
+
+public class PublicMessageAttachmentGithubRepository : PublicMessageAttachment {
+    public let Data MessageAttachmentGithubRepositoryData
+    public init(data MessageAttachmentGithubRepositoryData) : base("github_repository") { Data = data }
+}
+
+public class PublicMessageAttachmentGithubSnippet : PublicMessageAttachment {
+    public let Data MessageAttachmentGithubSnippetData
+    public init(data MessageAttachmentGithubSnippetData) : base("github_snippet") { Data = data }
+}
+
+public class PublicMessageAttachmentGithubTreeComparison : PublicMessageAttachment {
+    public let Data MessageAttachmentGithubTreeComparisonData
+    public init(data MessageAttachmentGithubTreeComparisonData) : base("github_tree_comparison") { Data = data }
+}
+
+public class PublicMessageAttachmentGithubUrl : PublicMessageAttachment {
+    public let Data MessageAttachmentGithubUrlData
+    public init(data MessageAttachmentGithubUrlData) : base("github_url") { Data = data }
+}
+
+public class PublicMessageAttachmentSelection : PublicMessageAttachment {
+    public let Data MessageAttachmentSelectionData
+    public init(data MessageAttachmentSelectionData) : base("selection") { Data = data }
+}
+
+public class PublicMessageAttachmentSessionReference : PublicMessageAttachment {
+    public let Data MessageAttachmentSessionReferenceData
+    public init(data MessageAttachmentSessionReferenceData) : base("session_reference") { Data = data }
+}
+
+public class PublicMessageAttachmentConverter : JsonConverter[PublicMessageAttachment] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) PublicMessageAttachment {
+        let raw = JsonElement.ParseValue(ref reader)
+        if raw.ValueKind != JsonValueKind.Object || !raw.TryGetProperty("type", out let kind) || kind.ValueKind != JsonValueKind.String {
+            throw JsonException("Missing type.")
+        }
+        let tag = kind.GetString()!!
+        if string.IsNullOrEmpty(tag) { throw JsonException("Missing Type discriminator.") }
+        return switch tag {
+            case "blob": PublicMessageAttachmentBlob(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentBlobData))
+            case "directory": PublicMessageAttachmentDirectory(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentDirectoryData))
+            case "extension_context": PublicMessageAttachmentExtensionContext(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentExtensionContextData))
+            case "file": if raw.TryGetProperty("taggedFilesEntry", out _) && raw.TryGetProperty("assetId", out _) { throw JsonException("Mutually exclusive members.") } else { PublicMessageAttachmentFile(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentFileData)) }
+            case "github_actions_job": PublicMessageAttachmentGithubActionsJob(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubActionsJobData))
+            case "github_commit": PublicMessageAttachmentGithubCommit(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubCommitData))
+            case "github_file": PublicMessageAttachmentGithubFile(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubFileData))
+            case "github_file_diff": PublicMessageAttachmentGithubFileDiff(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubFileDiffData))
+            case "github_reference": PublicMessageAttachmentGithubReference(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubReferenceData))
+            case "github_release": PublicMessageAttachmentGithubRelease(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubReleaseData))
+            case "github_repository": PublicMessageAttachmentGithubRepository(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubRepositoryData))
+            case "github_snippet": PublicMessageAttachmentGithubSnippet(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubSnippetData))
+            case "github_tree_comparison": PublicMessageAttachmentGithubTreeComparison(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubTreeComparisonData))
+            case "github_url": PublicMessageAttachmentGithubUrl(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubUrlData))
+            case "selection": PublicMessageAttachmentSelection(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentSelectionData))
+            case "session_reference": PublicMessageAttachmentSessionReference(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentSessionReferenceData))
+            default: throw JsonException("Unknown type discriminator.")
+        }
+    }
+    public override func Write(writer Utf8JsonWriter, value PublicMessageAttachment, options JsonSerializerOptions) {
+        switch value {
+            case item is PublicMessageAttachmentBlob { ContractWire.WriteFlatUnion(writer, "blob", item.Data, SessionEventsJsonContext.Default.MessageAttachmentBlobData, "type") }
+            case item is PublicMessageAttachmentDirectory { ContractWire.WriteFlatUnion(writer, "directory", item.Data, SessionEventsJsonContext.Default.MessageAttachmentDirectoryData, "type") }
+            case item is PublicMessageAttachmentExtensionContext { ContractWire.WriteFlatUnion(writer, "extension_context", item.Data, SessionEventsJsonContext.Default.MessageAttachmentExtensionContextData, "type") }
+            case item is PublicMessageAttachmentFile { ContractWire.WriteFlatUnion(writer, "file", item.Data, SessionEventsJsonContext.Default.MessageAttachmentFileData, "type", []string{"taggedFilesEntry", "assetId"}) }
+            case item is PublicMessageAttachmentGithubActionsJob { ContractWire.WriteFlatUnion(writer, "github_actions_job", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubActionsJobData, "type") }
+            case item is PublicMessageAttachmentGithubCommit { ContractWire.WriteFlatUnion(writer, "github_commit", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubCommitData, "type") }
+            case item is PublicMessageAttachmentGithubFile { ContractWire.WriteFlatUnion(writer, "github_file", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubFileData, "type") }
+            case item is PublicMessageAttachmentGithubFileDiff { ContractWire.WriteFlatUnion(writer, "github_file_diff", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubFileDiffData, "type") }
+            case item is PublicMessageAttachmentGithubReference { ContractWire.WriteFlatUnion(writer, "github_reference", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubReferenceData, "type") }
+            case item is PublicMessageAttachmentGithubRelease { ContractWire.WriteFlatUnion(writer, "github_release", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubReleaseData, "type") }
+            case item is PublicMessageAttachmentGithubRepository { ContractWire.WriteFlatUnion(writer, "github_repository", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubRepositoryData, "type") }
+            case item is PublicMessageAttachmentGithubSnippet { ContractWire.WriteFlatUnion(writer, "github_snippet", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubSnippetData, "type") }
+            case item is PublicMessageAttachmentGithubTreeComparison { ContractWire.WriteFlatUnion(writer, "github_tree_comparison", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubTreeComparisonData, "type") }
+            case item is PublicMessageAttachmentGithubUrl { ContractWire.WriteFlatUnion(writer, "github_url", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubUrlData, "type") }
+            case item is PublicMessageAttachmentSelection { ContractWire.WriteFlatUnion(writer, "selection", item.Data, SessionEventsJsonContext.Default.MessageAttachmentSelectionData, "type") }
+            case item is PublicMessageAttachmentSessionReference { ContractWire.WriteFlatUnion(writer, "session_reference", item.Data, SessionEventsJsonContext.Default.MessageAttachmentSessionReferenceData, "type") }
+        }
+    }
+}
+
+@JsonConverter(typeof(LegacyMessageAttachmentConverter))
+public sealed partial class LegacyMessageAttachment {
+    public let Type string
+    internal init(kind string) { Type = kind }
+    shared {
+        public func IsKnownType(tag string) bool -> tag is "blob" or "directory" or "extension_context" or "file" or "github_actions_job" or "github_commit" or "github_file" or "github_file_diff" or "github_reference" or "github_release" or "github_repository" or "github_snippet" or "github_tree_comparison" or "github_url" or "selection" or "session_reference"
+    }
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? -> switch this {
+        case item is LegacyMessageAttachmentBlob: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is LegacyMessageAttachmentDirectory: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is LegacyMessageAttachmentExtensionContext: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is LegacyMessageAttachmentFile: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is LegacyMessageAttachmentGithubActionsJob: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is LegacyMessageAttachmentGithubCommit: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is LegacyMessageAttachmentGithubFile: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is LegacyMessageAttachmentGithubFileDiff: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is LegacyMessageAttachmentGithubReference: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is LegacyMessageAttachmentGithubRelease: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is LegacyMessageAttachmentGithubRepository: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is LegacyMessageAttachmentGithubSnippet: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is LegacyMessageAttachmentGithubTreeComparison: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is LegacyMessageAttachmentGithubUrl: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is LegacyMessageAttachmentSelection: item.Data.ValidateRequiredAssigned(path, visited)
+        case item is LegacyMessageAttachmentSessionReference: item.Data.ValidateRequiredAssigned(path, visited)
+    }
+}
+
+public class LegacyMessageAttachmentBlob : LegacyMessageAttachment {
+    public let Data MessageAttachmentBlobData
+    public init(data MessageAttachmentBlobData) : base("blob") { Data = data }
+}
+
+public class LegacyMessageAttachmentDirectory : LegacyMessageAttachment {
+    public let Data LegacyMessageAttachmentDirectoryData
+    public init(data LegacyMessageAttachmentDirectoryData) : base("directory") { Data = data }
+}
+
+public class LegacyMessageAttachmentExtensionContext : LegacyMessageAttachment {
+    public let Data LegacyMessageAttachmentExtensionContextData
+    public init(data LegacyMessageAttachmentExtensionContextData) : base("extension_context") { Data = data }
+}
+
+public class LegacyMessageAttachmentFile : LegacyMessageAttachment {
+    public let Data MessageAttachmentFileData
+    public init(data MessageAttachmentFileData) : base("file") { Data = data }
+}
+
+public class LegacyMessageAttachmentGithubActionsJob : LegacyMessageAttachment {
+    public let Data MessageAttachmentGithubActionsJobData
+    public init(data MessageAttachmentGithubActionsJobData) : base("github_actions_job") { Data = data }
+}
+
+public class LegacyMessageAttachmentGithubCommit : LegacyMessageAttachment {
+    public let Data MessageAttachmentGithubCommitData
+    public init(data MessageAttachmentGithubCommitData) : base("github_commit") { Data = data }
+}
+
+public class LegacyMessageAttachmentGithubFile : LegacyMessageAttachment {
+    public let Data MessageAttachmentGithubFileData
+    public init(data MessageAttachmentGithubFileData) : base("github_file") { Data = data }
+}
+
+public class LegacyMessageAttachmentGithubFileDiff : LegacyMessageAttachment {
+    public let Data MessageAttachmentGithubFileDiffData
+    public init(data MessageAttachmentGithubFileDiffData) : base("github_file_diff") { Data = data }
+}
+
+public class LegacyMessageAttachmentGithubReference : LegacyMessageAttachment {
+    public let Data MessageAttachmentGithubReferenceData
+    public init(data MessageAttachmentGithubReferenceData) : base("github_reference") { Data = data }
+}
+
+public class LegacyMessageAttachmentGithubRelease : LegacyMessageAttachment {
+    public let Data MessageAttachmentGithubReleaseData
+    public init(data MessageAttachmentGithubReleaseData) : base("github_release") { Data = data }
+}
+
+public class LegacyMessageAttachmentGithubRepository : LegacyMessageAttachment {
+    public let Data MessageAttachmentGithubRepositoryData
+    public init(data MessageAttachmentGithubRepositoryData) : base("github_repository") { Data = data }
+}
+
+public class LegacyMessageAttachmentGithubSnippet : LegacyMessageAttachment {
+    public let Data MessageAttachmentGithubSnippetData
+    public init(data MessageAttachmentGithubSnippetData) : base("github_snippet") { Data = data }
+}
+
+public class LegacyMessageAttachmentGithubTreeComparison : LegacyMessageAttachment {
+    public let Data MessageAttachmentGithubTreeComparisonData
+    public init(data MessageAttachmentGithubTreeComparisonData) : base("github_tree_comparison") { Data = data }
+}
+
+public class LegacyMessageAttachmentGithubUrl : LegacyMessageAttachment {
+    public let Data MessageAttachmentGithubUrlData
+    public init(data MessageAttachmentGithubUrlData) : base("github_url") { Data = data }
+}
+
+public class LegacyMessageAttachmentSelection : LegacyMessageAttachment {
+    public let Data LegacyMessageAttachmentSelectionData
+    public init(data LegacyMessageAttachmentSelectionData) : base("selection") { Data = data }
+}
+
+public class LegacyMessageAttachmentSessionReference : LegacyMessageAttachment {
+    public let Data MessageAttachmentSessionReferenceData
+    public init(data MessageAttachmentSessionReferenceData) : base("session_reference") { Data = data }
+}
+
+public class LegacyMessageAttachmentConverter : JsonConverter[LegacyMessageAttachment] {
+    public override func Read(ref reader Utf8JsonReader, typeToConvert Type, options JsonSerializerOptions) LegacyMessageAttachment {
+        let raw = JsonElement.ParseValue(ref reader)
+        if raw.ValueKind != JsonValueKind.Object || !raw.TryGetProperty("type", out let kind) || kind.ValueKind != JsonValueKind.String {
+            throw JsonException("Missing type.")
+        }
+        let tag = kind.GetString()!!
+        if string.IsNullOrEmpty(tag) { throw JsonException("Missing Type discriminator.") }
+        return switch tag {
+            case "blob": LegacyMessageAttachmentBlob(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentBlobData))
+            case "directory": if raw.TryGetProperty("taggedFilesEntry", out _) && raw.TryGetProperty("assetId", out _) { throw JsonException("Mutually exclusive members.") } else { LegacyMessageAttachmentDirectory(ContractWire.Read(raw, SessionEventsJsonContext.Default.LegacyMessageAttachmentDirectoryData)) }
+            case "extension_context": LegacyMessageAttachmentExtensionContext(ContractWire.Read(raw, SessionEventsJsonContext.Default.LegacyMessageAttachmentExtensionContextData))
+            case "file": if raw.TryGetProperty("taggedFilesEntry", out _) && raw.TryGetProperty("assetId", out _) { throw JsonException("Mutually exclusive members.") } else { LegacyMessageAttachmentFile(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentFileData)) }
+            case "github_actions_job": LegacyMessageAttachmentGithubActionsJob(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubActionsJobData))
+            case "github_commit": LegacyMessageAttachmentGithubCommit(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubCommitData))
+            case "github_file": LegacyMessageAttachmentGithubFile(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubFileData))
+            case "github_file_diff": LegacyMessageAttachmentGithubFileDiff(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubFileDiffData))
+            case "github_reference": LegacyMessageAttachmentGithubReference(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubReferenceData))
+            case "github_release": LegacyMessageAttachmentGithubRelease(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubReleaseData))
+            case "github_repository": LegacyMessageAttachmentGithubRepository(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubRepositoryData))
+            case "github_snippet": LegacyMessageAttachmentGithubSnippet(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubSnippetData))
+            case "github_tree_comparison": LegacyMessageAttachmentGithubTreeComparison(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubTreeComparisonData))
+            case "github_url": LegacyMessageAttachmentGithubUrl(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentGithubUrlData))
+            case "selection": LegacyMessageAttachmentSelection(ContractWire.Read(raw, SessionEventsJsonContext.Default.LegacyMessageAttachmentSelectionData))
+            case "session_reference": LegacyMessageAttachmentSessionReference(ContractWire.Read(raw, SessionEventsJsonContext.Default.MessageAttachmentSessionReferenceData))
+            default: throw JsonException("Unknown type discriminator.")
+        }
+    }
+    public override func Write(writer Utf8JsonWriter, value LegacyMessageAttachment, options JsonSerializerOptions) {
+        switch value {
+            case item is LegacyMessageAttachmentBlob { ContractWire.WriteFlatUnion(writer, "blob", item.Data, SessionEventsJsonContext.Default.MessageAttachmentBlobData, "type") }
+            case item is LegacyMessageAttachmentDirectory { ContractWire.WriteFlatUnion(writer, "directory", item.Data, SessionEventsJsonContext.Default.LegacyMessageAttachmentDirectoryData, "type", []string{"taggedFilesEntry", "assetId"}) }
+            case item is LegacyMessageAttachmentExtensionContext { ContractWire.WriteFlatUnion(writer, "extension_context", item.Data, SessionEventsJsonContext.Default.LegacyMessageAttachmentExtensionContextData, "type") }
+            case item is LegacyMessageAttachmentFile { ContractWire.WriteFlatUnion(writer, "file", item.Data, SessionEventsJsonContext.Default.MessageAttachmentFileData, "type", []string{"taggedFilesEntry", "assetId"}) }
+            case item is LegacyMessageAttachmentGithubActionsJob { ContractWire.WriteFlatUnion(writer, "github_actions_job", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubActionsJobData, "type") }
+            case item is LegacyMessageAttachmentGithubCommit { ContractWire.WriteFlatUnion(writer, "github_commit", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubCommitData, "type") }
+            case item is LegacyMessageAttachmentGithubFile { ContractWire.WriteFlatUnion(writer, "github_file", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubFileData, "type") }
+            case item is LegacyMessageAttachmentGithubFileDiff { ContractWire.WriteFlatUnion(writer, "github_file_diff", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubFileDiffData, "type") }
+            case item is LegacyMessageAttachmentGithubReference { ContractWire.WriteFlatUnion(writer, "github_reference", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubReferenceData, "type") }
+            case item is LegacyMessageAttachmentGithubRelease { ContractWire.WriteFlatUnion(writer, "github_release", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubReleaseData, "type") }
+            case item is LegacyMessageAttachmentGithubRepository { ContractWire.WriteFlatUnion(writer, "github_repository", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubRepositoryData, "type") }
+            case item is LegacyMessageAttachmentGithubSnippet { ContractWire.WriteFlatUnion(writer, "github_snippet", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubSnippetData, "type") }
+            case item is LegacyMessageAttachmentGithubTreeComparison { ContractWire.WriteFlatUnion(writer, "github_tree_comparison", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubTreeComparisonData, "type") }
+            case item is LegacyMessageAttachmentGithubUrl { ContractWire.WriteFlatUnion(writer, "github_url", item.Data, SessionEventsJsonContext.Default.MessageAttachmentGithubUrlData, "type") }
+            case item is LegacyMessageAttachmentSelection { ContractWire.WriteFlatUnion(writer, "selection", item.Data, SessionEventsJsonContext.Default.LegacyMessageAttachmentSelectionData, "type") }
+            case item is LegacyMessageAttachmentSessionReference { ContractWire.WriteFlatUnion(writer, "session_reference", item.Data, SessionEventsJsonContext.Default.MessageAttachmentSessionReferenceData, "type") }
+        }
     }
 }
 
@@ -617,18 +916,13 @@ public partial class MessageAttachmentDirectoryData {
         }
     }
 
-    @JsonPropertyName("__galaxyAttachment")
-    @JsonPropertyOrder(1)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop GalaxyAttachment CurrentMessageAttachmentMetadata?
-
     @JsonPropertyName("path")
-    @JsonPropertyOrder(2)
+    @JsonPropertyOrder(1)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Path string?
 
     @JsonPropertyName("taggedFilesEntry")
-    @JsonPropertyOrder(3)
+    @JsonPropertyOrder(2)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop TaggedFilesEntry string?
 
@@ -638,10 +932,46 @@ public partial class MessageAttachmentDirectoryData {
     public init() {
         _v_Type = "directory"
         _hasType = true
-        GalaxyAttachment = nil
         Path = nil
         TaggedFilesEntry = nil
         AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class LegacyMessageAttachmentDirectoryData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    @JsonPropertyName("path")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Path string?
+
+    @JsonPropertyName("taggedFilesEntry")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop TaggedFilesEntry string?
+
+    @JsonPropertyName("assetId")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop AssetId string?
+
+    public init() {
+        _v_Type = "directory"
+        _hasType = true
+        Path = nil
+        TaggedFilesEntry = nil
+        AssetId = nil
     }
 }
 
@@ -658,13 +988,8 @@ public partial class MessageAttachmentSelectionData {
         }
     }
 
-    @JsonPropertyName("__galaxyAttachment")
-    @JsonPropertyOrder(1)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop GalaxyAttachment CurrentMessageAttachmentMetadata?
-
     @JsonPropertyName("text")
-    @JsonPropertyOrder(2)
+    @JsonPropertyOrder(1)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Text string?
 
@@ -674,9 +999,51 @@ public partial class MessageAttachmentSelectionData {
     public init() {
         _v_Type = "selection"
         _hasType = true
-        GalaxyAttachment = nil
         Text = nil
         AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
+public partial class LegacyMessageAttachmentSelectionData {
+    private var _v_Type string
+    internal var _hasType bool
+    @JsonPropertyName("type")
+    @JsonPropertyOrder(0)
+    public prop Type string {
+        get -> _v_Type
+        set {
+            _v_Type = value
+            _hasType = true
+        }
+    }
+
+    @JsonPropertyName("path")
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Path string?
+
+    @JsonPropertyName("text")
+    @JsonPropertyOrder(2)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Text string?
+
+    @JsonPropertyName("startLine")
+    @JsonPropertyOrder(3)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop StartLine int64?
+
+    @JsonPropertyName("endLine")
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop EndLine int64?
+
+    public init() {
+        _v_Type = "selection"
+        _hasType = true
+        Path = nil
+        Text = nil
+        StartLine = nil
+        EndLine = nil
     }
 }
 
@@ -1252,38 +1619,33 @@ public partial class MessageAttachmentExtensionContextData {
         }
     }
 
-    @JsonPropertyName("__galaxyAttachment")
-    @JsonPropertyOrder(1)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop GalaxyAttachment CurrentMessageAttachmentMetadata?
-
     @JsonPropertyName("extensionId")
-    @JsonPropertyOrder(2)
+    @JsonPropertyOrder(1)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop ExtensionId string?
 
     @JsonPropertyName("canvasId")
-    @JsonPropertyOrder(3)
+    @JsonPropertyOrder(2)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop CanvasId string?
 
     @JsonPropertyName("instanceId")
-    @JsonPropertyOrder(4)
+    @JsonPropertyOrder(3)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop InstanceId string?
 
     @JsonPropertyName("title")
-    @JsonPropertyOrder(5)
+    @JsonPropertyOrder(4)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop Title string?
 
     @JsonPropertyName("capturedAt")
-    @JsonPropertyOrder(6)
+    @JsonPropertyOrder(5)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop CapturedAt string?
 
     @JsonPropertyName("payload")
-    @JsonPropertyOrder(7)
+    @JsonPropertyOrder(6)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop Payload JsonElement
 
@@ -1293,7 +1655,6 @@ public partial class MessageAttachmentExtensionContextData {
     public init() {
         _v_Type = "extension_context"
         _hasType = true
-        GalaxyAttachment = nil
         ExtensionId = nil
         CanvasId = nil
         InstanceId = nil
@@ -1304,42 +1665,11 @@ public partial class MessageAttachmentExtensionContextData {
     }
 }
 
-public partial class CurrentMessageAttachmentMetadata {
-    private var _v_AttachmentShapeVersion int64
-    internal var _hasAttachmentShapeVersion bool
-    @JsonPropertyName("attachmentShapeVersion")
-    @JsonPropertyOrder(0)
-    public prop AttachmentShapeVersion int64 {
-        get -> _v_AttachmentShapeVersion
-        set {
-            _v_AttachmentShapeVersion = value
-            _hasAttachmentShapeVersion = true
-        }
-    }
-
-    public init() {
-        _v_AttachmentShapeVersion = default(int64)
-        _hasAttachmentShapeVersion = false
-    }
-}
-
-public partial class CurrentMessageAttachmentDirectoryData {
-    private var _v_GalaxyAttachment CurrentMessageAttachmentMetadata?
-    internal var _hasGalaxyAttachment bool
-    @JsonPropertyName("__galaxyAttachment")
-    @JsonPropertyOrder(0)
-    public prop GalaxyAttachment CurrentMessageAttachmentMetadata? {
-        get -> _v_GalaxyAttachment
-        set {
-            _v_GalaxyAttachment = value
-            _hasGalaxyAttachment = true
-        }
-    }
-
+public partial class LegacyMessageAttachmentExtensionContextData {
     private var _v_Type string
     internal var _hasType bool
     @JsonPropertyName("type")
-    @JsonPropertyOrder(1)
+    @JsonPropertyOrder(0)
     public prop Type string {
         get -> _v_Type
         set {
@@ -1348,252 +1678,51 @@ public partial class CurrentMessageAttachmentDirectoryData {
         }
     }
 
-    private var _v_Path string
-    internal var _hasPath bool
-    @JsonPropertyName("path")
-    @JsonPropertyOrder(2)
-    public prop Path string {
-        get -> _v_Path
-        set {
-            _v_Path = value
-            _hasPath = true
-        }
-    }
-
-    @JsonPropertyName("displayName")
-    @JsonPropertyOrder(3)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop DisplayName string?
-
-    @JsonPropertyName("taggedFilesEntry")
-    @JsonPropertyOrder(4)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop TaggedFilesEntry string?
-
-    @JsonExtensionData
-    public prop AdditionalProperties Dictionary[string, JsonElement]
-
-    public init() {
-        _v_GalaxyAttachment = nil
-        _hasGalaxyAttachment = false
-        _v_Type = "directory"
-        _hasType = true
-        _v_Path = ""
-        _hasPath = false
-        DisplayName = nil
-        TaggedFilesEntry = nil
-        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
-    }
-}
-
-public partial class CurrentMessageAttachmentSelectionDataSelection {
-    private var _v_Start SendAttachmentSelectionPosition?
-    internal var _hasStart bool
-    @JsonPropertyName("start")
-    @JsonPropertyOrder(0)
-    public prop Start SendAttachmentSelectionPosition? {
-        get -> _v_Start
-        set {
-            _v_Start = value
-            _hasStart = true
-        }
-    }
-
-    private var _v_End SendAttachmentSelectionPosition?
-    internal var _hasEnd bool
-    @JsonPropertyName("end")
-    @JsonPropertyOrder(1)
-    public prop End SendAttachmentSelectionPosition? {
-        get -> _v_End
-        set {
-            _v_End = value
-            _hasEnd = true
-        }
-    }
-
-    @JsonExtensionData
-    public prop AdditionalProperties Dictionary[string, JsonElement]
-
-    public init() {
-        _v_Start = nil
-        _hasStart = false
-        _v_End = nil
-        _hasEnd = false
-        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
-    }
-}
-
-public partial class CurrentMessageAttachmentSelectionData {
-    private var _v_GalaxyAttachment CurrentMessageAttachmentMetadata?
-    internal var _hasGalaxyAttachment bool
-    @JsonPropertyName("__galaxyAttachment")
-    @JsonPropertyOrder(0)
-    public prop GalaxyAttachment CurrentMessageAttachmentMetadata? {
-        get -> _v_GalaxyAttachment
-        set {
-            _v_GalaxyAttachment = value
-            _hasGalaxyAttachment = true
-        }
-    }
-
-    private var _v_Type string
-    internal var _hasType bool
-    @JsonPropertyName("type")
-    @JsonPropertyOrder(1)
-    public prop Type string {
-        get -> _v_Type
-        set {
-            _v_Type = value
-            _hasType = true
-        }
-    }
-
-    private var _v_FilePath string
-    internal var _hasFilePath bool
-    @JsonPropertyName("filePath")
-    @JsonPropertyOrder(2)
-    public prop FilePath string {
-        get -> _v_FilePath
-        set {
-            _v_FilePath = value
-            _hasFilePath = true
-        }
-    }
-
-    private var _v_DisplayName string
-    internal var _hasDisplayName bool
-    @JsonPropertyName("displayName")
-    @JsonPropertyOrder(3)
-    public prop DisplayName string {
-        get -> _v_DisplayName
-        set {
-            _v_DisplayName = value
-            _hasDisplayName = true
-        }
-    }
-
-    @JsonPropertyName("text")
-    @JsonPropertyOrder(4)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop Text string?
-
-    @JsonPropertyName("selection")
-    @JsonPropertyOrder(5)
-    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop Selection CurrentMessageAttachmentSelectionDataSelection?
-
-    @JsonExtensionData
-    public prop AdditionalProperties Dictionary[string, JsonElement]
-
-    public init() {
-        _v_GalaxyAttachment = nil
-        _hasGalaxyAttachment = false
-        _v_Type = "selection"
-        _hasType = true
-        _v_FilePath = ""
-        _hasFilePath = false
-        _v_DisplayName = ""
-        _hasDisplayName = false
-        Text = nil
-        Selection = nil
-        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
-    }
-}
-
-public partial class CurrentMessageAttachmentExtensionContextData {
-    private var _v_GalaxyAttachment CurrentMessageAttachmentMetadata?
-    internal var _hasGalaxyAttachment bool
-    @JsonPropertyName("__galaxyAttachment")
-    @JsonPropertyOrder(0)
-    public prop GalaxyAttachment CurrentMessageAttachmentMetadata? {
-        get -> _v_GalaxyAttachment
-        set {
-            _v_GalaxyAttachment = value
-            _hasGalaxyAttachment = true
-        }
-    }
-
-    private var _v_Type string
-    internal var _hasType bool
-    @JsonPropertyName("type")
-    @JsonPropertyOrder(1)
-    public prop Type string {
-        get -> _v_Type
-        set {
-            _v_Type = value
-            _hasType = true
-        }
-    }
-
-    private var _v_ExtensionId string
-    internal var _hasExtensionId bool
     @JsonPropertyName("extensionId")
-    @JsonPropertyOrder(2)
-    public prop ExtensionId string {
-        get -> _v_ExtensionId
-        set {
-            _v_ExtensionId = value
-            _hasExtensionId = true
-        }
-    }
+    @JsonPropertyOrder(1)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop ExtensionId string?
 
     @JsonPropertyName("canvasId")
-    @JsonPropertyOrder(3)
+    @JsonPropertyOrder(2)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop CanvasId string?
 
     @JsonPropertyName("instanceId")
-    @JsonPropertyOrder(4)
+    @JsonPropertyOrder(3)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
     public prop InstanceId string?
 
-    private var _v_Title string
-    internal var _hasTitle bool
     @JsonPropertyName("title")
-    @JsonPropertyOrder(5)
-    public prop Title string {
-        get -> _v_Title
-        set {
-            _v_Title = value
-            _hasTitle = true
-        }
-    }
+    @JsonPropertyOrder(4)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop Title string?
 
-    private var _v_CapturedAt string
-    internal var _hasCapturedAt bool
     @JsonPropertyName("capturedAt")
+    @JsonPropertyOrder(5)
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop CapturedAt string?
+
+    @JsonPropertyName("omittedReason")
     @JsonPropertyOrder(6)
-    public prop CapturedAt string {
-        get -> _v_CapturedAt
-        set {
-            _v_CapturedAt = value
-            _hasCapturedAt = true
-        }
-    }
+    @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
+    public prop OmittedReason string?
 
     @JsonPropertyName("payload")
     @JsonPropertyOrder(7)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)
     public prop Payload JsonElement
 
-    @JsonExtensionData
-    public prop AdditionalProperties Dictionary[string, JsonElement]
-
     public init() {
-        _v_GalaxyAttachment = nil
-        _hasGalaxyAttachment = false
         _v_Type = "extension_context"
         _hasType = true
-        _v_ExtensionId = ""
-        _hasExtensionId = false
+        ExtensionId = nil
         CanvasId = nil
         InstanceId = nil
-        _v_Title = ""
-        _hasTitle = false
-        _v_CapturedAt = ""
-        _hasCapturedAt = false
+        Title = nil
+        CapturedAt = nil
+        OmittedReason = nil
         Payload = default(JsonElement)
-        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
     }
 }
 
@@ -1954,6 +2083,43 @@ public partial class SendAttachmentDirectoryData {
     }
 }
 
+public partial class SendAttachmentSelectionDataSelection {
+    private var _v_Start SendAttachmentSelectionPosition?
+    internal var _hasStart bool
+    @JsonPropertyName("start")
+    @JsonPropertyOrder(0)
+    public prop Start SendAttachmentSelectionPosition? {
+        get -> _v_Start
+        set {
+            _v_Start = value
+            _hasStart = true
+        }
+    }
+
+    private var _v_End SendAttachmentSelectionPosition?
+    internal var _hasEnd bool
+    @JsonPropertyName("end")
+    @JsonPropertyOrder(1)
+    public prop End SendAttachmentSelectionPosition? {
+        get -> _v_End
+        set {
+            _v_End = value
+            _hasEnd = true
+        }
+    }
+
+    @JsonExtensionData
+    public prop AdditionalProperties Dictionary[string, JsonElement]
+
+    public init() {
+        _v_Start = nil
+        _hasStart = false
+        _v_End = nil
+        _hasEnd = false
+        AdditionalProperties = Dictionary[string, JsonElement](StringComparer.Ordinal)
+    }
+}
+
 public partial class SendAttachmentSelectionData {
     private var _v_Type string
     internal var _hasType bool
@@ -1999,7 +2165,7 @@ public partial class SendAttachmentSelectionData {
     @JsonPropertyName("selection")
     @JsonPropertyOrder(4)
     @JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)
-    public prop Selection CurrentMessageAttachmentSelectionDataSelection?
+    public prop Selection SendAttachmentSelectionDataSelection?
 
     @JsonExtensionData
     public prop AdditionalProperties Dictionary[string, JsonElement]
@@ -5292,11 +5458,10 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(AssistantToolRequest))
 @JsonSerializable(typeof(AssistantTurnEndData))
 @JsonSerializable(typeof(AssistantTurnStartData))
-@JsonSerializable(typeof(CurrentMessageAttachmentDirectoryData))
-@JsonSerializable(typeof(CurrentMessageAttachmentExtensionContextData))
-@JsonSerializable(typeof(CurrentMessageAttachmentMetadata))
-@JsonSerializable(typeof(CurrentMessageAttachmentSelectionData))
-@JsonSerializable(typeof(CurrentMessageAttachmentSelectionDataSelection))
+@JsonSerializable(typeof(LegacyMessageAttachment))
+@JsonSerializable(typeof(LegacyMessageAttachmentDirectoryData))
+@JsonSerializable(typeof(LegacyMessageAttachmentExtensionContextData))
+@JsonSerializable(typeof(LegacyMessageAttachmentSelectionData))
 @JsonSerializable(typeof(MessageAttachment))
 @JsonSerializable(typeof(MessageAttachmentBlobData))
 @JsonSerializable(typeof(MessageAttachmentDirectoryData))
@@ -5343,6 +5508,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(SendAttachmentGithubTreeSide))
 @JsonSerializable(typeof(SendAttachmentGithubUrlData))
 @JsonSerializable(typeof(SendAttachmentSelectionData))
+@JsonSerializable(typeof(SendAttachmentSelectionDataSelection))
 @JsonSerializable(typeof(SendAttachmentSelectionPosition))
 @JsonSerializable(typeof(SendAttachmentSessionReferenceData))
 @JsonSerializable(typeof(SessionErrorData))

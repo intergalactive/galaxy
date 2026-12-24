@@ -83,8 +83,12 @@ Shared integer types retain the exact integer binding used by event
 validation, including integral JSON numbers written as decimals or exponents.
 Equal `minimum` and `maximum` bounds on a numeric event field require that
 exact JSON number. A top-level event payload array can use `x-public-items`
-to name a separate item definition for public record validation. Its normal
-`items` definition still governs durable records and event writes.
+to name a separate item definition for public record validation. Compatibility
+checks compare the effective public items, so a change cannot narrow public
+acceptance merely by removing or replacing the override. An event may use
+`if`/`then`/`else` to check a reserved root version member against one exact
+integer and apply a legacy item schema when that member is absent. Otherwise
+its normal `items` definition governs durable validation.
 Declare the shared event envelope's `ephemeral` and the money members
 `costUsd` and `maxSessionCostUsd` inline so their generated types cannot
 be replaced by wrappers. Peer references also cannot stand in for an

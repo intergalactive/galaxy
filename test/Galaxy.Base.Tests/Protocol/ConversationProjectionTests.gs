@@ -431,18 +431,31 @@ public class ConversationProjectionTests {
         let key = RegistryKey.Issue("projection")
         let clock = ManualTimeProvider()
         using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
-        let data = "{\"content\":\"hello\",\"attachments\":[" +
-            "{\"type\":\"selection\",\"__galaxyAttachment\":{\"attachmentShapeVersion\":1},\"filePath\":\"a\",\"displayName\":\"A\",\"startLine\":\"client metadata\",\"path\":{\"opaque\":true}}," +
-            "{\"type\":\"directory\",\"__galaxyAttachment\":{\"attachmentShapeVersion\":1},\"path\":\"dir\",\"taggedFilesEntry\":\"* dir\",\"assetId\":\"client metadata\"}," +
-            "{\"type\":\"extension_context\",\"__galaxyAttachment\":{\"attachmentShapeVersion\":1},\"extensionId\":\"new\",\"title\":\"New\",\"capturedAt\":\"2026-12-23T12:00:00Z\",\"omittedReason\":\"size_exceeded\"}," +
-            "{\"type\":\"extension_context\",\"extensionId\":\"old\",\"title\":\"Old\",\"capturedAt\":\"2026-12-23T12:00:00Z\",\"omittedReason\":\"size_exceeded\"}]}"
+        let data = "{\"content\":\"hello\",\"__galaxyAttachmentShapes\":1,\"attachments\":[" +
+            "{\"type\":\"selection\",\"filePath\":\"a\",\"displayName\":\"A\",\"startLine\":\"client metadata\",\"path\":{\"opaque\":true}}," +
+            "{\"type\":\"directory\",\"path\":\"dir\",\"taggedFilesEntry\":\"* dir\",\"assetId\":\"client metadata\"}," +
+            "{\"type\":\"extension_context\",\"extensionId\":\"new\",\"title\":\"New\",\"capturedAt\":\"2026-12-23T12:00:00Z\",\"omittedReason\":\"size_exceeded\"}]}"
         let record = await Emit(core, key, "user.message", data)
         Assert.True(JsonElement.DeepEquals(JsonElement.Parse(data).GetProperty("attachments"),
             record.Snapshot().Data.GetProperty("attachments")))
         let replay = ReplayLiveLog(core)
         let text = Assert.IsType[TextContent](Assert.Single(replay.ChatMessages).Content).Value
         Assert.Contains("extensionId=\"new\" title=\"New\" capturedAt=\"2026-12-23T12:00:00Z\"><placeholder reason=\"not_serializable\"/>", text)
-        Assert.Contains("extensionId=\"old\" title=\"Old\" capturedAt=\"2026-12-23T12:00:00Z\"><placeholder reason=\"size_exceeded\"/>", text)
+    }
+
+    @Fact
+    public func LegacyDirectoryWithNestedPrivateLookingCallerKeyReplaysAndExternalizes() {
+        let wire = "{\"type\":\"user.message\",\"id\":\"00000000-0000-4000-8000-000000000001\"," +
+            "\"timestamp\":\"2026-12-22T00:00:00.000Z\",\"parentId\":null,\"data\":{\"content\":\"hello\",\"attachments\":[" +
+            "{\"type\":\"directory\",\"path\":\"legacy-dir\",\"__galaxyAttachment\":\"legacy client value\"}]}}"
+        let result = EventEnvelopeReader().ClassifyDurable(JsonElement.Parse(wire), 0)
+        Assert.Equal(RecordClassification.Keep, result.Classification)
+        let envelope = result.Envelope!!
+        let replay = ConversationReducer.Apply(ConversationProjection.Empty, envelope)
+        let text = Assert.IsType[TextContent](Assert.Single(replay.ChatMessages).Content).Value
+        Assert.Contains("* legacy-dir", text)
+        let publicData = Externalizer().History(envelope)!!.Data
+        Assert.Equal("legacy client value", publicData.GetProperty("attachments")[0].GetProperty("__galaxyAttachment").GetString())
     }
 
     @Theory

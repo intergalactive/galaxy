@@ -110,9 +110,9 @@ public class CompatTests {
     }
 
     @Theory
-    @InlineData("__galaxyAttachment", false)
-    @InlineData("galaxyAttachmentShape", true)
-    public func HistoricalAlternativeCanConstrainOnlyTheReservedAttachmentSelector(member string, blocking bool) {
+    @InlineData("__galaxyAttachment")
+    @InlineData("galaxyAttachmentShape")
+    public func HistoricalAlternativeCannotConstrainCallerFields(member string) {
         using let pair = CompatFixturePair()
         let legacy = "{\"type\":\"object\",\"required\":[\"type\"],\"properties\":{\"type\":{\"const\":\"selection\"}}}"
         let definitions = "\"Current\":" + legacy + ",\"CurrentMessageAttachmentMetadata\":{\"type\":\"object\"}"
@@ -125,7 +125,59 @@ public class CompatTests {
 
         let report = pair.Check("schema-break-ok")
         Assert.Empty(report.Errors)
+        Assert.True(report.HasBlocking)
+    }
+
+    @Theory
+    @InlineData(nil, true)
+    @InlineData("Legacy", true)
+    @InlineData("Alias", false)
+    public func PublicItemOverrideCannotLoseAcceptedValues(replacement string?, blocking bool) {
+        using let pair = CompatFixturePair()
+        let definitions = "\"Legacy\":{\"type\":\"string\",\"enum\":[\"existing\"]}," +
+            "\"Public\":{\"type\":\"string\",\"enum\":[\"existing\",\"current\"]}," +
+            "\"Alias\":{\"$$ref\":\"#/definitions/Public\"}"
+        let prefix = "{\"definitions\":{$definitions},\"events\":{\"example\":{\"type\":\"object\",\"properties\":{" +
+            "\"items\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/definitions/Legacy\"}"
+        let suffix = "}}}}}"
+        let candidate = if replacement == nil { "" } else { ",\"x-public-items\":\"#/definitions/$replacement\"" }
+        pair.Change("session-events.schema.json", prefix + ",\"x-public-items\":\"#/definitions/Public\"" + suffix,
+            prefix + candidate + suffix)
+
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
         Assert.Equal(blocking, report.HasBlocking)
+    }
+
+    @Fact
+    public func RemovingPublicItemOverrideFallsBackToTheUnversionedBranch() {
+        using let pair = CompatFixturePair()
+        let before = "{\"definitions\":{\"Legacy\":{\"type\":\"string\",\"enum\":[\"existing\"]},\"Current\":{\"type\":\"string\"}}," +
+            "\"events\":{\"example\":{\"type\":\"object\"," +
+            "\"if\":{\"required\":[\"__galaxyVersion\"]}," +
+            "\"then\":{\"type\":\"object\",\"required\":[\"__galaxyVersion\"]," +
+            "\"properties\":{\"__galaxyVersion\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1}}}," +
+            "\"else\":{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/definitions/Legacy\"}}}}," +
+            "\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$$ref\":\"#/definitions/Current\"}," +
+            "\"x-public-items\":\"#/definitions/Current\"}}}}}"
+        pair.Change("session-events.schema.json", before, before.Replace(",\"x-public-items\":\"#/definitions/Current\"", ""))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.True(report.HasBlocking)
+    }
+
+    @Fact
+    public func PublicOverrideTargetCannotConstrainPreviouslyOpaqueFields() {
+        using let pair = CompatFixturePair()
+        let before = "{\"definitions\":{\"Public\":{\"type\":\"object\",\"properties\":{}}}," +
+            "\"events\":{\"example\":{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{}," +
+            "\"x-public-items\":\"#/definitions/Public\"}}}}}"
+        pair.Change("session-events.schema.json", before, before.Replace("\"Public\":{\"type\":\"object\",\"properties\":{}}",
+            "\"Public\":{\"type\":\"object\",\"properties\":{\"metadata\":{\"type\":\"string\"}}}"))
+        let report = pair.Check("schema-break-ok")
+        Assert.Empty(report.Errors)
+        Assert.True(report.HasBlocking)
+        Assert.Contains(report.Findings, finding -> finding.Path == "/events/example/properties/items/x-public-items")
     }
 
     @Theory

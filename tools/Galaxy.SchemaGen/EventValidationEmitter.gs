@@ -308,7 +308,14 @@ internal class EventValidationEmitter {
             source.Line("            return \"Expected string at '\" + path + \".\" + $member + \"' for \" + $tag + \".\"")
             source.Line("        }")
         }
-        EmitObjectChecks(schema, required, publicItems)
+        let version = VersionedEventArray(schema)
+        if version != nil {
+            let check = QueueNode(version.VersionSchema)
+            source.Line("        if value.ValueKind == JsonValueKind.Object && value.TryGetProperty(${Quote(version.Member)}, out _) {")
+            source.Line("            if let err = $check(value, path) { return err }")
+            source.Line("        }")
+        }
+        EmitObjectChecks(schema, required, publicItems, version)
         let deliveryItems = Field(schema, "x-public-items")
         let publicItemSchema = if publicItems && deliveryItems.ValueKind == JsonValueKind.String {
             references.Resolve(schema, deliveryItems)
@@ -431,7 +438,7 @@ internal class EventValidationEmitter {
         source.Line("        }")
     }
 
-    private func EmitObjectChecks(schema JsonElement, effectiveRequired SortedSet[string], publicItems bool) {
+    private func EmitObjectChecks(schema JsonElement, effectiveRequired SortedSet[string], publicItems bool, version EventArrayVersion?) {
         let requiredArr = Field(schema, "required")
         let propsObj = Field(schema, "properties")
         let addProps = Field(schema, "additionalProperties")
@@ -474,7 +481,7 @@ internal class EventValidationEmitter {
             source.Line("                return \"Missing required field '\" + path + \".\" + ${Quote(req)} + \"'.\"")
             source.Line("            }")
             if propMap.TryGetValue(req, out let propSchema) {
-                EmitPropertyCheck(v, "path + \".\" + ${Quote(req)}", req, propSchema, "            ", publicItems)
+                EmitPropertyCheck(v, "path + \".\" + ${Quote(req)}", req, propSchema, "            ", publicItems, version)
             }
         }
 
@@ -488,7 +495,7 @@ internal class EventValidationEmitter {
             // Per 03 §10.2, explicit null for an optional field is treated as absent.
             let nonNull = if effectiveRequired.Contains(opt) { "" } else { " && $v.ValueKind != JsonValueKind.Null" }
             source.Line("            if value.TryGetProperty(${Quote(opt)}, out let $v)$nonNull {")
-            EmitPropertyCheck(v, "path + \".\" + ${Quote(opt)}", opt, propSchema, "                ", publicItems)
+            EmitPropertyCheck(v, "path + \".\" + ${Quote(opt)}", opt, propSchema, "                ", publicItems, version)
             source.Line("            }")
         }
 
@@ -512,7 +519,8 @@ internal class EventValidationEmitter {
         source.Line("        }")
     }
 
-    private func EmitPropertyCheck(valueVar string, pathExpr string, wire string, propSchema JsonElement, indent string, publicItems bool) {
+    private func EmitPropertyCheck(valueVar string, pathExpr string, wire string, propSchema JsonElement, indent string,
+                                    publicItems bool, version EventArrayVersion?) {
         if IsRawJson(propSchema) || (propSchema.ValueKind == JsonValueKind.Object && propSchema.GetPropertyCount() == 0) {
             return
         }
@@ -548,7 +556,14 @@ internal class EventValidationEmitter {
         }
         let usePublicItems = publicItems && Field(propSchema, "x-public-items").ValueKind != JsonValueKind.Undefined
         let sub = QueueNode(propSchema, representation, publicItems: usePublicItems)
-        source.Line("${indent}if let err = $sub($valueVar, $pathExpr) { return err }")
+        if !usePublicItems && version != nil && version.ArrayName == wire {
+            let legacy = QueueNode(version.LegacyArray)
+            source.Line("${indent}let error = if value.TryGetProperty(${Quote(version.Member)}, out _) { $sub($valueVar, $pathExpr) }")
+            source.Line("${indent}    else { $legacy($valueVar, $pathExpr) }")
+            source.Line("${indent}if error != nil { return error }")
+        } else {
+            source.Line("${indent}if let err = $sub($valueVar, $pathExpr) { return err }")
+        }
     }
 
     private func EmitArrayChecks(items JsonElement) {

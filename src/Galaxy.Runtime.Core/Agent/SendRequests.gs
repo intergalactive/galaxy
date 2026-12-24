@@ -23,8 +23,18 @@ internal data class SendTurnOptions(
     Traceparent string?, Tracestate string?, ClientTurnId string?, Wait bool)
 
 internal data class SendMessageOptions(Prompt string, DisplayPrompt string?, Attachments JsonElement?,
-                                       RequiredTool string?, Source string?) {
+                                       RequiredTool string?, Source string?, AttachmentShapeVersion int32? = nil) {
     internal prop DisplayText string -> DisplayPrompt ?? Prompt
+
+    internal func WriteAttachmentData(writer Utf8JsonWriter) {
+        if let attachments = Attachments {
+            writer.WritePropertyName("attachments")
+            writer.WriteRawValue(attachments.GetRawText(), skipInputValidation: true)
+        }
+        if let version = AttachmentShapeVersion {
+            writer.WriteNumber(ConversationAttachments.ShapeVersionMember, version)
+        }
+    }
 }
 
 internal data class ValidatedSend(Message SendMessageOptions, Options SendTurnOptions, ParamsJson JsonElement)
@@ -83,9 +93,6 @@ internal shared class SendRequests {
                 let kind = Text(item, "type")
                 if kind == nil || !SendAttachment.IsKnownType(kind) {
                     throw Invalid("attachments must have a supported type.")
-                }
-                if item.TryGetProperty(ConversationAttachments.MetadataMember, out _) {
-                    throw Invalid("attachments must not contain reserved Galaxy metadata.")
                 }
                 if (kind == "file" && Field(item, "lineRange").ValueKind == JsonValueKind.Null) ||
                    (kind == "selection" && Field(item, "selection").ValueKind == JsonValueKind.Null) {
@@ -153,22 +160,30 @@ internal shared class SendRequests {
     internal func AdmitAttachments(request ValidatedSend, nameOf Func[string, string?]?) ValidatedSend {
         let message = AdmitAttachments(request.Message, nameOf)
         if object.ReferenceEquals(message, request.Message) { return request }
-        let args = JsonNode.Parse(request.ParamsJson.GetRawText())!!.AsObject()
-        args["attachments"] = JsonNode.Parse(message.Attachments!!.GetRawText())
-        return ValidatedSend(message, request.Options, JsonElement.Parse(args.ToJsonString()))
+        using let buffer = MemoryStream()
+        using let writer = Utf8JsonWriter(buffer)
+        writer.WriteStartObject()
+        for field in request.ParamsJson.EnumerateObject() {
+            if field.NameEquals("attachments") || field.NameEquals(ConversationAttachments.ShapeVersionMember) { continue }
+            writer.WritePropertyName(field.Name)
+            writer.WriteRawValue(field.Value.GetRawText(), skipInputValidation: true)
+        }
+        message.WriteAttachmentData(writer)
+        writer.WriteEndObject()
+        writer.Flush()
+        using let doc = JsonDocument.Parse(ReadOnlyMemory[uint8](buffer.ToArray()))
+        return ValidatedSend(message, request.Options, doc.RootElement.Clone())
     }
 
     internal func AdmitAttachments(message SendMessageOptions, nameOf Func[string, string?]?) SendMessageOptions {
         if let attachments = message.Attachments {
             var updated JsonArray? = nil
+            var version = message.AttachmentShapeVersion
             for i in 0 ... attachments.GetArrayLength() {
                 let item = attachments[i]
                 let kind = Text(item, "type")
                 if kind is "directory" or "selection" or "extension_context" {
-                    updated ??= JsonNode.Parse(attachments.GetRawText())!!.AsArray()
-                    let metadata = JsonObject()
-                    metadata[ConversationAttachments.ShapeVersionMember] = JsonValue.Create(ConversationAttachments.CurrentShapeVersion)
-                    updated[i]!!.AsObject()[ConversationAttachments.MetadataMember] = metadata
+                    version = ConversationAttachments.CurrentShapeVersion
                 } else if kind == "session_reference" && !item.TryGetProperty("label", out _) {
                     let id = Text(item, "sessionId")!!
                     let name = nameOf?.Invoke(id)
@@ -176,9 +191,11 @@ internal shared class SendRequests {
                     updated[i]!!.AsObject()["label"] = JsonValue.Create(if string.IsNullOrEmpty(name) { id } else { name })
                 }
             }
-            if updated != nil {
-                return SendMessageOptions(message.Prompt, message.DisplayPrompt, JsonElement.Parse(updated.ToJsonString()),
-                    message.RequiredTool, message.Source)
+            if updated != nil || version != message.AttachmentShapeVersion {
+                return message with {
+                    Attachments = if updated == nil { attachments } else { JsonElement.Parse(updated.ToJsonString()) },
+                    AttachmentShapeVersion = version
+                }
             }
         }
         return message

@@ -16,8 +16,9 @@ Galaxy.Runtime.Core "Invalid params"
 # JSON source generation records the CLR member names for the model and mode wire fields.
 Galaxy.Contracts "Mode"
 Galaxy.Contracts "Model"
-# The event validator checks the protocol's lowercase plan mode.
+# The event and send validators check the protocol's lowercase plan mode.
 Galaxy.Contracts "plan"
+Galaxy.Runtime.Core "plan"
 
 # The JSON-RPC 2.0 standard -32700 message overlaps the ACP parse-error label.
 Galaxy.Base "Parse error"

@@ -97,3 +97,10 @@ baseline provenance remain governed by
 [ADR-0063](0063-pinned-startup-benchmarks.md); runner provisioning is tracked
 in [#214](https://github.com/intergalactive/galaxy/issues/214). Record the exit
 verdict and artifact links in [P02](../checkpoints/P02.md).
+
+## Amendment — 2026-12-23: Product CI nightly
+
+[ADR-0115](0115-nightly-full-matrix-and-p0-reporting.md) adds a nightly full
+product matrix on `main`. Its failures are always `P0`, deduplicate by leg and
+test or step, and close after verified recovery. This exception does not change
+the priority rule for other scheduled workflows or the required CI gate.

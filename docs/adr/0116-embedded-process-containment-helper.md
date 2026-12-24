@@ -40,7 +40,10 @@ sandbox.
   standard streams and terminate that group or job even if the probe root has
   already exited. On Unix, recheck that the root is still waitable just before
   signaling; if the wait reports that the host reaped it, fail startup without
-  signaling the numeric group. On Windows only the three probe standard streams are
+  signaling the numeric group. Signal only a group led by that child, never
+  the caller's own group or group IDs 0 and 1. Read only the probe bytes
+  already available, using the .NET Unix shim rather than calling variadic
+  `ioctl` directly. On Windows only the three probe standard streams are
   inherited. Give both the probe and embedded supervisor a minimal explicit
   environment: the installed framework root when applicable, plus `SystemRoot`
   on Windows. The child may also observe startup variables not supplied by

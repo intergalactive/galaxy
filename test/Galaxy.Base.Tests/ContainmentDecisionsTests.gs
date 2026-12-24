@@ -14,6 +14,33 @@ import Xunit
 
 public class ContainmentDecisionsTests {
     @Theory
+    @InlineData(0, 0, 20, false)
+    @InlineData(1, 1, 20, false)
+    @InlineData(42, -1, 20, false)
+    @InlineData(42, 20, 20, false)
+    @InlineData(42, 41, 20, false)
+    @InlineData(42, 42, 42, false)
+    @InlineData(42, 42, -1, false)
+    @InlineData(42, 42, 20, true)
+    public func UnixGroupSignalRequiresAnIndependentChildLedGroup(pid int32, childGroup int32, callerGroup int32,
+                                                                 expected bool) {
+        Assert.Equal(expected, UnixTree.CanSignalChildGroup(pid, childGroup, callerGroup))
+    }
+
+    @Theory
+    @InlineData(false)
+    @InlineData(true)
+    public func UnixProbeRejectsAnUnverifiedGroupAndOnlyReapsAnExitedRoot(exited bool) {
+        let root = if exited { UnixProbeRootState.Exited } else { UnixProbeRootState.Running }
+        var reaped = false
+        Assert.Equal(-1, ContainmentProbe.CleanupUnixRoot(root, () -> root, () -> false, () -> {
+            reaped = true
+            return 0
+        }))
+        Assert.Equal(exited, reaped)
+    }
+
+    @Theory
     @InlineData(true, true)
     @InlineData(false, false)
     @InlineData(false, true)

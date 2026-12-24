@@ -71,7 +71,7 @@ internal shared class ContainmentProbe {
                     // WNOWAIT does not reserve the root: the host can reap it and the
                     // group ID can be reused before this signal. Closing the window
                     // requires exclusive tree ownership (subreaper or pidfd-based; #403).
-                    let _ = UnixSpawnNative.Kill(-pid, 9)
+                    return UnixTree.SignalChildGroup(pid, 9)
                 }, () -> ReapUnixRoot(pid))
             }
             return if root == UnixProbeRootState.Exited && status == 0 { ReadReply(output) } else { nil }
@@ -113,14 +113,17 @@ internal shared class ContainmentProbe {
         if error == 4 { UnixProbeRootState.Unconfirmed } else { UnixProbeRootState.Lost }
 
     internal func CleanupUnixRoot(root UnixProbeRootState, confirm Func[UnixProbeRootState],
-                                  signal Action, reap Func[int32]) int32 {
+                                  signal Func[bool], reap Func[int32]) int32 {
         if root == UnixProbeRootState.Lost { return -1 }
         // Reconfirm without reaping: an exited root is still ours only while
         // it remains waitable. Do not use the numeric group after ownership loss.
         let current = confirm()
         if current != UnixProbeRootState.Exited &&
             (current != UnixProbeRootState.Running || root == UnixProbeRootState.Exited) { return -1 }
-        signal()
+        if !signal() {
+            if current == UnixProbeRootState.Exited { let _ = reap() }
+            return -1
+        }
         return reap()
     }
 
@@ -147,10 +150,8 @@ internal shared class ContainmentProbe {
         var count int32
         if OperatingSystem.IsWindows() {
             if PeekPipe(handle, 0, 0, 0, out count, 0) == 0 { return nil }
-        } else {
-            let result = if OperatingSystem.IsMacOS() { MacAvailable(handle, 0x4004667F, out count) }
-                         else { LinuxAvailable(handle, 0x541B, out count) }
-            if result != 0 { return nil }
+        } else if UnixBytesAvailable(handle, out count) != 0 {
+            return nil
         }
         if count <= 0 || count >= 256 { return nil }
         let bytes = [256]uint8
@@ -158,11 +159,9 @@ internal shared class ContainmentProbe {
         return Encoding.UTF8.GetString(bytes, 0, count)
     }
 
-    @DllImport("libc", EntryPoint: "ioctl", SetLastError: true)
-    private func LinuxAvailable(pipe SafePipeHandle, request nuint, out count int32) int32;
-
-    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "ioctl", SetLastError: true)
-    private func MacAvailable(pipe SafePipeHandle, request nuint, out count int32) int32;
+    // Let the PAL call variadic ioctl; Darwin arm64 passes its output pointer on the stack.
+    @DllImport("System.Native", EntryPoint: "SystemNative_GetBytesAvailable")
+    private func UnixBytesAvailable(pipe SafePipeHandle, out count int32) int32;
 
     @DllImport("kernel32.dll", EntryPoint: "PeekNamedPipe", SetLastError: true)
     private func PeekPipe(pipe SafePipeHandle, buffer nint, length uint32, read nint, out available int32, left nint) int32;

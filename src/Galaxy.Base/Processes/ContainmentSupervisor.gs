@@ -716,6 +716,7 @@ internal shared class UnixSpawnNative {
         return if OperatingSystem.IsMacOS() { MacWaitPid(pid, out status, flags) } else { LinuxWaitPid(pid, out status, flags) }
     }
     internal func Kill(pid int32, signal int32) int32 -> if OperatingSystem.IsMacOS() { MacKill(pid, signal) } else { LinuxKill(pid, signal) }
+    internal func GetProcessGroup(pid int32) int32 -> if OperatingSystem.IsMacOS() { MacGetPgid(pid) } else { LinuxGetPgid(pid) }
 
     @DllImport("libc", EntryPoint: "posix_spawnattr_init")
     private func LinuxAttrInit(attrs nint) int32;
@@ -743,6 +744,8 @@ internal shared class UnixSpawnNative {
     internal func LinuxWaitId(type int32, pid uint32, info nint, flags int32) int32;
     @DllImport("libc", EntryPoint: "kill", SetLastError: true)
     private func LinuxKill(pid int32, signal int32) int32;
+    @DllImport("libc", EntryPoint: "getpgid")
+    private func LinuxGetPgid(pid int32) int32;
     @DllImport("libc", EntryPoint: "prctl", SetLastError: true)
     internal func Prctl(operation int32, value nuint, arg3 nuint, arg4 nuint, arg5 nuint) int32;
     @DllImport("libc", EntryPoint: "poll")
@@ -776,6 +779,8 @@ internal shared class UnixSpawnNative {
     internal func MacWaitId(type int32, pid uint32, info nint, flags int32) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "kill", SetLastError: true)
     private func MacKill(pid int32, signal int32) int32;
+    @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "getpgid")
+    private func MacGetPgid(pid int32) int32;
     @DllImport("/usr/lib/libproc.dylib", EntryPoint: "proc_listchildpids", SetLastError: true)
     internal func MacListChildren(pid int32, buffer nint, size int32) int32;
     @DllImport("/usr/lib/libproc.dylib", EntryPoint: "proc_listpids", SetLastError: true)

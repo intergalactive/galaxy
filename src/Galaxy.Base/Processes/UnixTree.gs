@@ -213,7 +213,7 @@ internal class UnixTree : IDisposable {
     internal func Signal(signal int32) {
         if let tracker = mac {
             if !macRootReaped {
-                let _ = UnixSpawnNative.Kill(-RootPid, signal)
+                let _ = SignalChildGroup(RootPid, signal)
                 tracker.SignalMembers(pid -> { let _ = UnixSpawnNative.Kill(pid, signal) })
             }
             return
@@ -258,6 +258,20 @@ internal class UnixTree : IDisposable {
     }
 
     shared {
+        internal func CanSignalChildGroup(pid int32, childGroup int32, callerGroup int32) bool ->
+            pid > 1 && childGroup == pid && callerGroup > 0 && childGroup != callerGroup
+
+        internal func SignalChildGroup(pid int32, signal int32) bool {
+            if pid <= 1 { return false }
+            // Darwin getpgid can miss a zombie. The existing proc_pidinfo
+            // query includes exited roots that have not yet been reaped.
+            let childGroup = if OperatingSystem.IsMacOS() { ReadMacIdentity(pid).Identity?.Group ?? -1 }
+                             else { UnixSpawnNative.GetProcessGroup(pid) }
+            if !CanSignalChildGroup(pid, childGroup, UnixSpawnNative.GetProcessGroup(0)) { return false }
+            // A waitable root with no live group members can legitimately return ESRCH.
+            return UnixSpawnNative.Kill(-childGroup, signal) == 0 || Marshal.GetLastPInvokeError() == 3
+        }
+
         internal func ReadTrackedLinuxParent(pid int32, tracked IReadOnlyDictionary[int32, UnixMember],
                                              read Func[int32, UnixIdentity?]) UnixIdentity? {
             if tracked.TryGetValue(pid, out let member) {
@@ -345,6 +359,7 @@ internal class UnixTree : IDisposable {
                 let file = if image == nil { Marshal.ReadIntPtr(argvPtr) } else { Utf8(image.SpawnPath, allocations) }
                 image?.VerifyUnchanged()
                 Check(UnixSpawnNative.Spawn(out let pid, file, actions, attrs, argvPtr, envPtr))
+                if pid <= 1 { throw IOException("The containment child did not report a valid PID.") }
                 return pid
             } finally {
                 if actionsReady {

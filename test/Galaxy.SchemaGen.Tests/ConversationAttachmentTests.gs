@@ -23,14 +23,14 @@ public class ConversationAttachmentTests {
     @InlineData("extension_context", "\"extensionId\":\"ext\",\"title\":\"Extension\",\"capturedAt\":\"2026-12-23T12:00:00Z\",\"omittedReason\":[\"client metadata\"],\"payload\":{\"value\":true}")
     @InlineData("session_reference", "\"sessionId\":\"session\",\"label\":\"Earlier conversation\"")
     public func EveryAttachmentRoundTripsThroughGeneratedDto(tag string, members string) {
-        let json = "{\"type\":\"$tag\",$members,\"extra\":[1,null]}"
+        let json = "{\"type\":\"$tag\",$members,\"galaxyAttachmentShape\":{\"opaque\":true},\"extra\":[1,null]}"
         let context = SessionEventsJsonContext.Default
         let attachment = JsonSerializer.Deserialize(json, context.SendAttachment)!!
         Assert.Equal(tag, attachment.Type)
         let output = JsonSerializer.SerializeToElement(attachment, context.SendAttachment)
         Assert.True(JsonElement.DeepEquals(JsonElement.Parse(json), output))
-        let version = if tag is "directory" or "selection" or "extension_context" { ",\"galaxyAttachmentShape\":\"v1\"" } else { "" }
-        let durable = "{\"type\":\"$tag\",$members,\"extra\":[1,null]$version}"
+        let version = if tag is "directory" or "selection" or "extension_context" { ",\"__galaxyAttachment\":{\"attachmentShapeVersion\":1}" } else { "" }
+        let durable = "{\"type\":\"$tag\",$members,\"galaxyAttachmentShape\":{\"opaque\":true},\"extra\":[1,null]$version}"
         let recorded = JsonSerializer.Deserialize("{\"content\":\"prompt\",\"attachments\":[" + durable + "]}", context.UserMessageData)!!
         let encoded = UserMessageEventBuilder("prompt").WithAttachments(recorded.Attachments).BuildRawData()
         Assert.True(JsonElement.DeepEquals(JsonElement.Parse(durable), encoded.GetProperty("attachments")[0]))

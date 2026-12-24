@@ -84,6 +84,9 @@ internal shared class SendRequests {
                 if kind == nil || !SendAttachment.IsKnownType(kind) {
                     throw Invalid("attachments must have a supported type.")
                 }
+                if item.TryGetProperty(ConversationAttachments.MetadataMember, out _) {
+                    throw Invalid("attachments must not contain reserved Galaxy metadata.")
+                }
                 if (kind == "file" && Field(item, "lineRange").ValueKind == JsonValueKind.Null) ||
                    (kind == "selection" && Field(item, "selection").ValueKind == JsonValueKind.Null) {
                     throw Invalid("Invalid attachment fields.")
@@ -163,7 +166,9 @@ internal shared class SendRequests {
                 let kind = Text(item, "type")
                 if kind is "directory" or "selection" or "extension_context" {
                     updated ??= JsonNode.Parse(attachments.GetRawText())!!.AsArray()
-                    updated[i]!!.AsObject()[ConversationAttachments.ShapeMember] = JsonValue.Create(ConversationAttachments.CurrentShape)
+                    let metadata = JsonObject()
+                    metadata[ConversationAttachments.ShapeVersionMember] = JsonValue.Create(ConversationAttachments.CurrentShapeVersion)
+                    updated[i]!!.AsObject()[ConversationAttachments.MetadataMember] = metadata
                 } else if kind == "session_reference" && !item.TryGetProperty("label", out _) {
                     let id = Text(item, "sessionId")!!
                     let name = nameOf?.Invoke(id)

@@ -509,13 +509,21 @@
       },
       "x-stability": "experimental"
     },
+    "CurrentMessageAttachmentMetadata": {
+      "description": "Runtime-owned attachment shape marker, not accepted from send callers or exposed in public delivery.",
+      "type": "object",
+      "required": ["attachmentShapeVersion"],
+      "properties": {
+        "attachmentShapeVersion": {"type": "integer", "minimum": 1, "maximum": 1}
+      }
+    },
     "CurrentMessageAttachmentDirectoryData": {
       "type": "object",
       "allOf": [
         {
           "type": "object",
-          "required": ["galaxyAttachmentShape"],
-          "properties": {"galaxyAttachmentShape": {"type": "string", "const": "v1"}}
+          "required": ["__galaxyAttachment"],
+          "properties": {"__galaxyAttachment": {"$ref": "#/definitions/CurrentMessageAttachmentMetadata"}}
         },
         {"$ref": "#/definitions/SendAttachmentDirectoryData"}
       ]
@@ -525,8 +533,8 @@
       "allOf": [
         {
           "type": "object",
-          "required": ["galaxyAttachmentShape"],
-          "properties": {"galaxyAttachmentShape": {"type": "string", "const": "v1"}}
+          "required": ["__galaxyAttachment"],
+          "properties": {"__galaxyAttachment": {"$ref": "#/definitions/CurrentMessageAttachmentMetadata"}}
         },
         {"$ref": "#/definitions/SendAttachmentSelectionData"}
       ]
@@ -536,8 +544,8 @@
       "allOf": [
         {
           "type": "object",
-          "required": ["galaxyAttachmentShape"],
-          "properties": {"galaxyAttachmentShape": {"type": "string", "const": "v1"}}
+          "required": ["__galaxyAttachment"],
+          "properties": {"__galaxyAttachment": {"$ref": "#/definitions/CurrentMessageAttachmentMetadata"}}
         },
         {"$ref": "#/definitions/SendAttachmentExtensionContextData"}
       ]

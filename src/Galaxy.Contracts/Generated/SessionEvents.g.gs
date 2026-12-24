@@ -1271,16 +1271,35 @@ public partial class MessageAttachmentExtensionContextData {
     }
 }
 
-public partial class CurrentMessageAttachmentDirectoryData {
-    private var _v_GalaxyAttachmentShape string
-    internal var _hasGalaxyAttachmentShape bool
-    @JsonPropertyName("galaxyAttachmentShape")
+public partial class CurrentMessageAttachmentMetadata {
+    private var _v_AttachmentShapeVersion int64
+    internal var _hasAttachmentShapeVersion bool
+    @JsonPropertyName("attachmentShapeVersion")
     @JsonPropertyOrder(0)
-    public prop GalaxyAttachmentShape string {
-        get -> _v_GalaxyAttachmentShape
+    public prop AttachmentShapeVersion int64 {
+        get -> _v_AttachmentShapeVersion
         set {
-            _v_GalaxyAttachmentShape = value
-            _hasGalaxyAttachmentShape = true
+            _v_AttachmentShapeVersion = value
+            _hasAttachmentShapeVersion = true
+        }
+    }
+
+    public init() {
+        _v_AttachmentShapeVersion = default(int64)
+        _hasAttachmentShapeVersion = false
+    }
+}
+
+public partial class CurrentMessageAttachmentDirectoryData {
+    private var _v_GalaxyAttachment CurrentMessageAttachmentMetadata?
+    internal var _hasGalaxyAttachment bool
+    @JsonPropertyName("__galaxyAttachment")
+    @JsonPropertyOrder(0)
+    public prop GalaxyAttachment CurrentMessageAttachmentMetadata? {
+        get -> _v_GalaxyAttachment
+        set {
+            _v_GalaxyAttachment = value
+            _hasGalaxyAttachment = true
         }
     }
 
@@ -1322,8 +1341,8 @@ public partial class CurrentMessageAttachmentDirectoryData {
     public prop AdditionalProperties Dictionary[string, JsonElement]
 
     public init() {
-        _v_GalaxyAttachmentShape = "v1"
-        _hasGalaxyAttachmentShape = true
+        _v_GalaxyAttachment = nil
+        _hasGalaxyAttachment = false
         _v_Type = "directory"
         _hasType = true
         _v_Path = ""
@@ -1372,15 +1391,15 @@ public partial class CurrentMessageAttachmentSelectionDataSelection {
 }
 
 public partial class CurrentMessageAttachmentSelectionData {
-    private var _v_GalaxyAttachmentShape string
-    internal var _hasGalaxyAttachmentShape bool
-    @JsonPropertyName("galaxyAttachmentShape")
+    private var _v_GalaxyAttachment CurrentMessageAttachmentMetadata?
+    internal var _hasGalaxyAttachment bool
+    @JsonPropertyName("__galaxyAttachment")
     @JsonPropertyOrder(0)
-    public prop GalaxyAttachmentShape string {
-        get -> _v_GalaxyAttachmentShape
+    public prop GalaxyAttachment CurrentMessageAttachmentMetadata? {
+        get -> _v_GalaxyAttachment
         set {
-            _v_GalaxyAttachmentShape = value
-            _hasGalaxyAttachmentShape = true
+            _v_GalaxyAttachment = value
+            _hasGalaxyAttachment = true
         }
     }
 
@@ -1434,8 +1453,8 @@ public partial class CurrentMessageAttachmentSelectionData {
     public prop AdditionalProperties Dictionary[string, JsonElement]
 
     public init() {
-        _v_GalaxyAttachmentShape = "v1"
-        _hasGalaxyAttachmentShape = true
+        _v_GalaxyAttachment = nil
+        _hasGalaxyAttachment = false
         _v_Type = "selection"
         _hasType = true
         _v_FilePath = ""
@@ -1449,15 +1468,15 @@ public partial class CurrentMessageAttachmentSelectionData {
 }
 
 public partial class CurrentMessageAttachmentExtensionContextData {
-    private var _v_GalaxyAttachmentShape string
-    internal var _hasGalaxyAttachmentShape bool
-    @JsonPropertyName("galaxyAttachmentShape")
+    private var _v_GalaxyAttachment CurrentMessageAttachmentMetadata?
+    internal var _hasGalaxyAttachment bool
+    @JsonPropertyName("__galaxyAttachment")
     @JsonPropertyOrder(0)
-    public prop GalaxyAttachmentShape string {
-        get -> _v_GalaxyAttachmentShape
+    public prop GalaxyAttachment CurrentMessageAttachmentMetadata? {
+        get -> _v_GalaxyAttachment
         set {
-            _v_GalaxyAttachmentShape = value
-            _hasGalaxyAttachmentShape = true
+            _v_GalaxyAttachment = value
+            _hasGalaxyAttachment = true
         }
     }
 
@@ -1528,8 +1547,8 @@ public partial class CurrentMessageAttachmentExtensionContextData {
     public prop AdditionalProperties Dictionary[string, JsonElement]
 
     public init() {
-        _v_GalaxyAttachmentShape = "v1"
-        _hasGalaxyAttachmentShape = true
+        _v_GalaxyAttachment = nil
+        _hasGalaxyAttachment = false
         _v_Type = "extension_context"
         _hasType = true
         _v_ExtensionId = ""
@@ -5242,6 +5261,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(AssistantTurnStartData))
 @JsonSerializable(typeof(CurrentMessageAttachmentDirectoryData))
 @JsonSerializable(typeof(CurrentMessageAttachmentExtensionContextData))
+@JsonSerializable(typeof(CurrentMessageAttachmentMetadata))
 @JsonSerializable(typeof(CurrentMessageAttachmentSelectionData))
 @JsonSerializable(typeof(CurrentMessageAttachmentSelectionDataSelection))
 @JsonSerializable(typeof(MessageAttachment))

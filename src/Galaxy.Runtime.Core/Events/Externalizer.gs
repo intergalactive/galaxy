@@ -114,11 +114,11 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
         if IsScratch(tag) || (tag != SkillRef && SessionEventPersistence.IsInternal(tag)) { return nil }
         // A public envelope does not carry the durable record's persistence origin.
         let projected = SessionEventEnvelope{
-            Type: tag, Data: StripPrivateMembers(event.Data), Id: event.Id, Timestamp: event.Timestamp,
+            Type: tag, Data: StripPrivateMembers(tag, event.Data), Id: event.Id, Timestamp: event.Timestamp,
             ParentId: event.ParentId, Ephemeral: event.Ephemeral, AgentId: event.AgentId, Checkpoint: event.Checkpoint
         }
         if let resolve = resolveAssets {
-            projected.Data = StripPrivateMembers(resolve(projected.CopyForRecord(tag, projected.Data)).Clone())
+            projected.Data = StripPrivateMembers(tag, resolve(projected.CopyForRecord(tag, projected.Data)).Clone())
         } else if assets != nil {
             projected.Data = InlineAssets(projected, assets)
         }
@@ -139,14 +139,34 @@ internal class Externalizer(resolveAssets Func[SessionEventEnvelope, JsonElement
         return projected
     }
 
-    private func StripPrivateMembers(data JsonElement) JsonElement {
-        if data.ValueKind != JsonValueKind.Object || !data.EnumerateObject().Any(member -> IsPrivate(member.Name)) { return data }
+    private func StripPrivateMembers(tag string, data JsonElement) JsonElement {
+        if data.ValueKind != JsonValueKind.Object { return data }
+        let attachments = ProjectionField.Member(data, "attachments")
+        let stripAttachmentMetadata = tag == "user.message" && attachments.ValueKind == JsonValueKind.Array &&
+            attachments.EnumerateArray().Any(HasAttachmentMetadata)
+        if !stripAttachmentMetadata && !data.EnumerateObject().Any(member -> IsPrivate(member.Name)) { return data }
         return RewriteObject(writer -> {
             for member in data.EnumerateObject() {
-                if !IsPrivate(member.Name) { WriteMember(writer, member) }
+                if IsPrivate(member.Name) { continue }
+                if stripAttachmentMetadata && member.NameEquals("attachments") {
+                    writer.WriteStartArray("attachments")
+                    for attachment in attachments.EnumerateArray() {
+                        if HasAttachmentMetadata(attachment) {
+                            writer.WriteStartObject()
+                            for field in attachment.EnumerateObject() {
+                                if !field.NameEquals(ConversationAttachments.MetadataMember) { WriteMember(writer, field) }
+                            }
+                            writer.WriteEndObject()
+                        } else { WriteToken(writer, attachment) }
+                    }
+                    writer.WriteEndArray()
+                } else { WriteMember(writer, member) }
             }
         })
     }
+
+    private func HasAttachmentMetadata(attachment JsonElement) bool ->
+        ProjectionField.Member(attachment, ConversationAttachments.MetadataMember).ValueKind != JsonValueKind.Undefined
 
     private func IsPrivate(name string) bool -> name.StartsWith("__galaxy", StringComparison.Ordinal)
 

@@ -414,6 +414,7 @@ public class ConversationProjectionTests {
     @InlineData("{\"type\":\"file\",\"taggedFilesEntry\":\"* file\",\"assetId\":\"asset\"}", false)
     @InlineData("{\"type\":\"directory\",\"taggedFilesEntry\":\"* dir\",\"assetId\":\"asset\"}", false)
     @InlineData("{\"type\":\"directory\",\"path\":\"dir\",\"taggedFilesEntry\":\"* dir\",\"assetId\":\"asset\"}", false)
+    @InlineData("{\"type\":\"directory\",\"path\":\"dir\",\"taggedFilesEntry\":\"* dir\",\"assetId\":\"asset\",\"galaxyAttachmentShape\":\"v1\"}", false)
     @InlineData("{\"type\":\"selection\",\"path\":\"legacy.txt\",\"startLine\":\"not an integer\"}", false)
     @InlineData("{\"type\":\"extension_context\",\"extensionId\":\"legacy\",\"omittedReason\":42}", false)
     public func UnsupportedAttachmentsAreNotLoaded(attachment string, skip bool) {
@@ -431,9 +432,9 @@ public class ConversationProjectionTests {
         let clock = ManualTimeProvider()
         using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
         let data = "{\"content\":\"hello\",\"attachments\":[" +
-            "{\"type\":\"selection\",\"galaxyAttachmentShape\":\"v1\",\"filePath\":\"a\",\"displayName\":\"A\",\"startLine\":\"client metadata\",\"path\":{\"opaque\":true}}," +
-            "{\"type\":\"directory\",\"galaxyAttachmentShape\":\"v1\",\"path\":\"dir\",\"taggedFilesEntry\":\"* dir\",\"assetId\":\"client metadata\"}," +
-            "{\"type\":\"extension_context\",\"galaxyAttachmentShape\":\"v1\",\"extensionId\":\"new\",\"title\":\"New\",\"capturedAt\":\"2026-12-23T12:00:00Z\",\"omittedReason\":\"size_exceeded\"}," +
+            "{\"type\":\"selection\",\"__galaxyAttachment\":{\"attachmentShapeVersion\":1},\"filePath\":\"a\",\"displayName\":\"A\",\"startLine\":\"client metadata\",\"path\":{\"opaque\":true}}," +
+            "{\"type\":\"directory\",\"__galaxyAttachment\":{\"attachmentShapeVersion\":1},\"path\":\"dir\",\"taggedFilesEntry\":\"* dir\",\"assetId\":\"client metadata\"}," +
+            "{\"type\":\"extension_context\",\"__galaxyAttachment\":{\"attachmentShapeVersion\":1},\"extensionId\":\"new\",\"title\":\"New\",\"capturedAt\":\"2026-12-23T12:00:00Z\",\"omittedReason\":\"size_exceeded\"}," +
             "{\"type\":\"extension_context\",\"extensionId\":\"old\",\"title\":\"Old\",\"capturedAt\":\"2026-12-23T12:00:00Z\",\"omittedReason\":\"size_exceeded\"}]}"
         let record = await Emit(core, key, "user.message", data)
         Assert.True(JsonElement.DeepEquals(JsonElement.Parse(data).GetProperty("attachments"),
@@ -444,16 +445,21 @@ public class ConversationProjectionTests {
         Assert.Contains("extensionId=\"old\" title=\"Old\" capturedAt=\"2026-12-23T12:00:00Z\"><placeholder reason=\"size_exceeded\"/>", text)
     }
 
-    @Fact
-    public func LegacyExtensionWithLoneSurrogateTimestampCanBeLoadedAndReplayed() {
+    @Theory
+    @InlineData("\"\\ud800\"", "\"v1\"", "\uFFFD")
+    @InlineData("\"2026-12-23T12:00:00Z\"", "\"v1\"", "2026-12-23T12:00:00Z")
+    @InlineData("\"2026-12-23T12:00:00Z\"", "\"\\ud800\"", "2026-12-23T12:00:00Z")
+    public func LegacyExtensionWithCallerShapeKeyCanBeLoadedAndReplayed(timestamp string, shape string, renderedTimestamp string) {
         let wire = "{\"type\":\"user.message\",\"id\":\"00000000-0000-4000-8000-000000000001\"," +
             "\"timestamp\":\"2026-12-22T00:00:00.000Z\",\"parentId\":null,\"data\":{\"content\":\"hello\",\"attachments\":[" +
-            "{\"type\":\"extension_context\",\"extensionId\":\"ext\",\"title\":\"Legacy\",\"capturedAt\":\"\\ud800\",\"omittedReason\":\"size_exceeded\"}]}}"
+            "{\"type\":\"extension_context\",\"extensionId\":\"ext\",\"title\":\"Legacy\",\"capturedAt\":$timestamp," +
+            "\"galaxyAttachmentShape\":$shape,\"omittedReason\":\"size_exceeded\"}]}}"
         let result = EventEnvelopeReader().ClassifyDurable(JsonElement.Parse(wire), 0)
         Assert.Equal(RecordClassification.Keep, result.Classification)
+        Assert.Equal(shape, result.Envelope!!.Data.GetProperty("attachments")[0].GetProperty("galaxyAttachmentShape").GetRawText())
         let replay = ConversationReducer.Apply(ConversationProjection.Empty, result.Envelope!!)
         let text = Assert.IsType[TextContent](Assert.Single(replay.ChatMessages).Content).Value
-        Assert.Contains("extensionId=\"ext\" title=\"Legacy\" capturedAt=\"\uFFFD\"><placeholder reason=\"size_exceeded\"/>", text)
+        Assert.Contains("extensionId=\"ext\" title=\"Legacy\" capturedAt=\"$renderedTimestamp\"><placeholder reason=\"size_exceeded\"/>", text)
     }
 
     private func Apply(state ConversationProjection, tag string, raw string, agent string? = nil) ConversationProjection ->

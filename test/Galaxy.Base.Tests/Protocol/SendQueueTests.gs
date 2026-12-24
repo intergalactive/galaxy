@@ -172,7 +172,7 @@ public class SendQueueTests {
         let fields = "\"attachments\":[{\"type\":\"directory\",\"path\":\"dir\",\"taggedFilesEntry\":\"* dir\",\"assetId\":\"opaque\"}," +
             "{\"type\":\"selection\",\"filePath\":\"a\",\"displayName\":\"A\",\"startLine\":\"opaque\"}," +
             "{\"type\":\"extension_context\",\"extensionId\":\"ext\",\"title\":\"Example\",\"capturedAt\":\"2026-12-23T12:00:00Z\"," +
-            "\"galaxyAttachmentShape\":null,\"omittedReason\":42}]"
+            "\"galaxyAttachmentShape\":{\"text\":\"caller metadata\",\"number\":1e+2},\"omittedReason\":42}]"
         let single = await fixture.Queue.EnqueueMessageAsync(Single(fields))
         let immediate = await fixture.Queue.EnqueueImmediateAsync(Single(fields + ",\"mode\":\"immediate\""), ImmediateClass.Visible)
         let batch = await fixture.Queue.EnqueueMessagesAsync(SendRequests.ReadBatch(JsonElement.Parse(
@@ -180,13 +180,22 @@ public class SendQueueTests {
         for attachments in []JsonElement{single.ParamsJson.GetProperty("attachments"),
             immediate.Options.Message.Attachments!!, immediate.Options.ParamsJson.GetProperty("attachments"),
             Assert.Single(batch.Items).Options.Attachments!!} {
-            for item in attachments.EnumerateArray() { Assert.Equal("v1", item.GetProperty("galaxyAttachmentShape").GetString()) }
+            for item in attachments.EnumerateArray() { Assert.Equal(1, item.GetProperty("__galaxyAttachment").GetProperty("attachmentShapeVersion").GetInt32()) }
             Assert.Equal("opaque", attachments[0].GetProperty("assetId").GetString())
             Assert.Equal("opaque", attachments[1].GetProperty("startLine").GetString())
+            Assert.Equal("{\"text\":\"caller metadata\",\"number\":1e+2}", attachments[2].GetProperty("galaxyAttachmentShape").GetRawText())
             Assert.Equal(42, attachments[2].GetProperty("omittedReason").GetInt32())
             let data = JsonElement.Parse("{\"content\":\"hi\",\"attachments\":" + attachments.GetRawText() + "}")
             Assert.True(SessionEventRecordValidator.ValidatePayload("user.message", data).IsValid)
         }
+    }
+
+    @Fact
+    public func CallerCannotProvideReservedAttachmentMetadata() {
+        let error = Assert.Throws[StructuredRequestException](() -> {
+            let _ = Single("\"attachments\":[{\"type\":\"directory\",\"path\":\"dir\",\"__galaxyAttachment\":{\"attachmentShapeVersion\":1}}]")
+        })
+        Assert.Equal(-32602, error.Error.Code)
     }
 
     @Fact

@@ -42,6 +42,19 @@ public class ExternalizerTests {
         Assert.Equal(input.Data.GetRawText(), externalizer.Archive(input)!!.Data.GetRawText())
     }
 
+    @Fact
+    public func PublicAttachmentsLoseOnlyReservedMetadata() {
+        let extra = "{\"__galaxyAttachment\":\"caller content\",\"text\":\"\\ud800\"}"
+        let input = Envelope("user.message", "{\"content\":\"hello\",\"attachments\":[" +
+            "{\"type\":\"extension_context\",\"__galaxyAttachment\":{\"attachmentShapeVersion\":1},\"galaxyAttachmentShape\":$extra}]}")
+        for result in []SessionEventEnvelope{externalizer.Live(input)!!, externalizer.History(input)!!, externalizer.Page(input)!!} {
+            let attachment = result.Data.GetProperty("attachments")[0]
+            Assert.False(attachment.TryGetProperty("__galaxyAttachment", out _))
+            Assert.Equal(extra, attachment.GetProperty("galaxyAttachmentShape").GetRawText())
+        }
+        Assert.Equal(input.Data.GetRawText(), externalizer.Archive(input)!!.Data.GetRawText())
+    }
+
     @Theory
     @InlineData("[{\"type\":\"shell_exit\"},{\"type\":\"text\",\"text\":\"ok\"},{\"type\":\"shell_exit\"}]", "[{\"type\":\"text\",\"text\":\"ok\"}]")
     @InlineData("[{\"type\":\"shell_exit\"}]", nil)

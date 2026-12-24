@@ -20,7 +20,8 @@ but archive and in-process readers still need the original durable form.
   durable parents, and never reach public or archive readers. Named public
   model diagnostics keep their existing visibility.
 - Build public envelopes without private metadata and strip top-level
-  `__galaxy` payload fields. Do not recurse into user-supplied objects. Run
+  `__galaxy` payload fields and the reserved `__galaxyAttachment` member on each
+  `user.message` attachment. Do not recurse into user-supplied objects. Run
   optional asset resolution before expanding skill references. Only the
   expanded `skill.invoked` leaves the boundary; a missing body drops and
   reports a live event but fails a read. Only event-log pages remove

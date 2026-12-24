@@ -313,6 +313,11 @@ func Main(args[]string) int32 {
     }
 
     let effectiveRoot = repoRoot ?? Directory.GetCurrentDirectory()
+    let verdictRoot = if repoRoot == nil && runnersFile != nil && spikesDir != nil {
+        InferVerdictRoot(runnersFile, spikesDir)
+    } else {
+        effectiveRoot
+    }
     let effectiveRunners = runnersFile ?? Path.Combine(effectiveRoot, "ci", "runners.md")
     let requireSpikesDirExists = spikesDir != nil
     let effectiveSpikes = if spikesDir != nil {
@@ -334,7 +339,7 @@ func Main(args[]string) int32 {
             requireCompleteSpikeId,
             workflowFiles.ToArray(),
             osScope ?? "all",
-            effectiveRoot
+            verdictRoot
         )
     }
     let formatted = SpikeCheckRunner.FormatReport(report)
@@ -345,6 +350,17 @@ func Main(args[]string) int32 {
 
     Console.Error.WriteLine(formatted)
     return 1
+}
+
+func InferVerdictRoot(runnersFile string, spikesDir string) string? {
+    let runnersPath = Path.GetFullPath(runnersFile)
+    let ciDir = Path.GetDirectoryName(runnersPath) ?? ""
+    let root = Path.GetDirectoryName(ciDir)
+    if root == nil || Path.GetFileName(ciDir) != "ci" || Path.GetFileName(runnersPath) != "runners.md" {
+        return nil
+    }
+    let relativeSpikes = Path.GetRelativePath(root, Path.GetFullPath(spikesDir)).Replace(Path.DirectorySeparatorChar, '/')
+    return if relativeSpikes == "spikes" || relativeSpikes.StartsWith("spikes/", StringComparison.Ordinal) { root } else { nil }
 }
 
 func PrintUsage() {

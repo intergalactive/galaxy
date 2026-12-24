@@ -60,6 +60,33 @@ public class SpikeCheckTests {
     }
 
     @Fact
+    public async func ExternalWorkingDirectoryPreservesOnlySameCheckoutHistoricalVerdicts() Task {
+        using let elsewhere = TestTempDirectory("spikecheck-external-cwd")
+        let root = RepoPaths.FindRepoRoot()
+        let runners = Path.Combine(root, "ci", "runners.md")
+        let otherCi = elsewhere.ChildPath("ci")
+        let _ = Directory.CreateDirectory(otherCi)
+        let otherRunners = Path.Combine(otherCi, "runners.md")
+        File.Copy(runners, otherRunners)
+        for path in []string{runners, otherRunners} {
+            let opts = ChildProcessOptions(RepoPaths.ResolveDotnetPath())
+            opts.WorkingDirectory = elsewhere.Path
+            for arg in []string{typeof(SpikeCheckRunner).Assembly.Location,
+                "--runners-file", path, "--spikes-dir", Path.Combine(root, "spikes")} {
+                opts.Arguments.Add(arg)
+            }
+            let result = await ChildProcessRunner.RunAsync(opts)
+            if path == runners {
+                Assert.True(result.ExitCode == 0, result.StderrUtf8)
+                Assert.Contains("verdicts=11", result.StdoutUtf8)
+            } else {
+                Assert.Equal(1, result.ExitCode)
+                Assert.Contains("unknown target RID 'osx-x64'", result.StderrUtf8)
+            }
+        }
+    }
+
+    @Fact
     public func ValidVerdictWithGsharpGap_PassesValidation() {
         let runners = RunnerRecordParser.ParseMarkdown(FixtureRunnersMarkdown, "runners.md")
         Assert.True(runners.IsValid)

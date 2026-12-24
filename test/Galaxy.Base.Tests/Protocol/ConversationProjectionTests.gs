@@ -107,11 +107,20 @@ public class ConversationProjectionTests {
                 ParentId: if envelope.ParentId == start.Id { startId } else { envelope.ParentId }, HasParent: true),
                 CancellationToken.None)
         }
-        let live = Bytes(core.ReadConversation())
-        let replayed = Bytes(ConversationReducer.Replay(recorded))
-        Assert.Equal[uint8](live, replayed)
+        let live = core.ReadConversation()
+        let replayed = ConversationReducer.Replay(recorded)
+        Assert.Equal[uint8](Bytes(live), Bytes(replayed))
+        let model = ModelBytes(live)
+        Assert.Equal[uint8](model, ModelBytes(replayed))
         Assert.Equal("[{\"role\":\"user\",\"content\":\"Summarize the attached file.\\n\\n\\n\\n\\u003Ctagged_files\\u003E\\n* missing.txt (3 lines)\\n\\u003C/tagged_files\\u003E\"}," +
-            "{\"role\":\"assistant\",\"content\":\"Only three\",\"galaxyInterruptedSeparator\":\"  \\n\"}]", Encoding.UTF8.GetString(live))
+            "{\"role\":\"assistant\",\"content\":\"Only three\",\"galaxyInterruptedSeparator\":\"  \\n\"}," +
+            "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"orphan\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}]", Encoding.UTF8.GetString(Bytes(live)))
+        let orphan = JsonElement.Parse(model)[4]
+        Assert.Equal("tool", orphan.GetProperty("role").GetString())
+        Assert.Equal("orphan", orphan.GetProperty("tool_call_id").GetString())
+        let text = orphan.GetProperty("content").GetString()
+        Assert.Equal("The execution of this tool, or a previous tool was interrupted.", text)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S03_001), text)
     }
 
     @Theory
@@ -120,6 +129,10 @@ public class ConversationProjectionTests {
     @InlineData("system.message", "{\"role\":\"developer\",\"name\":\"slot\",\"content\":\"new\"}", "system")
     @InlineData("assistant.turn_start", "{\"turnId\":\"t2\"}", "turn")
     @InlineData("assistant.message", "{\"messageId\":\"m2\",\"content\":\"\",\"toolRequests\":[{\"name\":\"read\",\"toolCallId\":\"a\"},{\"name\":\"render\",\"toolCallId\":\"b\",\"type\":\"custom\",\"arguments\":\"diagram\"}]}", "assistant")
+    @InlineData("user.message", "{\"content\":\"\",\"transformedContent\":\"\",\"attachments\":[{\"type\":\"file\",\"path\":\"missing.txt\"}]}", "emptyPrompt")
+    @InlineData("session.info", "{\"infoType\":\"tip\",\"message\":\"not visible\",\"responsesReasoning\":{\"model\":\"m\",\"initialEffort\":\"low\",\"effort\":\"medium\"}}", "reasoning")
+    @InlineData("session.info", "{\"infoType\":\"tip\",\"message\":\"not visible\"}", "skip")
+    @InlineData("participant.chat", "{\"content\":\"not visible\"}", "skip")
     @InlineData("session.run_settled", "{}", "skip")
     @InlineData("session.holder_registered", "{}", "skip")
     @InlineData("attention.opened", "{}", "skip")
@@ -152,6 +165,19 @@ public class ConversationProjectionTests {
                 Assert.Equal("new", Assert.IsType[TextContent](message.Content).Value)
                 Assert.Empty(next.ChatMessages)
             }
+            case "emptyPrompt" {
+                let message = Assert.Single(next.ChatMessages)
+                Assert.Equal(MessageRole.User, message.Role)
+                Assert.Equal("\n\n<tagged_files>\n* missing.txt\n</tagged_files>", Assert.IsType[TextContent](message.Content).Value)
+                Assert.Empty(next.OriginalUserMessages)
+            }
+            case "reasoning" {
+                let message = Assert.Single(next.ChatMessages)
+                Assert.Equal(MessageRole.ResponsesReasoningBoundary, message.Role)
+                Assert.Equal(ResponsesReasoningBaseline("m", "low", "medium"), message.ResponsesReasoning)
+                let conversionInput = JsonElement.Parse(ModelBytes(next))[1]
+                Assert.Equal(message, CanonicalMessageJson.Read(conversionInput))
+            }
             case "turn" {
                 Assert.Equal("t2", next.TurnOutput!!.TurnId)
                 Assert.False(next.TurnOutput!!.HasText)
@@ -165,6 +191,151 @@ public class ConversationProjectionTests {
             }
             default { Assert.Same(initial, next) }
         }
+    }
+
+    @Theory
+    @InlineData("sandbox-guidance", "runtime", "persistent", "guidance", "user", true, true)
+    @InlineData("sandbox-guidance", "host", "persistent", "guidance", "developer", false, false)
+    @InlineData("security-review-reporting", "runtime", "persistent", "guidance", "user", true, false)
+    @InlineData("security-review-reporting", "host", "persistent", "guidance", "user", true, false)
+    @InlineData("security-review-reporting", "managedPolicy", "persistent", "guidance", "user", true, false)
+    @InlineData("mode-state", "runtime", "persistent", "guidance", "developer", false, false)
+    @InlineData("custom", "managedPolicy", "persistent", "guidance", "developer", false, false)
+    @InlineData("custom", "user", "persistent", "guidance", nil, false, false)
+    @InlineData("custom", "runtime", "turn", "guidance", nil, false, false)
+    @InlineData("custom", "runtime", "persistent", " \t", nil, false, false)
+    public func PersistentInstructionRoles(name string, authority string, lifetime string, content string,
+                                           role string?, persistentUser bool, sandbox bool) {
+        let projected = ModelConversation.InstructionRole(name, authority, lifetime, content)
+        Assert.Equal(if role == nil { nil } else { InstructionProjection(role, persistentUser, sandbox) }, projected)
+    }
+
+    @Theory
+    @InlineData(true, "result", "error", "result")
+    @InlineData(false, "result", "error", "result")
+    @InlineData(false, "", "error", "error")
+    @InlineData(false, nil, "", nil)
+    @InlineData(false, "", nil, nil)
+    public func ToolCompletionTextHonorsResultErrorAndCatalogFallback(success bool, result string?, error string?, expected string?) {
+        let text = ModelConversation.ToolResultText(success, result, error)
+        if expected != nil { Assert.Equal(expected, text) }
+        else {
+            Assert.Equal("Tool execution failed", text)
+            Assert.Equal(InterfaceStrings.Format(StringKeys.S03_004), text)
+        }
+    }
+
+    @Theory
+    @InlineData("skill-example", "skill")
+    @InlineData("memory", "memory")
+    @InlineData("agent-example", "agent")
+    @InlineData("automation-example", "automation")
+    public func ModelMessagesOmitPrivateAttribution(source string, kind string) {
+        let state = Apply(ConversationProjection.Empty, "user.message",
+            "{\"content\":\"display\",\"transformedContent\":\"prompt\",\"source\":\"$source\",\"__galaxyExtra\":true}")
+        Assert.Equal(kind, Assert.Single(state.ChatMessages).Source!!.Kind)
+        let model = JsonElement.Parse(ModelBytes(state))[0]
+        Assert.Equal("prompt", model.GetProperty("content").GetString())
+        for field in model.EnumerateObject() {
+            Assert.False(field.Name.StartsWith("__galaxy", StringComparison.Ordinal))
+        }
+    }
+
+    @Fact
+    public func ModelMessagesStripNestedPrivateMembersWithoutRewritingRetainedValues() {
+        let retained = "{ \"number\" : 1.00, \"text\" : \"\\u0041\" }"
+        let payload = "{\"__galaxyLeading\":0,\"\\u005f_galaxySecond\":true," +
+            "\"items\":[{\"keep\":$retained,\"__galaxyTrailing\":null,\"__galaxyLast\":{}}]}"
+        let expected = "{\"items\":[{\"keep\":$retained}]}"
+        let system = Apply(ConversationProjection.Empty, "system.message",
+            "{\"role\":\"system\",\"content\":\"system\",\"contentBlocks\":[{\"content\":\"system\",\"metadata\":$payload}]}")
+        let state = Apply(system, "assistant.message", "{\"content\":\"reply\",\"reasoningBlocks\":" +
+            "{\"provider\":\"anthropic-messages\",\"extra\":$payload},\"citations\":$payload," +
+            "\"serverTools\":{\"provider\":\"anthropic-messages\",\"model\":\"m\",\"items\":[$payload]}}")
+        let model = JsonElement.Parse(ModelBytes(state))
+        Assert.Equal(expected, model[0].GetProperty("content").GetProperty("blocks")[0].GetProperty("metadata").GetRawText())
+        Assert.Equal(expected, model[1].GetProperty("reasoningBlocks").GetProperty("extra").GetRawText())
+        Assert.Equal(expected, model[1].GetProperty("citations").GetRawText())
+        Assert.Equal(expected, model[1].GetProperty("serverTools").GetProperty("items")[0].GetRawText())
+        let stored = Assert.Single(state.ChatMessages)
+        Assert.Equal(payload, stored.Citations!!.GetRawText())
+        Assert.Equal(payload, stored.ReasoningBlocks!!.Raw!!.GetProperty("extra").GetRawText())
+    }
+
+    @Fact
+    public func ProgramOwnedCallsDoNotTakeNativeResultsOrGeneratePlaceholders() {
+        let state = Apply(ConversationProjection.Empty, "assistant.message", "{\"content\":\"\",\"toolRequests\":[" +
+            "{\"toolCallId\":\"same\",\"name\":\"program\",\"caller\":{\"callerId\":\"p\"}}," +
+            "{\"toolCallId\":\"same\",\"name\":\"native\"},{\"toolCallId\":\"program-only\",\"name\":\"program\",\"caller\":{\"callerId\":\"p\"}}]}")
+        let result = CanonicalMessage(MessageRole.Tool, TextContent("native result"), ToolCallId: "same")
+        let messages = ModelConversation.RepairToolPairs(state.ChatMessages.Add(result))
+        Assert.Equal(3, messages[0].ToolCalls!!.Count)
+        Assert.Same(result, Assert.Single(messages.RemoveAt(0)))
+    }
+
+    @Fact
+    public func NativeResultsMatchCallOccurrencesAndReplaceRequestOnlyPlaceholders() {
+        let state = Apply(ConversationProjection.Empty, "assistant.message", "{\"content\":\"\",\"toolRequests\":[" +
+            "{\"toolCallId\":\"a\",\"name\":\"first\"},{\"toolCallId\":\"b\",\"name\":\"second\"}," +
+            "{\"toolCallId\":\"a\",\"name\":\"third\"}]}")
+        let assistant = Assert.Single(state.ChatMessages)
+        let resultB = CanonicalMessage(MessageRole.Tool, TextContent("second result"), ToolCallId: "b")
+        let firstResultA = CanonicalMessage(MessageRole.Tool, TextContent("first result"), ToolCallId: "a")
+        let lastResultA = CanonicalMessage(MessageRole.Tool, TextContent("third result"), ToolCallId: "a")
+        let incomplete = state.ChatMessages.Add(resultB).Add(firstResultA)
+        let initialRequest = ModelConversation.RepairToolPairs(incomplete)
+        Assert.Equal(4, initialRequest.Count)
+        Assert.Same(assistant, initialRequest[0])
+        Assert.Same(firstResultA, initialRequest[1])
+        Assert.Same(resultB, initialRequest[2])
+        let placeholder = initialRequest[3]
+        Assert.Equal("a", placeholder.ToolCallId)
+        Assert.Equal(MessageDurability.RequestOnly, placeholder.Durability)
+        Assert.Equal(InterfaceStrings.Format(StringKeys.S03_001), Assert.IsType[TextContent](placeholder.Content).Value)
+
+        let history = incomplete.Add(lastResultA)
+        let completedRequest = ModelConversation.RepairToolPairs(history)
+        Assert.Equal(4, completedRequest.Count)
+        Assert.Same(assistant, completedRequest[0])
+        Assert.Same(firstResultA, completedRequest[1])
+        Assert.Same(resultB, completedRequest[2])
+        Assert.Same(lastResultA, completedRequest[3])
+        Assert.Equal[CanonicalMessage]([]CanonicalMessage{assistant, resultB, firstResultA}, incomplete)
+        Assert.Equal[CanonicalMessage]([]CanonicalMessage{assistant, resultB, firstResultA, lastResultA}, history)
+    }
+
+    @Fact
+    public async func RunRetainedMessagesSurviveTheNextRunButNotDurableReplay() Task {
+        let key = RegistryKey.Issue("projection")
+        let clock = ManualTimeProvider()
+        using let core = SessionEventCore(key, RecursiveReadWriteLock.CreateSessionLock(clock), clock, () -> true)
+        let _ = await Emit(core, key, "system.message", "{\"role\":\"system\",\"content\":\"prefix\"}")
+        let _ = await Emit(core, key, "user.message", "{\"content\":\"first\",\"source\":\"memory\"}")
+        {
+            using let writer = core.AdmitRun()!!
+            using let run = writer.BeginConversation()
+            run.AddRetained(CanonicalMessage(MessageRole.User, TextContent("hint")))
+            let _ = await Emit(core, key, "assistant.message", "{\"messageId\":\"a\",\"content\":\"answer\"}")
+            using let stream = MemoryStream()
+            using let model = Utf8JsonWriter(stream)
+            run.WriteModelMessages(model, []CanonicalMessage{CanonicalMessage(MessageRole.User, TextContent("temporary"))})
+            model.Flush()
+            let request = JsonElement.Parse(stream.ToArray())
+            Assert.Equal("prefix", request[0].GetProperty("content").GetString())
+            Assert.Equal("temporary", request[4].GetProperty("content").GetString())
+        }
+        {
+            using let writer = core.AdmitRun()!!
+            using let run = writer.BeginConversation()
+            let chat = core.ReadConversation().ChatMessages
+            Assert.Equal(3, chat.Count)
+            Assert.Equal("memory", chat[0].Source!!.Kind)
+            Assert.Equal(MessageDurability.Durable, chat[0].Durability)
+            Assert.Equal("hint", Assert.IsType[TextContent](chat[1].Content).Value)
+            Assert.Equal(MessageDurability.RunRetained, chat[1].Durability)
+            Assert.Equal("answer", Assert.IsType[TextContent](chat[2].Content).Value)
+        }
+        Assert.Equal(2, ReplayLiveLog(core).ChatMessages.Count)
     }
 
     @Fact
@@ -515,6 +686,14 @@ public class ConversationProjectionTests {
         using let stream = MemoryStream()
         using let writer = Utf8JsonWriter(stream)
         state.WriteChatMessages(writer)
+        writer.Flush()
+        return stream.ToArray()
+    }
+
+    private func ModelBytes(state ConversationProjection) []uint8 {
+        using let stream = MemoryStream()
+        using let writer = Utf8JsonWriter(stream)
+        ModelConversation.Write(writer, state)
         writer.Flush()
         return stream.ToArray()
     }

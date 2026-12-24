@@ -2,9 +2,12 @@ package Galaxy.Runtime.Core.Providers
 
 import System
 import System.Collections.Immutable
+import System.Globalization
 import System.Text.Json
 
 internal shared class ModelCatalogEntryReader {
+    private const LongContextLimit string = "max_long_context_prompt_tokens"
+
     internal func ReadList(list JsonElement, providerType string? = nil, planUsage bool = false) ImmutableArray[ModelCatalogEntry] {
         let entries = ImmutableArray.CreateBuilder[ModelCatalogEntry]()
         if list.ValueKind == JsonValueKind.Array {
@@ -41,7 +44,7 @@ internal shared class ModelCatalogEntryReader {
             else { ReadObject[ModelCatalogPrices?](Field(item, "prices"), ReadPrices) },
             if metadata.ValueKind == JsonValueKind.Object { metadata.Clone() } else { default(JsonElement) },
             Choice(item, "tier", ModelTier.Small, ModelTier.Standard, ModelTier.Frontier), providerId,
-            Ordering(item), Strings(item, "supportedContextTiers"))
+            Ordering(item), Strings(item, "supportedContextTiers"), row?.Limits.LongContextPromptTokens, providerType)
     }
 
     internal func ReadCapabilities(value JsonElement, adaptive AdaptiveThinking) ModelCatalogCapabilities? ->
@@ -49,6 +52,16 @@ internal shared class ModelCatalogEntryReader {
             StringField(item, "family"),
             ReadObject[ModelCatalogSupports?](Field(item, "supports"), field -> ReadSupports(field, adaptive)),
             ReadObject[ModelCatalogLimits?](Field(item, "limits"), ReadLimits)))
+
+    internal func ValidateConfiguredLongContextLimit(capabilities JsonElement) {
+        if capabilities.ValueKind != JsonValueKind.Object { return }
+        let limits = Field(capabilities, "limits")
+        if limits.ValueKind != JsonValueKind.Object { return }
+        try { let _ = ReadLongContextLimit(limits) }
+        catch (JsonException) {
+            throw ProviderHttpConfigurationException("capabilities.limits.$LongContextLimit must be a whole number from 0 to 4294967295.")
+        }
+    }
 
     private func ReadSupports(item JsonElement, adaptive AdaptiveThinking) ModelCatalogSupports {
         let toolCalls = BoolField(item, "tool_calls") ?? BoolField(item, "toolCalls")
@@ -67,7 +80,22 @@ internal shared class ModelCatalogEntryReader {
         ModelCatalogLimits(Count(item, "max_context_window_tokens"), Count(item, "max_prompt_tokens"),
             Count(item, "max_output_tokens"), Count(item, "served_context_window_tokens"),
             Choice(item, "servedWindowSource", "props", "ps", "show", "models"),
-            ReadObject[ModelCatalogVision?](Field(item, "vision"), ReadVision))
+            ReadObject[ModelCatalogVision?](Field(item, "vision"), ReadVision), ReadLongContextLimit(item))
+
+    private func ReadLongContextLimit(item JsonElement) int64? {
+        let value = Field(item, LongContextLimit)
+        if value.ValueKind == JsonValueKind.Undefined { return nil }
+        if value.ValueKind == JsonValueKind.Number {
+            if value.TryGetUInt32(out let integer) { return int64(integer) }
+            if let count = Count(item, LongContextLimit) {
+                // Decimal parsing can round a fractional JSON number to a whole number.
+                if JsonElement.DeepEquals(value, JsonElement.Parse(count.ToString(CultureInfo.InvariantCulture))) {
+                    return count
+                }
+            }
+        }
+        throw JsonException("Invalid $LongContextLimit.")
+    }
 
     private func ReadVision(item JsonElement) ModelCatalogVision ->
         ModelCatalogVision(Strings(item, "supported_media_types"), Count(item, "max_prompt_images"),

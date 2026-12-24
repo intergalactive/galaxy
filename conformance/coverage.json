@@ -453,9 +453,13 @@
     "xunit:Galaxy.Base.Tests.TokenBudgetTests.TextDataUrlsCountUtf16UnitsAndBinaryDataUrlsCountBytes"
   ],
   "06-4-U013": [
+    "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.ConfiguredLongContextLimitSurvivesCatalogSynthesisWithoutCreatingTierSupport",
+    "xunit:Galaxy.Base.Tests.ModelCatalogEntryTests.InvalidConfiguredLongContextLimitFailsValidation",
     "xunit:Galaxy.Base.Tests.TokenBudgetTests.AdvertisedLimitsHaveExactErrorsAndInvalidLimitsFail",
     "xunit:Galaxy.Base.Tests.TokenBudgetTests.BudgetUsesPromptLimitAndOutputReservation",
-    "xunit:Galaxy.Base.Tests.TokenBudgetTests.LongContextUsesDeclaredLimitWithoutLiftingWindowCap"
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.CopilotCatalogLimitFallsBetweenDeclaredAndStatic",
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.LongContextPrefersDeclaredThenStaticAndIgnoresNonCopilotBilling",
+    "xunit:Galaxy.Base.Tests.TokenBudgetTests.LongContextStillRespectsTierSupportAndBudgetCaps"
   ],
   "06-4-U025": [
     "xunit:Galaxy.Base.Tests.EnvironmentKnobRegistryTests.CatalogPinsOperationalKnobsAndKeepsTheExistingTestHookSeparate",

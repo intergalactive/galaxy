@@ -282,6 +282,7 @@ internal sealed class ProviderConfiguration : IDisposable {
             ValidateLimit(config.MaxContextWindowTokens, "maxContextWindowTokens")
             ValidateLimit(config.MaxOutputTokens, "maxOutputTokens")
             ValidateLimit(config.MaxConcurrentRequests, "maxConcurrentRequests")
+            ModelCatalogEntryReader.ValidateConfiguredLongContextLimit(config.ModelCapabilities)
             if let provider = config.ModelProvider {
                 if provider.Value is not ("openai" or "anthropic" or "azure_openai" or "aws_bedrock" or
                     "google" or "google_vertex" or "openrouter" or "github_copilot" or "claude_agent" or

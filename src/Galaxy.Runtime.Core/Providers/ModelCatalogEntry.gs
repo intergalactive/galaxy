@@ -12,7 +12,8 @@ internal data class ModelCatalogEntry(
     ModelPickerEnabled bool? = nil, Policy ModelCatalogProviderPolicy? = nil, Billing ModelCatalogBilling? = nil,
     Prices ModelCatalogPrices? = nil, Metadata JsonElement = default(JsonElement), Tier string? = nil,
     ModelProviderId string? = nil, ModelProviderOrdering int32? = nil,
-    SupportedContextTiers ImmutableArray[string] = default(ImmutableArray[string]))
+    SupportedContextTiers ImmutableArray[string] = default(ImmutableArray[string]),
+    StaticLongContextPromptTokens int64? = nil, SourceProviderType string? = nil)
 
 internal data class ModelCatalogCapabilities(
     Family string? = nil, Supports ModelCatalogSupports? = nil, Limits ModelCatalogLimits? = nil)
@@ -90,7 +91,8 @@ internal shared class ModelCatalogSynthesis {
             ModelCatalogVision(visionLimits?.SupportedMediaTypes ?? default(ImmutableArray[string]),
                 visionLimits?.MaxPromptImages ?? (if providerType is ProviderType.Google or ProviderType.GoogleVertex {
                     3600L
-                } else { 50L }), visionLimits?.MaxPromptImageSize))
+                } else { 50L }), visionLimits?.MaxPromptImageSize),
+            declaredLimits?.LongContextPromptTokens)
         let rowEfforts = row?.Efforts
         let fallbackEfforts = if rowEfforts != nil && rowEfforts.Kind != CatalogEffortKind.Vendor {
             rowEfforts.Levels
@@ -117,7 +119,8 @@ internal shared class ModelCatalogSynthesis {
             Tier: tier ?? (if let known = row { known.Tier }
                            else if origin.Class == ProviderOriginClass.Local { ModelTier.Small }
                            else { nil }),
-            ModelProviderId: providerId, ModelProviderOrdering: ordering)
+            ModelProviderId: providerId, ModelProviderOrdering: ordering,
+            StaticLongContextPromptTokens: staticLimits?.LongContextPromptTokens, SourceProviderType: providerType)
         return CataloguedProviderModel(nativeId, model, entry, policy.Policy.Profile, unavailableReason, subagentOnly, excluded)
     }
 

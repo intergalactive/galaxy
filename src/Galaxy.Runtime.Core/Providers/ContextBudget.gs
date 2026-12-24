@@ -6,11 +6,28 @@ import System.Globalization
 
 internal shared class ContextBudget {
     internal func ForModel(entry ModelCatalogEntry, output float64, defaultPrompt float64,
-                           contextTier string? = nil) float64 {
+                           contextTier string? = nil, applyServedWindow bool = false) float64 {
         let limits = entry.Capabilities?.Limits
-        let longContext = entry.Billing?.LongContextPromptTokens ?? limits?.LongContextPromptTokens
-        return Effective(float64(limits?.MaxPromptTokens ?? 0L), float64(limits?.MaxContextWindowTokens ?? 0L), output,
-            defaultPrompt, float64(limits?.MaxOutputTokens ?? 0L), contextTier, float64(longContext ?? 0L))
+        let tierLimit = if contextTier == ContextTier.LongContext && !entry.SupportedContextTiers.IsDefaultOrEmpty &&
+            entry.SupportedContextTiers.Contains(ContextTier.LongContext) { LongContextLimit(entry) } else { 0L }
+        let advertised = limits?.MaxContextWindowTokens ?? 0L
+        let served = limits?.ServedContextWindowTokens ?? 0L
+        let context = if applyServedWindow && served > 0L {
+            if advertised == 0L { served } else { Math.Min(advertised, served) }
+        } else { advertised }
+        return Effective(float64(limits?.MaxPromptTokens ?? 0L), float64(context), output,
+            defaultPrompt, float64(limits?.MaxOutputTokens ?? 0L), contextTier, float64(tierLimit))
+    }
+
+    private func LongContextLimit(entry ModelCatalogEntry) int64 {
+        let declared = entry.Capabilities?.Limits?.LongContextPromptTokens ?? 0L
+        if declared > 0L { return declared }
+        if entry.SourceProviderType == ProviderType.GitHubCopilot {
+            let catalog = entry.Billing?.LongContextPromptTokens ?? 0L
+            if catalog > 0L { return catalog }
+        }
+        let staticLimit = entry.StaticLongContextPromptTokens ?? 0L
+        return if staticLimit > 0L { staticLimit } else { 0L }
     }
 
     internal func Effective(prompt float64, context float64, output float64, defaultPrompt float64,

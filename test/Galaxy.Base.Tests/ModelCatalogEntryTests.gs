@@ -6,6 +6,7 @@ import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Providers
 import System
 import System.Collections.Generic
+import System.Collections.Immutable
 import System.Linq
 import System.Text.Json
 import Xunit
@@ -79,6 +80,41 @@ public class ModelCatalogEntryTests {
         let list = ModelCatalogEntryReader.ReadList(JsonElement.Parse(
             "[{\"id\":\"bad\",\"name\":\"Bad\",\"\\uD800\":null},{\"id\":\"good\",\"name\":\"Good\"}]"))
         Assert.Equal("good", Assert.Single(list).Id)
+    }
+
+    @Theory
+    @InlineData("4294967295.0", 4294967295L)
+    @InlineData("0", 0L)
+    public func ConfiguredLongContextLimitSurvivesCatalogSynthesisWithoutCreatingTierSupport(value string, expected int64) {
+        let builtIn = ModelCatalog.BuiltIn
+        let row = builtIn.Rows["chat-latest"]
+        let limits = row.Limits with { LongContextPromptTokens = 320000L }
+        let fixture = row with { Limits = limits }
+        let catalog = ModelCatalog(builtIn.Rows.SetItem(row.Id, fixture), builtIn.EffortSets, builtIn.EndpointSets,
+            builtIn.Lists, builtIn.VendorRules, ImmutableDictionary[string, string].Empty)
+        using let config = ProviderConfiguration.Validate(ProviderConfig{
+            ModelId: "chat-latest", ModelCapabilities: LongContextCapabilities(value)
+        }, RedactionFilter(TimeProvider.System), _ -> {})
+        let entry = config.CatalogModel("fixture", "chat-latest", 0, true, catalog, nil).Entry
+        Assert.Equal(expected, entry.Capabilities!!.Limits!!.LongContextPromptTokens)
+        Assert.Equal(320000L, entry.StaticLongContextPromptTokens)
+        Assert.True(entry.SupportedContextTiers.IsDefaultOrEmpty)
+    }
+
+    @Theory
+    @InlineData("-1")
+    @InlineData("4294967296")
+    @InlineData("1.5")
+    @InlineData("1.000000000000000000000000000001")
+    @InlineData("\"42\"")
+    @InlineData("null")
+    public func InvalidConfiguredLongContextLimitFailsValidation(value string) {
+        let error = Assert.Throws[ProviderHttpConfigurationException](() -> {
+            using let _ = ProviderConfiguration.Validate(ProviderConfig{
+                ModelCapabilities: LongContextCapabilities(value)
+            }, RedactionFilter(TimeProvider.System), _ -> {})
+        })
+        Assert.Contains("capabilities.limits.max_long_context_prompt_tokens", error.Message)
     }
 
     @Fact
@@ -194,4 +230,7 @@ public class ModelCatalogEntryTests {
         return CataloguedProviderModel(native, identity, ModelCatalogEntry(identity.SelectionId, native,
             ModelProviderId: provider, ModelProviderOrdering: order), "local")
     }
+
+    private func LongContextCapabilities(value string) JsonElement ->
+        JsonElement.Parse("{\"limits\":{\"max_long_context_prompt_tokens\":" + value + "}}")
 }

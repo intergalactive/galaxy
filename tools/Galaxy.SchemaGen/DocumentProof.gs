@@ -224,11 +224,14 @@ internal class DocumentProof {
     private func CompareEventChoices(before JsonElement, after JsonElement, path string) bool {
         let left = TaggedBranches(before)
         let right = TaggedBranches(after)
-        if left == nil || right == nil {
-            return false
-        }
         let beforeChoices = Field(before, "oneOf")
         let afterChoices = Field(after, "oneOf")
+        if left == nil || right == nil {
+            // Record definitions are checked separately; appending disjoint references preserves every old index.
+            return baseUses.HasDisjointEventRecords(before) && candUses.HasDisjointEventRecords(after) &&
+                beforeChoices.GetArrayLength() < afterChoices.GetArrayLength() &&
+                beforeChoices.EnumerateArray().Zip(afterChoices.EnumerateArray(), (l, r) -> Same(l, r)).All(same -> same)
+        }
         // A pointer into an array uses its authored index, not its event tag.
         if (baseUses.HasReferenceInto(beforeChoices, positionalOnly: true) ||
             candUses.HasReferenceInto(afterChoices, positionalOnly: true)) &&

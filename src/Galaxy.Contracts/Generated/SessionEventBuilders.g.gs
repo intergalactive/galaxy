@@ -448,6 +448,14 @@ public partial class ModelMetricUsage {
     }
 }
 
+public partial class PendingMessagesModifiedData {
+    internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
+        if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
+        defer visited.Remove(this)
+        return nil
+    }
+}
+
 public partial class PermissionRecoveryAttempt {
     internal func ValidateRequiredAssigned(path string, visited HashSet[Object]) string? {
         if !visited.Add(this) { return "Cyclic payload at '" + path + "'." }
@@ -2846,6 +2854,45 @@ public partial class AssistantTurnStartEventBuilder : SessionEventBuilder {
         let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.AssistantTurnStartData)
         let wireEnvelope = envelope.CopyWithPayload("assistant.turn_start", raw, "envelope")
         return AssistantTurnStartEvent(wireEnvelope, built, raw)
+    }
+
+    public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)
+}
+
+public partial class PendingMessagesModifiedEventBuilder : SessionEventBuilder {
+    private let data PendingMessagesModifiedData = PendingMessagesModifiedData()
+
+    public init() : base("pending_messages.modified", true) { }
+
+    public func BuildData() PendingMessagesModifiedData {
+        if let missing = data.ValidateRequiredAssigned("data", HashSet[Object](ReferenceEqualityComparer.Instance)) {
+            throw InvalidOperationException("Invalid payload for event '" + "pending_messages.modified" + "': " + missing)
+        }
+        let raw = JsonSerializer.SerializeToElement(data, SessionEventsJsonContext.Default.PendingMessagesModifiedData)
+        let validation = SessionEventRecordValidator.ValidatePayload("pending_messages.modified", raw)
+        if validation.Status == SessionEventPayloadStatus.Invalid {
+            throw InvalidOperationException("Invalid payload for event '" + "pending_messages.modified" + "': " + (validation.Reason ?? "schema validation failed"))
+        }
+        return ContractWire.Read(raw, SessionEventsJsonContext.Default.PendingMessagesModifiedData)
+    }
+
+    public override func BuildRawData() JsonElement {
+        let built = BuildData()
+        return JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.PendingMessagesModifiedData)
+    }
+
+    public func Build(envelope SessionEventEnvelope) PendingMessagesModifiedEvent {
+        ArgumentNullException.ThrowIfNull(envelope)
+        if envelope.Type != "pending_messages.modified" {
+            throw ArgumentException("Expected envelope type '" + "pending_messages.modified" + "', got '" + envelope.Type + "'.", "envelope")
+        }
+        if envelope.Ephemeral != true {
+            throw InvalidOperationException("Event '" + "pending_messages.modified" + "' is always ephemeral and requires ephemeral: true.")
+        }
+        let built = BuildData()
+        let raw = JsonSerializer.SerializeToElement(built, SessionEventsJsonContext.Default.PendingMessagesModifiedData)
+        let wireEnvelope = envelope.CopyWithPayload("pending_messages.modified", raw, "envelope")
+        return PendingMessagesModifiedEvent(wireEnvelope, built, raw)
     }
 
     public override func BuildEvent(envelope SessionEventEnvelope) SessionEvent -> Build(envelope)

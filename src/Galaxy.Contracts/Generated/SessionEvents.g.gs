@@ -1272,6 +1272,11 @@ public partial class MessageAttachmentSessionReferenceData {
     }
 }
 
+public partial class PendingMessagesModifiedData {
+    public init() {
+    }
+}
+
 @JsonConverter(typeof(SessionErrorTypeConverter))
 public partial class SessionErrorType {
     public const Authentication string = "authentication"
@@ -3080,6 +3085,7 @@ public sealed partial class SessionEvent {
             case item is AssistantMessageEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantMessageData)
             case item is AssistantTurnEndEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantTurnEndData)
             case item is AssistantTurnStartEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.AssistantTurnStartData)
+            case item is PendingMessagesModifiedEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.PendingMessagesModifiedData)
             case item is SessionErrorEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionErrorData)
             case item is SessionHolderRegisteredEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionHolderRegisteredData)
             case item is SessionIdleEvent: JsonSerializer.SerializeToElement(item.Data, SessionEventsJsonContext.Default.SessionIdleData)
@@ -3120,6 +3126,7 @@ public sealed partial class SessionEvent {
             case _ is AssistantMessageEvent: AssistantMessageEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantMessageData), cloned)
             case _ is AssistantTurnEndEvent: AssistantTurnEndEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantTurnEndData), cloned)
             case _ is AssistantTurnStartEvent: AssistantTurnStartEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.AssistantTurnStartData), cloned)
+            case _ is PendingMessagesModifiedEvent: PendingMessagesModifiedEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.PendingMessagesModifiedData), cloned)
             case _ is SessionErrorEvent: SessionErrorEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionErrorData), cloned)
             case _ is SessionHolderRegisteredEvent: SessionHolderRegisteredEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionHolderRegisteredData), cloned)
             case _ is SessionIdleEvent: SessionIdleEvent(nextEnvelope, ContractWire.ReadEventData(cloned, SessionEventsJsonContext.Default.SessionIdleData), cloned)
@@ -3173,6 +3180,16 @@ public class AssistantTurnStartEvent : SessionEvent {
         Data = data
     }
     internal init(envelope SessionEventEnvelope, data AssistantTurnStartData, rawData JsonElement) : base(envelope, "assistant.turn_start", rawData, true) {
+        Data = data
+    }
+}
+
+public class PendingMessagesModifiedEvent : SessionEvent {
+    public let Data PendingMessagesModifiedData
+    public init(envelope SessionEventEnvelope, data PendingMessagesModifiedData) : base(envelope, "pending_messages.modified", default(JsonElement), false) {
+        Data = data
+    }
+    internal init(envelope SessionEventEnvelope, data PendingMessagesModifiedData, rawData JsonElement) : base(envelope, "pending_messages.modified", rawData, true) {
         Data = data
     }
 }
@@ -3322,6 +3339,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
             case "assistant.message": AssistantMessageEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantMessageData), raw)
             case "assistant.turn_end": AssistantTurnEndEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantTurnEndData), raw)
             case "assistant.turn_start": AssistantTurnStartEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.AssistantTurnStartData), raw)
+            case "pending_messages.modified": PendingMessagesModifiedEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.PendingMessagesModifiedData), raw)
             case "session.error": SessionErrorEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionErrorData), raw)
             case "session.holder_registered": SessionHolderRegisteredEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionHolderRegisteredData), raw)
             case "session.idle": SessionIdleEvent(envelope, ContractWire.ReadEventData(raw, SessionEventsJsonContext.Default.SessionIdleData), raw)
@@ -3385,6 +3403,7 @@ public class SessionEventConverter : JsonConverter[SessionEvent] {
 @JsonSerializable(typeof(ModelMetric))
 @JsonSerializable(typeof(ModelMetricRequests))
 @JsonSerializable(typeof(ModelMetricUsage))
+@JsonSerializable(typeof(PendingMessagesModifiedData))
 @JsonSerializable(typeof(PermissionRecoveryAttempt))
 @JsonSerializable(typeof(PermissionRecoveryRunState))
 @JsonSerializable(typeof(ResponsesReasoning))

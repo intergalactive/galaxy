@@ -11,6 +11,11 @@ from checkpoint_p02 import RIDS
 
 DEFAULT_PR_RIDS = ("linux-x64", "linux-musl-arm64", "win-x64")
 RID_MAP = Path(__file__).with_name("rid-change-map.json")
+DOC_FILES = {"README.md", "CONTRIBUTING.md", "docs/ci-budgets.md", "schema/README.md"}
+DOC_TREES = ("docs/adr/", "docs/checkpoints/", "docs/protocol/", "docs/runtime/",
+             "docs/sdk/", "docs/verify/")
+# This document ships in the SDK package.
+DOC_BUILD_INPUTS = {"docs/sdk/connections.md"}
 OS_NAME = re.compile(r"windows|macos|linux|osx", re.IGNORECASE)
 PLATFORM_SOURCE = (
     r"TestOs\.|os-gated:|OsFact|OsTheory|OperatingSystem\.Is|RuntimeInformation\.IsOSPlatform|"
@@ -22,15 +27,14 @@ PLATFORM_SOURCE = (
 
 
 def lightweight(path):
-    if path in {
-        "ci/runners.md",
-        ".github/pull_request_template.md",
-        "test/Fixtures/Architecture/missing-r3.md",
-    }:
+    if not path.endswith(".md") or path in DOC_BUILD_INPUTS:
         return False
-    if re.fullmatch(r"license[^/]*\.md", path, re.IGNORECASE):
+    parts = path.split("/")
+    if any(part.lower() == "native" for part in parts[:-1]) or re.match(
+        r"^(?:license|notice|upstream)", parts[-1], re.IGNORECASE,
+    ):
         return False
-    return path.startswith("docs/") or path.endswith(".md")
+    return path in DOC_FILES or path.startswith(DOC_TREES)
 
 
 def publish(path):

@@ -78,5 +78,7 @@ with empty project outputs took about four minutes before runner setup.
 The separate job can repeat restore and compilation of shared references,
 but it doesn't reuse or wait on product artifacts. The project selection
 and compile-only flags are unchanged. The `gate` requires the job whenever
-the product matrix runs; docs-only PRs and release tags skip it. The
-separate toolchain workflows and their triggers are unchanged.
+the product matrix runs; docs-only PRs and release tags skip it. Only
+Markdown in known documentation paths can qualify for that skip; package
+inputs, native inputs, and notices are not exempt. The separate toolchain
+workflows and their triggers are unchanged.

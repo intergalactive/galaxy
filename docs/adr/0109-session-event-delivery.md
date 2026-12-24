@@ -72,11 +72,12 @@ deduplication, gap recovery and resync remain separate work.
 [#380](https://github.com/intergalactive/galaxy/issues/380) applies the
 same 4,096-entry and 64 MiB budgets before selection rather than giving
 recorded publications a separate allowance. Every publication reserves
-one entry and the raw UTF-8 bytes of its recorded JSON data, type, and
-agent ID, even if it is later filtered out. Recheck eligibility under the
-routing lock after encoding. Replace the byte charge with the encoded body
-size just before the first eligible recipient's hand-off attempt. If no
-recipient remains eligible, release the raw reservation. Count each pending
+one entry and the raw UTF-8 bytes of its recorded JSON data, type, agent ID,
+and private `user.message` control values, even if it is later filtered out.
+Compute the byte charge before taking the routing lock. Recheck eligibility
+under the routing lock after encoding. Replace the byte charge with the
+encoded body size just before the first eligible recipient's hand-off attempt.
+If no recipient remains eligible, release the raw reservation. Count each pending
 hand-off, and keep at least one entry and one body charge until fan-out
 finishes. Both pools share one budget during the transition: if
 externalization grows the body beyond the remaining allowance, fail before

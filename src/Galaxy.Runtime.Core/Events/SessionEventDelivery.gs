@@ -58,9 +58,8 @@ internal class SessionEventDelivery(session SessionScope) {
     internal var MaxPendingBytes int64 = EventCoreLimits.PendingDeliveryBytes
 
     // Admission, attachment changes, and hand-off share the engine's routing gate.
-    internal func OfferLocked(record RecordedSessionEvent, start int64) {
+    internal func OfferLocked(record RecordedSessionEvent, start int64, bytes int64) {
         if stopped || sealedDelivery { return }
-        let bytes = record.DeliveryPayloadBytes
         if backlogEntries >= MaxPendingEntries || bytes > MaxPendingBytes - backlogBytes { PruneCollectedLocked() }
         if backlogEntries >= MaxPendingEntries || bytes > MaxPendingBytes - backlogBytes {
             FenceFailureLocked()

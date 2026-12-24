@@ -398,7 +398,8 @@ public class SessionEventDeliveryTests {
         using let stalled = engine.OpenConnection()
         await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
         let data = "{\"text\":\"" + String('x', 1_050) + "\"}"
-        if countBytes { session.EventDelivery.MaxPendingBytes = 2_500 }
+        // Two publications fit even when one has the full wire envelope; three raw payloads do not.
+        if countBytes { session.EventDelivery.MaxPendingBytes = 3_000 }
         else { session.EventDelivery.MaxPendingEntries = 2 }
 
         let unobserved = await Emit(session, "fixture.unobserved", data, true)
@@ -419,7 +420,9 @@ public class SessionEventDeliveryTests {
         }
         try {
             let active = await Emit(session, "fixture.selecting", data, true).WaitAsync(watchdog)
-            await Task.WhenAll(active.Publication, entered.Task).WaitAsync(watchdog)
+            await active.Publication.WaitAsync(watchdog)
+            Assert.False(session.EventDelivery.HasFailed)
+            await entered.Task.WaitAsync(watchdog)
             if !includePending {
                 let queued = await Emit(session, "fixture.queued", data, true).WaitAsync(watchdog)
                 await queued.Publication.WaitAsync(watchdog)
@@ -434,6 +437,33 @@ public class SessionEventDeliveryTests {
         Assert.True(ready.RequestOutput.Complete())
         await ready.RequestOutput.Completion.WaitAsync(watchdog)
         Assert.False(frames.TryRead(out _))
+    }
+
+    @Theory
+    @InlineData("__galaxyNonObjectiveContinuationCount")
+    @InlineData("__galaxyContinuationLease")
+    @InlineData("__galaxyOriginatingMessageId")
+    public async func PrivateUserControlsCountTowardAdmissionBytes(field string) Task {
+        await using let engine = Open(ManualTimeProvider())
+        await using let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
+        session.EventDelivery.MaxPendingBytes = 1_000
+        let entered = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        let release = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        session.EventDelivery.BeforeSelectionForTest = () -> {
+            let _ = entered.TrySetResult()
+            release.Task.GetAwaiter().GetResult()
+        }
+        try {
+            let active = await Emit(session, "fixture.selecting", ephemeral: true).WaitAsync(watchdog)
+            await Task.WhenAll(active.Publication, entered.Task).WaitAsync(watchdog)
+
+            let data = "{\"content\":\"\",\"" + field + "\":\"" + String('x', 1_100) + "\"}"
+            let queued = await Emit(session, "user.message", data, true).WaitAsync(watchdog)
+            await queued.Publication.WaitAsync(watchdog)
+            Assert.False(queued.Snapshot().Data.TryGetProperty(field, out _))
+            Assert.True(session.EventDelivery.HasFailed)
+            await session.CloseCompletion.WaitAsync(watchdog)
+        } finally { release.SetResult() }
     }
 
     @Fact

@@ -40,7 +40,9 @@ sandbox.
   signaling the numeric group. On Windows only the three probe standard streams are
   inherited. Give both the probe and embedded supervisor a minimal explicit
   environment: the installed framework root when applicable, plus `SystemRoot`
-  on Windows.
+  on Windows. The child may also observe startup variables not supplied by
+  Galaxy: `__CF_USER_TEXT_ENCODING` from macOS CoreFoundation and
+  `PROCESSOR_ARCHITECTURE` on Windows ARM64.
 - Each server retains ownership of its contained trees until release or
   shutdown. The supervisor starts each command with exactly the command's
   explicit environment, not the embedding's or the helper's environment.

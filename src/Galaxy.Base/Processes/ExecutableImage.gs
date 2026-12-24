@@ -127,6 +127,19 @@ internal sealed class ExecutableImage : IDisposable {
                     if errno == 2 || errno == 20 { throw FileNotFoundException("Executable image not found.", path) }
                     throw IOException("Cannot open the containment executable image (errno $errno).")
                 }
+                if OperatingSystem.IsLinux() && fd < 3 {
+                    // SpawnGroup rewires descriptors 0–2 before resolving the exec path.
+                    try {
+                        let moved = LinuxFcntl(fd, 1030, 3) // F_DUPFD_CLOEXEC
+                        if moved < 0 {
+                            let errno = Marshal.GetLastPInvokeError()
+                            throw IOException("Cannot move the containment executable descriptor (errno $errno).")
+                        }
+                        return SafeFileHandle(nint(moved), true)
+                    } finally {
+                        let _ = UnixSpawnNative.Close(fd)
+                    }
+                }
                 return SafeFileHandle(nint(fd), true)
             } finally {
                 Marshal.FreeCoTaskMem(name)
@@ -164,6 +177,9 @@ internal sealed class ExecutableImage : IDisposable {
 
         @DllImport("libc", EntryPoint: "open", SetLastError: true)
         private func LinuxOpen(path nint, flags int32) int32;
+
+        @DllImport("libc", EntryPoint: "fcntl", SetLastError: true)
+        private func LinuxFcntl(fd int32, command int32, minimum int32) int32;
 
         @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "open", SetLastError: true)
         private func MacOpen(path nint, flags int32) int32;

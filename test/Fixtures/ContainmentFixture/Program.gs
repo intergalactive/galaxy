@@ -44,6 +44,20 @@ async func Main(args []string) Task[int32] {
         await Task.Delay(TimeSpan.FromSeconds(35))
         return 0
     }
+    if args[0] == "probe-closed-stdio" && OperatingSystem.IsLinux() {
+        let descriptor = int32.Parse(args[1])
+        let helper = args[2]
+        let launch = ContainmentLaunch(helper,
+            []string{ProcessContainment.SupervisorArgument, ProcessContainment.SupervisorVersionArgument},
+            environment: []KeyValuePair[string, string?]{
+                KeyValuePair[string, string?]("DOTNET_ROOT", Path.GetDirectoryName(Environment.ProcessPath!!))
+            })
+        if UnixSpawnNative.Close(descriptor) != 0 { return 3 }
+        using let image = ExecutableImage.Open(helper)
+        if image.SpawnPath == "/proc/self/fd/$descriptor" { return 4 }
+        let reply = ContainmentProbe.Run(launch, image)
+        return if reply == "${ProcessContainment.SupervisorArgument} ${BuildIdentity.Version}\n" { 0 } else { 5 }
+    }
     if args[0] == "normal" {
         Console.WriteLine(await Console.In.ReadLineAsync())
         Console.Error.WriteLine("stderr")

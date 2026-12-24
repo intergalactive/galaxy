@@ -408,14 +408,37 @@ public class EmbeddedHostStartTests {
             for name in []string{"probe-env", "supervisor-env"} {
                 let keys = File.ReadAllLines(Path.Combine(directory, name))
                 Assert.DoesNotContain(secret, keys)
+                // CoreFoundation and Windows ARM64 can add these at child startup.
                 Assert.All(keys, key -> Assert.True(key == "DOTNET_ROOT" ||
-                    (OperatingSystem.IsWindows() && string.Equals(key, "SystemRoot", StringComparison.OrdinalIgnoreCase)), key))
+                    (OperatingSystem.IsMacOS() && key == "__CF_USER_TEXT_ENCODING") ||
+                    (OperatingSystem.IsWindows() && (string.Equals(key, "SystemRoot", StringComparison.OrdinalIgnoreCase) ||
+                     (RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64 &&
+                      string.Equals(key, "PROCESSOR_ARCHITECTURE", StringComparison.OrdinalIgnoreCase)))), key))
             }
             Assert.False(File.Exists(Path.Combine(directory, "unexpected-handle")))
         } finally {
             Environment.SetEnvironmentVariable(secret, previous)
             if server != 0U { Assert.True(await process.HostShutdownAsync(server).WaitAsync(limit)) }
         }
+    }
+
+    @OsTheory(TestOs.Linux, "Linux executes the containment helper through /proc/self/fd.")
+    @InlineData(0)
+    @InlineData(1)
+    @InlineData(2)
+    public async func VersionProbeWorksWithAClosedStandardDescriptor(descriptor int32) Task {
+        using let temp = TestTempDirectory("embedded-helper-closed-stdio")
+        let helper = FixtureHelper(temp, "version")
+        // Closing a descriptor in the test runner would affect concurrent tests and diagnostics.
+        let options = ChildProcessOptions(ExecutionTests.Dotnet())
+        options.Arguments.Add(Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll"))
+        options.Arguments.Add("probe-closed-stdio")
+        options.Arguments.Add(descriptor.ToString())
+        options.Arguments.Add(helper)
+        options.Timeout = TimeSpan.FromSeconds(30)
+        let result = await ChildProcessRunner.RunAsync(options)
+        Assert.False(result.TimedOut)
+        Assert.True(result.ExitCode == 0, "Closed descriptor $descriptor: exit ${result.ExitCode}; ${result.StderrUtf8}")
     }
 
     @Theory

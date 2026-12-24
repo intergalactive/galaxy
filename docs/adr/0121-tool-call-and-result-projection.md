@@ -29,9 +29,12 @@ call IDs.
   issue order, with precomputed failures preceding executable results in
   that turn. Then match as many remaining results as possible using
   augmenting paths, breaking ties by issue order and then completion order.
-  Recompute these provisional assignments as occurrences and completions
-  arrive. A result cannot answer a call issued after it or a call with a
-  different explicit turn. Successes only answer executable occurrences.
+  Rematch only provisional groups affected by a new completion. Issuance
+  does not trigger matching: an existing result cannot answer a later call.
+  Retire fully answered groups once no cross-turn ambiguity remains. Only
+  an exact-turn completion can reopen a fully answered provisional group.
+  A result cannot answer a call with a different explicit turn. Successes
+  only answer executable occurrences.
   Keep precomputed results provisional until a durable completion matches.
   At a replayed resume boundary, synthesize placeholders unless work is
   still active or will continue. Later durable results replace these

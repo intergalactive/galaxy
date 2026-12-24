@@ -186,7 +186,6 @@ internal class ConversationReducer {
             var text = if interrupted { rawText.TrimEnd() } else { rawText }
             let calls = ImmutableList.CreateBuilder[ToolCall]()
             var index = state.PendingToolCalls
-            let rematch = List[string]()
             var hasFailure = false
             if !interrupted {
                 let metadata = ProjectionField.Items(data, "toolRequestMetadata")
@@ -203,7 +202,6 @@ internal class ConversationReducer {
                     if call.Caller == nil {
                         let pending = index.GetValueOrDefault(id) ?? PendingToolMatches.Empty
                         index = index.SetItem(id, pending.Issue(call, turnId))
-                        if !pending.Completions.IsEmpty && !rematch.Contains(id) { rematch.Add(id) }
                     }
                 }
                 if text == "" && calls.Count == 0 && ProjectionField.Text(data, "finishReason") == "content_filter" {
@@ -237,14 +235,9 @@ internal class ConversationReducer {
             let nextTurn = if turn == nil || (turnId != nil && turnId != turn.TurnId) { turn } else {
                 turn with { HasText = turn.HasText || text != "", MessageCount = turn.MessageCount + 1 }
             }
-            var chat = state.ChatMessages.Add(message)
-            for id in rematch {
-                let (pending, reassigned) = ToolCompletionMatching.Resolve(index[id], chat)
-                index = if pending.Calls.IsEmpty { index.Remove(id) } else { index.SetItem(id, pending) }
-                chat = reassigned
-            }
+            let chat = state.ChatMessages.Add(message)
             return state with {
-                ChatMessages = if hasFailure || rematch.Count != 0 { ModelConversation.RepairToolPairs(chat, synthesize: false).Messages } else { chat },
+                ChatMessages = if hasFailure { ModelConversation.RepairToolPairs(chat, synthesize: false).Messages } else { chat },
                 PendingToolCalls = index, TurnOutput = nextTurn
             }
         }
@@ -286,14 +279,12 @@ internal class ConversationReducer {
                     UserRequestedCommands = state.UserRequestedCommands.Remove(id) }
             }
             if state.PendingToolCalls.TryGetValue(id, out let pending) {
-                let completion = PendingToolCompletion(CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data), ToolCallId: id),
-                    ProjectionField.Text(data, "turnId"), ProjectionField.Flag(data, "success") == true, pending.IssuedCount)
-                if !pending.Calls.Exists(call -> ToolCompletionMatching.Eligible(call, completion)) { return state }
-                let (remaining, assigned) = ToolCompletionMatching.Resolve(pending with {
-                    Completions = pending.Completions.Add(completion)
-                }, state.ChatMessages)
+                let result = CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data), ToolCallId: id)
+                let (remaining, assigned) = ToolCompletionMatching.Complete(pending, result,
+                    ProjectionField.Text(data, "turnId"), ProjectionField.Flag(data, "success") == true, state.ChatMessages)
+                if object.ReferenceEquals(remaining, pending) { return state }
                 let history = ModelConversation.RepairToolPairs(assigned, synthesize: false).Messages
-                let index = if remaining.Calls.IsEmpty { state.PendingToolCalls.Remove(id) } else { state.PendingToolCalls.SetItem(id, remaining) }
+                let index = if remaining.Groups.IsEmpty { state.PendingToolCalls.Remove(id) } else { state.PendingToolCalls.SetItem(id, remaining) }
                 return state with { ChatMessages = history, PendingToolCalls = index }
             }
             return state

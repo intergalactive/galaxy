@@ -195,7 +195,7 @@ public class ConversationProjectionTests {
                 let _ = Assert.IsType[NullContent](message.Content)
                 Assert.Equal("{}", Assert.IsType[FunctionInput](message.ToolCalls!![0].Input).Arguments)
                 Assert.Equal("diagram", Assert.IsType[CustomInput](message.ToolCalls!![1].Input).Input)
-                Assert.Same(message.ToolCalls!![1], Assert.Single(next.PendingToolCalls["b"].Calls).Call)
+                Assert.Same(message.ToolCalls!![1], Assert.Single(Assert.Single(next.PendingToolCalls["b"].Groups).Calls).Call)
             }
             default { Assert.Same(initial, next) }
         }
@@ -489,6 +489,54 @@ public class ConversationProjectionTests {
             ReplayEvent("tool.execution_complete", "{\"turnId\":\"t1\",\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"first output\"}}"),
             ReplayEvent("tool.execution_complete", "{\"turnId\":\"t2\",\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"second output\"}}")},
             []string{"first output", "second output"})
+    }
+
+    @Fact
+    public func ReusedIdDoesNotRematchAnUnrelatedProvisionalGroup() {
+        let events = []SessionEventEnvelope{
+            ReplayEvent("assistant.message", "{\"messageId\":\"m1\",\"turnId\":\"t1\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"first\"}]}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"m2\",\"turnId\":\"t2\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"second\"}]}"),
+            ReplayEvent("tool.execution_complete", "{\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"second output\"}}"),
+            ReplayEvent("assistant.message", "{\"messageId\":\"m3\",\"turnId\":\"t3\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"third\"}]}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t3\",\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"third output\"}}"),
+            ReplayEvent("tool.execution_complete", "{\"turnId\":\"t1\",\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"first output\"}}")}
+        var live = ConversationProjection.Empty
+        for i in 0 ... 3 { live = ConversationReducer.Apply(live, events[i]) }
+        let provisional = live.ChatMessages[1]
+        live = ConversationReducer.Apply(live, events[3])
+        Assert.Same(provisional, live.ChatMessages[1])
+        live = ConversationReducer.Apply(live, events[4])
+        Assert.Same(provisional, live.ChatMessages[1])
+        AssertToolCompletionOrder(events, []string{"first output", "second output", "third output"})
+    }
+
+    @Fact
+    public func SettledReusedIdsKeepMatchingWorkLinear() {
+        let events = List[SessionEventEnvelope]()
+        var live = ConversationProjection.Empty
+        var candidateWork = 0
+        for i in 0 ... 500 {
+            let issue = ReplayEvent("assistant.message", "{\"messageId\":\"m$i\",\"turnId\":\"t$i\",\"content\":\"\"," +
+                "\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"first\"},{\"toolCallId\":\"x\",\"name\":\"second\"}]}")
+            events.Add(issue)
+            live = ConversationReducer.Apply(live, issue)
+            for j in 0 ... 2 {
+                let pending = live.PendingToolCalls["x"]
+                let calls = pending.Groups.Sum(group -> group.Calls.Count)
+                let results = pending.Groups.Sum(group -> group.Completions.Count) + 1
+                Assert.InRange(calls * results, 1, 4)
+                candidateWork += calls * results
+                let result = ReplayEvent("tool.execution_complete",
+                    "{\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"output $i/$j\"}}")
+                events.Add(result)
+                live = ConversationReducer.Apply(live, result)
+            }
+        }
+        Assert.InRange(candidateWork, 1000, 4000)
+        Assert.Empty(live.PendingToolCalls)
+        let replay = ConversationReducer.Replay(events)
+        Assert.Equal(1000, replay.ChatMessages.Count(message -> message.Role == MessageRole.Tool))
+        Assert.Equal(ModelBytes(live), ModelBytes(replay))
     }
 
     @Fact

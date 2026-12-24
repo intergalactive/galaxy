@@ -7,29 +7,65 @@ import System.Collections.Immutable
 import System.Linq
 
 internal data class PendingToolCall(Call ToolCall, TurnId string?, IssuedAt int64)
-internal data class PendingToolCompletion(Result CanonicalMessage, TurnId string?, Success bool, IssuedCount int64)
+internal data class PendingToolCompletion(Result CanonicalMessage, TurnId string?, Success bool, ArrivedAt int64,
+                                          Candidates ImmutableHashSet[ToolCall], CrossesTurns bool)
+internal data class PendingToolGroup(Calls ImmutableList[PendingToolCall], Completions ImmutableList[PendingToolCompletion],
+                                     Published ImmutableList[CanonicalMessage]) {
+    internal prop FullyAnswered bool -> Calls.Count == Published.Count
+}
 
-internal data class PendingToolMatches(Calls ImmutableList[PendingToolCall], Completions ImmutableList[PendingToolCompletion],
-                                       Published ImmutableList[CanonicalMessage], IssuedCount int64) {
+internal data class PendingToolMatches(Groups ImmutableList[PendingToolGroup], IssuedCount int64, CompletionCount int64) {
     shared {
-        internal let Empty PendingToolMatches = PendingToolMatches(ImmutableList[PendingToolCall].Empty,
-            ImmutableList[PendingToolCompletion].Empty, ImmutableList[CanonicalMessage].Empty, 0)
+        internal let Empty PendingToolMatches = PendingToolMatches(ImmutableList[PendingToolGroup].Empty, 0, 0)
     }
 
     internal func Issue(call ToolCall, turnId string?) PendingToolMatches ->
-        this with { Calls = Calls.Add(PendingToolCall(call, turnId, IssuedCount)), IssuedCount = IssuedCount + 1 }
+        this with {
+            Groups = Groups.Add(PendingToolGroup(ImmutableList.Create(PendingToolCall(call, turnId, IssuedCount)),
+                ImmutableList[PendingToolCompletion].Empty, ImmutableList[CanonicalMessage].Empty)),
+            IssuedCount = IssuedCount + 1
+        }
 }
 
 internal class ToolCompletionMatching {
     shared {
-        internal func Eligible(call PendingToolCall, result PendingToolCompletion) bool ->
-            call.IssuedAt < result.IssuedCount && (!result.Success || call.Call.PrecomputedFailure == nil) &&
-            (result.TurnId == nil || call.TurnId == nil || call.TurnId == result.TurnId)
+        internal func Complete(batch PendingToolMatches, message CanonicalMessage, turnId string?, success bool,
+                               history ImmutableList[CanonicalMessage]) (PendingToolMatches, ImmutableList[CanonicalMessage]) {
+            let affected = List[PendingToolGroup]()
+            let untouched = ImmutableList.CreateBuilder[PendingToolGroup]()
+            for group in batch.Groups {
+                if (!group.FullyAnswered || turnId != nil) && group.Calls.Exists(call -> Compatible(call, turnId, success) &&
+                    (!group.FullyAnswered || (turnId != nil && call.TurnId == turnId))) {
+                    affected.Add(group)
+                } else { untouched.Add(group) }
+            }
+            if affected.Count == 0 { return (batch, history) }
 
-        internal func Resolve(batch PendingToolMatches, history ImmutableList[CanonicalMessage])
-            (PendingToolMatches, ImmutableList[CanonicalMessage]) {
-            let calls = batch.Calls.ToArray()
-            let completions = batch.Completions.ToArray()
+            let calls = affected.SelectMany(group -> group.Calls).OrderBy(call -> call.IssuedAt).ToArray()
+            let completions = affected.SelectMany(group -> group.Completions).OrderBy(result -> result.ArrivedAt).ToList()
+            let eligible = calls.Where(call -> Compatible(call, turnId, success)).ToArray()
+            let candidates = eligible.Select(call -> call.Call).ToImmutableHashSet[ToolCall](ReferenceEqualityComparer.Instance)
+            let firstTurn = eligible[0].TurnId
+            completions.Add(PendingToolCompletion(message, turnId, success, batch.CompletionCount, candidates,
+                eligible.Any(call -> call.TurnId != firstTurn)))
+            let previous = HashSet[CanonicalMessage](affected.SelectMany(group -> group.Published), ReferenceEqualityComparer.Instance)
+            let (remaining, chat) = Resolve(calls, completions.ToArray(),
+                if previous.Count == 0 { history } else { history.RemoveAll(message -> previous.Contains(message)) },
+                untouched.Any(group -> !group.FullyAnswered))
+            untouched.AddRange(remaining)
+            if untouched.All(group -> group.FullyAnswered) {
+                let _ = untouched.RemoveAll(group -> group.Calls.All(call -> call.TurnId == group.Calls[0].TurnId))
+            }
+            return (batch with { Groups = untouched.ToImmutable(), CompletionCount = batch.CompletionCount + 1 }, chat)
+        }
+
+        private func Compatible(call PendingToolCall, turnId string?, success bool) bool ->
+            (!success || call.Call.PrecomputedFailure == nil) && (turnId == nil || call.TurnId == nil || call.TurnId == turnId)
+
+        private func Eligible(call PendingToolCall, result PendingToolCompletion) bool -> result.Candidates.Contains(call.Call)
+
+        private func Resolve(calls []PendingToolCall, completions []PendingToolCompletion, history ImmutableList[CanonicalMessage],
+                              otherUnanswered bool) (ImmutableList[PendingToolGroup], ImmutableList[CanonicalMessage]) {
             let assigned = GC.AllocateArray[int32](calls.Length)
             let used = GC.AllocateArray[bool](completions.Length)
             let exact = GC.AllocateArray[bool](calls.Length)
@@ -60,43 +96,83 @@ internal class ToolCompletionMatching {
                 }
             }
 
-            let remaining = ImmutableList.CreateBuilder[PendingToolCall]()
-            let pending = ImmutableList.CreateBuilder[PendingToolCompletion]()
-            let published = ImmutableList.CreateBuilder[CanonicalMessage]()
             let finalized = GC.AllocateArray[bool](completions.Length)
-            var chat = if batch.Published.IsEmpty { history } else {
-                let previous = HashSet[CanonicalMessage](batch.Published, ReferenceEqualityComparer.Instance)
-                history.RemoveAll(message -> previous.Contains(message))
-            }
+            let published = Dictionary[int32, CanonicalMessage]()
+            var chat = history
             for i in 0 ... calls.Length {
-                if !exact[i] { remaining.Add(calls[i]) }
                 if assigned[i] == 0 { continue }
                 let j = assigned[i] - 1
                 let result = completions[j].Result with { PairedCall = calls[i].Call }
                 chat = chat.Add(result)
-                if exact[i] { finalized[j] = true } else { published.Add(result) }
+                if exact[i] { finalized[j] = true } else { published.Add(i, result) }
             }
-            // Exact bindings are stable. Fully answered legacy groups and isolated pairs need no rematching state.
-            if remaining.Count == published.Count && (remaining.Count <= 1 || !remaining.Exists(call -> call.TurnId != nil)) {
-                return (PendingToolMatches.Empty, chat)
-            }
-            let retained = Dictionary[(string?, bool, int32), int32]()
+            let remaining = ProvisionalGroups(calls, completions, exact, finalized, published,
+                otherUnanswered || assigned.Contains(0))
+            return (remaining, chat)
+        }
+
+        private func ProvisionalGroups(calls []PendingToolCall, completions []PendingToolCompletion, exact []bool,
+                                       finalized []bool, published Dictionary[int32, CanonicalMessage],
+                                       otherUnanswered bool) ImmutableList[PendingToolGroup] {
+            // Removing exact pairs can disconnect the remaining compatibility graph.
+            let parents = Enumerable.Range(0, calls.Length).ToArray()
+            let anchors = GC.AllocateArray[int32](completions.Length)
             for j in 0 ... completions.Length {
                 if finalized[j] { continue }
-                let result = completions[j]
-                var degree = 0
-                for call in remaining {
-                    if Eligible(call, result) { degree++ }
+                for i in 0 ... calls.Length {
+                    if exact[i] || !Eligible(calls[i], completions[j]) { continue }
+                    if anchors[j] == 0 { anchors[j] = i + 1 }
+                    else { parents[Root(parents, i)] = Root(parents, anchors[j] - 1) }
                 }
-                if degree == 0 { continue }
-                // Equal turn, outcome, and degree describe the same prefix of eligible calls.
-                let group = (result.TurnId, result.Success, degree)
-                let count = retained.GetValueOrDefault(group)
-                if count >= degree { continue }
-                retained[group] = count + 1
-                pending.Add(result)
             }
-            return (PendingToolMatches(remaining.ToImmutable(), pending.ToImmutable(), published.ToImmutable(), batch.IssuedCount), chat)
+            let groups = Dictionary[int32, PendingToolGroupBuilder]()
+            for i in 0 ... calls.Length {
+                if exact[i] { continue }
+                let root = Root(parents, i)
+                if !groups.TryGetValue(root, out var group) {
+                    group = PendingToolGroupBuilder()
+                    groups.Add(root, group)
+                }
+                group.Calls.Add(calls[i])
+                if published.TryGetValue(i, out let result) { group.Published.Add(result) }
+            }
+            for j in 0 ... completions.Length {
+                if anchors[j] != 0 { groups[Root(parents, anchors[j] - 1)].Completions.Add(completions[j]) }
+            }
+
+            let remaining = ImmutableList.CreateBuilder[PendingToolGroup]()
+            for group in groups.Values {
+                let firstTurn = group.Calls[0].TurnId
+                if group.Calls.Count == group.Published.Count && group.Calls.All(call -> call.TurnId == firstTurn) &&
+                    (!otherUnanswered || group.Completions.All(result -> !result.CrossesTurns)) { continue }
+                remaining.Add(Retain(group))
+            }
+            return remaining.ToImmutable()
+        }
+
+        private func Retain(group PendingToolGroupBuilder) PendingToolGroup {
+            let pending = ImmutableList.CreateBuilder[PendingToolCompletion]()
+            let retained = Dictionary[(string?, bool, string), int32]()
+            for result in group.Completions {
+                let eligible = group.Calls.Where(call -> Eligible(call, result)).ToArray()
+                let key = (result.TurnId, result.Success, string.Join(",", eligible.Select(call -> call.IssuedAt)))
+                let count = retained.GetValueOrDefault(key)
+                if count >= eligible.Length { continue }
+                retained[key] = count + 1
+                pending.Add(result with {
+                    Candidates = eligible.Select(call -> call.Call).ToImmutableHashSet[ToolCall](ReferenceEqualityComparer.Instance)
+                })
+            }
+            return PendingToolGroup(group.Calls.ToImmutable(), pending.ToImmutable(), group.Published.ToImmutable())
+        }
+
+        private func Root(parents []int32, start int32) int32 {
+            var i = start
+            while parents[i] != i {
+                parents[i] = parents[parents[i]]
+                i = parents[i]
+            }
+            return i
         }
 
         private func ExactOccurrence(calls []PendingToolCall, assigned []int32, result PendingToolCompletion) int32 {
@@ -136,4 +212,10 @@ internal class ToolCompletionMatching {
             return false
         }
     }
+}
+
+internal class PendingToolGroupBuilder {
+    internal let Calls ImmutableList[PendingToolCall].Builder = ImmutableList.CreateBuilder[PendingToolCall]()
+    internal let Completions ImmutableList[PendingToolCompletion].Builder = ImmutableList.CreateBuilder[PendingToolCompletion]()
+    internal let Published ImmutableList[CanonicalMessage].Builder = ImmutableList.CreateBuilder[CanonicalMessage]()
 }

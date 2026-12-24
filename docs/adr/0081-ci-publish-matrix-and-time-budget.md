@@ -85,6 +85,14 @@ main. OS-specific and architecture-specific runtime tests still run before
 merge on all eight native RIDs. Consumers of PR artifacts must choose a
 representative RID; main still provides all eight.
 
+## Update (2026-12-24)
+
+[ADR-0003](0003-build-identity-and-ci-matrix.md#update-2026-12-24) retires
+`osx-x64`, including its 55-minute job exception. CI no longer queues or runs
+that leg or produces its publish artifacts. The rules for selecting publish
+forms on the seven remaining RIDs are unchanged. Compare future measurements
+against the seven-RID matrix; the eight-leg totals above remain historical.
+
 [intel-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51013478851/job/157495714007
 [musl-timeout]: https://github.com/intergalactive/galaxy/actions/runs/51063135505/job/157664445493
 [pr-run]: https://github.com/intergalactive/galaxy/actions/runs/51061266978

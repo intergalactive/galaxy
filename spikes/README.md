@@ -12,14 +12,16 @@ sample result:
   "targets": {
     "linux-x64": "pass", "linux-arm64": "pass",
     "linux-musl-x64": "pass", "linux-musl-arm64": "pass",
-    "osx-x64": "fail", "osx-arm64": "fail",
+    "osx-arm64": "fail",
     "win-x64": "excluded", "win-arm64": "excluded"
   },
   "blocks": ["P00.06"]
 }
 ```
 
-Use the spike ID from the directory name and include all eight target keys.
+Use the spike ID from the directory name and include all seven current target
+keys from the [runner matrix](../ci/runners.md#target-matrix). Keep retired
+target entries in historical verdicts and their matching JSON records.
 In a `G# Gaps` list, put the issue and waiting slice in paragraph text.
 Continuation paragraphs count toward the same item; code blocks do not.
 Each verdict must have one visible Markdown pipe table for target results.

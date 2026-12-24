@@ -146,7 +146,7 @@ public shared class VerdictValidator {
                 let verdict = SpikeCheckConstants.CleanCell(cells[verdictCol]).ToLowerInvariant()
                 let ciCell = if ciCol >= 0 && ciCol < cells.Length { cells[ciCol].Trim() } else { "" }
 
-                if !SpikeCheckConstants.IsKnownRid(rid) {
+                if !SpikeCheckConstants.IsKnownRid(rid) && rid != SpikeCheckConstants.RetiredIntelMacRid {
                     errors.Add("$sourceName:$lineNumber: unknown target RID '$rid'.")
                     continue
                 }

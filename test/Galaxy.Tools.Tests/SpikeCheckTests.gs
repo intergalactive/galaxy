@@ -22,22 +22,31 @@ public class SpikeCheckTests {
         "| `linux-arm64` | `cross-build-only` | `ubuntu-24.04` | `ubuntu-24.04` | No arm64 hosted runner. |\n" +
         "| `linux-musl-x64` | `native` | `ubuntu-24.04 (alpine:3.21)` | — | Native musl container. |\n" +
         "| `linux-musl-arm64` | `cross-build-only` | `ubuntu-24.04` | `ubuntu-24.04` | No arm64 hosted runner. |\n" +
-        "| `osx-x64` | `native` | `macos-15-intel` | — | Native macOS x64. |\n" +
         "| `osx-arm64` | `native` | `macos-15` | — | Native macOS arm64. |\n" +
         "| `win-x64` | `native` | `windows-2025` | — | Native Windows x64. |\n" +
         "| `win-arm64` | `cross-build-only` | `windows-2025` | `windows-2025` | No arm64 Windows runner. |\n"
 
     @Fact
-    public func RepositoryRunnerRecord_IsValidAndCoversAllEightTargets() {
+    public func RepositoryRunnerRecord_IsValidAndCoversAllSevenTargets() {
         let root = RepoPaths.FindRepoRoot()
         let runnersPath = Path.Combine(root, "ci", "runners.md")
         let record = RunnerRecordParser.ParseFile(runnersPath)
 
         Assert.True(record.IsValid, string.Join("\n", record.Errors))
-        Assert.Equal(8, record.Entries.Count)
+        Assert.Equal(7, record.Entries.Count)
         for rid in SpikeCheckConstants.RequiredRids {
             Assert.True(record.Entries.ContainsKey(rid), "Missing '$rid' in ci/runners.md.")
         }
+    }
+
+    @Fact
+    public func ActiveRunnerRecordRejectsRetiredIntelMac() {
+        let record = RunnerRecordParser.ParseMarkdown(
+            FixtureRunnersMarkdown + "| `osx-x64` | `native` | `macos-15-intel` | — | Retired target. |\n",
+            "runners.md"
+        )
+        Assert.False(record.IsValid)
+        Assert.False(record.Entries.ContainsKey("osx-x64"))
     }
 
     @Fact
@@ -55,7 +64,6 @@ public class SpikeCheckTests {
             "| `linux-arm64` | `not-run` | — | Cross-build only. |\n" +
             "| `linux-musl-x64` | `pass` | $SampleCiRun | Measured 19ms. |\n" +
             "| `linux-musl-arm64` | `not-run` | — | Cross-build only. |\n" +
-            "| `osx-x64` | `pass-with-workaround` | $SampleCiRun | Used explicit linker flag. |\n" +
             "| `osx-arm64` | `pass` | $SampleCiRun | Measured 14ms. |\n" +
             "| `win-x64` | `pass` | $SampleCiRun | Measured 25ms. |\n" +
             "| `win-arm64` | `not-run` | — | Cross-build only. |\n\n" +
@@ -85,7 +93,6 @@ public class SpikeCheckTests {
             "| `linux-arm64` | `not-run` | — | Skipped. |\n" +
             "| `linux-musl-x64` | `not-run` | — | Skipped. |\n" +
             "| `linux-musl-arm64` | `not-run` | — | Skipped. |\n" +
-            "| `osx-x64` | `not-run` | — | Skipped. |\n" +
             "| `osx-arm64` | `not-run` | — | Skipped. |\n" +
             "| `win-x64` | `not-run` | — | Skipped. |\n" +
             "| `win-arm64` | `not-run` | — | Skipped. |\n"
@@ -148,7 +155,6 @@ public class SpikeCheckTests {
             "| `linux-arm64` | `not-run` | — | Cross-build only. |\n" +
             "| `linux-musl-x64` | `not-run` | — | Skipped. |\n" +
             "| `linux-musl-arm64` | `not-run` | — | Skipped. |\n" +
-            "| `osx-x64` | `not-run` | — | Skipped. |\n" +
             "| `osx-arm64` | `not-run` | — | Skipped. |\n" +
             "| `win-x64` | `not-run` | — | Skipped. |\n" +
             "| `win-arm64` | `not-run` | — | Skipped. |\n"
@@ -237,7 +243,6 @@ public class SpikeCheckTests {
             "| `linux-arm64` | `not-run` | — | Cross-build only. |\n" +
             "| `linux-musl-x64` | `not-run` | — | Skipped. |\n" +
             "| `linux-musl-arm64` | `not-run` | — | Skipped. |\n" +
-            "| `osx-x64` | `not-run` | — | Skipped. |\n" +
             "| `osx-arm64` | `not-run` | — | Skipped. |\n" +
             "| `win-x64` | `not-run` | — | Skipped. |\n" +
             "| `win-arm64` | `not-run` | — | Skipped. |\n"
@@ -258,7 +263,6 @@ public class SpikeCheckTests {
             "| `linux-arm64` | `not-run` | — | Cross-build only. |\n" +
             "| `linux-musl-x64` | `not-run` | — | Skipped. |\n" +
             "| `linux-musl-arm64` | `not-run` | — | Skipped. |\n" +
-            "| `osx-x64` | `not-run` | — | Skipped. |\n" +
             "| `osx-arm64` | `not-run` | — | Skipped. |\n" +
             "| `win-x64` | `not-run` | — | Skipped. |\n"
 
@@ -278,7 +282,6 @@ public class SpikeCheckTests {
             "| `linux-arm64` | `not-run` | — | Cross-build only. |\n" +
             "| `linux-musl-x64` | `not-run` | — | Skipped. |\n" +
             "| `linux-musl-arm64` | `not-run` | — | Skipped. |\n" +
-            "| `osx-x64` | `not-run` | — | Skipped. |\n" +
             "| `osx-arm64` | `not-run` | — | Skipped. |\n" +
             "| `win-x64` | `not-run` | — | Skipped. |\n" +
             "| `win-arm64` | `not-run` | — | Skipped. |\n"
@@ -519,12 +522,6 @@ public class SpikeCheckTests {
             "            runner_mode: native\n" +
             "            alpine: true\n" +
             "            container_image: alpine:3.21\n" +
-            "          - rid: osx-x64\n" +
-            "            os_family: macos\n" +
-            "            runner: macos-15-intel\n" +
-            "            runner_mode: native\n" +
-            "            alpine: false\n" +
-            "            container_image: \"\"\n" +
             "          - rid: osx-arm64\n" +
             "            os_family: macos\n" +
             "            runner: macos-15\n" +
@@ -683,7 +680,6 @@ public class SpikeCheckTests {
             "| `linux-arm64` | `not-run` | — | Skipped. |\n" +
             "| `linux-musl-x64` | `not-run` | — | Skipped. |\n" +
             "| `linux-musl-arm64` | `not-run` | — | Skipped. |\n" +
-            "| `osx-x64` | `not-run` | — | Skipped. |\n" +
             "| `osx-arm64` | `not-run` | — | Skipped. |\n" +
             "| `win-x64` | `not-run` | — | Skipped. |\n" +
             "| `win-arm64` | `not-run` | — | Skipped. |\n"
@@ -876,7 +872,7 @@ public class SpikeCheckTests {
 
         let runners = RunnerRecordParser.ParseMarkdown(runnersWithFencedExample, "runners.md")
         Assert.True(runners.IsValid, string.Join("\n", runners.Errors))
-        Assert.Equal(8, runners.Entries.Count)
+        Assert.Equal(7, runners.Entries.Count)
 
         let failWithOnlyFencedGovernance =
             "# S2: Fenced Example Only\n\n" +
@@ -897,7 +893,6 @@ public class SpikeCheckTests {
             "| `linux-arm64` | `not-run` | — | Skipped. |\n" +
             "| `linux-musl-x64` | `not-run` | — | Skipped. |\n" +
             "| `linux-musl-arm64` | `not-run` | — | Skipped. |\n" +
-            "| `osx-x64` | `not-run` | — | Skipped. |\n" +
             "| `osx-arm64` | `not-run` | — | Skipped. |\n" +
             "| `win-x64` | `not-run` | — | Skipped. |\n" +
             "| `win-arm64` | `not-run` | — | Skipped. |\n"
@@ -1015,7 +1010,7 @@ public class SpikeCheckTests {
     }
 
     @Theory
-    @InlineData("S3", "unix", "linux-x64 linux-arm64 linux-musl-x64 linux-musl-arm64 osx-x64 osx-arm64", "win-x64")
+    @InlineData("S3", "unix", "linux-x64 linux-arm64 linux-musl-x64 linux-musl-arm64 osx-arm64", "win-x64")
     @InlineData("S4", "windows", "win-x64 win-arm64", "osx-arm64")
     public async func CliRequiresExactlyScopedResultsAndMatchingVerdictCoverage(
         spikeId string, osScope string, expectedRids string, excludedRid string
@@ -1212,6 +1207,8 @@ public class SpikeCheckTests {
     @InlineData("unknown-slice", "unknown phase or slice ID 'P99.99'")
     @InlineData("open", "'p00Acceptance' must be 'pass'")
     @InlineData("in-scope-not-run", "in-scope native target 'osx-arm64'")
+    @InlineData("retired-target", "")
+    @InlineData("retired-target-mismatch", "target 'osx-x64' status 'not-run' disagrees")
     @InlineData("excluded-pass", "excluded target 'win-x64'")
     @InlineData("unexplained-failure", "a failed target requires 'blocks'")
     public async func P00Exit_ValidatesStandaloneJsonAgainstVerdict(scenario string, expectedError string) Task {
@@ -1225,7 +1222,11 @@ public class SpikeCheckTests {
             let dir = temp.ChildPath("spikes/$id-fixture")
             let _ = Directory.CreateDirectory(dir)
             let json = BuildP00ExitJson(id)
-            let verdict = BuildP00ExitVerdict(id, scenario, json)
+            var verdict = BuildP00ExitVerdict(id, scenario, json)
+            let historical = id == "S3" && (scenario == "retired-target" || scenario == "retired-target-mismatch")
+            if historical {
+                verdict = verdict.Replace("| `osx-arm64`", "| `osx-x64` | `pass` | $SampleCiRun | OK. |\n| `osx-arm64`")
+            }
             let verdictPath = Path.Combine(dir, "VERDICT.md")
             File.WriteAllText(verdictPath, verdict)
             if id == "S1" && scenario == "table-mismatch" {
@@ -1235,7 +1236,10 @@ public class SpikeCheckTests {
             if id == "S3" && scenario == "missing-file" {
                 continue
             }
-            let sidecar = if id == "S3" {
+            let sidecar = if historical {
+                let status = if scenario == "retired-target" { "pass" } else { "not-run" }
+                json.Replace("\"osx-arm64\":", "\"osx-x64\":\"$status\",\"osx-arm64\":")
+            } else if id == "S3" {
                 ChangeP00ExitJson(json, scenario)
             } else if id == "S4" && scenario == "unicode" {
                 ChangeP00ExitJson(json, "unknown-key")
@@ -1378,7 +1382,7 @@ public class SpikeCheckTests {
                     "\n- **Owner Decision:** Retain the current workaround for later work.\n$blockerText\n"
             }
         } else if id == "S4" {
-            for rid in []string{"linux-x64", "linux-musl-x64", "osx-x64", "osx-arm64"} {
+            for rid in []string{"linux-x64", "linux-musl-x64", "osx-arm64"} {
                 verdict = ChangePassingRow(verdict, rid, "not-run")
             }
         }
@@ -1395,7 +1399,7 @@ public class SpikeCheckTests {
         let windows = if id == "S3" { "excluded" } else { "pass" }
         return "{\"spike\":\"$id\",\"p00Acceptance\":\"pass\",\"targets\":{" +
             "\"linux-x64\":\"$unix\",\"linux-arm64\":\"not-run\",\"linux-musl-x64\":\"$unix\"," +
-            "\"linux-musl-arm64\":\"not-run\",\"osx-x64\":\"$unix\",\"osx-arm64\":\"$unix\"," +
+            "\"linux-musl-arm64\":\"not-run\",\"osx-arm64\":\"$unix\"," +
             "\"win-x64\":\"$windows\",\"win-arm64\":\"not-run\"},\"blocks\":[]}\n"
     }
 
@@ -1434,7 +1438,6 @@ public class SpikeCheckTests {
                "| `linux-arm64` | `$linuxArm64Verdict` | $armCi | Cross-build target. |\n" +
                "| `linux-musl-x64` | `pass` | $SampleCiRun | OK. |\n" +
                "| `linux-musl-arm64` | `not-run` | — | Cross-build target. |\n" +
-               "| `osx-x64` | `pass` | $SampleCiRun | OK. |\n" +
                "| `osx-arm64` | `pass` | $SampleCiRun | OK. |\n" +
                "| `win-x64` | `pass` | $SampleCiRun | OK. |\n" +
                "| `win-arm64` | `not-run` | — | Cross-build target. |\n"

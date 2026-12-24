@@ -195,7 +195,7 @@ public class ConversationProjectionTests {
                 let _ = Assert.IsType[NullContent](message.Content)
                 Assert.Equal("{}", Assert.IsType[FunctionInput](message.ToolCalls!![0].Input).Arguments)
                 Assert.Equal("diagram", Assert.IsType[CustomInput](message.ToolCalls!![1].Input).Input)
-                Assert.Same(message.ToolCalls!![1], Assert.Single(next.PendingToolCalls["b"]))
+                Assert.Same(message.ToolCalls!![1], Assert.Single(next.PendingToolCalls["b"]).Call)
             }
             default { Assert.Same(initial, next) }
         }
@@ -359,6 +359,29 @@ public class ConversationProjectionTests {
         Assert.Equal("durable failure", Assert.IsType[TextContent](failure.Content).Value)
         Assert.Equal("read output", Assert.IsType[TextContent](output.Content).Value)
         Assert.Same(state.ChatMessages, ModelConversation.RepairToolPairs(state.ChatMessages).Messages)
+    }
+
+    @Theory
+    @InlineData(true, true)
+    @InlineData(false, true)
+    @InlineData(true, false)
+    public func LateFailureMatchesItsOwnTurnWhenMalformedCallReusesId(earlierCompletesFirst bool, includeEarlierTurnId bool) {
+        let earlier = SessionEventEnvelope{Type: "assistant.message", Data: JsonElement.Parse(
+            "{\"messageId\":\"m1\",\"turnId\":\"t1\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"read\"}]}")}
+        let later = SessionEventEnvelope{Type: "assistant.message", Data: JsonElement.Parse(
+            "{\"messageId\":\"m2\",\"turnId\":\"t2\",\"content\":\"\",\"toolRequests\":[{\"toolCallId\":\"x\",\"name\":\"\"}]}")}
+        let earlierTurn = if includeEarlierTurnId { "\"turnId\":\"t1\"," } else { "" }
+        let lateFailure = SessionEventEnvelope{Type: "tool.execution_complete", Data: JsonElement.Parse(
+            "{" + earlierTurn + "\"toolCallId\":\"x\",\"success\":false,\"result\":{\"content\":\"read failed\"}}")}
+        let malformedFailure = SessionEventEnvelope{Type: "tool.execution_complete", Data: JsonElement.Parse(
+            "{\"turnId\":\"t2\",\"toolCallId\":\"x\",\"success\":false,\"result\":{\"content\":\"malformed call\"}}")}
+
+        let completions = if earlierCompletesFirst { []SessionEventEnvelope{lateFailure, malformedFailure} }
+                          else { []SessionEventEnvelope{malformedFailure, lateFailure} }
+        let state = ConversationReducer.Replay([]SessionEventEnvelope{earlier, later, completions[0], completions[1]})
+        Assert.Equal(4, state.ChatMessages.Count)
+        Assert.Equal("read failed", Assert.IsType[TextContent](state.ChatMessages[1].Content).Value)
+        Assert.Equal("malformed call", Assert.IsType[TextContent](state.ChatMessages[3].Content).Value)
     }
 
     @Fact

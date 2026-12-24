@@ -17,6 +17,7 @@ internal data class SystemContextSlot(Role string, Name string?)
 internal data class SystemContextMessage(Message CanonicalMessage, InteractionId string?, Metadata JsonElement?)
 internal data class OriginalUserMessage(Content string, MessageId string?, Source string?)
 internal data class ConversationTurnOutput(TurnId string, HasText bool = false, MessageCount int32 = 0)
+internal data class PendingToolCall(Call ToolCall, TurnId string?)
 internal data class ProjectionCheckpoint(MessageCount int32, LastMessage CanonicalMessage?)
 
 internal data class ConversationProjection(
@@ -28,7 +29,7 @@ internal data class ConversationProjection(
     DurableOpenCanvases ImmutableDictionary[string, JsonElement],
     ToolSearchActivations ImmutableHashSet[string],
     PermissionRecovery ImmutableDictionary[string, JsonElement],
-    PendingToolCalls ImmutableDictionary[string, ImmutableList[ToolCall]],
+    PendingToolCalls ImmutableDictionary[string, ImmutableList[PendingToolCall]],
     CompactionCheckpoints ImmutableDictionary[string, ProjectionCheckpoint],
     PendingClearedToolIds ImmutableHashSet[string],
     BinaryAssets ImmutableDictionary[string, JsonElement],
@@ -47,7 +48,7 @@ internal data class ConversationProjection(
             ImmutableDictionary[string, JsonElement].Empty,
             ImmutableHashSet[string].Empty,
             ImmutableDictionary[string, JsonElement].Empty,
-            ImmutableDictionary[string, ImmutableList[ToolCall]].Empty,
+            ImmutableDictionary[string, ImmutableList[PendingToolCall]].Empty,
             ImmutableDictionary[string, ProjectionCheckpoint].Empty,
             ImmutableHashSet[string].Empty,
             ImmutableDictionary[string, JsonElement].Empty,
@@ -178,6 +179,7 @@ internal class ConversationReducer {
 
         private func Assistant(state ConversationProjection, data JsonElement, replay bool) ConversationProjection {
             guard let rawText = ProjectionField.Text(data, "content") else { return state }
+            let turnId = ProjectionField.Text(data, "turnId")
             let interrupted = ProjectionField.Flag(data, "interrupted") == true
             var text = if interrupted { rawText.TrimEnd() } else { rawText }
             let calls = ImmutableList.CreateBuilder[ToolCall]()
@@ -197,8 +199,8 @@ internal class ConversationReducer {
                     hasFailure = hasFailure || call.PrecomputedFailure != nil
                     if call.Caller == nil {
                         let prior = index.GetValueOrDefault(id)
-                        let pending = prior ?? ImmutableList[ToolCall].Empty
-                        index = index.SetItem(id, pending.Add(call))
+                        let pending = prior ?? ImmutableList[PendingToolCall].Empty
+                        index = index.SetItem(id, pending.Add(PendingToolCall(call, turnId)))
                     }
                 }
                 if text == "" && calls.Count == 0 && ProjectionField.Text(data, "finishReason") == "content_filter" {
@@ -230,7 +232,6 @@ internal class ConversationReducer {
                 OutputTokens: ProjectionField.Int(data, "outputTokens"),
                 GalaxyInterruptedSeparator: if interrupted { rawText.Substring(text.Length) } else { nil })
             let turn = state.TurnOutput
-            let turnId = ProjectionField.Text(data, "turnId")
             let nextTurn = if turn == nil || (turnId != nil && turnId != turn.TurnId) { turn } else {
                 turn with { HasText = turn.HasText || text != "", MessageCount = turn.MessageCount + 1 }
             }
@@ -278,13 +279,22 @@ internal class ConversationReducer {
                     UserRequestedCommands = state.UserRequestedCommands.Remove(id) }
             }
             if state.PendingToolCalls.TryGetValue(id, out let pending) {
+                let turnId = ProjectionField.Text(data, "turnId")
                 let success = ProjectionField.Flag(data, "success") == true
-                // The tool phase emits precomputed failures before executable results.
-                let match = pending.FindIndex(call -> (call.PrecomputedFailure == nil) == success)
+                let first = if turnId == nil {
+                    pending.FindIndex(entry -> !success || entry.Call.PrecomputedFailure == nil)
+                } else {
+                    let exact = pending.FindIndex(entry -> entry.TurnId == turnId)
+                    if exact >= 0 { exact } else { pending.FindIndex(entry -> entry.TurnId == nil) }
+                }
+                if first < 0 { return state }
+                let issuedTurn = pending[first].TurnId
+                // Precomputed failures come first only within the selected turn.
+                let match = pending.FindIndex(entry -> entry.TurnId == issuedTurn && (entry.Call.PrecomputedFailure == nil) == success)
                 if success && match < 0 { return state }
-                let occurrence = Math.Max(0, match)
+                let occurrence = if match >= 0 { match } else { first }
                 let result = CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data),
-                    ToolCallId: id, PairedCall: pending[occurrence])
+                    ToolCallId: id, PairedCall: pending[occurrence].Call)
                 let history = ModelConversation.RepairToolPairs(state.ChatMessages.Add(result), synthesize: false).Messages
                 let remaining = pending.RemoveAt(occurrence)
                 let index = if remaining.IsEmpty { state.PendingToolCalls.Remove(id) } else { state.PendingToolCalls.SetItem(id, remaining) }

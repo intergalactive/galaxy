@@ -23,9 +23,12 @@ call IDs.
   refusal text, and positional tool-request metadata for truncation and raw
   arguments rather than guessing from empty text or incomplete JSON
   (intergalactive/galaxy#419).
-- Pair durable completions by occurrence. The tool phase emits precomputed
-  failures first, so for a reused ID a failed completion takes the earliest
-  pending precomputed occurrence before any executable occurrence. Successful
+- Pair durable completions by occurrence. For a reused ID, match the
+  completion's turn first, falling back only to calls without a recorded
+  turn when there is no exact match. If the completion has no recorded turn,
+  use the turn of the earliest eligible pending call. The tool phase emits
+  precomputed failures first within a turn, so a failed completion takes the
+  earliest pending precomputed occurrence before any executable occurrence. Successful
   completions only answer executable occurrences. Preserve issue order within
   each group, and keep precomputed results provisional until completion.
   At a replayed resume boundary, synthesize placeholders unless work is

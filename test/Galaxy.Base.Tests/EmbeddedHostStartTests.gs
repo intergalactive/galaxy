@@ -4,18 +4,22 @@ import Galaxy.Base
 import Galaxy.Base.Concurrency
 import Galaxy.Base.Configuration
 import Galaxy.Base.IO
+import Galaxy.Base.Processes
 import Galaxy.Base.Strings
 import Galaxy.Base.Tests.Protocol
+import Galaxy.ProcessSupport
 import Galaxy.Runtime
 import Galaxy.Runtime.Core
 import Galaxy.Runtime.Core.Providers
 import Galaxy.Testing.Common
+import Microsoft.Win32.SafeHandles
 import System
 import System.Collections.Concurrent
 import System.Collections.Generic
 import System.Diagnostics
 import System.IO
 import System.IO.MemoryMappedFiles
+import System.IO.Pipes
 import System.Linq
 import System.Net.Http
 import System.Runtime.InteropServices
@@ -467,6 +471,71 @@ public class EmbeddedHostStartTests {
         }
     }
 
+    @OsFact(TestOs.Windows, "Checks inherited handles in a suspended Windows sibling.")
+    public async func HostSiblingCannotInheritLiveProbePipeEnds() Task {
+        using let temp = TestTempDirectory("embedded-helper-sibling-handles")
+        let helper = FixtureHelper(temp, "version")
+        let eventName = "gx-probe-test-${Guid.NewGuid():N}"
+        let report = temp.ChildPath("handles")
+        using let ready = EventWaitHandle(false, EventResetMode.ManualReset, "$eventName-ready")
+        using let release = EventWaitHandle(false, EventResetMode.ManualReset, "$eventName-release")
+        using let control = AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable)
+        let env = List[KeyValuePair[string, string?]]()
+        for entry in FixtureEnvironment() { env.Add(KeyValuePair[string, string?](entry.Key, entry.Value)) }
+        let framework = Directory.GetParent(typeof(object).Assembly.Location)!!.Parent!!.Parent!!.Parent!!.FullName
+        env.Add(KeyValuePair[string, string?]("DOTNET_ROOT", framework))
+        let launch = ContainmentLaunch(helper, environment: env)
+        let owner = ContainmentLaunch(helper, []string{"probe-windows-owner", eventName, report}, environment: env)
+        using let image = ExecutableImage.Open(helper)
+        owner.BindImage(image.Identity)
+        let probe = TestLiveness.RunDedicated(() -> ContainmentProbe.Run(launch, owner, image.Identity))
+        try {
+            using let timeout = CancellationTokenSource(TimeSpan.FromSeconds(15))
+            while !ready.WaitOne(0) && !probe.IsCompleted { await Task.Delay(10, timeout.Token) }
+            Assert.True(ready.WaitOne(0), "The owner did not reach the live pipe checkpoint.")
+            let lines = File.ReadAllLines(report)
+            Assert.Equal(4, lines.Length)
+            using let ownerProcess = WindowsNative.OpenProcess(0x40, 0, uint32.Parse(lines[0]))
+            Assert.False(ownerProcess.IsInvalid)
+            AssertSiblingInheritsOnlyControl(helper, control.ClientSafePipeHandle.DangerousGetHandle(), ownerProcess, lines)
+        } finally {
+            let _ = release.Set()
+            let _ = await probe.WaitAsync(TimeSpan.FromSeconds(20))
+        }
+        Assert.Equal("${ProcessContainment.SupervisorArgument} ${BuildIdentity.Version}${Environment.NewLine}", await probe)
+    }
+
+    private func AssertSiblingInheritsOnlyControl(executable string, control nint, owner SafeFileHandle, lines []string) {
+        let file = Marshal.StringToCoTaskMemUni(executable)
+        try {
+            var startup = default(WindowsStartupInfoEx)
+            startup.Size = uint32(Marshal.SizeOf[WindowsStartupInfoEx]() - IntPtr.Size)
+            Assert.NotEqual(0, WindowsNative.CreateProcess(file, 0, 0, 0, 1, 4, 0, 0, ref startup, out let child))
+            using let process = SafeFileHandle(child.Process, true)
+            using let thread = SafeFileHandle(child.Thread, true)
+            try {
+                let current = WindowsCurrentProcess()
+                Assert.NotEqual(0, WindowsDuplicateHandle(child.Process, control, current, out let inherited, 0, 0, 2))
+                using let positive = SafeFileHandle(inherited, true)
+                Assert.NotEqual(0, WindowsCompareObjectHandles(control, positive.DangerousGetHandle()))
+                for i in 1 ... lines.Length {
+                    let handle = nint(int64.Parse(lines[i]))
+                    Assert.NotEqual(0, WindowsDuplicateHandle(owner.DangerousGetHandle(), handle, current, out let expected, 0, 0, 2))
+                    using let probeEnd = SafeFileHandle(expected, true)
+                    if WindowsDuplicateHandle(child.Process, handle, current, out let candidate, 0, 0, 2) != 0 {
+                        using let local = SafeFileHandle(candidate, true)
+                        Assert.Equal(0, WindowsCompareObjectHandles(probeEnd.DangerousGetHandle(), local.DangerousGetHandle()))
+                    }
+                }
+            } finally {
+                let _ = WindowsTerminateProcess(process, 0)
+                let _ = WindowsNative.WaitForSingleObject(process, 5000)
+            }
+        } finally {
+            Marshal.FreeCoTaskMem(file)
+        }
+    }
+
     @OsTheory(TestOs.Linux, "Linux executes the containment helper through /proc/self/fd.")
     @InlineData(0)
     @InlineData(1)
@@ -477,6 +546,63 @@ public class EmbeddedHostStartTests {
     @OsFact(TestOs.Linux, "The fixture sets the Linux SIGCHLD disposition.")
     public func VersionProbeOwnsChildrenWhenHostIgnoresSigchld() Task ->
         AssertProbeWorksWithHostSetting("ignore-sigchld")
+
+    @OsFact(TestOs.Linux, "Uses a dedicated Linux process group and verifies reaping in procfs.")
+    public async func HostGroupTerminationDoesNotAbandonTheProbeTree() Task {
+        using let temp = TestTempDirectory("embedded-helper-host-group")
+        let helper = FixtureHelper(temp, "host-group")
+        let options = ChildProcessOptions(ExecutionTests.Dotnet())
+        options.Arguments.Add(Path.Combine(AppContext.BaseDirectory, "ContainmentFixture.dll"))
+        options.Arguments.Add("probe-host-setting")
+        options.Arguments.Add("host-group")
+        options.Arguments.Add(helper)
+        options.Timeout = TimeSpan.FromSeconds(20)
+        let result = await ChildProcessRunner.RunAsync(options)
+        Assert.False(result.TimedOut)
+        Assert.Equal(143, result.ExitCode)
+        let directory = Path.GetDirectoryName(helper)!!
+        let root = int32.Parse(File.ReadAllText(Path.Combine(directory, "probe-root-pid")))
+        let descendant = int32.Parse(File.ReadAllText(Path.Combine(directory, "probe-pid")))
+        try {
+            using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(12))
+            while Directory.Exists("/proc/$root") || Directory.Exists("/proc/$descendant") {
+                await Task.Delay(20, deadline.Token)
+            }
+        } finally {
+            if ProbeMemberIsLive(descendant) {
+                using let child = Process.GetProcessById(descendant)
+                child.Kill()
+            }
+        }
+    }
+
+    @OsFact(TestOs.Unix, "Uses Unix socket address length limits.")
+    public async func LongUnixTempDirectoryDoesNotPreventEmbeddedProbeOrDriverLaunch() Task {
+        using let temp = TestTempDirectory("embedded-helper-long-socket")
+        let data = WrapperArgumentTests.PrivateDataDirectory(temp)
+        let preferred = temp.ChildPath(String('é', 60))
+        let _ = Directory.CreateDirectory(preferred)
+        let previous = Environment.GetEnvironmentVariable("TMPDIR")
+        let process = NewProcess()
+        using let errors = StringWriter()
+        var server = 0U
+        try {
+            Environment.SetEnvironmentVariable("TMPDIR", preferred)
+            server = await Start(process, []string{"--data-dir=$data"}, errors, deadline: TimeSpan.FromSeconds(20))
+            Assert.True(server != 0U, errors.ToString())
+            using let timeout = CancellationTokenSource(TimeSpan.FromSeconds(20))
+            let marker = temp.ChildPath("ran")
+            let target = process.FindServer(server)!!.Execution.Bind(ExecutionPlacement.Host)
+            let child = await target.SpawnAsync(ExecutionSpawn(FixtureArguments("mark-launch", marker), data,
+                FixtureEnvironment()), timeout.Token)
+            Assert.Equal(0, await child.WaitForExitAsync(timeout.Token))
+            Assert.True(File.Exists(marker))
+            Assert.Empty(Directory.GetFileSystemEntries(preferred))
+        } finally {
+            Environment.SetEnvironmentVariable("TMPDIR", previous)
+            if server != 0U { Assert.True(await process.HostShutdownAsync(server).WaitAsync(limit)) }
+        }
+    }
 
     private async func AssertProbeWorksWithHostSetting(setting string) Task {
         using let temp = TestTempDirectory("embedded-helper-host-setting")
@@ -1177,6 +1303,19 @@ public class EmbeddedHostStartTests {
 
         @DllImport("kernel32.dll", EntryPoint: "SetHandleInformation", ExactSpelling: true, SetLastError: true)
         private func WindowsSetHandleInformation(handle nint, mask uint32, flags uint32) int32;
+
+        @DllImport("kernel32.dll", EntryPoint: "GetCurrentProcess")
+        private func WindowsCurrentProcess() nint;
+
+        @DllImport("kernel32.dll", EntryPoint: "DuplicateHandle")
+        private func WindowsDuplicateHandle(source nint, handle nint, destination nint, out copy nint,
+                                           access uint32, inherit int32, options uint32) int32;
+
+        @DllImport("kernelbase.dll", EntryPoint: "CompareObjectHandles")
+        private func WindowsCompareObjectHandles(first nint, second nint) int32;
+
+        @DllImport("kernel32.dll", EntryPoint: "TerminateProcess")
+        private func WindowsTerminateProcess(process SafeFileHandle, exitCode uint32) int32;
     }
 
     private func TreeDigest(root string) string {

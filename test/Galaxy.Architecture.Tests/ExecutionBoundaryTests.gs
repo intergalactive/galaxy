@@ -244,6 +244,10 @@ public class ExecutionBoundaryTests {
         if owner == "Galaxy.Base.Processes.SupervisorHost" {
             return method == "Start" && call.DeclaringType == "System.Diagnostics.Process"
         }
+        if owner == "Galaxy.Base.Processes.ContainmentSocketPath" {
+            return method == "Dispose" && call.DeclaringType == "System.IO.Directory" &&
+                call.MethodName == "Delete" && call.Signature == "(String):Void"
+        }
         if owner == "Galaxy.Base.Processes.ProcessContainment" && call.DeclaringType == owner {
             return method == "StartAsync"
         }

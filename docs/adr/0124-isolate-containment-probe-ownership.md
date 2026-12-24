@@ -20,7 +20,9 @@ probe's temporary pipe ends.
   image and constructs the fixed version arguments itself. The embedder
   never waits on or signals a probe PID.
 - The Unix owner resets the inherited `SIGCHLD` disposition so the embedding
-  app cannot accidentally enable automatic reaping inside it.
+  app cannot accidentally enable automatic reaping inside it. It creates a
+  separate session before connecting to the host, so a signal to the host's
+  process group does not end cleanup.
 - On Linux the owner is a subreaper in the verified procfs PID namespace.
   It uses the existing per-process identity checks and pidfds where available.
   Escaped descendants are adopted and reaped. The owner does not acknowledge
@@ -41,6 +43,10 @@ probe's temporary pipe ends.
   its own probe deadline; a caller that times out or disconnects does not
   cancel cleanup. Only bounded version output is read, and only after the
   root exits. The explicit driver environment is unchanged.
+- Both Unix launches check the UTF-8 byte length of every socket address,
+  including the supervisor's stream suffixes. If the preferred temporary
+  directory does not fit, the host uses a short, atomically created
+  owner-only directory and removes it when it closes the sockets.
 
 ## Consequences
 

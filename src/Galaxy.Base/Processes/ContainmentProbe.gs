@@ -30,12 +30,13 @@ internal shared class ContainmentProbe {
 
     private async func RequestAsync(launch ContainmentLaunch, owner ContainmentLaunch, identity ExecutableIdentity) Task[string?] {
         let name = SocketPrefix + Guid.NewGuid().ToString("N").Substring(0, 24)
-        let endpoint = if OperatingSystem.IsWindows() { name } else { Path.Combine(Path.GetFullPath(Path.GetTempPath()), name) }
+        using let socket = ContainmentSocketPath(name, nil)
+        let endpoint = socket.Name
         using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(18))
         using let pipe = NamedPipeServerStream(endpoint, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
                                               PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly)
         // No probe ends exist in this process, and the launcher inherits no probe handles.
-        using let host = SupervisorHost.Start(owner.WithArguments([]string{OwnerArgument, endpoint}), initializeStdio: true)
+        using let host = SupervisorHost.Start(OwnerLaunch(owner, endpoint), initializeStdio: true)
         let token = deadline.Token
         await pipe.WaitForConnectionAsync(token).ConfigureAwait(false)
         using let reader = StreamReader(pipe, Encoding.UTF8, false, 4096, true)
@@ -46,23 +47,32 @@ internal shared class ContainmentProbe {
         return if string.IsNullOrEmpty(reply) { nil } else { Encoding.UTF8.GetString(Convert.FromBase64String(reply)) }
     }
 
-    internal async func RunOwnerAsync(endpoint string) Task[int32] {
+    private func OwnerLaunch(owner ContainmentLaunch, endpoint string) ContainmentLaunch {
+        let arguments = List[string](owner.Arguments)
+        arguments.Add(OwnerArgument)
+        arguments.Add(endpoint)
+        return owner.WithArguments(arguments)
+    }
+
+    internal async func RunOwnerAsync(endpoint string, windowsPipesReady Action[nint, nint, nint]? = nil) Task[int32] {
         let name = if !OperatingSystem.IsWindows() && Path.IsPathFullyQualified(endpoint) { Path.GetFileName(endpoint) } else { endpoint }
         if name.Length != 30 || !name.StartsWith(SocketPrefix, StringComparison.Ordinal) { return 1 }
         for digit in name.AsSpan(SocketPrefix.Length) {
             if !char.IsAsciiHexDigit(digit) { return 1 }
         }
+        if !OperatingSystem.IsWindows() && UnixSpawnNative.SetSid() == -1 { return 1 }
         using let handshake = CancellationTokenSource(TimeSpan.FromSeconds(5))
         using let pipe = NamedPipeClientStream(".", endpoint, PipeDirection.InOut,
                                               PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly)
         try {
-            return await ExchangeAsync(pipe, handshake.Token).ConfigureAwait(false)
+            return await ExchangeAsync(pipe, handshake.Token, windowsPipesReady).ConfigureAwait(false)
         } catch (Exception) {
             return 1
         }
     }
 
-    private async func ExchangeAsync(pipe NamedPipeClientStream, token CancellationToken) Task[int32] {
+    private async func ExchangeAsync(pipe NamedPipeClientStream, token CancellationToken,
+                                     windowsPipesReady Action[nint, nint, nint]?) Task[int32] {
         await pipe.ConnectAsync(token).ConfigureAwait(false)
         using let reader = StreamReader(pipe, Encoding.UTF8, false, 4096, true)
         let stamp = await reader.ReadLineAsync(token).ConfigureAwait(false)
@@ -71,7 +81,7 @@ internal shared class ContainmentProbe {
         let launch = ContainmentSupervisor.Decode(request).WithArguments(
             []string{ProcessContainment.SupervisorArgument, ProcessContainment.SupervisorVersionArgument})
         using let image = ExecutableImage.OpenVerified(launch.FileName, DecodeIdentity(stamp))
-        let reply = await RunChildAsync(launch, image).ConfigureAwait(false)
+        let reply = await RunChildAsync(launch, image, windowsPipesReady).ConfigureAwait(false)
         // The child has been cleaned up before the caller can see a reply.
         using let publish = CancellationTokenSource(TimeSpan.FromSeconds(1))
         let encoded = if reply == nil { "" } else { Convert.ToBase64String(Encoding.UTF8.GetBytes(reply)) }
@@ -80,12 +90,17 @@ internal shared class ContainmentProbe {
         return if reply == nil { 1 } else { 0 }
     }
 
-    private async func RunChildAsync(launch ContainmentLaunch, image ExecutableImage) Task[string?] {
+    private async func RunChildAsync(launch ContainmentLaunch, image ExecutableImage,
+                                     windowsPipesReady Action[nint, nint, nint]?) Task[string?] {
         using let deadline = CancellationTokenSource(TimeSpan.FromSeconds(8))
         let inheritance = if OperatingSystem.IsWindows() { HandleInheritability.Inheritable } else { HandleInheritability.None }
         using let input = AnonymousPipeServerStream(PipeDirection.Out, inheritance)
         using let output = AnonymousPipeServerStream(PipeDirection.In, inheritance)
         using let error = AnonymousPipeServerStream(PipeDirection.In, inheritance)
+        if OperatingSystem.IsWindows() && windowsPipesReady != nil {
+            windowsPipesReady(input.ClientSafePipeHandle.DangerousGetHandle(), output.ClientSafePipeHandle.DangerousGetHandle(),
+                              error.ClientSafePipeHandle.DangerousGetHandle())
+        }
         let run = if OperatingSystem.IsWindows() { RunWindowsAsync(launch, image, input, output, error, deadline.Token) }
                   else { RunUnixAsync(launch, image, input, output, error, deadline.Token) }
         return await run.ConfigureAwait(false)

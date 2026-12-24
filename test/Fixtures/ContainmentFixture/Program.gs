@@ -23,7 +23,7 @@ async func Main(args []string) Task[int32] {
             if mode == "environment" {
                 RecordHelperEnvironment("probe-env")
             }
-            if mode is "orphan" or "hang" {
+            if mode is "orphan" or "hang" or "host-group" {
                 let start = ProcessStartInfo(Environment.ProcessPath!!)
                 start.ArgumentList.Add(if OperatingSystem.IsWindows() { "child" } else { "detached-child" })
                 start.RedirectStandardOutput = true
@@ -38,6 +38,12 @@ async func Main(args []string) Task[int32] {
                 }
                 File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "probe-root-pid"), Environment.ProcessId.ToString())
                 if mode == "hang" { await Task.Delay(TimeSpan.FromSeconds(35)) }
+                if mode == "host-group" {
+                    if FixtureNative.LinuxKill(-int32.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "host-group"))), 15) != 0 {
+                        return 6
+                    }
+                    await Task.Delay(TimeSpan.FromSeconds(1))
+                }
             }
             let version = if mode == "" { "0.0.0-mismatched-fixture" } else { BuildIdentity.Version }
             Console.WriteLine("${ProcessContainment.SupervisorArgument} $version")
@@ -49,6 +55,23 @@ async func Main(args []string) Task[int32] {
     if args.Length == 0 {
         return 2
     }
+    if args[0] == "probe-windows-owner" && OperatingSystem.IsWindows() {
+        return await ContainmentProbe.RunOwnerAsync(args[4], (input, output, error) -> {
+            using let ready = EventWaitHandle.OpenExisting("${args[1]}-ready")
+            using let release = EventWaitHandle.OpenExisting("${args[1]}-release")
+            let handles = []nint{input, output, error}
+            let lines = List[string]{Environment.ProcessId.ToString()}
+            for handle in handles {
+                if FixtureNative.GetHandleInformation(handle, out let flags) == 0 || (flags & 1U) == 0 {
+                    throw IOException("The fixture did not observe an inheritable pipe end.")
+                }
+                lines.Add(handle.ToString())
+            }
+            File.WriteAllLines(args[2], lines)
+            let _ = ready.Set()
+            if !release.WaitOne(TimeSpan.FromSeconds(5)) { throw TimeoutException() }
+        })
+    }
     if args[0] == "probe-host-setting" && OperatingSystem.IsLinux() {
         let helper = args[2]
         let launch = ContainmentLaunch(helper,
@@ -57,13 +80,17 @@ async func Main(args []string) Task[int32] {
                 KeyValuePair[string, string?]("DOTNET_ROOT", Path.GetDirectoryName(Environment.ProcessPath!!))
             })
         let ignoreChild = args[1] == "ignore-sigchld"
-        let descriptor = if ignoreChild { -1 } else { int32.Parse(args[1]) }
+        let groupSignal = args[1] == "host-group"
+        let descriptor = if ignoreChild || groupSignal { -1 } else { int32.Parse(args[1]) }
         if ignoreChild {
             // Initialize the managed child watcher before changing disposition,
             // so the owner exec inherits the host's SIG_IGN.
             using let child = Process.Start("/bin/true") ?? throw InvalidOperationException()
             await child.WaitForExitAsync()
             if FixtureNative.LinuxSignal(17, 1) == -1 { return 3 }
+        } else if groupSignal {
+            if FixtureNative.LinuxSetSid() != Environment.ProcessId { return 3 }
+            File.WriteAllText(Path.Combine(Path.GetDirectoryName(helper)!!, "host-group"), Environment.ProcessId.ToString())
         } else if UnixSpawnNative.Close(descriptor) != 0 { return 3 }
         using let image = ExecutableImage.Open(helper)
         if image.SpawnPath == "/proc/self/fd/$descriptor" { return 4 }
@@ -297,6 +324,10 @@ internal shared class FixtureNative {
     internal func LinuxSetSid() int32;
     @DllImport("libc", EntryPoint: "signal")
     internal func LinuxSignal(number int32, disposition nint) nint;
+    @DllImport("libc", EntryPoint: "kill", SetLastError: true)
+    internal func LinuxKill(pid int32, signal int32) int32;
+    @DllImport("kernel32.dll", EntryPoint: "GetHandleInformation")
+    internal func GetHandleInformation(handle nint, out flags uint32) int32;
     @DllImport("/usr/lib/libSystem.B.dylib", EntryPoint: "setsid")
     internal func MacSetSid() int32;
     @DllImport("libc", EntryPoint: "mkfifo", SetLastError: true)

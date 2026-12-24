@@ -108,7 +108,8 @@ public class SessionKernelTests {
         Assert.Equal(descriptor.GetProperty("startTime").GetString(), data.GetProperty("startTime").GetString())
         Assert.Equal(engine.RuntimeInstanceId.ToString("D"), data.GetProperty("runtimeInstanceId").GetString())
         Assert.Equal(cwd, data.GetProperty("context").GetProperty("cwd").GetString())
-        Assert.Equal("test-model", data.GetProperty("selectedModel").GetString())
+        // Without a configured provider, model selection resolves to none even when the client names a model.
+        Assert.False(data.TryGetProperty("selectedModel", out let _))
         Assert.Equal("high", data.GetProperty("reasoningEffort").GetString())
     }
 

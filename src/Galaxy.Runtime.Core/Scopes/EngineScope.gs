@@ -299,7 +299,7 @@ internal class EngineScope : IDisposable, IAsyncDisposable {
                     throw SessionProviderOptions.Invalid(error.Message)
                 }
             }
-            let requested = provider?.Model ?? SessionProviderOptions.ExplicitModel(sessionOptions)
+            let requested = provider?.Model ?? SessionProviderOptions.ExplicitModel(sessionOptions) ?? construction?.Model
             SessionProviderOptions.RequireTopLevelModel(requested, plan, Process.Catalog)
             let selection = ModelSelection.Resolve(Process.Catalog, plan != nil, sessionModel: requested,
                 singleProvider: plan, configModel: settingsResolution.NamedModel)

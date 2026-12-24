@@ -2,7 +2,9 @@ package Galaxy.Base.Tests.Protocol
 
 import Galaxy.Base.Configuration
 import Galaxy.Base.Time
+import Galaxy.Contracts
 import Galaxy.Runtime.Core
+import Galaxy.Runtime.Core.Events
 import Galaxy.Runtime.Tools
 import System
 import System.Collections.Concurrent
@@ -105,16 +107,24 @@ public class PendingRequestStoreTests {
         Assert.Equal(nested, Assert.Single(store.ListPending(External)).Payload.GetProperty("arguments").GetRawText())
     }
 
-    @Fact
-    public func RequestEventPreservesUndecodableMemberAndReplacesEscapedReservedNames() {
-        let member = "\"\\uD800\" : {\"number\":1e+2}"
-        let raw = "{\"request\\u0049d\":\"spoof\",\"toolCall\\u0049d\":\"spoof\"," + member + "}"
+    @Theory
+    @InlineData("")
+    @InlineData(",\"\\u005f_galaxyPrivate\":true")
+    public func RequestEventPreservesRawMembersThroughLiveProjection(privateMember string) {
+        let members = "\"\\uD800\" : {\"number\":1e+2},\"\\u0061\":\"\\uDC00\""
+        let raw = "{\"request\\u0049d\":\"spoof\",\"toolCall\\u0049d\":\"spoof\"," + members + privateMember + "}"
         using let store = PendingRequestStore()
         let request = store.Open(External, "tool-call", JsonElement.Parse(raw))
 
-        let expected = "{\"requestId\":\"" + request.Plan.RequestId.ToString() + "\",\"toolCallId\":\"tool-call\"," + member + "}"
-        Assert.Equal(expected, request.Plan.Event.Data.GetRawText())
-        Assert.Equal(expected, Assert.Single(store.ListPending(External)).Payload.GetRawText())
+        let publicMembers = "{\"requestId\":\"" + request.Plan.RequestId.ToString() + "\",\"toolCallId\":\"tool-call\"," + members
+        let plan = request.Plan.Event
+        Assert.Equal(publicMembers + privateMember + "}", plan.Data.GetRawText())
+        Assert.Equal(plan.Data.GetRawText(), Assert.Single(store.ListPending(External)).Payload.GetRawText())
+        let projected = Assert.IsType[SessionEventEnvelope](Externalizer().Live(SessionEventEnvelope{
+            Type: plan.Type, Data: plan.Data, Id: "event", Timestamp: "2026-12-24T00:00:00.000Z"
+        }))
+        Assert.Equal("external_tool.requested", projected.Type)
+        Assert.Equal(publicMembers + "}", projected.Data.GetRawText())
     }
 
     @Fact
@@ -179,7 +189,7 @@ public class PendingRequestStoreTests {
         let scheduler = CloseScheduler()
         let session = engine.OpenSession(CancellationToken.None, suppressStart: true)
         let route = session.Route!!
-        let request = session.PendingRequests.Open(External, "tool-call", payload)
+        let request = route.PendingRequests.Store.Open(External, "tool-call", payload)
         let waiting = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let cleanup = TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         let observed = TaskCompletionSource[PendingRequestCompletion](TaskCreationOptions.RunContinuationsAsynchronously)

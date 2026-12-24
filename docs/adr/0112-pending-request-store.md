@@ -24,6 +24,8 @@ even when answers race with abort or responder loss.
   ID index allow constant-time removal and linear bulk cancellation.
 - Request event construction copies non-reserved JSON members verbatim, even
   when a member name cannot be decoded. Store-generated IDs take precedence.
+  Live projection preserves those raw members and strips only top-level fields
+  whose decoded names start with `__galaxy`.
 - Validation and answer normalization run outside the store lock. Under the lock, removal and completion
   are one settlement step shared by answers, cancellation and drain.
   Continuations are asynchronous. Unrelated, undecodable JSON member names

@@ -15,13 +15,14 @@ call IDs.
 - Define typed start and completion events. Keep extensible tool payloads as
   JSON; file edits preserve unknown kinds and fields. Tool execution emits
   these events in its own slice.
-- Normalize calls in their issued order. Store a precomputed failure on a
-  malformed call so it cannot consume a sibling's completion even if they
-  share an ID. A missing ID rejects the event. Use optional finish reason,
+- Normalize calls in their issued order. At record intake, use the empty-name
+  sentinel for a missing tool name without changing the required wire field.
+  A missing ID rejects the event. Use optional finish reason,
   refusal text, and positional tool-request metadata for truncation and raw
   arguments rather than guessing from empty text or incomplete JSON
   (intergalactive/galaxy#419).
-- For a completion, pair the result with the oldest outstanding occurrence.
+- Pair each durable completion with the oldest occurrence still awaiting one.
+  A precomputed failure is provisional and does not advance this queue.
   At a replayed resume boundary, synthesize placeholders unless work is
   still active or will continue. Later durable results replace these
   placeholders before filling newer occurrences. A completion never
@@ -29,7 +30,8 @@ call IDs.
 - Use one pure repair function for the request copy and the reducer. It
   returns synthesis, move and drop counts, and keeps the original list when
   unchanged. Remove UI-only calls and their results but keep real assistant
-  text. Match programmatic results by ID and caller, copy the caller on
+  text. Only a result bound to a UI-only occurrence can match it. Match
+  programmatic results by ID and caller, copy the caller on
   synthetic results, and ignore program-owned completions in root replay
   (intergalactive/galaxy#420).
 - Project inline images after text and omission notes. Use the default

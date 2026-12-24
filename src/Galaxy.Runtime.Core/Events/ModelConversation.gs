@@ -15,6 +15,8 @@ internal data class ToolPairKey(Id string, CallerId string?)
 internal class ToolPairSlot(call ToolCall) {
     internal prop Call ToolCall -> call
     internal var ResultIndex int32 = -1
+    internal var Provisional bool = false
+    internal prop Answered bool -> ResultIndex >= 0 && !Provisional
 }
 
 internal class ModelConversation {
@@ -42,9 +44,8 @@ internal class ModelConversation {
                                       interruptionText Func[ToolCall, string?]? = nil,
                                       replayPlaceholders bool = false) ToolPairRepair {
             let pending = Dictionary[ToolPairKey, Queue[ToolPairSlot]]()
-            let replaceable = Dictionary[ToolPairKey, Queue[ToolPairSlot]]()
             let assistants = Dictionary[int32, List[ToolPairSlot]]()
-            let precomputed = Dictionary[ToolCall, ToolPairSlot](ReferenceEqualityComparer.Instance)
+            let issued = Dictionary[ToolCall, ToolPairSlot](ReferenceEqualityComparer.Instance)
             let consumed = HashSet[int32]()
             let unmatched = List[int32]()
             var dropped = 0
@@ -56,9 +57,8 @@ internal class ModelConversation {
                         for call in calls {
                             let slot = ToolPairSlot(call)
                             slots.Add(slot)
-                            if call.PrecomputedFailure != nil {
-                                precomputed[call] = slot
-                            } else {
+                            issued[call] = slot
+                            if !call.UiOnly {
                                 Enqueue(pending, ToolPairKey(call.Id, call.Caller?.CallerId), slot)
                             }
                         }
@@ -69,16 +69,15 @@ internal class ModelConversation {
                     if let id = message.ToolCallId {
                         let key = ToolPairKey(id, message.Caller?.CallerId)
                         if let call = message.PairedCall {
-                            target = precomputed.GetValueOrDefault(call)
+                            target = issued.GetValueOrDefault(call)
                         } else {
-                            if !message.Synthetic { target = Take(replaceable, key) }
-                            target = target ?? Take(pending, key)
+                            target = NextPending(pending, key)
                         }
-                        if target != nil {
+                        if target != nil && !target.Answered {
                             if target.ResultIndex >= 0 { dropped++ }
                             target.ResultIndex = i
+                            target.Provisional = message.ReplayPlaceholder || message.PrecomputedPlaceholder
                             let _ = consumed.Add(i)
-                            if message.ReplayPlaceholder { Enqueue(replaceable, key, target) }
                             continue
                         }
                     }
@@ -90,7 +89,7 @@ internal class ModelConversation {
                 let result = history[i]
                 if let id = result.ToolCallId {
                     if result.PairedCall == nil {
-                        if let slot = Take(pending, ToolPairKey(id, result.Caller?.CallerId)) {
+                        if let slot = NextPending(pending, ToolPairKey(id, result.Caller?.CallerId), requireEmpty: true) {
                             slot.ResultIndex = i
                             let _ = consumed.Add(i)
                             continue
@@ -136,12 +135,12 @@ internal class ModelConversation {
                         repaired.Add(history[index])
                     } else if let failure = call.PrecomputedFailure {
                         repaired.Add(CanonicalMessage(MessageRole.Tool, TextContent(failure),
-                            ToolCallId: call.Id, Caller: call.Caller, PairedCall: call))
+                            ToolCallId: call.Id, Caller: call.Caller, PairedCall: call, PrecomputedPlaceholder: true))
                     } else if synthesize {
                         let text = interruptionText?.Invoke(call) ?? InterfaceStrings.Format(StringKeys.S18_019)
                         repaired.Add(CanonicalMessage(MessageRole.Tool, TextContent(text), ToolCallId: call.Id,
                             Durability: if replayPlaceholders { MessageDurability.Durable } else { MessageDurability.RequestOnly },
-                            Caller: call.Caller, Synthetic: true, ReplayPlaceholder: replayPlaceholders))
+                            Caller: call.Caller, Synthetic: true, ReplayPlaceholder: replayPlaceholders, PairedCall: call))
                         synthetic++
                     }
                 }
@@ -173,8 +172,15 @@ internal class ModelConversation {
             queue.Enqueue(slot)
         }
 
-        private func Take(index Dictionary[ToolPairKey, Queue[ToolPairSlot]], key ToolPairKey) ToolPairSlot? ->
-            if index.TryGetValue(key, out let queue) && queue.TryDequeue(out let slot) { slot } else { nil }
+        private func NextPending(index Dictionary[ToolPairKey, Queue[ToolPairSlot]], key ToolPairKey, requireEmpty bool = false) ToolPairSlot? {
+            if index.TryGetValue(key, out let queue) {
+                while queue.TryPeek(out let slot) {
+                    if !slot.Answered && (!requireEmpty || slot.ResultIndex < 0) { return slot }
+                    let _ = queue.Dequeue()
+                }
+            }
+            return nil
+        }
 
         internal func Write(writer Utf8JsonWriter, state ConversationProjection,
                             requestOnly IReadOnlyList[CanonicalMessage]? = nil) {

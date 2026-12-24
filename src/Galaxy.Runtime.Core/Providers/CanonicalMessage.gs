@@ -142,7 +142,8 @@ internal data class CanonicalMessage(
     Caller ProgramCaller? = nil,
     Synthetic bool = false,
     ReplayPlaceholder bool = false,
-    PairedCall ToolCall? = nil
+    PairedCall ToolCall? = nil,
+    PrecomputedPlaceholder bool = false
 ) {
     internal prop CoalesceKey AssistantCoalesceKey? ->
         if Role == MessageRole.Assistant && ApiCallId != nil && ApiCallId != "" && ProviderId != nil && ProviderId != "" {

@@ -195,7 +195,7 @@ public class ConversationProjectionTests {
                 let _ = Assert.IsType[NullContent](message.Content)
                 Assert.Equal("{}", Assert.IsType[FunctionInput](message.ToolCalls!![0].Input).Arguments)
                 Assert.Equal("diagram", Assert.IsType[CustomInput](message.ToolCalls!![1].Input).Input)
-                Assert.Equal("render", next.ToolCalls["b"].Name)
+                Assert.Same(message.ToolCalls!![1], Assert.Single(next.PendingToolCalls["b"]))
             }
             default { Assert.Same(initial, next) }
         }
@@ -340,6 +340,34 @@ public class ConversationProjectionTests {
     }
 
     @Fact
+    public func DurableCompletionReplacesMalformedFailureWithoutAnsweringSibling() {
+        let assistant = SessionEventEnvelope{Type: "assistant.message", Data: JsonElement.Parse("{\"content\":\"\",\"toolRequests\":[" +
+            "{\"toolCallId\":\"x\",\"name\":\"\"},{\"toolCallId\":\"x\",\"name\":\"read\"}]}")}
+        let failed = SessionEventEnvelope{Type: "tool.execution_complete", Data: JsonElement.Parse(
+            "{\"toolCallId\":\"x\",\"success\":false,\"result\":{\"content\":\"durable failure\"}}")}
+        let read = SessionEventEnvelope{Type: "tool.execution_complete", Data: JsonElement.Parse(
+            "{\"toolCallId\":\"x\",\"success\":true,\"result\":{\"content\":\"read output\"}}")}
+        let state = ConversationReducer.Replay([]SessionEventEnvelope{assistant, failed, read})
+        Assert.Equal(3, state.ChatMessages.Count)
+        Assert.Equal("durable failure", Assert.IsType[TextContent](state.ChatMessages[1].Content).Value)
+        Assert.Equal("read output", Assert.IsType[TextContent](state.ChatMessages[2].Content).Value)
+        Assert.Same(state.ChatMessages, ModelConversation.RepairToolPairs(state.ChatMessages).Messages)
+    }
+
+    @Fact
+    public func RecordReaderRecoversMissingToolNameWithRawArguments() {
+        let wire = JsonElement.Parse("{\"type\":\"assistant.message\",\"id\":\"37cdf192-b100-4280-a59d-1e4f0cacdcdd\"," +
+            "\"timestamp\":\"2026-03-16T00:00:00Z\",\"parentId\":null,\"data\":{\"messageId\":\"m\",\"content\":\"\",\"toolRequests\":[" +
+            "{\"toolCallId\":\"x\",\"arguments\":{ \"q\": 1e0 }}]}}")
+        let result = EventEnvelopeReader().ClassifyDurable(wire, 0)
+        Assert.True(result.Classification == RecordClassification.Keep, result.Reason)
+        let state = ConversationReducer.Replay([]SessionEventEnvelope{result.Envelope!!})
+        Assert.Equal("invalid_tool_call", Assert.Single(state.ChatMessages[0].ToolCalls!!).Input.Name)
+        Assert.Equal("Tool call failed: the tool name is missing or empty. Retry with a registered tool name. Arguments: { \"q\": 1e0 }",
+            Assert.IsType[TextContent](state.ChatMessages[1].Content).Value)
+    }
+
+    @Fact
     public func MalformedCallsCarryExactPrecomputedFailures() {
         let state = Apply(ConversationProjection.Empty, "assistant.message", "{\"content\":\"\",\"toolRequests\":[" +
             "{\"toolCallId\":\"a\",\"name\":\"\",\"arguments\":{ \"q\": 1 }}," +
@@ -457,13 +485,26 @@ public class ConversationProjectionTests {
         let call = ToolCall("ui", FunctionInput("permission", "{}"), UiOnly: true)
         let text = CanonicalMessage(MessageRole.Assistant, TextContent("Keep"), ToolCalls: []ToolCall{call})
         let empty = CanonicalMessage(MessageRole.Assistant, NullContent(), ToolCalls: []ToolCall{call})
-        let result = CanonicalMessage(MessageRole.Tool, TextContent("ui"), ToolCallId: "ui")
+        let result = CanonicalMessage(MessageRole.Tool, TextContent("ui"), ToolCallId: "ui", PairedCall: call)
         let repair = ModelConversation.RepairToolPairs(ImmutableList.Create[CanonicalMessage](text, result, empty))
         let message = Assert.Single(repair.Messages)
         Assert.Same(text.Content, message.Content)
         Assert.Null(message.ToolCalls)
         Assert.Equal(1, repair.Dropped)
         Assert.Equal(0, repair.Synthetic)
+    }
+
+    @Fact
+    public func RepairKeepsRealCompletionWhenUnansweredUiCallSharesId() {
+        let ui = CanonicalMessage(MessageRole.Assistant, ToolCalls: []ToolCall{
+            ToolCall("x", FunctionInput("permission", "{}"), UiOnly: true)})
+        let real = CanonicalMessage(MessageRole.Assistant, ToolCalls: []ToolCall{
+            ToolCall("x", FunctionInput("read", "{}"))})
+        let result = CanonicalMessage(MessageRole.Tool, TextContent("read output"), ToolCallId: "x")
+        let repair = ModelConversation.RepairToolPairs(ImmutableList.Create[CanonicalMessage](ui, real, result))
+        Assert.Equal(0, repair.Synthetic)
+        Assert.Equal(0, repair.Dropped)
+        Assert.Equal[CanonicalMessage]([]CanonicalMessage{real, result}, repair.Messages)
     }
 
     @Fact
@@ -687,7 +728,7 @@ public class ConversationProjectionTests {
         Assert.Equal("answer", projected.GetProperty("content").GetString())
         Assert.Equal(" \t", projected.GetProperty("galaxyInterruptedSeparator").GetString())
         Assert.False(projected.TryGetProperty("tool_calls", out _))
-        Assert.Empty(state.ToolCalls)
+        Assert.Empty(state.PendingToolCalls)
     }
 
     @Theory

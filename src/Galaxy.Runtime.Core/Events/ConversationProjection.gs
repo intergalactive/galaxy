@@ -17,7 +17,6 @@ internal data class SystemContextSlot(Role string, Name string?)
 internal data class SystemContextMessage(Message CanonicalMessage, InteractionId string?, Metadata JsonElement?)
 internal data class OriginalUserMessage(Content string, MessageId string?, Source string?)
 internal data class ConversationTurnOutput(TurnId string, HasText bool = false, MessageCount int32 = 0)
-internal data class ProjectedToolCall(Name string, Caller ProgramCaller?, Issued int32, Results int32 = 0)
 internal data class ProjectionCheckpoint(MessageCount int32, LastMessage CanonicalMessage?)
 
 internal data class ConversationProjection(
@@ -29,7 +28,7 @@ internal data class ConversationProjection(
     DurableOpenCanvases ImmutableDictionary[string, JsonElement],
     ToolSearchActivations ImmutableHashSet[string],
     PermissionRecovery ImmutableDictionary[string, JsonElement],
-    ToolCalls ImmutableDictionary[string, ProjectedToolCall],
+    PendingToolCalls ImmutableDictionary[string, ImmutableQueue[ToolCall]],
     CompactionCheckpoints ImmutableDictionary[string, ProjectionCheckpoint],
     PendingClearedToolIds ImmutableHashSet[string],
     BinaryAssets ImmutableDictionary[string, JsonElement],
@@ -48,7 +47,7 @@ internal data class ConversationProjection(
             ImmutableDictionary[string, JsonElement].Empty,
             ImmutableHashSet[string].Empty,
             ImmutableDictionary[string, JsonElement].Empty,
-            ImmutableDictionary[string, ProjectedToolCall].Empty,
+            ImmutableDictionary[string, ImmutableQueue[ToolCall]].Empty,
             ImmutableDictionary[string, ProjectionCheckpoint].Empty,
             ImmutableHashSet[string].Empty,
             ImmutableDictionary[string, JsonElement].Empty,
@@ -182,7 +181,7 @@ internal class ConversationReducer {
             let interrupted = ProjectionField.Flag(data, "interrupted") == true
             var text = if interrupted { rawText.TrimEnd() } else { rawText }
             let calls = ImmutableList.CreateBuilder[ToolCall]()
-            var index = state.ToolCalls
+            var index = state.PendingToolCalls
             var hasFailure = false
             if !interrupted {
                 let metadata = ProjectionField.Items(data, "toolRequestMetadata")
@@ -195,8 +194,8 @@ internal class ConversationReducer {
                     hasFailure = hasFailure || call.PrecomputedFailure != nil
                     if call.Caller == nil {
                         let prior = index.GetValueOrDefault(id)
-                        index = index.SetItem(id, ProjectedToolCall(call.Input.Name, nil, (prior?.Issued ?? 0) + 1,
-                            (prior?.Results ?? 0) + (if call.PrecomputedFailure != nil { 1 } else { 0 })))
+                        let pending = prior ?? ImmutableQueue[ToolCall].Empty
+                        index = index.SetItem(id, pending.Enqueue(call))
                     }
                 }
                 if text == "" && calls.Count == 0 && ProjectionField.Text(data, "finishReason") == "content_filter" {
@@ -235,7 +234,7 @@ internal class ConversationReducer {
             let chat = state.ChatMessages.Add(message)
             return state with {
                 ChatMessages = if hasFailure { ModelConversation.RepairToolPairs(chat, synthesize: false).Messages } else { chat },
-                ToolCalls = index, TurnOutput = nextTurn
+                PendingToolCalls = index, TurnOutput = nextTurn
             }
         }
 
@@ -275,12 +274,13 @@ internal class ConversationReducer {
                 return state with { ChatMessages = state.ChatMessages.Add(CanonicalMessage(MessageRole.User, content)),
                     UserRequestedCommands = state.UserRequestedCommands.Remove(id) }
             }
-            if state.ToolCalls.TryGetValue(id, out let prior) {
-                if prior.Results < prior.Issued {
-                    let result = CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data), ToolCallId: id)
-                    let history = ModelConversation.RepairToolPairs(state.ChatMessages.Add(result), synthesize: false).Messages
-                    return state with { ChatMessages = history, ToolCalls = state.ToolCalls.SetItem(id, prior with { Results = prior.Results + 1 }) }
-                }
+            if state.PendingToolCalls.TryGetValue(id, out let pending) {
+                let result = CanonicalMessage(MessageRole.Tool, ToolResultProjection.Render(data),
+                    ToolCallId: id, PairedCall: pending.Peek())
+                let history = ModelConversation.RepairToolPairs(state.ChatMessages.Add(result), synthesize: false).Messages
+                let remaining = pending.Dequeue()
+                let index = if remaining.IsEmpty { state.PendingToolCalls.Remove(id) } else { state.PendingToolCalls.SetItem(id, remaining) }
+                return state with { ChatMessages = history, PendingToolCalls = index }
             }
             return state
         }

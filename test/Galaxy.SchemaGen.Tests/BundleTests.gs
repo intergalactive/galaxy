@@ -125,6 +125,7 @@ public class BundleTests {
     @Fact
     public func CanonicalBytesIgnoreFormattingButIncludePropertyOrderAndRuntimeVersion() {
         using let fixture = SchemaFixture()
+        fixture.UseMinimalApi()
         let output = Path.Combine(fixture.Dir, "out")
         let source = Path.Combine(fixture.Dir, "session-events.schema.json")
         let bundle = Path.Combine(output, "bundle.json")

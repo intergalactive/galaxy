@@ -1,0 +1,219 @@
+package Galaxy.Runtime.Core
+
+import Galaxy.Base.Concurrency
+import Galaxy.Runtime.Core.Events
+import Galaxy.Runtime.Core.Providers
+import System
+import System.Collections.Generic
+import System.Collections.Immutable
+import System.Linq
+import System.Text.Json
+import System.Threading
+import System.Threading.Tasks
+
+internal enum FifoKind { Message, Messages, Command, ModelChange, ResumePending }
+internal enum FifoDelivery { Idle, Queued }
+internal enum ImmediateClass { Visible, Hidden, Passive, Memory }
+internal enum ImmediateDelivery { Steering }
+internal enum QueuePause { ManualCompaction, Rewind, Suspend, Sandbox, Budget }
+
+internal data class QueuedBatchMessage(MessageId string, Options SendMessageOptions)
+
+internal sealed class FifoItem {
+    internal let Order int64
+    internal let Kind FifoKind
+
+    private init(order int64, kind FifoKind) {
+        Order = order
+        Kind = kind
+    }
+
+    internal class Message(order int64, messageId string, paramsJson JsonElement, displayText string, visible bool,
+                           delivery FifoDelivery?, lifecycleTurnId string?) : FifoItem(order, FifoKind.Message) {
+        internal let MessageId string = messageId
+        internal let ParamsJson JsonElement = paramsJson
+        internal let DisplayText string = displayText
+        internal let Visible bool = visible
+        internal let Delivery FifoDelivery? = delivery
+        internal let LifecycleTurnId string? = lifecycleTurnId
+    }
+
+    internal class Messages(order int64, messages ImmutableArray[QueuedBatchMessage], options SendTurnOptions)
+        : FifoItem(order, FifoKind.Messages) {
+        internal let Items ImmutableArray[QueuedBatchMessage] = messages
+        internal let TurnRequestHeaders ImmutableDictionary[string, string]? = options.RequestHeaders
+        internal let TurnResponseFormat JsonElement? = options.ResponseFormat
+        internal let TurnReasoningEffort CatalogEffort? = options.ReasoningEffort
+        internal let TurnAgentMode SendAgentMode? = options.AgentMode
+        internal let TurnTraceparent string? = options.Traceparent
+        internal let TurnTracestate string? = options.Tracestate
+        internal let TurnClientTurnId string? = options.ClientTurnId
+        internal prop Primary QueuedBatchMessage? -> if Items.IsEmpty { nil } else { Items[Items.Length - 1] }
+        internal prop Preceding ImmutableArray[QueuedBatchMessage] ->
+            if Items.IsEmpty { Items } else { Items.Slice(0, Items.Length - 1) }
+        internal prop IsContinuation bool -> Items.IsEmpty
+    }
+
+    internal class Command(order int64, command string, displayText string? = nil, lifecycleCommandId string? = nil)
+        : FifoItem(order, FifoKind.Command) {
+        internal let CommandLine string = command
+        internal let DisplayText string? = displayText
+        internal let LifecycleCommandId string? = lifecycleCommandId
+    }
+
+    internal class ModelChange(order int64, model string, providerId string? = nil, reasoningEffort CatalogEffort? = nil,
+                               reasoningSummary ReasoningSummary? = nil, contextTier string? = nil,
+                               verbosity ReasoningVerbosity? = nil, planBaseChange bool = false,
+                               planTransitionChange bool = false, userSelection bool = false,
+                               preflightOnDrain bool = false, preserveContextTier bool = false)
+        : FifoItem(order, FifoKind.ModelChange) {
+        internal let Model string = model
+        internal let ProviderId string? = providerId
+        internal let ReasoningEffort CatalogEffort? = reasoningEffort
+        internal let ReasoningSummary ReasoningSummary? = reasoningSummary
+        internal let ContextTier string? = contextTier
+        internal let Verbosity ReasoningVerbosity? = verbosity
+        internal let PlanBaseChange bool = planBaseChange
+        internal let PlanTransitionChange bool = planTransitionChange
+        internal let UserSelection bool = userSelection
+        internal let PreflightOnDrain bool = preflightOnDrain
+        internal let PreserveContextTier bool = preserveContextTier
+    }
+
+    internal class ResumePending(order int64, lifecycleTurnId string? = nil) : FifoItem(order, FifoKind.ResumePending) {
+        internal let LifecycleTurnId string? = lifecycleTurnId
+    }
+}
+
+internal data class FifoWork(Item FifoItem, TurnOptions SendTurnOptions? = nil)
+internal data class ImmediateEntry(Order int64, MessageId string, Options ValidatedSend,
+    Class ImmediateClass, Delivery ImmediateDelivery?, Interrupt bool, WaitForNextTurn bool,
+    Traceparent string?, Tracestate string?, SendNow bool, SendAdmissionId string?)
+internal data class PendingQueueSnapshot(Items []FifoWork, Immediate []ImmediateEntry, LastOrder int64)
+
+// The session event writer guards both lanes and their publication order.
+internal sealed class SessionQueue(events SessionEventCore, stateLock RecursiveReadWriteLock) {
+    private let fifo LinkedList[FifoWork] = LinkedList[FifoWork]()
+    private let immediate LinkedList[ImmediateEntry] = LinkedList[ImmediateEntry]()
+    private let pauses HashSet[QueuePause] = HashSet[QueuePause]()
+    private var lastOrder int64
+    private var runningOrder int64?
+
+    internal func EnqueueMessageAsync(request ValidatedSend, token CancellationToken = default(CancellationToken),
+                                      messageId string? = nil, visible bool = true, delivery FifoDelivery? = nil,
+                                      lifecycleTurnId string? = nil) Task[FifoItem.Message] ->
+        AppendFifoAsync[FifoItem.Message](order -> FifoItem.Message(order, messageId ?? SessionId.Mint(),
+            request.ParamsJson, request.Message.DisplayText, visible, delivery, lifecycleTurnId),
+            request.Options.Prepend, token, request.Options)
+
+    internal func EnqueueMessagesAsync(request ValidatedSendBatch, token CancellationToken = default(CancellationToken))
+                                      Task[FifoItem.Messages] {
+        let items = ImmutableArray.CreateBuilder[QueuedBatchMessage](request.Messages.Length)
+        for item in request.Messages { items.Add(QueuedBatchMessage(SessionId.Mint(), item)) }
+        let messages = items.MoveToImmutable()
+        let options = request.Options
+        return AppendFifoAsync[FifoItem.Messages](order -> FifoItem.Messages(order, messages, options),
+            options.Prepend, token)
+    }
+
+    internal func EnqueueResumePendingAsync(lifecycleTurnId string? = nil, prepend bool = false,
+                                            token CancellationToken = default(CancellationToken)) Task[FifoItem.ResumePending] ->
+        AppendFifoAsync[FifoItem.ResumePending](order -> FifoItem.ResumePending(order, lifecycleTurnId), prepend, token)
+
+    private func AppendFifoAsync[T FifoItem](create Func[int64, T], prepend bool, token CancellationToken,
+                                            options SendTurnOptions? = nil) Task[T] ->
+        events.ChangePendingMessagesAsync[T](() -> {
+            let item = create(NextOrder())
+            let work = FifoWork(item, options)
+            return PendingMessageChange[T](item, () -> {
+                if prepend { let _ = fifo.AddFirst(work) } else { let _ = fifo.AddLast(work) }
+                lastOrder = item.Order
+            })
+        }, token)
+
+    internal func EnqueueImmediateAsync(request ValidatedSend, entryClass ImmediateClass,
+                                        token CancellationToken = default(CancellationToken),
+                                        delivery ImmediateDelivery? = ImmediateDelivery.Steering,
+                                        waitForNextTurn bool = false, sendNow bool = false,
+                                        sendAdmissionId string? = nil, messageId string? = nil) Task[ImmediateEntry] ->
+        events.ChangePendingMessagesAsync[ImmediateEntry](() -> {
+            let entry = ImmediateEntry(NextOrder(), messageId ?? SessionId.Mint(), request, entryClass,
+                delivery, request.Options.Mode == SendMode.Interrupt, waitForNextTurn, request.Options.Traceparent,
+                request.Options.Tracestate, sendNow, sendAdmissionId)
+            return PendingMessageChange[ImmediateEntry](entry, () -> {
+                let _ = immediate.AddLast(entry)
+                lastOrder = entry.Order
+            })
+        }, token)
+
+    internal func TryStartFifoItemAsync(token CancellationToken = default(CancellationToken)) Task[FifoWork?] ->
+        events.ChangePendingMessagesAsync[FifoWork?](() -> {
+            let first = fifo.First
+            if first == nil || runningOrder != nil || pauses.Count != 0 { return PendingMessageChange[FifoWork?](nil) }
+            let work = first.Value
+            return PendingMessageChange[FifoWork?](work, () -> {
+                fifo.RemoveFirst()
+                runningOrder = work.Item.Order
+            })
+        }, token)
+
+    internal func FinishFifoItemAsync(order int64) Task[bool] ->
+        events.ChangePendingMessagesAsync[bool](() -> {
+            if runningOrder != order { return PendingMessageChange[bool](false) }
+            runningOrder = nil
+            return PendingMessageChange[bool](true)
+        }, CancellationToken.None)
+
+    internal func SetPauseAsync(reason QueuePause, paused bool, token CancellationToken = default(CancellationToken)) Task[bool] ->
+        events.ChangePendingMessagesAsync[bool](() ->
+            PendingMessageChange[bool](if paused { pauses.Add(reason) } else { pauses.Remove(reason) }), token)
+
+    internal func ClearThroughAsync(order int64, token CancellationToken = default(CancellationToken)) Task[int32] ->
+        RemoveMatchingAsync(candidate -> candidate <= order, token)
+
+    internal func RemoveAsync(order int64, token CancellationToken = default(CancellationToken)) Task[int32] ->
+        RemoveMatchingAsync(candidate -> candidate == order, token)
+
+    private func RemoveMatchingAsync(matches Func[int64, bool], token CancellationToken) Task[int32] ->
+        events.ChangePendingMessagesAsync[int32](() -> {
+            let queued = MatchingNodes(fifo, work -> matches(work.Item.Order))
+            let steering = MatchingNodes(immediate, entry -> matches(entry.Order))
+            let count = queued.Count + steering.Count
+            if count == 0 { return PendingMessageChange[int32](0) }
+            return PendingMessageChange[int32](count, () -> {
+                for node in queued { fifo.Remove(node) }
+                for node in steering { immediate.Remove(node) }
+            })
+        }, token)
+
+    internal func TakeReadyImmediateAsync(token CancellationToken = default(CancellationToken)) Task[[]ImmediateEntry] ->
+        events.ChangePendingMessagesAsync[[]ImmediateEntry](() -> {
+            let ready = MatchingNodes(immediate, entry -> entry.Class != ImmediateClass.Memory && !entry.WaitForNextTurn)
+            if ready.Count == 0 { return PendingMessageChange[[]ImmediateEntry](Array.Empty[ImmediateEntry]()) }
+            let entries = ready.Select(node -> node.Value).ToArray()
+            return PendingMessageChange[[]ImmediateEntry](entries, () -> {
+                for node in ready { immediate.Remove(node) }
+            })
+        }, token)
+
+    internal async func SnapshotAsync(token CancellationToken = default(CancellationToken)) Task[PendingQueueSnapshot] {
+        using let owner = LockOwnerScope.Enter()
+        using let held = await stateLock.AcquireReadAsync(token).ConfigureAwait(false)
+        return PendingQueueSnapshot(fifo.ToArray(), immediate.ToArray(), lastOrder)
+    }
+
+    private func NextOrder() int64 {
+        if lastOrder == int64.MaxValue { throw OverflowException("Session queue order exhausted.") }
+        return lastOrder + 1L
+    }
+
+    private func MatchingNodes[T](lane LinkedList[T], matches Func[T, bool]) List[LinkedListNode[T]] {
+        let nodes = List[LinkedListNode[T]]()
+        var node = lane.First
+        while node != nil {
+            if matches(node.Value) { nodes.Add(node) }
+            node = node.Next
+        }
+        return nodes
+    }
+}

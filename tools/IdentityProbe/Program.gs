@@ -1,6 +1,7 @@
 package Galaxy.Tools.IdentityProbe
 
 import Galaxy.Base
+import Galaxy.Base.Patterns
 import System
 
 func Main(args[]string) int32 {
@@ -12,6 +13,13 @@ func Main(args[]string) int32 {
         Console.WriteLine(BuildIdentityFormatting.ToKeyValues())
         return 0
     }
-    Console.Error.WriteLine("Usage: IdentityProbe [--format json|kv]")
+    if args.Length == 1 && args[0] == "--ecma-regex-smoke" {
+        if !EcmaRegex.TryCompile("^(?<letter>a)\\k<letter>$", "", true, out let regex, out _, out let message) || regex == nil {
+            Console.Error.WriteLine(message)
+            return 1
+        }
+        return if regex.MatchAsync("aa", TimeSpan.FromSeconds(5)).GetAwaiter().GetResult() == EcmaMatchOutcome.Match { 0 } else { 1 }
+    }
+    Console.Error.WriteLine("Usage: IdentityProbe [--format json|kv|--ecma-regex-smoke]")
     return 2
 }

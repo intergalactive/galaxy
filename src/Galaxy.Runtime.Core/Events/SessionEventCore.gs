@@ -185,6 +185,42 @@ internal class SessionEventCore : IDisposable {
                                   token CancellationToken, ref reservation PublicationTicket?)
                                   (RecordedSessionEvent, []RecordedSessionEvent) {
         using let held = write
+        return RecordUnderWrite(emission, receipt, token, ref reservation)
+    }
+
+    // Prepare the queue change under the same writer that sequences the resulting event.
+    // Applying it only after event preparation succeeds keeps failed admissions invisible.
+    internal async func ChangePendingMessagesAsync[T](prepare Func[PendingMessageChange[T]], token CancellationToken) Task[T] {
+        RejectListenerReentry()
+        using let admission = if admit == nil { nil } else { admit() ?? throw ObjectDisposedException(nameof(SessionEventCore)) }
+        using let owner = LockOwnerScope.Enter()
+        let write = await writeLock.AcquireWriteAsync("change pending messages", token).ConfigureAwait(false)
+        var reservation PublicationTicket? = nil
+        try {
+            let (result, batch) = StagePendingMessages(write, prepare, token, ref reservation)
+            if let ticket = reservation { ticket.Release(batch) }
+            return result
+        } finally {
+            reservation?.Dispose()
+        }
+    }
+
+    private func StagePendingMessages[T](write WriteLockGuard, prepare Func[PendingMessageChange[T]], token CancellationToken,
+                                         ref reservation PublicationTicket?) (T, []RecordedSessionEvent) {
+        using let held = write
+        token.ThrowIfCancellationRequested()
+        let change = prepare()
+        let apply = change.Apply
+        if apply == nil { return (change.Result, Array.Empty[RecordedSessionEvent]()) }
+        let builder = PendingMessagesModifiedEventBuilder()
+        let (_, batch) = RecordUnderWrite(EventEmission(builder.EventType, builder.BuildRawData(), true),
+            nil, token, ref reservation, apply)
+        return (change.Result, batch)
+    }
+
+    private func RecordUnderWrite(emission EventEmission, receipt EventEmission?, token CancellationToken,
+                                  ref reservation PublicationTicket?, apply Action? = nil)
+                                  (RecordedSessionEvent, []RecordedSessionEvent) {
         token.ThrowIfCancellationRequested()
         lock publicationLock {
             if closed { throw ObjectDisposedException(nameof(SessionEventCore)) }
@@ -215,6 +251,7 @@ internal class SessionEventCore : IDisposable {
             reservation = ticket
             modifiedAt = clock.GetUtcNow()
             let records = List[RecordedSessionEvent]()
+            apply?.Invoke()
             let record = Record(trigger, ticket, projected)
             records.Add(record)
             if next != nil && recordReceipt {

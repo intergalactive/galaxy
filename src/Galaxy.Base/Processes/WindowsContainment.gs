@@ -74,12 +74,32 @@ internal shared class WindowsContainment {
         return int32(code)
     }
 
-    internal func StartHost(info ContainmentLaunch) SafeFileHandle {
-        // The owner never opens inheritable handles, and the supervisor must not
-        // inherit ambient ones from any unrelated launch in the owner.
-        let child = Create(info, nil, nil)
+    internal func StartHost(info ContainmentLaunch, image ExecutableImage?) SafeFileHandle {
+        // The supervisor inherits no handles, including those from concurrent probes.
+        let child = Create(info, nil, nil, image)
         using let thread = SafeFileHandle(child.Thread, true)
         return SafeFileHandle(child.Process, true)
+    }
+
+    internal func StartProbe(info ContainmentLaunch, image ExecutableImage, job SafeFileHandle,
+                            input SafePipeHandle, output SafePipeHandle, error SafePipeHandle) SafeFileHandle {
+        let child = Create(info, job, WindowsDriverPipes(input, output, error), image)
+        using let thread = SafeFileHandle(child.Thread, true)
+        return SafeFileHandle(child.Process, true)
+    }
+
+    internal func CreateOwnedJob() SafeFileHandle {
+        let job = WindowsNative.CreateJob(0, 0)
+        try {
+            if job.IsInvalid { Check(0) }
+            var limits = default(WindowsJobLimits)
+            limits.Basic.Flags = 0x2000 // KILL_ON_JOB_CLOSE; no breakaway flags.
+            Check(WindowsNative.SetJob(job, 9, ref limits, uint32(Marshal.SizeOf[WindowsJobLimits]())))
+            return job
+        } catch (error Exception) {
+            job.Dispose()
+            rethrow
+        }
     }
 
     internal func SuperviseAsync(pipeName string) Task[int32] {
@@ -103,14 +123,8 @@ internal shared class WindowsContainment {
         var launched = false
         var owned SafeFileHandle? = nil
         try {
-            let job = WindowsNative.CreateJob(0, 0)
+            let job = CreateOwnedJob()
             owned = job
-            if job.IsInvalid {
-                Check(0)
-            }
-            var limits = default(WindowsJobLimits)
-            limits.Basic.Flags = 0x2000 // KILL_ON_JOB_CLOSE; no breakaway flags.
-            Check(WindowsNative.SetJob(job, 9, ref limits, uint32(Marshal.SizeOf[WindowsJobLimits]())))
             let launch = ContainmentSupervisor.Decode(request)
             let started = WindowsDriverPipes.WithHandles[WindowsProcessInfo?](pipeName, OpenChildPipe,
                 handles -> if ContainmentSupervisor.AcceptStart(reader, writer) { Create(launch, job, handles) } else { nil })
@@ -192,7 +206,8 @@ internal shared class WindowsContainment {
         }
     }
 
-    private func Create(info ContainmentLaunch, job SafeFileHandle?, pipes WindowsDriverPipes?) WindowsProcessInfo {
+    private func Create(info ContainmentLaunch, job SafeFileHandle?, pipes WindowsDriverPipes?,
+                        image ExecutableImage? = nil) WindowsProcessInfo {
         let allocations = List[nint]()
         var attributes nint = 0
         var attributesReady = false
@@ -246,11 +261,12 @@ internal shared class WindowsContainment {
             }
             // StringToHGlobalUni adds the second terminator.
             let _ = environment.Append('\0')
-            let file = Wide(info.FileName, allocations)
+            let file = Wide(image?.SpawnPath ?? info.FileName, allocations)
             let args = Wide(command.ToString(), allocations)
             let env = Wide(environment.ToString(), allocations)
             let cwd = Wide(info.WorkingDirectory, allocations)
-            // Driver creation applies both attributes before the driver can execute.
+            image?.VerifyUnchanged()
+            // Job and handle restrictions apply before the child can execute.
             Check(WindowsNative.CreateProcess(file, args, 0, 0, inherit, flags, env, cwd, ref startup, out let child))
             GC.KeepAlive(job)
             GC.KeepAlive(pipes)
@@ -374,11 +390,11 @@ internal shared class WindowsJobDrain {
 }
 
 internal class WindowsDriverPipes {
-    internal let Input SafeFileHandle
-    internal let Output SafeFileHandle
-    internal let Error SafeFileHandle
+    internal let Input SafeHandle
+    internal let Output SafeHandle
+    internal let Error SafeHandle
 
-    private init(input SafeFileHandle, output SafeFileHandle, error SafeFileHandle) {
+    internal init(input SafeHandle, output SafeHandle, error SafeHandle) {
         Input = input
         Output = output
         Error = error

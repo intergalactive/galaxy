@@ -435,7 +435,7 @@ public class ExecutionTests {
             ExecutionLaunchers(ContainmentLaunch(Dotnet(), []string{Path.Combine(AppContext.BaseDirectory, "galaxy-runtime.dll")}),
                                unixPipeDirectory: Path.GetFullPath(Path.GetTempPath()))
 
-        private func Dotnet() string {
+        internal func Dotnet() string {
             let path = RepoPaths.ResolveDotnetPath()
             if Path.IsPathFullyQualified(path) { return path }
             let name = if OperatingSystem.IsWindows() { "dotnet.exe" } else { "dotnet" }

@@ -5,9 +5,24 @@ import System
 import System.Collections.Generic
 import System.IO
 import System.Linq
+import System.Text.Json
 import Xunit
 
 public class ClientOptionsTests {
+    @Theory
+    @InlineData(nil)
+    @InlineData("helper path with spaces")
+    public func InProcessOptionsEncodeOnlyTheExplicitHelper(path string?) {
+        let helper = if path == nil { nil } else { Path.Combine(AppContext.BaseDirectory, path) }
+        let options = InProcessConnectionOptions(containmentHelperPath: helper)
+        using let argv = JsonDocument.Parse(options.EncodeHostArguments([]string{"--data-dir", AppContext.BaseDirectory}))
+        let args = argv.RootElement
+        Assert.Equal("--data-dir", args[0].GetString())
+        Assert.Equal(AppContext.BaseDirectory, args[1].GetString())
+        Assert.Equal(if helper == nil { 2 } else { 3 }, args.GetArrayLength())
+        if helper != nil { Assert.Equal("--containment-helper=$helper", args[2].GetString()) }
+    }
+
     @Fact
     public func ConnectionExecutableMustBeAbsoluteForBothOwnedConnections() {
         for connection in []RuntimeConnection{RuntimeConnection.ForStdio(path: "runtime"), RuntimeConnection.ForTcp(path: "runtime")} {

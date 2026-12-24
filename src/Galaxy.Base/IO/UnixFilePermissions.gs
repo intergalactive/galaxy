@@ -557,6 +557,10 @@ internal struct UnixFileStatus {
     public var User uint32
     @FieldOffset(12)
     public var Group uint32
+    @FieldOffset(56)
+    public var ChangeTime int64
+    @FieldOffset(64)
+    public var ChangeTimeNanoseconds int64
     @FieldOffset(88)
     public var Device int64
     @FieldOffset(104)
